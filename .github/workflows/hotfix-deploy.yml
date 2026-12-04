@@ -1,0 +1,245 @@
+# =============================================================================
+# HOTFIX DEPLOY ("deploy khẩn"). FOR OWNER-ORDERED EMERGENCIES ONLY.
+#
+# Puts develop's head on the VPS without waiting for build.yml's test shards to run on it (about
+# 10 minutes saved). Start it by hand only when the owner has ordered an emergency deploy, and
+# write that order in `reason`. Every other deploy goes through build.yml, which stays exactly as
+# strict as before: this file adds a path, it changes none of build.yml's gates.
+#
+# It is not "deploy untested code". The guard job (tools/ci/hotfix_guard.py) refuses unless:
+#   - it was started on develop, and the `sha` typed in is develop's head at the time it checks;
+#   - every commit since the last successful deployment to the `vps` environment came in through a
+#     pull request merged into develop whose own `build` check passed (the whole suite, run on the
+#     pull request before the merge);
+#   - a `reason` is given.
+# What it gives up is only the run of the suite on the merge result itself.
+#
+# The docker and deploy jobs below are copied from build.yml unchanged except for what they wait
+# on: the same image tag (sha-<7>), the same secrets and `vps` environment, the same `deploy-vps`
+# concurrency group (so it queues behind, never beside, a deploy from build.yml) and the same
+# deploy.sh with its pre-deploy backup, readiness wait and rollback. Keep them in step with
+# build.yml when that file changes.
+#
+# Run: Actions -> hotfix-deploy -> Run workflow -> Use workflow from: develop, sha = develop's head
+# (7+ characters), reason = who ordered it and why. Or:
+#   gh workflow run hotfix-deploy.yml --ref develop -f sha=<sha> -f reason='<who and why>'
+# Expected time: guard under a minute, image about 3 minutes, deploy about 3 minutes.
+# =============================================================================
+
+name: hotfix-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "develop's head commit (7 to 40 hex characters). The run refuses any other commit."
+        required: true
+        type: string
+      reason:
+        description: 'Who ordered this emergency deploy, and why.'
+        required: true
+        type: string
+
+# One hotfix at a time; a second one waits rather than cancelling the first mid-deploy.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # -------------------------------------------------------------------------
+  # The gate. Nothing below runs unless every check in tools/ci/hotfix_guard.py passed.
+  # -------------------------------------------------------------------------
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Inputs reach the script through env, never by ${{ }} inside `run:` (see build.yml).
+      - name: Develop head, merged pull requests with a passed build, a reason
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SHA: ${{ inputs.sha }}
+          REASON: ${{ inputs.reason }}
+        run: python3 tools/ci/hotfix_guard.py
+
+      - name: Record the order on the run's page
+        env:
+          REASON: ${{ inputs.reason }}
+        run: |
+          {
+            echo "### Hotfix deploy of ${GITHUB_SHA::12}"
+            echo "Started by ${GITHUB_ACTOR}. Reason:"
+            echo
+            printf '> %s\n' "$REASON"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # -------------------------------------------------------------------------
+  # From here on: build.yml's docker and deploy jobs, copied. Only `needs` and `if` differ.
+  # -------------------------------------------------------------------------
+  docker:
+    runs-on: ubuntu-latest
+    needs: guard
+    if: github.ref == 'refs/heads/develop'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      # Only for uploading the Trivy SARIF to code scanning (step below).
+      security-events: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # GHCR rejects upper-case repository names, and the organisation is KLTN-FA26. A tag may not
+      # contain '/', so a branch name's slashes become dashes.
+      - name: Image name and tag
+        id: meta
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "branch=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
+
+      # Third-party actions are pinned to a commit: a tag can be moved to other code, a SHA cannot.
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.branch }}
+          # Links the package to this repository, so it inherits the repository's access and the
+          # deploy job's GITHUB_TOKEN can pull it.
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # ---------------------------------------------------------------------
+      # Image vulnerability scan, after the push and before deploy (deploy needs this job).
+      #
+      # WARNING-ONLY: exit-code is 0, so findings never block a deploy yet. Switch exit-code to '1'
+      # after one week (and drop continue-on-error on the scan step) once the existing findings
+      # have been triaged. Results go to code scanning (Security tab) as SARIF.
+      #
+      # continue-on-error covers infrastructure trouble (Trivy DB download, a registry hiccup) so
+      # the scanner can never stop a deploy while it is still in its trial week.
+      # ---------------------------------------------------------------------
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        continue-on-error: true
+        env:
+          # The image lives in GHCR; the scanner pulls it from the registry.
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          # TODO: one week after this landed, change to '1' so fixable CRITICAL/HIGH findings block deploy.
+          exit-code: '0'
+
+      - name: Upload Trivy results to code scanning
+        if: always() && hashFiles('trivy-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4.38.1
+        continue-on-error: true
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-image
+
+  # -------------------------------------------------------------------------
+  # develop -> the VPS. deploy/README.md describes the server side and the secrets this needs.
+  #
+  # The `vps` environment holds the secrets; add required reviewers to it in the repository
+  # settings to turn this into a manual approval step without touching this file.
+  # -------------------------------------------------------------------------
+  deploy:
+    runs-on: ubuntu-latest
+    needs: docker
+    if: github.ref == 'refs/heads/develop'
+    # deploy.sh may wait 300 s for readiness and another 300 s for a rollback; a job timeout
+    # inside that window would cut the SSH session in the middle of the rollback.
+    timeout-minutes: 25
+    environment:
+      name: vps
+      url: https://api.${{ vars.DOMAIN }}
+    permissions:
+      contents: read
+      packages: read
+    concurrency:
+      group: deploy-vps
+      cancel-in-progress: false
+    env:
+      DEPLOY_PATH: ${{ vars.VPS_DEPLOY_PATH || '/opt/stockflow' }}
+      SSH_TARGET: ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Secrets reach the shell through env, never by ${{ }} inside `run:` - interpolated text
+      # becomes part of the script, and a value containing a quote would break or inject into it.
+      # known_hosts is pinned from a secret rather than learned with ssh-keyscan, which would trust
+      # whatever answered on that address the first time.
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          SSH_PORT: ${{ secrets.VPS_SSH_PORT || '22' }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # Keepalives: the runner's network drops a connection that stays silent for about four
+          # minutes, and a deploy can wait that long for the application to become ready. A dropped
+          # session kills deploy.sh half way - before it records the tag or can roll back.
+          printf 'Host vps\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n  ServerAliveInterval 30\n  ServerAliveCountMax 10\n' \
+            "${SSH_TARGET#*@}" "${SSH_TARGET%@*}" "$SSH_PORT" > ~/.ssh/config
+
+      # --delete removes files dropped from deploy/ in the repository; excluded paths are
+      # server-only state and are neither overwritten nor deleted.
+      - name: Sync deploy files
+        run: >-
+          rsync -az --delete
+          --exclude='.env' --exclude='certs/' --exclude='auth/' --exclude='backups/' --exclude='jwt/'
+          --exclude='.nginx-config-hash'
+          deploy/ "vps:$DEPLOY_PATH/"
+
+      # The token is piped over stdin, so it never appears in a process list on the server, and it
+      # expires when this job ends - the server holds no long-lived registry credential.
+      - name: Log the server in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | ssh vps "docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
+
+      - name: Deploy ${{ needs.docker.outputs.tag }}
+        run: ssh vps "cd '$DEPLOY_PATH' && bash scripts/deploy.sh '${{ needs.docker.outputs.tag }}'"
+
+      - name: Log the server out of GHCR
+        if: always()
+        run: ssh vps "docker logout ghcr.io" || true

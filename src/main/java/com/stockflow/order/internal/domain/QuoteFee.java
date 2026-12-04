@@ -25,18 +25,28 @@ public record QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxC
     public QuoteFee {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(kind, "kind");
-        if ((kind == FeeKind.PLATE_FEE) != (sku != null)) {
+        if (kind.namesSku() != (sku != null)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "A plate fee names the SKU it is for; the shipping fee names none");
+                    "A plate fee names the SKU it is for; the shipping fee names none")
+                    .localized("refusal.quote.feeSku");
+        }
+        // Pricing plan section 4: a carton surcharge is derived from its line - always an amount, above 0.
+        if (kind == FeeKind.CARTON_SURCHARGE && (amount == null || amount.amount().signum() <= 0
+                || amount.amount().stripTrailingZeros().scale() > 0)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A carton surcharge is a positive whole VND amount")
+                    .localized("refusal.quote.cartonSurchargeAmount", CartonSurcharge.MAX_PER_CARTON.toPlainString());
         }
         if (amount != null && (!Money.VND.equals(amount.currency()) || amount.isNegative()
                 || amount.amount().stripTrailingZeros().scale() > 0
                 || (kind == FeeKind.SHIPPING_FEE && amount.isZero()))) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, kind == FeeKind.SHIPPING_FEE
-                    ? "A shipping fee is a positive whole VND amount" : "A plate fee is a whole VND amount, 0 or more");
+                    ? "A shipping fee is a positive whole VND amount" : "A plate fee is a whole VND amount, 0 or more")
+                    .localized(kind == FeeKind.SHIPPING_FEE ? "refusal.quote.shippingFeeAmount"
+                            : "refusal.quote.plateFeeAmount");
         }
         if (kind == FeeKind.SHIPPING_FEE && amount == null) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A shipping fee is added with its amount");
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A shipping fee is added with its amount")
+                    .localized("refusal.quote.shippingFeeAmount");
         }
         if ((taxClass == null) != (taxRate == null)) {
             throw new IllegalArgumentException("A fee has its tax class and rate, or neither");

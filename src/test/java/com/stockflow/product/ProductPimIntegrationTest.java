@@ -43,7 +43,6 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -95,8 +94,8 @@ class ProductPimIntegrationTest {
     }
 
     ProductSummary create(UUID brand, UUID category) {
-        return products.create(new CreateProductCommand("CUP-" + suffix, "Ly giấy 12oz", "Paper cup 12oz", brand,
-                category, "Ly in logo", null, null, TaxClass.STANDARD, List.of()));
+        return products.create(new CreateProductCommand("CUP-" + suffix, "Ly giấy 12oz", brand,
+                category, "Ly in logo", null, TaxClass.STANDARD, List.of()));
     }
 
     @Test
@@ -112,7 +111,6 @@ class ProductPimIntegrationTest {
         ProductSummary created = create(brand.id(), child.id());
 
         assertThat(created.code()).isEqualTo("CUP-" + suffix);
-        assertThat(created.slug()).isEqualTo("cup-" + suffix.toLowerCase());
         assertThat(created.brandName()).isEqualTo("Brand " + suffix);
         assertThat(created.categoryId()).isEqualTo(child.id());
         assertThat(created.kind()).isEqualTo(ProductKind.CUSTOMIZABLE);
@@ -125,8 +123,9 @@ class ProductPimIntegrationTest {
             assertThat(v.defaultVariant()).isTrue();
             assertThat(v.status()).isEqualTo(VariantStatus.DRAFT);
         });
+        // A catalogue variant is never stocked: no inventory item (V20270105000100).
         assertThat(jdbc.queryForObject("select count(*) from inventory.inventory_items where sku = ?", Long.class,
-                "CUP-" + suffix)).isOne();
+                "CUP-" + suffix)).isZero();
         assertThat(products.containsSku(created.productId(), "CUP-" + suffix)).isTrue();
         assertThat(products.nameForSku("cup-" + suffix)).contains("Ly giấy 12oz");
 
@@ -138,32 +137,32 @@ class ProductPimIntegrationTest {
         assertThatThrownBy(() -> create(UUID.randomUUID(), null)).isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.BRAND_NOT_FOUND));
 
-        var updated = products.update(new UpdateProductCommand(created.productId(), created.version(), "Ly giấy 16oz", "Paper cup 16oz",
-                null, root.id(), null, null, null, TaxClass.REDUCED));
+        var updated = products.update(new UpdateProductCommand(created.productId(), created.version(), "Ly giấy 16oz",
+                null, root.id(), null, null, TaxClass.REDUCED));
         assertThat(updated.categoryId()).isEqualTo(root.id());
         assertThat(updated.brandId()).isNull();
-        assertThat(updated.slug()).isEqualTo(created.slug());
         assertThat(jdbc.queryForObject("select count(*) from product.product_categories where product_id = ?",
                 Long.class, created.productId())).isOne();
     }
 
     @Test
-    @DisplayName("logistics are per SKU, on the inventory item, with optimistic versioning")
+    @DisplayName("logistics are per SKU, on the inventory item of a customer's SKU an order named, with optimistic versioning")
     void logisticsLiveOnTheInventoryItem() {
-        var created = create(null, null);
-        String sku = variants.list(created.productId(), 0, 1).items().getFirst().sku();
+        // Only a customer's SKU has an item, opened by the order that first names it (V20270105000100); issue() leaves
+        // one ordered before.
+        String sku = com.stockflow.support.CustomerSkuRows.issue(jdbc, tx, entityManager,
+                com.stockflow.support.DemoData.CUSTOMER_ID, 10).sku();
         UUID itemId = inventory.itemIdsOf(List.of(sku)).get(sku);
         var before = items.get(itemId);
         assertThat(before.logistics().unitOfMeasure()).isEqualTo("EACH");
 
-        var logistics = new ItemLogistics("EACH", "893" + suffix.replaceAll("[^0-9]", "1"),
-                new BigDecimal("0.012"), new BigDecimal("8"), new BigDecimal("8"), new BigDecimal("10"),
-                new BigDecimal("6.2"), new BigDecimal("40"), new BigDecimal("30"), new BigDecimal("50"), 1, 50);
+        String barcode = "893" + suffix.replaceAll("[^0-9]", "1");
+        var logistics = new ItemLogistics("EACH", barcode);
         var after = items.describe(itemId, before.version(), logistics);
 
         assertThat(after.version()).isGreaterThan(before.version());
-        assertThat(after.logistics().packageHeightCm()).isEqualByComparingTo("50");
-        assertThat(after.logistics().packSize()).isEqualTo(50);
+        assertThat(after.logistics().barcode()).isEqualTo(barcode);
+
         assertThatThrownBy(() -> items.describe(itemId, before.version(), logistics))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.OPTIMISTIC_LOCK));
@@ -187,7 +186,8 @@ class ProductPimIntegrationTest {
 
         assertThat(variants.list(created.productId(), 0, 20).items())
                 .extracting(ProductVariantService.VariantView::status).containsOnly(VariantStatus.ACTIVE);
-        assertThat(publication.read(created.productId()).skus()).hasSize(2);
+        // Approval puts them on sale, not on the storefront: none is marked yet (kltn-docs 13 BR-19).
+        assertThat(publication.read(created.productId()).skus()).isEmpty();
 
         var late = variants.add(created.productId(), new NewVariant("CUP-" + suffix + "-8", "8oz", null, null));
         assertThat(late.status()).isEqualTo(VariantStatus.DRAFT);
@@ -205,8 +205,8 @@ class ProductPimIntegrationTest {
     }
 
     @Test
-    @DisplayName("an uploaded image reaches the storefront only when someone else publishes it")
-    void imagesArePublishedByASecondPerson() throws Exception {
+    @DisplayName("an uploaded image reaches the storefront once published, by its own uploader too (ADR-0012)")
+    void imagesArePublishedByHand() throws Exception {
         var category = taxonomy.createCategory("CAT-" + suffix, null, new CategoryDetails("Ly", 0, null, null, null, true));
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null);
         var created = create(brand.id(), category.id());
@@ -221,23 +221,19 @@ class ProductPimIntegrationTest {
         assertThat(media.upload(productId, variantId, png(), editor, "upload-" + suffix).id()).isEqualTo(second.id());
         assertThat(media.list(productId, variantId)).hasSize(2);
 
-        // Not before the product is approved, and never by the uploader.
+        // Not before the product is approved.
         actAs(approver);
         assertThatThrownBy(() -> media.publish(productId, variantId, List.of(image.id()), approver))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PRODUCT_NOT_APPROVED));
         products.submit(productId, editor);
         products.approve(productId, approver);
+        // No second person any more: the uploader publishes their own image.
         actAs(editor);
-        assertThatThrownBy(() -> media.publish(productId, variantId, List.of(image.id()), editor))
-                .isInstanceOfSatisfying(BusinessException.class,
-                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.SELF_APPROVAL_NOT_ALLOWED));
-
-        actAs(approver);
-        var published = media.publish(productId, variantId, List.of(image.id()), approver);
+        var published = media.publish(productId, variantId, List.of(image.id()), editor);
         assertThat(published).singleElement().satisfies(m -> {
             assertThat(m.published()).isTrue();
-            assertThat(m.publishedBy()).isEqualTo(approver);
+            assertThat(m.publishedBy()).isEqualTo(editor);
         });
         // The product itself is not published yet: the storefront sees nothing of it.
         assertThatThrownBy(() -> publication.publishedImages(productId)).isInstanceOf(BusinessException.class);
@@ -245,6 +241,10 @@ class ProductPimIntegrationTest {
         // Publication itself is the catalog's (CatalogManagementController); here only its effect matters.
         tx.executeWithoutResult(s -> jdbc.update(
                 "update product.products set status = 'PUBLISHED', published_at = now() where id = ?", productId));
+        // Its image is still unseen: the variant is not marked for the storefront (kltn-docs 13 BR-19).
+        assertThat(publication.publishedImages(productId)).isEmpty();
+        tx.executeWithoutResult(s -> jdbc.update(
+                "update product.variants set published_at = now(), published_by = 'qa' where id = ?", variantId));
         assertThat(publication.publishedImages(productId)).singleElement()
                 .satisfies(i -> assertThat(i.url()).startsWith("https://cdn.example.test/"));
         var gallery = media.publicGallery(productId, null);

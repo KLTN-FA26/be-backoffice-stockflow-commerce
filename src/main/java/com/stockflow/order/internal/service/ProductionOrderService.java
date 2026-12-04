@@ -11,8 +11,11 @@ import com.stockflow.common.security.AssignedWarehouses;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.design.api.DesignService;
 import com.stockflow.design.api.DesignVerification;
+import com.stockflow.inventory.api.DamagedWriteOff;
+import com.stockflow.inventory.api.DamagedWriteOffs;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.DeliveryBatch;
+import com.stockflow.order.internal.domain.DeliveryBatchRecords;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderLine;
@@ -32,7 +35,6 @@ import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.common.id.Identifiers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -44,6 +46,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -62,9 +65,12 @@ import java.util.stream.Collectors;
  *       the batch lacks there after the stock held for it (17 §4.2 step 3) and what other open production orders of the
  *       batch still bring. Received at the shipping warehouse; needed by
  *       the batch's window start (BR-26); a sample required when one of its SKUs was never produced (BR-24).</li>
- *   <li><b>Edit</b> while a draft (B33), <b>submit</b>, <b>approve</b> (Sales Manager, not the one who drew it up -
- *       BR-23; the print files are checked byte by byte first) which sends it - the slip drawn and its producer told
- *       ({@link ProductionOrderDispatch}, 4A-3) - or <b>return</b> it with a reason.</li>
+ *   <li><b>Draw up a replacement</b> (Production Coordinator; 17 §4.13, BR-31): for cartons of a production order
+ *       written off as damaged after they were received, for the earliest batch of its sales order still short of
+ *       them, never more than were written off - on edit and on sending too.</li>
+ *   <li><b>Edit</b> while a draft (B33), and <b>send</b> it (Production Coordinator; BR-23 as rewritten on
+ *       2026-11-20 - no approval step, the one who drew it up included): the print files are checked byte by byte
+ *       first, then the slip drawn and its producer told ({@link ProductionOrderDispatch}, 4A-3).</li>
  *   <li><b>Cancel</b> before mass printing, <b>close</b> after it started (BR-06), with a reason - never while a goods
  *       receipt against it is a draft (4A-5, kltn-docs 03 edge cases); its producer is told to stop (4A-3).</li>
  *   <li><b>Accept</b> with the producer's expected completion day, move that day, and <b>start production</b> when no
@@ -74,9 +80,13 @@ import java.util.stream.Collectors;
  *
  * <p>Every write locks the sales order first and the production order after it - the order {@code drawUp} locks in,
  * and the one receiving takes ({@code ProductionOrderReceivingService}). One order everywhere: a path taking the
- * production order before its sales order would deadlock against an approval.</p>
+ * production order before its sales order would deadlock against a send.</p>
  *
- * <p>The capacity warning (BR-25) waits for the warehouse capacity table: not computed yet.</p>
+ * <p>The capacity warning (BR-25; 06 §4.6 steps 5-6) is {@link WarehouseCapacityService}'s: shown with the production
+ * order when it is drawn up and read again when it is sent, a warning and never a refusal. Sending one that takes its
+ * warehouse's projected free room below zero tells the warehouse manager, once (C42) - under the advisory lock
+ * {@code warehouse-capacity:<warehouseId>}, taken after the sales order and the production order: customer_order,
+ * production_order, warehouse capacity.</p>
  */
 @Service
 @Transactional
@@ -85,7 +95,7 @@ public class ProductionOrderService {
     private static final Logger log = LoggerFactory.getLogger(ProductionOrderService.class);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final SortWhitelist SORT = SortWhitelist.of("createdAt", "needByDate", "code", "status")
-            .withDefault("createdAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     /**
      * The orders a production order may be drawn up for (17 §4.3 step 6, §4.2 step 5): confirmed, and - for an order of
@@ -116,13 +126,25 @@ public class ProductionOrderService {
     private final Clock clock;
     private final TransactionTemplate tx;
     private final com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords;
+    private final WarehouseCapacityService capacity;
+    private final DamagedWriteOffs damagedWriteOffs;
+    private final com.stockflow.order.internal.domain.ProductionScheduleQuery schedule;
+    /** A notice that must outlive the refusal it goes with (L6): its own transaction. */
+    private final TransactionTemplate notices;
+    private final SalesFollowUpService followUps;
 
     ProductionOrderService(ProductionOrderRepository productionOrders, ProductionOrderReceiptRepository receipts,
                            ProductionOrderSearch search, OrderRepository orders, SalesContractRepository contracts,
                            ProducerRepository producers, ShippingWarehouseService shippingWarehouses,
                            WarehouseDirectory warehouses, CustomerSkus customerSkus, DesignService designs,
                            ProductionOrderDispatch dispatch, Clock clock, PlatformTransactionManager transactions,
-                           com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords) {
+                           com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords,
+                           WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs,
+                           com.stockflow.order.internal.domain.ProductionScheduleQuery schedule,
+                           SalesFollowUpService followUps) {
+        this.schedule = schedule;
+        this.capacity = capacity;
+        this.damagedWriteOffs = damagedWriteOffs;
         this.batchRecords = batchRecords;
         this.productionOrders = productionOrders;
         this.receipts = receipts;
@@ -137,6 +159,10 @@ public class ProductionOrderService {
         this.dispatch = dispatch;
         this.clock = clock;
         this.tx = new TransactionTemplate(transactions);
+        this.notices = new TransactionTemplate(transactions);
+        this.notices.setPropagationBehavior(org.springframework.transaction.TransactionDefinition
+                .PROPAGATION_REQUIRES_NEW);
+        this.followUps = followUps;
     }
 
     /**
@@ -151,6 +177,15 @@ public class ProductionOrderService {
     public ProductionOrder drawUp(UUID salesOrderId, int batchSeq, UUID producerId, UUID by) {
         Order order = orders.findByIdForUpdate(new OrderId(salesOrderId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + salesOrderId));
+        if (order.paidByContract() && PRODUCIBLE.contains(order.status()) && order.shippingWarehouseId() == null) {
+            // Flow audit L6: the coordinator waits for Sales - who are told, in a transaction of its own, since the
+            // refusal rolls this one back. Once per order.
+            UUID customerId = order.customerId();
+            String number = order.orderNumber().value();
+            notices.executeWithoutResult(status -> followUps.productionAwaitsWarehouse(salesOrderId, number,
+                    customerId));
+            throw awaitingShippingWarehouse(order);
+        }
         requireProducible(order);
         SalesContract contract = contracts.findLiveByOrderId(salesOrderId).orElseThrow(() ->
                 new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_ALLOWED, "Order %s has no signed contract"
@@ -164,10 +199,32 @@ public class ProductionOrderService {
             throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOTHING_SHORT, ("Delivery batch %d of order %s lacks "
                     + "nothing: its stock is held, or on its way").formatted(batchSeq, order.orderNumber()));
         }
+        List<ProductionOrder.Line> made = linesFor(order, lacking);
+        Set<String> producedBefore = productionOrders.producedBefore(made.stream().map(ProductionOrder.Line::sku)
+                .toList());
+        boolean firstTime = made.stream().anyMatch(line -> !producedBefore.contains(line.sku()));
+        Instant now = clock.instant();
+        ProductionOrder drawn = ProductionOrder.drawUp(productionOrders.nextCode(LocalDate.ofInstant(now,
+                        BUSINESS_ZONE)), salesOrderId, batch.id(), order.customerId(), producer.id(),
+                // BR-26: needed by the first day of the batch's window in force - after a move, the new one (4B-8).
+                order.shippingWarehouseId(), batchRecords.windowInForce(salesOrderId, batch).start(), firstTime, made,
+                by, now);
+        ProductionOrder saved = productionOrders.save(drawn);
+        log.info("Production order {} drawn up for batch {} of order {}: {} line(s), producer {}", saved.code(),
+                batchSeq, order.orderNumber(), made.size(), producer.code());
+        return saved;
+    }
+
+    /**
+     * The order lines' cartons to make, as production order lines (17 §4.3 step 6): each of the customer's own SKU, at
+     * the order line's standard count, to the design its SKU was issued for - its print files hashed now, checked
+     * again when it is sent. A line given no carton is left out.
+     */
+    private List<ProductionOrder.Line> linesFor(Order order, Map<UUID, Integer> cartons) {
         Map<UUID, OrderLine> lines = new HashMap<>();
         order.lines().forEach(line -> lines.put(line.id(), line));
         List<ProductionOrder.Line> made = new ArrayList<>();
-        for (Map.Entry<UUID, Integer> entry : lacking.entrySet()) {
+        for (Map.Entry<UUID, Integer> entry : cartons.entrySet()) {
             if (entry.getValue() <= 0) {
                 continue;
             }
@@ -180,19 +237,123 @@ public class ProductionOrderService {
             made.add(new ProductionOrder.Line(Identifiers.newId(), line.id(), line.sku().code(), entry.getValue(),
                     line.unitsPerCarton(), sku.designSnapshotId(), checksum, null, 0));
         }
-        Set<String> producedBefore = productionOrders.producedBefore(made.stream().map(ProductionOrder.Line::sku)
-                .toList());
-        boolean firstTime = made.stream().anyMatch(line -> !producedBefore.contains(line.sku()));
+        return made;
+    }
+
+    /**
+     * Draws up a replacement production order (17 §4.13 step 52, BR-31) for the cartons of production order
+     * {@code replacedId} written off as damaged after they were received - {@code adjustmentIds}, each a posted
+     * {@code DAMAGED} write-off of one whole carton of its lot, none already made up by a live replacement. It is for
+     * the same sales order and, as any production order, for one delivery batch: the earliest that lacks one of the
+     * SKUs written off (step 52), each line the cartons written off of its SKU and never more than that batch lacks.
+     * Its producer is the one replaced unless another is named; it is received at the order's shipping warehouse, needed
+     * by the batch's window start (BR-26), and asks for no print sample by default - the SKU has been produced.
+     *
+     * <p>Not drawn up when nothing is short - the cartons were surplus, no order needing them - or for an order
+     * cancelled, closed for the rest or on hold (step 54; {@link #PRODUCIBLE}): only the write-off stands then. The
+     * sales order is locked first, as everywhere: two replacements of the same write-offs, or a replacement and a
+     * production order of the same batch, are decided one after the other.</p>
+     *
+     * @param producerId the producer, or null for the replaced production order's
+     * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND}; {@code PRODUCTION_ORDER_NOT_ALLOWED};
+     *         {@code PRODUCTION_ORDER_WRITE_OFF_INVALID}; {@code PRODUCTION_ORDER_WRITE_OFF_MADE_UP};
+     *         {@code PRODUCTION_ORDER_NOTHING_SHORT}; {@code PRODUCER_NOT_FOUND}; {@code PRODUCER_INACTIVE};
+     *         {@code VALIDATION_FAILED} with no write-off
+     */
+    @Auditable(action = AuditAction.CREATE, resourceType = "production-order", resourceId = "#result?.id()")
+    public ProductionOrder drawUpReplacement(UUID replacedId, Set<UUID> adjustmentIds, UUID producerId, UUID by) {
+        if (adjustmentIds == null || adjustmentIds.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A replacement production order names the "
+                    + "write-offs it makes up (BR-31)");
+        }
+        Order order = lockOrderOf(replacedId);
+        ProductionOrder replaced = productionOrders.findById(replacedId).orElseThrow(() -> notFound(replacedId));
+        requireProducible(order);
+        SalesContract contract = contracts.findLiveByOrderId(order.id().value()).orElseThrow(() ->
+                new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_ALLOWED, "Order %s has no signed contract"
+                        .formatted(order.orderNumber())));
+        List<ProductionOrder.WriteOff> writeOffs = writeOffsOf(replaced, adjustmentIds);
+        Map<UUID, String> madeUp = productionOrders.madeUpBy(adjustmentIds);
+        if (!madeUp.isEmpty()) {
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_WRITE_OFF_MADE_UP, ("A damaged carton is made up "
+                    + "once (BR-31): %s").formatted(madeUp.entrySet().stream().map(made -> "%s by %s".formatted(
+                    made.getKey(), made.getValue())).collect(Collectors.joining(", "))));
+        }
+        ProductionOrder.Replacement replacement = new ProductionOrder.Replacement(replacedId, writeOffs);
+        // The order lines of the SKUs written off: the lines of the production order replaced, of the same sales order.
+        Map<UUID, String> skuOfLine = new LinkedHashMap<>();
+        replaced.lines().stream().filter(line -> replacement.cartonsOf(line.sku()) > 0)
+                .forEach(line -> skuOfLine.put(line.orderLineId(), line.sku()));
+        Map<Integer, Map<UUID, Integer>> lackingPerBatch = lackingPerBatch(order, contract.schedule(), null);
+        DeliveryBatch batch = contract.schedule().stream().sorted(Comparator.comparingInt(DeliveryBatch::seq))
+                .filter(b -> skuOfLine.keySet().stream().anyMatch(line -> lackingPerBatch
+                        .getOrDefault(b.seq(), Map.of()).getOrDefault(line, 0) > 0))
+                .findFirst().orElseThrow(() -> new BusinessException(ErrorCode.PRODUCTION_ORDER_NOTHING_SHORT, ("Order %s "
+                        + "lacks none of the cartons written off: they were surplus, only the write-off stands "
+                        + "(17 §4.13 step 54)").formatted(order.orderNumber())));
+        Map<UUID, Integer> lacking = lackingPerBatch.get(batch.seq());
+        Map<UUID, Integer> cartons = new LinkedHashMap<>();
+        skuOfLine.forEach((line, sku) -> cartons.put(line, Math.min(lacking.getOrDefault(line, 0),
+                replacement.cartonsOf(sku))));
+        // A write-off of a SKU this batch lacks none of would be claimed as made up with nothing remade: refused, for a
+        // replacement of its own (another batch), or for none (surplus).
+        List<String> unmade = skuOfLine.entrySet().stream().filter(line -> cartons.get(line.getKey()) == 0)
+                .map(Map.Entry::getValue).distinct().sorted().toList();
+        if (!unmade.isEmpty()) {
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOTHING_SHORT, ("Delivery batch %d of order %s, the "
+                    + "earliest short of the cartons written off, lacks none of %s: draw their write-offs up in a "
+                    + "replacement of their own").formatted(batch.seq(), order.orderNumber(), unmade));
+        }
+        Producer producer = activeProducer(producerId == null ? replaced.producerId() : producerId);
         Instant now = clock.instant();
-        ProductionOrder drawn = ProductionOrder.drawUp(productionOrders.nextCode(LocalDate.ofInstant(now,
-                        BUSINESS_ZONE)), salesOrderId, batch.id(), order.customerId(), producer.id(),
-                // BR-26: needed by the first day of the batch's window in force - after a move, the new one (4B-8).
-                order.shippingWarehouseId(), batchRecords.windowInForce(salesOrderId, batch).start(), firstTime, made,
-                order.total().currency().getCurrencyCode(), by, now);
+        ProductionOrder drawn = ProductionOrder.drawUpReplacement(productionOrders.nextCode(LocalDate.ofInstant(now,
+                        BUSINESS_ZONE)), order.id().value(), batch.id(), order.customerId(), producer.id(),
+                order.shippingWarehouseId(), batchRecords.windowInForce(order.id().value(), batch).start(),
+                linesFor(order, cartons), replacement, by, now);
         ProductionOrder saved = productionOrders.save(drawn);
-        log.info("Production order {} drawn up for batch {} of order {}: {} line(s), producer {}", saved.code(),
-                batchSeq, order.orderNumber(), made.size(), producer.code());
+        log.info("Replacement production order {} drawn up for batch {} of order {}: {} write-off(s) of {}",
+                saved.code(), batch.seq(), order.orderNumber(), writeOffs.size(), replaced.code());
         return saved;
+    }
+
+    /**
+     * The write-offs named, each a posted {@code DAMAGED} write-off of a whole carton of the lots {@code replaced}
+     * opened (17 §4.13 step 52).
+     *
+     * @throws BusinessException {@code PRODUCTION_ORDER_WRITE_OFF_INVALID} naming every one that is not
+     */
+    private List<ProductionOrder.WriteOff> writeOffsOf(ProductionOrder replaced, Set<UUID> adjustmentIds) {
+        Map<UUID, DamagedWriteOff> found = new HashMap<>();
+        damagedWriteOffs.ofProductionOrder(replaced.id()).forEach(writeOff -> found.put(writeOff.adjustmentId(),
+                writeOff));
+        List<UUID> invalid = adjustmentIds.stream().filter(id -> !found.containsKey(id)).sorted().toList();
+        if (!invalid.isEmpty()) {
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_WRITE_OFF_INVALID, ("Not a posted damaged "
+                    + "write-off of a carton of production order %s: %s").formatted(replaced.code(), invalid));
+        }
+        return adjustmentIds.stream().map(found::get).sorted(Comparator.comparing(DamagedWriteOff::adjustmentNumber))
+                .map(writeOff -> new ProductionOrder.WriteOff(writeOff.adjustmentId(), writeOff.sku())).toList();
+    }
+
+    /**
+     * The posted damaged write-offs of production order {@code id}'s goods (17 §4.13 step 52), each with the live
+     * replacement production order that makes it up, if one does: what the coordinator picks the write-offs of a
+     * replacement from.
+     *
+     * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND}
+     */
+    @Transactional(readOnly = true)
+    public List<WriteOffMadeUp> writeOffs(UUID id) {
+        ProductionOrder production = productionOrders.findById(id).filter(this::visible).orElseThrow(() -> notFound(id));
+        List<DamagedWriteOff> writeOffs = damagedWriteOffs.ofProductionOrder(production.id());
+        Map<UUID, String> madeUp = productionOrders.madeUpBy(writeOffs.stream().map(DamagedWriteOff::adjustmentId)
+                .toList());
+        return writeOffs.stream().map(writeOff -> new WriteOffMadeUp(writeOff, madeUp.get(writeOff.adjustmentId())))
+                .toList();
+    }
+
+    /** A damaged write-off, and the code of the live replacement production order making it up, or null. */
+    public record WriteOffMadeUp(DamagedWriteOff writeOff, String madeUpBy) {
     }
 
     /**
@@ -208,57 +369,41 @@ public class ProductionOrderService {
     public ProductionOrder edit(UUID id, long version, ProductionOrder.Draft draft) {
         Locked locked = lockedWithOrder(id, version);
         activeProducer(draft.producerId());
-        locked.production().edit(draft, lacking(locked));
+        locked.production().edit(draft, locked.production().maxCartons(lacking(locked)));
         return productionOrders.save(locked.production());
     }
 
     /**
-     * DRAFT → PENDING_APPROVAL, while the batch still lacks what it makes: stock that arrived since it was drawn up (a
-     * top-up, goods returned, another shipping warehouse) may have covered part of it.
+     * Sent to its producer by the coordinator (17 §4.3 step 7; BR-23 as rewritten on 2026-11-20: no approval step, and
+     * the one who drew it up may send it): DRAFT → SENT, while the batch still lacks what it makes - stock that arrived
+     * since it was drawn up (a top-up, goods returned, another shipping warehouse) may have covered part of it - and to
+     * a producer still active. Everything approval did is still done here, in the same order. The print files of every
+     * line are re-read and re-hashed first, before any row is locked (a full download of each bundle, each in its own
+     * read-only transaction): a production order is not sent to print a file that changed. Its slip is drawn and stored
+     * then too, still with no lock held; the transaction keeps it and publishes {@code ProductionOrderSent} (4A-3), or
+     * the stored slip is deleted when it fails. The capacity board is read again at this moment (06 §4.6 step 6): when
+     * sending takes the warehouse's projected free room below zero, the transaction also publishes
+     * {@code WarehouseCapacityTurnedNegative} (BE1, C42). Never a refusal (BR-21).
      *
-     * @throws BusinessException {@code PRODUCTION_ORDER_EXCEEDS_SHORTAGE}; {@code PRODUCTION_ORDER_STATUS_INVALID};
-     *         {@code PRODUCER_INACTIVE}; {@code OPTIMISTIC_LOCK}
-     */
-    @Auditable(action = AuditAction.TRANSITION, resourceType = "production-order", resourceId = "#id")
-    public ProductionOrder submit(UUID id, long version, UUID by) {
-        Locked locked = lockedWithOrder(id, version);
-        ProductionOrder production = locked.production();
-        activeProducer(production.producerId());
-        production.requireWithin(lacking(locked));
-        production.submit(by, clock.instant());
-        log.info("Production order {} submitted for approval", production.code());
-        return productionOrders.save(production);
-    }
-
-    /**
-     * Approved by the Sales Manager - never the one who drew it up - so sent (BR-23), while the batch still lacks what it
-     * makes (as on submission). The print files of every line are re-read and re-hashed first, before any row is locked
-     * (a full download of each bundle, each in its own read-only transaction): a production order is not sent to print
-     * a file that changed. Its slip is drawn and stored then too, still with no lock held; the transaction keeps it and
-     * publishes {@code ProductionOrderSent} (4A-3), or the stored slip is deleted when it fails.
-     *
-     * @throws BusinessException {@code PRODUCTION_ORDER_SELF_APPROVAL}; {@code PRINT_FILE_MISMATCH};
-     *         {@code PRODUCTION_ORDER_EXCEEDS_SHORTAGE}; {@code PRODUCTION_ORDER_STATUS_INVALID};
-     *         {@code OPTIMISTIC_LOCK}
+     * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND}; {@code PRODUCTION_ORDER_STATUS_INVALID};
+     *         {@code OPTIMISTIC_LOCK}; {@code PRODUCER_INACTIVE}; {@code PRINT_FILE_MISMATCH};
+     *         {@code PRODUCTION_ORDER_EXCEEDS_SHORTAGE}
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    @Auditable(action = AuditAction.APPROVE, resourceType = "production-order", resourceId = "#id")
-    public ProductionOrder approve(UUID id, long version, UUID by) {
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "production-order", resourceId = "#id")
+    public ProductionOrder send(UUID id, long version, UUID by) {
         ProductionOrder read = productionOrders.findById(id).filter(this::visible).orElseThrow(() -> notFound(id));
-        // Refused before the download, where the bytes would not change the answer.
-        if (by.equals(read.drawnUpBy())) {
-            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_SELF_APPROVAL, ("Production order %s was drawn up by "
-                    + "you: someone else approves it (BR-23)").formatted(read.code()));
-        }
-        if (read.status() != ProductionOrderStatus.PENDING_APPROVAL) {
+        // What does not need the bytes is refused before the download, where they would not change the answer.
+        if (read.status() != ProductionOrderStatus.DRAFT) {
             throw new BusinessException(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID, ("Production order %s is %s and "
-                    + "cannot be approved").formatted(read.code(), read.status()));
+                    + "cannot be sent").formatted(read.code(), read.status()));
         }
-        // A stale request is refused before the files are downloaded and a slip drawn for a version nobody approves.
+        // A stale request is refused before the files are downloaded and a slip drawn for a version nobody sends.
         if (read.version() != version) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "Production order %s changed since it was read"
                     .formatted(read.code()));
         }
+        activeProducer(read.producerId());
         Map<UUID, String> snapshots = new LinkedHashMap<>();
         read.lines().forEach(line -> snapshots.put(line.designSnapshotId(), line.printFileChecksum()));
         for (Map.Entry<UUID, String> snapshot : snapshots.entrySet()) {
@@ -270,27 +415,22 @@ public class ProductionOrderService {
         }
         // 4A-3: the slip is drawn and stored with no lock held, from the version read - which the transaction checks.
         Instant now = clock.instant();
-        try (ProductionOrderDispatch.PreparedSlip slip = dispatch.prepareSlip(read, by, now)) {
+        try (ProductionOrderDispatch.PreparedSlip slip = dispatch.prepareSlip(read, now)) {
             return tx.execute(status -> {
                 Locked locked = lockedWithOrder(id, version);
                 ProductionOrder production = locked.production();
-                production.requireWithin(lacking(locked));
-                production.approve(by, now);
+                // Checked again under the lock: the producer may have been deactivated while the files downloaded.
+                activeProducer(production.producerId());
+                production.requireWithin(production.maxCartons(lacking(locked)));
+                // BE1 (06 §4.6 step 8, C42): read while it is still a draft, under the warehouse's capacity lock.
+                capacity.warnIfSendingTurnsNegative(production, now);
+                production.send(by, now);
                 ProductionOrder saved = productionOrders.save(production);
                 dispatch.sent(saved, slip);
-                log.info("Production order {} approved and sent", saved.code());
+                log.info("Production order {} sent", saved.code());
                 return saved;
             });
         }
-    }
-
-    /** Returned to the coordinator with a reason (BR-23). */
-    @Auditable(action = AuditAction.REJECT, resourceType = "production-order", resourceId = "#id")
-    public ProductionOrder returnToDraft(UUID id, long version, String reason, UUID by) {
-        ProductionOrder production = lockedAfterItsOrder(id, version);
-        production.returnToDraft(reason, by, clock.instant());
-        log.info("Production order {} returned to its coordinator", production.code());
-        return productionOrders.save(production);
     }
 
     /**
@@ -333,14 +473,16 @@ public class ProductionOrderService {
      * The producer accepted it and gave its expected completion day (17 §4.3 step 8): SENT → ACCEPTED, recorded by the
      * coordinator by hand - there is no producer system to hear it from.
      *
-     * @throws BusinessException {@code PRODUCTION_ORDER_STATUS_INVALID}; {@code VALIDATION_FAILED} with no day;
-     *         {@code OPTIMISTIC_LOCK}
+     * @param note what to keep with the acceptance (who at the producer said it); optional
+     * @throws BusinessException {@code PRODUCTION_ORDER_STATUS_INVALID}; {@code VALIDATION_FAILED} with no day or a
+     *         note over 500 characters; {@code OPTIMISTIC_LOCK}
      */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "production-order", resourceId = "#id")
-    public ProductionOrder accept(UUID id, long version, LocalDate expectedCompletion, UUID by) {
+    public ProductionOrder accept(UUID id, long version, LocalDate expectedCompletion, String note,
+                                  UUID by) {
         requireNotPast(expectedCompletion);
         ProductionOrder production = lockedAfterItsOrder(id, version);
-        production.accept(expectedCompletion, by, clock.instant());
+        production.accept(expectedCompletion, note, by, clock.instant());
         log.info("Production order {} accepted by its producer, expected done on {}", production.code(),
                 expectedCompletion);
         return productionOrders.save(production);
@@ -416,11 +558,18 @@ public class ProductionOrderService {
         return new Detail(production, productionOrders.history(id));
     }
 
+    /**
+     * The production orders, filtered; a warehouse-bound caller sees those received at their warehouses. With
+     * {@code alertsOnly}, only those carrying an open delay flag of their own, or open with a DELIVERY_LATE on their
+     * batch - the production schedule's rule - so the list can stand in for the schedule's tab of open production
+     * orders, paged by the database.
+     */
     @Transactional(readOnly = true)
     public PageResponse<ProductionOrder> list(UUID receivingWarehouseId, ProductionOrderStatus status, UUID producerId,
-                                              UUID salesOrderId, int page, int size, String sort) {
+                                              UUID salesOrderId, boolean alertsOnly, int page, int size, String sort) {
         return Pages.toResponse(search.search(receivingWarehouseId, status, producerId, salesOrderId,
                 WarehouseScope.restriction().map(AssignedWarehouses::ids).orElse(null),
+                alertsOnly ? schedule.productionOrdersWithOpenAlerts() : null,
                 Pages.of(page, size, SORT.parse(sort))));
     }
 
@@ -455,10 +604,40 @@ public class ProductionOrderService {
      */
     private Map<Integer, Map<UUID, Integer>> lackingPerBatch(Order order, List<DeliveryBatch> schedule,
                                                              UUID excluding) {
+        Map<Integer, Map<UUID, Integer>> lacking = new LinkedHashMap<>();
+        breakdown(order, schedule, excluding).perSeq().forEach((seq, lines) -> {
+            Map<UUID, Integer> cartons = lacking.computeIfAbsent(seq, key -> new LinkedHashMap<>());
+            lines.forEach((lineId, line) -> cartons.put(lineId, line.lacking()));
+        });
+        return lacking;
+    }
+
+    /**
+     * How one line of a delivery batch's shortage is counted (17 §4.3 step 6), in cartons: what the batch needs, what is
+     * held for it at the shipping warehouse, what open production orders bring that counts for it - their own batch's
+     * cartons plus what earlier batches did not need, never more than the batch still lacks once held stock counts - and
+     * what is left, so {@code lacking == needed - held - arriving}, never below zero.
+     */
+    public record LineShortage(int needed, int held, int arriving, int lacking) {
+    }
+
+    /** The coverage's batches with each line's {@link LineShortage}, by batch number, and the coverage itself. */
+    private record Breakdown(Map<Integer, Map<UUID, LineShortage>> perSeq,
+                             ShippingWarehouseService.Coverage coverage) {
+    }
+
+    private Breakdown breakdown(Order order, List<DeliveryBatch> schedule, UUID excluding) {
+        return breakdown(schedule, excluding, productionOrders.ofSalesOrder(order.id().value()),
+                shippingWarehouses.coverage(order.id().value()));
+    }
+
+    /** {@link #breakdown(Order, List, UUID)} from the order's production orders and coverage, already read. */
+    private static Breakdown breakdown(List<DeliveryBatch> schedule, UUID excluding, List<ProductionOrder> production,
+                                       ShippingWarehouseService.Coverage coverage) {
         Map<UUID, Integer> seqOf = new HashMap<>();
         schedule.forEach(b -> seqOf.put(b.id(), b.seq()));
         Map<Integer, Map<UUID, Integer>> coming = new HashMap<>();
-        for (ProductionOrder other : productionOrders.ofSalesOrder(order.id().value())) {
+        for (ProductionOrder other : production) {
             Integer seq = seqOf.get(other.deliveryBatchId());
             if (other.id().equals(excluding) || seq == null) {
                 continue;
@@ -467,20 +646,33 @@ public class ProductionOrderService {
             other.lines().forEach(line -> bySeq.merge(line.orderLineId(), other.outstandingCartons(line.orderLineId()),
                     Integer::sum));
         }
-        ShippingWarehouseService.Coverage coverage = shippingWarehouses.coverage(order.id().value());
+        return new Breakdown(count(coverage.batches(), coming), coverage);
+    }
+
+    /**
+     * The pure count of {@link #breakdown}: walking the batches in order, a line's arriving cartons are its own batch's
+     * plus what earlier batches did not need; each batch takes what it still lacks once held stock counts, and the rest
+     * goes on.
+     *
+     * @param coming per batch number, per order line, the cartons open production orders of that batch still bring
+     */
+    static Map<Integer, Map<UUID, LineShortage>> count(List<ShippingWarehouseService.BatchCoverage> batches,
+                                                       Map<Integer, Map<UUID, Integer>> coming) {
         Map<UUID, Integer> carried = new HashMap<>();
-        Map<Integer, Map<UUID, Integer>> lacking = new LinkedHashMap<>();
-        for (ShippingWarehouseService.BatchCoverage covered : coverage.batches().stream()
+        Map<Integer, Map<UUID, LineShortage>> perSeq = new LinkedHashMap<>();
+        for (ShippingWarehouseService.BatchCoverage covered : batches.stream()
                 .sorted(Comparator.comparingInt(ShippingWarehouseService.BatchCoverage::seq)).toList()) {
             Map<UUID, Integer> here = coming.getOrDefault(covered.seq(), Map.of());
-            Map<UUID, Integer> lines = lacking.computeIfAbsent(covered.seq(), seq -> new LinkedHashMap<>());
+            Map<UUID, LineShortage> lines = perSeq.computeIfAbsent(covered.seq(), seq -> new LinkedHashMap<>());
             for (ShippingWarehouseService.LineCoverage line : covered.lines()) {
                 int arriving = carried.getOrDefault(line.lineId(), 0) + here.getOrDefault(line.lineId(), 0);
                 carried.put(line.lineId(), Math.max(0, arriving - line.shortCartons()));
-                lines.merge(line.lineId(), Math.max(0, line.shortCartons() - arriving), Integer::sum);
+                // One entry per order line: uk_delivery_batch_line.
+                lines.put(line.lineId(), new LineShortage(line.cartons(), line.heldCartons(),
+                        Math.min(arriving, line.shortCartons()), Math.max(0, line.shortCartons() - arriving)));
             }
         }
-        return lacking;
+        return perSeq;
     }
 
     private Map<UUID, Integer> lacking(Locked locked) {
@@ -508,10 +700,19 @@ public class ProductionOrderService {
                     order.status()));
         }
         if (order.shippingWarehouseId() == null) {
-            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_ALLOWED, ("Order %s has no shipping warehouse: "
-                    + "choose it and hold its stock first - production makes only what is missing there")
-                    .formatted(order.orderNumber()));
+            throw awaitingShippingWarehouse(order);
         }
+    }
+
+    /**
+     * Flow audit L6: production delivers to the order's shipping warehouse (17 §4.3 step 6), so a production order waits
+     * for Sales to choose it - a refusal of its own, which says whom the coordinator waits for.
+     */
+    private static BusinessException awaitingShippingWarehouse(Order order) {
+        return new BusinessException(ErrorCode.PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE, ("Order %s has no shipping "
+                + "warehouse: Sales choose it and its stock is held first - production makes only what is missing there")
+                .formatted(order.orderNumber())).localized("refusal.productionOrder.awaitingShippingWarehouse",
+                order.orderNumber().value());
     }
 
     private Producer activeProducer(UUID producerId) {
@@ -590,13 +791,20 @@ public class ProductionOrderService {
         return shortage == null ? new LinkedHashMap<>() : shortage.lackingByBatch();
     }
 
-    /** An order of a contract, its live schedule, and per batch (by id) the cartons each line still lacks. */
-    public record Shortage(Order order, List<DeliveryBatch> schedule, Map<UUID, Map<UUID, Integer>> lackingByBatch) {
+    /**
+     * An order of a contract, its live schedule, and per batch (by id) the cartons each line still lacks; with how each
+     * line's shortage was counted ({@code linesByBatch}) and each batch's window in force (17 BR-28), the one the
+     * production schedule shows and filters on.
+     */
+    public record Shortage(Order order, List<DeliveryBatch> schedule, Map<UUID, Map<UUID, Integer>> lackingByBatch,
+                           Map<UUID, Map<UUID, LineShortage>> linesByBatch,
+                           Map<UUID, DeliveryBatchRecords.Window> windows) {
     }
 
     /**
-     * {@link #lackingByBatch} with the order and schedule it was counted from, so a caller listing many orders (the
-     * production schedule) reads each once. Null for an order that is gone or has no live contract.
+     * {@link #lackingByBatch} with the order and schedule it was counted from: one order's shortage, for drawing up and
+     * the delay alerts; a caller listing many orders (the production schedule) uses {@link #shortages}. Null for an
+     * order that is gone or has no live contract.
      */
     @Transactional(readOnly = true)
     public Shortage shortage(UUID salesOrderId) {
@@ -605,12 +813,53 @@ public class ProductionOrderService {
         if (order == null || contract == null || !order.paidByContract()) {
             return null;
         }
-        Map<Integer, Map<UUID, Integer>> perSeq = lackingPerBatch(order, contract.schedule(), null);
+        return shortageOf(order, contract, breakdown(order, contract.schedule(), null));
+    }
+
+    /**
+     * {@link #shortage} of several orders in a fixed number of statements whatever their number (#525: the production
+     * schedule counted up to 200 candidates one by one): the orders, their live contracts, their production orders and
+     * their coverage are each read once for all, then every order is counted as {@link #shortage} counts one. An order
+     * that is gone or has no live contract is absent.
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, Shortage> shortages(Collection<UUID> salesOrderIds) {
+        if (salesOrderIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, SalesContract> live = contracts.findLiveByOrderIds(salesOrderIds);
+        List<Order> counted = orders.findAllForReading(live.keySet()).stream().filter(Order::paidByContract).toList();
+        List<UUID> ids = counted.stream().map(o -> o.id().value()).toList();
+        Map<UUID, List<ProductionOrder>> production = productionOrders.ofSalesOrders(ids);
+        Map<UUID, ShippingWarehouseService.Coverage> coverages = shippingWarehouses.coverages(counted, live);
+        Map<UUID, Shortage> shortages = new HashMap<>();
+        for (Order order : counted) {
+            UUID id = order.id().value();
+            SalesContract contract = live.get(id);
+            shortages.put(id, shortageOf(order, contract, breakdown(contract.schedule(), null,
+                    production.getOrDefault(id, List.of()), coverages.get(id))));
+        }
+        return shortages;
+    }
+
+    private static Shortage shortageOf(Order order, SalesContract contract, Breakdown breakdown) {
+        Map<Integer, ShippingWarehouseService.BatchCoverage> coverageOf = new HashMap<>();
+        breakdown.coverage().batches().forEach(covered -> coverageOf.put(covered.seq(), covered));
         Map<UUID, Map<UUID, Integer>> lacking = new LinkedHashMap<>();
+        Map<UUID, Map<UUID, LineShortage>> lines = new LinkedHashMap<>();
+        Map<UUID, DeliveryBatchRecords.Window> windows = new HashMap<>();
         for (DeliveryBatch batch : contract.schedule().stream().sorted(Comparator.comparingInt(DeliveryBatch::seq))
                 .toList()) {
-            lacking.put(batch.id(), perSeq.getOrDefault(batch.seq(), new LinkedHashMap<>()));
+            Map<UUID, LineShortage> counted = breakdown.perSeq().getOrDefault(batch.seq(), new LinkedHashMap<>());
+            Map<UUID, Integer> cartons = new LinkedHashMap<>();
+            counted.forEach((lineId, line) -> cartons.put(lineId, line.lacking()));
+            lacking.put(batch.id(), cartons);
+            lines.put(batch.id(), counted);
+            ShippingWarehouseService.BatchCoverage covered = coverageOf.get(batch.seq());
+            // The coverage read each window in force already; a batch it does not list keeps the signed one.
+            windows.put(batch.id(), covered == null ? new DeliveryBatchRecords.Window(batch.windowStart(),
+                    batch.windowEnd()) : new DeliveryBatchRecords.Window(covered.windowStart(), covered.windowEnd()));
         }
-        return new Shortage(order, contract.schedule(), lacking);
+        return new Shortage(order, contract.schedule(), lacking, lines, windows);
     }
 }

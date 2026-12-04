@@ -21,31 +21,58 @@ public interface LoadPlans {
 
     /**
      * A parcel as planning shows it: sizes in whole mm (measured cm rounded up), its place ({@code vehicleSeq}) or why
-     * it has none ({@code unplacedReason}). {@code partName} is its SKU.
+     * it has none ({@code unplacedReason}). {@code partName} is its SKU, {@code orderLineId} the order line it holds
+     * (null when it holds none or several): the line the dispatcher ticks as filler cargo (RTM-LPGROUP). {@code fill}:
+     * filler cargo of a PRIORITY_FILL plan. {@code productName}: what the SKU(s) of {@code partName} are called (the
+     * variant name, joined by " + " as the SKUs are); null when the parcel holds no order line or a name is unknown.
+     * {@code lpn}: the carton's LPN (kltn-docs 08 BR-02), the code the screens and the loading sheet show first;
+     * {@code labelCode} stays as the small secondary code (null if none).
      */
     record ParcelView(UUID packageId, String labelCode, UUID shipmentId, String shipmentCode, String partName,
                       int lengthMm, int widthMm, int heightMm, BigDecimal weightKg, boolean rotatable,
-                      Integer vehicleSeq, String unplacedReason) { }
+                      Integer vehicleSeq, String unplacedReason, UUID orderLineId, boolean fill,
+                      String productName, String lpn) { }
 
     /**
      * A full-truckload shipment waiting for dispatch with the parcels no live plan holds (LP-5: chosen whole).
      * {@code packagesInOtherPlans} counts its parcels another plan holds (only after a plan left some behind).
-     * {@code sourceType} is always ORDER: transfers between warehouses were removed.
+     * {@code sourceType} is always ORDER: transfers between warehouses were removed. {@code customerName} is the
+     * customer's registered name and {@code deliveryProvinceName} the province of the order's delivery address, so a
+     * dispatcher tells the shipments apart without opening each order; both are what the delivery note of the same
+     * shipment already shows, and null when the order or its address is not known. {@code ridesWithShipmentIds} (WF-05
+     * redelivery review round 2 N2): the shipments this one must leave with - returned goods riding with the next batch
+     * and that batch's own shipments - in the same plan, a rider on a vehicle carrying the batch; empty when none.
+     * {@code customerId}, {@code deliveryKey} and {@code deliveryAddressLine} (VC-13, HOP-DONG-API §1.11, F11): whose
+     * goods and to which address; with consolidation off a plan takes one key only, so the form greys out the other
+     * keys once one is picked, comparing the very string the backend compares. Null when the order or its address is
+     * not known.
      */
     record CandidateShipment(UUID shipmentId, String code, UUID orderId, String orderNumber,
                              boolean allowPartialShipment, Instant readyAt, int packageCount, int packagesInOtherPlans,
-                             BigDecimal weightKg, long volumeMm3, List<ParcelView> packages, String sourceType) { }
+                             BigDecimal weightKg, long volumeMm3, List<ParcelView> packages, String sourceType,
+                             String customerName, String deliveryProvinceName, List<UUID> ridesWithShipmentIds,
+                             UUID customerId, String deliveryKey, String deliveryAddressLine) { }
 
-    /** {@code shipmentCount}: the shipments of the plan; {@code sourceType} is always ORDER. */
+    /**
+     * {@code shipmentCount}: the shipments of the plan; {@code sourceType} is always ORDER. {@code warehouseCode} and
+     * {@code warehouseName} name {@code warehouseId}, so the list needs neither the warehouse list nor
+     * {@code warehouse-warehouses:READ}; null only if the warehouse is unknown.
+     */
     record PlanRow(UUID loadPlanId, String code, UUID warehouseId, String status, String selectionMode,
                    int shipmentCount, int packageCount, int vehicleCount, int unplacedCount, Instant createdAt,
-                   Instant calculatedAt, Instant confirmedAt, long version, String sourceType) { }
+                   Instant calculatedAt, Instant confirmedAt, long version, String sourceType, String warehouseCode,
+                   String warehouseName) { }
 
     record VehicleTypeChoice(UUID vehicleTypeId, String code, String name, String kind, int availableCount,
                              String status) { }
 
+    /**
+     * {@code ridesWithShipmentIds} (WF-05 redelivery review round 2 N2): the shipments this one must leave with -
+     * returned goods riding with the next batch and that batch's own shipments - in the same plan, a rider on a vehicle
+     * carrying the batch; empty when none.
+     */
     record ShipmentInPlan(UUID shipmentId, String code, UUID orderId, String orderNumber,
-                          boolean allowPartialShipment, int packageCount) { }
+                          boolean allowPartialShipment, int packageCount, List<UUID> ridesWithShipmentIds) { }
 
     /** The dispatch load a confirmed vehicle became (PLANNED until PR E books it). */
     record LoadRef(UUID loadId, String code, String status) { }
@@ -55,11 +82,16 @@ public interface LoadPlans {
                           long usedVolumeMm3, BigDecimal usedWeightKg, BigDecimal volumeFillPct,
                           BigDecimal weightFillPct, LoadRef load, boolean needsRecalculation) { }
 
-    record Acknowledgement(Instant at, UUID by, String note) { }
+    /** {@code byName}: the display name of {@code by}, who accepted the unplaced parcels; null if unknown. */
+    record Acknowledgement(Instant at, UUID by, String note, String byName) { }
 
     /**
      * {@code controlledCancelled}: the plan, or a vehicle of it, was once called off under control (SCRUM-474
      * UNLOAD-REOPEN): it counts as "loading started" for good - neither reopened nor cancelled the plain way.
+     * {@code warehouseCode} and {@code warehouseName} name {@code warehouseId} (null only if the warehouse is unknown).
+     * A plan has no destination warehouse: transfers between warehouses were removed by the rescope.
+     * {@code consolidationAllowed} (VC-13): the consolidation switch as it stood when the plan was created; false, the
+     * plan carries one customer's goods to one address.
      */
     record PlanDetail(UUID loadPlanId, String code, UUID warehouseId, String sourceType, String selectionMode,
                       String status, String note, List<VehicleTypeChoice> vehicleTypes,
@@ -68,7 +100,8 @@ public interface LoadPlans {
                       Instant calculatedAt, Map<String, Object> solverMeta, Instant confirmedAt, Instant reopenedAt,
                       String reopenReason, Instant dispatchedAt, Instant cancelledAt, String cancelReason,
                       Instant createdAt, long version, String cancelReasonCode,
-                      List<PendingUnload> pendingUnloads, boolean controlledCancelled) { }
+                      List<PendingUnload> pendingUnloads, boolean controlledCancelled, String warehouseCode,
+                      String warehouseName, boolean consolidationAllowed) { }
 
     /**
      * A parcel still to be scanned off a vehicle of this plan that was called off after loading started (SCRUM-474
@@ -139,18 +172,34 @@ public interface LoadPlans {
     // ---- commands --------------------------------------------------------------------------------------------------
 
     /**
-     * @param sourceType      ORDER, the default and the only value: transfers between warehouses were removed
+     * @param sourceType       ORDER, the default and the only value: transfers between warehouses were removed
+     * @param fillOrderLineIds the order lines ticked as filler cargo ("hàng chèn"; PRIORITY_FILL only, RTM-LPGROUP);
+     *                         null or empty: all main cargo
      */
     record CreatePlan(UUID requestId, UUID warehouseId, List<UUID> shipmentIds, List<UUID> vehicleTypeIds,
-                      String selectionMode, String note, String sourceType) {
+                      String selectionMode, String note, String sourceType, List<UUID> fillOrderLineIds) {
+
+        public CreatePlan(UUID requestId, UUID warehouseId, List<UUID> shipmentIds, List<UUID> vehicleTypeIds,
+                          String selectionMode, String note, String sourceType) {
+            this(requestId, warehouseId, shipmentIds, vehicleTypeIds, selectionMode, note, sourceType, null);
+        }
 
         public CreatePlan(UUID requestId, UUID warehouseId, List<UUID> shipmentIds, List<UUID> vehicleTypeIds,
                           String selectionMode, String note) {
-            this(requestId, warehouseId, shipmentIds, vehicleTypeIds, selectionMode, note, null);
+            this(requestId, warehouseId, shipmentIds, vehicleTypeIds, selectionMode, note, null, null);
         }
     }
 
-    record Inputs(Long expectedVersion, List<UUID> shipmentIds, List<UUID> vehicleTypeIds, String selectionMode) {
+    /**
+     * @param fillOrderLineIds the order lines ticked as filler cargo (PRIORITY_FILL only); null keeps the plan's choice
+     *                         (none under another mode)
+     */
+    record Inputs(Long expectedVersion, List<UUID> shipmentIds, List<UUID> vehicleTypeIds, String selectionMode,
+                  List<UUID> fillOrderLineIds) {
+
+        public Inputs(Long expectedVersion, List<UUID> shipmentIds, List<UUID> vehicleTypeIds, String selectionMode) {
+            this(expectedVersion, shipmentIds, vehicleTypeIds, selectionMode, null);
+        }
     }
 
     /**
@@ -165,7 +214,11 @@ public interface LoadPlans {
 
     // ---- operations ------------------------------------------------------------------------------------------------
 
-    /** Full-truckload shipments of the warehouse waiting for dispatch, with the parcels free to plan. */
+    /**
+     * Full-truckload shipments of the warehouse waiting for dispatch, with the parcels free to plan. With
+     * {@code loadPlanId} naming a plan created while consolidation was off that already holds shipments, only the
+     * shipments of that plan's delivery key (VC-13).
+     */
     default List<CandidateShipment> candidates(UUID warehouseId, UUID loadPlanId) {
         return candidates(warehouseId, loadPlanId, null);
     }
@@ -173,17 +226,42 @@ public interface LoadPlans {
     /** As {@link #candidates(UUID, UUID)}; {@code sourceType} may only be ORDER (or absent). */
     List<CandidateShipment> candidates(UUID warehouseId, UUID loadPlanId, String sourceType);
 
-    /** A new DRAFT plan, idempotent by {@code requestId}; shipments and vehicle types may be given at once. */
+    /**
+     * A new DRAFT plan, idempotent by {@code requestId}; shipments and vehicle types may be given at once. The plan
+     * keeps the consolidation switch as it stands now (VC-13).
+     *
+     * @throws com.stockflow.common.error.BusinessException 409 {@code LOAD_PLAN_CONSOLIDATION_OFF} for shipments of
+     *         several customers or addresses while consolidation is off
+     */
     PlanDetail create(CreatePlan request, CurrentUser actor);
 
     PageResponse<PlanRow> list(UUID warehouseId, String status, String search, int page, int size);
 
     PlanDetail get(UUID loadPlanId);
 
-    /** The shipments (whole), vehicle types and mode; from PLANNED back to DRAFT (09 §5). */
+    /**
+     * The shipments (whole), vehicle types and mode; from PLANNED back to DRAFT (09 §5), dropping the layout at once.
+     * 409 {@code LOAD_PLAN_CONSOLIDATION_OFF} for shipments of several customers or addresses in a plan created while
+     * consolidation was off. The web does not call it on a plan that has vehicles: it shows the change as a preview
+     * first ({@link #previewCalculation} with inputs, XEP-THU); this stays for a plan with none and for other clients.
+     */
     PlanDetail setInputs(UUID loadPlanId, Inputs inputs, CurrentUser actor);
 
-    /** Runs the planner over the whole plan and stores the result: PLANNED. */
+    /**
+     * Takes one whole shipment out of a PLANNED plan (09 §4.2 step 9; RTM 09A-158): its parcels go back to the dispatch
+     * area and only the vehicles that carried them change - left empty, a vehicle leaves the plan; otherwise it waits
+     * to be recalculated ({@code needsRecalculation}). The plan stays PLANNED. A confirmed plan is reopened first.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code INVALID_LOAD_PLAN_TRANSITION} when not PLANNED;
+     *         {@code LOAD_PLAN_SHIPMENT_NOT_IN_PLAN}; {@code OPTIMISTIC_LOCK}
+     */
+    PlanDetail removeShipment(UUID loadPlanId, UUID shipmentId, Long expectedVersion, CurrentUser actor);
+
+    /**
+     * Runs the planner over the whole plan and stores the result at once: PLANNED, replacing the stored layout and any
+     * manual edit. The web calls it for a plan with no vehicle yet; once the plan has vehicles it shows the result as a
+     * preview first and stores it only on the dispatcher's word ({@link #previewCalculation}, XEP-THU).
+     */
     PlanDetail calculate(UUID loadPlanId, Long expectedVersion, CurrentUser actor);
 
     /** The vehicle as the 3D viewer's {@link Layout} (FE #71), built by {@code Layouts.of} as the estimate's are. */
@@ -194,9 +272,61 @@ public interface LoadPlans {
     /** A manual edit of the whole plan, all or nothing (BR-11): 422 PLACEMENT_RULE_VIOLATION. */
     PlanDetail editPlacements(UUID loadPlanId, PlacementEdit edit, CurrentUser actor);
 
-    /** Re-solves one vehicle with its parcels and, optionally, parcels taken from the tray. */
+    /**
+     * Re-solves one vehicle with its parcels and, optionally, parcels taken from the tray, and stores it at once,
+     * replacing that vehicle's layout. The web shows it as a preview first ({@link #previewVehicle}, XEP-THU).
+     */
     PlanDetail recalculateVehicle(UUID loadPlanId, int seq, Long expectedVersion, List<UUID> addPackageIds,
                                   CurrentUser actor);
+
+    // ---- previews: "tính thử rồi mới lưu" (XEP-THU, owner decision 04/12/2026) ----------------------------------------
+
+    /**
+     * A calculation shown before it is stored. {@code plan} is the plan as it would be saved - {@code version} is
+     * {@code baseVersion}, the vehicles carry throwaway ids and {@code load} is null; it is never stored as such - and
+     * {@code layouts} is every vehicle of that plan for the 3D viewer. {@code kind} is {@code PLAN},
+     * {@code PLAN_WITH_INPUTS} or {@code VEHICLE}; {@code vehicleSeq} is set for the last only.
+     */
+    record Preview(UUID previewId, String kind, Integer vehicleSeq, long baseVersion, Instant expiresAt,
+                   PlanDetail plan, List<Layout> layouts) { }
+
+    /**
+     * What accepting a preview stored: the plan as it is now and what the preview was ({@code kind},
+     * {@code vehicleSeq}), so the audit entry can say it. The web answers {@code plan} alone.
+     */
+    record AcceptedPreview(PlanDetail plan, String kind, Integer vehicleSeq) { }
+
+    /**
+     * The planner over the whole plan, shown and not stored (DRAFT or PLANNED). {@code inputsOrNull} changes the
+     * shipments, vehicle types and mode together with the layout - {@code PLAN_WITH_INPUTS} - and is checked exactly as
+     * {@link #setInputs} checks it; none: {@code PLAN}. Neither changes the plan, a parcel or a carton's measures: the
+     * plan stays as it is until {@link #acceptPreview}. One live preview per plan and creator.
+     *
+     * @throws com.stockflow.common.error.BusinessException the refusals of {@link #calculate} and, with inputs, of
+     *         {@link #setInputs}; {@code OPTIMISTIC_LOCK} when the plan moved, also during the search
+     */
+    Preview previewCalculation(UUID loadPlanId, Long expectedVersion, Inputs inputsOrNull, CurrentUser actor);
+
+    /**
+     * One vehicle of a PLANNED plan solved again with its parcels and, optionally, parcels from the tray, shown and not
+     * stored; {@code plan} and {@code layouts} are the whole plan with that vehicle replaced. The refusals of
+     * {@link #recalculateVehicle}.
+     */
+    Preview previewVehicle(UUID loadPlanId, int seq, Long expectedVersion, List<UUID> addPackageIds, CurrentUser actor);
+
+    /**
+     * Stores the preview's own result, as the direct calculation would have, in one transaction: only by its creator,
+     * only on the version it was calculated on. The plan after it is the preview's {@code plan}, saved.
+     *
+     * @throws com.stockflow.common.error.BusinessException 404 {@code LOAD_PLAN_PREVIEW_NOT_FOUND} (missing, another
+     *         plan's or user's, expired, or already accepted); 409 {@code OPTIMISTIC_LOCK} (not the plan's version),
+     *         {@code LOAD_PLAN_PREVIEW_STALE} (the plan is not what was calculated), and for a preview with inputs the
+     *         refusals of {@link #setInputs}
+     */
+    AcceptedPreview acceptPreview(UUID loadPlanId, UUID previewId, Long expectedVersion, CurrentUser actor);
+
+    /** Drops the caller's own preview of the plan; any other id, user or plan is a silent no-op. */
+    void discardPreview(UUID loadPlanId, UUID previewId, CurrentUser actor);
 
     /** BR-13; LP-4: 409 ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED when an order that may not ship in parts would. */
     PlanDetail acknowledgeUnplaced(UUID loadPlanId, Long expectedVersion, String note, CurrentUser actor);

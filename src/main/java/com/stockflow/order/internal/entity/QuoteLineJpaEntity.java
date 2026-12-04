@@ -11,6 +11,8 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OrderBy;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -100,6 +102,19 @@ public class QuoteLineJpaEntity {
     @Column(name = "accepted_unit_price", precision = 19, scale = 4)
     private BigDecimal acceptedUnitPrice;
 
+    /** Migration ordering_quote_line_batches_and_surcharge (VC-10): the line's cartons per planned delivery batch ({@code ck_quote_line_batch_cartons}). */
+    @JdbcTypeCode(SqlTypes.ARRAY)
+    @Column(name = "batch_cartons", columnDefinition = "integer[]")
+    private Integer[] batchCartons;
+
+    /** Migration ordering_quote_line_batches_and_surcharge (VC-2): the shipping surcharge per carton, whole VND. */
+    @Column(name = "shipping_surcharge_per_carton", precision = 19, scale = 4)
+    private BigDecimal shippingSurchargePerCarton;
+
+    /** Migration ordering_quote_line_batches_and_surcharge (VC-11): the budget of one carton as the revision was sent. */
+    @Column(name = "freight_budget_per_carton", precision = 19, scale = 4)
+    private BigDecimal freightBudgetPerCarton;
+
     @ElementCollection(fetch = FetchType.LAZY)
     @CollectionTable(name = "quote_price_tier", schema = "ordering",
             joinColumns = @JoinColumn(name = "quote_line_id"))
@@ -138,6 +153,59 @@ public class QuoteLineJpaEntity {
         this.acceptedUnitPrice = acceptedUnitPrice;
     }
 
+    /**
+     * The shipping of a carton line (VC-2, VC-10, VC-11). The array is rewritten only when it changed, so saving the
+     * quote for another reason does not touch the column.
+     */
+    /** Flow audit 2026-12-03 §6: on a supplement, what the line does to the order; all null on a standard quote. */
+    @Column(name = "line_role", length = 8)
+    private String lineRole;
+
+    @Column(name = "amends_order_line_id")
+    private UUID amendsOrderLineId;
+
+    @Column(name = "cartons_before")
+    private Integer cartonsBefore;
+
+    @Column(name = "unit_price_before", precision = 19, scale = 4)
+    private BigDecimal unitPriceBefore;
+
+    public void applyAmendment(String role, UUID orderLineId, Integer cartonsBefore, BigDecimal unitPriceBefore) {
+        this.lineRole = role;
+        this.amendsOrderLineId = orderLineId;
+        this.cartonsBefore = cartonsBefore;
+        this.unitPriceBefore = unitPriceBefore;
+    }
+
+    public String getLineRole() { return lineRole; }
+    public UUID getAmendsOrderLineId() { return amendsOrderLineId; }
+    public Integer getCartonsBefore() { return cartonsBefore; }
+    public BigDecimal getUnitPriceBefore() { return unitPriceBefore; }
+
+    /** Pricing plan 2026-12-03 section 4: a surcharge per carton and the reason the customer reads; both null for none. */
+    @Column(name = "carton_surcharge_per_carton", precision = 19, scale = 4)
+    private BigDecimal cartonSurchargePerCarton;
+    @Column(name = "carton_surcharge_reason", length = 200)
+    private String cartonSurchargeReason;
+
+    public BigDecimal getCartonSurchargePerCarton() { return cartonSurchargePerCarton; }
+    public String getCartonSurchargeReason() { return cartonSurchargeReason; }
+
+    public void applyCartonSurcharge(BigDecimal perCarton, String reason) {
+        this.cartonSurchargePerCarton = perCarton;
+        this.cartonSurchargeReason = reason;
+    }
+
+    public void applyShipping(List<Integer> batchCartons, BigDecimal shippingSurchargePerCarton,
+                              BigDecimal freightBudgetPerCarton) {
+        Integer[] next = batchCartons == null ? null : batchCartons.toArray(Integer[]::new);
+        if (!java.util.Arrays.equals(next, this.batchCartons)) {
+            this.batchCartons = next;
+        }
+        this.shippingSurchargePerCarton = shippingSurchargePerCarton;
+        this.freightBudgetPerCarton = freightBudgetPerCarton;
+    }
+
     /** A line drafted before 4B-2, written back as it was: a blank, a design, units. */
     public void applyLegacy(int lineNo, String blankSku, UUID designSnapshotId, String printSpec, int quantity,
                             List<Tier> tiers, Integer acceptedQuantity, BigDecimal acceptedUnitPrice) {
@@ -149,6 +217,11 @@ public class QuoteLineJpaEntity {
         this.acceptedQuantity = acceptedQuantity;
         this.taxClass = null;
         this.taxRate = null;
+        this.batchCartons = null;
+        this.shippingSurchargePerCarton = null;
+        this.freightBudgetPerCarton = null;
+        this.cartonSurchargePerCarton = null;
+        this.cartonSurchargeReason = null;
         this.sku = null;
         this.uomConversionId = null;
         this.unitsPerCarton = null;
@@ -187,4 +260,7 @@ public class QuoteLineJpaEntity {
     public Integer getAcceptedQuantity() { return acceptedQuantity; }
     public BigDecimal getAcceptedUnitPrice() { return acceptedUnitPrice; }
     public List<Tier> getTiers() { return tiers; }
+    public List<Integer> getBatchCartons() { return batchCartons == null ? null : List.of(batchCartons); }
+    public BigDecimal getShippingSurchargePerCarton() { return shippingSurchargePerCarton; }
+    public BigDecimal getFreightBudgetPerCarton() { return freightBudgetPerCarton; }
 }

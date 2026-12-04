@@ -72,13 +72,10 @@ class CustomerDesignController {
     record VersionRequest(@PositiveOrZero long version) {
     }
 
-    /** A submission, and the quote request it carries if any ("Gửi duyệt và yêu cầu báo giá", kltn-docs 12 §4.8). */
-    record SubmitRequest(@PositiveOrZero long version, @Valid DesignQuoteRequestController.QuoteRequestBody quoteRequest) {
-    }
-
     @PostMapping("/mine")
-    @Operation(summary = "Start a design on a variant's template, in one of the caller's projects if named; the "
-            + "customer and owner are the caller")
+    @Operation(summary = "Start a design on a variant's template, in the caller's open project named (with room) or "
+            + "else in the customer's default project, made if needed (kltn-docs 12 BR-23.2); the customer and owner "
+            + "are the caller")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.CREATE)
     public ResponseEntity<ApiResponse<DesignDraftResponse>> start(@Valid @RequestBody StartRequest request,
                                                                   @AuthenticatedUser CurrentUser user) {
@@ -128,23 +125,6 @@ class CustomerDesignController {
     }
 
     /**
-     * Submits the draft for review (kltn-docs 12 §4.3): 422 {@code DESIGN_PREFLIGHT_FAILED} with the findings when the
-     * layout fails the print checks, 409 {@code DESIGN_FILES_OUTDATED} when the submitted files are not rendered from
-     * the current layout. A {@code quoteRequest} in the body is asked once the design is submitted - or, with a request
-     * still open on a design returned after it, that request now asks this (B40) - and refuses the submission first when
-     * it cannot be asked: 400 for its fields, 409 {@code CUSTOMER_NOT_ACTIVE}. 404 for anyone but the owner.
-     */
-    @PostMapping("/{id}/technical-review-requests")
-    @Operation(summary = "Submit the draft for review, with a quote request if any: preflight, then the Sales "
-            + "Manager's queue")
-    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
-    public ApiResponse<DesignDraftResponse> submit(@PathVariable UUID id, @Valid @RequestBody SubmitRequest request,
-                                                   @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(drafts.toResponse(submissions.submit(id, actor(user), request.version(),
-                request.quoteRequest() == null ? null : request.quoteRequest().input())));
-    }
-
-    /**
      * A submission the studio's own preflight refused before sending it (kltn-docs 12 §5.3): one {@code PREFLIGHT_FAILED}
      * row in the draft's history, notes built from each finding's rule, surface and element; the design and its version
      * do not change. The browser's word is not trusted beyond that: its owner only, a draft only, the version it read,
@@ -177,12 +157,14 @@ class CustomerDesignController {
 
     /**
      * Clones the design onto another variant of its product (FE request 2026-11-13 E-3): {@code {variantSku,
-     * document}}, the layout already fitted to the target's print areas. The body is taken as text, as a layout save's
+     * document, projectId?}}, the layout already fitted to the target's print areas, into the project named or else the
+     * source's (BR-23.3). {@code notInProject} stays in the answer for the clients that read it and is always null now:
+     * a clone is written into a project or not at all. The body is taken as text, as a layout save's
      * is, and capped before it is read ({@code stockflow.web.body-limits}). The {@code Idempotency-Key} is required: the
      * idempotency filter answers a retry with the first response, so a lost answer never makes a second clone.
      */
     @PostMapping(path = "/{id}/clones", consumes = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "Clone the design onto another variant of its product: {variantSku, document}; "
+    @Operation(summary = "Clone the design onto another variant of its product: {variantSku, document, projectId?}; "
             + "Idempotency-Key required")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.CREATE)
     public ResponseEntity<ApiResponse<DesignCloneResponse>> cloneDesign(@PathVariable UUID id,
@@ -191,7 +173,7 @@ class CustomerDesignController {
         // Required, but checked by the service after the owner check: a stranger learns nothing from a 400.
         var clone = service.cloneDesign(id, actor(user), requestKey, body);
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(
-                new DesignCloneResponse(drafts.toResponse(clone.design()), clone.notInProject())));
+                new DesignCloneResponse(drafts.toResponse(clone), null)));
     }
 
     private static UUID actor(CurrentUser user) {

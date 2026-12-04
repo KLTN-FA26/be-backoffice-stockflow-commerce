@@ -16,13 +16,25 @@ import java.util.UUID;
 public record InstallmentResponse(UUID installmentId, UUID contractId,
                                   @Schema(example = "HD-20261108-000007-1") String contractNumber,
                                   UUID orderId, @Schema(example = "SO-20261108-000007") String orderNumber,
-                                  UUID customerId, int seq, @Schema(example = "Đặt cọc") String name,
+                                  UUID customerId,
+                                  @Schema(description = "The customer's registered name, so staff who read the "
+                                          + "installment see whose it is without the customer profile; null when the "
+                                          + "customer record is gone")
+                                  String customerName,
+                                  @Schema(description = "The code the customer is known by (tax code, or KH + 8 "
+                                          + "characters of the id); null when the customer record is gone",
+                                          example = "0312345678")
+                                  String customerCode,
+                                  int seq, @Schema(example = "Thanh toán trước khi ký") String name,
                                   @Schema(description = "CANCELLATION_FEE: the part of a cancellation fee the "
                                           + "money collected did not cover (15 §4.6 step 18), paid like an installment. "
-                                          + "FAILED_TRIP_FEE: the trip of a delivery the customer refused or "
-                                          + "misaddressed, charged when it is delivered again",
+                                          + "ADDRESS_CHANGE_FEE: the shipping surcharge agreed when the delivery "
+                                          + "address changed after signing, with its VAT, due at once; a whole "
+                                          + "cancellation cancels what is unpaid of it. "
+                                          + "FAILED_TRIP_FEE: the redelivery fee with its VAT, opened when goods "
+                                          + "that came back are handed over again, due at once",
                                           allowableValues = {"ON_SIGNING", "BEFORE_DELIVERY", "AFTER_DELIVERY",
-                                                  "CANCELLATION_FEE", "FAILED_TRIP_FEE"})
+                                                  "CANCELLATION_FEE", "FAILED_TRIP_FEE", "ADDRESS_CHANGE_FEE"})
                                   String milestone,
                                   @Schema(description = "The delivery batch it is tied to (17 §4.5); null when none")
                                   Integer deliveryBatchSeq,
@@ -47,7 +59,35 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
                                   @Schema(description = "What the customer writes in the transfer: contract number + "
                                           + "installment (15 §4.2 step 5)", example = "HD-20261108-000007-1 DOT1")
                                   String transferReference,
-                                  List<Receipt> receipts) {
+                                  List<Receipt> receipts,
+                                  @Schema(description = "R5-12: days past dueDate it is still owing, today in the "
+                                          + "business calendar; 0 when not overdue")
+                                  int daysOverdue,
+                                  @Schema(description = "The delivery batch it is tied to (17 §4.5); null when none")
+                                  UUID deliveryBatchId,
+                                  @Schema(description = "When the batch it is tied to was delivered in full (its last "
+                                          + "unit delivered, or closed after a delivery); null while it is not, and "
+                                          + "when it is tied to none")
+                                  Instant deliveryBatchDeliveredAt,
+                                  @Schema(description = "Whether the batch it is tied to was closed (its order cancelled, "
+                                          + "its rest closed, or completed) before it was delivered in full: with "
+                                          + "deliveryBatchDeliveredAt null, nothing of it was ever delivered - read "
+                                          + "\"Đợt giao N: đã đóng\", not \"chưa giao\"; null when tied to none")
+                                  Boolean deliveryBatchClosed) {
+
+    /** Without the delivery batch's id and delivery: a reader that does not show them. */
+    public InstallmentResponse(UUID installmentId, UUID contractId, String contractNumber, UUID orderId,
+                               String orderNumber, UUID customerId, String customerName, String customerCode, int seq,
+                               String name, String milestone, Integer deliveryBatchSeq, BigDecimal amount,
+                               BigDecimal paidAmount, BigDecimal reducedAmount, BigDecimal outstanding, String currency,
+                               Integer dueDays, Instant reachedAt, LocalDate dueDate, String status, boolean overdue,
+                               Instant paidAt, Instant cancelledAt, String transferReference, List<Receipt> receipts,
+                               int daysOverdue) {
+        this(installmentId, contractId, contractNumber, orderId, orderNumber, customerId, customerName, customerCode,
+                seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount, outstanding, currency,
+                dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt, transferReference, receipts,
+                daysOverdue, null, null, null);
+    }
 
     /** A receipt with a line paying it. */
     public record Receipt(UUID receiptId, String reference, LocalDate receivedOn, BigDecimal amount,

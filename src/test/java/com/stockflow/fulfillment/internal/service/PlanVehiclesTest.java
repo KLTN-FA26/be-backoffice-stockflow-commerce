@@ -7,13 +7,11 @@ import com.stockflow.fulfillment.internal.domain.LoadPlanStatus;
 import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.ShipmentStatus;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
-import com.stockflow.fulfillment.internal.entity.DispatchLoadPackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanPackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanVehicleJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
-import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
 import com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository;
@@ -54,11 +52,9 @@ class PlanVehiclesTest {
     private final LoadPlanPackageJpaRepository planMembers = mock(LoadPlanPackageJpaRepository.class);
     private final DispatchLoadJpaRepository loads = mock(DispatchLoadJpaRepository.class);
     private final DispatchLoadShipmentJpaRepository loadMembers = mock(DispatchLoadShipmentJpaRepository.class);
-    private final DispatchLoadPackageJpaRepository loaded = mock(DispatchLoadPackageJpaRepository.class);
     private final DispatchLoadStore loadStore = mock(DispatchLoadStore.class);
     private final PlanVehicles planVehicles = new PlanVehicles(plans, planStore, vehicles, planMembers, loads,
-            loadMembers, loaded, loadStore,
-            mock(com.stockflow.fulfillment.internal.repository.CarrierBookingJpaRepository.class), mock(Waybills.class));
+            loadMembers, loadStore);
 
     private FulfillmentFixtures.LeftBehindPlan scenario;
     private LoadPlan plan;
@@ -266,7 +262,14 @@ class PlanVehiclesTest {
             Set<UUID> onSecond = ofSecond().placedHere();
             planVehicles.requireOtherVehiclesLeft(ofSecond());
 
-            assertThat(planVehicles.drop(ofSecond(), NOW)).isTrue();
+            MissedRides missedRides = mock(MissedRides.class);
+            planVehicles.missedRides(missedRides);
+            UUID by = UUID.randomUUID();
+            assertThat(planVehicles.drop(ofSecond(), NOW, by)).isTrue();
+
+            // Round 5 R5-1: a plan finished by a drop asks about missed rides, over what the vehicles that left carried.
+            verify(missedRides).afterPlanFinished(first.placements().stream().map(LoadPlan.Placed::packageId)
+                    .collect(java.util.stream.Collectors.toSet()), by, NOW);
 
             assertThat(twoVehicles.status()).isEqualTo(LoadPlanStatus.DISPATCHED);
             assertThat(twoVehicles.activeVehicles()).extracting(LoadPlan.Vehicle::id).containsExactly(first.id());
@@ -287,10 +290,15 @@ class PlanVehiclesTest {
             DispatchLoadJpaEntity theLoad = load(LoadStatus.DISPATCHED, vehicle.id());
             when(loads.findByLoadPlanVehicleIdIn(List.of(vehicle.id()))).thenReturn(List.of(theLoad));
 
-            assertThat(planVehicles.completeIfDispatched(header, plan, NOW)).isTrue();
+            MissedRides missedRides = mock(MissedRides.class);
+            planVehicles.missedRides(missedRides);
+            UUID by = UUID.randomUUID();
+
+            assertThat(planVehicles.completeIfDispatched(header, plan, NOW, by)).isTrue();
 
             assertThat(plan.status()).isEqualTo(LoadPlanStatus.DISPATCHED);
             verify(planStore).save(plan, header, NOW);
+            verify(missedRides).afterPlanFinished(scenario.placed(), by, NOW);
         }
 
         @Test
@@ -299,10 +307,14 @@ class PlanVehiclesTest {
             DispatchLoadJpaEntity theLoad = load(LoadStatus.LOADING, vehicle.id());
             when(loads.findByLoadPlanVehicleIdIn(List.of(vehicle.id()))).thenReturn(List.of(theLoad));
 
-            assertThat(planVehicles.completeIfDispatched(header, plan, NOW)).isFalse();
+            MissedRides missedRides = mock(MissedRides.class);
+            planVehicles.missedRides(missedRides);
+
+            assertThat(planVehicles.completeIfDispatched(header, plan, NOW, null)).isFalse();
 
             assertThat(plan.status()).isEqualTo(LoadPlanStatus.CONFIRMED);
             verify(planStore, never()).save(any(), any(), any());
+            verify(missedRides, never()).afterPlanFinished(any(), any(), any());
         }
 
         @Test
@@ -311,7 +323,7 @@ class PlanVehiclesTest {
             DispatchLoadJpaEntity theLoad = load(LoadStatus.CANCELLED, vehicle.id());
             when(loads.findByLoadPlanVehicleIdIn(List.of(vehicle.id()))).thenReturn(List.of(theLoad));
 
-            assertThat(planVehicles.completeIfDispatched(header, plan, NOW)).isFalse();
+            assertThat(planVehicles.completeIfDispatched(header, plan, NOW, null)).isFalse();
         }
 
         @Test
@@ -319,7 +331,7 @@ class PlanVehiclesTest {
         void onlyAConfirmedPlan() {
             plan.reopen("again", false, UUID.randomUUID(), NOW);
 
-            assertThat(planVehicles.completeIfDispatched(header, plan, NOW)).isFalse();
+            assertThat(planVehicles.completeIfDispatched(header, plan, NOW, null)).isFalse();
             verify(loads, never()).findByLoadPlanVehicleIdIn(any());
         }
 
@@ -331,15 +343,20 @@ class PlanVehiclesTest {
             DispatchLoadJpaEntity theLoad = load(LoadStatus.DISPATCHED, vehicle.id());
             when(loads.findByLoadPlanVehicleIdIn(List.of(vehicle.id()))).thenReturn(List.of(theLoad));
 
-            planVehicles.completePlansOf(Set.of(vehicle.id()), NOW);
+            MissedRides missedRides = mock(MissedRides.class);
+            planVehicles.missedRides(missedRides);
+
+            planVehicles.completePlansOf(Set.of(vehicle.id()), NOW, null);
 
             assertThat(plan.status()).isEqualTo(LoadPlanStatus.DISPATCHED);
+            // Round 5 R5-1: a plan finished by an order's cancellation (the system) asks as well.
+            verify(missedRides).afterPlanFinished(scenario.placed(), null, NOW);
         }
 
         @Test
         @DisplayName("no vehicles, no work")
         void nothingToComplete() {
-            planVehicles.completePlansOf(Set.of(), NOW);
+            planVehicles.completePlansOf(Set.of(), NOW, null);
 
             verify(plans, never()).lockById(any());
         }
@@ -410,6 +427,27 @@ class PlanVehiclesTest {
         }
 
         @Test
+        @DisplayName("on a BOOKED vehicle nothing was loaded, so the shipment simply leaves the manifest: the load stays "
+                + "booked with the rest, no parcel waits to be unloaded and no unload row is written (decision "
+                + "XUAT4-HUY-XEP 04/12/2026: no 'chờ dỡ')")
+        void aBookedVehicleLosesTheShipmentWithNothingToUnload() {
+            DispatchLoad load = openLoadWith(shipmentId);
+            UUID other = UUID.randomUUID();
+            load.addShipment(new DispatchLoad.ShipmentFacts(other, "SO-2-S1", WAREHOUSE,
+                    ShipmentStatus.READY_TO_DISPATCH, null), UUID.randomUUID(), NOW);
+            load.book(UUID.randomUUID(), "51C-1", "An", null, "WB-1", UUID.randomUUID(), NOW);
+            DispatchLoadJpaEntity row = stored(load);
+
+            planVehicles.withdraw(shipmentId, NOW);
+
+            assertThat(load.status()).isEqualTo(LoadStatus.VEHICLE_BOOKED);
+            assertThat(load.activeShipments()).containsExactly(other);
+            assertThat(load.unloads()).isEmpty();
+            assertThat(load.pendingUnloads()).isEmpty();
+            verify(loadStore).save(load, row);
+        }
+
+        @Test
         @DisplayName("an empty full truckload is called off once; again it changes nothing")
         void callOffIsOneShot() {
             DispatchLoad load = DispatchLoad.planFullTruckload(UUID.randomUUID(), "LD-0003", UUID.randomUUID(), WAREHOUSE,
@@ -420,25 +458,25 @@ class PlanVehiclesTest {
         }
 
         @Test
-        @DisplayName("a parcel of the shipment on a signed vehicle means the order's cancellation can no longer void it")
+        @DisplayName("a shipment on the manifest of a vehicle that left means the order's cancellation can no longer void it")
         void partlyGone() {
-            DispatchLoadPackageJpaEntity onBoard = new DispatchLoadPackageJpaEntity(UUID.randomUUID(),
-                    UUID.randomUUID(), UUID.randomUUID(), shipmentId);
-            when(loaded.findByShipmentIdInAndActiveTrue(List.of(shipmentId))).thenReturn(List.of(onBoard));
+            UUID onLoad = UUID.randomUUID();
+            when(loadMembers.findByShipmentIdInAndActiveTrue(List.of(shipmentId))).thenReturn(List.of(
+                    new DispatchLoadShipmentJpaEntity(UUID.randomUUID(), onLoad, shipmentId)));
             DispatchLoadJpaEntity theLoad = load(LoadStatus.DISPATCHED, null);
-            when(loads.findByIdIn(Set.of(onBoard.getLoadId()))).thenReturn(List.of(theLoad));
+            when(loads.findByIdIn(Set.of(onLoad))).thenReturn(List.of(theLoad));
 
             assertThat(planVehicles.partlyGone(shipmentId)).isTrue();
 
-            DispatchLoadJpaEntity stillLoading = load(LoadStatus.LOADING, null);
-            when(loads.findByIdIn(Set.of(onBoard.getLoadId()))).thenReturn(List.of(stillLoading));
+            DispatchLoadJpaEntity booked = load(LoadStatus.VEHICLE_BOOKED, null);
+            when(loads.findByIdIn(Set.of(onLoad))).thenReturn(List.of(booked));
             assertThat(planVehicles.partlyGone(shipmentId)).isFalse();
         }
 
         @Test
-        @DisplayName("a shipment with no parcel loaded has not gone anywhere")
+        @DisplayName("a shipment on no manifest has not gone anywhere")
         void nothingLoaded() {
-            when(loaded.findByShipmentIdInAndActiveTrue(List.of(shipmentId))).thenReturn(List.of());
+            when(loadMembers.findByShipmentIdInAndActiveTrue(List.of(shipmentId))).thenReturn(List.of());
 
             assertThat(planVehicles.partlyGone(shipmentId)).isFalse();
             verify(loads, never()).findByIdIn(any());

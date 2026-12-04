@@ -101,17 +101,22 @@ class ChatCardsIntegrationTest {
         alice = portal(people);
         bob = portal(people);
         sales = people.staff("SALES_STAFF");
+        // The draw reads a project's request under its lock (12 BR-25): the same request as the card's.
+        when(quoteRequests.lockProjectRequest(any())).thenAnswer(call -> quoteRequests.projectRequest(
+                call.getArgument(0)));
     }
 
     @Test
-    @DisplayName("TC-F13-02: a quote request card is the system's; Sales draw up a quote from it only once the design is approved")
+    @DisplayName("TC-F13-02: a quote request card is the system's; Sales draw up a quote from it only once every design "
+            + "on it is approved")
     void quoteRequestCard() throws Exception {
+        UUID project = project(alice);
         UUID design = design(alice);
         UUID requestId = Identifiers.newId();
-        when(quoteRequests.designRequest(requestId)).thenReturn(Optional.of(request(requestId, design, alice,
-                "PENDING_REVIEW", null)));
-        documentCards.designQuoteRequested(requestId);
-        documentCards.designQuoteRequested(requestId);
+        when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(oneLine(requestId, project, design,
+                alice, "PENDING_REVIEW", null)));
+        documentCards.projectQuoteRequested(requestId);
+        documentCards.projectQuoteRequested(requestId);
 
         List<Map<String, Object>> posted = jdbc.queryForList("SELECT id, conversation_id, sender_type, sender_id,"
                 + " card_state FROM chat.message WHERE card_kind = 'QUOTE_REQUEST' AND conversation_id IN"
@@ -131,8 +136,9 @@ class ChatCardsIntegrationTest {
         verify(quotes, never()).draft(any(), any());
 
         // Approved (the design module's decision): the card follows, and Sales draw up the draft from it.
-        when(quoteRequests.designRequest(requestId)).thenReturn(Optional.of(request(requestId, design, alice,
-                "APPROVED", "ACME-CUP-01")));
+        when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(oneLine(requestId, project, design,
+                alice, "APPROVED", "ACME-CUP-01")));
+        when(quoteRequests.openProjectRequestsOf(design)).thenReturn(List.of(requestId));
         documentCards.designChanged(design);
         UUID quote = quoteRow(alice);
         when(quotes.draft(any(), any())).thenReturn(quoteCard(quote, alice, "DRAFT", 1));
@@ -143,11 +149,12 @@ class ChatCardsIntegrationTest {
         assertThat(view.path("payload").path("quoteId").asText()).isEqualTo(quote.toString());
         ArgumentCaptor<QuoteCards.Draft> drafted = ArgumentCaptor.forClass(QuoteCards.Draft.class);
         verify(quotes).draft(any(), drafted.capture());
-        assertThat(drafted.getValue().requestId()).as("a retried click draws up the same quote").isEqualTo(draftId(card));
+        assertThat(drafted.getValue().requestId()).as("a retried click, or the request inbox, draws up the same quote")
+                .isEqualTo(draftId("PROJECT", requestId));
         assertThat(drafted.getValue().customerId()).isEqualTo(alice.customer());
         assertThat(drafted.getValue().lines()).containsExactly(new QuoteCards.DraftLine("ACME-CUP-01", 40));
         assertThat(drafted.getValue().requestedDeliveryDate()).isEqualTo(LocalDate.now().plusDays(30));
-        verify(quoteRequests).close(requestId, sales);
+        verify(quoteRequests).closeProject(requestId, sales);
         assertThat(log(conversation)).contains("CARD_SENT", "CARD_ACTION");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_context WHERE conversation_id = ?"
                 + " AND quote_id = ?", Long.class, conversation, quote)).as("the quote's card will land here").isEqualTo(1L);
@@ -155,6 +162,100 @@ class ChatCardsIntegrationTest {
         // The customer has no such action; nor is there an endpoint that posts this card from a person.
         cardAction(null, alice.account(), conversation, card, "{\"action\":\"CREATE_QUOTE\"}")
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_CARD_ACTION_NOT_ALLOWED"));
+    }
+
+    @Test
+    @DisplayName("AUTH-2: a supervisor who took the conversation over (CHAT-HOP-DONG D6.3) but lacks "
+            + "sales-quotes:CREATE draws up nothing from the card -> 403; the request stays open")
+    void quoteRequestCardNeedsQuoteCreate() throws Exception {
+        UUID project = project(alice);
+        UUID requestId = Identifiers.newId();
+        when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(oneLine(requestId, project,
+                design(alice), alice, "APPROVED", "ACME-CUP-01")));
+        documentCards.projectQuoteRequested(requestId);
+        Map<String, Object> posted = jdbc.queryForMap("SELECT id, conversation_id FROM chat.message WHERE"
+                + " card_kind = 'QUOTE_REQUEST' AND card_payload ->> 'requestId' = ?", requestId.toString());
+        UUID conversation = (UUID) posted.get("conversation_id");
+        claim(sales, conversation);
+        UUID manager = new StaffFixtures(jdbc, tx, entityManager).staff("SALES_MANAGER");
+        // 16 BR-12 (D6.3): a supervisor acts towards the customer once they have it - "Tiếp quản".
+        cardAction(Role.SALES_MANAGER, manager, conversation, (UUID) posted.get("id"), "{\"action\":\"CREATE_QUOTE\"}")
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
+        http.asRole(Role.SALES_MANAGER, manager, post(STAFF + "/" + conversation + "/assignment")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"agentId\":\"" + manager + "\"}"))
+                .andExpect(status().isOk());
+
+        cardAction(Role.SALES_MANAGER, manager, conversation, (UUID) posted.get("id"), "{\"action\":\"CREATE_QUOTE\"}")
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
+        verify(quotes, never()).draft(any(), any());
+        verify(quoteRequests, never()).closeProject(any(), any());
+    }
+
+    @Test
+    @DisplayName("owner decision 2026-12-01: an old card of a single design's request (scope DESIGN), still open, draws "
+            + "up nothing -> 409 DESIGN_QUOTE_REQUEST_CLOSED")
+    void anOldCardOfADesignsRequestDrawsUpNothing() throws Exception {
+        UUID conversation = openAsCustomer(alice, "Bao gia coc giay");
+        UUID card = systemCard(conversation, CardKind.QUOTE_REQUEST, "{\"scope\":\"DESIGN\",\"requestId\":\""
+                + Identifiers.newId() + "\",\"designId\":\"" + design(alice) + "\",\"requestStatus\":\"OPEN\","
+                + "\"cartons\":40}");
+        claim(sales, conversation);
+
+        cardAction(Role.SALES_STAFF, sales, conversation, card, "{\"action\":\"CREATE_QUOTE\"}")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_QUOTE_REQUEST_CLOSED"));
+        verify(quotes, never()).draft(any(), any());
+        verify(quoteRequests, never()).closeProject(any(), any());
+    }
+
+    @Test
+    @DisplayName("TC-F13-02 (14 BR-22): a project's quote request card becomes one quote of every design, and the request "
+            + "closes; a closed request is not quoted")
+    void projectQuoteRequestCard() throws Exception {
+        UUID project = project(alice);
+        UUID requestId = Identifiers.newId();
+        when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(projectRequest(requestId, project, alice,
+                "OPEN")));
+        documentCards.projectQuoteRequested(requestId);
+        Map<String, Object> posted = jdbc.queryForMap("SELECT id, conversation_id FROM chat.message WHERE card_kind ="
+                + " 'QUOTE_REQUEST' AND conversation_id IN (SELECT id FROM chat.conversation WHERE customer_id = ?)",
+                alice.customer());
+        UUID conversation = (UUID) posted.get("conversation_id");
+        UUID card = (UUID) posted.get("id");
+        claim(sales, conversation);
+
+        UUID quote = quoteRow(alice);
+        when(quotes.draft(any(), any())).thenReturn(quoteCard(quote, alice, "DRAFT", 1));
+        String acted = body(cardAction(Role.SALES_STAFF, sales, conversation, card,
+                "{\"action\":\"CREATE_QUOTE\"}").andExpect(status().isOk()));
+        JsonNode view = json.readTree(acted).path("data").path("card");
+        assertThat(view.path("state").asText()).isEqualTo("ACTED");
+        assertThat(view.path("payload").path("quoteId").asText()).isEqualTo(quote.toString());
+        assertThat(view.path("payload").path("status").asText()).as("the card says the request is answered")
+                .isEqualTo("CLOSED");
+        ArgumentCaptor<QuoteCards.Draft> drafted = ArgumentCaptor.forClass(QuoteCards.Draft.class);
+        verify(quotes).draft(any(), drafted.capture());
+        assertThat(drafted.getValue().lines()).as("one quote line per design of the project").containsExactly(
+                new QuoteCards.DraftLine("ACME-CUP-01", 40), new QuoteCards.DraftLine("ACME-CUP-02", 60));
+        verify(quoteRequests).closeProject(requestId, sales);
+
+        // Another card of a request already closed (by Sales from the request inbox): nothing is drawn up from it.
+        UUID closedId = Identifiers.newId();
+        when(quoteRequests.projectRequest(closedId)).thenReturn(Optional.of(projectRequest(closedId, project, alice,
+                "OPEN")));
+        documentCards.projectQuoteRequested(closedId);
+        Map<String, Object> other = jdbc.queryForMap("SELECT id, conversation_id FROM chat.message WHERE card_kind ="
+                + " 'QUOTE_REQUEST' AND id <> ? AND conversation_id IN (SELECT id FROM chat.conversation WHERE"
+                + " customer_id = ?)", card, alice.customer());
+        UUID secondConversation = (UUID) other.get("conversation_id");
+        if (!secondConversation.equals(conversation)) {
+            claim(sales, secondConversation);
+        }
+        when(quoteRequests.projectRequest(closedId)).thenReturn(Optional.of(projectRequest(closedId, project, alice,
+                "CLOSED")));
+        cardAction(Role.SALES_STAFF, sales, secondConversation, (UUID) other.get("id"), "{\"action\":\"CREATE_QUOTE\"}")
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_CARD_ACTION_NOT_ALLOWED"));
+        verify(quotes).draft(any(), any());
     }
 
     @Test
@@ -208,13 +309,13 @@ class ChatCardsIntegrationTest {
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_CARD_ACTION_NOT_ALLOWED"));
         cardAction(null, alice.account(), conversation, card, "{\"action\":\"REQUEST_REPRINT\"}")
                 .andExpect(status().isBadRequest());
-        when(samples.answer(alice.customer(), alice.account(), round, false, "Lech mau logo"))
+        when(samples.answer(alice.customer(), alice.account(), round, null, false, "Lech mau logo"))
                 .thenReturn(round(round, alice, "REPRINT_REQUESTED"));
         cardAction(null, alice.account(), conversation, card,
                 "{\"action\":\"REQUEST_REPRINT\",\"note\":\"Lech mau logo\"}")
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.card.state").value("ACTED"))
                 .andExpect(jsonPath("$.data.card.payload.status").value("REPRINT_REQUESTED"));
-        verify(samples, never()).answer(any(), eq(sales), any(), any(Boolean.class), any());
+        verify(samples, never()).answer(any(), eq(sales), any(), any(), any(Boolean.class), any());
     }
 
     @Test
@@ -251,6 +352,57 @@ class ChatCardsIntegrationTest {
     }
 
     @Test
+    @DisplayName("Audit round 2 C2: transfer details sent from the general conversation land in the conversation of "
+            + "the contract's project, naming the project - not in whichever conversation Sales had open")
+    void transferDetailsGoWhereTheContractsCardsGo() throws Exception {
+        UUID general = openAsCustomer(alice, "Chuyen khoan");
+        claim(sales, general);
+        UUID project = project(alice);
+        UUID order = order(alice);
+        UUID contract = contractOfProject(alice, project, order);
+        UUID installment = Identifiers.newId();
+        when(installments.transfer(installment)).thenReturn(Optional.of(new CustomerInstallments.Transfer(installment,
+                alice.customer(), contract, "HD-C2-1", order, "SO-C2", 1, "Dot 1", new BigDecimal("1000000"),
+                new BigDecimal("1000000"), "VND", LocalDate.now(), "DUE", false, "HD-C2-1 DOT1")));
+
+        JsonNode sent = json.readTree(body(perform(Role.SALES_STAFF, sales,
+                post(STAFF + "/" + general + "/cards/transfer-details").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"installmentId\":\"" + installment + "\"}")).andExpect(status().isCreated())))
+                .path("data");
+        UUID landed = UUID.fromString(sent.path("conversationId").asText());
+        assertThat(landed).as("not the general conversation Sales had open").isNotEqualTo(general);
+        assertThat(jdbc.queryForObject("SELECT project_id FROM chat.conversation WHERE id = ?", UUID.class, landed))
+                .isEqualTo(project);
+        assertThat(sent.path("card").path("payload").path("projectId").asText()).isEqualTo(project.toString());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.message WHERE conversation_id = ? AND card_kind ="
+                + " 'PAYMENT_INFO'", Long.class, general)).isZero();
+    }
+
+    /** A contract of {@code order}, placed from a quote of {@code project}: the contract's project is that quote's. */
+    private UUID contractOfProject(Portal who, UUID project, UUID order) {
+        UUID quote = Identifiers.newId();
+        UUID contract = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, revision, valid_until,
+                        version, created_at, project_id, sent_at, sent_by, responded_at, responded_by,
+                        converted_order_id, converted_at)
+                    VALUES (?, ?, ?, ?, 'CONVERTED', 1, NOW() + interval '7 days', 0, NOW(), ?, NOW(), ?, NOW(), ?, ?,
+                        NOW())""", quote, "QT-C2-" + quote.toString().substring(24), UUID.randomUUID(), who.customer(),
+                    project, sales, who.account(), order);
+            jdbc.update("""
+                    INSERT INTO ordering.sales_contract (id, contract_number, order_id, status, seller_name,
+                        seller_tax_code, seller_address, seller_representative, seller_representative_title, buyer_name,
+                        buyer_address, buyer_representative, buyer_representative_title, free_sample_rounds, sent_at,
+                        sent_by, sent_document_key, cancelled_at, cancelled_by, cancellation_reason)
+                    VALUES (?, ?, ?, 'CANCELLED', 'Seller', '0312345678', 'Addr', 'Rep', 'Director', 'Buyer', 'Addr',
+                        'Rep', 'Director', 0, NOW(), ?, 'contracts/k.pdf', NOW(), ?, 'redrawn')""",
+                    contract, "HD-C2-" + contract.toString().substring(24), order, sales, sales);
+        });
+        return contract;
+    }
+
+    @Test
     @DisplayName("16 §4.6: an order status card lands in the customer's open conversation, once per event, the newer superseding")
     void orderStatusCard() throws Exception {
         UUID conversation = openAsCustomer(alice, "Hoi giao hang");
@@ -267,6 +419,28 @@ class ChatCardsIntegrationTest {
         assertThat(rows.get(1).get("status")).isEqualTo("DELIVERED");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation WHERE customer_id = ?", Long.class,
                 alice.customer())).as("no conversation opened for it").isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("CHAT-HOP-DONG D3 (F2, F3): a card about a new document prefers the customer's general conversation to "
+            + "a newer one about another document, and landing there leaves it general")
+    void aCardPrefersTheGeneralConversation() throws Exception {
+        UUID general = openAsCustomer(alice, "Hoi chung");
+        UUID project = project(alice);
+        UUID topic = UUID.fromString(json.readTree(http.asCustomer(alice.account(), post(MINE)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"contextKind\":\"DESIGN_PROJECT\",\"contextId\":\""
+                        + project + "\",\"text\":\"Du an moi\"}")).andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data").path("id").asText());
+        jdbc.update("UPDATE chat.conversation SET last_message_at = NOW() + INTERVAL '1 minute' WHERE id = ?", topic);
+        UUID order = order(alice);
+        documentCards.shipmentChanged(shipment(order, alice, "HANDED_OVER"));
+        assertThat(jdbc.queryForObject("SELECT conversation_id FROM chat.message WHERE card_kind = 'ORDER_STATUS' AND"
+                + " card_payload->>'orderId' = ?", UUID.class, order.toString()))
+                .as("the general one, not the newer one about the project").isEqualTo(general);
+        assertThat(jdbc.queryForObject("SELECT general FROM chat.conversation WHERE id = ?", Boolean.class, general))
+                .isTrue();
+        assertThat(conversations.findOpenAbout(alice.customer(), null)).get()
+                .extracting(com.stockflow.chat.internal.domain.Conversation::id).isEqualTo(general);
     }
 
     @Test
@@ -298,6 +472,34 @@ class ChatCardsIntegrationTest {
                 .andExpect(jsonPath("$.data.total.answered").value(1));
     }
 
+    @Test
+    @DisplayName("Audit B1: the survey is answered only while the conversation is RESOLVED - the customer writing again "
+            + "reopens it and closes the card, which then offers no RATE")
+    void csatClosesWhenTheConversationReopens() throws Exception {
+        UUID conversation = openAsCustomer(alice, "Hoi gia");
+        claim(sales, conversation);
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/messages")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"Da xu ly\"}")).andExpect(status().isCreated());
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/status")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"RESOLVED\"}")).andExpect(status().isOk());
+        UUID survey = jdbc.queryForObject("SELECT id FROM chat.message WHERE conversation_id = ? AND card_kind ="
+                + " 'CSAT_SURVEY'", UUID.class, conversation);
+        assertThat(cardState(survey)).isEqualTo("OPEN");
+
+        http.asCustomer(alice.account(), post(MINE + "/" + conversation + "/messages")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"Con mot cau nua\"}"))
+                .andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("SELECT status FROM chat.conversation WHERE id = ?", String.class,
+                conversation)).isNotEqualTo("RESOLVED");
+        assertThat(cardState(survey)).as("nothing to rate any more").isEqualTo("CLOSED");
+        cardAction(null, alice.account(), conversation, survey, "{\"action\":\"RATE\",\"score\":4}")
+                .andExpect(status().is4xxClientError());
+    }
+
+    private String cardState(UUID message) {
+        return jdbc.queryForObject("SELECT card_state FROM chat.message WHERE id = ?", String.class, message);
+    }
+
     // ---- helpers
 
     private StaffFixtures people() {
@@ -316,18 +518,41 @@ class ChatCardsIntegrationTest {
         UUID design = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at,
-                    current_artifacts, name)
-                VALUES (?, ?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, 'Coc logo xanh')""", design, who.customer(),
-                DemoData.PRODUCT_SOFA, who.account()));
+                    current_artifacts, name, project_id)
+                VALUES (?, ?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, 'Coc logo xanh', ?)""", design, who.customer(),
+                DemoData.PRODUCT_CUP, who.account(), ReferenceRows.designProject(jdbc, who.customer())));
         return design;
+    }
+
+    private UUID project(Portal who) {
+        UUID project = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+                VALUES (?, ?, ?, 'Bo nhan dien quan', 'ACTIVE', NOW())""", project, who.customer(), who.account()));
+        return project;
+    }
+
+    private static QuoteRequests.ProjectRequest projectRequest(UUID id, UUID project, Portal who, String status) {
+        return new QuoteRequests.ProjectRequest(id, project, "Bo nhan dien quan", who.customer(),
+                LocalDate.now().plusDays(30), Instant.now(), status, List.of(
+                new QuoteRequests.ProjectLine(Identifiers.newId(), "Coc logo xanh", "APPROVED", "ACME-CUP-01", 40),
+                new QuoteRequests.ProjectLine(Identifiers.newId(), "Coc logo do", "APPROVED", "ACME-CUP-02", 60)));
+    }
+
+    /** An open request of one line: {@code design} at 40 cartons, as it is now, with its SKU once approved. */
+    private static QuoteRequests.ProjectRequest oneLine(UUID id, UUID project, UUID design, Portal who,
+                                                        String designStatus, String sku) {
+        return new QuoteRequests.ProjectRequest(id, project, "Bo nhan dien quan", who.customer(),
+                LocalDate.now().plusDays(30), Instant.now(), "OPEN", List.of(
+                new QuoteRequests.ProjectLine(design, "Coc logo xanh", designStatus, sku, 40)));
     }
 
     private UUID quoteRow(Portal who) {
         UUID quote = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO ordering.quote (id, quote_number, request_id, customer_id, status, revision, valid_until,
-                    version, created_at)
-                VALUES (?, ?, ?, ?, 'DRAFT', 1, NOW() + interval '7 days', 0, NOW())""", quote,
+                    version, created_at, legacy_no_project)
+                VALUES (?, ?, ?, ?, 'DRAFT', 1, NOW() + interval '7 days', 0, NOW(), true)""", quote,
                 "QT-CHAT-" + quote.toString().substring(24), UUID.randomUUID(), who.customer()));
         return quote;
     }
@@ -343,11 +568,6 @@ class ChatCardsIntegrationTest {
         return order;
     }
 
-    private static QuoteRequests.DesignRequest request(UUID id, UUID design, Portal who, String status, String sku) {
-        return new QuoteRequests.DesignRequest(id, design, "Coc logo xanh", status, who.customer(), "CUP-12OZ", sku,
-                null, 40, LocalDate.now().plusDays(30), "OPEN", Instant.now(), null);
-    }
-
     private static QuoteCards.Card quoteCard(UUID id, Portal who, String status, int revision) {
         UUID line = UUID.nameUUIDFromBytes(("line" + id).getBytes(StandardCharsets.UTF_8));
         return new QuoteCards.Card(id, "QT-1", who.customer(), status, revision, Instant.now().plusSeconds(86_400),
@@ -358,7 +578,9 @@ class ChatCardsIntegrationTest {
 
     private static SampleRoundCards.Card round(UUID round, Portal who, String status) {
         return new SampleRoundCards.Card(round, 1, Identifiers.newId(), "PO-1", "SAMPLE_PENDING", Identifiers.newId(),
-                who.customer(), status, null, Instant.now(), Instant.now(), List.of("ACME-CUP-01"), List.of(),
+                who.customer(), status, null, Instant.now(), Instant.now(),
+                List.of(new SampleRoundCards.Sku(Identifiers.newId(), "ACME-CUP-01", null, List.of(), null, null)),
+                List.of(),
                 List.of());
     }
 
@@ -372,8 +594,9 @@ class ChatCardsIntegrationTest {
                 null, Actor.system()).messageId());
     }
 
-    private static UUID draftId(UUID card) {
-        return UUID.nameUUIDFromBytes(("chat-quote-request-card:" + card).getBytes(StandardCharsets.UTF_8));
+    /** The quote's request id the order module derives from the quote request's (QuoteFromRequestService). */
+    private static UUID draftId(String scope, UUID request) {
+        return UUID.nameUUIDFromBytes(("quote-from-request:" + scope + ":" + request).getBytes(StandardCharsets.UTF_8));
     }
 
     private UUID openAsCustomer(Portal who, String text) throws Exception {

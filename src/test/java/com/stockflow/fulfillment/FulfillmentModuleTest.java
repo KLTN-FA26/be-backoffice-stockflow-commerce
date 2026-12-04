@@ -37,10 +37,19 @@ class FulfillmentModuleTest {
     // notification (booted here) asks the order module for production orders; order is not booted.
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.ProductionOrderDirectory productionOrderDirectoryMock;
+    /** Implemented by order (sales-owner plan): who on Sales' side hears about a customer. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.notification.api.SalesAudiences salesAudiencesMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
+    // notification boots with the order module it serves; its e-invoice mails ask invoicing, which is not booted.
+    @MockitoBean com.stockflow.notification.api.EInvoiceDirectory einvoiceDirectoryMock;
     // A dependency of a bootstrapped dependency, not of this module: explicit ports only, the slice must not boot more.
     @MockitoBean com.stockflow.payment.api.PaymentService paymentServiceMock;
+    // Redelivery spec PR 2: order opens the redelivery fee item through payment :: api (OrderServiceImpl setter).
+    @MockitoBean com.stockflow.payment.api.RedeliveryFees redeliveryFeesMock;
+    // The contract liquidation reads payment's books for the order's papers (business documents).
+    @MockitoBean com.stockflow.payment.api.ContractLedger contractLedgerMock;
     @MockitoBean com.stockflow.catalog.api.CatalogService catalogServiceMock;
     @MockitoBean com.stockflow.customer.api.CustomerService customerServiceMock;
     // order's SalesFollowUpService posts inbox notices (WF-02 A10)
@@ -56,6 +65,16 @@ class FulfillmentModuleTest {
     @MockitoBean com.stockflow.product.api.CustomerSkus customerSkusMock;
     // Order's, not fulfillment's, since packing no longer checks designs (V20261108000500).
     @MockitoBean com.stockflow.design.api.DesignService designServiceMock;
+    // order draws quotes from design quote requests (FE request, decision 2); design is not booted here.
+    @MockitoBean com.stockflow.design.api.QuoteRequests quoteRequestsMock;
+    // QuoteService reads the designs of a quote's project (flow audit 2026-12-03 §2); design is not booted here.
+    @MockitoBean com.stockflow.design.api.CustomerDesigns customerDesignsMock;
+    // R5-3: order names each line's design through design :: api, and reads a contract's installment due days
+    // through payment :: api; neither module is booted here.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.design.api.SkuDesigns skuDesignsMock;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.CustomerInstallments customerInstallmentsMock;
     // R4 (4B-8): order's own port for the customer's chat consent, implemented by chat, which is not booted here.
     @MockitoBean com.stockflow.order.api.ConsentMessages consentMessagesMock;
 

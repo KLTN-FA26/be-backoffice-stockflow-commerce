@@ -1,6 +1,6 @@
 package com.stockflow.notification.internal.service;
 
-import com.stockflow.contracts.DesignSubmittedForReview;
+import com.stockflow.contracts.DesignBatchSubmittedForReview;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.identity.api.StaffContact;
 import com.stockflow.notification.api.Inbox;
@@ -21,8 +21,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Who hears of a design waiting for review: whoever holds the right to review designs, system-wide, once per
- * submission; never the design's name, which the customer typed. The inbox and the mail transport are mocks.
+ * Who hears of designs waiting for review: whoever holds the right to review designs, system-wide, once per review
+ * round - a design is submitted only through its project, one or more at a time (kltn-docs 12 BR-19, 2026-12-01);
+ * never a design's name, which the customer typed. The inbox and the mail transport are mocks.
  */
 class DesignReviewNotificationListenerTest {
 
@@ -32,26 +33,27 @@ class DesignReviewNotificationListenerTest {
             new NotificationSender(new SmtpEmailTransport(mock(JavaMailSender.class)), "noreply@stockflow.local"),
             new StaffDirectory(identity), new StaffNotices(inbox));
 
-    private final DesignSubmittedForReview event = new DesignSubmittedForReview(UUID.randomUUID(), UUID.randomUUID(),
-            "CUP12-001", Instant.parse("2026-11-08T03:00:00Z"));
+    /** One design alone: still a round of the project, as every submission is now. */
+    private final DesignBatchSubmittedForReview event = new DesignBatchSubmittedForReview(UUID.randomUUID(),
+            UUID.randomUUID(), UUID.randomUUID(), List.of(UUID.randomUUID()), Instant.parse("2026-11-08T03:00:00Z"));
 
     @Test
-    void theReviewersAreToldOncePerSubmission() {
-        UUID manager = UUID.randomUUID();
+    void theReviewersAreToldOncePerRound() {
+        UUID coordinator = UUID.randomUUID();
         when(identity.notificationRecipientsHolding("design-designs:APPROVE", null))
-                .thenReturn(List.of(new StaffContact(manager, "manager@example.com")));
+                .thenReturn(List.of(new StaffContact(coordinator, "coordinator@example.com")));
         when(inbox.post(any(), any())).thenReturn(1);
 
         listener.on(event);
 
         var message = ArgumentCaptor.forClass(InboxMessage.class);
-        verify(inbox).post(eq(List.of(manager)), message.capture());
+        verify(inbox).post(eq(List.of(coordinator)), message.capture());
         assertThat(message.getValue().category()).isEqualTo("DESIGN_REVIEW");
-        assertThat(message.getValue().title()).contains("CUP12-001");
-        assertThat(message.getValue().link()).isEqualTo("/admin/designs/review-queue");
-        assertThat(message.getValue().sourceId()).isEqualTo(event.designId().toString());
-        assertThat(message.getValue().dedupeKey())
-                .isEqualTo("design-review:" + event.designId() + ":" + event.submittedAt().toEpochMilli());
+        assertThat(message.getValue().title()).isEqualTo("Dự án thiết kế chờ duyệt: 1 bản");
+        assertThat(message.getValue().link()).isEqualTo("/admin/design-review-rounds/" + event.roundId());
+        assertThat(message.getValue().sourceType()).isEqualTo("DESIGN_REVIEW_ROUND");
+        assertThat(message.getValue().sourceId()).isEqualTo(event.roundId().toString());
+        assertThat(message.getValue().dedupeKey()).isEqualTo("design-review-round:" + event.roundId());
     }
 
     @Test

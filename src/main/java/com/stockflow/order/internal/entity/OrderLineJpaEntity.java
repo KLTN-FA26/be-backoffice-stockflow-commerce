@@ -93,6 +93,36 @@ public class OrderLineJpaEntity {
         this.unitsPerCarton = unitsPerCarton;
     }
 
+    /**
+     * Flow audit 2026-12-03 §6.2: the line's cartons per planned delivery batch and its shipping surcharge per carton,
+     * copied from the quote line at conversion; null before. {@code tg_order_line_frozen} keeps them with the rest.
+     */
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.ARRAY)
+    @Column(name = "batch_cartons", columnDefinition = "integer[]")
+    private Integer[] batchCartons;
+    @Column(name = "shipping_surcharge_per_carton", precision = 19, scale = 4)
+    private BigDecimal shippingSurchargePerCarton;
+    public java.util.List<Integer> getBatchCartons() {
+        return batchCartons == null ? null : java.util.List.of(batchCartons);
+    }
+    public BigDecimal getShippingSurchargePerCarton() { return shippingSurchargePerCarton; }
+    public void setShippingPlan(java.util.List<Integer> batchCartons, BigDecimal surcharge) {
+        this.batchCartons = batchCartons == null ? null : batchCartons.toArray(Integer[]::new);
+        this.shippingSurchargePerCarton = surcharge;
+    }
+
+    /** Pricing plan 2026-12-03 section 4: the surcharge per carton accepted and its reason; both null for none. */
+    @Column(name = "carton_surcharge_per_carton", precision = 19, scale = 4)
+    private BigDecimal cartonSurchargePerCarton;
+    @Column(name = "carton_surcharge_reason", length = 200)
+    private String cartonSurchargeReason;
+    public BigDecimal getCartonSurchargePerCarton() { return cartonSurchargePerCarton; }
+    public String getCartonSurchargeReason() { return cartonSurchargeReason; }
+    public void setCartonSurcharge(BigDecimal perCarton, String reason) {
+        this.cartonSurchargePerCarton = perCarton;
+        this.cartonSurchargeReason = reason;
+    }
+
     /** 4B-3: the VAT rate fixed on the line and its tax; both null for a line without VAT. */
     @Column(name = "tax_rate", precision = 5, scale = 2)
     private BigDecimal taxRate;

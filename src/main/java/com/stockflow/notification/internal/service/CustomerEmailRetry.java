@@ -4,16 +4,21 @@ import com.stockflow.common.events.PendingPublicationReader;
 import com.stockflow.common.events.PendingPublicationReader.PendingPublication;
 import com.stockflow.contracts.EInvoiceErrorNoticeRecorded;
 import com.stockflow.contracts.EInvoiceIssued;
+import com.stockflow.contracts.EInvoiceMailRequested;
 import com.stockflow.contracts.OrderCancelled;
 import com.stockflow.contracts.OrderDelivered;
 import com.stockflow.contracts.OrderPlaced;
 import com.stockflow.contracts.OrderRemainderClosed;
+import com.stockflow.contracts.QuoteStatusChanged;
 import com.stockflow.contracts.ReturnApproved;
 import com.stockflow.contracts.ReturnClosed;
 import com.stockflow.contracts.ReturnReceived;
 import com.stockflow.contracts.ReturnRejected;
 import com.stockflow.contracts.ReturnRequested;
 import com.stockflow.contracts.ReturnResolved;
+import com.stockflow.contracts.SalesContractStatusChanged;
+import com.stockflow.contracts.SampleRoundChanged;
+import com.stockflow.contracts.SampleRoundReminderDue;
 import com.stockflow.contracts.ShipmentStatusChanged;
 
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
@@ -80,6 +85,8 @@ class CustomerEmailRetry {
                        OrderNotificationListener orders, ReturnNotificationListener returns,
                        CustomerEmailComposer composer, EInvoiceIssuedNotificationListener einvoices,
                        EInvoiceEmailComposer einvoiceComposer, EInvoiceErrorNoticeNotificationListener errorNotices,
+                       SampleRoundNotificationListener samples, SampleRoundEmailComposer sampleComposer,
+                       SalesDocumentNotificationListener documents, SalesDocumentEmailComposer documentComposer,
                        CustomerEmailLog deliveries, Clock clock) {
         this.publications = publications;
         this.serializer = serializer;
@@ -102,9 +109,23 @@ class CustomerEmailRetry {
                 // WF-05 E5: the issued e-invoice's mail, with its files; asking for its message reads nothing.
                 route(EInvoiceIssuedNotificationListener.class, EInvoiceIssued.class, einvoiceComposer::issued,
                         einvoices::on),
+                // Audit r2 M-1: the same mail sent again at staff's request, retried like the first.
+                route(EInvoiceIssuedNotificationListener.class, EInvoiceMailRequested.class,
+                        einvoiceComposer::resent, einvoices::on),
                 // The 04/SS notice told to the buyer: no file, asking for its message reads nothing either.
                 route(EInvoiceErrorNoticeNotificationListener.class, EInvoiceErrorNoticeRecorded.class,
-                        einvoiceComposer::errorNoticeRecorded, errorNotices::on));
+                        einvoiceComposer::errorNoticeRecorded, errorNotices::on),
+                // D137: a print sample round to look at, more photos, the reminder. The bell posts nothing twice.
+                route(SampleRoundNotificationListener.class, SampleRoundChanged.class, sampleComposer::changed,
+                        samples::on),
+                route(SampleRoundNotificationListener.class, SampleRoundReminderDue.class, sampleComposer::reminder,
+                        samples::on),
+                // G1: a quote, a supplementary quote, a contract sent for the customer's answer. The bell posts nothing
+                // twice; every other move of a quote or a contract calls for no message and is dispatched to complete.
+                route(SalesDocumentNotificationListener.class, QuoteStatusChanged.class, documentComposer::quoteSent,
+                        documents::on),
+                route(SalesDocumentNotificationListener.class, SalesContractStatusChanged.class,
+                        documentComposer::contractSent, documents::on));
     }
 
     /**

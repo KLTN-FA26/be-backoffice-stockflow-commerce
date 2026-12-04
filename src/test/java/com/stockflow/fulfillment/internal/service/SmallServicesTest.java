@@ -8,6 +8,7 @@ import com.stockflow.fulfillment.internal.domain.PackStatus;
 import com.stockflow.fulfillment.internal.entity.PackJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.repository.PackJpaRepository;
+import com.stockflow.fulfillment.internal.repository.PickJpaRepository;
 import com.stockflow.order.api.FulfillmentCandidate;
 import com.stockflow.order.api.FulfillmentCandidates;
 import com.stockflow.order.api.OrderStatus;
@@ -45,7 +46,7 @@ class SmallServicesTest {
     void candidatesCheckScopeBeforeExistence() {
         FulfillmentCandidates orders = mock(FulfillmentCandidates.class);
         WarehouseService warehouses = mock(WarehouseService.class);
-        TaskCandidateService service = new TaskCandidateService(orders, warehouses);
+        TaskCandidateService service = new TaskCandidateService(orders, warehouses, mock(PickJpaRepository.class));
 
         WithCurrentUser.run(FulfillmentFixtures.userOf(WAREHOUSE), DataScope.WAREHOUSE, () -> {
             assertThat(refusal(() -> service.candidates(OTHER_WAREHOUSE, 0, 20)).errorCode())
@@ -65,9 +66,9 @@ class SmallServicesTest {
         when(warehouses.findWarehouse(WAREHOUSE)).thenReturn(Optional.of(
                 new WarehouseView(WAREHOUSE, "HCM", "HCM warehouse", "1 Le Loi", true)));
         PageResponse<FulfillmentCandidate> page = PageResponse.of(List.of(), 0, 20, 0);
-        when(orders.awaitingTask(WAREHOUSE, 0, 20)).thenReturn(page);
-        when(orders.awaitingTask(null, 1, 5)).thenReturn(page);
-        TaskCandidateService service = new TaskCandidateService(orders, warehouses);
+        when(orders.awaitingTask(WAREHOUSE, Set.of(), 0, 20)).thenReturn(page);
+        when(orders.awaitingTask(null, Set.of(), 1, 5)).thenReturn(page);
+        TaskCandidateService service = new TaskCandidateService(orders, warehouses, mock(PickJpaRepository.class));
 
         assertThat(service.candidates(WAREHOUSE, 0, 20)).isSameAs(page);
         assertThat(service.candidates(null, 1, 5)).isSameAs(page);
@@ -75,10 +76,42 @@ class SmallServicesTest {
     }
 
     @Test
+    @DisplayName("WF-05 D58: an order whose returned goods are released on a trip of their own is offered until a "
+            + "pick names its case, though no batch release row says so")
+    void releasedRedeliveryIsACandidateUntilPicked() {
+        FulfillmentCandidates orders = mock(FulfillmentCandidates.class);
+        PickJpaRepository picks = mock(PickJpaRepository.class);
+        UUID order = UUID.randomUUID();
+        UUID shippedBatch = UUID.randomUUID();
+        UUID failureCase = UUID.randomUUID();
+        when(orders.releasedRedeliveries(null)).thenReturn(List.of(
+                new com.stockflow.order.api.ReleasedRedeliveryOfOrder(order, failureCase)));
+        // The first delivery's pick of the batch: it names the batch, not the case.
+        var firstPick = new com.stockflow.fulfillment.internal.entity.PickJpaEntity(UUID.randomUUID(), order, "SO-1",
+                WAREHOUSE, com.stockflow.fulfillment.internal.domain.PickStatus.PICKED).forDeliveryBatch(shippedBatch);
+        when(picks.findByOrderIdIn(List.of(order))).thenReturn(List.of(firstPick));
+        PageResponse<FulfillmentCandidate> page = PageResponse.of(List.of(), 0, 20, 0);
+        when(orders.awaitingTask(null, Set.of(order), 0, 20)).thenReturn(page);
+        TaskCandidateService service = new TaskCandidateService(orders, mock(WarehouseService.class), picks);
+
+        assertThat(service.candidates(null, 0, 20)).isSameAs(page);
+
+        var redeliveryPick = new com.stockflow.fulfillment.internal.entity.PickJpaEntity(UUID.randomUUID(), order,
+                "SO-1", WAREHOUSE, com.stockflow.fulfillment.internal.domain.PickStatus.PENDING)
+                .forDeliveryBatch(shippedBatch).forRedelivery(failureCase);
+        when(picks.findByOrderIdIn(List.of(order))).thenReturn(List.of(firstPick, redeliveryPick));
+        when(orders.awaitingTask(null, Set.of(), 0, 20)).thenReturn(page);
+
+        assertThat(service.candidates(null, 0, 20)).isSameAs(page);
+        verify(orders).awaitingTask(null, Set.of(), 0, 20);
+    }
+
+    @Test
     @DisplayName("a shipment's task is the pick of its pack; a shipment made without a pack has none")
     void tasksOfShipments() {
         PackJpaRepository packs = mock(PackJpaRepository.class);
-        ShipmentContext context = new ShipmentContext(packs);
+        ShipmentContext context = new ShipmentContext(packs, mock(com.stockflow.fulfillment.internal.repository.LoadPlanPackageJpaRepository.class),
+                mock(com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository.class));
         UUID pickId = UUID.randomUUID();
         PackJpaEntity pack = new PackJpaEntity(UUID.randomUUID(), pickId, PackStatus.COMPLETED, NOW);
         ShipmentJpaEntity withPack = FulfillmentFixtures.row(com.stockflow.fulfillment.internal.domain.Shipment.ready(
@@ -93,6 +126,33 @@ class SmallServicesTest {
         assertThat(tasks).containsOnly(Map.entry(withPack.getId(), pickId));
         assertThat(context.tasks(List.of(noPack))).isEmpty();
         verify(packs, org.mockito.Mockito.times(1)).findAllById(any());
+    }
+
+    @Test
+    @DisplayName("a shipment's load plan is the live plan holding its parcels; a shipment in none has none")
+    void loadPlansOfShipments() {
+        var members = mock(com.stockflow.fulfillment.internal.repository.LoadPlanPackageJpaRepository.class);
+        var plans = mock(com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository.class);
+        ShipmentContext context = new ShipmentContext(mock(PackJpaRepository.class), members, plans);
+        ShipmentJpaEntity inPlan = FulfillmentFixtures.row(com.stockflow.fulfillment.internal.domain.Shipment.ready(
+                UUID.randomUUID(), "S1", UUID.randomUUID(), null, WAREHOUSE, null, 1, null, UUID.randomUUID(), NOW));
+        ShipmentJpaEntity free = FulfillmentFixtures.row(com.stockflow.fulfillment.internal.domain.Shipment.ready(
+                UUID.randomUUID(), "S2", UUID.randomUUID(), null, WAREHOUSE, null, 1, null, UUID.randomUUID(), NOW));
+        UUID planId = UUID.randomUUID();
+        var member = mock(com.stockflow.fulfillment.internal.entity.LoadPlanPackageJpaEntity.class);
+        when(member.getShipmentId()).thenReturn(inPlan.getId());
+        when(member.getLoadPlanId()).thenReturn(planId);
+        var plan = mock(com.stockflow.fulfillment.internal.entity.LoadPlanJpaEntity.class);
+        when(plan.getId()).thenReturn(planId);
+        when(plan.getCode()).thenReturn("LP-20261202-0001");
+        when(members.findByShipmentIdInAndActiveTrue(any())).thenReturn(List.of(member));
+        when(plans.findAllById(any())).thenReturn(List.of(plan));
+
+        var found = context.loadPlans(List.of(inPlan, free));
+
+        assertThat(found).containsOnlyKeys(inPlan.getId());
+        assertThat(found.get(inPlan.getId())).isEqualTo(new ShipmentContext.PlanRef(planId, "LP-20261202-0001"));
+        assertThat(context.loadPlans(List.of())).isEmpty();
     }
 
     @Test

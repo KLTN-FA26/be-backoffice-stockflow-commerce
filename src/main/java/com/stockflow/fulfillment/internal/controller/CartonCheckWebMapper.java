@@ -2,7 +2,9 @@ package com.stockflow.fulfillment.internal.controller;
 
 import com.stockflow.fulfillment.internal.controller.dto.CartonCheckQueueRowResponse;
 import com.stockflow.fulfillment.internal.controller.dto.CartonCheckSessionResponse;
+import com.stockflow.fulfillment.internal.controller.dto.ScanPreviewResponse;
 import com.stockflow.fulfillment.internal.service.CartonChecks;
+import com.stockflow.fulfillment.internal.service.ScanPreviews;
 import org.springframework.stereotype.Component;
 
 /** The check station's views to their wire format (team plan 4C-6). */
@@ -12,7 +14,15 @@ class CartonCheckWebMapper {
     CartonCheckQueueRowResponse toResponse(CartonChecks.QueueRow row) {
         return new CartonCheckQueueRowResponse(row.taskId(), row.orderId(), row.orderNumber(), row.warehouseId(),
                 row.status(), row.pickedAt(), row.pickerName(), row.startedBy(), row.startedByName(), row.startedAt(),
-                row.cartonCount(), row.checkedCount(), row.labeledCount(), row.shipmentCount());
+                row.cartonCount(), row.checkedCount(), row.labeledCount(), row.shipmentCount(), row.taskNumber(),
+                row.warehouseCode(), row.warehouseName(), row.holdReason());
+    }
+
+    ScanPreviewResponse toResponse(ScanPreviews.Preview preview) {
+        return new ScanPreviewResponse(preview.kind().name(), preview.code(), preview.lpn(), preview.labelCode(),
+                preview.scannedVersion(), preview.currentVersion(), preview.current(), preview.orderNumber(),
+                preview.packageNo(), preview.sku(), preview.quantity(), preview.cartonStatus(), preview.shipmentCode(),
+                preview.loadCode(), preview.inThisContext());
     }
 
     CartonCheckSessionResponse toResponse(CartonChecks.Session session) {
@@ -26,11 +36,14 @@ class CartonCheckWebMapper {
                         c.packageNo(), c.labelCode(), c.lpn(), c.pickLineId(), c.orderLineId(), c.sku(),
                         c.lotNumber(), c.quantity(), c.status(), c.checkedAt(), c.labeledAt(), c.labelVersion(),
                         c.lengthCm(), c.widthCm(), c.heightCm(), c.weightKg(), c.dimWeightKg(), c.rotatable(),
-                        c.shipmentId(), c.removalReason(), c.removalNote())).toList(),
+                        c.shipmentId(), c.removalReason(), c.removalNote(), c.labelBarcode(), c.labelVerified(),
+                        c.labelVerifiedAt(), c.needsReprint(), c.labelPrintedAt())).toList(),
                 session.shipments().stream().map(s -> new CartonCheckSessionResponse.Shipment(s.shipmentId(),
                         s.code(), s.status(), s.packageCount(), s.partial(), s.partialNote(), s.readyAt())).toList(),
                 session.paymentDue() == null ? null : new CartonCheckSessionResponse.PaymentDue(
                         session.paymentDue().amount(), session.paymentDue().currency()),
-                session.skusWithoutCartonSpec());
+                session.skusWithoutCartonSpec(), session.holdReason(), session.labelsToPrint(), session.labelMatch(),
+                session.printSet() == null ? null : new CartonCheckSessionResponse.PrintSet(
+                        session.printSet().printedAt(), session.printSet().printedByName(), session.printSet().count()));
     }
 }

@@ -2,9 +2,11 @@ package com.stockflow.chat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
 import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SecuredIntegrationTest;
 import com.stockflow.support.SecuredMvc;
 import com.stockflow.support.StaffFixtures;
@@ -13,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationContext;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -22,6 +25,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -53,6 +57,8 @@ class ChatHttpIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
+    @Autowired ApplicationContext context;
+    @Autowired Clock clock;
 
     private SecuredMvc http;
     private Portal alice;
@@ -157,12 +163,48 @@ class ChatHttpIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(1))
                 .andExpect(jsonPath("$.data.items[0].id").value(alicesConversation.toString()));
         assertThat(jdbc.queryForObject("SELECT order_id FROM chat.conversation WHERE id = ?", UUID.class,
-                alicesConversation)).as("the legacy order column the consent check reads").isEqualTo(alicesOrder);
+                alicesConversation)).as("the legacy order column: the order it was opened about").isEqualTo(alicesOrder);
         // The customer panel beside it shows her order, through the order module's api.
         perform(Role.SALES_STAFF, sales, get("/api/v1/chat/customers/" + alice.customer() + "/overview"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.orders[0].id").value(alicesOrder.toString()))
                 .andExpect(jsonPath("$.data.conversations[0].id").value(alicesConversation.toString()));
+    }
+
+    @Test
+    @DisplayName("16, 13 BR-19 (Q12): from a variant's page a customer talks about that variant, only while it is on the storefront")
+    void aCustomerTalksAboutAVariantOnTheStorefront() throws Exception {
+        UUID variant = jdbc.queryForObject("SELECT id FROM product.variants WHERE sku = 'LY-GIAY-DEMO-12OZ'", UUID.class);
+        String body = "{\"contextKind\":\"VARIANT\",\"contextId\":\"" + variant + "\"}";
+        String opened = body(http.asCustomer(alice.account(), post(MINE).contentType(MediaType.APPLICATION_JSON)
+                .content(body)).andExpect(status().is2xxSuccessful()));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_context WHERE variant_id = ? "
+                + "AND kind = 'VARIANT'", Long.class, variant)).isPositive();
+        // Staff see which variant it is, by SKU, and can open its page: /products/{productId}/variants/{refId}.
+        UUID product = jdbc.queryForObject("SELECT product_id FROM product.variants WHERE id = ?", UUID.class, variant);
+        String conversation = json.readTree(opened).path("data").path("id").asText();
+        perform(Role.SALES_MANAGER, manager, get(STAFF + "/" + conversation))
+                .andExpect(jsonPath("$.data.contexts[0].kind").value("VARIANT"))
+                .andExpect(jsonPath("$.data.contexts[0].refId").value(variant.toString()))
+                .andExpect(jsonPath("$.data.contexts[0].productId").value(product.toString()))
+                .andExpect(jsonPath("$.data.contexts[0].sku").value("LY-GIAY-DEMO-12OZ"));
+        // The customer sees it named once and can open its storefront page: /catalog/variants/{slug}.
+        String slug = jdbc.queryForObject("SELECT slug FROM product.variants WHERE id = ?", String.class, variant);
+        http.asCustomer(alice.account(), get(MINE + "/" + json.readTree(opened).path("data").path("id").asText()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.contexts[0].slug").value(slug));
+
+        // Taken off the storefront: no new conversation about it.
+        tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE product.variants SET published_at = NULL, published_by = NULL WHERE id = ?", variant));
+        try {
+            http.asCustomer(bob.account(), post(MINE).contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.errorCode").value("CHAT_CONTEXT_NOT_FOUND"));
+        } finally {
+            tx.executeWithoutResult(s -> jdbc.update(
+                    "UPDATE product.variants SET published_at = NOW(), published_by = 'qa' WHERE id = ?", variant));
+        }
     }
 
     @Test
@@ -191,21 +233,37 @@ class ChatHttpIntegrationTest {
         assertThat(statusOf(conversation)).isEqualTo("QUEUED");
         claim(sales, conversation);
         assertThat(statusOf(conversation)).isEqualTo("ASSIGNED");
+        // The claim made Sales the customer's owner: another salesperson no longer reads it, and every write of
+        // theirs is answered as for a conversation that does not exist (role screens §C-C, A2).
         perform(Role.SALES_STAFF, otherSales, post(STAFF + "/" + conversation + "/claim"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_ALREADY_ASSIGNED"));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
         reply(otherSales, conversation, "Em tra loi thay", null)
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
         reply(sales, conversation, "Chao anh", null).andExpect(status().isCreated());
         assertThat(statusOf(conversation)).isEqualTo("ACTIVE");
         move(sales, conversation, "CLOSED", null).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CHAT_TRANSITION_NOT_ALLOWED"));
         move(sales, conversation, "REOPENED", null).andExpect(status().isConflict());
-        move(sales, conversation, "WAITING_ON_INTERNAL", "Hoi ke toan").andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("WAITING_ON_INTERNAL"));
+        // CHAT-HOP-DONG D4: the wait names the colleague asked; without a question it is refused.
+        move(sales, conversation, "WAITING_ON_INTERNAL", "Hoi ke toan").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_INTERNAL_REQUEST_REQUIRED"));
+        UUID accountant = new StaffFixtures(jdbc, tx, entityManager).staff("ACCOUNTANT");
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/status")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"WAITING_ON_INTERNAL\",\"internalRequest\""
+                        + ":{\"assigneeId\":\"" + accountant + "\",\"question\":\"Hoi ke toan\"}}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("WAITING_ON_INTERNAL"));
         move(sales, conversation, "RESOLVED", null).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CHAT_TRANSITION_NOT_ALLOWED"));
         move(sales, conversation, "ACTIVE", null).andExpect(status().isOk());
-        move(sales, conversation, "ESCALATED", "Giam gia vuot han muc").andExpect(status().isOk());
+        // D6: an escalation names the supervisor it goes to.
+        move(sales, conversation, "ESCALATED", "Giam gia vuot han muc").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_ESCALATION_TARGET_INVALID"));
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/status")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"ESCALATED\",\"reason\":"
+                        + "\"Giam gia vuot han muc\",\"targetUserId\":\"" + manager + "\"}"))
+                .andExpect(status().isOk());
         move(sales, conversation, "ACTIVE", null).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
         perform(Role.SALES_MANAGER, manager, post(STAFF + "/" + conversation + "/status")
@@ -266,7 +324,103 @@ class ChatHttpIntegrationTest {
                 .andExpect(status().isCreated());
     }
 
+    @Test
+    @DisplayName("BE-11: the mention picker lists active staff of any role by name, accents ignored; never a customer, "
+            + "never a disabled account; C-5: for a conversation, only its readers - a note mentioning anyone else is "
+            + "refused, naming them")
+    void theMentionPickerOffersActiveStaffOfAnyRole() throws Exception {
+        StaffFixtures people = new StaffFixtures(jdbc, tx, entityManager);
+        String tag = "Zq" + Long.toString(ThreadLocalRandom.current().nextLong(1L << 40), 36);
+        UUID accountant = people.staff("ACCOUNTANT");
+        UUID warehouse = people.staff("WAREHOUSE_MANAGER");
+        UUID disabled = people.staff("ACCOUNTANT");
+        people.setStatus(disabled, "DISABLED");
+        name(accountant, "Nguyễn Thị Kế " + tag);
+        name(warehouse, "Trần Văn Kho " + tag);
+        name(disabled, "Lê Đã Nghỉ " + tag);
+        name(alice.account(), "Phạm Khách " + tag);
+
+        JsonNode found = json.readTree(body(perform(Role.SALES_STAFF, sales, get("/api/v1/chat/staff")
+                .param("q", "NGUYEN THI KE " + tag.toUpperCase(java.util.Locale.ROOT)))
+                .andExpect(status().isOk()))).path("data");
+        assertThat(found).hasSize(1);
+        assertThat(found.get(0).path("id").asText()).isEqualTo(accountant.toString());
+        assertThat(found.get(0).path("name").asText()).isEqualTo("Nguyễn Thị Kế " + tag);
+        assertThat(found.get(0).path("role").asText()).isEqualTo("ACCOUNTANT");
+        assertThat(found.get(0).path("roleName").asText()).isNotBlank();
+
+        JsonNode tagged = json.readTree(body(perform(Role.SALES_STAFF, sales, get("/api/v1/chat/staff")
+                .param("q", tag)).andExpect(status().isOk()))).path("data");
+        assertThat(tagged.findValuesAsText("id")).containsExactly(accountant.toString(), warehouse.toString());
+        assertThat(tagged.get(1).path("role").asText()).isEqualTo("WAREHOUSE_MANAGER");
+        perform(Role.SALES_STAFF, sales, get("/api/v1/chat/staff").param("q", tag).param("limit", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1));
+        perform(Role.SALES_STAFF, sales, get("/api/v1/chat/staff").param("q", "%"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(0));
+        assertThat(json.readTree(body(perform(Role.SALES_STAFF, sales, get("/api/v1/chat/staff"))
+                .andExpect(status().isOk()))).path("data").size()).as("20 when the picker does not say")
+                .isBetween(5, 20);
+        assertThat(json.readTree(body(perform(Role.SALES_STAFF, sales, get("/api/v1/chat/staff")
+                .param("limit", "500")).andExpect(status().isOk()))).path("data").size()).isLessThanOrEqualTo(50);
+        http.asCustomer(alice.account(), get("/api/v1/chat/staff")).andExpect(status().isForbidden());
+
+        UUID conversation = openAsCustomer(alice, null, "Hoi cong no");
+        claim(sales, conversation);
+        // The accountant and the warehouse manager hold no chat permission (QUYET-DINH A6): they read no
+        // conversation, so the picker of this one leaves them out and a note may not name them (A4).
+        perform(Role.SALES_STAFF, sales, get("/api/v1/chat/staff").param("q", tag)
+                .param("conversationId", conversation.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(0));
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/notes")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"text\":\"Chi ke toan xem giup\",\"mentions\":[\"" + accountant + "\",\"" + warehouse
+                        + "\"]}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_MENTION_NOT_READER"))
+                .andExpect(jsonPath("$.details.userIds.length()").value(2));
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/notes")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"text\":\"Anh quan ly xem giup\",\"mentions\":[\"" + manager + "\"]}"))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
+    @DisplayName("BE-19: a colleague who reads the conversation but is not the assignee is offered no move and no "
+            + "reply; the assignee is; C-C: once the customer is someone else's, another salesperson reads nothing")
+    void theViewOffersOnlyWhatTheViewerMayDo() throws Exception {
+        UUID conversation = openAsCustomer(alice, null, "Cho hoi");
+        perform(Role.SALES_STAFF, otherSales, get(STAFF + "/" + conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.canClaim").value(true))
+                .andExpect(jsonPath("$.data.canReply").value(false))
+                .andExpect(jsonPath("$.data.nextStatuses.length()").value(0));
+        claim(sales, conversation);
+        reply(sales, conversation, "Chao anh", null).andExpect(status().isCreated());
+        // The claim made sales her owner (16 BR-13): another salesperson no longer reads her conversations.
+        perform(Role.SALES_STAFF, otherSales, get(STAFF + "/" + conversation)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_CONVERSATION_NOT_FOUND"));
+        // The owner's cover in force reads it, and is offered nothing of the assignee's.
+        new SalesOwners(context).cover(sales, otherSales, BusinessCalendar.date(clock.instant()));
+        perform(Role.SALES_STAFF, otherSales, get(STAFF + "/" + conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.canClaim").value(false))
+                .andExpect(jsonPath("$.data.canReply").value(false))
+                .andExpect(jsonPath("$.data.canAssign").value(false))
+                .andExpect(jsonPath("$.data.nextStatuses.length()").value(0));
+        reply(otherSales, conversation, "Chen ngang", null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CHAT_NOT_ASSIGNEE"));
+        perform(Role.SALES_STAFF, sales, get(STAFF + "/" + conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.canReply").value(true))
+                .andExpect(jsonPath("$.data.canAssign").value(true))
+                .andExpect(jsonPath("$.data.nextStatuses.length()").value(4));
+        http.asCustomer(alice.account(), get(MINE + "/" + conversation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.canReply").doesNotExist());
+    }
+
     // ---- helpers
+
+    private void name(UUID user, String fullName) {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE identity.app_user SET full_name = ? WHERE id = ?", fullName,
+                user));
+    }
 
     private Portal portal(StaffFixtures people) {
         UUID account = people.staff("CUSTOMER");

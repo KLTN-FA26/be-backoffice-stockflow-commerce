@@ -1,6 +1,7 @@
 package com.stockflow.order.internal.controller;
 
 import com.stockflow.order.api.ListOrdersQuery;
+import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.controller.dto.OrderStatusChangeResponse;
@@ -31,6 +32,7 @@ import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.order.internal.service.CustomerOrders;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -71,19 +73,55 @@ import java.util.UUID;
         actions = {Action.VIEW_PAGE, Action.READ, Action.CREATE, Action.UPDATE, Action.EXPORT})
 class OrderController {
 
+    /**
+     * The payment module's installments resource. Its permission decides whether a reader of the order list also reads
+     * what each order paid and owes (audit bo-17): the warehouse manager and the production coordinator read orders but
+     * not installments, and the list must not hand them what {@code GET /api/v1/installments/orders/{orderId}} refuses.
+     */
+    static final String PAYMENT_INSTALLMENTS = "payment-installments";
+
     private final OrderService orderService;
     private final CustomerService customerService;
     private final CustomerOrders customerOrders;
     private final com.stockflow.identity.api.IdentityService identities;
 
     private final com.stockflow.order.internal.service.PartialShipments partialShipments;
+    private final com.stockflow.order.internal.service.ShippingAddressChanges addressChanges;
     private final com.stockflow.order.internal.service.OrderWarehouseVisibility warehouseVisibility;
+    private final com.stockflow.order.internal.service.OrderSources sources;
+    private final com.stockflow.order.internal.service.OrderSettlementService settlements;
+    private final com.stockflow.warehouse.api.WarehouseService warehouses;
+    private final com.stockflow.payment.api.PaymentService payments;
+    /** 17 BR-32: staff cancellations and closures, recorded as done on the owner's behalf; the "làm hộ" history. */
+    private final com.stockflow.order.internal.service.OrderOperations operations;
+    private final com.stockflow.order.internal.service.ShippingWarehouseService shippingWarehouses;
+    private final com.stockflow.order.internal.service.OrderReleases releases;
+    /** Flow audit L4: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
 
     OrderController(OrderService orderService, CustomerService customerService,
                     CustomerOrders customerOrders,
                     com.stockflow.identity.api.IdentityService identities,
                     com.stockflow.order.internal.service.PartialShipments partialShipments,
-                    com.stockflow.order.internal.service.OrderWarehouseVisibility warehouseVisibility) {
+                    com.stockflow.order.internal.service.ShippingAddressChanges addressChanges,
+                    com.stockflow.order.internal.service.OrderWarehouseVisibility warehouseVisibility,
+                    com.stockflow.order.internal.service.OrderSources sources,
+                    com.stockflow.order.internal.service.OrderSettlementService settlements,
+                    com.stockflow.warehouse.api.WarehouseService warehouses,
+                    com.stockflow.payment.api.PaymentService payments,
+                    com.stockflow.order.internal.service.OrderOperations operations,
+                    com.stockflow.order.internal.service.ShippingWarehouseService shippingWarehouses,
+                    com.stockflow.order.internal.service.OrderReleases releases,
+                    com.stockflow.customer.api.SalesReach reach) {
+        this.reach = reach;
+        this.shippingWarehouses = shippingWarehouses;
+        this.releases = releases;
+        this.operations = operations;
+        this.payments = payments;
+        this.warehouses = warehouses;
+        this.sources = sources;
+        this.settlements = settlements;
+        this.addressChanges = addressChanges;
         this.warehouseVisibility = warehouseVisibility;
         this.partialShipments = partialShipments;
         this.identities = identities;
@@ -107,7 +145,13 @@ class OrderController {
                 .filter(order -> ownCustomerId == null || order.status() != OrderStatus.DRAFT)
                 // A warehouse manager reads the orders of their warehouses only (5-7 review M1); 404 like any other.
                 .filter(order -> ownCustomerId != null || warehouseVisibility.visible(orderId, user))
-                .map(order -> OrderWebMapper.toResponse(order, ownCustomerId == null))
+                .map(order -> ownCustomerId == null
+                        // Staff read the customer's name on the order; a customer reads their own order as before.
+                        ? forReader(withSupplements(withNextSteps(withWarehouse(withSettlement(
+                                OrderWebMapper.toResponse(order, true, OrderWebMapper.labelOf(customerService.labels(
+                                        java.util.List.of(order.customerId())), order.customerId()), extras(order))))),
+                                false), user)
+                        : withSupplements(OrderWebMapper.toResponse(order, false, null, extras(order)), true))
                 .map(ApiResponse::ok)
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.NOT_FOUND, "No order with id " + orderId));
@@ -143,7 +187,7 @@ class OrderController {
             CancelOrderCommand command = request != null && request.reasonCode() != null
                     ? new CancelOrderCommand(request.reasonCode(), request.note(), null, user.userId())
                     : CancelOrderCommand.fromText(reason == null ? "CUSTOMER_REQUEST" : reason, user.userId());
-            var order = orderService.cancel(orderId, command);
+            var order = operations.cancel(orderId, command);
             return org.springframework.http.ResponseEntity.ok(ApiResponse.ok(new CancellationResultResponse(
                     CancellationOutcome.Result.CANCELLED.name(), null, OrderWebMapper.toResponse(order))));
         }
@@ -182,15 +226,17 @@ class OrderController {
         CancelOrderCommand command;
         if (request.reasonCode() != null) {
             command = new CancelOrderCommand(request.reasonCode(), request.note(), request.retainedPercent(),
-                    user.userId(), OrderWebMapper.toFee(request.agreedFee()));
+                    user.userId(), OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(),
+                    OrderWebMapper.keepsShare(request.retainedPercent())), request.feeBearer());
         } else if (request.reason() != null && !request.reason().isBlank()) {
             CancelOrderCommand legacy = CancelOrderCommand.fromText(request.reason(), user.userId());
             command = new CancelOrderCommand(legacy.reasonCode(), legacy.note(), request.retainedPercent(),
-                    user.userId(), OrderWebMapper.toFee(request.agreedFee()));
+                    user.userId(), OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(),
+                    OrderWebMapper.keepsShare(request.retainedPercent())), request.feeBearer());
         } else {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "reasonCode is required");
         }
-        return ApiResponse.ok(OrderWebMapper.toResponse(orderService.cancel(orderId, command)));
+        return ApiResponse.ok(OrderWebMapper.toResponse(operations.cancel(orderId, command)));
     }
 
     /**
@@ -201,15 +247,18 @@ class OrderController {
      */
     @PostMapping("/{orderId}/remainder-closure")
     @Operation(summary = "Close the rest of a partly fulfilled order: its unshipped units are not delivered; the "
-            + "order shows its shipments and refunds what was paid for the rest")
+            + "order shows its shipments and refunds what was paid for the rest. Cartons checked and labelled and not "
+            + "handed over yet stay on the order and are delivered; the order stays PARTIALLY_FULFILLED until they are "
+            + "handed over. 409 ORDER_INVALID_TRANSITION when nothing is left to close")
     @RequiresPermission(resource = OrderResources.ORDER_CANCELLATIONS,
             action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<OrderResponse> closeRemainder(@PathVariable UUID orderId,
                                                      @Valid @RequestBody CloseRemainderRequest request,
                                                      @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(OrderWebMapper.toResponse(orderService.closeRemainder(orderId, request.reasonCode(),
-                request.note(), OrderWebMapper.toFee(request.agreedFee()), user.userId())));
+        return ApiResponse.ok(OrderWebMapper.toResponse(operations.closeRemainder(orderId, request.reasonCode(),
+                request.note(), OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false),
+                user.userId())));
     }
 
     /**
@@ -218,6 +267,11 @@ class OrderController {
      * to warehouses - the warehouse manager, since team plan 5-7 - lists only the orders shipping from or released to
      * their warehouses ({@code OrderWarehouseVisibility}), none when assigned none.
      * Parameters follow FE #12: {@code search}, {@code status} repeated, {@code sort=field,dir}.
+     *
+     * <p>Audit bo-17: each row carries what the order paid, still owes and owes past its due day, read for the whole
+     * page in one batch from the payment module - the list would otherwise call the order's installments once per row.
+     * Only for a caller who reads installments ({@link #PAYMENT_INSTALLMENTS}); null for anyone else, and for an order
+     * with no installments yet.</p>
      */
     @GetMapping
     @Operation(summary = "List orders for the back office: search, status, customer, placed date, sort")
@@ -231,15 +285,47 @@ class OrderController {
             @RequestParam(required = false) UUID customerId,
             @RequestParam(required = false) LocalDate placedFrom,
             @RequestParam(required = false) LocalDate placedTo,
-            @RequestParam(required = false) String sort) {
+            @RequestParam(required = false) String sort,
+            @Parameter(description = "D50: only orders whose cancellation or closure of the rest kept a fee borne by "
+                    + "this side; COMPANY is the accountant's \"Phí do công ty chịu\" filter")
+            @RequestParam(required = false) com.stockflow.order.api.CancellationFeeBearer feeBearer,
+            @Parameter(description = "Flow audit L4: only the orders of the customers the caller owns or covers today "
+                    + "(empty for a caller who owns or covers none)")
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @Parameter(description = "Flow audit L4: only orders confirmed by their contract whose shipping warehouse "
+                    + "is not chosen yet - with responsibleToMe, the Sales home row \"Đơn đã xác nhận, cần chọn kho "
+                    + "xuất\"; totalElements counts it")
+            @RequestParam(defaultValue = "false") boolean awaitingShippingWarehouse) {
         // Customers hold sales-orders:READ for their own orders; this list is every customer's.
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(orderService.list(new ListOrdersQuery(page,
+        var found = orderService.list(new ListOrdersQuery(page,
                         size == null ? Pages.DEFAULT_PAGE_SIZE : size, search, OrderStatusFilter.parse(statuses),
                         customerId,
                         placedFrom, placedTo, sort,
-                        com.stockflow.order.internal.service.OrderWarehouseVisibility.limitOf(user)))
-                .map(OrderWebMapper::toResponse));
+                        com.stockflow.order.internal.service.OrderWarehouseVisibility.limitOf(user), feeBearer,
+                        // Role screens Q-5, QUYET-DINH B4: "mine" is whom the caller answers for today, per request.
+                        responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null,
+                        awaitingShippingWarehouse));
+        // One query for the names of the whole page - not one per row.
+        var labels = customerService.labels(found.items().stream().map(OrderSummary::customerId).toList());
+        // And one for their warehouses.
+        var sites = warehouses.findWarehouses(found.items().stream().map(OrderSummary::warehouseId)
+                .filter(java.util.Objects::nonNull).distinct().toList());
+        // And one for what they paid and owe, for a caller who may read it.
+        var money = user.can(PAYMENT_INSTALLMENTS, Action.READ)
+                ? payments.paymentAmounts(found.items().stream().map(OrderSummary::orderId).toList())
+                : java.util.Map.<UUID, com.stockflow.payment.api.OrderPaymentAmounts>of();
+        // D50: and for which of them the company bears a fee, for the badge.
+        var companyFee = orderService.ordersWithFeeBorneByCompany(found.items().stream()
+                .map(OrderSummary::orderId).toList());
+        return ApiResponse.ok(found.map(order -> forReader(OrderWebMapper.withFeeBearerBadge(
+                OrderWebMapper.withPayment(OrderWebMapper.withWarehouse(OrderWebMapper.toResponse(order,
+                        OrderWebMapper.labelOf(labels, order.customerId())), sites), money), companyFee), user)));
+    }
+
+    /** The order as a back-office reader may read it: without its money unless they read installments (00 §2.1). */
+    static OrderResponse forReader(OrderResponse response, CurrentUser user) {
+        return user.can(PAYMENT_INSTALLMENTS, Action.READ) ? response : response.withoutMoney();
     }
 
     @GetMapping("/{orderId}/history")
@@ -266,18 +352,55 @@ class OrderController {
         // PACK-PARTIAL: Sales' decisions on shipping in parts are part of the order's history for staff - entries of
         // their own type (PARTIAL_SHIPMENT_DECISION), not status changes.
         List<com.stockflow.order.api.PartialShipmentDecision> decisions = partialShipments.decisions(orderId);
+        // WF4-CLOSE-HIST-SCHEMA: so are the closures of the rest (REMAINDER_CLOSURE), whether or not one moved the status.
+        List<com.stockflow.order.api.RemainderClosure> closures = orderService.remainderClosures(orderId);
+        // WF-05 BE-52: and so are refund records voided while a claim was open, which moved no status (REFUND_VOIDED).
+        List<com.stockflow.order.internal.service.OrderSettlementService.RefundVoid> voids =
+                settlements.refundVoids(orderId);
+        // WF04 G2: and so are Sales' changes of the delivery address (ADDRESS_CHANGE), before the first label.
+        List<com.stockflow.order.internal.service.ShippingAddressChanges.Change> addresses =
+                addressChanges.changes(orderId);
+        // 17 BR-32: and so is the work someone did for the customer's owner (ON_BEHALF, "làm hộ").
+        List<com.stockflow.order.internal.service.OrderOperations.OnBehalfEntry> onBehalf =
+                operations.onBehalfHistory(orderId);
+        // WF4-F2C: and so are the cartons the check station removed (CARTON_REMOVAL), held order or not.
+        List<com.stockflow.order.internal.service.OrderOperations.CartonRemovalEntry> removals =
+                operations.cartonRemovals(orderId);
         java.util.Map<UUID, String> names = identities.displayNames(java.util.stream.Stream.of(
+                        removals.stream().map(com.stockflow.order.internal.service.OrderOperations.CartonRemovalEntry::removedBy),
                         changes.stream().map(com.stockflow.order.api.OrderStatusChange::actorId),
-                        decisions.stream().map(com.stockflow.order.api.PartialShipmentDecision::decidedBy))
+                        decisions.stream().map(com.stockflow.order.api.PartialShipmentDecision::decidedBy),
+                        closures.stream().map(com.stockflow.order.api.RemainderClosure::closedBy),
+                        addresses.stream().map(com.stockflow.order.internal.service.ShippingAddressChanges.Change::changedBy),
+                        voids.stream().map(com.stockflow.order.internal.service.OrderSettlementService.RefundVoid::voidedBy),
+                        onBehalf.stream().flatMap(entry -> java.util.stream.Stream.of(entry.actorId(),
+                                entry.actingForUserId())))
                 .flatMap(stream -> stream)
                 .filter(java.util.Objects::nonNull).distinct().toList());
-        return ApiResponse.ok(java.util.stream.Stream.of(changes.stream()
+        // Listed first so that a closure and the status change it caused, stamped alike, read closure first.
+        return ApiResponse.ok(java.util.stream.Stream.of(
+                closures.stream().map(closure -> OrderStatusChangeResponse.remainderClosure(closure.reasonCode().name(),
+                        closure.note(), closure.closedAt(), closure.closedBy(),
+                        closure.closedBy() == null ? null : names.get(closure.closedBy()))),
+                changes.stream()
                         .map(change -> new OrderStatusChangeResponse(change.from(), change.to(), change.reason(),
                                 change.occurredAt(), change.actorId(),
                                 change.actorId() == null ? null : names.get(change.actorId()))),
                 decisions.stream().map(decision -> OrderStatusChangeResponse.partialShipmentDecision(
                         decision.allowed(), decision.note(), decision.decidedAt(), decision.decidedBy(),
-                        decision.decidedBy() == null ? null : names.get(decision.decidedBy()))))
+                        decision.decidedBy() == null ? null : names.get(decision.decidedBy()))),
+                addresses.stream().map(change -> OrderStatusChangeResponse.addressChange(
+                        OrderWebMapper.toAddress(change.previous()), OrderWebMapper.toAddress(change.next()),
+                        change.changedAt(), change.changedBy(), names.get(change.changedBy()))),
+                voids.stream().map(voided -> OrderStatusChangeResponse.refundVoided(voided.reason(),
+                        voided.voidedAt(), voided.voidedBy(),
+                        voided.voidedBy() == null ? null : names.get(voided.voidedBy()))),
+                removals.stream().map(removal -> OrderStatusChangeResponse.cartonRemoval(removal.lpn(),
+                        removal.reason(), removal.note(), removal.continuesPartial(), removal.removedAt(),
+                        removal.removedBy(), removal.removedBy() == null ? null : names.get(removal.removedBy()))),
+                onBehalf.stream().map(entry -> OrderStatusChangeResponse.onBehalf(entry.action(), entry.actedAt(),
+                        entry.actorId(), names.get(entry.actorId()), entry.actingForUserId(),
+                        entry.actingForUserId() == null ? null : names.get(entry.actingForUserId()))))
                 .flatMap(stream -> stream)
                 .sorted(java.util.Comparator.comparing(OrderStatusChangeResponse::occurredAt))
                 .toList());
@@ -326,8 +449,17 @@ class OrderController {
             action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<CustomerOrderDetailResponse> myOrder(@PathVariable UUID orderId,
                                                             @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(CustomerOrderWebMapper.toResponse(
-                customerOrders.myOrder(requiredOwnCustomerId(user), orderId)));
+        CustomerOrders.Detail detail = customerOrders.myOrder(requiredOwnCustomerId(user), orderId);
+        return ApiResponse.ok(CustomerOrderWebMapper.toResponse(detail, sources.of(detail.orderId(),
+                detail.lines().stream().map(CustomerOrders.Line::sku).toList()),
+                supplementViews == null ? java.util.List.of() : supplementViews.amendments(orderId),
+                supplementViews == null ? null : supplementViews.open(orderId, true)));
+    }
+
+    /** The quote an order came from and its lines' designs (R5-3, R5-7), for the one order a detail page shows. */
+    private com.stockflow.order.internal.service.OrderSources.Extras extras(com.stockflow.order.api.OrderSummary order) {
+        return sources.of(order.orderId(), order.lines().stream().map(com.stockflow.order.api.OrderSummary.LineSummary::sku)
+                .toList());
     }
 
     /**
@@ -351,5 +483,50 @@ class OrderController {
         return customerService.findByUserId(user.userId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND))
                 .customerId();
+    }
+
+    private com.stockflow.order.internal.service.OrderSupplementViews supplementViews;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void supplementViews(com.stockflow.order.internal.service.OrderSupplementViews supplementViews) {
+        this.supplementViews = supplementViews;
+    }
+
+    /**
+     * Flow audit 2026-12-03 §6.4-§6.5: the detail names the supplements applied to the order and the one still open, so
+     * neither screen searches the quotes for {@code <base>-BS} (the customer reads an open one only once sent).
+     */
+    private OrderResponse withSupplements(OrderResponse response, boolean forCustomer) {
+        return supplementViews == null ? response : response.withSupplements(
+                supplementViews.amendments(response.orderId()), supplementViews.open(response.orderId(), forCustomer));
+    }
+
+    /** The staff detail names the warehouse it was released from (null until released). */
+    private OrderResponse withWarehouse(OrderResponse response) {
+        return response.warehouseId() == null ? response : OrderWebMapper.withWarehouse(response,
+                warehouses.findWarehouses(java.util.List.of(response.warehouseId())));
+    }
+
+    /**
+     * Flow audit L1, L2 / L7: the staff detail names the warehouse Sales chose (beside the one it was released from) and
+     * whether the warehouse may release it now - what the header's "Kho xuất" and the "Xuất kho" button read.
+     */
+    private OrderResponse withNextSteps(OrderResponse response) {
+        var chosen = shippingWarehouses.chosenWarehouse(response.orderId()).orElse(null);
+        var readiness = releases.readiness(response.orderId());
+        OrderResponse next = response.withShippingWarehouse(chosen == null ? null : chosen.id(), chosen == null ? null
+                        : chosen.code(), chosen == null ? null : chosen.name())
+                .withReleaseReadiness(OrderWebMapper.toReadiness(readiness));
+        // Audit C6: a PAYMENT hold is resolved only once the installments due on signing are paid again.
+        return "ON_HOLD".equals(response.status()) && "PAYMENT".equals(response.holdReason())
+                ? next.withSigningInstallmentsPaid(payments.installmentStanding(response.orderId()).onSigningPaid())
+                : next;
+    }
+
+    /** F-1 (BE-34): the order's detail for staff carries when it was refunded and what it still waits for. */
+    private OrderResponse withSettlement(OrderResponse response) {
+        return settlements.readiness(response.orderId())
+                .map(found -> response.withSettlement(found.refundedAt(), OrderWebMapper.toSettlement(found.view())))
+                .orElse(response);
     }
 }

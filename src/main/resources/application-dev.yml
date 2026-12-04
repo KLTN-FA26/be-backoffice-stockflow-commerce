@@ -97,23 +97,37 @@ logging:
 
 stockflow:
   payment:
-    # Obviously not a real account (SCRUM-193): demo values so the transfer instructions render here.
+    # A fictional account (SCRUM-193) - the demo seller's, as its contracts name it - so the transfer instructions render here.
     company-bank:
-      bank-name: ${COMPANY_BANK_NAME:DEMO BANK (not a real bank)}
-      account-number: ${COMPANY_BANK_ACCOUNT_NUMBER:0000000000}
-      account-name: ${COMPANY_BANK_ACCOUNT_NAME:DEMO STOCKFLOW CO LTD}
-      bank-bin: ${COMPANY_BANK_BIN:970000}   # not a bank's BIN: the demo VietQR code names no real bank
-  # Obviously not a real company (4B-4, WF-05 E1): demo values so a contract and an invoice can be drawn up here.
+      bank-name: ${COMPANY_BANK_NAME:Ngân hàng TMCP Ngoại thương Việt Nam (Vietcombank)}
+      account-number: ${COMPANY_BANK_ACCOUNT_NUMBER:0071001234567}
+      account-name: ${COMPANY_BANK_ACCOUNT_NAME:CONG TY TNHH STOCKFLOWCOMMERCE}
+      bank-bin: ${COMPANY_BANK_BIN:970000}   # not a bank's BIN, on purpose: the demo VietQR code can be paid to nobody
+  # The company, StockFlowCommerce (owner 2026-12-03; the tax code is made up, only its shape is real): values so a contract and an invoice can be drawn up here.
   seller:
-    name: ${SELLER_NAME:DEMO STOCKFLOW CO LTD}
-    tax-code: ${SELLER_TAX_CODE:0000000000}
-    address: ${SELLER_ADDRESS:1 Demo Street, Ho Chi Minh City}
-    representative: ${SELLER_REPRESENTATIVE:Demo Director}
-    representative-title: ${SELLER_REPRESENTATIVE_TITLE:Director}
+    name: ${SELLER_NAME:CÔNG TY TNHH STOCKFLOWCOMMERCE}
+    tax-code: ${SELLER_TAX_CODE:0312345678}
+    address: ${SELLER_ADDRESS:Số 268 Đường số 7, Phường Tân Tạo, Thành phố Hồ Chí Minh}
+    representative: ${SELLER_REPRESENTATIVE:Trần Quốc An}
+    representative-title: ${SELLER_REPRESENTATIVE_TITLE:Giám đốc}
+    # The letterhead (business documents, common.document): printed at the head of a quotation and in a contract's
+    # party block. The phone is made up; e-mail and website stay blank (left off the paper) until the real ones are set.
+    phone: ${SELLER_PHONE:(028) 3765 0000}
+    email: ${SELLER_EMAIL:}
+    website: ${SELLER_WEBSITE:}
+    bank-account-number: ${SELLER_BANK_ACCOUNT_NUMBER:${COMPANY_BANK_ACCOUNT_NUMBER:0071001234567}}
+    bank-name: ${SELLER_BANK_NAME:${COMPANY_BANK_NAME:Ngân hàng TMCP Ngoại thương Việt Nam (Vietcombank)}}
+    bank-branch: ${SELLER_BANK_BRANCH:Chi nhánh Bình Tây}
+    city: ${SELLER_CITY:Thành phố Hồ Chí Minh}
+    logo: ${SELLER_LOGO:classpath:branding/stockflow-logo.png}
   security:
     # ON. A server never runs with security off — that is what the `local` profile is for, and it
     # must never leave a laptop.
     enabled: true
+    # A week, on this shared staging server only (owner decision TTL-VPS-1126): the team and the supervisor demo
+    # and test across several days without signing in again. The prod profile and application.yml keep PT8H
+    # (kltn-docs 00: 8 hours). Sessions can still be ended at once (logout, password change, role change).
+    token-ttl: P7D
 
   notification:
     email:
@@ -130,6 +144,10 @@ stockflow:
   storage:
     provider: s3
     bucket: ${S3_BUCKET}
+    # The AWS bucket comes from infra/aws with its policy, CORS and Object Lock; one the application made would have
+    # none of them. A missing bucket is reported at startup (StorageBucketInitializer), not made. An S3-compatible
+    # store of the deployment's own (S3_ENDPOINT) may set S3_CREATE_MISSING_BUCKET=true.
+    create-missing-bucket: ${S3_CREATE_MISSING_BUCKET:false}
     # Blank against real S3 so the SDK's default credentials chain picks up the instance role.
     endpoint: ${S3_ENDPOINT:}
     region: ${AWS_REGION:ap-southeast-1}

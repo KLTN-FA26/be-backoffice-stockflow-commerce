@@ -10,9 +10,11 @@ import java.util.UUID;
 /**
  * A load with its manifest: the shipments on it, their parcels and which are on the vehicle (kltn-docs 09 §4.2).
  *
+ * @param warehouseName        the load's warehouse (the dispatch warehouse the booking slip names); null only if the
+ *                             warehouse can no longer be read
  * @param expectedPackageCount the sealed parcels of the shipments on the manifest
  * @param loadedPackageCount   of those, scanned onto the vehicle
- * @param version              send it back with the handover
+ * @param version              send it back with the handover or the removal of a shipment
  * @param loadPlanId           the plan this load is a vehicle of (SCRUM-392), with its code, the vehicle's seq and type
  *                             code; the parcels listed are those the plan placed on it. Absent only on a load of the
  *                             parcel shipping that was removed
@@ -28,8 +30,24 @@ import java.util.UUID;
  * @param carrierBookingToCancel CANCELLED after it was booked (the plan reopened or cancelled, or the system called it
  *                             off with nothing left to carry - {@code cancelReason} "auto-cancelled: ..."): the
  *                             booking made with the carrier outside the system still exists - cancel it there
+ * @param loadingStartedByName the display name of {@code loadingStartedBy}; null before loading started or if unknown
+ * @param bookedByName         the display name of {@code bookedBy}; null while not booked or if unknown
+ * @param warehouseCode        the code (prefix) of {@code warehouseId}; null only if the warehouse can no longer be read
+ * @param bookedPrice          VC-11: the price agreed with the carrier for the booking, whole VND excluding VAT, with
+ *                             {@code bookedPriceAt}, when it was recorded; null while not booked, or booked before the
+ *                             price was recorded
+ * @param trackingMilestones   09 §4.5 (decision 2026-12-02): the milestones of the journey the warehouse manager
+ *                             recorded, oldest first; empty when none
+ * @param orders               the orders of {@code shipments}, each once, by order number - the same list the load's row
+ *                             in {@code GET /loads} carries
+ * @param documentPack         the latest print of the vehicle's handover document pack; null while none was printed, and
+ *                             on a load that is planned or cancelled
+ * @param missingForPack       what a booked vehicle still lacks before its pack can be printed: {@code DRIVER},
+ *                             {@code PLATE}, {@code WAYBILL}, {@code REPRINT} (a carton whose label is to be printed
+ *                             again); empty when nothing, and on a vehicle that is not booked
  */
-public record LoadResponse(UUID loadId, String code, UUID warehouseId, String status, UUID carrierId,
+public record LoadResponse(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
+                           UUID carrierId,
                            String carrierCode, String carrierName, String vehiclePlate, String driverName,
                            String driverPhone, Instant loadingStartedAt, UUID loadingStartedBy, Instant dispatchedAt,
                            UUID dispatchedBy, String dispatchedByName, String carrierRepresentative,
@@ -42,26 +60,50 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String st
                            String cancelReasonCode,
                            @JsonInclude(JsonInclude.Include.NON_NULL) UUID replacementLoadId,
                            @JsonInclude(JsonInclude.Include.NON_NULL) String replacementLoadCode,
-                           String waybillNo, String carrierConnectionType,
-                           @JsonInclude(JsonInclude.Include.NON_NULL) CarrierBooking carrierBooking,
-                           @JsonInclude(JsonInclude.Include.NON_EMPTY) List<HandoverWarning> handoverWarnings) {
+                           String waybillNo,
+                           @JsonInclude(JsonInclude.Include.NON_EMPTY) List<HandoverWarning> handoverWarnings,
+                           String loadingStartedByName, String bookedByName, String warehouseCode,
+                           BigDecimal bookedPrice, Instant bookedPriceAt, List<TrackingMilestone> trackingMilestones,
+                           List<LoadOrderResponse> orders, DocumentPack documentPack, List<String> missingForPack) {
+
+    /**
+     * The latest print of the vehicle's handover document pack (09 BR-37): who printed it and when, whether the load still
+     * says what the paper says, and the documents to tick at the handover.
+     *
+     * @param current false once a shipment, a carton, a delivery address, the driver, the plate or the waybill number
+     *                changed after the print: the handover is refused (409 LOAD_DOCUMENTS_OUTDATED) until it is printed
+     *                again
+     */
+    public record DocumentPack(UUID printId, Instant printedAt, UUID printedBy, String printedByName, boolean current,
+                               List<PackDocument> documents) {
+    }
+
+    /**
+     * One document of the pack: {@code key} is what the handover sends back ({@code ISSUE_VOUCHER:<orderId>},
+     * {@code MANIFEST}, {@code DELIVERY_NOTE:<shipmentId>}, {@code LOADING_SHEET}), {@code kind} the first part of it,
+     * {@code refCode} the code the screen names it by (the voucher's number, the shipment's code, ...).
+     */
+    public record PackDocument(String key, String kind, String refCode) {
+    }
 
     /**
      * 4B-8 (kltn-docs 08 BR-11, 09 BR-18): an order on the vehicle whose goods may not leave yet, answered when loading
-     * starts - the handover refuses the vehicle until it may.
+     * starts - the handover refuses the vehicle until it may. {@code reasonCodes} lists every reason (money owed and a
+     * window not yet open together), {@code reasonCode} is the first, kept for callers that read one.
      */
-    public record HandoverWarning(UUID orderId, String orderNumber, String reasonCode, java.math.BigDecimal amountDue,
-                                  String currency,
+    public record HandoverWarning(UUID orderId, String orderNumber, String reasonCode, List<String> reasonCodes,
+                                  java.math.BigDecimal amountDue, String currency,
                                   @JsonInclude(JsonInclude.Include.NON_NULL) Integer deliveryBatchSeq,
                                   @JsonInclude(JsonInclude.Include.NON_NULL) java.time.LocalDate windowStart) {
     }
 
     /**
-     * The load's latest order at an API_BOOKING carrier (3-4): REQUESTED, BOOKED, FAILED, CANCELLED or CANCEL_FAILED
-     * (the carrier would not cancel it after the load was called off - settle it with the carrier).
+     * A milestone of the journey (09 §4.5): PICKED_UP or IN_TRANSIT, when the carrier said it happened
+     * ({@code reportedAt}), when and by whom it was typed ({@code recordedBy} null on the rows the carrier's webhook
+     * wrote before 2026-12-02).
      */
-    public record CarrierBooking(String status, String carrierOrderId, String trackingLink,
-                                 java.time.Instant requestedAt, java.time.Instant bookedAt, String lastError) {
+    public record TrackingMilestone(String milestone, Instant reportedAt, Instant recordedAt, UUID recordedBy,
+                                    String recordedByName) {
     }
 
     /**
@@ -74,12 +116,25 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String st
                                 @JsonInclude(JsonInclude.Include.NON_NULL) String reasonCode) {
     }
 
-    /** @param taskId the fulfillment task its cartons were checked and labelled in */
+    /**
+     * @param taskId the fulfillment task its cartons were checked and labelled in
+     * @param ridesWithShipmentIds WF-05 redelivery round 2 N2: the shipments this one leaves with - returned goods riding
+     *                             with the next batch and that batch's shipments; empty when none
+     */
     public record Shipment(UUID shipmentId, String code, UUID orderId, String orderNumber, UUID taskId, String status,
-                           int packageCount, int loadedCount, List<Parcel> packages) {
+                           int packageCount, int loadedCount, List<Parcel> packages, List<UUID> ridesWithShipmentIds) {
     }
 
-    public record Parcel(UUID packageId, String labelCode, BigDecimal weightKg, boolean loaded, Instant loadedAt,
-                         UUID loadedBy) {
+    /**
+     * @param lpn          the carton's LPN; a loader scans the code on the shipping label, not this (LC-MA)
+     * @param labelBarcode the code the shipping label carries, {@code <labelCode>-V<version>}; null while it has no label
+     * @param needsRescan  on the vehicle, but its label was printed again since it was scanned
+     * @param needsReprint labelled the old way: its label is printed again before it loads
+     * @param loadedByName the display name of {@code loadedBy}, who scanned it onto the vehicle; null while not loaded
+     *                     or if unknown
+     */
+    public record Parcel(UUID packageId, String labelCode, String lpn, BigDecimal weightKg, boolean loaded,
+                         Instant loadedAt, UUID loadedBy, String loadedByName, String labelBarcode,
+                         boolean needsRescan, boolean needsReprint) {
     }
 }

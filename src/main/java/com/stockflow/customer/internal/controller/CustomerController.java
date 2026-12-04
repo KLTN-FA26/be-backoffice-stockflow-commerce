@@ -14,7 +14,9 @@ import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.customer.api.ChangeCustomerStatusCommand;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.CustomerStatusEntry;
+import com.stockflow.customer.api.CustomerSummary;
 import com.stockflow.customer.api.ListCustomersQuery;
+import com.stockflow.customer.api.SalesReach;
 import com.stockflow.customer.api.UpdateCustomerCommand;
 import com.stockflow.customer.internal.controller.dto.ChangeCustomerStatusRequest;
 import com.stockflow.customer.internal.controller.dto.CustomerResponse;
@@ -30,19 +32,28 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/customers")
 @PermissionResource(code = CustomerResources.CUSTOMERS, group = "Customer", label = "Customers",
         route = "/admin/customers", apiPath = "/api/v1/customers",
-        actions = {Action.VIEW_PAGE, Action.READ, Action.CREATE, Action.UPDATE, Action.APPROVE})
+        actions = {Action.VIEW_PAGE, Action.READ, Action.CREATE, Action.UPDATE})
 class CustomerController {
 
     private final CustomerService customers;
+    private final com.stockflow.customer.internal.service.CustomerLegalProfileService legalProfiles;
+    private final com.stockflow.customer.internal.service.SalesOwnerViews owners;
+    private final SalesReach reach;
 
-    CustomerController(CustomerService customers) {
+    CustomerController(CustomerService customers,
+                       com.stockflow.customer.internal.service.CustomerLegalProfileService legalProfiles,
+                       com.stockflow.customer.internal.service.SalesOwnerViews owners, SalesReach reach) {
         this.customers = customers;
+        this.legalProfiles = legalProfiles;
+        this.owners = owners;
+        this.reach = reach;
     }
 
     @GetMapping("/me")
@@ -51,6 +62,46 @@ class CustomerController {
         return customers.findByUserId(user.userId()).map(CustomerWebMapper::toMaskedResponse)
                 .map(ApiResponse::ok)
                 .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND));
+    }
+
+    /**
+     * The signed-in customer's own delivery addresses, the same answer as {@code GET /{customerId}/addresses} for their
+     * own id: the customer resolved from the sign-in, never from the request, so the storefront need not read
+     * {@code /me} first only to learn its id. Read with {@code customer-addresses:READ}, the grant the storefront
+     * already reads its addresses with; 404 {@code CUSTOMER_NOT_FOUND} for an account with no customer record.
+     */
+    @GetMapping("/me/addresses")
+    @io.swagger.v3.oas.annotations.Operation(summary = "The signed-in customer's own delivery addresses")
+    @RequiresPermission(resource = CustomerResources.ADDRESSES, action = Action.READ)
+    public ApiResponse<List<com.stockflow.customer.internal.controller.dto.CustomerAddressResponse>> myAddresses(
+            @AuthenticatedUser CurrentUser user) {
+        var own = customers.findByUserId(user.userId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND));
+        return ApiResponse.ok(customers.listAddresses(own.customerId(), user.userId(), false).stream()
+                .map(CustomerWebMapper::toResponse).toList());
+    }
+
+    /**
+     * R5-10: the signed-in customer's own legal profile, read-only - the customer resolved from the sign-in, never from
+     * the request, so no one reads another customer's. Read with {@code customers:READ}, the grant that already reads
+     * their own record at {@code /me}; the profile's own grant ({@code customer-legal-profiles}) stays the back office's.
+     * {@code data: null} while none is recorded.
+     */
+    @GetMapping("/me/legal-profile")
+    @io.swagger.v3.oas.annotations.Operation(summary = "The signed-in customer's own legal profile, as their contracts "
+            + "and e-invoices name them; data null while none is recorded")
+    @RequiresPermission(resource = CustomerResources.CUSTOMERS, action = Action.READ)
+    public ApiResponse<com.stockflow.customer.internal.controller.dto.OwnLegalProfileResponse> myLegalProfile(
+            @AuthenticatedUser CurrentUser user) {
+        var own = customers.findByUserId(user.userId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND));
+        return ApiResponse.ok(legalProfiles.legalProfile(own.customerId()).map(profile -> {
+            var bank = profile.bankAccount();
+            return new com.stockflow.customer.internal.controller.dto.OwnLegalProfileResponse(profile.companyName(),
+                    profile.taxCode(), profile.registeredAddress(), profile.representativeName(),
+                    profile.representativeTitle(), profile.invoiceEmail(), bank == null ? null : bank.accountNumber(),
+                    bank == null ? null : bank.bankName(), bank == null ? null : bank.accountHolder());
+        }).orElse(null));
     }
 
     @PutMapping("/me")
@@ -64,6 +115,15 @@ class CustomerController {
                 request.version()))));
     }
 
+    /**
+     * The customer list. Three "mine" filters, each its own question: {@code mine} - the customers whose stored owner is
+     * the caller (sales-owner plan BR-S11, unchanged); {@code responsibleToMe} - those the caller answers for today,
+     * owned or covered (QUYET-DINH B4, {@link SalesReach.Reach#responsible()}); {@code coveredByMe} - only those the caller
+     * stands in for, which wins when both are set (role screens K-1). The reach is worked out per request, never cached:
+     * a reassignment shows on the next call. A manager who owns or covers no customer answers for nobody in
+     * particular, so {@code responsibleToMe} gives them an empty page, as does any empty set - without a query; one who
+     * also works as a salesperson gets their own customers (review BN-3).
+     */
     @GetMapping
     @RequiresPermission(resource = CustomerResources.CUSTOMERS, action = Action.READ)
     public ApiResponse<PageResponse<CustomerResponse>> list(
@@ -73,11 +133,45 @@ class CustomerController {
             @RequestParam(name = "q", required = false) String search,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String sort,
-            @RequestParam(required = false) UUID segmentId) {
+            @RequestParam(required = false) UUID segmentId,
+            @RequestParam(required = false) UUID salesOwnerId,
+            @RequestParam(required = false) Boolean mine,
+            @RequestParam(required = false) String salesOwnerState,
+            @RequestParam(required = false) Boolean taxCodeMissing,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @RequestParam(defaultValue = "false") boolean coveredByMe) {
         requireStaff(user);
+        java.util.Set<UUID> only = null;
+        if (coveredByMe || responsibleToMe) {
+            SalesReach.Reach callers = reach.reachOf(user.userId(), null);
+            only = coveredByMe ? callers.covered() : callers.responsible();
+        }
+        // Sales-owner plan BR-S11: "my customers" is the caller's own; the contract's other filters as given.
         var query = new ListCustomersQuery(page, size == null ? Pages.DEFAULT_PAGE_SIZE : size,
-                search, status, sort, segmentId);
-        return ApiResponse.ok(customers.list(query).map(CustomerWebMapper::toMaskedResponse));
+                search, status, sort, segmentId, Boolean.TRUE.equals(mine) ? user.userId() : salesOwnerId,
+                ownerState(salesOwnerState), taxCodeMissing, only);
+        var found = customers.list(query);
+        var columns = owners.columns(found.items().stream()
+                .map(com.stockflow.customer.api.CustomerSummary::customerId).toList());
+        // The province is an address fact: only a caller who may read addresses is told it, so this list shows no more
+        // than GET /customers/{id}/addresses would (customer-addresses:READ).
+        Map<UUID, String> provinces = user.can(CustomerResources.ADDRESSES, Action.READ) && !found.items().isEmpty()
+                ? customers.defaultShippingProvinceNames(found.items().stream()
+                        .map(CustomerSummary::customerId).toList())
+                : Map.of();
+        return ApiResponse.ok(found.map(summary -> CustomerWebMapper.toListRow(summary,
+                columns.get(summary.customerId()), provinces.get(summary.customerId()))));
+    }
+
+    private static com.stockflow.customer.api.SalesOwnerState ownerState(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return com.stockflow.customer.api.SalesOwnerState.valueOf(value.strip());
+        } catch (IllegalArgumentException unknown) {
+            throw new BusinessException(ErrorCode.UNSUPPORTED_PARAMETER, "Unknown sales owner state " + value);
+        }
     }
 
     @GetMapping("/{customerId}")
@@ -85,7 +179,10 @@ class CustomerController {
     public ApiResponse<CustomerResponse> findOne(@PathVariable UUID customerId,
                                                  @AuthenticatedUser CurrentUser user) {
         requireStaff(user);
-        return customers.findById(customerId).map(CustomerWebMapper::toResponse).map(ApiResponse::ok)
+        return customers.findById(customerId)
+                .map(summary -> CustomerWebMapper.toResponse(summary, owners.columns(List.of(customerId))
+                        .get(customerId)))
+                .map(ApiResponse::ok)
                 .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND));
     }
 

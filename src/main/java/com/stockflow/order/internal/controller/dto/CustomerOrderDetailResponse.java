@@ -25,13 +25,18 @@ public record CustomerOrderDetailResponse(
         @Schema(example = "ON_HOLD")
         String status,
 
-        @Schema(example = "UNDER_REVIEW", description = "What the customer reads: AWAITING_CONTRACT, AWAITING_PAYMENT, "
+        @Schema(example = "UNDER_REVIEW", description = "What the customer reads: AWAITING_CONTRACT, CONTRACT_UPDATING (the order is a DRAFT again "
+                + "while the contract it was sent is redrawn - audit C1), AWAITING_PAYMENT, "
                 + "UNDER_REVIEW, CONFIRMED, AWAITING_STOCK, IN_PRODUCTION (legacy), PREPARING, SHIPPING, DELIVERED, "
-                + "CANCELLED or RETURNED")
+                + "RETURN_REQUESTED (a return is being decided; the goods are still the customer's), CANCELLED, "
+                + "RETURNED (the order ended in a return and nothing of it stayed with the customer) or "
+                + "PARTIALLY_RETURNED (it ended in a return but the customer kept delivered goods). Parse tolerantly: "
+                + "more may come")
         String statusGroup,
 
         @Schema(example = "AWAITING_CREDIT_APPROVAL", description = "Set only while the order is ON_HOLD: "
-                + "AWAITING_CREDIT_APPROVAL or UNDER_REVIEW")
+                + "AWAITING_CREDIT_APPROVAL, AWAITING_DELIVERY_DECISION (goods of a failed delivery are back; the "
+                + "customer is asked to choose - see deliveryFailures) or UNDER_REVIEW. Parse tolerantly")
         String holdReasonPublic,
 
         BigDecimal total,
@@ -49,8 +54,9 @@ public record CustomerOrderDetailResponse(
         List<TimelineEntry> timeline,
 
         @Schema(example = "NOT_SHIPPED", description = "NOT_SHIPPED, IN_TRANSIT, PARTIALLY_DELIVERED, DELIVERY_FAILED, "
-                + "DELIVERED or RETURNED - only what staff have recorded; nothing is tracked after handover to the "
-                + "carrier. Parse tolerantly: more may come")
+                + "DELIVERED, RETURNED or PARTIALLY_RETURNED (ended in a return, the customer kept delivered goods) - only "
+                + "what staff have recorded; nothing is tracked after handover to the carrier. Parse tolerantly: more may "
+                + "come")
         String deliveryState,
 
         @Schema(description = "What the customer may do now (G3-2): the portal shows these buttons instead of keeping "
@@ -73,20 +79,86 @@ public record CustomerOrderDetailResponse(
         BigDecimal taxAmount,
 
         @Schema(description = "4B-3: the plate fee of each SKU produced for the first time, and the shipping fee")
-        List<Fee> fees
+        List<Fee> fees,
+
+        @Schema(description = "R5-7: the quote the order was converted from; null for an order no quote became")
+        UUID sourceQuoteId,
+
+        @Schema(example = "QT-20261109-0007", description = "R5-7: that quote's number; set where sourceQuoteId is")
+        String sourceQuoteNumber,
+
+        @Schema(description = "HOP-DONG-API-2 AC: when the delivery address last changed after the contract was signed, "
+                + "with the customer's consent - the change the contract's appendix states "
+                + "(GET /orders/me/{orderId}/contract/appendix); null when it never did")
+        Instant shippingAddressChangedAt,
+
+        @Schema(description = "WF-05 redelivery spec §5.5: the order's shipments that came back and what they wait "
+                + "for; empty when none did")
+        List<DeliveryFailure> deliveryFailures,
+
+        @Schema(description = "Flow audit 2026-12-03 §6.4: the supplementary quotes applied to the order, oldest first "
+                + "(supplementNumber, appliedAt, totalBefore, totalAfter, contractRevision); empty when none")
+        List<com.stockflow.order.internal.service.OrderSupplementViews.Amendment> amendments,
+
+        @Schema(description = "§6.5: the order's supplementary quote sent to the customer and still open - the contract "
+                + "is not signed until it is answered; null when none", nullable = true)
+        com.stockflow.order.internal.service.OrderSupplementViews.OpenSupplement openSupplement
 ) {
+
+    public CustomerOrderDetailResponse {
+        amendments = amendments == null ? List.of() : List.copyOf(amendments);
+    }
+
+    @Schema(name = "CustomerOrderDeliveryFailure")
+    public record DeliveryFailure(
+            @Schema(description = "The shipment that came back") UUID shipmentId,
+            @Schema(example = "AWAITING_DECISION", description = "AWAITING_DECISION (the customer is asked to choose: "
+                    + "deliver again or cancel what was not delivered), REDELIVERY_SCHEDULED, REDELIVERED, CANCELLED (the "
+                    + "undelivered rest terminated) or RETURNED (the goods came back and were settled as the carrier's "
+                    + "- nothing for the customer to decide). Parse tolerantly: more may come") String state,
+            @Schema(description = "When the customer's answer period ends (the start of the day after its last day); "
+                    + "null unless AWAITING_DECISION", nullable = true) Instant decisionDueAt,
+            @Schema(description = "How the goods are delivered again: OWN_TRIP (a trip of their own) or "
+                    + "WITH_NEXT_BATCH (with the next delivery batch); null before Sales decided",
+                    allowableValues = {"OWN_TRIP", "WITH_NEXT_BATCH"}, nullable = true) String redeliveryMode,
+            @Schema(description = "WITH_NEXT_BATCH: the seq of the batch the goods ride with", nullable = true)
+            Integer travelsWithBatchSeq,
+            @Schema(description = "The redelivery fee, VND before VAT; 0 when free; null before a redelivery decision",
+                    nullable = true) BigDecimal redeliveryFeeNet,
+            @Schema(description = "Its VAT", nullable = true) BigDecimal redeliveryFeeTax,
+            @Schema(description = "redeliveryFeeNet + redeliveryFeeTax: invoiced on the redelivery shipment's "
+                    + "e-invoice and owed as an installment from its handover", nullable = true)
+            BigDecimal redeliveryFeeTotal,
+            @Schema(description = "The shipment that carried the goods again, once handed over", nullable = true)
+            UUID redeliveryShipmentId) {
+    }
 
     @Schema(name = "CustomerOrderFee")
     public record Fee(
-            @Schema(example = "PLATE_FEE", description = "PLATE_FEE or SHIPPING_FEE") String kind,
+            @Schema(example = "PLATE_FEE", description = "PLATE_FEE, SHIPPING_FEE or CARTON_SURCHARGE (pricing plan "
+                    + "2026-12-03 section 4)") String kind,
             @Schema(description = "The SKU a plate fee is for; null on the shipping fee") String sku,
             BigDecimal amount,
             BigDecimal taxRate,
-            BigDecimal taxAmount) {
+            BigDecimal taxAmount,
+            @Schema(description = "CARTON_SURCHARGE only: the surcharge per carton, VND before VAT", nullable = true)
+            BigDecimal cartonSurchargePerCarton,
+            @Schema(description = "CARTON_SURCHARGE only: why, as the customer reads it", nullable = true)
+            String cartonSurchargeReason,
+            @Schema(description = "CARTON_SURCHARGE only: the cartons it is charged on (amount = per carton x cartons)",
+                    nullable = true) Integer cartons) {
+
+        public Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount) {
+            this(kind, sku, amount, taxRate, taxAmount, null, null, null);
+        }
     }
 
     @Schema(name = "CustomerOrderShipment")
     public record Shipment(
+            @Schema(description = "WF-05 TH-1: the id a return of this shipment's goods names (POST /api/v1/returns, "
+                    + "shipmentId) - required when the order was delivered in more than one shipment. Null only for "
+                    + "an order whose goods left as a whole with no shipment recorded; its return names none")
+            UUID shipmentId,
             @Schema(example = "SO-20261021-000123-S1", description = "Null for a shipment recorded before 2026-10-21")
             String shipmentCode,
             @Schema(example = "HANDED_OVER", description = "HANDED_OVER (with the carrier), DELIVERED, DELIVERY_FAILED or "
@@ -101,7 +173,35 @@ public record CustomerOrderDetailResponse(
             Instant outcomeAt,
             @Schema(example = "CUSTOMER_ABSENT", description = "Why a delivery failed: CUSTOMER_ABSENT, REFUSED, "
                     + "WRONG_ADDRESS, LOST, DAMAGED or OTHER; stays after a retry delivered it")
-            String failureReason) {
+            String failureReason,
+            @Schema(description = "WF-05 TH-1: what this shipment carried, line by line, and how much of each line a "
+                    + "return opened now against this shipment (POST /api/v1/returns with this shipmentId) may claim. "
+                    + "For the shipment made up from an order that left as a whole: the order's lines")
+            List<ShipmentLine> lines) {
+    }
+
+    @Schema(name = "CustomerOrderShipmentLine")
+    public record ShipmentLine(
+            @Schema(description = "The order line (lines[].lineId), as a return's lines[].orderLineId names it")
+            UUID orderLineId,
+            String sku,
+            @Schema(description = "Units of the line this shipment carried")
+            int quantity,
+            @Schema(description = "The most units of the line a return opened now against this shipment may claim: "
+                    + "what the shipment delivered less what the shipment's other returns (and the line's returns in "
+                    + "all) still claim - rejected, cancelled and expired returns claim nothing. The bound the return "
+                    + "itself enforces (RETURN_QUANTITY_EXCEEDED). 0 means none can be claimed now: the shipment is "
+                    + "not delivered, its return window has closed, the order takes no more returns on the portal, the "
+                    + "account is not active (RETURN_CUSTOMER_NOT_ACTIVE), a "
+                    + "return of this line is already open on this shipment (RETURN_LINE_ALREADY_OPEN), or every unit "
+                    + "is claimed. Above 0 is a ceiling, not a promise: a line printed to the customer's design "
+                    + "(designSnapshotId set) still comes back only for a named defect")
+            int returnableQuantity,
+            @Schema(description = "The name of the product the SKU belongs to, as on lines[]: the return form names "
+                    + "what it returns without a lookup; null for a SKU the catalogue does not know")
+            String productName,
+            @Schema(description = "The SKU's own (variant) name, as on lines[]; null for an unknown SKU")
+            String variantName) {
     }
 
     @Schema(name = "CustomerOrderCancellationRequest")
@@ -138,7 +238,17 @@ public record CustomerOrderDetailResponse(
             @Schema(description = "4B-3 (14 BR-21): the line's VAT rate; null on a line placed without VAT")
             BigDecimal taxRate,
             @Schema(description = "4B-3: the line's VAT, lineTotal x taxRate rounded to the dong")
-            BigDecimal taxAmount) {
+            BigDecimal taxAmount,
+            @Schema(description = "R5-3: the name of the design the SKU was made to; null for a SKU with no design")
+            String designName,
+            @Schema(description = "R5-3: a short-lived link showing that design's preview image; null when there is "
+                    + "none")
+            String previewUrl,
+            @Schema(description = "The name of the product the SKU belongs to: the customer does not know their SKUs "
+                    + "by code. Null for a SKU the catalogue does not know")
+            String productName,
+            @Schema(description = "The SKU's own (variant) name; null for an unknown SKU")
+            String variantName) {
     }
 
     @Schema(name = "CustomerOrderLineProduction")

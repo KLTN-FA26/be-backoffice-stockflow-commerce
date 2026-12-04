@@ -20,10 +20,13 @@ import java.util.UUID;
  * @param quantity       cartons (or pieces, for a line not ordered in cartons); 1 on a fee line. Below zero only on an
  *                       adjustment that reduces (TT 91 Điều 10 khoản 6 điểm c), never on an original
  * @param unitsPerCarton the pieces in a carton, printed with the name; null when the line is not counted in cartons
+ * @param deliveryFailureCaseId the delivery failure case a {@code REDELIVERY_FEE} line is the fee of (WF-05 redelivery
+ *                       spec PR 2, 21 BR-16): what makes that line once on the order's invoices in force - its case,
+ *                       never its amount; null on every other line
  */
 public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID orderLineId, String sku,
                            String itemName, String unit, int quantity, Integer unitsPerCarton, BigDecimal unitPrice,
-                           BigDecimal taxRate, BigDecimal amount, BigDecimal taxAmount) {
+                           BigDecimal taxRate, BigDecimal amount, BigDecimal taxAmount, UUID deliveryFailureCaseId) {
 
     /**
      * Goods delivered, a fee of the order, or - on an adjustment only - a note: a line of no value saying what an
@@ -31,8 +34,15 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
      */
     public enum Kind { GOODS, FEE, NOTE }
 
-    /** The order's fee lines (kltn-docs 14 BR-17, BR-20), by the names the order module gives them. */
-    public enum FeeKind { PLATE_FEE, SHIPPING_FEE }
+    /**
+     * The order's fee lines (kltn-docs 14 BR-17, BR-20), by the names the order module gives them, and the shipping
+     * surcharge of a change of the delivery address after signing (HOP-DONG-API-2 §C3.2): a charge for carriage, taxed
+     * and invoiced as the shipping fee is. It names no SKU. {@code REDELIVERY_FEE} (WF-05 redelivery spec PR 2, 21
+     * BR-16) is the price of the trip that carried again the goods of a shipment that came back - carriage too, for no
+     * SKU, and the one kind that names its delivery failure case.
+     */
+    /** {@code CARTON_SURCHARGE}: pricing plan 2026-12-03 section 4, a line's surcharge per carton, for its SKU. */
+    public enum FeeKind { PLATE_FEE, SHIPPING_FEE, ADDRESS_CHANGE_FEE, REDELIVERY_FEE, CARTON_SURCHARGE }
 
     private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
 
@@ -54,6 +64,17 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
         }
         if (kind == Kind.FEE && (feeKind == null || orderLineId != null || unitsPerCarton != null)) {
             throw new IllegalArgumentException("A fee line says which fee, and names no order line or carton");
+        }
+        if (feeKind == FeeKind.CARTON_SURCHARGE && sku == null) {
+            throw new IllegalArgumentException("A carton surcharge is for its SKU");
+        }
+        if (feeKind == FeeKind.ADDRESS_CHANGE_FEE && sku != null) {
+            throw new IllegalArgumentException("An address-change surcharge is for no SKU");
+        }
+        if ((feeKind == FeeKind.REDELIVERY_FEE) != (deliveryFailureCaseId != null)
+                || feeKind == FeeKind.REDELIVERY_FEE && sku != null) {
+            throw new IllegalArgumentException("A redelivery fee line, and only it, names its delivery failure case, "
+                    + "and no SKU");
         }
         if (kind == Kind.NOTE && (feeKind != null || orderLineId != null || sku != null || unitsPerCarton != null
                 || quantity != 1 || unitPrice.signum() != 0 || taxRate.signum() != 0)) {
@@ -81,6 +102,14 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
         taxAmount = expectedTax;
     }
 
+    /** Any line but a redelivery fee's: it names no delivery failure case. */
+    public EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID orderLineId, String sku,
+                        String itemName, String unit, int quantity, Integer unitsPerCarton, BigDecimal unitPrice,
+                        BigDecimal taxRate, BigDecimal amount, BigDecimal taxAmount) {
+        this(id, lineNo, kind, feeKind, orderLineId, sku, itemName, unit, quantity, unitsPerCarton, unitPrice, taxRate,
+                amount, taxAmount, null);
+    }
+
     /** Goods of one order line: {@code quantity} of {@code unit} at {@code unitPrice} each. */
     public static EInvoiceLine goods(UUID id, int lineNo, UUID orderLineId, String sku, String itemName, String unit,
                                      int quantity, Integer unitsPerCarton, BigDecimal unitPrice, BigDecimal taxRate) {
@@ -96,6 +125,17 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
         BigDecimal price = amount.setScale(0, RoundingMode.UNNECESSARY);
         return new EInvoiceLine(id, lineNo, Kind.FEE, feeKind, null, sku, itemName, unit, 1, null, price, taxRate,
                 price, vat(price, taxRate));
+    }
+
+    /**
+     * The redelivery fee of delivery failure case {@code caseId}, once, for {@code amount} at the rate fixed on the case
+     * (WF-05 redelivery spec PR 2, 21 BR-16).
+     */
+    public static EInvoiceLine redeliveryFee(UUID id, int lineNo, UUID caseId, String itemName, String unit,
+                                             BigDecimal amount, BigDecimal taxRate) {
+        BigDecimal price = amount.setScale(0, RoundingMode.UNNECESSARY);
+        return new EInvoiceLine(id, lineNo, Kind.FEE, FeeKind.REDELIVERY_FEE, null, null, itemName, unit, 1, null,
+                price, taxRate, price, vat(price, taxRate), Objects.requireNonNull(caseId, "caseId"));
     }
 
     /** A line of no value that says what an adjustment corrects when no money changes. */
@@ -114,7 +154,7 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
         BigDecimal price = unitPrice.setScale(0, RoundingMode.UNNECESSARY);
         BigDecimal amount = price.multiply(BigDecimal.valueOf(quantity));
         return new EInvoiceLine(id, lineNo, kind, feeKind, orderLineId, sku, name, unit, quantity, unitsPerCarton,
-                price, taxRate, amount, vat(amount, taxRate));
+                price, taxRate, amount, vat(amount, taxRate), deliveryFailureCaseId);
     }
 
     /** The pieces this line counts: its cartons times the pieces in one, or its quantity when counted in pieces. */
@@ -125,7 +165,7 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
     /** The same line under another name: the one thing the accountant corrects on a draft's line. */
     public EInvoiceLine renamed(String name) {
         return new EInvoiceLine(id, lineNo, kind, feeKind, orderLineId, sku, name, unit, quantity, unitsPerCarton,
-                unitPrice, taxRate, amount, taxAmount);
+                unitPrice, taxRate, amount, taxAmount, deliveryFailureCaseId);
     }
 
     /** {@code amount} at {@code ratePercent}, rounded half up to the dong (away from zero below it, as the database rounds). */

@@ -5,6 +5,18 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+
+-- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
+-- its customer's QA project, made here once per customer.
+CREATE FUNCTION pg_temp.qa_design_project(p_customer UUID) RETURNS UUID LANGUAGE sql AS $f$
+    INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+    SELECT md5('qa:design-project:' || c.id)::uuid, c.id,
+           COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id LIMIT 1)), 'QA project', 'ACTIVE',
+           NOW()
+      FROM customer.customer c WHERE c.id = p_customer
+    ON CONFLICT (id) DO NOTHING;
+    SELECT md5('qa:design-project:' || p_customer)::uuid;
+$f$;
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN
@@ -39,27 +51,27 @@ END $$;
 
 -- Fixtures: the first customer's own SKU in cartons of 50; an order of 20 cartons at 2,000 a piece; two shipments of it
 -- handed over (their delivery is the order module's business, not this script's).
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qa91:product')::uuid, 'QAEI', 'QA ly hoa don', 'qa-ei', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qa91:product')::uuid, 'QAEI', 'QA ly hoa don', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa91:blank')::uuid, md5('qa91:product')::uuid, 'QA-EI-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,
         NOW());
-INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-SELECT md5('qa91:draft')::uuid, c.id, md5('qa91:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb
+INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
+SELECT md5('qa91:draft')::uuid, c.id, md5('qa91:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(c.id)
   FROM customer.customer c ORDER BY c.id LIMIT 1;
 INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
 VALUES (md5('qa91:snap')::uuid, md5('qa91:draft')::uuid, repeat('e', 64), 'https://example.com/e.pdf', NOW(), NOW(),
         '[]'::jsonb);
-INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
-                              created_at, owner_customer_id, design_snapshot_id, source_variant_id)
-SELECT md5('qa91:own')::uuid, md5('qa91:product')::uuid, 'QA-EI-OWN', 'QA ly in logo', 'ACTIVE', FALSE,
-       'OWNED-SKU:QA-EI-OWN', 1, 0, NOW(), c.id, md5('qa91:snap')::uuid, md5('qa91:blank')::uuid
+INSERT INTO product.customer_skus (id, product_id, sku, name, status, version, created_at, customer_id,
+                                  design_snapshot_id, variant_id)
+SELECT md5('qa91:own')::uuid, md5('qa91:product')::uuid, 'QA-EI-OWN', 'QA ly in logo', 'ACTIVE', 0, NOW(),
+       c.id, md5('qa91:snap')::uuid, md5('qa91:blank')::uuid
   FROM customer.customer c ORDER BY c.id LIMIT 1;
-INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor, is_base, default_purchase, active,
-                                       version, created_at, default_shipping)
-SELECT md5('qa91:carton')::uuid, i.id, 'CARTON', 50, FALSE, FALSE, TRUE, 0, NOW(), TRUE
-  FROM inventory.inventory_items i WHERE i.sku = 'QA-EI-OWN';
+INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor, active,
+                                       version, created_at)
+SELECT md5('qa91:carton')::uuid, i.variant_id, 'CARTON', 50, TRUE, 0, NOW()
+  FROM product.customer_skus i WHERE i.sku = 'QA-EI-OWN';
 INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount, tax_amount,
                                      currency, placed_at, created_at)
 SELECT md5('qa91:order')::uuid, 'SO-QA-EI', c.id, gen_random_uuid(), 'DRAFT', 2200000, 200000, 'VND', NOW(), NOW()
@@ -163,6 +175,9 @@ SELECT pg_temp.expect_fail('B3 a goods line that names no order line', $q$
     UPDATE invoicing.einvoice_line SET order_line_id = NULL WHERE id = md5('qa91:a:1')::uuid $q$);
 SELECT pg_temp.expect_fail('B4 a fee line of a fee nobody knows', $q$
     UPDATE invoicing.einvoice_line SET fee_kind = 'CANCELLATION_FEE' WHERE id = md5('qa91:a:2')::uuid $q$);
+-- HOP-DONG-API-2 §C3.2 (V20270131000320): the address-change surcharge is a fee line, never goods.
+SELECT pg_temp.expect_fail('B4a a goods line with the address-change fee kind', $q$
+    UPDATE invoicing.einvoice_line SET fee_kind = 'ADDRESS_CHANGE_FEE' WHERE id = md5('qa91:a:1')::uuid $q$);
 SELECT pg_temp.expect_fail('B5 a line below zero on an original', $q$
     UPDATE invoicing.einvoice_line SET quantity = -10, amount = -1000000, tax_amount = -100000
      WHERE id = md5('qa91:a:1')::uuid $q$);
@@ -359,7 +374,7 @@ SELECT pg_temp.expect_ok('G4 its shipment is drawn up again', $q$
     SELECT pg_temp.draft('d', 's3', 1000000, 100000);
     SELECT pg_temp.goods('d', 1, 10) $q$);
 
-\echo '--- K. the rest of the shipping fee: an original with no shipment, the fee line only, one per order (V20261120000700)'
+\echo '--- K. the rest of the fees of an order: an original with no shipment, fee lines only, one per order (V20261120000700, V20261219000500)'
 CREATE FUNCTION pg_temp.shipping_fee(tag TEXT, line_no INT) RETURNS void LANGUAGE sql AS $$
     INSERT INTO invoicing.einvoice_line (id, einvoice_id, line_no, kind, fee_kind, sku, item_name, unit, quantity,
                                          unit_price, tax_rate, amount, tax_amount)
@@ -373,8 +388,33 @@ SELECT pg_temp.expect_fail('K2 ... with a goods line on it', $q$
     UPDATE invoicing.einvoice SET subtotal = subtotal + 1000000, tax_total = tax_total + 100000,
            grand_total = grand_total + 1100000 WHERE id = md5('qa91:fee')::uuid;
     SELECT pg_temp.goods('fee', 2, 10) $q$);
-SELECT pg_temp.expect_fail('K3 ... or another fee than the shipping fee', $q$
-    UPDATE invoicing.einvoice_line SET fee_kind = 'PLATE_FEE' WHERE id = md5('qa91:fee:1')::uuid $q$);
+-- WF-05 BE-62 (Q-19): a plate fee no delivery's invoice carried goes on the invoice of the order's fees too
+-- (V20261219000500); set back at once, the checks below read the shipping fee.
+SELECT pg_temp.expect_ok('K3 ... and a plate fee no delivery carried (BE-62)', $q$
+    UPDATE invoicing.einvoice_line SET fee_kind = 'PLATE_FEE' WHERE id = md5('qa91:fee:1')::uuid;
+    UPDATE invoicing.einvoice_line SET fee_kind = 'SHIPPING_FEE' WHERE id = md5('qa91:fee:1')::uuid $q$);
+-- HOP-DONG-API-2 §C3.2 (V20270131000320): the address-change surcharge no delivery carried goes on it as well; it
+-- names no SKU and no order line. Set back at once, as K3. Since V20270131000500 a surcharge line is one of an
+-- address change of the order (99_address_change_fee_once.sql): the order's change of 300,000 is written first, by
+-- hand, its fee item an id of its own as the CHECKs want.
+SET session_replication_role = replica;
+INSERT INTO ordering.order_address_change (id, order_id, order_status, new_recipient_name, new_phone, new_line1,
+    new_ward_code, new_ward_name, new_province_code, new_province_name, new_country_code, changed_by, changed_at,
+    contract_signed, note, evidence_message_id, surcharge, surcharge_tax_rate, surcharge_tax_amount,
+    fee_installment_id)
+VALUES (md5('qa91:address-change')::uuid, md5('qa91:order')::uuid, 'DRAFT', 'Kho B', '0901111222', '5 Pasteur',
+        '26737', 'Da Kao', '79', 'Ho Chi Minh', 'VN', md5('demo:user:editor')::uuid, NOW(), TRUE, 'Khach dong y',
+        gen_random_uuid(), 300000, 8, 24000, gen_random_uuid());
+SET session_replication_role = DEFAULT;
+SELECT pg_temp.expect_ok('K3a ... and an address-change surcharge, naming no SKU', $q$
+    UPDATE invoicing.einvoice_line SET fee_kind = 'ADDRESS_CHANGE_FEE', sku = NULL WHERE id = md5('qa91:fee:1')::uuid;
+    UPDATE invoicing.einvoice_line SET fee_kind = 'SHIPPING_FEE', sku = 'QA-EI-OWN'
+     WHERE id = md5('qa91:fee:1')::uuid $q$);
+SELECT pg_temp.expect_fail('K3b an address-change surcharge that names an SKU', $q$
+    UPDATE invoicing.einvoice_line SET fee_kind = 'ADDRESS_CHANGE_FEE' WHERE id = md5('qa91:fee:1')::uuid $q$);
+SELECT pg_temp.expect_fail('K3c an address-change surcharge that names an order line', $q$
+    UPDATE invoicing.einvoice_line SET fee_kind = 'ADDRESS_CHANGE_FEE', sku = NULL,
+           order_line_id = md5('qa91:line')::uuid WHERE id = md5('qa91:fee:1')::uuid $q$);
 SELECT pg_temp.expect_fail('K4 a second rest of the same order''s shipping fee', $q$
     SELECT pg_temp.draft('fee2', NULL, 300000, 24000);
     SELECT pg_temp.shipping_fee('fee2', 1) $q$);
@@ -435,15 +475,27 @@ SELECT pg_temp.expect_fail('H15 the sandbox''s numbers stop at 8 digits', $q$
     INSERT INTO invoicing.sandbox_number (template_code, symbol, last_number) VALUES ('1', 'C26TZZ', 100000000) $q$);
 
 \echo '--- VAT rates of a period'
+-- V20261201000200 seeds the reduction of NĐ 174/2025: STANDARD at 8% from 2025-07-01 to 2026-12-31. The periods
+-- below are in years it does not touch.
+SELECT pg_temp.expect_true('I0 the seeded reduction: 8% through 2026, 10% from 2027',
+    (SELECT COALESCE(p.rate, r.rate) = 8 FROM ordering.tax_rate r LEFT JOIN ordering.tax_rate_period p
+        ON p.tax_class = r.tax_class AND DATE '2026-12-31' BETWEEN p.valid_from AND p.valid_to
+      WHERE r.tax_class = 'STANDARD')
+    AND (SELECT COALESCE(p.rate, r.rate) = 10 FROM ordering.tax_rate r LEFT JOIN ordering.tax_rate_period p
+        ON p.tax_class = r.tax_class AND DATE '2027-01-01' BETWEEN p.valid_from AND p.valid_to
+      WHERE r.tax_class = 'STANDARD'));
+SELECT pg_temp.expect_fail('I0b a second rate for a day of the seeded reduction', $q$
+    INSERT INTO ordering.tax_rate_period (id, tax_class, rate, valid_from, valid_to)
+    VALUES (gen_random_uuid(), 'STANDARD', 9, DATE '2026-12-31', DATE '2027-01-31') $q$);
 SELECT pg_temp.expect_ok('I1 a reduction of the standard rate for a period', $q$
     INSERT INTO ordering.tax_rate_period (id, tax_class, rate, valid_from, valid_to, note)
-    VALUES (md5('qa91:period')::uuid, 'STANDARD', 8, DATE '2026-07-01', DATE '2026-12-31', 'QA reduction') $q$);
+    VALUES (md5('qa91:period')::uuid, 'STANDARD', 8, DATE '2028-07-01', DATE '2028-12-31', 'QA reduction') $q$);
 SELECT pg_temp.expect_fail('I2 a second rate for a day of that period', $q$
     INSERT INTO ordering.tax_rate_period (id, tax_class, rate, valid_from, valid_to)
-    VALUES (gen_random_uuid(), 'STANDARD', 9, DATE '2026-12-31', DATE '2027-06-30') $q$);
+    VALUES (gen_random_uuid(), 'STANDARD', 9, DATE '2028-12-31', DATE '2029-06-30') $q$);
 SELECT pg_temp.expect_ok('I3 the next period starts the day after', $q$
     INSERT INTO ordering.tax_rate_period (id, tax_class, rate, valid_from, valid_to)
-    VALUES (gen_random_uuid(), 'STANDARD', 9, DATE '2027-01-01', DATE '2027-06-30') $q$);
+    VALUES (gen_random_uuid(), 'STANDARD', 9, DATE '2029-01-01', DATE '2029-06-30') $q$);
 SELECT pg_temp.expect_ok('I4 another class has its own periods', $q$
     INSERT INTO ordering.tax_rate_period (id, tax_class, rate, valid_from, valid_to)
     VALUES (gen_random_uuid(), 'REDUCED', 4, DATE '2026-07-01', DATE '2026-12-31') $q$);
@@ -455,10 +507,10 @@ SELECT pg_temp.expect_fail('I6 a class nobody knows', $q$
     VALUES (gen_random_uuid(), 'LUXURY', 20, DATE '2028-01-01', DATE '2028-02-01') $q$);
 SELECT pg_temp.expect_true('I7 the rate of a day: the period''s inside it, the class''s own outside',
     (SELECT COALESCE(p.rate, r.rate) = 8 FROM ordering.tax_rate r LEFT JOIN ordering.tax_rate_period p
-        ON p.tax_class = r.tax_class AND DATE '2026-11-12' BETWEEN p.valid_from AND p.valid_to
+        ON p.tax_class = r.tax_class AND DATE '2028-11-12' BETWEEN p.valid_from AND p.valid_to
       WHERE r.tax_class = 'STANDARD')
     AND (SELECT COALESCE(p.rate, r.rate) = 10 FROM ordering.tax_rate r LEFT JOIN ordering.tax_rate_period p
-        ON p.tax_class = r.tax_class AND DATE '2026-06-30' BETWEEN p.valid_from AND p.valid_to
+        ON p.tax_class = r.tax_class AND DATE '2028-06-30' BETWEEN p.valid_from AND p.valid_to
       WHERE r.tax_class = 'STANDARD'));
 
 \echo '--- grants'
@@ -476,12 +528,15 @@ SELECT pg_temp.expect_true('J3 only the administrator changes the settings; the 
        JOIN identity.app_role r ON r.id = rp.role_id JOIN identity.permission p ON p.id = rp.permission_id
       WHERE p.code = 'einvoice-settings:UPDATE'));
 -- E5 (V20261120000600): the customer reads their own issued invoices on the portal - READ, and nothing else.
-SELECT pg_temp.expect_true('J4 nobody else holds an e-invoice permission - Sales staff, the warehouse; the customer only reads',
+-- V20270130000100 (role screens F5): Sales read and open the invoices of the customers they act for - READ and
+-- VIEW_PAGE, nothing else, and nothing of the settings.
+SELECT pg_temp.expect_true('J4 nobody else holds an e-invoice permission - the warehouse; the customer only reads; Sales only read',
     (SELECT count(*) = 0 FROM identity.role_permission rp
        JOIN identity.app_role r ON r.id = rp.role_id JOIN identity.permission p ON p.id = rp.permission_id
       WHERE p.resource IN ('einvoices', 'einvoice-settings')
         AND r.code NOT IN ('ACCOUNTANT', 'SALES_MANAGER', 'SYSTEM_ADMIN')
-        AND NOT (r.code = 'CUSTOMER' AND p.resource = 'einvoices' AND p.action = 'READ')));
+        AND NOT (r.code = 'CUSTOMER' AND p.resource = 'einvoices' AND p.action = 'READ')
+        AND NOT (r.code = 'SALES_STAFF' AND p.resource = 'einvoices' AND p.action IN ('READ', 'VIEW_PAGE'))));
 SELECT pg_temp.expect_true('J5 the administrator still holds every permission',
     (SELECT count(*) FROM identity.permission)
         = (SELECT count(*) FROM identity.role_permission rp JOIN identity.app_role r ON r.id = rp.role_id

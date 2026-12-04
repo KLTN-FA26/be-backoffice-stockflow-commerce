@@ -31,19 +31,20 @@ BEGIN
 END $$;
 
 \echo '--- the search document is generated: no writer can store one that disagrees with the title'
-INSERT INTO catalog.product_listing (product_id, slug, enabled, ever_published, published_title)
-SELECT md5('demo:product:SOFA-3S')::uuid, 'qa-search-sofa', false, false, 'Sofa'
-WHERE NOT EXISTS (SELECT 1 FROM catalog.product_listing WHERE product_id = md5('demo:product:SOFA-3S')::uuid);
-INSERT INTO catalog.product_listing (product_id, slug, enabled, ever_published, published_title)
-SELECT md5('demo:product:TABLE-OAK')::uuid, 'qa-search-table', false, false, 'Table'
-WHERE NOT EXISTS (SELECT 1 FROM catalog.product_listing WHERE product_id = md5('demo:product:TABLE-OAK')::uuid);
+-- The storefront searches variant pages (kltn-docs 13 chốt lại 2026-12-02): one QA entry, rolled back with the rest.
+INSERT INTO product.products (id, code, name, status, version, created_at)
+VALUES (md5('qa11:product')::uuid, 'QA11', 'QA 11', 'DRAFT', 0, NOW());
+INSERT INTO product.variants (id, product_id, sku, name, status, attribute_signature, version, created_at)
+VALUES (md5('qa11:entry')::uuid, md5('qa11:product')::uuid, 'QA11-CUP', 'QA 11 cup', 'ACTIVE', '', 0, NOW());
+INSERT INTO catalog.catalog_entry (id, sku, title, slug, description, published, version, created_at)
+VALUES (md5('qa11:entry')::uuid, 'QA11-CUP', 'Ly giấy', 'qa11-cup', NULL, false, 0, NOW());
 
 SELECT pg_temp.expect_fail('S1 writing search_document directly (update)', $q$
-    UPDATE catalog.product_listing SET search_document = to_tsvector('simple', 'forged')
-    WHERE product_id = md5('demo:product:SOFA-3S')::uuid $q$);
+    UPDATE catalog.catalog_entry SET search_document = to_tsvector('simple', 'forged')
+    WHERE id = md5('qa11:entry')::uuid $q$);
 SELECT pg_temp.expect_fail('S1b writing search_document directly (insert)', $q$
-    INSERT INTO catalog.product_listing (product_id, slug, search_document)
-    VALUES (md5('demo:product:SOFA-3S')::uuid, 'forged-slug', to_tsvector('simple', 'forged')) $q$);
+    INSERT INTO catalog.catalog_entry (id, sku, title, slug, published, version, created_at, search_document)
+    VALUES (gen_random_uuid(), 'QA11-FORGED', 'x', 'qa11-forged', false, 0, NOW(), to_tsvector('simple', 'forged')) $q$);
 
 \echo '--- the accent fold is a pure, Vietnamese-aware function'
 SELECT pg_temp.expect_true('S2 immutable_unaccent(Ly nhựa) = Ly nhua', $q$
@@ -55,28 +56,22 @@ SELECT pg_temp.expect_true('S4 the fold is IMMUTABLE and PARALLEL SAFE (it sits 
     WHERE oid = 'catalog.immutable_unaccent(text)'::regprocedure $q$);
 
 \echo '--- the document follows the title, accent-folded, title heavier than description'
-UPDATE catalog.product_listing
-SET published_title = 'Bàn gỗ sồi', published_description = 'Chất liệu đặc biệt'
-WHERE product_id = md5('demo:product:TABLE-OAK')::uuid;
+UPDATE catalog.catalog_entry SET title = 'Ly giấy in logo', description = 'Chất liệu đặc biệt'
+WHERE id = md5('qa11:entry')::uuid;
 SELECT pg_temp.expect_true('S5 a title is searchable without its accents, with weight A', $q$
-    SELECT search_document::text LIKE '%''ban'':1A%' AND search_document::text LIKE '%''go'':2A%'
-       AND search_document @@ to_tsquery('simple', 'ban & go:*')
-    FROM catalog.product_listing WHERE product_id = md5('demo:product:TABLE-OAK')::uuid $q$);
+    SELECT search_document::text LIKE '%''ly'':1A%' AND search_document::text LIKE '%''giay'':2A%'
+       AND search_document @@ to_tsquery('simple', 'ly & gia:*')
+    FROM catalog.catalog_entry WHERE id = md5('qa11:entry')::uuid $q$);
 SELECT pg_temp.expect_true('S6 a description word is searchable with weight C', $q$
     SELECT search_document::text LIKE '%''dac'':%C%'
-    FROM catalog.product_listing WHERE product_id = md5('demo:product:TABLE-OAK')::uuid $q$);
-UPDATE catalog.product_listing SET published_title = NULL, published_description = NULL
-WHERE product_id = md5('demo:product:TABLE-OAK')::uuid;
-SELECT pg_temp.expect_true('S7 a listing with no published text has an empty document, not NULL', $q$
-    SELECT search_document = ''::tsvector
-    FROM catalog.product_listing WHERE product_id = md5('demo:product:TABLE-OAK')::uuid $q$);
+    FROM catalog.catalog_entry WHERE id = md5('qa11:entry')::uuid $q$);
 
 \echo '--- the indexes exist and are GIN'
 SELECT pg_temp.expect_true('S8 GIN on search_document, trigram on title and on sku', $q$
     SELECT count(*) = 3 FROM pg_indexes
     WHERE schemaname = 'catalog'
-      AND ((indexname = 'ix_product_listing_search_document' AND indexdef LIKE '%USING gin (search_document)%')
-        OR (indexname = 'ix_product_listing_title_trgm' AND indexdef LIKE '%gin_trgm_ops%')
+      AND ((indexname = 'ix_catalog_entry_search_document' AND indexdef LIKE '%USING gin (search_document)%')
+        OR (indexname = 'ix_catalog_entry_title_trgm' AND indexdef LIKE '%gin_trgm_ops%')
         OR (indexname = 'ix_catalog_entry_sku_trgm' AND indexdef LIKE '%gin_trgm_ops%')) $q$);
 
 ROLLBACK;

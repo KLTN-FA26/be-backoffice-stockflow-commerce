@@ -20,7 +20,7 @@ code, and points at the code for the rest.
 ## 1. Read this first: what has been verified
 
 **The suite runs.** `mvn test` resolves, compiles and executes under Maven; on the integration tip of the rescope it
-was about 4,570 tests (unit, integration against Testcontainers Postgres + Redis, migration upgrade tests,
+was about 4,570 tests, and about 5,000 by mid-November (unit, integration against Testcontainers Postgres + Redis, migration upgrade tests,
 and the fitness functions); the migration squash of 2026-11-11 removed the ~70 upgrade tests with the path they tested. Earlier versions of this file said it had never run; that was true until the first
 Maven-enabled build and is no longer. Do not "restore" the old caution: when a test is red, it is information.
 
@@ -28,7 +28,7 @@ What each layer of checking covers, and what it does not:
 
 | Check | Covers | Does not cover |
 |---|---|---|
-| `tools/verify.py` — **run it first** | package↔path, module boundaries, `allowedDependencies`, unused imports, `@Scheduled` without `@SchedulerLock`, non-public proxied methods, Flyway version collisions, entity↔migration, `@NamedInterface` | anything needing a running context |
+| `tools/verify.py` — **run it first** | package↔path, module boundaries, `allowedDependencies`, unused imports, `@Scheduled` without `@SchedulerLock`, non-public proxied methods, Flyway version collisions and order, entity↔migration, `@NamedInterface` | anything needing a running context |
 | `ModularityTest`, `ArchitectureTest`, `PermissionMatrixTest`, `MessageBundleTest` | module boundaries, layering and base-layer traps, the permission matrix, en/vi error bundles | behaviour |
 | unit + integration tests | domain rules, Spring wiring, JPA mapping, SQL, locking | what nobody wrote a test for |
 | `tools/db/qa/*.sql` (`RepositorySqlQaTest` in CI, `tools/db/qa/run.sh <db>` by hand) | adversarial SQL against a freshly migrated database with the demo seed: every CHECK / trigger refuses what it should; plus the orphan check | application code |
@@ -38,9 +38,36 @@ A green run is evidence, not proof: the failures this stack produces are mostly 
 happy path passes most of them. Fixtures matter: a test that builds a world the migrations cannot produce proves
 nothing, so use `support/` (`DemoData`, `ReferenceRows`, `CartonStationSupport`, …) rather than inventing rows.
 
+### Locally, test what the change touches; CI runs the rest
+
+`build.yml` runs the whole suite on every pull request (6,242 tests, about 25 minutes on 24/11) and a red build blocks
+the merge. Running all of it again before every push buys nothing CI does not already give, so locally run only what
+bears on the change, then push and let CI cover the rest:
+
+1. `tools/verify.py`, always (under a second).
+2. The tests of the classes you changed and the integration test of the flow they sit in, by name pattern, never a
+   whole module: `mvn test -Dtest='QuoteService*Test,Quote*IntegrationTest' -Dsurefire.failIfNoSpecifiedTests=false`.
+   A new behaviour gets its new test run here too.
+3. Plus, by what the change is:
+
+   | Change | Also run |
+   |---|---|
+   | package, `allowedDependencies`, `@NamedInterface`, a type added to `api` | `ModularityTest,ArchitectureTest` |
+   | an endpoint or a permission | `PermissionMatrixTest` |
+   | an error code or a message bundle | `MessageBundleTest` |
+   | a migration | `RepositorySqlQaTest`, the `*MigrationUpgradeTest` if you wrote one, one integration test of the module |
+   | `common/` | `BaseLayerRegressionTest` |
+
+4. The full `mvn test` locally only when the change is cross-cutting (`common/`, a shared `support/` fixture, a
+   `contracts` event record, a lock order spanning modules) or to reproduce a red CI run.
+
+CI red is the same as local red: fix it before merging, never merge on "it passed locally". Say which tests you ran
+when you report the work, so nobody reads a targeted run as the whole suite.
+
 ```bash
 PYTHONUTF8=1 python -X utf8 tools/verify.py   # no Maven, no network, under a second
-mvn test                                  # everything (needs Docker)
+mvn test -Dtest='Foo*Test' -Dsurefire.failIfNoSpecifiedTests=false   # just the tests the change touches
+mvn test                                  # everything (needs Docker); CI runs it on every PR
 mvn test -Dtest=ModularityTest            # module boundaries only — run after ANY package change
 mvn test -Dtest=ArchitectureTest          # 19 layering/convention rules
 mvn verify                                # tests + JaCoCo
@@ -65,8 +92,9 @@ reshaped by the rescope (ADR-0010).
 | `inventory` | stock only as whole LPN cartons, holds and allocations, FIFO, putaway, counts and adjustments, quarantine, ledger |
 | `warehouse` | warehouses, zones, bins (capacity in m³, `STAGING`, `QUARANTINE`, `OVERFLOW`), putaway tasks |
 | `order` | quotes, sales contracts, orders, delivery batches, shipping-warehouse choice and release, production orders and producers, cancellations, return requests |
-| `payment` | installments of signed contracts, payment receipts, credit position, settlements, refund records (no money ledger) |
-| `fulfillment` | pick lists, staging, carton check and labelling, shipments, load plans, dispatch, carriers (Ahamove), proof of delivery |
+| `payment` | installments of signed contracts, payment receipts, credit position, settlements, refund records (no money ledger), credit requests (the accountant approves; approving writes the customer's credit through `customer :: api`) |
+| `invoicing` | VAT e-invoices drawn up per delivery and issued through an e-invoice provider (kltn-docs 21) |
+| `fulfillment` | pick lists, staging, carton check and labelling, shipments, load plans, dispatch, carriers (declared by hand), tracking milestones, proof of delivery |
 | `procurement` | goods receipts against production orders and return receipts (name kept; purchasing is gone) |
 | `product`, `catalog`, `design`, `customer`, `identity`, `chat`, `notification`, `reporting` | as their `package-info` says; `chat` and `reporting` are the smallest, check before assuming a feature exists |
 | `common`, `contracts` | the shared base layer and the event records |
@@ -115,7 +143,7 @@ Three things to internalise:
    package, which holds only `package-info.java`.
 
 2. **What belongs in `api` is decided mechanically:** the service interface, plus exactly the types
-   appearing in its method signatures, plus what those drag in. Nothing else. `StockItem` is the
+   appearing in its method signatures, plus what those drag in. Nothing else. `StockPackage` is the
    module's most important class and it is *not* in `api`, because it appears in no signature.
    Handing another module an aggregate lets it call behaviour outside a transaction and outside the
    invariants. `docs/adding-a-module.md` §1 works this through.
@@ -133,8 +161,8 @@ not form a cycle.
 ### Naming
 
 `docs/adding-a-module.md` §2 is the full convention. The short version: a class with a framework
-role carries that role as a suffix (`InventoryController`, `StockItemJpaEntity`,
-`OrderRepositoryAdapter`); a value carries none (`StockItem`, `Quantity`, `StockAvailability`) —
+role carries that role as a suffix (`InventoryController`, `StockPackageJpaEntity`,
+`OrderRepositoryAdapter`); a value carries none (`StockPackage`, `Quantity`, `StockAvailability`) —
 no `...Dto`, no `...Model`. A `Command` and its `Result` share a stem. One word per concept across
 migration, domain, api and URL.
 
@@ -168,16 +196,31 @@ same order. `SalesContracts` (`order/internal/service/`) draws the contract up f
 payment plan, free sample rounds), sends it and records it signed; the installments live in `payment`. Money reaches
 the order as an event: `PaymentEventListener` (`@ApplicationModuleListener`) takes `PaymentReceiptRecorded` /
 `PaymentReceiptVoided`, because a receipt the accountant recorded must not wait for, or be rolled back by, what the
-order does next. `accept` does not convert: `convert` is Sales' own step afterwards. At signing an order takes one of three routes to
+order does next. `accept` does not convert: `convert` is Sales' own step afterwards. Sending a contract checks the credit its plan asks
+for (what it pays after delivery, against the limit and anything overdue; 15 BR-11 as changed on 2026-11-26): a failed
+check does not send it - it stays DRAFT with `sales_contract.credit_review = PENDING` and a row of
+`ordering.contract_credit_review` keeping the figures, locked against edits, until accounting
+(`sales-order-credit-holds:APPROVE`, four eyes) approves it with a note - sent at once, as the Sales account that asked
+- or refuses it with a reason - Sales' draft again; Sales may withdraw it, and cancelling the contract withdraws it.
+At signing an order takes one of three routes to
 CONFIRMED (`Order.contractSigned`, `confirmByInstallments`, `approveCredit`): payment due at signing, so
 PENDING_PAYMENT until the receipts pay those installments; nothing due at signing, so CONFIRMED at once; or a failed
-credit check, so ON_HOLD(CREDIT) until it is approved, then the same rule. A void the accountant agreed to puts a
+credit check, so ON_HOLD(CREDIT) until it is approved, then the same rule. A contract approved before sending is not
+held for a check that still fails but is no worse than approved (`ContractCreditFigures.noWorseThan`; the check names
+the approval in `order_credit_check.pre_send_review_id`). A void the accountant agreed to puts a
 confirmed order ON_HOLD (15 BR-07, BR-13). There is no money ledger and no "payment failed" event: an order has no money of
 its own, only its contract's installments. Money that must share a transaction (a cancellation's settlement, the
 handover's check) is a direct call through `payment :: api`.
 
 Spring Modulith's **event publication registry** replaces the transactional outbox: an event a listener failed to
 process stays in `event_publication` and is retried (migration `V20260901000400`).
+
+**Receipts from the bank (SePay, credit plan part C; `docs/bank-feed-sepay.md`).** `BankTransactionService` keeps every
+incoming transfer SePay's webhook reports (`payment.bank_transaction`, once per SePay id and bank reference), then, in
+short transactions, records a receipt through `PaymentReceiptService.record` when the content
+names exactly one payable installment for no more than it owes; anything else waits for the Accountant (`NEEDS_REVIEW`).
+Lock order: the transfer's row, then what `record` takes. The receipt's recorder is the DISABLED system user
+`BankFeedUser`; a nightly catch-up reads SePay's API v2 for what the webhook missed.
 
 ### Holding an order's stock — what still justifies the single transaction
 
@@ -195,49 +238,84 @@ When Sales chooses the shipping warehouse, `ShippingWarehouseService.choose` hol
 
 `holdAtWarehouse` is a **plain Java call inside this transaction**: if the order fails to persist, the hold rolls
 back with it. Holds are SKU-level (`SkuReservation`, no bin) and have **no deadline**; a shortage is not refused, it
-is shown per delivery batch and topped up when goods are put away (`topUpWaiting`). A hold of a delivery-scheduled
+is shown per delivery batch and topped up when goods are put away (`topUpWaiting`). **A hold counts cartons, of one
+count** (ADR-0011 step 3c, V20261231000500): `stock_reservation.cartons` and `units_per_carton` (the order line's
+`units_per_carton`, carried in by `HoldStockCommand`), no `quantity`. It is promised, covered and later allocated from
+cartons whose `stock_package.nominal_qty` is that count only - a free carton of another count is not a candidate, so
+units-ATP of a SKU with cartons of two counts can be above what one line may hold. `check_sku_reservation_covered`
+says the same per (SKU, count), over the system and at the hold's warehouse. Other modules still read units
+(`HoldView.quantity`, `OrderHold`, `SkuHoldCover`, `availableToPromise*`, the events): derived, cartons times count;
+a unit-taking entry point (`shrinkHold`) refuses a figure that is not a whole number of the hold's cartons. A hold of a delivery-scheduled
 order is recorded per batch (`DeliveryBatchRecords`), so a batch is released with exactly its own holds.
 `reservationIds()` returns every id: a line held from several cartons has several holds, and keeping only the first
 would strand the rest. Deterministic request ids make a retry converge on the same holds.
 
 `OrderReleaseService.release` (or task creation) then allocates: SKU locks (sorted) → the order's holds `FOR UPDATE` →
-`StockAllocator.plan` over projections → each stock row locked once, in id order (`findByIdForUpdate` refreshes, or the
-pessimistic lock would be decorative) → `StockItem.allocate`; the order line swaps its hold ids for the allocation ids.
-The plan gives **whole sealed LPN cartons only**, FIFO by real `received_at` for every SKU — there is no expiry, no
-FEFO, no loose or opened stock (kltn-docs 01 BR-17, 07 BR-03; team plan 5-1, 4C-2). A carton larger than what is
-still needed is skipped, never broken. Allocations are `stock_reservation` rows with `allocated_from_id`; a pick line
-consumes exactly one. A delivery-scheduled order is released one batch at a time (17 BR-29).
+`StockAllocator.plan` over projections → the planned cartons `FOR UPDATE` in one call, in id order, each once
+(`StockPackageRepository.findAllByIdForUpdate` refreshes, or the pessimistic lock would be decorative) →
+`StockPackage.allocate`; the order line swaps its hold ids for the allocation ids. A reallocation locks the short
+hold's carton and the new one in that same call. **The carton is the stock** (ADR-0011 step 3d, V20261231000600):
+`inventory.stock_item`, `on_hand` and `reserved` are gone; a carton in stock carries its `stock_status`, `lot_id` and
+FIFO `received_at`, and it is taken exactly while a HELD allocation names it (`stock_reservation.stock_package_id`).
+A double allocation is stopped three times: the SKU advisory lock every allocator takes, the carton's row lock with
+refresh, and `uk_stock_reservation_live_carton`.
+The plan gives **whole sealed LPN cartons only**, N of them **of the hold's count**, FIFO by the **day** of
+`received_at` (Vietnam time, undated last) for every SKU, and among one day's cartons the nearest to the walk on the
+warehouse map (`WalkingRoutes`, decided 2026-11-29) — there is no expiry, no FEFO, no loose or opened stock (kltn-docs
+01 BR-17, 07 BR-03; team plan 5-1, 4C-2). A pick task's route is `GET /fulfillment/tasks/{id}/route`, putaway's walk. A carton of another count is never taken, larger or smaller, and smaller ones are not added up
+(until step 3c the plan counted units and skipped a carton larger than what was still needed). Allocations are
+`stock_reservation` rows with `allocated_from_id`, each **one carton** (`ck_stock_reservation_kind`) of a free AVAILABLE
+carton of its count, never one in a staging area (`tg_stock_reservation_carton`, which locks the carton before reading it); a pick line consumes exactly one. A delivery-scheduled order is released one batch at a time (17 BR-29).
 
 There are no expiring reservations and no sweeper: the manual reservation endpoint, `InventoryService.reserve` and
-`ReservationSweeper` with its TTL are removed (V20261117000300 closes leftover expiring holds and drops `inventory-reservations:CREATE`). Stock is held
-only for a signed contract's order and allocated at release. The whole-carton rule is stated twice, in the aggregate
-and as `ck_stock_item_whole_cartons` on `inventory.stock_item` (V20261117000100; stock is never loose, domain error `STOCK_NOT_IN_CARTON`).
+`ReservationSweeper` with its TTL are removed (V20261117000300 closes leftover expiring holds and drops `inventory-reservations:CREATE`; `expires_at` itself went with V20261231000500). Stock is held
+only for a signed contract's order and allocated at release. The whole-carton rule needs no statement any more: a carton has no
+quantity, so nothing can take part of one (a request naming no carton is still `STOCK_NOT_IN_CARTON`). What is stated
+twice, in `StockPackage` and in the table, is the carton's own state: a stock status exactly while `IN_STOCK`
+(`ck_stock_package_stock_status`), a lot once it has been in stock and lot and FIFO date frozen
+(`ck_stock_package_lot`, `tg_stock_package_transition`), and a held carton stays AVAILABLE
+(`tg_stock_package_held_available`, deferred to commit). A carton that comes back is given its stock status by what
+brings it back: a put-back AVAILABLE, a damaged or returned carton QUARANTINE, a LOST one found AVAILABLE unless it
+stands in a quarantine area.
 
 ### Production orders and receiving
 
-Stock the business does not have is not bought: Sales Manager-approved **production orders** (`ProductionOrderService`,
-`order/internal/service/`) are sent to producers outside the system, one per delivery batch, for what the batch lacks
-after the stock held for it. The order waits `AWAITING_STOCK` / `IN_PRODUCTION`. The print sample rounds
+Stock the business does not have is not bought: **production orders** the Production Coordinator draws up and sends
+(`ProductionOrderService`, `order/internal/service/`; DRAFT → SENT, no approval step since 2026-11-20, kltn-docs 17
+BR-23; `PENDING_APPROVAL` and `approved_*` are history) go to producers outside the system, one per delivery batch, for
+what the batch lacks after the stock held for it. The Sales Manager is told of each one sent
+(`production-order-sends:READ`). The order waits `AWAITING_STOCK` / `IN_PRODUCTION`. The print sample rounds
 (`ProductionSampleService`), the schedule and the delay alerts are in the same module. Every write locks the sales
-order first and the production order after it.
+order first and the production order after it. Sending one (`ProductionOrderService.send`: print files checked and the
+slip drawn with no lock held, then the capacity board's warning when the warehouse's projected free room turns
+negative, kltn-docs 06 §4.6, C42) takes one more lock, last:
+
+```
+customer_order → production_order → warehouse-capacity:<warehouseId> advisory lock   (sending only)
+```
 
 Goods come back printed, in cartons, and are received against the production order: `GoodsReceiptServiceImpl`
 (`procurement`) works through `order :: api` `ProductionOrderReceiving`. A receipt takes whole cartons of each line's
 standard count, in the production order's lot, never more than the line orders on all its live receipts (03 BR-02), so
 nothing waits for approval. Cartons are labelled while a DRAFT receipt is counted (`replaceLines` →
 `InventoryService.countReceivingPackages`, which reconciles the line's RECEIVING cartons through the pure
-`ReceivingPackagePlan`: new → LPN, listed → recount, missing → VOID); `confirm` is one transaction that makes the
+`ReceivingPackagePlan`: new → LPN, listed → recount, missing → VOID). A count is a moment, not a figure:
+`stock_package.counted_at` (NULL while a carton is only labelled; ADR-0011 step 3a, V20261231000300), and the units a
+carton stands for are its `nominal_qty`, nowhere else. `confirm` is one transaction that makes the
 cartons INBOUND stock, advances the production order and sends events after commit. There is no QC step (03 BR-07)
 and no purchase order any more. Lock order, everywhere:
 
 ```
-customer_order → production_order → goods receipt FOR UPDATE → SKU advisory locks (sorted) → stock_package FOR UPDATE → stock rows by id
+customer_order → production_order → goods receipt FOR UPDATE → SKU advisory locks (sorted) → stock_package FOR UPDATE (id order)
 ```
 
-Cartons move and change status whole, a list of LPNs per call (`moveStockPackages` / `reclassifyStockPackages`). A loose
-`move` / `reclassify` and a carton move may share a reference; the loose replay lookup
-(`StockMovementLog.findLooseByReference`) ignores ledger lines naming a carton, or it would take the carton's line for
-the loose move's earlier attempt and skip it. `LpnSequence.reserve` is `REQUIRES_NEW` so a sequence row held until
+Nothing is locked after a carton: it is the last link of every chain (the stock rows went with step 3d). Cartons move and change status whole, a list of LPNs per call (`moveStockPackages` / `reclassifyStockPackages`). A
+ledger line is the one carton it is about (`stock_movement.stock_package_id`, NOT NULL; ADR-0011 steps 2 and 3b) and
+keeps no quantity: its units are that carton's `nominal_qty`, read through a join by whoever sums the ledger
+(`StockLedgerTotalsAdapter`, the lot trace, `tools/db/stock_ledger_balance.sql`). `movement_type` with
+`from_location_code` / `to_location_code` says whether it arrived, moved or left - there is no carton "side". The
+ledger lines of loose stock went with `V20261231000400`, and a putaway task without a carton cannot exist
+(`ck_putaway_task_source`). `LpnSequence.reserve` is `REQUIRES_NEW` so a sequence row held until
 commit cannot deadlock two receipts; it draws a line's LPNs as one block. Gaps in LPNs are the accepted price.
 Looking cartons up is `StockPackageLookup` (`/inventory/stock-packages/...`), one SQL statement per kind of fact. There
 is deliberately no endpoint to mark a carton LOST or found: that writes stock off, so it is only an approved count's
@@ -249,10 +327,11 @@ One task per carton, put away whole (05 BR-08). The task aggregate (`PutawayTask
 `warehouse :: api`; `PutawayTaskCreator` opens tasks when a receipt is confirmed, or when a warehouse manager releases a
 carton from quarantine (4D-1); `PutawayService.confirm` moves the carton in one `@Transactional` method. Candidates are
 usable bins flagged `is_putaway_target`, ranked by the pure `PutawayRanker`; a bin must fit the carton and its volume
-(m³, 5-4), else it goes to `OVERFLOW`.
+(m³, 5-4), else it goes to `OVERFLOW`. **An area has no capacity** (kltn-docs 06 BR-19, decided 2026-11-13): only a
+bin has a volume, so capacity is bins only; cartons standing in an area still count as occupied.
 
 ```
-lock order: task row → bin advisory lock (putaway-bin:<code>) → SKU advisory lock → stock_package FOR UPDATE → stock rows by id
+lock order: task row → bin advisory lock (putaway-bin:<code>) → SKU advisory lock → stock_package FOR UPDATE
 ```
 
 The bin lock exists because only putaway checks bin capacity and occupancy is bin-wide across SKUs. Confirmation is
@@ -260,17 +339,27 @@ synchronous on purpose (a 200 means the goods are in the bin). Each task that be
 `procurement`'s `PutawayCompletedListener` calls `GoodsReceipt.closeIfPutAway` under `findByIdForUpdate`, and putting
 goods away tops up the orders waiting for stock (above). Loose tasks are history: V20261111000110 boxed all loose stock.
 
+A `QUARANTINE_RELEASE` task names no receipt (`ck_putaway_task_source`), so where its carton came back from is read from
+the carton's own ledger, never from its SKU (`ReturnedCartonOrigins`, `ReturnOriginSearch`): a stay in quarantine begins
+with the latest line into QUARANTINE that is a return receipt's (`GOODS_RECEIPT`, its id, `order_id`) or came from
+another status; the task's stay is the one begun at or before its `PUTAWAY_TASK` line (now, while open). The receipt is
+named by `procurement` (`inventory :: spi` `ReturnReceiptReferences`), the shipment's case by `order` (`inventory :: api`
+`ReturnedShipmentCases`), both optional. `PutawayTaskResponse.returnOrigin` carries it; the quarantine works one return
+at a time from `GET /inventory/stock-packages/quarantine-returns`, and `POST …/{lpn}/quarantine-release?returnReceiptId=`
+refuses a carton whose stay did not begin on that receipt (409 `STOCK_PACKAGE_NOT_IN_RETURN`).
+
 ### Picking, only by LPN — through `inventory :: consumption`
 
 `PickListService.confirm` (`fulfillment/internal/service/`), one `@Transactional` method:
 
 ```
-1. lockPick           ← SELECT … FOR UPDATE on fulfillment.pick. ALWAYS first: pick, then stock row,
-                        never the reverse (cancelling an order locks stock rows in its own transaction
+1. lockPick           ← SELECT … FOR UPDATE on fulfillment.pick. ALWAYS first: pick, then carton,
+                        never the reverse (cancelling an order locks cartons in its own transaction
                         and touches the pick only later, in the OrderCancelled listener)
 2. scope + assignee   ← WarehouseScope.requireWarehouse(pick.warehouseId), then only the assignee
 3. PickList.confirm   ← domain: location, then the line's own LPN only (07 BR-10); no quantity, the carton is whole (BR-04); same scan again = done
-4. PickConsumption    ← inventory, same transaction: consumeForPick locks the stock row, hold → CONSUMED, on_hand falls,
+4. PickConsumption    ← inventory, same transaction: consumeForPick reads the hold's carton unlocked, takes the SKU lock, locks the
+                        carton and reads the hold again: hold → CONSUMED and carton IN_STOCK → CONSUMED in one step,
                         one stock_movement(PICK, PICK_LINE) row, StockDeducted published. Idempotent per pick line
                         (the ledger row is looked up first; uk_stock_movement_pick_line is the last defence)
 ```
@@ -286,11 +375,11 @@ cancelled afterwards goes back whole, scanned by LPN (`POST /fulfillment/tasks/{
 assignee): `DISPATCH` deducts each carton at the scan; `STAGING` calls `PickConsumption.stage` instead — the carton moves
 whole to the task's staging area with its allocation still HELD, the line is STAGED and the task completes STAGED. The
 warehouse manager moves the whole task to dispatch (`POST /fulfillment/tasks/{id}/dispatch-transfer`, refused while
-the order is ON_HOLD): one bulk `consumeStaged` for every staged line (SKU locks sorted, then cartons, then rows); a carton
+the order is ON_HOLD): one bulk `consumeStaged` for every staged line (SKU locks sorted, then the cartons in id order); a carton
 no longer IN_STOCK in the staging area is refused, not shipped. Stock in a STAGING area is out of ATP, never allocated,
 never moved by hand (`StockOperationsServiceImpl.requireMovableBetween`, `tg_stock_movement_staging`), and written
-down by a count or an adjustment but never up. Lock order of the move to dispatch: pick → order → SKU locks → carton →
-row. A top-up (`POST …/top-up`) plans lines for holds no line has yet, in the same task.
+down by a count or an adjustment but never up. Lock order of the move to dispatch: pick → order → SKU locks →
+cartons. A top-up (`POST …/top-up`) plans lines for holds no line has yet, in the same task.
 
 `POST /api/v1/inventory/reservations/{reservationId}/consumption` still exists for operations and runs the same
 implementation; nothing in the repo calls it — picking never goes over HTTP.
@@ -300,29 +389,72 @@ implementation; nothing in the repo calls it — picking never goes over HTTP.
 The LPN carton is the shipping carton (08 BR-02): nothing is packed again, and the design is not checked (printed goods
 arrive carrying it). `CartonCheckService` works a task's `fulfillment.pack` row as the check session (`PENDING →
 IN_PROGRESS → COMPLETED`, `CANCELLED`) and one `fulfillment.package` row per PICKED pick line as its carton (`TO_CHECK →
-CHECKED → LABELED`, or `REMOVED`); the rules are on the pure `CartonCheck`. Labelling takes the SKU's carton spec
-(`InventoryControlService.cartonSpec`) and volumetric weight; the first label calls `OrderService.recordFirstLabel`,
-which locks cancellation and the delivery address. Completion makes the LABELED cartons one shipment. A carton removed
+LABELED`, or `REMOVED`; `CHECKED` only for a carton scanned by the mobile app of before); the rules are on the pure
+`CartonCheck`. Labelling takes the SKU's carton spec (`InventoryControlService.cartonSpec`) and volumetric weight; no
+label locks the order any more (LC-KHOA2-0212). **Nobody scans a carton to check it** (XUAT3-KT, 04/12/2026): starting
+issues the labels, `POST /tasks/{id}/print-set` prints them as ONE PDF (every label + the "In toàn bộ" sheet) and
+records it (`fulfillment.pack_print_set`, and `label_printed_version/at/by` on each carton), and "Đã kiểm thùng"
+(`packing-completion`) is refused until the set was printed once (`PACK_PRINT_SET_NOT_PRINTED`) and the current version of
+every unshipped carton's label was (`LABEL_REPRINT_NEEDED`; a reprint or an address change raises the version past what
+was printed). Completion then makes the cartons LABELED - `checked_at/by` set by it - and one shipment. "Thử quét"
+(`GET /tasks/{id}/scan-preview`, `ScanPreviews`) says what a code is and writes nothing. The scan endpoints
+(`carton-checks`, `carton-label-scans`) stay only until the mobile app stops calling them. A carton removed
 as damaged goes whole into a QUARANTINE area (`PickConsumption.putBackToQuarantine`). The repack station (parcels, kits,
-`package_line`) went with 4C-7.
+`package_line`) went with 4C-7. The warehouse manager may cancel a READY_TO_DISPATCH shipment out of any plan or load
+(`POST /fulfillment/shipments/{id}/cancellation`, RTM-RTDCANCEL): its cartons are REMOVED (DAMAGED to quarantine,
+`SHIPMENT_CANCELLED` back to a bin), the order goes ON_HOLD(INVENTORY), and a COMPLETED session goes back to
+IN_PROGRESS - the one way out of COMPLETED. Each removed line is reallocated on its own (`pick_line.replaces_line_id`
+names the line a replacement replaces); the hold stays while the replacements are picked and checked - the station
+accepts that held (or PACKED) order for that session only - and completing it in full resolves the hold back to PACKED
+and makes the new shipment.
 
-### Shipping a full truckload, and Ahamove
+### Shipping a full truckload, declared by hand
 
 Every order ships as a full truckload through a load plan (`LoadPlanService`: plan row → shipments → dispatch loads, in
-that order); parcel carriers, delivery-mode choice and COD are gone. A carrier with a booking API gets its order made
-by the system: `CarrierBookingService` (Ahamove v3, `AhamoveGateway`) books in three steps so that no row lock or
-connection is held while the carrier answers — claim (`REQUESTED`, one live claim per load), call, then book the load
-under its locks or record the refusal. A call that does not come back is **not a refusal**: the claim becomes
-`UNCONFIRMED` and keeps the load until a dispatcher has checked the carrier's portal, because a second order would send
-a second truck. `CarrierBookingSweeper` cancels, with no transaction open, orders at carriers that no load wants any
-more. Carrier webhooks (`CarrierWebhookController`) are kept first and applied afterwards in short transactions
-(`CarrierEventService`: received → matched → applied, a refusal is NEEDS_REVIEW); the error list shows calls left RECEIVED.
+that order); parcel carriers, delivery-mode choice and COD are gone. **The system talks to no carrier** (owner decision
+2026-12-02, `V20270206000120`): the warehouse books a vehicle outside the system and records it on the load
+(`POST /fulfillment/loads/{id}/booking`: carrier, plate, driver, waybill number, and the agreed price excluding VAT,
+required); the waybill number is typed or imported from the template file and required before the handover (09
+BR-23). After the vehicle left, the warehouse manager types the milestones the carrier told them (`PICKED_UP`,
+`IN_TRANSIT`, once each, append-only, `fulfillment-tracking-milestones:UPDATE`) and records each shipment's outcome by
+hand. There is no carrier API, webhook, carrier event list, delivery outcome file, trip budget or overrun approval;
+old rows the integration wrote keep their historical values (`shipment_event.source` CARRIER_WEBHOOK,
+`waybill_change.source` WEBHOOK/API, POD files and milestones with no recorder).
+
+**Calculating a plan that has vehicles is shown first (XEP-THU, 2026-12-04).** `POST /fulfillment/load-plans/{id}/previews`
+(and `.../vehicles/{seq}/previews`) run the planner and keep its answer in `fulfillment.load_plan_preview` without
+writing the plan: a rolled-back first step (with new inputs it runs `applyInputs` and its carton re-measures, then
+rolls them back), the search with **no transaction**, a short step that re-checks the version and stores the preview
+(never `store.save`, never the plan's row lock). `.../previews/{previewId}/acceptance` applies the stored answer through
+the same domain methods the direct path uses, in one transaction, in this lock order: the orders' tasks (inputs preview
+only), the plan row with `expectedVersion`, then `base_version == version` (else `LOAD_PLAN_PREVIEW_STALE`). Only the
+preview's creator accepts it, within `stockflow.fulfillment.load-planning.preview-ttl` (PT30M); an hourly job deletes
+the expired. `/calculation`, `/vehicles/{seq}/recalculation` and `PUT /inputs` still store at once (owner answer XT-6).
+
+**A vehicle leaves by its documents, not by scanning** (decisions XUAT4-XEP / XUAT4-TICK / XUAT5-GOLO, 04/12/2026): there is
+no "start loading" step and nobody scans a parcel onto a vehicle - it carries what its plan placed on it. A booked vehicle
+(`VEHICLE_BOOKED`) with its driver, plate and waybill number gets its pack printed, ONE PDF
+(`POST /loads/{id}/document-pack`, `DocumentPackService`): a phiếu xuất kho 02-VT per order, the manifest, a delivery note
+per shipment, the loading sheet. The print is a row (`dispatch_load_document_print` + items) holding the SHA-256 of what the
+paper says (`HandoverDocuments.hash`: shipments, parcels placed here, delivery addresses, driver, plate, waybill number - not
+label versions); the pack is *current* while the load still hashes to it, else `LOAD_DOCUMENTS_OUTDATED` and it is printed
+again. `POST /loads/{id}/handover` takes `printId` and the key of every document ticked and does, in ONE transaction, what
+`startLoading` did (partial-shipment check, `loading_started_at`, `LeftBehindParcels.splitOff` BEFORE the shipments are read)
+and then hands the vehicle over as before; `package_count` is the parcels placed, `carrier_representative` / `signature_ref`
+stay null. The order locks (no cancel, no address change) at the first vehicle carrying it handed over
+(`Order.recordGoodsLeft`), not at a scan. "Gỡ lô khỏi xe" (`POST /loads/{id}/shipment-removals`) takes shipments off a booked
+vehicle with the controlled cancel's own pieces (`removal`, a layout calculated with no transaction open,
+`PlanVehicles.removeFromVehicle`, `requireRestOfOrdersCarried`) but without cancelling the vehicle. "Thử quét" at a load is
+`GET /loads/{id}/scan-preview` (writes nothing). `LOADING`, the scan / unload / controlled-cancel endpoints and
+`loading-start` stay for the vehicles that were scanned before the change, until they are removed.
 
 ### Cycle count — by carton, a thin document over the adjustment (SCRUM-146, 4C-3)
 
 The count lives in `inventory`: aggregate `CycleCount` (`PLANNED → IN_PROGRESS → COMPLETED`, `CANCELLED`)
 with one line per LPN carton (`CountSlot`), planning in `CycleCountService`, counting and submission in
-`CycleCountCountingService`. A carton is scanned present or marked not found — never a quantity (20 BR-14); "booked" is
+`CycleCountCountingService`. A carton is scanned present or marked not found — never a quantity (20 BR-14), and the
+line stores exactly that: `booked` and `found`, no units; an adjustment stores a `direction` (WRITE_OFF | RESTOCK), no
+delta (ADR-0011, V20261231000100). "booked" is
 read from the carton under its lock when the line is counted, so nothing is frozen while people count. `submit` is one
 `@Transactional` method: count row `FOR UPDATE` → SKU advisory locks in sorted order → cartons `FOR UPDATE` → every
 counted line judged again (BR-09, else `CYCLE_COUNT_STALE` rolls the whole submission back) → `COMPLETED` →
@@ -335,13 +467,18 @@ from a refusal (BR-07).
 ### Returns
 
 Goods that come back never go straight into stock. A return receipt (`ReturnReceiptService`,
-`/api/v1/goods-receipts/returns`, 4D-2) is opened for one shipment the carrier returned or one approved return request,
-into a QUARANTINE area; it shares `procurement.goods_receipts` but is its own aggregate (`ReturnReceipt`, with
-`@SQLRestriction("receipt_type = 'RETURN'")`; `GoodsReceiptJpaEntity` excludes those rows). Cartons are scanned by LPN and
-checked against `fulfillment :: api` `ShipmentCartons`. Confirming is one transaction: receipt `FOR UPDATE` →
-`CartonReturns.receive` (SKU locks → cartons → rows; each carton CONSUMED → IN_STOCK sealed, its row QUARANTINE in its own
-lot) → receipt `CLOSED` (no putaway) → `ReturnedGoodsReceived` after commit. A warehouse manager then releases a
-quarantined carton to putaway or writes it off (4D-1).
+`/api/v1/goods-receipts/returns`, 4D-2) is opened for one shipment the carrier returned or one approved return request;
+it shares `procurement.goods_receipts` but is its own aggregate (`ReturnReceipt`, with
+`@SQLRestriction("receipt_type = 'RETURN'")`; `GoodsReceiptJpaEntity` excludes those rows). Where the cartons go depends on
+why they came back (`V20270211000200`, team decision 2026-12-02: quarantine is for faulty goods, not for sound goods
+waiting to be delivered again): a return request's receipt, and a carrier's return for LOST / DAMAGED, go into a
+QUARANTINE area; a carrier's return for any reason Sales decide (or none) names no quarantine area - each carton goes
+back AVAILABLE to the DISPATCH area it left from (`fulfillment.pick.dispatch_location_code`), where it may wait to be
+delivered again or be put away by an optional putaway task (source `CARRIER_RETURN`, `V20270211000400`). Cartons are
+scanned by LPN and checked against `fulfillment :: api` `ShipmentCartons`. Confirming is one transaction: receipt
+`FOR UPDATE` → `CartonReturns.receive` (SKU locks → cartons; each carton CONSUMED → IN_STOCK sealed, in its own lot,
+QUARANTINE or AVAILABLE as above) → receipt `CLOSED` → `ReturnedGoodsReceived` after commit. A warehouse manager then
+releases a quarantined carton to putaway or writes it off (4D-1).
 
 A return request (`ReturnRequestService`, 4D-3) is approved on its photos and its goods always come back (17 BR-18):
 `REQUESTED → AWAITING_RETURN →` (receipt confirmed) `RECEIVED → SETTLEMENT_PENDING → RESOLVED`; `ReturnedGoodsListener`
@@ -350,34 +487,175 @@ propose a refund per line, a second person approves, and `PaymentService.settleR
 transaction as an `order_settlement` of kind `GOODS_RETURNED`; the accountant records refunds (4B-9), and each record
 publishes `OrderRefundRecorded`.
 
-### A shipment that comes back - delivery failure cases (WF-05 fix plan, sections 2-3)
+### A shipment that comes back (RTM-RETURNED; WF-05 decisions Q-2, Q-3, Q-7, Q-12; redelivery spec PR 1)
 
-A shipment the carrier brings back no longer moves its order to RETURNED / PARTIALLY_FULFILLED by itself:
-`Order.recordShipmentReturned` puts the order `ON_HOLD` for `HoldReason.DELIVERY_FAILED`, held from
-PARTIALLY_FULFILLED (edges `SHIPPED>ON_HOLD`, `DELIVERY_FAILED>ON_HOLD`). `resolveHold` refuses that hold
-(`ORDER_DELIVERY_FAILURE_USE_DECISION`): only Sales' decision on the case lifts it.
+A shipment the carrier brings back moves the order's status at once, but **its units and its money move only when the
+warehouse confirms the return receipt** - the carrier's report is a word, the receipt is the goods seen (L-I8). At the
+receipt the shipment's failure reason chooses one of two paths (redelivery spec r2,
+`DeliveryFailureReason.waitsForSalesDecision`), and is locked from then on (G2: `OrderShipment.correctFailureReason`,
+`tg_order_shipment_reason_locked`).
 
 ```
-carrier reports it back → shipment RETURNED → order ON_HOLD (DELIVERY_FAILED)
+carrier reports it back (needs fulfillment-delivery-outcomes:APPROVE) → shipment RETURNED. Nothing closed, nothing
+    settled. LOST / DAMAGED: order RETURNED (nothing delivered) or PARTIALLY_FULFILLED. Any other reason, or none
+    (17 §4.15 step 62): the order stays DELIVERY_FAILED, a delivery_failure_case opens OPEN with no receipt
+    (OrderServiceImpl.recordShipmentReturned → DeliveryFailureCase.openAtReport; Sales are told), and no later batch
+    is released (G1, DELIVERY_FAILURE_DECISION_PENDING). Sales may already terminate (below).
 return receipt confirmed → ReturnedGoodsReceived → ReturnRequestService.goodsReceived (no return request named)
-                         → DeliveryFailureService.goodsReceived: case OPEN (ordering.delivery_failure_case)
-Sales: POST /orders/{id}/delivery-failures/{caseId}/redelivery    (sales-order-holds:UPDATE)
-       POST /orders/{id}/delivery-failures/{caseId}/cancellation  (sales-order-cancellations:UPDATE)
+    → DeliveryFailureService.goodsReceived:
+      LOST / DAMAGED (the carrier's): Order.closeReturnedShipment closes the shipment's units
+      (order_shipment.units_closed_at + closed_goods_value), PaymentService.settleShipmentReturn settles them in the
+      same transaction (own batch first, then older debt, the rest refundable; kind SHIPMENT_RETURNED),
+      ShipmentReturnSettled after commit; a delivery_failure_case records the cartons (units counted, not labels)
+      and is CANCELLED at once (closure RECORDED_ON_RETURN).
+      any other reason, or none (R1): the receipt is attached to the report's case (receipt_id, goods_back_at - the
+      day the customer's answer period counts from, step 66); Order.awaitDecisionOnReturn - units_closed_at and
+      path_fixed_at set, closed_goods_value NULL: the units are OWED AGAIN on the order, nothing closed, nothing
+      settled; the order ON_HOLD (DELIVERY_FAILED) from PARTIALLY_FULFILLED; the case stays OPEN for Sales (R3
+      reminders, the contract's failed_delivery_reply_days or the configured default).
+      the rest already closed (a termination before the receipt, or any closure of the rest): nothing waits - the
+      receipt only books the goods in; no hold, no second case, no second fee (Order.canAwaitDecision).
+      Once per shipment: a later receipt of it adds cartons, closes nothing.
+Sales terminate (POST /orders/{id}/delivery-failures/{caseId}/cancellation): cause required (decided_cause; another
+    OPEN case of the order needs its own in otherCauses), basis required (termination_basis AGREED / NOTICE - recorded
+    only, it changes no fee limit). Goods still on their way are taken in (Order.releaseReturnsOnTheirWay), the hold
+    lifted, the whole undelivered rest closed with the agreed fee (REMAINDER_CLOSED) - labelled cartons of later
+    batches too: fulfillment cancels them as a cancelled order's (OrderRemainderClosedListener, reason
+    DELIVERY_FAILED).
+Sales deliver again (POST .../{caseId}/redelivery, PR 2): mode OWN_TRIP | WITH_NEXT_BATCH, cause, redeliveryFee (before
+    VAT, required, 0 allowed), only once the goods are received (DELIVERY_FAILURE_GOODS_NOT_RECEIVED before) →
+    case REDELIVERY; once no other case waits the DELIVERY_FAILED hold is lifted and the holds it suspended come
+    back one by one (resumeAfterDeliveryFailure); nothing charged yet. Before its release Sales may withdraw it
+    (POST .../redelivery-withdrawal: back to OPEN, the order held again); terminating withdraws it at any time before
+    its handover, picked or not - only tasks whose goods have not left are cancelled; a batch delivered or handed
+    over keeps its task, and a carton that left in a shipment is never put back (PickListService, round 2 N1).
+    release (warehouse manager; GET .../release-warnings says what it will release): every path first refuses while
+    goods delivered again are released and not handed over (DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT) or a return awaits
+    Sales (G1, DELIVERY_FAILURE_DECISION_PENDING). OWN_TRIP releases the returned cartons alone, never while a batch is
+    on its way out (DELIVERY_FAILURE_BATCH_IN_FLIGHT); WITH_NEXT_BATCH (offered only while that batch may be released
+    now and ships from the warehouse holding the goods) releases every case riding with it and the batch in one step,
+    and the returned goods leave in the batch's load plan, on a vehicle carrying the batch - the batch itself may use
+    several (DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER at plan confirmation and departure; ridesWithShipmentIds on the
+    plan and load views); once the batch's plan has finished without them (its last vehicle left, dropped, called
+    off or cancelled), their decision is withdrawn (missed ride: OPEN again, reason MISSED_RIDE, nothing charged, the
+    customer's answer period restarted, Sales told in their inbox after the commit, the order not put on hold - the
+    next release waits for the case instead)
+    → a second pick (pick.redelivery_case_id; the create-task list offers the order while a released case has no
+    pick - an OWN_TRIP release writes no delivery_batch_release row, TaskCandidateService), carton check, vehicle →
+    handover: case REDELIVERED, fee PENDING →
+    re-evaluated from the trip's facts (TripFee) at every change: delivered → CHARGED (FAILED_TRIP_FEE item, fee + VAT);
+    LOST/DAMAGED, a follow-up case closed with a cause not the customer's or by the system, or the order closed while
+    pending → DROPPED; the follow-up case closed for good with the customer's cause → CHARGED; a delivery corrected to
+    a failure and back moves it again (an item undone is cancelled, what was paid owed back). The
+    e-invoice line carries the rate of the invoice day, flagged against the case's.
+lost parcel (DELIVERY_FAILED, reason LOST) → Sales: POST /orders/{id}/shipments/{shipmentId}/lost-closure with the
+    carrier's confirmation (sales-lost-shipment-closures:APPROVE) → closed and settled the same way, at that moment.
+refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.followRefunds; nightly too) → CLOSED.
 ```
 
-- **Redelivery.** REFUSED / WRONG_ADDRESS must charge the failed trip: `PaymentService.chargeFailedDelivery` opens a
-  fee item (`InstallmentMilestone.FAILED_TRIP_FEE`: an installment with no plan row, like `CANCELLATION_FEE`); any
-  other reason charges nothing (`carrier_claim`). The order goes back to PARTIALLY_FULFILLED. The goods are held for
-  the order again as they leave quarantine (`QuarantineStockReleased` → `ShippingWarehouseService.holdReturnedGoods`,
-  before any other order is topped up, decided or not). The holds are SKU reservations recorded in
-  `delivery_failure_case_hold`, so "the very cartons" holds only while no other carton of that SKU is free.
-  `OrderReleaseService.release` releases a waiting redelivery before any batch; `createTask` opens a second pick
-  (`fulfillment.pick.redelivery_case_id`); the handover (`ShipmentHandover.redeliveryCaseId`) closes the case, and the
-  new shipment carries the batch again.
-- **Cancellation.** `OrderServiceImpl.closeUndelivered`: the hold lifted and the rest closed through the closure of
-  the rest (4B-9) with the agreed fee - allowed once goods of the order came back, not only once printing started.
-  Nothing delivered → RETURNED, then REFUNDED / PARTIALLY_REFUNDED once the refunds are made
-  (`DeliveryFailureService.followRefunds`: on `OrderRefundRecorded`, and nightly in `OrderSettlementJob`).
+- **Owed again** (`OrderShipment.owedAgain`: units_closed_at set, closed_goods_value NULL) is the one marker of units
+  Sales still decide - a waiting return, or a row backfilled by V20261217000400. units_closed_at alone no longer means
+  "settled": `DeliveryBatchService.deliveredBatches` does not count such a shipment (no early AFTER_DELIVERY, G6),
+  `check_order_closed_without_refund` refuses to close an order that still owes a unit (G4), and every "nothing more
+  is coming" rule (`deliveriesOver`, `endedByCarrier`, `deliveredInFullAt`) stays false because the units are
+  outstanding again. A report or a query that sums closed goods must filter `closed_goods_value IS NOT NULL`.
+- `path_fixed_at` / `owed_again_ended_at` tell the rows this path writes from the old ones: a row backfilled by
+  V20261217000400 has neither and keeps every rule it had (D58 (9): its batch delivery facts, AFTER_DELIVERY dates,
+  reason edits, and its termination's money - A1 is not applied to it). `OrderShipment.awaitsDecision` = owed again
+  on this path and not yet ended by a termination or a redelivery; `DeliveryBatchService`, `Order.owesUnitsOf` and the
+  SQL work queue (`DeliveryFailureCasesAdapter.AWAITING_DECISION`) read that, not `owedAgain` alone.
+- Holds under a failed delivery (17 §4.9, BR-17; review lifecycle M2): while the order is held for DELIVERY_FAILED
+  every other hold is **suspended**, never resolved - its `order_hold` row stays open with `suspended_at` set
+  (`uk_order_active_hold` counts only the hold the order stands on), also for one that arises meanwhile
+  (`OrderServiceImpl.putOnHold`, `installmentsShort`, a short pick). A redelivery (PR 2,
+  `resumeAfterDeliveryFailure`) holds the order again for the newest of them, and resolving that one restores the next
+  (`restoreSuspended`); a termination resolves them all with it, by the Sales user who decided (`resolveHoldRow`). The warehouse receiver never resolves a hold.
+- The cause Sales found (`delivery_failure_case.decided_cause`, written once, never on an OPEN case) is not the
+  shipment's `failure_reason`, which only chose the path. Open decision A1 lives in one method,
+  `DeliveryFailureService.waivesShippingFeeOnTermination`, per case: a customer's cause keeps the shipping fee owed on
+  a termination - also through the Q-19 "whole return" edge, which `OrderServiceImpl.ReturnsClosed` turns off when a
+  return's share is kept; any other cause waives the Q-19 share of the returned shipment
+  (`SettleRemainderClosureCommand.broughtBackGoods`, kept on `order_settlement.returned_goods_amount` for later
+  shares). A contract without the clause follows the same switch. The liquidation paper reads what was waived
+  (`ShippingFeeWaivers`), never "nothing delivered".
+- Goods held for an OPEN case are only what came back into stock (`DeliveryFailureCase.unitsWanted`: restocked
+  cartons, nothing on its way, nothing NOT_STOCKED), in whole cartons rounded down (`wholeCartonsToHold` never throws:
+  one bad case must not stop every top-up).
+
+- Shipping fee (Q-19, owner 23/11): each closure waives the share of the order's shipping fee (with VAT) that the
+  shipment's goods are of the order's goods as signed - every shipment brought back waives the whole fee; the plate
+  fee is never waived. Payment works the share out (`OrderSettlement.shippingFeeShare`, a running total checked by
+  `tg_order_settlement_shipping_waiver`) from the fee and goods the order hands it
+  (`SettleShipmentReturnCommand.ShippingFee`, `OrderServiceImpl.shippingFeeOf`), takes it off the installments and
+  refunds it with the goods. Q-19 edge (owner 23/11): an order that ends a carrier return with nothing delivered is a
+  whole return and waives the whole fee, whichever came last - the return, or the rest closed before it shipped
+  (`ShippingFee.endsWithNothingDelivered` = `!Order.deliveredSomething() && Order.deliveriesOver()`, read after the
+  closure, on both `settleShipmentReturn` and `settleRemainderClosure`; the order is written before payment is asked,
+  whose trigger reads the shipments). `Order.deliveredSomething` is the one "nothing delivered": Q-6 liquidation,
+  PARTIALLY_RETURNED and Q-19 read it. The order keeps payment's answers (`order_shipment.shipping_fee_waived`,
+  `order_remainder_closure.shipping_fee_waived`); invoicing reads the total through `ShippingFeeWaivers.waivedOf`.
+- After delivery money: an order counts as delivered in full from its facts (`Order.deliveredInFullAt`, X-3): nothing
+  still coming and something delivered; the date is the latest of the last delivery and the closures (Q-3). Never
+  the date of whichever delivery happened to be recorded last (BE-04).
+- The contract ends COMPLETED only if a shipment was DELIVERED, else LIQUIDATED (Q-6); an order cancelled after
+  signing liquidates its contract once its money is settled (nightly step LIQUIDATE_CANCELLED). The database checks it
+  (`check_sales_contract_transition`).
+- A completion hold keeps the order from COMPLETED, CLOSED and PARTIALLY_FULFILLED → PARTIALLY_REFUNDED (Q-17,
+  `tg_order_completion_hold_respected`). From the refund branch an order closes only once every delivered shipment's
+  return window ended (Q-16 = b). `GET /orders/{id}` shows all of it (`settlementReadiness`, from
+  `SettlementReadiness`, the source the nightly run decides by).
+- Orders held for `DELIVERY_FAILED` before RTM-RETURNED take the same exit as a waiting return: a receipt of a
+  shipment whose units they still owe opens an OPEN case (BE-16), and Sales decide it like any other.
+- **Redelivery (PR 2; D58 (3)-(4)).** A redelivery is a new shipment of the same order and batch; the returned one stays
+  owed again. The fee: above 0 only for a decided cause of the customer's (G10) and a contract printing the clause
+  (A6, `DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT`); VAT = `CarriageTax` at the STANDARD rate of the decision day, fixed on
+  the case (`DeliveryFailureCase.Redelivery`, columns written once). `FAILED_TRIP_FEE` is revived as the redelivery fee
+  item, in one explicit lifecycle per case (round 3): `redelivery_fee_state` PENDING / CHARGED / DROPPED from the
+  handover on, set only by `OrderServiceImpl.reevaluateTripFees` from `TripFee.decide` - the trip's status and reason,
+  the follow-up case's status and recorded cause, whether the order can still wait - after every event that changes
+  them; a decision or a withdrawal never settles a fee. CHARGED opens an item through `payment :: api RedeliveryFees`;
+  leaving CHARGED cancels it (`RedeliveryFees.cancel`, paid in part or in full) and adds what was paid to
+  `redelivery_fee_refund_owed`; charging again opens a NEW item, due from that outcome - a cancelled item never comes
+  back and its money is never credited (round 5, owner: no netting); it stays owed back until Accounting record the
+  refund. Not part of the order's refund: Accounting refund it by hand from
+  `GET /api/v1/orders/delivery-failures/refunds-owed` and record it - the whole figure, dated no earlier than the trip -
+  with `POST .../{caseId}/redelivery-fee-refunds` (`payment-refunds:READ/CREATE`, `delivery_failure_fee_refund`,
+  append-only); the case then leaves the list. A refund recorded by mistake is voided with why
+  (`POST .../redelivery-fee-refunds/{refundId}/void`, `payment-refunds:UPDATE`, `delivery_failure_fee_refund_void`) and
+  owed again. The database lets the figure fall only with a refund row, and rise back only with a void row, of the same
+  transaction (`check_delivery_failure_case`), so both rows are written before the case. The flight a
+  shipment leaves on is `OrderServiceImpl.flight`:
+  an own trip alone (never released while a batch is on its way out, `DeliveryBatchService.onItsWayOut`), else the
+  latest batch with every case riding with it (`BatchInFlight.together`: the riders leave in the batch's plan on a
+  vehicle carrying it, `RidingTogether.requireRidersWithTheirBatch` at plan confirmation and departure, never alone; a
+  plan carrying the batch finished without them withdraws them - `PlanVehicles.completeIfDispatched`, the one place a
+  plan turns DISPATCHED, asks `MissedRides` → `OrderService.withdrawMissedRides`, never during one vehicle's
+  departure; audited per case withdrawn, `MissedRideWithdrawal`); units owed again by returns
+  not on the flight are not due
+  on it (`Order.unitsOwedAgainExcept`), so an undecided return never makes a batch a partial shipment. WITH_NEXT_BATCH
+  is offered only while `DeliveryBatchService.rideableAfter` names the batch (releasable now, same warehouse); several
+  cases may ride with it and are released with it in one step (check_delivery_failure_case: the batch's release row at
+  the same moment). A batch counts a redelivered shipment's units only through the redelivery shipment once it is
+  DELIVERED (`deliveredBatches`, review M3). Only the partner's release is an `OrderReleased`; `Installment.reach` never makes a
+  BEFORE_DELIVERY due twice. The fee is invoiced once **by case** (`FeeAllocation.redeliveriesToCarry`,
+  `tg_einvoice_redelivery_fee_once`), on the redelivery shipment's original - or, when that trip never arrived
+  (came back again, or lost: the fee item stays owed), on the order's next goods invoice drawn after it, like an
+  address-change surcharge (`DeliveredShipmentsService.redeliveryFees`), and only when no delivery follows on the
+  fee-rest invoice (`OrderShippingFee.redeliveryFees`; owner 2026-12-01). A returned shipment whose units left on a
+  redelivery ends its PR 1 wait at that handover (`Order.redeliveredUnitsOf`, `order_shipment.redelivered_at`) and is
+  not "ended undelivered": a redelivered order is DELIVERED. A redelivery waits for the
+  return receipt (`DELIVERY_FAILURE_GOODS_NOT_RECEIVED`; `ck_delivery_failure_case_receipt` allows no REDELIVERY
+  without one), while termination may come from the report - AGREED at any time, NOTICE only once the goods are back
+  and the answer period passed (`noticeAllowed`; 400 field basis), counted from the receipt or, after a missed ride
+  (the warehouse's failure), from the latest one (`DeliveryFailureCase.replyPeriodFrom`, `last_missed_ride_at`; a
+  withdrawal by Sales neither restarts it nor undoes an earlier restart; Sales' overdue reminder comes again for each
+  restarted period). Past a contract's 20 fee item numbers a charge answers 409 `CONTRACT_FEE_ITEMS_EXHAUSTED`. The closure of the rest is refused while a return
+  waits for Sales or a case is OPEN or REDELIVERY (`ORDER_DELIVERY_FAILURE_USE_DECISION`): terminate the case. A
+  termination weighs A1 per case, a REDELIVERY case by the cause recorded at its decision. An OPEN case holds only its
+  own cartons out of quarantine and put away (`CartonReturns.putAwayOf`, review S3). Rows decided before PR 2 keep the
+  old `ck_delivery_failure_case_fee` branch, are never invoiced, and do not block a release (review m1).
+- **No fee suggestion** (decision 2026-12-02, Q14): delivering again is booking another vehicle; Sales type the
+  redelivery fee, as the contract allows (`V20270206000130` dropped the rental-price suggestion).
 
 Lock order: order row → (installments) → SKU advisory locks. A case is written only under its order's lock.
 
@@ -449,6 +727,17 @@ more than the list: in this stack, the dangerous failures are silent.
   SELECT before every INSERT, and a returned instance that is not the one passed in.
 - Hikari needs `auto-commit: false` alongside `provider_disables_autocommit: true`, or
   `@Transactional` rollback becomes a no-op.
+- **A list's default order is the row changed last first** (owner decision SORT-COL-0303):
+  `coalesce(last_modified_at, created_at) DESC, id DESC`, as `SortWhitelist.withDefaultUpdated()` for a list with a `sort`
+  parameter or `SortWhitelist.updatedFirst()` for one that builds its own `Pageable` - never a hand-written
+  `createdAt DESC`. `last_modified_at` is nullable, and PostgreSQL sorts NULL as the largest value, so a bare column puts a
+  never-modified row first. Only a route, a timeline, a ledger, a catalogue with its own order or a report keeps another
+  default. Auditing stamps `last_modified_at` only when a column of the row itself changed: news that lives in another table
+  (a payment, a shipment, a return) must touch the row - `OrderActivityListener` does it for orders.
+- Every entity carries the read-only `modifiedOrCreatedAt` formula (the sort key above). JPQL and Criteria queries need
+  nothing, but a **native** query that returns an entity must select `AuditableEntity.UPDATED_COLUMN` beside its own
+  columns, or Hibernate fails with "column modifiedOrCreatedAt was not found" on that path only.
+  `ArchitectureTest.aNativeQueryThatReturnsAnEntityMustSelectTheSortKey` fails a repository interface that forgets it.
 
 **HTTP**
 - The idempotency filter stores only settled outcomes. `isStorable` excludes 408, 409, 423, 425,
@@ -473,7 +762,8 @@ more than the list: in this stack, the dangerous failures are silent.
 | `docs/adding-a-module.md` | the checklist for a new module: shape, naming, step by step |
 | `docs/adr/0005-modular-monolith.md` | why this is not microservices; ADRs 0001–0003 are what it replaced |
 | `docs/adr/0010-rescope-b2b-printed-goods.md` | the 2026-11 rescope: what was removed, what replaced it, why the in-transaction design still holds |
-| kltn-docs repository (`docs/`) | **the business analysis, source of truth**: flows, state machines, business rules, open questions |
+| `docs/adr/0011-stock-is-cartons-not-units.md` | inventory records cartons, not units: the target schema, the steps, which are done |
+| kltn-docs repository (`docs/`) | **the business analysis, source of truth**: flows, state machines, business rules, open questions. The `business-docs` skill maps its sections to modules and says where a new decision goes |
 | `docs/superpowers/plans/2026-11-07-rescope/` | the rescope plans and team plan (Vietnamese), package ids (4A-2, 4C-4, …) used in comments |
 | `docs/business-design/` | pre-rescope analysis, kept for history and marked superseded; `db-design/schema.dbml` is current, generated from the migrated database by `tools/db/gen_dbml.py` |
 | `tools/db/` | `orphan_check.sql`, the adversarial schema checks `qa/run.sh`, the DBML generator |
@@ -492,7 +782,8 @@ more than the list: in this stack, the dangerous failures are silent.
 - Primary keys are `Identifiers.newId()` (UUIDv7). A random UUID scatters inserts across the index.
 - If a fitness function is genuinely wrong, change it and write down why — in the class javadoc or a
   new ADR. Deleting a rule to make a build pass is the one thing that is not allowed.
-- **Migrations are written by whoever builds the feature; the schema owner (Tú) reviews every one before merge.**
+- **Migrations are written by whoever builds the feature.** Tú is the schema owner and reviews them; since 2026-11-13
+  Phương also changes the schema without his review.
   Add them to `db/migration` with the feature's code, versioned above the baseline (`ddl-auto: validate` means an entity change and its
   migration go in the same PR). Only add: never edit or delete a migration that has merged (Flyway validates
   checksums, and `develop` deploys), and never edit a demo migration — write a new one (the baseline and the demo seed included: they are
@@ -510,6 +801,11 @@ more than the list: in this stack, the dangerous failures are silent.
 - Cross-module references are foreign keys (ADR-0007). Validate a reference in the service first
   (404/409 with a real error code); tests use `support/DemoData` or `support/ReferenceRows`, never an
   invented id for another module's row.
+- **Code on a branch made from the latest `develop`, never on `develop` or `main`.** Before the first edit:
+  `git fetch origin develop && git switch -c <type>/<short-slug> origin/develop`, `<type>` one of `feat`, `fix`,
+  `refactor`, `chore`, `docs`, `test` (a Jira key in the slug when there is one: `feat/scrum-839-…`). It reaches
+  `develop` only through a PR. `.claude/hooks/require-feature-branch.sh` (PreToolUse) refuses edits inside the repo
+  and `git commit` / `git push` while the checkout is on `develop` or `main`; do not get around it, switch branch.
 - **Never `git commit` or `git push` without asking the repository owner first.** Editing the working
   tree is fine; putting changes into history or onto the remote requires an explicit go-ahead. This
   applies to any automated assistant working in this repo.

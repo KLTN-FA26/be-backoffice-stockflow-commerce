@@ -5,6 +5,7 @@ import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.domain.Sku;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.contracts.OrderShippingWarehouseChanged;
 import com.stockflow.inventory.api.HoldStockCommand;
 import com.stockflow.inventory.api.HoldStockResult;
 import com.stockflow.inventory.api.HoldView;
@@ -21,12 +22,14 @@ import com.stockflow.order.internal.domain.SalesContractRepository;
 import com.stockflow.order.internal.domain.WarehouseDirectory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -46,8 +49,12 @@ import java.util.UUID;
  *
  * <ul>
  *   <li><b>Options</b> (step 2): for each active warehouse, the whole cartons of each line's SKU available to promise
- *       there. Warehouses holding every line in full come first, then those holding more. The projected free space (m³)
- *       is not worked out yet: no warehouse capacity table exists (team plan, "Bảng sức chứa kho").</li>
+ *       there, and its capacity board (BE1, 06 §4.6): projected free room, pending, free if all approved, and the volume
+ *       of what would have to be produced there - the cartons it lacks times a carton - with a warning when that does
+ *       not fit (BR-25; a warning, never a refusal). The order's own production orders are judged out of the board
+ *       they are already counted in. Ranked as open question C3 and 17 §4.2 step 2 put it ({@link #RANKING}):
+ *       warehouses holding every line in full first, then those with room for the part still to be produced, the
+ *       larger projected free room first, then the rest by available cartons.</li>
  *   <li><b>Choose</b>: Sales picks one; the order then holds there, by SKU, as many whole cartons of each line as are
  *       available - all, or some (k &lt; N) - with no deadline. What is missing is not refused: it is shown per delivery
  *       batch, the earliest batch served first, and topped up when stock arrives. The warehouse changes only while
@@ -81,17 +88,65 @@ public class ShippingWarehouseService {
 
     private static final Logger log = LoggerFactory.getLogger(ShippingWarehouseService.class);
 
-    /** One warehouse an order may ship from, and what of each line it has available to promise now. */
+    /**
+     * One warehouse an order may ship from, what of each line it has available to promise now, and its room (BE1; 17
+     * §4.2 step 2, BR-25; 06 §4.6). m³ to three decimals; the free columns may be negative.
+     *
+     * @param projectedFreeM3      the warehouse's projected free room, as its capacity board shows it
+     * @param pendingM3            its production orders not sent yet
+     * @param freeIfAllApprovedM3  projected free - pending
+     * @param neededM3             what would have to be produced for the order there: each line's cartons lacking
+     *                             times a carton; null when a SKU's carton has no size
+     * @param exceedsProjected     {@code neededM3} does not fit the projected free room (the order's own production
+     *                             orders left out of it): warn Sales, do not refuse
+     * @param exceedsIfAllApproved it does not fit once the other production orders pending for the warehouse are sent
+     */
     public record Option(UUID warehouseId, String warehouseCode, String warehouseName, boolean holdsEveryLine,
-                         int availableCartons, List<LineAvailability> lines) {
+                         int availableCartons, List<LineAvailability> lines, BigDecimal projectedFreeM3,
+                         BigDecimal pendingM3, BigDecimal freeIfAllApprovedM3, BigDecimal neededM3,
+                         boolean exceedsProjected, boolean exceedsIfAllApproved) {
+
+        /**
+         * The option without the board's figures (role screens W-1, QUYET-DINH B3): what a caller who may not read the
+         * warehouse capacity board is sent. The warnings stay - they are the one thing Sales need from the board
+         * (BR-25) - and the figures are left out of the answer rather than hidden by the screen.
+         */
+        public Option withoutRoom() {
+            return new Option(warehouseId, warehouseCode, warehouseName, holdsEveryLine, availableCartons, lines, null,
+                    null, null, null, exceedsProjected, exceedsIfAllApproved);
+        }
     }
 
     /** A line's SKU at one warehouse: its cartons, and how many are available to promise there. */
     public record LineAvailability(UUID lineId, String sku, int cartons, int availableCartons) {
     }
 
-    /** The warehouses an order may ship from, best first, and the one chosen, if any. */
-    public record Options(UUID orderId, UUID chosenWarehouseId, boolean capacityComputed, List<Option> warehouses) {
+    /**
+     * Why an order's shipping warehouse cannot be changed now (role screens W-1, QUYET-DINH B3), so Sales are told before
+     * they choose rather than by a refusal. The first that applies, in this order - the order of the refusals of
+     * {@link #choose}:
+     * <ul>
+     *   <li>{@link #ORDER_STATUS}: not an order of a signed contract that is CONFIRMED or AWAITING_STOCK - no warehouse
+     *       is chosen at all ({@code ORDER_SHIPPING_WAREHOUSE_NOT_ALLOWED});</li>
+     *   <li>{@link #STOCK_HELD}: stock is held for it at the warehouse chosen ({@code ORDER_SHIPPING_WAREHOUSE_LOCKED},
+     *       BR-22);</li>
+     *   <li>{@link #PRODUCTION_ORDER_SENT}: a production order of it was sent to a producer and is still open - it
+     *       delivers to the warehouse it names ({@code ORDER_SHIPPING_WAREHOUSE_LOCKED}, 17 §4.2 step 2);</li>
+     *   <li>{@link #NONE}: any warehouse may be chosen.</li>
+     * </ul>
+     * Choosing the warehouse already chosen is never refused, so a lock speaks of changing it only.
+     */
+    public enum ChangeLock { NONE, ORDER_STATUS, STOCK_HELD, PRODUCTION_ORDER_SENT }
+
+    /**
+     * The warehouses an order may ship from, best first, and the one chosen, if any.
+     *
+     * @param capacityComputed true since BE1: every option carries its warehouse's room (the figures are left out for a
+     *                         caller who may not read the capacity board; the warnings never are)
+     * @param changeLock       why the warehouse cannot be changed now; {@link ChangeLock#NONE} when it can
+     */
+    public record Options(UUID orderId, UUID chosenWarehouseId, boolean capacityComputed, List<Option> warehouses,
+                          ChangeLock changeLock) {
     }
 
     /** How much of a line is held: in cartons, what it needs, what is held, what is short. */
@@ -106,13 +161,44 @@ public class ShippingWarehouseService {
                                 List<LineCoverage> lines) {
     }
 
-    /** Where an order's stock stands at its shipping warehouse: per line, and per delivery batch. */
-    public record Coverage(UUID orderId, UUID warehouseId, String warehouseCode, boolean fullyHeld,
-                           List<LineCoverage> lines, List<BatchCoverage> batches) {
+    /**
+     * Where an order's stock stands at its shipping warehouse: per line, and per delivery batch. {@code warehouseName}
+     * names {@code warehouseId} next to its code, so the order card can say "Kho Hà Nội" and not only "HAN" without
+     * reading the warehouse list; null where {@code warehouseCode} is.
+     */
+    public record Coverage(UUID orderId, UUID warehouseId, String warehouseCode, String warehouseName,
+                           boolean fullyHeld, List<LineCoverage> lines, List<BatchCoverage> batches) {
     }
 
     /** The delivery batch an order delivers next, and whether every carton of it is held (4A-6). */
     public record NextBatch(UUID batchId, int seq, boolean fullyHeld) {
+    }
+
+    /**
+     * The order in which the options are suggested, as kltn-docs open question C3 (settled 2026-11-05) and 17 §4.2
+     * step 2 give it: first the warehouses that hold every line of the order in whole cartons; then the warehouses with
+     * room for the part still to be produced - projected free room at least the volume to be produced there - the larger
+     * projected free room first; then the rest, more available cartons first; the warehouse code last, for a stable
+     * order.
+     *
+     * <p>Room is the second key, before how much a warehouse holds, because the documents put it there: what a warehouse
+     * lacks is produced and delivered to it, so a warehouse that holds more but cannot take the rest is the worse
+     * suggestion. Room only ranks the warehouses that have something to produce: one holding every line needs none.
+     * A volume that cannot be worked out (a carton without a size) or a warehouse whose board cannot be read is not
+     * "room" - it is unknown, and the warehouse ranks with those without room. The room compared is the projected free
+     * room the option shows Sales.</p>
+     */
+    static final Comparator<Option> RANKING = Comparator.comparing(Option::holdsEveryLine).reversed()
+            .thenComparing(Comparator.comparing(ShippingWarehouseService::hasRoomForWhatIsProduced).reversed())
+            .thenComparing(o -> hasRoomForWhatIsProduced(o) ? o.projectedFreeM3() : null,
+                    Comparator.nullsLast(Comparator.<BigDecimal>reverseOrder()))
+            .thenComparing(Comparator.comparingInt(Option::availableCartons).reversed())
+            .thenComparing(Option::warehouseCode);
+
+    /** C3: a warehouse that must produce part of the order and has the projected free room for it. */
+    private static boolean hasRoomForWhatIsProduced(Option option) {
+        return !option.holdsEveryLine() && option.neededM3() != null && option.projectedFreeM3() != null
+                && !option.exceedsProjected();
     }
 
     private final OrderRepository orders;
@@ -124,12 +210,20 @@ public class ShippingWarehouseService {
     private final com.stockflow.order.internal.domain.ProductionOrderRepository productionOrders;
     private final DeliveryBatchRecords batchRecords;
     private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
+    private final WarehouseCapacityService capacity;
+    private final ApplicationEventPublisher events;
+    private final com.stockflow.inventory.api.CartonReturns cartonReturns;
 
     ShippingWarehouseService(OrderRepository orders, InventoryService inventory, WarehouseDirectory warehouses,
                              SalesContractRepository contracts, Clock clock, PlatformTransactionManager transactions,
                              com.stockflow.order.internal.domain.ProductionOrderRepository productionOrders,
                              DeliveryBatchRecords batchRecords,
-                             com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures) {
+                             com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures,
+                             WarehouseCapacityService capacity, ApplicationEventPublisher events,
+                             com.stockflow.inventory.api.CartonReturns cartonReturns) {
+        this.cartonReturns = cartonReturns;
+        this.events = events;
+        this.capacity = capacity;
         this.deliveryFailures = deliveryFailures;
         this.batchRecords = batchRecords;
         this.productionOrders = productionOrders;
@@ -143,7 +237,13 @@ public class ShippingWarehouseService {
     }
 
     /**
-     * The warehouses the order may ship from (17 §4.2 step 2), best first.
+     * The warehouses the order may ship from (17 §4.2 step 2), in the order C3 and 17 §4.2 step 2 suggest them
+     * ({@link #RANKING}).
+     *
+     * <p>A line is offered the cartons of its own count each warehouse can still promise
+     * ({@code cartonsToPromiseByWarehouse}), the figure the hold is taken against (ADR-0011): free cartons of another
+     * count never serve it, and their units divided by the line's count would show a warehouse as covering a line it
+     * cannot hold.</p>
      *
      * @throws BusinessException {@code NOT_FOUND}; {@code ORDER_SHIPPING_WAREHOUSE_NOT_ALLOWED} for an order not of a
      *         contract
@@ -153,29 +253,116 @@ public class ShippingWarehouseService {
         Order order = read(orderId);
         requireContract(order);
         List<OrderLine> lines = cartonLines(order);
+        // Cartons to promise by (SKU, count), then by warehouse: two lines of one SKU in one count ask once.
         Map<String, Map<String, Integer>> atp = new HashMap<>();
         for (OrderLine line : lines) {
-            atp.computeIfAbsent(line.sku().code(), sku -> inventory.availableToPromiseByWarehouse(new Sku(sku)));
+            atp.computeIfAbsent(atpKey(line), key -> inventory.cartonsToPromiseByWarehouse(line.sku(),
+                    line.unitsPerCarton()));
         }
         // What the order holds already is available to it at its shipping warehouse, though no longer to others.
         Map<UUID, Integer> own = heldUnitsByLine(order);
         String chosen = order.shippingWarehouseId() == null ? null
                 : warehouses.codeOf(order.shippingWarehouseId()).orElse(null);
+        List<WarehouseDirectory.Warehouse> active = warehouses.active();
+        // BE1: each warehouse's board, and the order's own production orders, which the board counts already.
+        Map<UUID, WarehouseCapacityService.Computed> boards = capacity.boardsOf(active.stream()
+                .map(WarehouseDirectory.Warehouse::id).toList());
+        List<com.stockflow.order.internal.domain.ProductionOrder> production = productionOrders.ofSalesOrder(orderId);
+        Set<String> skus = new java.util.HashSet<>();
+        lines.forEach(line -> skus.add(line.sku().code()));
+        production.forEach(p -> p.lines().forEach(line -> skus.add(line.sku())));
+        Map<String, BigDecimal> cartonVolumes = capacity.cartonVolumes(skus);
         List<Option> options = new ArrayList<>();
-        for (WarehouseDirectory.Warehouse warehouse : warehouses.active()) {
+        for (WarehouseDirectory.Warehouse warehouse : active) {
             List<LineAvailability> availability = lines.stream().map(line -> new LineAvailability(line.id(),
-                    line.sku().code(), line.cartons(), (atp.get(line.sku().code()).getOrDefault(warehouse.code(), 0)
-                    + (warehouse.code().equals(chosen) ? own.getOrDefault(line.id(), 0) : 0))
-                    / line.unitsPerCarton())).toList();
+                    line.sku().code(), line.cartons(), atp.get(atpKey(line)).getOrDefault(warehouse.code(), 0)
+                    + (warehouse.code().equals(chosen) ? own.getOrDefault(line.id(), 0) / line.unitsPerCarton() : 0)))
+                    .toList();
             boolean every = availability.stream().allMatch(a -> a.availableCartons() >= a.cartons());
             int cartons = availability.stream().mapToInt(a -> Math.min(a.availableCartons(), a.cartons())).sum();
-            options.add(new Option(warehouse.id(), warehouse.code(), warehouse.name(), every, cartons, availability));
+            options.add(option(warehouse, every, cartons, availability, boards.get(warehouse.id()), production,
+                    cartonVolumes));
         }
-        // C3: a warehouse holding every line first, then the one holding more, then by code for a stable order.
-        options.sort(Comparator.comparing(Option::holdsEveryLine).reversed()
-                .thenComparing(Comparator.comparingInt(Option::availableCartons).reversed())
-                .thenComparing(Option::warehouseCode));
-        return new Options(orderId, order.shippingWarehouseId(), false, options);
+        options.sort(RANKING);
+        boolean holdsStock = own.values().stream().anyMatch(units -> units > 0);
+        return new Options(orderId, order.shippingWarehouseId(), true, options,
+                changeLock(order, holdsStock, production));
+    }
+
+    /**
+     * {@link ChangeLock} of an order: the conditions {@link #choose} and {@code Order.chooseShippingWarehouse} refuse a
+     * change of warehouse on, read the same way and in the same order, so the chooser says beforehand what the change
+     * would answer.
+     *
+     * @param holdsStock whether any of its lines holds units (HELD), as {@link #choose} reads it
+     */
+    static ChangeLock changeLock(Order order, boolean holdsStock,
+                                 List<com.stockflow.order.internal.domain.ProductionOrder> production) {
+        if (!order.paidByContract()
+                || order.status() != OrderStatus.CONFIRMED && order.status() != OrderStatus.AWAITING_STOCK) {
+            return ChangeLock.ORDER_STATUS;
+        }
+        if (order.shippingWarehouseId() == null) {
+            return ChangeLock.NONE;
+        }
+        if (holdsStock) {
+            return ChangeLock.STOCK_HELD;
+        }
+        return production.stream().anyMatch(com.stockflow.order.internal.domain.ProductionOrder::sentAndOpen)
+                ? ChangeLock.PRODUCTION_ORDER_SENT : ChangeLock.NONE;
+    }
+
+    private static String atpKey(OrderLine line) {
+        return line.sku().code() + "/" + line.unitsPerCarton();
+    }
+
+    /**
+     * An option with its warehouse's room (BE1; 17 §4.2 step 2, BR-25): what the order lacks there is to be produced
+     * there, and it is judged against the board without the order's own production orders - the ones sent are
+     * incoming, the drafts pending, both already on the board. A warehouse the board cannot read (gone meanwhile) shows
+     * no room and no warning.
+     */
+    private static Option option(WarehouseDirectory.Warehouse warehouse, boolean every, int cartons,
+                                 List<LineAvailability> availability, WarehouseCapacityService.Computed board,
+                                 List<com.stockflow.order.internal.domain.ProductionOrder> production,
+                                 Map<String, BigDecimal> cartonVolumes) {
+        if (board == null) {
+            return new Option(warehouse.id(), warehouse.code(), warehouse.name(), every, cartons, availability, null,
+                    null, null, null, false, false);
+        }
+        BigDecimal needed = BigDecimal.ZERO;
+        for (LineAvailability line : availability) {
+            int lacking = Math.max(0, line.cartons() - line.availableCartons());
+            if (lacking == 0) {
+                continue;
+            }
+            BigDecimal carton = cartonVolumes.get(line.sku());
+            if (carton == null) {
+                needed = null;
+                break;
+            }
+            needed = needed.add(carton.multiply(BigDecimal.valueOf(lacking)));
+        }
+        BigDecimal ownIncoming = BigDecimal.ZERO;
+        BigDecimal ownPending = BigDecimal.ZERO;
+        for (com.stockflow.order.internal.domain.ProductionOrder p : production) {
+            if (!warehouse.id().equals(p.receivingWarehouseId())) {
+                continue;
+            }
+            BigDecimal volume = WarehouseCapacityService.outstandingVolume(p, cartonVolumes);
+            if (volume == null) {
+                continue;
+            }
+            if (p.sentAndOpen()) {
+                ownIncoming = ownIncoming.add(volume);
+            } else if (p.status().open()) {
+                ownPending = ownPending.add(volume);
+            }
+        }
+        var check = board.board().check(needed, ownIncoming, ownPending);
+        return new Option(warehouse.id(), warehouse.code(), warehouse.name(), every, cartons, availability,
+                board.view().projectedFreeM3(), board.view().pendingM3(), board.view().freeIfAllApprovedM3(),
+                check.neededM3(), check.exceedsProjected(), check.exceedsIfAllApproved());
     }
 
     /**
@@ -183,6 +370,12 @@ public class ShippingWarehouseService {
      * cartons of each line as are available, now. Another warehouse is refused while stock is held, or once a
      * production order of the order was sent (it delivers to the warehouse it names); production orders not yet sent are
      * received at the new one.
+     *
+     * <p>A change from one warehouse to another publishes {@link OrderShippingWarehouseChanged} in this transaction, so
+     * the event registry delivers it after the order's commit and never for a change rolled back (role screens W-2):
+     * fulfillment supersedes the load estimate made for the trucks of the warehouse left. The first choice and
+     * choosing the warehouse already chosen publish nothing - no estimate is made before a warehouse is chosen, and
+     * nothing changed.</p>
      *
      * @throws BusinessException {@code NOT_FOUND}; {@code WAREHOUSE_NOT_FOUND} for no active warehouse of that id;
      *         {@code ORDER_SHIPPING_WAREHOUSE_NOT_ALLOWED}; {@code ORDER_SHIPPING_WAREHOUSE_LOCKED} (BR-22)
@@ -202,12 +395,21 @@ public class ShippingWarehouseService {
             throw new BusinessException(ErrorCode.ORDER_SHIPPING_WAREHOUSE_LOCKED, ("Order %s has a production order "
                     + "sent to be delivered to its shipping warehouse").formatted(order.orderNumber()));
         }
-        boolean changed = order.chooseShippingWarehouse(warehouse.id(), holdsStock, by, clock.instant());
+        UUID previous = order.shippingWarehouseId();
+        java.time.Instant at = clock.instant();
+        boolean changed = order.chooseShippingWarehouse(warehouse.id(), holdsStock, by, at);
         if (changed) {
             log.info("Order {} ships from {}", order.orderNumber(), warehouse.code());
         }
         holdWhatIsAvailable(order, warehouse.code());
         orders.save(order);
+        // Flow audit L5 / L7: after the commit, a batch still short goes to the Production Coordinators and one held in
+        // full to the warehouse managers (BatchStockNotices) - every choice, since what the batches lack is known now.
+        events.publishEvent(new OrderStockHeld(orderId));
+        if (changed && previous != null && !previous.equals(warehouse.id())) {
+            events.publishEvent(new OrderShippingWarehouseChanged(orderId, order.orderNumber().value(), previous,
+                    warehouse.id(), by, at));
+        }
         if (changed) {
             // Those not sent yet are received at the new warehouse (17 §4.2 step 2) - after the order's row says it,
             // which the production order's own check reads (check_production_order).
@@ -217,7 +419,7 @@ public class ShippingWarehouseService {
                 }
             }
         }
-        return coverageOf(order, warehouse.code());
+        return coverageOf(order, warehouse);
     }
 
     /**
@@ -349,8 +551,10 @@ public class ShippingWarehouseService {
      * it is ON_HOLD until Sales decide, and the goods wait for it all the same.
      *
      * <p>A redelivery is exactly what came back, never more (WF-05 review F14), and that is whole cartons of each line
-     * (review N3, {@code DeliveryFailureCase.cartonsToHold}): a shipment leaves and comes back as whole cartons, and
-     * the release allocates whole cartons only. A case is not opened otherwise, so nothing is ever held loose for one.</p>
+     * (review N3): a shipment leaves and comes back as whole cartons, and the release allocates whole cartons only.
+     * While a case is OPEN it wants only what came back into stock ({@code DeliveryFailureCase.unitsWanted}, redelivery
+     * review stock M2); a case whose units are not whole cartons - a defect upstream, logged - is held whole cartons only
+     * and never throws (stock M3): one bad case must not stop every top-up.</p>
      *
      * @return whether anything more was held
      */
@@ -380,6 +584,12 @@ public class ShippingWarehouseService {
             return false;
         }
         inventory.prepareReservation(skus);
+        // Review stock S3 (17 §4.15 step 63): an undecided case is held only its own cartons out of quarantine and put
+        // away - one read for every OPEN case of the order.
+        Set<String> putAway = putAwayCartons(wanting);
+        // WF-05 redelivery (2026-12-02): a case decided to be delivered again takes its own cartons still waiting in
+        // the dispatch area at its release (holdOwnReturnsForRelease) - no other stock is held in their place.
+        Set<String> atDispatch = atDispatchCartons(order, wanting);
         boolean more = false;
         for (com.stockflow.order.internal.domain.DeliveryFailureCase failure : wanting) {
             String warehouseCode = warehouses.codeOf(failure.warehouseId()).orElse(null);
@@ -389,13 +599,27 @@ public class ShippingWarehouseService {
             List<com.stockflow.order.internal.domain.DeliveryFailureCases.Hold> taken =
                     deliveryFailures.holdsOf(failure.id());
             Map<UUID, Integer> held = heldUnits(taken);
-            for (Map.Entry<UUID, Integer> wanted : failure.units().entrySet()) {
-                OrderLine line = lines.get(wanted.getKey());
+            for (Map.Entry<UUID, Integer> ofLine : failure.units().entrySet()) {
+                OrderLine line = lines.get(ofLine.getKey());
                 if (line == null) {
                     continue;
                 }
                 int perCarton = unitsPerCarton(line);
-                int cartons = failure.cartonsToHold(line.id(), perCarton, held.getOrDefault(line.id(), 0));
+                // Review stock M2 / M3: an OPEN case wants only its goods that came back into stock, and a case whose
+                // units are not whole cartons is held what whole cartons it can be - never an exception, which would
+                // stop every other order's top-up and the choice of a shipping warehouse.
+                int wanted = failure.unitsWanted(line.id(), line.sku().code(), putAway);
+                if (failure.status() != com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN) {
+                    wanted = Math.max(0, wanted - unitsAt(failure, line.sku().code(), atDispatch));
+                }
+                int already = held.getOrDefault(line.id(), 0);
+                if (wanted > already && (wanted - already) % perCarton != 0) {
+                    log.warn("Order {}: delivery failure case {} wants {} unit(s) of {}, not whole cartons of {}; "
+                            + "only whole cartons are held for it", order.orderNumber(), failure.id(), wanted,
+                            line.sku(), perCarton);
+                }
+                int cartons = com.stockflow.order.internal.domain.DeliveryFailureCase.wholeCartonsToHold(wanted,
+                        perCarton, already);
                 if (cartons == 0) {
                     continue;
                 }
@@ -417,6 +641,164 @@ public class ShippingWarehouseService {
             }
         }
         return more;
+    }
+
+    /**
+     * WF-05 redelivery review round 2 N6: a decision to deliver again was withdrawn - the case is OPEN again and wants
+     * only its own cartons out of quarantine and put away ({@code DeliveryFailureCase.unitsWanted}). Its holds above that
+     * go back to stock for the other orders: holds on other cartons (substitutes held for the decision) first, never
+     * one that would take the case below what it still wants. Released holds stay on record, as every released hold.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void releaseBeyondWanted(Order order, com.stockflow.order.internal.domain.DeliveryFailureCase failure) {
+        List<com.stockflow.order.internal.domain.DeliveryFailureCases.Hold> taken =
+                deliveryFailures.holdsOf(failure.id());
+        if (taken.isEmpty()) {
+            return;
+        }
+        Set<String> putAway = putAwayCartons(List.of(failure));
+        Set<String> own = new java.util.HashSet<>();
+        failure.cartons().forEach(carton -> own.add(carton.lpn()));
+        Map<UUID, UUID> lineOf = new HashMap<>();
+        taken.forEach(hold -> lineOf.put(hold.reservationId(), hold.orderLineId()));
+        Map<UUID, List<HoldView>> live = new HashMap<>();
+        inventory.holds(lineOf.keySet()).stream().filter(hold -> hold.status() == HoldView.Status.HELD)
+                .forEach(hold -> live.computeIfAbsent(lineOf.get(hold.reservationId()), k -> new ArrayList<>())
+                        .add(hold));
+        Map<UUID, OrderLine> lines = linesById(order);
+        live.forEach((lineId, holds) -> {
+            OrderLine line = lines.get(lineId);
+            if (line == null) {
+                return;
+            }
+            int wanted = failure.unitsWanted(lineId, line.sku().code(), putAway);
+            int held = holds.stream().mapToInt(HoldView::quantity).sum();
+            List<HoldView> byPreference = new ArrayList<>(holds);
+            byPreference.sort(Comparator.comparing((HoldView hold) -> hold.lpn() != null && own.contains(hold.lpn())));
+            for (HoldView hold : byPreference) {
+                if (held - hold.quantity() < wanted) {
+                    continue;
+                }
+                inventory.release(hold.reservationId(), "MANUAL_OVERRIDE"); // Sales withdrew their decision
+                held -= hold.quantity();
+                log.info("Order {}: hold {} of {} released - the decision to deliver again was withdrawn",
+                        order.orderNumber(), hold.reservationId(), line.sku());
+            }
+        });
+    }
+
+    /**
+     * WF-05 redelivery (team decision 2026-12-02), at a redelivery's release: its own cartons waiting in the dispatch
+     * area they came back to are held for it and - in the same transaction, by the allocation that follows - allocated
+     * to it, so it leaves with the very goods that came back without putting them away first. Only what the case still
+     * lacks, never more than came back; nothing promised to another order counts them (they are on no pickable
+     * location), and the hold never outlives the transaction unallocated. Called on the order its caller locked.
+     *
+     * @return whether anything was held
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public boolean holdOwnReturnsForRelease(Order order,
+                                            com.stockflow.order.internal.domain.DeliveryFailureCase failure) {
+        Set<String> atDispatch = atDispatchCartons(order, List.of(failure));
+        String warehouseCode = warehouses.codeOf(failure.warehouseId()).orElse(null);
+        if (atDispatch.isEmpty() || warehouseCode == null) {
+            return false;
+        }
+        Map<UUID, OrderLine> lines = linesById(order);
+        inventory.prepareReservation(returnedSkus(order, List.of(failure)));
+        List<com.stockflow.order.internal.domain.DeliveryFailureCases.Hold> taken =
+                deliveryFailures.holdsOf(failure.id());
+        Map<UUID, Integer> held = heldUnits(taken);
+        boolean more = false;
+        for (Map.Entry<UUID, Integer> ofLine : failure.units().entrySet()) {
+            OrderLine line = lines.get(ofLine.getKey());
+            if (line == null) {
+                continue;
+            }
+            int perCarton = unitsPerCarton(line);
+            int missing = com.stockflow.order.internal.domain.DeliveryFailureCase.wholeCartonsToHold(ofLine.getValue(),
+                    perCarton, held.getOrDefault(line.id(), 0));
+            long own = failure.cartons().stream().filter(c -> c.sku().equals(line.sku().code())
+                    && c.quantity() == perCarton && atDispatch.contains(c.lpn())).count();
+            int cartons = (int) Math.min(missing, own);
+            if (cartons == 0) {
+                continue;
+            }
+            long attempts = taken.stream().filter(hold -> hold.orderLineId().equals(line.id())).count();
+            String attempt = "redelivery-own:%s:%s:%d:%s".formatted(failure.id(), line.id(), attempts, warehouseCode);
+            HoldStockResult result = inventory.holdAtWarehouse(new HoldStockCommand(UUID.nameUUIDFromBytes(
+                    attempt.getBytes(StandardCharsets.UTF_8)), order.id().value(), line.sku(), warehouseCode, cartons,
+                    perCarton, true));
+            if (!result.reservationIds().isEmpty()) {
+                order.holdMore(line.id(), result.reservationIds());
+                deliveryFailures.recordHolds(failure.id(), line.id(), result.reservationIds());
+                more = true;
+                log.info("Order {}: {} returned carton(s) of {} waiting at the dispatch area held to leave again",
+                        order.orderNumber(), result.cartonsHeld(), line.sku());
+            }
+        }
+        return more;
+    }
+
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): whether a redelivery skips picking - every unit it delivers again is
+     * in a carton of the case that still waits, free, in the dispatch area it came back to. Read before the release
+     * holds them (a held carton no longer counts as waiting); when it is true the release holds and allocates exactly
+     * those cartons ({@link #holdOwnReturnsForRelease}) and nothing from the bins.
+     */
+    public boolean allReturnedAtDispatch(Order order, com.stockflow.order.internal.domain.DeliveryFailureCase failure) {
+        if (failure.units().isEmpty()) {
+            return false;
+        }
+        Set<String> atDispatch = atDispatchCartons(order, List.of(failure));
+        if (atDispatch.isEmpty()) {
+            return false;
+        }
+        Map<UUID, OrderLine> lines = linesById(order);
+        return failure.units().entrySet().stream().allMatch(wanted -> {
+            OrderLine line = lines.get(wanted.getKey());
+            return line != null && unitsAt(failure, line.sku().code(), atDispatch) >= wanted.getValue();
+        });
+    }
+
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): nobody delivers the goods of {@code cases} again - Sales terminated,
+     * or they came back after the rest was closed - so their cartons still waiting, free, in a dispatch area go into
+     * quarantine ({@code CartonReturns.quarantineAtDispatch}), for the warehouse manager to release to a bin or write off.
+     * Nothing is put away from a dispatch area. Called on the order its caller locked.
+     */
+    public java.util.Set<String> quarantineReturnedAtDispatch(UUID orderId,
+            java.util.Collection<com.stockflow.order.internal.domain.DeliveryFailureCase> cases, UUID by) {
+        List<String> lpns = cases.stream().flatMap(failure -> failure.cartons().stream())
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::restocked)
+                .map(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::lpn).distinct().toList();
+        return lpns.isEmpty() ? Set.of() : cartonReturns.quarantineAtDispatch(orderId, lpns, by);
+    }
+
+    /** The LPNs of the cases' restocked cartons that wait for the order in a dispatch area (none to ask: empty). */
+    private Set<String> atDispatchCartons(Order order,
+                                          List<com.stockflow.order.internal.domain.DeliveryFailureCase> cases) {
+        List<String> lpns = cases.stream().flatMap(failure -> failure.cartons().stream())
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::restocked)
+                .map(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::lpn).distinct().toList();
+        return lpns.isEmpty() ? Set.of() : cartonReturns.atDispatchFor(order.id().value(), lpns);
+    }
+
+    /** The units of the case's cartons of {@code sku} among {@code lpns}. */
+    private static int unitsAt(com.stockflow.order.internal.domain.DeliveryFailureCase failure, String sku,
+                               Set<String> lpns) {
+        return failure.cartons().stream().filter(c -> c.sku().equals(sku) && lpns.contains(c.lpn()))
+                .mapToInt(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::quantity).sum();
+    }
+
+    /** The LPNs of the OPEN cases' cartons that left quarantine and were put away (none to ask: an empty set). */
+    private Set<String> putAwayCartons(List<com.stockflow.order.internal.domain.DeliveryFailureCase> wanting) {
+        List<String> lpns = wanting.stream()
+                .filter(failure -> failure.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN)
+                .flatMap(failure -> failure.cartons().stream())
+                .filter(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::restocked)
+                .map(com.stockflow.order.internal.domain.DeliveryFailureCase.Carton::lpn).distinct().toList();
+        return lpns.isEmpty() ? Set.of() : cartonReturns.putAwayOf(lpns);
     }
 
     private List<com.stockflow.order.internal.domain.DeliveryFailureCase> wantingGoodsHeld(Order order) {
@@ -456,7 +838,7 @@ public class ShippingWarehouseService {
                 .toList();
         if (!short_.isEmpty()) {
             throw new BusinessException(ErrorCode.ORDER_STOCK_NOT_HELD, ("The goods of return receipt %s are not all "
-                    + "held for order %s again: %s. They are held once released from quarantine and put away")
+                    + "held for order %s again: %s. They are held once back in stock - waiting at the dispatch area, or put away")
                     .formatted(failure.receiptNumber(), order.orderNumber(), String.join(", ", short_)));
         }
         Set<UUID> ids = new LinkedHashSet<>();
@@ -543,6 +925,8 @@ public class ShippingWarehouseService {
         boolean more = holdWhatIsAvailable(order, code);
         if (more) {
             orders.save(order);
+            // Flow audit L7: the goods put away may have filled a batch - its warehouse managers are told after commit.
+            events.publishEvent(new OrderStockHeld(orderId));
         }
         return more;
     }
@@ -632,6 +1016,173 @@ public class ShippingWarehouseService {
     }
 
     /**
+     * WF4-COUNT-EDGE (a), kltn-docs 20 §4.2 step 8 ("khoản giữ được xử lý như thiếu hàng"): an approved count wrote a
+     * carton of {@code sku} off at {@code warehouseCode}, and what orders hold there by SKU - before their release - may
+     * no longer be covered by the cartons left. The holds are recomputed: the units no carton covers are given up
+     * ({@link InventoryService#shrinkHold}), so the order is short again exactly as the stock check at its confirmation
+     * leaves an order short (17 §4.2 steps 3 and 5): the line holds fewer cartons, the batch shows what it lacks, it is
+     * listed among the short delivery batches the production coordinator draws a production order up from (§4.12 step
+     * 47) and its delay alerts are recomputed. Its status does not change here: as at confirmation, an order goes
+     * AWAITING_STOCK once a production order for its shortage is sent (BR-04, {@link Order#awaitStock}).
+     *
+     * <p>Within an order, the latest delivery batch gives its holds up first, the newest hold first: held cartons count
+     * for the earliest batch first (17 §4.2 step 3, BR-29).</p>
+     *
+     * <p><b>Several orders.</b> When the uncovered holds belong to more than one order, holds are cut until the units
+     * no carton covers are made up, the orders taken in this order (owner's decision, WF4-COUNT-WHO): the order whose
+     * next delivery - the window in force of its earliest batch not handed over in full - starts LATEST gives up first;
+     * on a tie, the order confirmed LATEST (the first time its status became CONFIRMED); on a tie still, the order with
+     * the greater id, so the choice never depends on a read order. An order with no batch left to hand over has no next
+     * delivery and counts as the latest. Each order then goes as the single holder does: the line holds fewer cartons
+     * and the batch lacks them; the status is not touched here (BR-04: AWAITING_STOCK once a production order for the
+     * shortage is sent).</p>
+     *
+     * <p>Locks: the rows of every order holding the SKU in id order, then the SKU's advisory lock - as choosing a
+     * warehouse and topping up take them (the order's row, then the SKU) - and the figures are read again under both.
+     * Idempotent: a repeated event finds every hold covered and changes nothing.</p>
+     *
+     * @return the units of holds given up
+     */
+    public int giveUpUncovered(String sku, String warehouseCode) {
+        Sku code = new Sku(sku);
+        com.stockflow.inventory.api.SkuHoldCover cover = inventory.skuHoldCover(code, warehouseCode);
+        if (cover.uncoveredUnits() == 0) {
+            return 0;
+        }
+        Map<UUID, Order> locked = new java.util.TreeMap<>();
+        for (UUID orderId : holdersOf(cover).stream().sorted().toList()) {
+            orders.findByIdForUpdate(new OrderId(orderId)).ifPresent(order -> locked.put(orderId, order));
+        }
+        if (locked.isEmpty()) {
+            return 0;
+        }
+        inventory.prepareReservation(Set.of(code));
+        cover = inventory.skuHoldCover(code, warehouseCode);
+        if (cover.uncoveredUnits() == 0) {
+            return 0;
+        }
+        if (!locked.keySet().containsAll(holdersOf(cover))) {
+            log.warn("{} at {}: the holds changed hands meanwhile ({}); kept as they are", sku, warehouseCode,
+                    holdersOf(cover));
+            return 0;
+        }
+        // ADR-0011: a hold is covered by cartons of its own count only, so each short count is made up from holds of
+        // that count. Cutting a hold of another count would free cartons the short holds cannot take: they would stay
+        // over-promised, and the next announcement would cut another covered hold.
+        List<Order> ranked = orderedToGiveUp(locked.values());
+        Map<UUID, Integer> givenUpBy = new HashMap<>();
+        int givenUp = 0;
+        for (Map.Entry<Integer, Integer> shortOf : cover.uncoveredCartonsByCount().entrySet()) {
+            int count = shortOf.getKey();
+            int left = shortOf.getValue() * count;
+            Map<UUID, List<com.stockflow.inventory.api.SkuHoldCover.Hold>> holdsOfOrder = new HashMap<>();
+            cover.holds().stream().filter(h -> h.unitsPerCarton() == count)
+                    .forEach(h -> holdsOfOrder.computeIfAbsent(h.orderId(), id -> new ArrayList<>()).add(h));
+            for (Order order : ranked) {
+                if (left <= 0) {
+                    break;
+                }
+                int cut = giveUpOf(order, holdsOfOrder.getOrDefault(order.id().value(), List.of()), left, sku);
+                left -= cut;
+                givenUp += cut;
+                if (cut > 0) {
+                    givenUpBy.merge(order.id().value(), cut, Integer::sum);
+                }
+            }
+        }
+        for (Order order : ranked) {
+            Integer cut = givenUpBy.get(order.id().value());
+            if (cut != null) {
+                orders.save(order);
+                log.info("Order {}: {} unit(s) of {} held at {} given up after a count's shortage; the order is short "
+                        + "of them again", order.orderNumber(), cut, sku, warehouseCode);
+            }
+        }
+        return givenUp;
+    }
+
+    /**
+     * WF4-COUNT-WHO: the orders in the order they give their holds up - the one whose next delivery starts latest
+     * first, then the one confirmed latest.
+     */
+    private List<Order> orderedToGiveUp(java.util.Collection<Order> holders) {
+        record Rank(java.time.LocalDate nextDelivery, java.time.Instant confirmedAt) { }
+        Map<UUID, Rank> rank = new HashMap<>();
+        for (Order order : holders) {
+            UUID id = order.id().value();
+            java.time.LocalDate next = contracts.findLiveByOrderId(id)
+                    .flatMap(contract -> DeliveryBatchService.nextToHandOver(order, contract))
+                    .map(batch -> batchRecords.windowInForce(id, batch).start()).orElse(LocalDate.MAX);
+            java.time.Instant confirmed = orders.confirmedAt(id).orElse(order.contractSignedAt() != null
+                    ? order.contractSignedAt() : java.time.Instant.MIN);
+            rank.put(id, new Rank(next, confirmed));
+        }
+        return holders.stream().sorted(Comparator
+                .comparing((Order o) -> rank.get(o.id().value()).nextDelivery())
+                .thenComparing(o -> rank.get(o.id().value()).confirmedAt())
+                .thenComparing(o -> o.id().value()).reversed()).toList();
+    }
+
+    /**
+     * One order's cut: its holds of the SKU given up - the latest batch first (a hold of no batch counts as the
+     * latest), then the newest hold - until {@code left} units are made up or its holds run out; whole cartons (17
+     * BR-21), so the cut is rounded up to the hold's own carton count ({@code shrinkHold} refuses anything else; the
+     * line's count can differ on a hold migrated from units). The caller passes holds of one count and saves the order.
+     *
+     * @return the units given up
+     */
+    private int giveUpOf(Order order, List<com.stockflow.inventory.api.SkuHoldCover.Hold> holds, int left, String sku) {
+        UUID orderId = order.id().value();
+        Map<UUID, OrderLine> lineOfHold = new HashMap<>();
+        order.lines().forEach(line -> line.reservationIds().forEach(id -> lineOfHold.put(id, line)));
+        Map<UUID, DeliveryBatchRecords.Hold> recorded = new HashMap<>();
+        batchRecords.holdsOf(orderId).forEach(h -> recorded.put(h.reservationId(), h));
+        Map<UUID, Integer> seqOf = new HashMap<>();
+        contracts.findLiveByOrderId(orderId).ifPresent(contract -> contract.schedule()
+                .forEach(batch -> seqOf.put(batch.id(), batch.seq())));
+        Comparator<com.stockflow.inventory.api.SkuHoldCover.Hold> latestFirst = Comparator
+                .comparing((com.stockflow.inventory.api.SkuHoldCover.Hold h) -> {
+                    DeliveryBatchRecords.Hold of = recorded.get(h.reservationId());
+                    return of == null ? Integer.MAX_VALUE : seqOf.getOrDefault(of.batchId(), Integer.MAX_VALUE);
+                })
+                .thenComparing(com.stockflow.inventory.api.SkuHoldCover.Hold::reservedAt)
+                .thenComparing(com.stockflow.inventory.api.SkuHoldCover.Hold::reservationId)
+                .reversed();
+        int givenUp = 0;
+        for (com.stockflow.inventory.api.SkuHoldCover.Hold hold : holds.stream().sorted(latestFirst).toList()) {
+            if (left <= 0) {
+                break;
+            }
+            OrderLine line = lineOfHold.get(hold.reservationId());
+            if (line == null) {
+                log.warn("Order {}: hold {} of {} is on no line of the order; left as it is", order.orderNumber(),
+                        hold.reservationId(), sku);
+                continue;
+            }
+            int count = hold.unitsPerCarton();
+            int cartons = (left + count - 1) / count;
+            int cut = Math.min(hold.quantity(), cartons * count);
+            java.util.Optional<UUID> kept = inventory.shrinkHold(hold.reservationId(), hold.quantity() - cut);
+            if (kept.isPresent()) {
+                order.holdMore(line.id(), List.of(kept.get()));
+                DeliveryBatchRecords.Hold batch = recorded.get(hold.reservationId());
+                if (batch != null) {
+                    batchRecords.recordHolds(orderId, batch.batchId(), line.id(), List.of(kept.get()));
+                }
+            }
+            left -= cut;
+            givenUp += cut;
+        }
+        return givenUp;
+    }
+
+    private static Set<UUID> holdersOf(com.stockflow.inventory.api.SkuHoldCover cover) {
+        Set<UUID> holders = new LinkedHashSet<>();
+        cover.holds().forEach(h -> holders.add(h.orderId()));
+        return holders;
+    }
+
+    /**
      * 4B-8 (17 BR-03): the batch released is held in full at the shipping warehouse - every carton of every line it
      * carries, counting only the holds taken for it.
      *
@@ -711,6 +1262,15 @@ public class ShippingWarehouseService {
     }
 
     /**
+     * Flow audit L1: the warehouse Sales chose for the order, named; empty until chosen (or for an unknown order). Not
+     * the warehouse it was released from, which the order names itself.
+     */
+    @Transactional(readOnly = true)
+    public java.util.Optional<WarehouseDirectory.Warehouse> chosenWarehouse(UUID orderId) {
+        return orders.findById(new OrderId(orderId)).map(Order::shippingWarehouseId).flatMap(warehouses::find);
+    }
+
+    /**
      * Where the order's stock stands at its shipping warehouse: per line and per delivery batch, the earliest batch
      * served first (17 §4.2 step 3, BR-29).
      */
@@ -718,13 +1278,82 @@ public class ShippingWarehouseService {
     public Coverage coverage(UUID orderId) {
         Order order = read(orderId);
         requireContract(order);
-        String code = order.shippingWarehouseId() == null ? null
-                : warehouses.codeOf(order.shippingWarehouseId()).orElse(null);
-        return coverageOf(order, code);
+        WarehouseDirectory.Warehouse warehouse = order.shippingWarehouseId() == null ? null
+                : warehouses.find(order.shippingWarehouseId()).orElse(null);
+        return coverageOf(order, warehouse);
     }
 
-    private Coverage coverageOf(Order order, String warehouseCode) {
-        Map<UUID, Integer> held = securedUnitsByLine(order);
+    /**
+     * What a coverage is worked out from besides the order: its live contract, the holds of its lines and of its
+     * batches as inventory has them now, whether a batch was released, and its window moves - read for one order
+     * ({@link #coverageOf(Order, WarehouseDirectory.Warehouse)}) or for many at once ({@link #coverages}), and then
+     * worked out by the one {@link #coverageOf(Order, WarehouseDirectory.Warehouse, CoverageFacts)}.
+     *
+     * @param holds every hold the order's lines or batches name, by reservation id
+     */
+    record CoverageFacts(SalesContract contract, Map<UUID, HoldView> holds, List<DeliveryBatchRecords.Hold> batchHolds,
+                         boolean released, List<DeliveryBatchRecords.WindowChange> windowChanges) {
+    }
+
+    private Coverage coverageOf(Order order, WarehouseDirectory.Warehouse warehouse) {
+        UUID orderId = order.id().value();
+        SalesContract contract = contracts.findLiveByOrderId(orderId).orElse(null);
+        List<DeliveryBatchRecords.Hold> batchHolds = contract == null ? List.of() : batchRecords.holdsOf(orderId);
+        boolean released = contract != null && !batchRecords.releasesOf(orderId).isEmpty();
+        List<DeliveryBatchRecords.WindowChange> changes = contract == null ? List.of()
+                : batchRecords.windowChangesOf(orderId);
+        Set<UUID> named = reservationIdsOf(order);
+        batchHolds.forEach(h -> named.add(h.reservationId()));
+        return coverageOf(order, warehouse, new CoverageFacts(contract, holdsById(named), batchHolds, released,
+                changes));
+    }
+
+    /**
+     * {@link #coverage} of several orders, without their warehouse's name, in a fixed number of statements whatever
+     * their number (role screens G-1, review T-2): the holds, releases and window moves of all of them in one statement
+     * each, the holds' state in one call to inventory. Each is then worked out as one order's is.
+     *
+     * @param orders    the orders, read
+     * @param contracts their live contracts, by order; an order without one is worked out as one without a contract
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, Coverage> coverages(List<Order> orders, Map<UUID, SalesContract> contracts) {
+        List<UUID> contracted = orders.stream().map(o -> o.id().value()).filter(contracts::containsKey).toList();
+        Map<UUID, List<DeliveryBatchRecords.Hold>> batchHolds = batchRecords.holdsOfOrders(contracted);
+        Map<UUID, List<DeliveryBatchRecords.Release>> releases = batchRecords.releasesOfOrders(contracted);
+        Map<UUID, List<DeliveryBatchRecords.WindowChange>> changes = batchRecords.windowChangesOfOrders(contracted);
+        Set<UUID> named = new LinkedHashSet<>();
+        orders.forEach(order -> named.addAll(reservationIdsOf(order)));
+        batchHolds.values().forEach(list -> list.forEach(h -> named.add(h.reservationId())));
+        Map<UUID, HoldView> holds = holdsById(named);
+        Map<UUID, Coverage> coverages = new HashMap<>();
+        for (Order order : orders) {
+            UUID orderId = order.id().value();
+            requireContract(order);
+            coverages.put(orderId, coverageOf(order, null, new CoverageFacts(contracts.get(orderId), holds,
+                    batchHolds.getOrDefault(orderId, List.of()), !releases.getOrDefault(orderId, List.of()).isEmpty(),
+                    changes.getOrDefault(orderId, List.of()))));
+        }
+        return coverages;
+    }
+
+    private static Set<UUID> reservationIdsOf(Order order) {
+        Set<UUID> ids = new LinkedHashSet<>();
+        order.lines().forEach(line -> ids.addAll(line.reservationIds()));
+        return ids;
+    }
+
+    private Map<UUID, HoldView> holdsById(Set<UUID> reservationIds) {
+        Map<UUID, HoldView> byId = new HashMap<>();
+        if (!reservationIds.isEmpty()) {
+            inventory.holds(reservationIds).forEach(hold -> byId.put(hold.reservationId(), hold));
+        }
+        return byId;
+    }
+
+    /** The coverage worked out from {@code facts}: no read of its own. */
+    private static Coverage coverageOf(Order order, WarehouseDirectory.Warehouse warehouse, CoverageFacts facts) {
+        Map<UUID, Integer> held = securedUnitsByLine(order, facts.holds());
         List<OrderLine> lines = cartonLines(order);
         Map<UUID, Integer> heldCartons = new HashMap<>();
         List<LineCoverage> perLine = new ArrayList<>();
@@ -737,9 +1366,13 @@ public class ShippingWarehouseService {
         Map<UUID, String> skuOf = new HashMap<>();
         lines.forEach(line -> skuOf.put(line.id(), line.sku().code()));
         List<BatchCoverage> batches = new ArrayList<>();
-        SalesContract contract = contracts.findLiveByOrderId(order.id().value()).orElse(null);
-        Map<UUID, Map<UUID, Integer>> byBatch = contract == null ? Map.of() : heldByBatch(order);
-        if (contract != null && !byBatch.isEmpty()) {
+        SalesContract contract = facts.contract();
+        Map<UUID, Map<UUID, Integer>> byBatch = contract == null ? Map.of() : heldByBatch(facts);
+        // A released order's batches count what each holds, none included: the holds of cartons removed after the pick
+        // (at the check station, or with a cancelled shipment - RTM-RTDCANCEL) left their batch and are short there,
+        // though the line still lists them, picked (CONSUMED).
+        boolean perBatch = contract != null && (!byBatch.isEmpty() || facts.released());
+        if (perBatch) {
             // 4B-8: each batch counts the holds taken for it - picked ones too, so a batch on its way stays covered.
             Map<UUID, OrderLine> byId = linesById(order);
             for (DeliveryBatch batch : contract.schedule().stream()
@@ -750,7 +1383,7 @@ public class ShippingWarehouseService {
                     batchLines.add(new LineCoverage(line.orderLineId(), skuOf.get(line.orderLineId()), line.cartons(),
                             takes, line.cartons() - takes));
                 }
-                DeliveryBatchRecords.Window window = batchRecords.windowInForce(order.id().value(), batch);
+                DeliveryBatchRecords.Window window = DeliveryBatchRecords.windowInForce(facts.windowChanges(), batch);
                 batches.add(new BatchCoverage(batch.seq(), window.start(), window.end(),
                         batchLines.stream().allMatch(l -> l.shortCartons() == 0), batchLines));
             }
@@ -766,13 +1399,36 @@ public class ShippingWarehouseService {
                     batchLines.add(new LineCoverage(line.orderLineId(), skuOf.get(line.orderLineId()), line.cartons(),
                             takes, line.cartons() - takes));
                 }
-                DeliveryBatchRecords.Window window = batchRecords.windowInForce(order.id().value(), batch);
+                DeliveryBatchRecords.Window window = DeliveryBatchRecords.windowInForce(facts.windowChanges(), batch);
                 batches.add(new BatchCoverage(batch.seq(), window.start(), window.end(),
                         batchLines.stream().allMatch(l -> l.shortCartons() == 0), batchLines));
             }
         }
-        return new Coverage(order.id().value(), order.shippingWarehouseId(), warehouseCode,
-                perLine.stream().allMatch(l -> l.shortCartons() == 0), perLine, batches);
+        if (perBatch) {
+            perLine = perLineFromBatches(perLine, batches);
+        }
+        List<LineCoverage> lineCover = perLine;
+        return new Coverage(order.id().value(), order.shippingWarehouseId(),
+                warehouse == null ? null : warehouse.code(), warehouse == null ? null : warehouse.name(),
+                lineCover.stream().allMatch(l -> l.shortCartons() == 0), lineCover, batches);
+    }
+
+    /**
+     * WF4-BE3-LINE: a line's cover, once the order works its delivery batches, is what its batches hold - so the line
+     * shows the same shortage its batches do. Counting the line's holds instead would still count the hold of a carton
+     * removed at the check station (08 §4.2 step 4): its hold stays on the line, picked, but no longer stands for its
+     * batch, which lacks the carton again. A line no batch carries keeps its own count.
+     */
+    private static List<LineCoverage> perLineFromBatches(List<LineCoverage> perLine, List<BatchCoverage> batches) {
+        Map<UUID, Integer> held = new HashMap<>();
+        batches.forEach(batch -> batch.lines().forEach(l -> held.merge(l.lineId(), l.heldCartons(), Integer::sum)));
+        return perLine.stream().map(line -> {
+            if (!held.containsKey(line.lineId())) {
+                return line;
+            }
+            int cartons = Math.min(line.cartons(), held.get(line.lineId()));
+            return new LineCoverage(line.lineId(), line.sku(), line.cartons(), cartons, line.cartons() - cartons);
+        }).toList();
     }
 
     /** Units held for each line: its reservation ids still HELD (holds at the warehouse, or allocations after release). */
@@ -785,22 +1441,27 @@ public class ShippingWarehouseService {
      * for batch 1 of an order released batch by batch are no longer held, but batch 1 does not lack them, and counting
      * them as short would ask for production of what is already on its way to the customer (4A-7 review).
      */
-    private Map<UUID, Integer> securedUnitsByLine(Order order) {
-        return unitsByLine(order, EnumSet.of(HoldView.Status.HELD, HoldView.Status.CONSUMED));
+    private static Map<UUID, Integer> securedUnitsByLine(Order order, Map<UUID, HoldView> holds) {
+        return unitsByLine(order, EnumSet.of(HoldView.Status.HELD, HoldView.Status.CONSUMED), holds);
     }
 
     private Map<UUID, Integer> unitsByLine(Order order, Set<HoldView.Status> counted) {
+        Set<UUID> ids = reservationIdsOf(order);
+        return ids.isEmpty() ? new HashMap<>() : unitsByLine(order, counted, holdsById(ids));
+    }
+
+    /** {@link #unitsByLine(Order, Set)} from the holds already read, by reservation id. */
+    private static Map<UUID, Integer> unitsByLine(Order order, Set<HoldView.Status> counted,
+                                                  Map<UUID, HoldView> holds) {
         Map<UUID, UUID> lineOf = new HashMap<>();
         order.lines().forEach(line -> line.reservationIds().forEach(id -> lineOf.put(id, line.id())));
         Map<UUID, Integer> units = new HashMap<>();
-        if (lineOf.isEmpty()) {
-            return units;
-        }
-        for (HoldView hold : inventory.holds(lineOf.keySet())) {
-            if (counted.contains(hold.status())) {
-                units.merge(lineOf.get(hold.reservationId()), hold.quantity(), Integer::sum);
+        lineOf.forEach((reservationId, lineId) -> {
+            HoldView hold = holds.get(reservationId);
+            if (hold != null && counted.contains(hold.status())) {
+                units.merge(lineId, hold.quantity(), Integer::sum);
             }
-        }
+        });
         return units;
     }
 
@@ -810,15 +1471,25 @@ public class ShippingWarehouseService {
      */
     private Map<UUID, Map<UUID, Integer>> heldByBatch(Order order) {
         List<DeliveryBatchRecords.Hold> recorded = batchRecords.holdsOf(order.id().value());
-        Map<UUID, Map<UUID, Integer>> held = new HashMap<>();
         if (recorded.isEmpty()) {
-            return held;
+            return new HashMap<>();
         }
-        Map<UUID, DeliveryBatchRecords.Hold> byId = new HashMap<>();
-        recorded.forEach(h -> byId.put(h.reservationId(), h));
-        for (HoldView hold : inventory.holds(byId.keySet())) {
-            if (hold.status() == HoldView.Status.HELD || hold.status() == HoldView.Status.CONSUMED) {
-                DeliveryBatchRecords.Hold h = byId.get(hold.reservationId());
+        Set<UUID> ids = new LinkedHashSet<>();
+        recorded.forEach(h -> ids.add(h.reservationId()));
+        return heldByBatch(recorded, holdsById(ids));
+    }
+
+    /** {@link #heldByBatch(Order)} from the facts already read. */
+    private static Map<UUID, Map<UUID, Integer>> heldByBatch(CoverageFacts facts) {
+        return heldByBatch(facts.batchHolds(), facts.holds());
+    }
+
+    private static Map<UUID, Map<UUID, Integer>> heldByBatch(List<DeliveryBatchRecords.Hold> recorded,
+                                                            Map<UUID, HoldView> holds) {
+        Map<UUID, Map<UUID, Integer>> held = new HashMap<>();
+        for (DeliveryBatchRecords.Hold h : recorded) {
+            HoldView hold = holds.get(h.reservationId());
+            if (hold != null && (hold.status() == HoldView.Status.HELD || hold.status() == HoldView.Status.CONSUMED)) {
                 held.computeIfAbsent(h.batchId(), k -> new HashMap<>())
                         .merge(h.orderLineId(), hold.quantity(), Integer::sum);
             }

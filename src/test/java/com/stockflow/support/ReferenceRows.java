@@ -2,7 +2,10 @@ package com.stockflow.support;
 
 import com.stockflow.common.id.Identifiers;
 import jakarta.persistence.EntityManager;
+import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -17,6 +20,56 @@ import java.util.UUID;
 public final class ReferenceRows {
 
     private ReferenceRows() {
+    }
+
+    /**
+     * A warehouse prefix no other test's warehouse has: {@code lead}, then random hex up to the ten characters
+     * {@code ck_warehouse_prefix} allows (nine digits after "E", about 7e10 values). Every test shares one database,
+     * and the "elsewhere" warehouses used to be "E" and five hex digits - a million values for every warehouse those
+     * tests made, which met now and then on {@code uk_warehouse_prefix} (FtlDispatchIntegrationTest, CI 2026-11-24).
+     */
+    public static String warehousePrefix(String lead) {
+        String hex = UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
+        return lead + hex.substring(0, 10 - lead.length());
+    }
+
+    /**
+     * The design project a test's design rows of {@code customerId} go into, made on first use; returns its id. Every
+     * design is in a project of its own customer (kltn-docs 12 BR-23.1, {@code V20270203000100}), so a test that writes
+     * a design row with native SQL names this one. Owned by the customer's account, else by the first user of the
+     * database: a project needs an owner, and a test that inserts designs does not care whose it is.
+     */
+    public static UUID designProject(JdbcTemplate jdbc, UUID customerId) {
+        UUID id = UUID.nameUUIDFromBytes(("test:design-project:" + customerId).getBytes(StandardCharsets.UTF_8));
+        jdbc.update("""
+                INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+                SELECT ?, c.id, COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id LIMIT 1)),
+                       'Test project', 'ACTIVE', NOW()
+                  FROM customer.customer c WHERE c.id = ?
+                ON CONFLICT (id) DO NOTHING""", id, customerId);
+        return id;
+    }
+
+    /**
+     * {@link #designProject(JdbcTemplate, UUID)} for a persistence test, on a database that may hold no user yet: one is
+     * made to own the project when the customer has no account and nobody else could.
+     */
+    public static UUID designProject(EntityManager em, UUID customerId) {
+        UUID id = UUID.nameUUIDFromBytes(("test:design-project:" + customerId).getBytes(StandardCharsets.UTF_8));
+        Number users = (Number) em.createNativeQuery("SELECT count(*) FROM identity.app_user").getSingleResult();
+        if (users.longValue() == 0) {
+            user(em);
+        }
+        em.createNativeQuery("""
+                        INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+                        SELECT ?1, c.id, COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id
+                               LIMIT 1)), 'Test project', 'ACTIVE', NOW()
+                          FROM customer.customer c WHERE c.id = ?2
+                        ON CONFLICT (id) DO NOTHING""")
+                .setParameter(1, id)
+                .setParameter(2, customerId)
+                .executeUpdate();
+        return id;
     }
 
     /** An {@code identity.app_user} row; returns its id. */
@@ -65,20 +118,20 @@ public final class ReferenceRows {
     }
 
     /**
-     * A DRAFT {@code product.products} row with its default ACTIVE variant; the variant insert creates
-     * the SKU's inventory item (trigger). Since C1, a design draft's {@code product_id} and an order
-     * line's {@code sku} are foreign keys to these.
+     * A DRAFT {@code product.products} row with its default ACTIVE variant - a catalogue variant, which has no
+     * inventory item and holds no stock (V20270105000100): a test that stocks, quotes or orders goods issues a
+     * customer's SKU on it ({@link CustomerSkuRows}). Since C1 a design draft's {@code product_id} is a foreign key
+     * to these.
      */
     public static ProductRow product(EntityManager em) {
         UUID productId = Identifiers.newId();
         UUID variantId = Identifiers.newId();
         String code = "T" + productId.toString().replace("-", "").substring(20).toUpperCase();
         em.createNativeQuery("""
-                        INSERT INTO product.products (id, code, name, slug, status, version, created_at)
-                        VALUES (?1, ?2, 'Test product', ?3, 'DRAFT', 0, NOW())""")
+                        INSERT INTO product.products (id, code, name, status, version, created_at)
+                        VALUES (?1, ?2, 'Test product', 'DRAFT', 0, NOW())""")
                 .setParameter(1, productId)
                 .setParameter(2, code)
-                .setParameter(3, code.toLowerCase())
                 .executeUpdate();
         em.createNativeQuery("""
                         INSERT INTO product.variants (id, product_id, sku, name, status, is_default,
@@ -107,7 +160,30 @@ public final class ReferenceRows {
                 .setParameter(2, approver)
                 .setParameter(3, row.productId())
                 .executeUpdate();
+        standardPriceOfOne(em, row.sku());
         return row;
+    }
+
+    /**
+     * 14 BR-10 (2026-11-26): {@code variantSku} gets a standard price of 1 VND a piece from 1 carton, so a quote of a
+     * customer's SKU drawn on it, priced as a test prices it, is sent rather than held for the Sales Manager. Every
+     * {@link #approvedProduct} has it; a test of the approval removes or raises it. Nothing when it has one already.
+     */
+    public static void standardPriceOfOne(EntityManager em, String variantSku) {
+        em.createNativeQuery("""
+                        INSERT INTO catalog.standard_price (id, sku, currency, version, created_at, created_by)
+                        VALUES (?1, ?2, 'VND', 0, NOW(), 'fixture') ON CONFLICT (sku) DO NOTHING""")
+                .setParameter(1, Identifiers.newId())
+                .setParameter(2, variantSku)
+                .executeUpdate();
+        em.createNativeQuery("""
+                        INSERT INTO catalog.standard_price_tier (id, standard_price_id, min_quantity, unit_price, version,
+                            created_at, created_by)
+                        SELECT ?1, p.id, 1, 1, 0, NOW(), 'fixture' FROM catalog.standard_price p WHERE p.sku = ?2
+                        ON CONFLICT (standard_price_id, min_quantity) DO NOTHING""")
+                .setParameter(1, Identifiers.newId())
+                .setParameter(2, variantSku)
+                .executeUpdate();
     }
 
     /** Every fixture order number starts with this, after the date: real numbers never reach 9 followed by 11 digits. */

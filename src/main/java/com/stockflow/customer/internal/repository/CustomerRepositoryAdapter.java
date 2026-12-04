@@ -43,6 +43,105 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
     }
 
     @Override
+    public java.util.Map<UUID, String> defaultShippingProvinceNames(java.util.Collection<UUID> customerIds) {
+        java.util.Set<UUID> ids = customerIds == null ? java.util.Set.of() : customerIds.stream()
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        if (ids.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<UUID, String> provinces = new java.util.HashMap<>();
+        for (Object[] row : addresses.findDefaultProvinces(ids, AddressType.SHIPPING)) {
+            provinces.put((UUID) row[0], (String) row[1]);
+        }
+        return provinces;
+    }
+
+    @Override
+    public java.util.Map<UUID, String> addressLabels(java.util.Collection<UUID> addressIds) {
+        java.util.Set<UUID> ids = addressIds == null ? java.util.Set.of() : addressIds.stream()
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        if (ids.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<UUID, String> labels = new java.util.HashMap<>();
+        for (Object[] row : addresses.findLabels(ids)) {
+            labels.put((UUID) row[0], java.util.stream.Stream.of(row[1], row[2], row[3]).filter(java.util.Objects::nonNull)
+                    .map(Object::toString).filter(part -> !part.isBlank())
+                    .collect(java.util.stream.Collectors.joining(", ")));
+        }
+        return labels;
+    }
+
+    @Override
+    public java.util.Map<UUID, com.stockflow.customer.api.CustomerLabel> labels(
+            java.util.Collection<UUID> customerIds) {
+        java.util.Set<UUID> ids = customerIds == null ? java.util.Set.of() : customerIds.stream()
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        if (ids.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<UUID, com.stockflow.customer.api.CustomerLabel> labels = new java.util.HashMap<>();
+        for (Object[] row : customers.findLabels(ids)) {
+            UUID id = (UUID) row[0];
+            labels.put(id, new com.stockflow.customer.api.CustomerLabel(id, (String) row[1],
+                    CustomerSummary.codeOf(id, (String) row[2])));
+        }
+        return labels;
+    }
+
+    @Override
+    public java.util.Map<UUID, com.stockflow.customer.internal.domain.SalesOwner> salesOwners(
+            java.util.Collection<UUID> customerIds) {
+        java.util.Set<UUID> ids = customerIds == null ? java.util.Set.of() : customerIds.stream()
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        if (ids.isEmpty()) {
+            return java.util.Map.of();
+        }
+        return salesOwnersOf(customers.findSalesOwners(ids));
+    }
+
+    @Override
+    public java.util.Set<UUID> assignedOwnerIds() {
+        return java.util.Set.copyOf(customers.findAssignedOwnerIds());
+    }
+
+    @Override
+    public java.util.Map<UUID, com.stockflow.customer.internal.domain.SalesOwner> salesOwnersUnassignedOrOf(
+            java.util.Collection<UUID> ownerIds) {
+        java.util.Set<UUID> ids = ownerIds == null ? java.util.Set.of() : ownerIds.stream()
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        // An empty IN list is not portable JPQL: with no owner named, only the customers anyone may act for.
+        return salesOwnersOf(ids.isEmpty() ? customers.findSalesOwnersUnassigned()
+                : customers.findSalesOwnersUnassignedOrOf(ids));
+    }
+
+    /** {@code [id, salesOwnerId, salesOwnerState, salesOwnerSince]} rows as each customer's stored owner. */
+    private static java.util.Map<UUID, com.stockflow.customer.internal.domain.SalesOwner> salesOwnersOf(
+            java.util.List<Object[]> rows) {
+        java.util.Map<UUID, com.stockflow.customer.internal.domain.SalesOwner> owners = new HashMap<>();
+        for (Object[] row : rows) {
+            owners.put((UUID) row[0], new com.stockflow.customer.internal.domain.SalesOwner((UUID) row[1],
+                    (com.stockflow.customer.api.SalesOwnerState) row[2], (java.time.Instant) row[3]));
+        }
+        return owners;
+    }
+
+    @Override
+    public java.util.List<UUID> idsOwnedBy(UUID userId, com.stockflow.customer.api.SalesOwnerState state) {
+        return userId == null ? java.util.List.of() : customers.findIdsOwnedBy(userId, state);
+    }
+
+    @Override
+    public java.util.List<UUID> idsWithTaxCodeRoot(String root) {
+        return root == null ? java.util.List.of() : customers.findIdsWithTaxCodeRoot(root, root + "-%");
+    }
+
+    @Override
+    public long countOwnedBy(UUID userId) {
+        return userId == null ? 0 : customers.countOwnedBy(userId);
+    }
+
+    @Override
     public Optional<Customer> findById(UUID id) {
         return customers.findById(id).map(this::withAddresses);
     }
@@ -65,6 +164,11 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
     @Override
     public boolean isTaxCodeTaken(String taxCode, UUID exceptCustomerId) {
         return customers.existsTaxCode(taxCode, exceptCustomerId);
+    }
+
+    @Override
+    public Optional<UUID> idByTaxCode(String taxCode) {
+        return taxCode == null ? Optional.empty() : customers.findIdByTaxCode(taxCode);
     }
 
     @Override
@@ -123,6 +227,20 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
 
     @Override
     public Page<CustomerSummary> search(String search, String status, UUID segmentId, Pageable pageable) {
+        return search(search, status, segmentId, null, null, false, pageable);
+    }
+
+    @Override
+    public Page<CustomerSummary> search(String search, String status, UUID segmentId, UUID salesOwnerId,
+                                        com.stockflow.customer.api.SalesOwnerState salesOwnerState,
+                                        boolean taxCodeMissing, Pageable pageable) {
+        return search(search, status, segmentId, salesOwnerId, salesOwnerState, taxCodeMissing, null, pageable);
+    }
+
+    @Override
+    public Page<CustomerSummary> search(String search, String status, UUID segmentId, UUID salesOwnerId,
+                                        com.stockflow.customer.api.SalesOwnerState salesOwnerState,
+                                        boolean taxCodeMissing, java.util.Set<UUID> customerIds, Pageable pageable) {
         Specification<CustomerJpaEntity> specification = Specification
                 .<CustomerJpaEntity>where(Specs.contains("fullName", search))
                 .or(Specs.contains("email", search))
@@ -130,8 +248,21 @@ class CustomerRepositoryAdapter implements CustomerRepository, CustomerSearchRep
                 // A tax code or personal id is matched whole, never by a part of it (review of #109, item 9): a
                 // search box must not let anyone walk the codes digit by digit.
                 .or(taxCodeIs(search));
+        if (customerIds != null) {
+            // Specs.in: an empty set matches nothing - a scope, never "no filter".
+            specification = specification.and(Specs.in("id", customerIds));
+        }
         if (segmentId != null) {
             specification = specification.and(Specs.eq("segmentId", segmentId));
+        }
+        if (salesOwnerId != null) {
+            specification = specification.and(Specs.eq("salesOwnerId", salesOwnerId));
+        }
+        if (salesOwnerState != null) {
+            specification = specification.and(Specs.eq("salesOwnerState", salesOwnerState));
+        }
+        if (taxCodeMissing) {
+            specification = specification.and((root, query, cb) -> cb.isNull(root.get("taxCode")));
         }
         if (status != null && !status.isBlank()) {
             try {

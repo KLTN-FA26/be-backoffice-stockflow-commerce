@@ -26,14 +26,13 @@ public enum ErrorCode {
     /** Publishing, or a quote or order line (the field error carries this code): the product is not approved. */
     PRODUCT_NOT_APPROVED("The product is not approved", 409),
     PRODUCT_CATEGORY_REQUIRED("A valid product category is required", 409),
-    PRODUCT_SKU_REQUIRED("At least one sellable SKU is required", 409),
     PRODUCT_GALLERY_REQUIRED("An approved non-empty product gallery is required", 409),
     /** Review of #109, item 6: a quote, its acceptance or its order, or a new sample, on a SKU no longer ACTIVE. */
     SKU_NOT_SELLABLE("The SKU is no longer active; change the line to an active SKU", 409),
     /** SCRUM-461, kltn-docs 01 §3: a product is identified by its brand too, so it is chosen before approval. */
     PRODUCT_BRAND_REQUIRED("A brand is required before submitting for approval", 409),
     /** SCRUM-87: the request requires them, so a product reaching approval without them is a legacy row. */
-    PRODUCT_DETAILS_REQUIRED("An English name and a tax class are required before submitting for approval", 409),
+    PRODUCT_DETAILS_REQUIRED("A tax class is required before submitting for approval", 409),
     /** SCRUM-87: a retired brand stays on the products that chose it, but no product newly chooses it. */
     BRAND_INACTIVE("This brand is inactive and cannot be chosen for a product", 409),
     /** SCRUM-87: a retired category stays on the products that chose it, but no product newly chooses it. */
@@ -44,6 +43,11 @@ public enum ErrorCode {
     PRODUCT_IN_USE("The product is referenced by stock, production orders, orders or designs", 409),
     PRICE_NOT_AVAILABLE("No selling price is available for this SKU", 409),
     CUSTOMER_PRICE_NOT_FOUND("This customer has no own price for the SKU", 404),
+    /** 13 BR-04 (2026-11-26): the variant has no standard price. */
+    STANDARD_PRICE_NOT_FOUND("This variant has no standard price", 404),
+    /** 13 BR-04, BR-05: a standard price is a catalogue variant's; a customer's own SKU has the customer's price. */
+    STANDARD_PRICE_VARIANT_REQUIRED("A standard price is set for a variant of the catalogue, not a customer's own SKU",
+            409),
     /** P7: a customer group (customer.segment) that does not exist. */
     SEGMENT_NOT_FOUND("Customer group not found", 404),
     MALFORMED_REQUEST("The request body could not be read", 400),
@@ -108,7 +112,6 @@ public enum ErrorCode {
     /** No such unit of measure on this SKU's inventory item (docs 01 UoM conversion). */
     UOM_CONVERSION_NOT_FOUND("No such unit of measure on this SKU", 404),
     /** No such sales unit on this variant (docs 01 BR-11). */
-    SALES_UNIT_NOT_FOUND("No such sales unit on this variant", 404),
 
     /** Credentials were correct but the account is LOCKED or DISABLED. Distinct from UNAUTHORIZED,
      *  which covers "wrong username or password" without revealing the account exists. */
@@ -172,15 +175,46 @@ public enum ErrorCode {
     CHAT_CARD_ACTION_NOT_ALLOWED("This action is not available on this card", 409),
     /** 16 BR-11: a quote is drawn up from a quote request only once its design is approved. */
     CHAT_DESIGN_NOT_APPROVED("The design is not approved yet; a quote follows its approval", 409),
+    /**
+     * A staff note mentions someone who may not read the conversation (role screens §C-C, C-5): a mention would push the
+     * conversation's content to them. Nothing is stored; the details name them ({@code userIds}), and the answer is to
+     * hand the conversation over, which makes them a reader.
+     */
+    CHAT_MENTION_NOT_READER("Someone you mentioned cannot read this conversation; hand it over to them instead", 409),
+    /**
+     * The customer already has the most open general conversations allowed (CHAT-HOP-DONG D2,
+     * {@code stockflow.chat.max-open-general-per-customer}); {@code details.openConversationIds} names them.
+     */
+    CHAT_TOO_MANY_OPEN_CONVERSATIONS("You already have the most open conversations allowed; continue one of them", 409),
+    /** Two conversations that cannot be merged (D7): the localized reason says why. */
+    CHAT_MERGE_NOT_ALLOWED("These conversations cannot be merged", 409),
+    /** An internal question already answered or withdrawn (D4): it does not change any more. */
+    CHAT_INTERNAL_REQUEST_CLOSED("This internal question was already answered or withdrawn", 409),
+    /** "Waiting on another team" names nobody (D4): ask a colleague first. */
+    CHAT_INTERNAL_REQUEST_REQUIRED("Ask a colleague first: say whom the conversation waits for", 409),
+    /** The person asked does not answer internal questions ({@code chat-internal-requests:UPDATE}, D4). */
+    CHAT_CONSULTEE_NOT_AVAILABLE("This person does not answer internal questions", 409),
+    /** An escalation names no active chat supervisor (D6). */
+    CHAT_ESCALATION_TARGET_INVALID("Escalate to an active chat supervisor", 409),
+    /** Only the assigned agent snoozes their own open conversation (D8). */
+    CHAT_SNOOZE_NOT_ALLOWED("Only the agent in charge snoozes an open conversation", 409),
     /** The inventory item already has a unit with this code (its base unit included). */
     UOM_CONVERSION_DUPLICATE("This SKU already has a unit of measure with this code", 409),
+    /** 01 BR-03: one active carton per SKU ({@code uk_uom_conversions_one_carton}); the other is retired first. */
+    UOM_CARTON_ALREADY_DECLARED("This SKU already has a carton unit; retire it before declaring another", 409),
+    /**
+     * Owner decision Q1 (2026-11-26): a customer's own SKU is packed in its catalogue variant's carton and has none of
+     * its own; a carton write named by a customer's SKU's code would change every customer's carton of the variant
+     * ({@code UomConversionServiceImpl}; the database cannot tell, both resolve to the variant since V20270105000100).
+     */
+    UOM_CARTON_OF_CUSTOMER_SKU("A customer's own SKU is packed in its variant's carton; declare cartons on the variant",
+            409),
     /**
      * The base unit, or a unit a variant sells in, cannot be deleted or retired (docs 01 BR-10, BR-11); a unit
      * a document counts in keeps its factor and code and is not deleted (BR-10, V20261020000600).
      */
     UOM_CONVERSION_IN_USE("This unit of measure is the base unit, is still sold in, or is used by a document", 409),
     /** The variant already sells in this unit. */
-    SALES_UNIT_DUPLICATE("The variant already sells in this unit", 409),
     INSUFFICIENT_STOCK("Not enough available stock", 409),
     /** The destination already holds this SKU and lot in another status (stock of two statuses does not merge). */
     STOCK_STATUS_MISMATCH("The destination holds this lot in a different status", 409),
@@ -227,8 +261,6 @@ public enum ErrorCode {
     RECEIPT_PACKAGES_EXCEED_LINE("The cartons hold more than the receipt line", 422),
     /** Kltn-docs 03 BR-12: every unit received is in a carton; units outside one are not received. */
     RECEIPT_LINE_NOT_IN_CARTONS("Every unit of a receipt line must be in a carton", 422),
-    /** Kltn-docs 03 BR-13: a carton holds the SKU's standard count; one of another count is not received. */
-    RECEIPT_PACKAGE_NOT_STANDARD("A carton must hold the SKU's standard count", 422),
     /** SCRUM-92: no putaway task with this id. */
     PUTAWAY_TASK_NOT_FOUND("Putaway task not found", 404),
     /** SCRUM-92: the task has been put away completely; nothing is left to move. */
@@ -251,6 +283,11 @@ public enum ErrorCode {
      * no longer fits, or a bin holding more volume than it has. The details list the bins and cartons; move them first.
      */
     CARTONS_WOULD_NOT_FIT("This change would leave cartons that no longer fit where they stand", 409),
+    /**
+     * kltn-docs 06 BR-04: a bin, a shelf, an area or a warehouse is not made INACTIVE while cartons still stand there.
+     * The details give the count and list the first cartons; move them first. BLOCKED and MAINTENANCE stay allowed.
+     */
+    LOCATION_HOLDS_CARTONS("This place still holds cartons; move them first", 409),
     /** kltn-docs 05 BR-13: a carton goes to the OVERFLOW area only when no bin of its warehouse takes it. */
     PUTAWAY_OVERFLOW_NOT_ALLOWED("A bin can still take this carton; put it away into a bin", 409),
     /** Kltn-docs 05 §4.5: no putaway trip with this id. */
@@ -292,11 +329,65 @@ public enum ErrorCode {
     QUOTE_NOT_PRICED("A line of this quote has no price yet; Sales enters it before the quote is sent", 409),
     /** 4B-2, QD-16: a quote drafted on blanks and designs before the customer's own SKUs is kept to read. */
     QUOTE_LINES_LEGACY("This quote was drafted on blanks and designs; quote the customer's own SKUs instead", 409),
+    /** Flow audit 2026-12-03 §2: a new quote is drawn up for one design project of its customer. */
+    QUOTE_PROJECT_REQUIRED("A quote is drawn up for one design project", 400),
+    /**
+     * Flow audit 2026-12-03 §2: every line of a quote names a SKU of a design in the quote's project now
+     * ({@code details.skus}, {@code details.projectId}; tg_quote_line_in_project says it again).
+     */
+    QUOTE_LINE_OUTSIDE_PROJECT("These SKUs are not of designs in the quote's project", 409),
+    /** Flow audit 2026-12-03 §2: a project is bound once, to a legacy draft; it never changes afterwards. */
+    QUOTE_PROJECT_FIXED("The quote's project cannot change", 409),
+    /**
+     * Flow audit 2026-12-03 §5: Sales took the sent quote back to revise it; the customer answers the next revision.
+     */
+    QUOTE_BEING_REVISED("Sales are revising this quote; wait for the new version", 409),
+    /**
+     * Flow audit 2026-12-03 §4.3: the quote a merge ask names takes no merge now. {@code details.reason}: EXPIRED,
+     * CANCELLED, ACCEPTED_CONVERT_FIRST, CUSTOMER_SIGNED, SIGNED, ORDER_NOT_DRAFT, ORDER_CANCELLED, LEGACY,
+     * OTHER_ADDRESS, SUPPLEMENT (merge into the quote it supplements), SUPPLEMENT_REQUIRED (a converted quote: its
+     * order's supplementary quote takes the merge), or a status the quote is in.
+     */
+    QUOTE_MERGE_TARGET_INVALID("This quote cannot take more products now", 409),
+    /** §4.3: the quote changed since the customer chose it; {@code details.quoteVersion} is its version now. */
+    QUOTE_MERGE_TARGET_CHANGED("The quote just changed; reload and choose again", 409),
+    /** §4.4, §4.5: the merge ask was decided already (absorbed, declined or withdrawn). */
+    QUOTE_MERGE_ASK_NOT_PENDING("This merge request is no longer waiting", 409),
+    /** §4.4, Q13: an accepted quote takes no merge; Sales convert it and add the products in a supplementary quote. */
+    QUOTE_MERGE_CONVERT_FIRST("The customer accepted this quote: create its order, then add the products in a "
+            + "supplementary quote", 409),
+    /** §4.2, §6.3, decision 9.5: a quote drawn up before projects takes no merge and no supplement. */
+    QUOTE_LEGACY_NO_MERGE("This quote predates projects; it takes no merges or supplements", 409),
+    /**
+     * Flow audit 2026-12-03 §6.3: the order can no longer be amended by a supplementary quote; {@code details.reason} is
+     * ORDER_NOT_DRAFT, ORDER_CANCELLED, CONTRACT_CUSTOMER_SIGNED, CONTRACT_SIGNED or ORDER_WITHOUT_SHIPPING_PLAN.
+     */
+    QUOTE_SUPPLEMENT_NOT_ALLOWED("The order can no longer be changed by a supplementary quote", 409),
+    /** §6.3: a supplementary quote sent changes at least one line. */
+    QUOTE_SUPPLEMENT_EMPTY("A supplementary quote changes at least one line", 400),
+    /** §6.1: a supplementary quote leaves the order a line; an order with none is cancelled instead. */
+    QUOTE_SUPPLEMENT_EMPTIES_ORDER("A supplementary quote cannot remove every line; cancel the order instead", 409),
+    /** §6.3: {@code details.reason} USE_CHANGE, CHANGE_AND_REMOVE, NOT_ON_ORDER or SKU_OF_OTHER_LINE. */
+    QUOTE_SUPPLEMENT_LINE_INVALID("This line cannot be added, changed or removed this way", 400),
+    /** §6.4: a supplementary quote is applied to its order when accepted, never converted. */
+    QUOTE_SUPPLEMENT_NOT_CONVERTIBLE("A supplementary quote is applied to its order when accepted", 409),
     /** 4B-3 (kltn-docs 14 §4.1 step 3, BR-21): a line's VAT follows its product's tax class, which is not set yet. */
     QUOTE_TAX_CLASS_MISSING("A product on this quote has no tax class; set it before the quote is sent", 409),
     /** 4B-3 (kltn-docs 14 BR-17): a SKU produced for the first time is sent with its plate fee. */
     QUOTE_PLATE_FEE_MISSING("A SKU on this quote is produced for the first time and has no plate fee; edit the quote",
             409),
+    /** QD4 (kltn-docs 14 BR-17): the plate is charged once; a SKU produced since the draft was edited has none. */
+    QUOTE_PLATE_FEE_REORDER("A SKU on this quote was produced before and still has a plate fee; edit the quote", 409),
+    /**
+     * 14 BR-10 (2026-11-26): a quote waiting for the Sales Manager to approve its prices is neither edited nor sent;
+     * Sales withdraws it first.
+     */
+    QUOTE_PRICE_REVIEW_PENDING("This quote is waiting for its prices to be approved; withdraw it to change it", 409),
+    /** 14 BR-10: there is no price approval waiting on this quote to approve, reject or withdraw. */
+    QUOTE_PRICE_REVIEW_NOT_PENDING("This quote is not waiting for its prices to be approved", 409),
+    /** 14 BR-10, as a product approval (01 §2): whoever sent a quote for approval does not approve or reject it. */
+    QUOTE_PRICE_REVIEW_SELF("The prices of a quote are approved by someone other than whoever sent it for approval",
+            403),
     /** 4B-4 (kltn-docs 14 §4.3): the order has no live sales contract, or no contract by that id. */
     SALES_CONTRACT_NOT_FOUND("No sales contract for this order", 404),
     /** 4B-4 (14 BR-12): one live contract per order. */
@@ -307,6 +398,60 @@ public enum ErrorCode {
     SALES_CONTRACT_ORDER_NOT_CARTONS("A sales contract schedules cartons of the customer's own SKUs; this order has lines not ordered in cartons", 409),
     /** 4B-4 (14 §5.2, BR-14): the contract's state machine. */
     SALES_CONTRACT_STATUS_INVALID("The sales contract is not in a status that allows this", 409),
+    /** Flow audit 2026-12-03 §6.5: a supplementary quote of the order is open; {@code details.quoteNumber} names it. */
+    CONTRACT_SUPPLEMENT_OPEN("A supplementary quote is open for this order: settle it first", 409),
+    /** Audit round 2 Q4: a request waiting for a merge is declined (with a reason) or merged, not closed. */
+    QUOTE_REQUEST_MERGE_PENDING("This request waits for a merge into a quote: decline or merge it instead", 409),
+    /** Audit round 2 Q7: a quote with a merge ask waiting is not sent until Sales merge or decline it. */
+    QUOTE_MERGE_ASK_PENDING("A merge ask waits on this quote: merge or decline it before sending or approving its prices", 409),
+    /** Audit round 2 Q3: the customer signs while a supplement they cannot see yet is drawn up; Sales are told. */
+    CONTRACT_SUPPLEMENT_IN_PREPARATION("The company is preparing a change to this order: signing waits for it", 409),
+    /**
+     * Owner decision 2026-12-04 (audit Q3): a merge ask of the customer waits on the quote the order came from; the
+     * contract is neither sent nor signed until Sales add the goods or decline it. {@code details.count},
+     * {@code details.quoteNumber}.
+     */
+    CONTRACT_MERGE_ASK_PENDING("The customer asked to add goods to this order: add them or decline the ask before the contract is sent or signed", 409),
+    /**
+     * §6.4: the order changed and the schedule or the plan no longer fits it; {@code details.reasons} lists
+     * UNSCHEDULED_LINES and / or PLAN_TOTAL_MISMATCH.
+     */
+    CONTRACT_CONTENT_STALE("The order changed: update the delivery schedule and the payment plan before sending", 409),
+    /**
+     * 15 BR-11 (2026-11-26): a contract waiting for accounting to approve the customer's credit is neither edited nor
+     * sent; Sales withdraws it first.
+     */
+    CONTRACT_CREDIT_REVIEW_PENDING("This contract is waiting for accounting to approve the customer's credit; "
+            + "withdraw it to change it", 409),
+    /** 15 BR-11: there is no credit review waiting on this contract to approve, refuse or withdraw. */
+    CONTRACT_CREDIT_REVIEW_NOT_PENDING("This contract is not waiting for accounting to approve the customer's credit",
+            409),
+    /** 15 BR-11, four eyes: whoever sent a contract for the credit review does not decide it. */
+    CONTRACT_CREDIT_REVIEW_SELF("The credit of a contract is decided by someone other than whoever sent it for review",
+            403),
+    /**
+     * QĐ-4, four eyes: the account that drew a contract up or sent it for the terms review does not approve or reject
+     * its terms (as {@link #CONTRACT_CREDIT_REVIEW_SELF} for the credit review).
+     */
+    CONTRACT_TERMS_REVIEW_SELF("The terms of a contract are decided by someone other than whoever drew it up or sent it "
+            + "for review", 403),
+    /** QĐ-4: a draft that deviates from the standard terms is approved by a Sales Manager before it is sent. */
+    CONTRACT_TERMS_REVIEW_REQUIRED("This contract deviates from the standard terms; a Sales Manager approves it before it "
+            + "is sent", 409),
+    /** QĐ-4: a contract on the standard terms needs no approval of them. */
+    CONTRACT_TERMS_REVIEW_NOT_NEEDED("This contract has the standard terms; nobody has to approve them", 409),
+    /** QĐ-4: a contract waiting for a Sales Manager to approve its terms is neither edited nor sent; Sales withdraws it. */
+    CONTRACT_TERMS_REVIEW_PENDING("This contract is waiting for a Sales Manager to approve its terms; withdraw it to "
+            + "change it", 409),
+    /** QĐ-4: there is no terms review waiting on this contract to approve, reject or withdraw. */
+    CONTRACT_TERMS_REVIEW_NOT_PENDING("This contract is not waiting for a Sales Manager to approve its terms", 409),
+    /** E-signing: only a sent contract is signed by the customer. */
+    CONTRACT_NOT_SIGNABLE("This contract is not open for the customer to sign", 409),
+    /** E-signing: the customer cannot sign past the signing deadline; Sales extends it. */
+    CONTRACT_SIGN_DEADLINE_PASSED("The deadline to sign this contract has passed; ask Sales to extend it", 409),
+    /** QĐ-2, four eyes: whoever drew a contract up or sent it does not sign it for the company. */
+    CONTRACT_SIGNER_IS_AUTHOR("The company's signature is given by someone other than whoever drew up or sent the "
+            + "contract", 409),
     /** 4B-4 (14 BR-23): batches, windows and cartons; the field errors name each rule broken. */
     DELIVERY_SCHEDULE_INVALID("The delivery schedule breaks a rule of the contract", 409),
     /** 4B-4 (14 BR-13): installments adding up to the total with tax; the field errors name each rule broken. */
@@ -325,8 +470,19 @@ public enum ErrorCode {
     PRODUCTION_ORDER_NOT_ALLOWED("A production order is drawn up for a confirmed order of a contract", 409),
     /** 4A-2 (17 BR-05): the delivery batch lacks nothing - held, or on its way. */
     PRODUCTION_ORDER_NOTHING_SHORT("The delivery batch lacks nothing to produce", 409),
+    /**
+     * Flow audit L6 (17 §4.3 step 6): production delivers to the order's shipping warehouse, which Sales have not chosen
+     * yet - the coordinator waits for Sales, who are told.
+     */
+    PRODUCTION_ORDER_AWAITING_SHIPPING_WAREHOUSE("Waiting for Sales to choose the order's shipping warehouse", 409),
     /** 4A-2: a line makes no more than its delivery batch lacks. */
     PRODUCTION_ORDER_EXCEEDS_SHORTAGE("A line makes more cartons than the delivery batch lacks", 409),
+    /** SCRUM-839 (17 §4.13, BR-31): a replacement names posted DAMAGED write-offs of the lot of the one it replaces. */
+    PRODUCTION_ORDER_WRITE_OFF_INVALID("Not a posted damaged write-off of a carton of the production order replaced", 409),
+    /** SCRUM-839 (17 BR-31): a write-off is made up by one live replacement production order. */
+    PRODUCTION_ORDER_WRITE_OFF_MADE_UP("The write-off is already made up by another replacement production order", 409),
+    /** SCRUM-839 (17 BR-31): a replacement makes no more cartons of a SKU than were written off. */
+    PRODUCTION_ORDER_EXCEEDS_WRITE_OFFS("A replacement production order makes more cartons than were written off", 409),
     /**
      * 4A-5 (kltn-docs 03 BR-01, BR-15): goods are received against a production order IN_PRODUCTION or
      * PARTIALLY_RECEIVED - or SENT / ACCEPTED when no print sample is to be approved first - and nothing else.
@@ -356,6 +512,10 @@ public enum ErrorCode {
     SAMPLE_ROUND_NOT_FOUND("Print sample round not found", 404),
     /** 4A-4 (13 BR-13): a round takes one answer, on the storefront or through the chat card, and keeps it. */
     SAMPLE_ROUND_ANSWERED("This print sample round has been answered already", 409),
+    /** D137 (owner decision 2026-12-03): the SKU named is not one the print sample round shows. */
+    SAMPLE_ROUND_LINE_NOT_FOUND("This SKU is not in the print sample round", 404),
+    /** D137: a SKU of a print sample round is answered once the round shows a photo or video of it. */
+    SAMPLE_ROUND_LINE_NO_MEDIA("This SKU has no photo or video in the print sample round yet", 409),
     /** 4A-2: an INACTIVE producer takes no new production order. */
     PRODUCER_INACTIVE("This producer takes no new production order", 409),
     /** 4A-2 (17 BR-05): the print files changed since the design was approved. */
@@ -389,8 +549,8 @@ public enum ErrorCode {
      * handed over; the one named is not the next.
      */
     DELIVERY_BATCH_NOT_NEXT("This is not the order's next delivery batch to release", 409),
-    /** 4B-8 (09 BR-04, 17 BR-29): a batch's goods leave from the first day of its delivery window. */
-    DELIVERY_BATCH_WINDOW_NOT_OPEN("This delivery batch's window has not opened yet", 409),
+    /** 4B-8 (17 BR-29): every delivery batch of the order is released already - there is nothing left to release. */
+    DELIVERY_BATCH_ALL_RELEASED("Every delivery batch of this order is released already", 409),
     /** 4B-8 (17 BR-28): a window moves only while no carton of the batch was handed over. */
     DELIVERY_BATCH_WINDOW_LOCKED("Goods of this delivery batch were handed over; its window no longer moves", 409),
     /**
@@ -410,12 +570,23 @@ public enum ErrorCode {
     CHAT_MESSAGE_NOT_FOUND("Message not found", 404),
     /** A saved reply that does not exist, is archived, or is another agent's own. */
     CHAT_CANNED_RESPONSE_NOT_FOUND("Saved reply not found", 404),
+    /**
+     * An internal question that does not exist, or that the caller neither asked, was asked, nor supervises
+     * (CHAT-HOP-DONG D4): one answer for both.
+     */
+    CHAT_INTERNAL_REQUEST_NOT_FOUND("Internal question not found", 404),
     /** WF-05 E2 (kltn-docs 21 §5.1): the e-invoice's status does not allow this - an issued invoice above all, which is never cancelled or changed (TT 91 Điều 10). */
     EINVOICE_INVALID_TRANSITION("The e-invoice's status does not allow this", 409),
     /** WF-05 E2 (21 BR-03): only a draft e-invoice is corrected. */
     EINVOICE_NOT_DRAFT("Only a draft e-invoice can be changed", 409),
     /** WF-05 E2 (21 BR-06; NĐ 254 Phụ lục điểm 4.b): the buyer's name, tax code or address is missing, so the invoice is not issued. */
     EINVOICE_BUYER_PROFILE_INCOMPLETE("The buyer's name, tax code and address are needed before the invoice is issued", 409),
+    /**
+     * HĐ-8, kltn-docs 21 BR-06 and §4.2 step 4: the buyer has no e-mail to receive the invoice, so it is not issued until
+     * Sales records one on the customer and the accountant refreshes the buyer. Apart from the name, tax code and address
+     * because it is the business rule, not the law (legal review WF05-E0 L7: not invoice content), and the client tells
+     * the two apart.
+     */
     /** WF-05 E2 (21 BR-01): the shipment is not delivered, or delivered nothing an invoice can carry. */
     EINVOICE_NOT_INVOICEABLE("This shipment cannot be invoiced: it is not delivered", 409),
     /**
@@ -427,10 +598,22 @@ public enum ErrorCode {
     /** WF-05 E2 (TT 91 Điều 4): no invoice series is in use at the provider for the invoice's year. */
     EINVOICE_SERIES_NOT_CONFIGURED("No invoice series is configured for the invoice's year", 409),
     /**
-     * WF-05 E2 (NĐ 254 Phụ lục điểm 2; TT 91 Điều 10 khoản 6a): an invoice of the same year dated earlier is still to be
-     * issued; issuing this one first would give it the lower number, and numbers would run against the dates.
+     * HĐ-1: the provider does not list this template code and symbol among the account's templates (SePay:
+     * {@code GET /v1/provider-accounts/{id}}, {@code templates}), so every invoice sent under it would be refused.
      */
-    EINVOICE_OLDER_DRAFT_PENDING("An invoice dated earlier is still to be issued; issue that one first, or void it", 409),
+    EINVOICE_SERIES_NOT_AT_PROVIDER("The e-invoice provider does not offer this template code and symbol on the account", 409),
+    /**
+     * WF-05 E2, HĐ-2 (NĐ 254 Phụ lục điểm 2; TT 91 Điều 10 khoản 6a): an invoice of the same provider and series dated
+     * earlier is at the provider and may already hold the next number; sending this one now could give it the lower
+     * number against the dates. A draft or a rejected invoice dated earlier no longer refuses anything. The name is
+     * older than the rule and kept: clients match on it.
+     */
+    EINVOICE_OLDER_DRAFT_PENDING("An invoice of the same series dated earlier is still at the provider; wait for its result, then issue this one", 409),
+    /**
+     * HĐ-7: a line of the invoice is at 0%, which here only the tax class EXEMPT (not subject to VAT, KCT) produces; an
+     * invoice at 0% would declare zero-rated goods instead, and no provider adapter can state KCT yet.
+     */
+    EINVOICE_TAX_EXEMPT_NOT_SUPPORTED("A line of the invoice is not subject to VAT (tax class EXEMPT), which cannot be issued yet; correct the product's tax class and draw the invoice up again", 409),
     /** WF-05 E2: the e-invoice is not issued, so it has no XML or PDF yet. */
     EINVOICE_NOT_ISSUED("The e-invoice is not issued yet", 409),
     /** WF-05 E2: the e-invoice provider is not configured, or did not answer; nothing is known about the transaction until it is asked again. */
@@ -439,12 +622,31 @@ public enum ErrorCode {
     EINVOICE_PROVIDER_ACCOUNT_INCOMPLETE("The e-invoice provider's account is not stored yet", 409),
     /** WF-05 E3: an invoice at the provider is sent as a new transaction only when the provider no longer remembers the old one and confirms it holds no such invoice. */
     EINVOICE_RESUBMISSION_REFUSED("The e-invoice cannot be sent as a new transaction: the provider may hold it", 409),
+    /**
+     * HĐ-1: an invoice stuck at the provider is taken back (to REJECTED, reopenable) only when it has waited longer than
+     * the provider can still be working on it and the provider, asked now, has no record of it.
+     */
+    EINVOICE_WITHDRAWAL_REFUSED("The e-invoice cannot be taken back from the provider: it is too recent, or the provider may hold it", 409),
+    /**
+     * HĐ-1: an invoice whose last attempt was refused on the provider's processing report alone - its look-up never
+     * confirmed anything - is sent again under a new transaction only once the provider can no longer be working on
+     * the old one and, asked again, does not show it issued or in progress. Sent sooner, both could become invoices.
+     */
     /** WF-05 E3+E4: the provider in use writes every invoice as an original, so a correction sent to it would be a second invoice. */
     EINVOICE_PROVIDER_CANNOT_CORRECT("The e-invoice provider in use cannot issue adjustments or replacements yet; the correction is kept as a draft", 409),
+    /**
+     * HĐ-5: an adjustment or replacement goes through the provider that issued the invoice it corrects - only it knows
+     * that invoice - and that provider is no longer usable here (no implementation, no account, or no series in use for
+     * the year).
+     */
+    EINVOICE_ORIGINAL_PROVIDER_UNAVAILABLE("The provider that issued the original e-invoice is not usable any more; the correction is not sent to another provider", 409),
     /** WF-05 E4 (TT 91 Điều 10): only an issued invoice still in force is adjusted, replaced or notified as drawn up wrongly. */
     EINVOICE_NOT_IN_FORCE("Only an issued e-invoice that is still in force can be corrected", 409),
-    /** WF-05 E4 (TT 91 Điều 10 khoản 6 điểm a): an invoice already adjusted is adjusted again, one replaced is replaced again. */
-    EINVOICE_CORRECTION_FORM_FIXED("This e-invoice is already being corrected in the other form; the form first used is kept", 409),
+    /**
+     * WF-05 E4 (TT 91 Điều 10 khoản 6 điểm a): an invoice already adjusted is adjusted again, one replaced is replaced
+     * again. Q-9: an error on a replacement is corrected by a new replacement, never an adjustment.
+     */
+    EINVOICE_CORRECTION_FORM_FIXED("This e-invoice is already being corrected in the other form; the form first used is kept - an error on a replacement is corrected by a new replacement", 409),
     /** WF-05 E4: the correction asked for is not one the law gives for this invoice (an adjustment of an adjustment, a return that adds, an agreement where none is asked). */
     EINVOICE_CORRECTION_NOT_APPLICABLE("This correction does not apply to this e-invoice", 409),
     /** WF-05 E4 (TT 91 Điều 10 khoản 1 điểm b): the correction of an error is not sent without the written agreement with the buyer. */
@@ -455,8 +657,17 @@ public enum ErrorCode {
     EINVOICE_ERROR_NOTICE_NOT_FOUND("Notice of an e-invoice drawn up wrongly not found", 404),
     /** WF-05 E4: a notice of this invoice is still on its way, or the notice asked about is already answered. */
     EINVOICE_ERROR_NOTICE_NOT_SENDABLE("This notice cannot be recorded or sent now: another one of the invoice is still open, or it is already answered", 409),
-    /** 4B-4, WF-05 E2: stockflow.seller.* is blank in this deployment; no contract or invoice names a seller. */
-    SELLER_PROFILE_UNAVAILABLE("The seller's company details are not configured; contracts and invoices cannot be drawn up", 503),
+    /**
+     * HĐ-6: the provider that issued the invoice has no call for a 04/SS-HĐĐT notice (SePay's API has none; Viettel's
+     * adapter sends none), so the notice is filed on the provider's or the tax authority's portal by hand, and nothing
+     * here records it as sent.
+     */
+    EINVOICE_ERROR_NOTICE_NOT_SUPPORTED("The e-invoice provider cannot send a notice of an invoice drawn up wrongly; file form 04/SS-HDDT on the provider's or the tax authority's portal", 409),
+    /**
+     * 4B-4, WF-05 E2, BE3-A: stockflow.seller.* is blank in this deployment; no quote PDF, contract or invoice names a
+     * seller.
+     */
+    SELLER_PROFILE_UNAVAILABLE("The seller's company details are not configured; quotes, contracts and invoices cannot be drawn up", 503),
     /**
      * 4B-2 (kltn-docs 14 BR-04, 13 BR-02): a quote line, an order line placed from one, or a customer price names one
      * of the customer's own SKUs - not a stock variant or a blank. Another customer's SKU answers VARIANT_NOT_FOUND.
@@ -493,12 +704,24 @@ public enum ErrorCode {
     RETURN_QUANTITY_EXCEEDED("More units than can still be returned from this order line", 409),
     /** One open return per order line: the open one is decided first. */
     RETURN_LINE_ALREADY_OPEN("This order line already has an open return", 409),
+    /**
+     * WF-05 TH-1: a return is against one delivered shipment; the order was delivered in several, and none was named.
+     */
+    RETURN_SHIPMENT_REQUIRED("Name the delivery the returned goods came on", 422),
+    /** WF-05 TH-1 (Luật Thương mại Điều 44): only goods of a shipment the customer received come back. */
+    RETURN_SHIPMENT_NOT_DELIVERED("This shipment has not been delivered; its goods cannot be returned", 409),
     /** BR-RMA-002: goods printed to the customer's design come back only when defective. */
     RETURN_CUSTOM_ITEM_NOT_DEFECTIVE("Custom-printed goods are returned only when defective", 409),
     /** SCRUM-243 (B2B plan 2026-10-06): returns are taken for defects and delivery faults, not a change of mind. */
     RETURN_REASON_NOT_ACCEPTED("Returns are accepted for defects and delivery faults only", 409),
     /** 03 §12: the return's status has no such step. */
     RETURN_INVALID_TRANSITION("This return cannot do that in its current status", 409),
+    /**
+     * WF-05 TH-3: a parcel of the return's goods is already in the warehouse, so the return is not withdrawn - that
+     * would leave those goods in quarantine with nothing refunded. Sales mark the goods complete instead.
+     */
+    RETURN_GOODS_PARTLY_RECEIVED("Some goods of this return are already back; it can no longer be withdrawn - mark "
+            + "its goods complete instead", 409),
     /** A defect is approved on evidence: at least one photo of the problem. */
     RETURN_EVIDENCE_REQUIRED("Add at least one photo of the problem before the return is approved", 409),
     RETURN_EVIDENCE_LIMIT_REACHED("This return has as many photos as it may hold", 409),
@@ -512,8 +735,9 @@ public enum ErrorCode {
     /** BR-CUS-003: a customer who is not ACTIVE opens no return themselves. */
     RETURN_CUSTOMER_NOT_ACTIVE("The customer account is not active", 409),
     /**
-     * Team plan 4D-3 (kltn-docs 15 §4.5): a return is refunded against the order's installments; an order paid any
-     * other way (a checkout order of before contracts) has none, and its return is refunded outside the system.
+     * Team plan 4D-3 (kltn-docs 15 §4.5): a return is refunded against the order's installments. An order with none had
+     * nothing paid in the system and is refunded at 0 (WF-05 TH-2); this answers only a refund worth something that
+     * finds no installment to settle against - a defect, never the normal answer.
      */
     RETURN_REFUND_NO_INSTALLMENTS("This order is not paid through a contract's installments; refund it outside the "
             + "system", 409),
@@ -525,6 +749,12 @@ public enum ErrorCode {
     ORDER_NOT_ON_HOLD("This order is not on hold", 409),
     /** G3-2: a credit hold is decided through credit approval, not resolved like the others. */
     ORDER_CREDIT_HOLD_USE_APPROVAL("A credit hold is decided through credit approval", 409),
+    /** WF-05 GH-2: the order's completion is paused already; release that hold first. */
+    ORDER_COMPLETION_ALREADY_HELD("This order's completion is already paused", 409),
+    /** WF-05 GH-2: releasing a completion hold on an order whose completion is not paused. */
+    ORDER_COMPLETION_NOT_HELD("This order's completion is not paused", 409),
+    /** WF-05 GH-2: an order completed, closed, cancelled or refunded has no completion left to pause. */
+    ORDER_COMPLETION_HOLD_NOT_APPLICABLE("This order can no longer be completed, so there is nothing to pause", 409),
     /**
      * WF-05 fix plan, section 2: a hold for a failed delivery is lifted by deciding its delivery failure case - deliver
      * again, or cancel what was not delivered - not resolved with a note.
@@ -543,6 +773,59 @@ public enum ErrorCode {
      */
     DELIVERY_FAILURE_REST_NOT_CLOSABLE("What this order has not delivered cannot be closed now: resolve its other "
             + "hold first, or wait until what is packed has left", 409),
+    /**
+     * WF-05 redelivery spec G1: a shipment of the order was reported back for a reason Sales decide and its return
+     * receipt is not confirmed yet. Its goods will wait for that decision, so the next batch is not released meanwhile;
+     * after the receipt the order's DELIVERY_FAILED hold refuses the release instead.
+     */
+    DELIVERY_FAILURE_DECISION_PENDING("Goods of this order are on their way back and wait for their receipt and "
+            + "Sales' decision; the next batch is not released meanwhile", 409),
+    /**
+     * WF-05 redelivery spec R2b: delivering again with the next batch needs a batch of the order after the returned
+     * one that is not released yet; an order without a schedule, or whose last batch came back, has only a trip of
+     * its own (D58 (3)).
+     */
+    DELIVERY_FAILURE_NO_NEXT_BATCH("This order has no later delivery batch left to release; the returned goods are "
+            + "delivered again on a trip of their own", 409),
+    /**
+     * WF-05 redelivery spec A9: goods delivered again on a trip of their own are released and not handed over yet; the
+     * next batch waits for that handover, so the two are not loaded together and the fee for a separate trip stays true.
+     */
+    DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT("Goods of this order are being delivered again on a trip of their own; the "
+            + "next batch is released once they are handed over", 409),
+    /**
+     * WF-05 redelivery spec A6 (owner-confirmed 2026-12-01): a redelivery fee above 0 is charged only under the
+     * contract's failed-delivery clause; a contract sent before the clause existed takes a fee of 0 (anything more is
+     * an appendix signed outside the system).
+     */
+    DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT("This order's contract has no failed-delivery clause; its redelivery fee "
+            + "is 0", 409),
+    /**
+     * WF-05 redelivery round 6 m6-2: a contract numbers its fee items 21 to 40 (after its plan's 20 rows), shared by
+     * cancellation, address-change and redelivery fees; a redelivery fee charged again after it was dropped takes a
+     * new number each time. Past the last one nothing more can be charged on the contract: the action that would charge
+     * it is refused as a business conflict, never a server fault, and the fee is settled outside the system.
+     */
+    CONTRACT_FEE_ITEMS_EXHAUSTED("This contract has no room for another fee item", 409),
+    /**
+     * WF-05 redelivery spec PR 2 on PR 1's report-time case: a case opens at the carrier's report, but goods are
+     * delivered again - and priced for it - only once they are back: the return receipt shows what came back and in
+     * what state, and the redelivery is released from stock. Termination needs no receipt.
+     */
+    DELIVERY_FAILURE_GOODS_NOT_RECEIVED("The goods of this delivery failure case are still on their way back; they are "
+            + "delivered again once their return receipt is confirmed", 409),
+    /**
+     * WF-05 redelivery review M1 / m3 (owner decision 2): goods delivered again on a trip of their own never share a
+     * vehicle with a batch - they are released once the batch on its way out is handed over in full.
+     */
+    DELIVERY_FAILURE_BATCH_IN_FLIGHT("A delivery batch of this order is on its way out; goods delivered again on a trip "
+            + "of their own are released once it is handed over", 409),
+    /**
+     * WF-05 redelivery review M4 / round 2 N2 (owner decision 4, 17 §4.15 step 64 "phải lên cùng một xe", read as "no
+     * extra trip"): goods delivered again with the next batch leave in that batch's load plan, on a vehicle carrying it.
+     */
+    DELIVERY_FAILURE_REDELIVERY_NOT_TOGETHER("Goods delivered again with the next batch leave on a vehicle carrying "
+            + "that batch", 409),
     /** G4-Q5: an order with shipments records its delivery outcome per shipment, not for the whole order. */
     ORDER_DELIVERY_VIA_SHIPMENT("This order's delivery is recorded per shipment", 409),
     /** G3-Q4: money due before the goods leave has not all arrived; the handover waits for it. */
@@ -555,12 +838,16 @@ public enum ErrorCode {
     ORDER_SHIPMENT_QUANTITY_EXCEEDED("More than this order line has left to ship", 409),
     /** G3-2: a shipment outcome its status does not allow (kltn-docs 09 §5). */
     ORDER_SHIPMENT_INVALID_TRANSITION("This shipment cannot move to that status now", 409),
-    /** SCRUM-431, kltn-docs 15 §4.3 step 4: an overdue customer gets no new credit until they pay. */
-    CUSTOMER_CREDIT_OVERDUE("The customer has overdue receivables", 409),
     /** 4B-6: no installment with that id (for a customer: none of theirs). */
     INSTALLMENT_NOT_FOUND("Installment not found", 404),
     /** 4B-6, 15 BR-05: a paid or cancelled installment takes no more money. */
     INSTALLMENT_NOT_PAYABLE("This installment is paid or cancelled; it takes no more money", 409),
+    /**
+     * The assistant's payment reminder (work features 2.2): an installment with no due day yet, or due beyond the
+     * collections list's week, owes nothing to chase - a letter would ask the customer for money not owed yet.
+     */
+    INSTALLMENT_NOT_DUE_SOON("This installment is not due within the week; there is nothing to remind the customer "
+            + "of yet", 409),
     /** 4B-6, 15 BR-05: a receipt pays installments of its own customer only. */
     INSTALLMENT_CUSTOMER_MISMATCH("This installment belongs to another customer", 409),
     /**
@@ -581,6 +868,12 @@ public enum ErrorCode {
     /** 4B-6, 15 BR-13: the void leaves a confirmed order short of its installment on signing; the accountant agrees to hold it. */
     PAYMENT_RECEIPT_VOID_NEEDS_HOLD("Voiding this receipt leaves a confirmed order unpaid: confirm putting it on hold",
             409),
+    /** Credit plan 2026-11-26 part C: no transfer the bank feed reported with that id. */
+    BANK_TRANSACTION_NOT_FOUND("Bank transfer not found", 404),
+    /** Part C: only a transfer waiting for review is assigned or ignored; it was applied or ignored already. */
+    BANK_TRANSACTION_NOT_OPEN("This bank transfer was already dealt with", 409),
+    /** Part C, 15 BR-05: the installments a transfer is assigned to are paid no more than the transfer brought. */
+    BANK_TRANSACTION_OVER_ASSIGNED("The installments are assigned more than this transfer brought", 409),
     /** 4B-9, 15 BR-14: a refund recorded is never more than what the order still has to refund. */
     REFUND_EXCEEDS_REFUNDABLE("This refund is more than the order still has to refund", 409),
     /** 4B-9: no refund record with that id. */
@@ -589,10 +882,40 @@ public enum ErrorCode {
     REFUND_RECORD_ALREADY_VOIDED("This refund record is already voided", 409),
     /** 4B-9: one outgoing bank statement line, one live refund record. */
     REFUND_REFERENCE_IN_USE("This bank statement line is already recorded as a refund", 409),
+    /** QĐ-A (2026-11-26): no credit request with that id (for a customer: none of theirs). */
+    CREDIT_REQUEST_NOT_FOUND("Credit request not found", 404),
+    /** QĐ-A: one credit request is open per customer at a time. */
+    CREDIT_REQUEST_ALREADY_OPEN("This customer already has an open credit request", 409),
+    /** QĐ-A: the step does not fit the request's status (an opinion once given, a decision on one not waiting). */
+    CREDIT_REQUEST_INVALID_TRANSITION("This credit request cannot do that in its status", 409),
+    /** QĐ-A, 18 BR-02: whoever decides neither filed the request nor gave Sales' opinion on it. */
+    CREDIT_REQUEST_SELF_DECISION("A credit request is decided by someone other than whoever filed it or gave Sales' "
+            + "opinion", 409),
+    /** QĐ-A, plan §5 question 3: the limit granted is at most the one asked; a higher one is a new request. */
+    CREDIT_REQUEST_ABOVE_REQUESTED("The limit granted cannot be above the limit asked", 409),
+    /** QĐ-A: a credit request is withdrawn by whoever filed it. */
+    CREDIT_REQUEST_NOT_FILER("Only whoever filed this credit request may withdraw it", 403),
     /** PACK-PARTIAL (lead's decision 2026-10-21): the order does not allow a partial shipment; Sales decides. */
     ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED("This order does not allow partial shipments", 409),
     /** PACK-PARTIAL: whether the order may ship in parts can no longer change once everything left or it is closed. */
     ORDER_PARTIAL_SHIPMENT_LOCKED("Partial shipment can no longer be changed on this order", 409),
+    /**
+     * kltn-docs 17 §4.7 step 24, BR-16; 08 BR-04: the delivery address no longer changes - a carton of the order is
+     * labelled, or the order is in a status where only something else changes (a contract sent, packed and later).
+     */
+    ORDER_ADDRESS_LOCKED("The delivery address of this order can no longer change", 409),
+    /**
+     * HOP-DONG-API-2 AC (QUYET-DINH C3): once the contract is signed, the delivery address changes only with the
+     * customer's consent on record - one file or one of the customer's chat messages, never both, never none.
+     */
+    ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED("After signing, the delivery address changes with the customer's consent: "
+            + "attach exactly one file or one chat message", 400),
+    /**
+     * AC: a signed contract priced its shipping; a new address states the surcharge agreed with the customer, before
+     * VAT, 0 when there is none, so nobody forgets to ask or charges by accident.
+     */
+    ORDER_ADDRESS_CHANGE_SURCHARGE_REQUIRED("After signing, state the shipping surcharge agreed with the customer, "
+            + "before VAT, 0 for none", 400),
     /** SCRUM-466: a task is picked in one warehouse; the order's stock is held in more than one, or elsewhere. */
     FULFILLMENT_HOLDS_OUTSIDE_WAREHOUSE("Stock held for this order is in another warehouse", 409),
     /** SCRUM-267 (docs 07 step 6): the bin scanned is not the one this pick line takes its goods from. */
@@ -624,6 +947,11 @@ public enum ErrorCode {
     CYCLE_COUNT_LINE_COUNTED_BY_OTHER("This line was counted by someone else; only the assignee may count it again", 403),
     /** Submitting a count that still has uncounted lines. */
     CYCLE_COUNT_LINE_NOT_COUNTED("Some lines are not counted yet", 409),
+    /**
+     * A line stated found with an LPN that is not its carton's (kltn-docs 20 §4.2 b4): found means the line's own carton
+     * was scanned, as a pick line is confirmed only by its own LPN (07 BR-10).
+     */
+    CYCLE_COUNT_LPN_MISMATCH("The scanned carton is not this line's carton", 409),
     /** A slot already held by an open count. */
     CYCLE_COUNT_SLOT_BUSY("This stock slot is already on an open count", 409),
     /** A manual move out of or into a slot a cycle count holds (SCRUM-146). */
@@ -674,11 +1002,29 @@ public enum ErrorCode {
     RETURN_CARTON_NOT_OF_SOURCE("This carton did not leave on the shipment or order the receipt is for", 409),
     /** Team plan 4D-2 (kltn-docs 03 §4.2 step 10): a carton still in the warehouse has not come back. */
     RETURN_CARTON_IN_WAREHOUSE("This carton is in the warehouse; it has not come back", 409),
+    /**
+     * WF-05 redelivery (team decision 2026-12-02): a carrier's return for a reason Sales decide goes back to the dispatch
+     * area each carton left from; when nothing recorded that area, or it can no longer take stock, the carton is refused
+     * rather than put into quarantine or any other area.
+     */
+    RETURN_DISPATCH_ORIGIN_UNKNOWN("The dispatch area this carton left from is not known or cannot take it back", 409),
+    /**
+     * WF-05 TH-4 (kltn-docs 20 BR-14): a carton that came back opened - fewer units in it than its label - is not whole,
+     * so it never goes back on sale; it is only written off.
+     */
+    RETURN_CARTON_OPENED("This carton came back opened; it can only be written off, not released", 409),
+    /**
+     * WF-05 (17 §4.15, 20 §4.4): a carton released while working one return receipt's cartons did not come back into
+     * quarantine on that receipt - it belongs to another order's return, or was quarantined by hand.
+     */
+    STOCK_PACKAGE_NOT_IN_RETURN("This carton did not come back on the chosen return receipt", 409),
     /** Team plan 4C-3 (20 §4.3, BR-05): one adjustment of a carton waits for approval at a time. */
     STOCK_PACKAGE_ADJUSTMENT_PENDING("Another adjustment of this carton is waiting for approval", 409),
     /** Docs 07 step 9: a pick task closes only when every line is picked. */
     PICK_LINES_INCOMPLETE("Some lines are not picked yet", 409),
     PICK_TASK_STATE_CONFLICT("The task cannot do that in its current status", 409),
+    /** The pick sheet lists the cartons still to take or taken; a task with none has nothing to print. */
+    PICK_SHEET_EMPTY("This task has no carton left to pick; there is nothing to print", 422),
     /** The hold behind a pick line was released, expired or already consumed: nothing is deducted. */
     RESERVATION_NOT_ACTIVE("The stock hold is no longer active", 409),
     /** 4B-7 (20 BR-17): a hold at the order's shipping warehouse is allocated there only. */
@@ -691,7 +1037,11 @@ public enum ErrorCode {
     PRODUCTION_HOLD_NOT_PICKABLE("This stock hold is not an order's goods on a shelf and cannot be picked", 409),
     /** Docs 07 BR-05: only goods picked for an order cancelled afterwards go back to a bin. */
     PUT_BACK_NOT_REQUIRED("Nothing on this line needs putting back", 409),
+    /** WF-05 redelivery review round 3 m-4: the line's carton left in a shipment handed over - not here to put back. */
+    PUT_BACK_GOODS_LEFT("This carton left the warehouse in a shipment; it is not put back", 409),
     PUT_BACK_LOCATION_INVALID("Put back onto an active bin of the task's warehouse", 409),
+    /** kltn-docs 07 BR-12: a carton goes back into OVERFLOW only when no bin of its warehouse takes it. */
+    PUT_BACK_OVERFLOW_NOT_ALLOWED("A bin can still take this carton; put it back onto a bin", 409),
     /**
      * Kltn-docs 11 BR-09, 20 BR-20 (team plan 4C-5): a staging area holds cartons picked for an order; stock enters it
      * only by picking, and leaves it only when the task moves to dispatch or by the put-back - never by hand.
@@ -704,11 +1054,31 @@ public enum ErrorCode {
      * its cartons in the staging area; the task moves to dispatch once the hold is resolved.
      */
     PICK_ORDER_ON_HOLD("The order is on hold; its cartons stay in the staging area until the hold is resolved", 409),
+    /**
+     * Kltn-docs 07 §4.1 step 2, 17 §4.4 step 15: the part held of an order awaiting stock is picked to the staging area,
+     * or to dispatch only when Sales allowed the order to ship in parts.
+     */
+    PICK_AWAITING_STOCK_DESTINATION("An order awaiting stock is picked to the staging area, or to dispatch only when "
+            + "a partial shipment is allowed", 409),
+    /**
+     * Kltn-docs 07 §4.3 step 8: a staged task moves to dispatch once its order is ready to go - held in full, or allowed
+     * to ship in parts.
+     */
+    PICK_AWAITING_STOCK_NOT_READY("The order still awaits stock; its cartons stay in the staging area until the rest "
+            + "arrives or a partial shipment is allowed", 409),
     /** G4-5 (docs 08 step 1): packing starts once picking is complete. */
     PACKING_NOT_READY("Picking must finish before packing starts", 409),
     /** G4-5: another packer took this order at the packing table; a warehouse manager may step in. */
     PACKING_TAKEN("Another packer is packing this order", 409),
     PACK_STATE_CONFLICT("Packing cannot do that in its current status", 409),
+    /** A station scan on a COMPLETED check session: a reprinted carton is verified by loading, not by the station. */
+    PACKING_SESSION_COMPLETED("The check is completed: scan the new label when loading", 409),
+    /**
+     * WF4-K2 (owner decision P5, 2026-11-25): the order is on hold, so its cartons are not labelled and the check is not
+     * completed until Sales resolves the hold with a note. The details carry {@code holdReason}; starting the session,
+     * scanning, viewing, reprinting and removing a damaged carton stay open to a held order.
+     */
+    PACK_ORDER_ON_HOLD("The order is on hold: Sales must resolve the hold before cartons are labelled or the check is completed", 409),
     /** The scanned code is on two lines of the order (a plain and a printed cup of one SKU): name the line. */
     PACKAGE_SHIPPED("The package is in a shipment already", 409),
     /** Docs 08 BR-01: everything the order still wants must be packed, or a partial shipment asked for. */
@@ -716,6 +1086,11 @@ public enum ErrorCode {
     /** PACK-PARTIAL (lead's decision 2026-10-21): the order does not allow a partial shipment; Sales decides. */
     PACK_PARTIAL_NOT_ALLOWED("Partial shipments are not allowed", 409),
     PACK_NOTHING_TO_SHIP("No sealed package is waiting to ship", 409),
+    /**
+     * XUAT3-KT (04/12/2026; kltn-docs 08 §4.4 step 8): "Đã kiểm thùng" needs the session's set of labels printed once
+     * ({@code POST /tasks/{taskId}/print-set}); nobody scans a carton to check it any more.
+     */
+    PACK_PRINT_SET_NOT_PRINTED("The set of shipping labels has not been printed yet", 409),
     /**
      * Kltn-docs 08 §4.2 step 3, BR-05 (team plan 4C-6): the scanned LPN is not a carton picked for this task - another
      * order's, one never picked, or an unreadable code. Refused; the warehouse manager checks the picking and the stock.
@@ -728,18 +1103,58 @@ public enum ErrorCode {
      * the check cannot complete until the warehouse manager completes it on the item.
      */
     CARTON_SPEC_UNMEASURED("The SKU's carton spec has no size or weight: no shipping label can print", 422),
+    /**
+     * Shipping labels with a code of their own (owner decisions LC-*-0212; kltn-docs 08 §4, 09 §4.2). The codes below are
+     * what the check station's second scan (the label's code, after the carton's LPN) and the loading scan answer; the
+     * client shows a short sentence for each and keeps the scanned field.
+     */
+    LABEL_SCANNED_AS_LPN("This is a shipping label; the first field takes the carton's LPN", 409),
+    LPN_SCANNED_AS_LABEL("This is a carton's LPN; the second field takes the shipping label's code", 409),
+    LABEL_NOT_IN_SESSION("This label does not belong to this order", 409),
+    /** {@code details.currentVersion}: the version to use now. */
+    LABEL_VOIDED("This label was replaced by a newer one; use the newest and peel the old one off", 409),
+    /** {@code details.lpn}: the carton the label was printed for. */
+    LABEL_NOT_FOR_CARTON("This label belongs to another carton", 409),
+    LABEL_CARTON_REMOVED("The carton of this label was removed from the order", 409),
+    LABEL_NOT_PRINTED("This carton has no shipping label yet; print it first", 409),
+    /** The second field was scanned for a carton whose LPN the first field did not take in this session (LC-LPN-FIRST). */
+    LPN_NOT_SCANNED_FIRST("Scan the carton's LPN first", 409),
+    /**
+     * LC-HUY / LC-SAUXEP (decision 04/12/2026): from the first vehicle carrying the order handed over it is not cancelled
+     * and its address does not change. (Until then, from the first carton scanned onto a truck: no longer asked.)
+     */
+    ORDER_ALREADY_LOADING("The order was handed to a carrier; it can no longer be cancelled and its address cannot change", 409),
+    LOAD_SCAN_NEEDS_SHIPPING_LABEL("This is a carton's LPN; scan the code on its shipping label to load it", 409),
+    /**
+     * A carton's label must be printed (again) first. The loading scan says it of a carton labelled the old way;
+     * "Đã kiểm thùng" (XUAT3-KT) also of one whose current label version was not printed - its first, or one a reprint
+     * or an address change made.
+     */
+    LABEL_REPRINT_NEEDED("A carton still needs its shipping label printed", 409),
+    /**
+     * No longer thrown (decision 04/12/2026: a vehicle is handed over by its printed documents, nothing is scanned; a
+     * label printed again is {@link #LABEL_REPRINT_NEEDED} until it is printed). Kept for the clients that know it.
+     */
+    HANDOVER_LABEL_RESCAN_NEEDED("Cartons whose label was printed again are not scanned on the vehicle yet", 409),
     /** Docs 09 §5: the shipment's status does not allow the step. */
     SHIPMENT_STATE_CONFLICT("The shipment cannot do that in its current status", 409),
+    /** Docs 09 §4.3 step 2: the delivery time a manager records is when the carrier delivered, so never in the future. */
+    SHIPMENT_DELIVERY_TIME_IN_FUTURE("The delivery time cannot be in the future", 422),
+    /** Docs 09 §4.3 step 2: a shipment cannot be delivered before it was handed over to the carrier. */
+    SHIPMENT_DELIVERY_TIME_BEFORE_HANDOVER("The delivery time cannot be before the shipment was handed over", 422),
+    /** Docs 09 §4.3 step 3: a retried delivery comes after the failure it follows. */
+    SHIPMENT_DELIVERY_TIME_BEFORE_FAILURE("The delivery time cannot be before the failed delivery it follows", 422),
     // ---- G4-2a loading and handover (kltn-docs 09 §4.1, §5): 404 / 400 / 409 kept together with the flow
     /** G4-2a: a load (manifest) of a warehouse outside the caller's scope is OUT_OF_DATA_SCOPE, not this. */
     LOAD_NOT_FOUND("Load not found", 404),
     CARRIER_NOT_FOUND("Carrier not found", 404),
-    /** Docs 09 §4.1 step 3: the manifest is signed by the warehouse and the carrier's driver. */
+    /**
+     * No longer thrown: the signatures are on the printed documents and the system records none (decision 04/12/2026,
+     * XUAT4-KY / XUAT4-TICK). Kept for the clients that know it.
+     */
     HANDOVER_NOT_SIGNED("Both sides must sign the manifest", 400),
     CARRIER_CODE_EXISTS("Carrier code already exists", 409),
     CARRIER_INACTIVE("This carrier is no longer in use", 409),
-    /** 3-1: service codes are kept only for a carrier the system books with through its API (kltn-docs 09 §4.1). */
-    CARRIER_NOT_API_BOOKING("This carrier is not booked through an API", 409),
     /** SCRUM-287 load planning: the vehicle-type catalogue (kltn-docs 09 §3). */
     VEHICLE_TYPE_NOT_FOUND("Vehicle type not found", 404),
     VEHICLE_TYPE_CODE_EXISTS("Vehicle type code already exists", 409),
@@ -751,13 +1166,68 @@ public enum ErrorCode {
     LOAD_ESTIMATE_PACKAGING_MISSING("No line has an item with a size and weight to estimate its cartons", 422),
     LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE("This order cannot be estimated in its current status, or has nothing left to ship", 409),
     LOAD_ESTIMATE_SOURCE_UNSUPPORTED("This kind of source cannot be estimated yet", 400),
+    /** Docs 09 §4.0 step 1 (RTM-ESTWH, 18/11): an order is estimated only once its shipping warehouse is chosen. */
+    LOAD_ESTIMATE_WAREHOUSE_NOT_CHOSEN("Choose the order's shipping warehouse before estimating its load", 409),
     LOAD_ESTIMATE_TOO_MANY_CARTONS("The order has too many cartons to estimate at once", 422),
+    /** HOP-DONG-API-2 LE: a delivery batch is estimated only while nothing of it was handed over and it is not closed. */
+    LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE("Only a delivery batch with nothing handed over and not closed can be estimated",
+            409),
+    /** HOP-DONG-API-2 SE: the Sales shipping estimate of a quote, before any order exists. */
+    QUOTE_SHIPPING_ESTIMATE_NOTHING_ESTIMABLE("No line has a carton with a size and weight to estimate", 422),
+    QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE("No active vehicle type to estimate with", 409),
+    QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS("Too many cartons to estimate at once", 422),
+    // ---- The shipping fee from the vehicle budget (shipping fee plan 2026-12-01, HOP-DONG-API §3.1; VC-1 .. VC-15)
+    /** VC-7: a quote is sent only with the delivery address the customer will accept with it. */
+    QUOTE_DELIVERY_ADDRESS_REQUIRED("Choose the delivery address before sending the quote", 422),
+    /** VC-7, O-22: the order needs a recipient, a phone and a ward ({@code OrderAddressSnapshot}), so the quote does. */
+    QUOTE_DELIVERY_ADDRESS_INCOMPLETE("The delivery address needs a recipient, a phone number and a ward", 422),
+    /** VC-9: the warehouse the goods should leave from gives the route the vehicles are priced on. */
+    QUOTE_ORIGIN_WAREHOUSE_REQUIRED("Choose the warehouse the goods should leave from before sending the quote", 422),
+    QUOTE_ORIGIN_WAREHOUSE_INACTIVE("The warehouse chosen is no longer active", 409),
+    /** VC-1, VC-2: the fee line is the sum of the lines' surcharges per carton, so it is never typed beside them. */
+    QUOTE_SHIPPING_FEE_DERIVED("The shipping fee is the sum of the per-carton surcharges of the lines; it is not typed",
+            400),
+    /**
+     * F3 (owner decision 2026-12-03): a price per carton is stored as the price of one piece, so it divides by the
+     * carton's pieces; the two nearest prices that do are in the details.
+     */
+    QUOTE_CARTON_PRICE_NOT_DIVISIBLE("The price of a carton does not divide by its pieces; choose a price that does",
+            400),
+    /** VC-2: every carton line carries its surcharge (0 allowed) before the quote is sent. */
+    QUOTE_SHIPPING_SURCHARGE_MISSING("Every line needs its shipping surcharge per carton (0 is allowed) before sending",
+            422),
+    /** VC-14, HOP-DONG-API §1.8: the budget snapshotted at send must be of the offer as it is. */
+    QUOTE_SHIPPING_ESTIMATE_STALE("Estimate the shipping budget again: the lines, the batches, the address or the "
+            + "warehouse changed since", 409),
+    /**
+     * VC-16: the customer accepts the offer at the cartons Sales set, or asks for a revision; the shipping fee and its
+     * budget were reckoned on exactly those cartons and batches.
+     */
+    QUOTE_ACCEPTANCE_CARTONS_FIXED("The quantities are set by Sales: accept the quote as sent, or ask Sales to revise "
+            + "it", 409),
+    /** VC-8: the customer accepted the address on the quote; the order goes there. */
+    QUOTE_DELIVERY_ADDRESS_FIXED("The order goes to the address the customer accepted on the quote; change it once the "
+            + "order exists", 409),
+    /** VC-8: a quote sent before it had an address names the order's shipping address by hand; no default is taken. */
+    QUOTE_CONVERSION_ADDRESS_REQUIRED("This quote has no delivery address: choose the customer's shipping address for "
+            + "the order", 422),
+    // ---- Pricing settings (pricing plan 2026-12-03 sections 1-3)
+    /** Section 3: the default plate fee named does not exist (or was removed). */
+    PLATE_FEE_DEFAULT_NOT_FOUND("Default plate fee not found", 404),
+    /** Section 3: one default per product (or every product) and number of colours (or any). */
+    PLATE_FEE_DEFAULT_DUPLICATE("A default plate fee for this product and number of colours already exists; change it",
+            409),
+    /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
+    LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
+            + "one address", 409),
     VEHICLE_TYPE_INACTIVE("This vehicle type is no longer in use", 409),
     INVALID_LOAD_TRANSITION("The load cannot do that in its current status", 409),
     // ---- SCRUM-287 PR D load plans (kltn-docs 09 §4.2, §5, BR-09..BR-15)
     /** A load plan of a warehouse outside the caller's scope is OUT_OF_DATA_SCOPE, not this. */
     LOAD_PLAN_NOT_FOUND("Load plan not found", 404),
     LOAD_PLAN_VEHICLE_NOT_FOUND("This vehicle is not in the load plan", 404),
+    /** Docs 09 §4.2 step 9: the shipment taken out of a plan has no parcel the plan holds. */
+    LOAD_PLAN_SHIPMENT_NOT_IN_PLAN("This shipment is not in the load plan", 404),
     /** Docs 09 §5: the plan's status does not allow the step. */
     INVALID_LOAD_PLAN_TRANSITION("The load plan cannot do that in its current status", 409),
     /** Docs 09 BR-09: a parcel belongs to at most one load plan that is not cancelled. */
@@ -780,6 +1250,10 @@ public enum ErrorCode {
     PLACEMENT_RULE_VIOLATION("A placement breaks a loading rule", 422),
     /** Docs 09 edge "bỏ kiện & tính lại": parcels were taken out of a vehicle; recalculate it before confirming. */
     LOAD_PLAN_NEEDS_RECALCULATION("A vehicle of this load plan lost parcels and must be recalculated first", 409),
+    /** XEP-THU: a calculation preview that no longer exists - expired, discarded, saved already, or not the caller's. */
+    LOAD_PLAN_PREVIEW_NOT_FOUND("No such calculation preview: it expired, was discarded or saved", 404),
+    /** XEP-THU: the load plan is no longer the one the preview was calculated for, so saving it would be wrong. */
+    LOAD_PLAN_PREVIEW_STALE("The load plan changed since this preview was calculated", 409),
     /** Docs 09 BR-09: a parcel in a load plan is not voided, re-opened or re-measured. */
     PACKAGE_IN_LOAD_PLAN("This package is in a load plan; take it out of the plan first", 409),
     /** Docs 09 edge: a parcel of another shipment, warehouse or load scanned by mistake; the message names where it belongs. */
@@ -789,38 +1263,45 @@ public enum ErrorCode {
     PACKAGE_NOT_READY("The package is not ready to hand over", 409),
     SHIPMENT_NOT_FOR_LOAD("This shipment does not leave on this load", 409),
     SHIPMENT_ON_ANOTHER_LOAD("This shipment is on another load", 409),
-    /** Docs 09 BR-03: a shipment leaves with all its parcels; take it off the manifest to let the rest go. */
+    /**
+     * No longer thrown: nobody scans a parcel onto a vehicle, it carries what its plan placed on it (decision
+     * 04/12/2026). Kept for the clients that know it. (Docs 09 BR-03: a shipment leaves with all its parcels.)
+     */
     LOAD_NOT_FULLY_LOADED("Some packages on the manifest are not scanned yet", 409),
     LOAD_EMPTY("Nothing is on this load's manifest", 409),
-    /** 3-2 (kltn-docs 09 BR-23): the driver signs only once the load carries the carrier's waybill number. */
+    /** 3-2 (kltn-docs 09 BR-23): documents are printed and the vehicle leaves only once the load carries the carrier's waybill number. */
     LOAD_WAYBILL_MISSING("Record the carrier's waybill number before the handover", 409),
+    /** 09 §4.5 (decision 2026-12-02): a milestone of the journey is typed once the vehicle has left. */
+    TRACKING_MILESTONE_LOAD_NOT_DISPATCHED("A milestone of the journey is recorded once the vehicle has left", 409),
+    /** 09 §4.5: each milestone is recorded once per load, append-only. */
+    TRACKING_MILESTONE_ALREADY_RECORDED("This milestone is already recorded for this vehicle", 409),
+    /** WF4-DRIVER (owner decision 12/11; 09 §4.2 step 8): documents are printed and the vehicle leaves only once the load carries the driver's name. */
+    LOAD_DRIVER_MISSING("Record the driver's name before the handover", 409),
+    /** 09 §4.2 step 8 (decision 04/12/2026): the paper names the vehicle, so its plate is on the load before it is printed. */
+    LOAD_PLATE_MISSING("Record the vehicle plate before the handover", 409),
+    /** 09 BR-37 (XUAT3-BG): the handover confirms a printed document pack; none was printed for this vehicle. */
+    LOAD_DOCUMENTS_NOT_PRINTED("Print the handover documents before the handover", 409),
+    /**
+     * 09 BR-37 (XUAT4-INLAI): the vehicle changed after its documents were printed (a shipment, a carton, a delivery
+     * address, the driver, the plate or the waybill number), or a newer print exists: print them again. {@code
+     * details.printedAt}: when the latest print was made.
+     */
+    LOAD_DOCUMENTS_OUTDATED("The vehicle changed after its documents were printed: print them again", 409),
+    /** 09 §4.2 step 8 (XUAT4-TICK): every document of the printed pack is ticked at the handover. {@code details.missing}: their keys. */
+    LOAD_DOCUMENTS_NOT_CONFIRMED("Tick every document of the printed pack before the handover", 409),
     /** 3-2 (09 BR-23, E19): a waybill number is unique within its carrier among loads not cancelled. */
     WAYBILL_DUPLICATE("Another load of this carrier has this waybill number", 409),
-    /** 3-2 (09 §4.4 (4)): an API_BOOKING carrier's number comes from its booking API, never typed or imported. */
-    WAYBILL_FROM_CARRIER_API("This carrier's waybill number comes from its booking", 409),
-    /** 3-2 (09 BR-29): an API_BOOKING carrier is booked through its API, never by hand. */
-    CARRIER_BOOKS_THROUGH_API("This carrier is booked through its API", 409),
-    /** 3-4 (09 BR-29): the carrier's API refused the order; the message carries the carrier's reason. */
-    CARRIER_BOOKING_FAILED("The carrier refused the booking", 422),
-    /** 3-4: the carrier has no pickup point at the load's warehouse. */
-    CARRIER_PICKUP_NOT_CONFIGURED("The carrier has no pickup point at this warehouse", 422),
-    /** 3-4: no service code for the load's vehicle type in the pickup's province. */
-    CARRIER_SERVICE_NOT_CONFIGURED("The carrier has no service for this vehicle type here", 422),
-    /** 3-4 (09 E24): a drop-off lies outside the province the carrier picks up in. */
-    CARRIER_STOP_OUT_OF_AREA("A drop-off lies outside the carrier's service area", 422),
-    /** 3-4: the load is being booked, or is booked, with a carrier's API already. */
-    CARRIER_BOOKING_IN_PROGRESS("This load is already being booked with the carrier", 409),
-    /** 3-4 (09 BR-29): the carrier would not cancel the order (the driver picked up): settle it with the carrier. */
-    CARRIER_CANCEL_REFUSED("The carrier did not cancel the order", 409),
-    /** 3-5 (09 §4.5): no such call to a carrier's webhook. */
-    CARRIER_EVENT_NOT_FOUND("Carrier event not found", 404),
-    /** 3-5 (09 §4.5 step 8): only an open error-list event is resolved, once, and not while it is being handled. */
-    CARRIER_EVENT_NOT_RESOLVABLE("This carrier event cannot be resolved", 409),
     /**
      * 3-6 (09 §4.3 step 5, E17): a delivery is corrected while its order is not completed, and only one that billed
      * nothing (a billed delivery's receivable is taken back by the instalments, not here).
      */
     ORDER_DELIVERY_NOT_CORRECTABLE("This delivery can no longer be corrected", 409),
+    /**
+     * WF-05 (gap after TH-1): a delivery with a return request against it, open or resolved, is not corrected to a
+     * failure - the customer claimed for goods they received, and the return's refund, quarantine and invoice
+     * adjustment all stand on that delivery.
+     */
+    ORDER_DELIVERY_HAS_RETURN("This delivery has a return request against it and cannot be corrected to a failure", 409),
     /**
      * 4B-1 (18 BR-03, 14 BR-13): an instalment after delivery needs the customer's credit approved by accounting with a
      * limit above 0 - and that credit is not taken away while the default schedule still uses it.
@@ -829,11 +1310,6 @@ public enum ErrorCode {
     /** 3-3 (09 §4.4): the file is not the system's template table; the message says why. */
     WAYBILL_IMPORT_INVALID_FILE("This file cannot be read as the waybill import template", 400),
     WAYBILL_IMPORT_NOT_FOUND("Waybill import not found", 404),
-    /** WF-05 fix plan item 5: the file is not the delivery-outcome template's table; the message says why. */
-    DELIVERY_OUTCOME_IMPORT_INVALID_FILE("This file cannot be read as the delivery outcome template", 400),
-    DELIVERY_OUTCOME_IMPORT_NOT_FOUND("Delivery outcome import not found", 404),
-    /** WF-05 fix plan item 6: promoting or dropping a second webhook credential a carrier does not have. */
-    CARRIER_CREDENTIAL_ROTATION_NOT_STARTED("This carrier has no second webhook credential", 409),
     LOAD_SCAN_ID_CONFLICT("This scan id was already used for another package or load", 409),
     /** SCRUM-392: parcels of a cancelled order are still on the vehicle; unload them before it is handed over. */
     LOAD_UNLOAD_PENDING("Parcels of a cancelled order are still on this vehicle; unload them first", 409),
@@ -858,6 +1334,24 @@ public enum ErrorCode {
      */
     LOAD_PLAN_VEHICLE_SHARES_ORDER("This vehicle carries parcels of an order that also left on another "
             + "vehicle: it cannot be dropped from the plan", 409),
+    /** 09 §4.4 (RTM-WAYBILLFILE): a waybill file is attached to a load booked with a carrier, not cancelled. */
+    LOAD_NOT_BOOKED("This load has no carrier booked: a waybill file is attached once the vehicle is booked", 409),
+    /** 09 BR-16: a booked load changes carrier only through a cancelled booking (with its reason) and a new one. */
+    LOAD_CARRIER_CHANGE_NEEDS_CANCEL("This load is booked with another carrier: cancel that booking first", 409),
+    /**
+     * 09 §4.2 step 9, BR-09, BR-14: a shipment taken off a vehicle under a controlled cancel goes whole - one with
+     * parcels on another vehicle of the plan would be left half in it.
+     */
+    LOAD_REMOVAL_SPLITS_SHIPMENT("This shipment also has parcels on another vehicle of the plan: it cannot be taken "
+            + "off this one alone", 409),
+    /** 09 §4.2 step 9, BR-14: the vehicle recalculated for the parcels it keeps could not place every one of them. */
+    LOAD_PLAN_RELAYOUT_INCOMPLETE("The parcels left on this vehicle could not all be placed again", 409),
+    /**
+     * 09 edge "hoàn hàng khi còn Handed Over": the failure reason is corrected until the goods are received back and
+     * their delivery failure case is opened on it (the case keeps the reason it was opened with).
+     */
+    SHIPMENT_FAILURE_REASON_LOCKED("The returned goods were received and their case opened: the failure reason no "
+            + "longer changes", 409),
     OPTIMISTIC_LOCK("The record changed meanwhile, please retry", 409),
     /** Two writers reached the same row; the loser waited for the lock and gave up. Retryable. */
     LOCK_TIMEOUT("The record is busy, please retry", 409),
@@ -867,12 +1361,26 @@ public enum ErrorCode {
     /** A template code is unique per variant. */
     PRINT_CONFIG_CODE_TAKEN("This variant already has a template with this code", 409),
     /**
+     * A template's measurements are generated from its {@code .glb} by the back office, so they and the file change
+     * together: creating or activating a template without a model file, or changing a value the file determines (a
+     * cup's or bag's sizes, the model kind, the mesh map) without sending a new file. One code with one status for
+     * every case, so a client handles "send the file" in one place.
+     */
+    PRINT_CONFIG_MODEL_FILE_REQUIRED("Upload the template's 3D model file together with these measurements", 409),
+    /**
      * A template's 3D surfaces name a print area its model does not have, name one twice, or give a mesh name that is
      * empty or longer than 100 characters; {@code fieldErrors} names each entry at fault (FE request 2026-11-13 B-2).
      */
     PRINT_CONFIG_SURFACES_INVALID("The 3D model's surfaces do not match the template's print areas", 422),
     /** A customer SKU is issued only from an ordinary ACTIVE variant of an approved or published product (B20). */
     CUSTOMER_SKU_SOURCE_UNAVAILABLE("This variant cannot have customer SKUs now", 409),
+    /** No customer's own SKU has this id ({@code product.customer_skus}, V20270105000100). */
+    CUSTOMER_SKU_NOT_FOUND("Customer SKU not found", 404),
+    /**
+     * A customer's SKU moves ACTIVE - BLOCKED - OBSOLETE ({@code CustomerSkuStatus}); OBSOLETE is final, and one goes on
+     * sale again only while its product is on sale and the variant it was drawn on is ACTIVE.
+     */
+    INVALID_CUSTOMER_SKU_TRANSITION("This customer SKU cannot move to that status right now", 409),
     /** A customer holds at most 50 drafts at once (kltn-docs 12 B37); deleting one makes room. */
     DESIGN_DRAFT_LIMIT_REACHED("You already have the most drafts allowed; delete one first", 409),
     /** Only a draft is renamed, laid out or deleted (kltn-docs 12 BR-07, BR-08, BR-16). */
@@ -884,15 +1392,28 @@ public enum ErrorCode {
     DESIGN_FILES_OUTDATED("Render the design's files again from its current layout", 409),
     /**
      * The print file of a design being approved is not what the press needs: not a PDF, or not one page per print
-     * area of the bleed box's size (kltn-docs 12 BR-09: the approval is refused and the design stays pending).
+     * area (a bag: one page, its flat sheet) whose BleedBox is the bleed box's size and whose TrimBox, if declared, is
+     * the trim (kltn-docs 12 BR-09: the approval is refused and the design stays pending).
      */
     DESIGN_PRINT_FILE_INVALID("The design's print file does not fit its template", 409),
     /** A design holds at most 100 images (Design Studio plan 2F-4). */
     DESIGN_ASSET_LIMIT_REACHED("This design already has the most images allowed", 409),
     /**
-     * A quote is asked on an approved design on its own; a draft asks with its submission (kltn-docs 12 §4.8).
+     * A quote is asked on an approved design on its own; a draft asks with its submission (kltn-docs 12 §4.8). Sales
+     * answer a quote request with a quote only once every design on it is approved and has its customer SKU (14 BR-22,
+     * 16 BR-11) - the chat's card answers that with its own {@code CHAT_DESIGN_NOT_APPROVED}.
      */
     DESIGN_NOT_APPROVED("This design is not approved", 409),
+    /**
+     * A quote request closed without a quote drawn from it (Sales settled it otherwise, or its design was deleted) is
+     * not quoted: the customer asks again. One closed by a quote answers that quote instead.
+     */
+    DESIGN_QUOTE_REQUEST_CLOSED("This quote request is closed", 409),
+    /**
+     * A project quote request a quote already answered takes no change (kltn-docs 12 BR-25): the quote is what Sales
+     * answered, so the customer asks a new request instead - answered from the open request, never the quoted one.
+     */
+    QUOTE_REQUEST_ALREADY_QUOTED("This quote request already has a quote", 409),
     /** A closed design project takes no design, batch or quote request; it never reopens (kltn-docs 12 BR-22, B42). */
     DESIGN_PROJECT_ARCHIVED("This design project is closed", 409),
     /** A design project holds at most 20 designs, archived ones not counted (kltn-docs 12 B42). */
@@ -901,10 +1422,42 @@ public enum ErrorCode {
     DESIGN_PROJECT_LIBRARY_FULL("This design project's library already has the most files allowed", 409),
     /** A design project closes only once none of its designs waits for review (kltn-docs 12 BR-22). */
     DESIGN_PROJECT_HAS_PENDING("A design of this project waits for review", 409),
-    /** A design belongs to one project at most (kltn-docs 12 BR-17). */
+    /**
+     * A design project closes with its open quote request only once every design on it is approved: the request goes
+     * on to its quote (kltn-docs 12 BR-22, 2026-11-25). A line waiting for review or returned for changes is dropped,
+     * or the request closed, first.
+     */
+    PROJECT_HAS_UNAPPROVED_QUOTE_REQUEST("The project's open quote request names a design not approved yet", 409),
+    /**
+     * A design belonged to one project at most and never moved (kltn-docs 12 BR-17). No longer thrown: a design moves
+     * between its owner's open projects (BR-23.4). Kept for the clients that know it.
+     */
     DESIGN_IN_ANOTHER_PROJECT("This design belongs to another project", 409),
-    /** A design waiting for review neither leaves its project nor moves to another (kltn-docs 12 BR-17). */
+    /** A design waiting for review does not move to another project (kltn-docs 12 BR-17, BR-23.4). */
     DESIGN_PENDING_IN_PROJECT("A design waiting for review stays in its project", 409),
+    /**
+     * A design an open quote request of its project names stays in that project until the sales staff answer the
+     * request (BR-23.4; FE request 2026-11-25, point A): the request asks over the project's designs.
+     */
+    DESIGN_IN_OPEN_QUOTE_REQUEST("An open quote request of its project names this design", 409),
+    /**
+     * A design a quote in progress of its project names stays in that project (flow audit 2026-12-03 §2.4, decision
+     * Q10): the quote's lines must stay in the quote's project. {@code details.quoteNumbers}.
+     */
+    DESIGN_ON_LIVE_QUOTE("A quote in progress names this design; it stays in its project", 409),
+    /**
+     * Flow audit 2026-12-03 §3: a quote request is delivered to one of the customer's own SHIPPING addresses
+     * ({@code field deliveryAddressId}).
+     */
+    QUOTE_REQUEST_ADDRESS_INVALID("Choose one of your shipping addresses", 400),
+    /**
+     * Flow audit 2026-12-03 §3.2: a design asked for again is never overwritten silently; the customer chooses to
+     * replace the cartons, add to them or ask separately. {@code details.conflicts[]}: designId, designName, where
+     * (REQUEST | QUOTE), requestId, quoteId, quoteNumber, cartonsNow, cartonsAsked, choices, and reason when the choice
+     * made is not one of them (SAME_ADDRESS_HAS_ONE_REQUEST, USE_MERGE).
+     */
+    QUOTE_REQUEST_DESIGN_ALREADY_ASKED("You already asked for this design: choose to replace the cartons, add to "
+            + "them, or ask separately", 409),
     /**
      * A design is cloned only onto another ACTIVE variant of its own product (FE request 2026-11-13 E-3; BR-01, BR-02):
      * not onto its own variant, nor one of another product, nor one that cannot be designed on.
@@ -912,6 +1465,16 @@ public enum ErrorCode {
     DESIGN_CLONE_TARGET_INVALID("This design cannot be cloned onto that variant", 409),
     /** The same idempotency key is still being processed. The client should poll, not retry blindly. */
     IDEMPOTENT_REQUEST_IN_PROGRESS("An identical request is still being processed", 409),
+    /** ADR-0014: a question in this conversation is still being answered; its turns must not interleave. */
+    ASSISTANT_BUSY("The assistant is still answering in this conversation", 409),
+    /** ADR-0015: a suggestion of the assistant is open for a day; an older one is asked for again, not confirmed. */
+    ASSISTANT_ACTION_EXPIRED("This suggestion has expired; ask the assistant again", 409),
+    /** ADR-0015: a suggestion already dismissed, or one already confirmed that a dismissal would not undo. */
+    ASSISTANT_ACTION_CLOSED("This suggestion has already been decided", 409),
+    /** ADR-0017: a credential that outlives the session (an MCP token) is made only just after signing in. */
+    RECENT_SIGN_IN_REQUIRED("Sign in again to do this", 403),
+    /** ADR-0017: a user holds at most ten live MCP tokens; one they no longer use is revoked first. */
+    ASSISTANT_MCP_TOKEN_LIMIT("You already have as many MCP tokens as allowed; revoke one first", 409),
     PRODUCT_CODE_ALREADY_EXISTS("A product with this code already exists", 409),
     BRAND_CODE_ALREADY_EXISTS("A brand with this code or slug already exists", 409),
     CATEGORY_CODE_ALREADY_EXISTS("A category with this code or slug already exists", 409),
@@ -931,6 +1494,56 @@ public enum ErrorCode {
     CUSTOMER_TAX_CODE_ALREADY_EXISTS("A customer with this tax code already exists", 409),
     /** kltn-docs 18 §5: only onboarding enters PENDING_ACTIVATION, only activation leaves it for ACTIVE. */
     INVALID_CUSTOMER_STATUS_TRANSITION("This customer cannot move to that status", 409),
+
+    // Sales owner of a customer (sales-owner plan 2026-11-28, API contract "Error codes").
+    /** BR-S12 (strict mode): only the owner, the owner's cover or a manager acts for a customer another Sales owns. */
+    CUSTOMER_OWNED_BY_OTHER_SALES("This customer is looked after by another salesperson", 409),
+    /** BR-S04: an owner, a cover or a lead's Sales is an ACTIVE account holding a Sales role. */
+    SALES_OWNER_NOT_ASSIGNABLE("This person cannot look after customers", 422),
+    /**
+     * Owner decision 2026-11-28: no new customer without an owner. Someone who is not a salesperson (a Sales Manager, a
+     * System Admin) names the salesperson who will look after it, unless the customer is made from a lead.
+     */
+    SALES_OWNER_REQUIRED("Choose the salesperson who will look after this customer", 400),
+    /** Two managers changing one customer's owner at once (case 15): the later one reloads. */
+    SALES_OWNER_VERSION_CONFLICT("The customer's salesperson was changed meanwhile; reload and try again", 409),
+    /** BR-S03: every change of owner says why; OTHER also needs a note. */
+    SALES_OWNER_CHANGE_REASON_REQUIRED("Give a reason for changing the customer's salesperson", 400),
+    /** BR-S07: one cover at a time for an absent person. */
+    STAFF_COVER_OVERLAP("This person already has a cover on some of these days", 409),
+    /** BR-S07 / D7: a cover lasts at most 60 days. */
+    STAFF_COVER_TOO_LONG("A cover lasts at most 60 days", 422),
+    STAFF_COVER_SELF("Nobody covers for themselves", 422),
+    STAFF_COVER_NOT_FOUND("Cover not found", 404),
+    /** Plan §10.5: one pending request per customer. */
+    OWNER_CHANGE_REQUEST_PENDING("A request to change the salesperson is already waiting", 409),
+    /** Plan §10.5 / D12: 30 days after a decision before the next request. */
+    OWNER_CHANGE_REQUEST_COOLDOWN("A new request to change the salesperson can be sent 30 days after the last decision", 409),
+    /** BR-S14 / D4: a business customer is created with its tax code, unless a manager allows an exemption. */
+    CUSTOMER_TAX_CODE_REQUIRED("The tax code is required", 400),
+    LEAD_ALREADY_HANDLED("This lead was already handled", 409),
+    /** BR-S05, case 18: only a customer with no active owner can be claimed from the queue. */
+    CUSTOMER_UNASSIGNED_CLAIM_ONLY("Only a customer with no salesperson can be claimed", 409),
+    LEAD_NOT_FOUND("Lead not found", 404),
+    /** Plan §10.7: a lead becomes a customer through its Sales, so a lead nobody was given yet cannot be converted. */
+    LEAD_NOT_ASSIGNED("This lead has no salesperson yet", 409),
+    OWNER_CHANGE_REQUEST_NOT_FOUND("Request to change the salesperson not found", 404),
+    /** Plan §10.5: a request is decided once. */
+    OWNER_CHANGE_REQUEST_ALREADY_DECIDED("This request to change the salesperson was already decided", 409),
+    SALES_OWNER_TRANSFER_NOT_FOUND("Transfer of customers not found", 404),
+    /** Plan §10.1: only a temporary transfer is returned, and only once. */
+    SALES_OWNER_TRANSFER_NOT_RETURNABLE("Only a temporary transfer can be returned", 409),
+    /**
+     * BR-S09 idempotency (review finding P1): a transfer's {@code requestId} names one request; sent again with another
+     * body it would silently answer the first request's result as if it were this one's.
+     */
+    SALES_OWNER_TRANSFER_REQUEST_REUSED("This request id was already used for another transfer; send a new one", 409),
+    /**
+     * Review finding P2: one transfer moves at most 500 customers, in one transaction holding their row locks; a larger
+     * book is moved in several transfers, each naming its customers.
+     */
+    SALES_OWNER_TRANSFER_TOO_LARGE("A transfer moves at most 500 customers; split it into several naming the customers",
+            422),
 
     /** Checkout needs somewhere to deliver: no shipping address was chosen and none is the default. */
     SHIPPING_ADDRESS_REQUIRED("Add a shipping address before placing an order", 409),
@@ -1005,15 +1618,171 @@ public enum ErrorCode {
      * did not pass, with its {@code issues} or the {@code roles} of files to render again.
      */
     DESIGN_BATCH_PREFLIGHT_FAILED("Some designs did not pass the print checks; none was submitted", 422),
+    /**
+     * An XLSX export over {@code XlsxTable.MAX_ROWS} rows on a sheet (2026-11-14 plan, BE2): refused rather than cut,
+     * since a file that silently stops at a limit reads as complete. The client narrows the filter.
+     */
+    EXPORT_TOO_LARGE("The export has too many rows; narrow the filter", 422),
+
+    // ---- WF-05 full fix (decisions of 2026-11-23): every refusal the six fix groups add, declared once here so no
+    // group edits this file or the message bundles. Each names the defect (BE-nn) and decision (Q-n) it serves.
+
+    /**
+     * BE-17, Q-12: a shipment's lost part is closed only for a DELIVERY_FAILED shipment whose failure reason is LOST
+     * and whose units the order still owes - not delivered, not brought back, not closed already.
+     */
+    ORDER_SHIPMENT_NOT_LOST_CLOSABLE("This shipment cannot be closed as lost: only a failed delivery the carrier "
+            + "reported lost, whose goods are still owed, is closed this way", 409),
+    /** BE-17, Q-12: closing a lost shipment needs the carrier's confirmation of the loss, as a file. */
+    ORDER_SHIPMENT_LOSS_EVIDENCE_REQUIRED("Attach the carrier's confirmation that the parcel is lost", 400),
+    /**
+     * BE-33, Q-20: a receipt paying an installment due on signing or before delivery is not voided once goods it let
+     * leave were handed over to a carrier - it is what let the vehicle go. A wrong receipt is corrected by an
+     * adjusting entry in the accounting software (Luật Kế toán Điều 27).
+     */
+    PAYMENT_RECEIPT_VOID_AFTER_HANDOVER("This receipt paid for goods that were already handed over to the carrier; it "
+            + "can no longer be voided - correct it with an adjusting entry", 409),
+    /**
+     * BE-07, Q-5: an e-invoice whose provider state is UNCONFIRMED is withdrawn only with the provider support's written
+     * answer (its ticket number or text) as evidence.
+     */
+    EINVOICE_WITHDRAWAL_EVIDENCE_REQUIRED("The provider's written answer is needed to withdraw this e-invoice: enter "
+            + "the support ticket number or its reply", 409),
+    /**
+     * BE-08, BE-10, Q-8: what the accountant entered from the provider's portal (number, symbol, date) does not match
+     * what the provider's look-up holds now.
+     */
+    EINVOICE_PORTAL_RECORD_MISMATCH("What was entered from the provider's portal does not match what the provider "
+            + "holds for this invoice", 409),
+    /** BE-08, BE-10, Q-8: an XML or PDF handed in from the provider's portal is not that invoice, or cannot be read. */
+    EINVOICE_PORTAL_FILE_INVALID("The file from the provider's portal is not this invoice's, or cannot be read", 422),
+    /**
+     * BE-10, Q-8: a reduction for a failed delivery is voided as unsendable only when it really cannot be sent - its
+     * provider unusable, unable to correct, or refusing it again and again.
+     */
+    EINVOICE_REVERSAL_STILL_SENDABLE("This reduction can still be issued through its provider; issue it instead of "
+            + "voiding it", 409),
+    /**
+     * BE-10, Q-8, Q-9: a reduction made on the provider's portal is recorded only for an invoice whose reduction cannot
+     * go through the system - its unsendable reduction voided, or a replacement the provider does not adjust.
+     */
+    EINVOICE_EXTERNAL_REDUCTION_NOT_APPLICABLE("A reduction made on the provider's portal is recorded only when the "
+            + "system cannot send it", 409),
+    /**
+     * BE-11: "reduce for the failed delivery" applies only to an issued invoice in force whose delivery is not
+     * delivered now and that is not reduced already.
+     */
+    EINVOICE_REVERSAL_NOT_APPLICABLE("This e-invoice's delivery is not failed, or the invoice is already reduced", 409),
+    /**
+     * BE-25: checked again at manual issue, the draft carries warnings the accountant has not acknowledged;
+     * {@code details.warnings} lists them.
+     */
+    EINVOICE_DRAFT_OUT_OF_DATE("The draft has new warnings since it was drawn up; review and acknowledge them, then "
+            + "issue it", 409),
+    /** Q-10, Q-1: a draft issued by hand after its delivery day is dated today and needs a reason. */
+    EINVOICE_LATE_ISSUE_REASON_REQUIRED("This invoice is issued after its delivery day; give the reason it is late",
+            400),
+    /**
+     * BE-09, Q-9: the provider does not adjust a replacement invoice (SePay: 422), and a return or a failed delivery is
+     * corrected by an adjustment (TT 91/2026 Điều 10 khoản 5 điểm c.1): the accountant does it outside the system and
+     * records it. An error on a replacement is still corrected by another replacement
+     * ({@link #EINVOICE_CORRECTION_FORM_FIXED}).
+     */
+    EINVOICE_REPLACEMENT_NOT_ADJUSTABLE("A replacement invoice cannot be adjusted through its provider; reduce it on "
+            + "the provider's portal and record the result", 409),
+    /**
+     * BE-54, Q-22 (BR-09): the provider's last known quota is zero, so nothing is sent; drafts stay DRAFT and the
+     * automatic issue resumes once invoices are bought.
+     */
+    EINVOICE_QUOTA_EXHAUSTED("The e-invoice plan has no invoices left; buy more on the provider's portal, then issue",
+            409),
+    /**
+     * BE-12, Q-4: a refund proposed at 0 while units are refundable - refused by policy - names its reason from the
+     * fixed list (CUSTOMER_DAMAGE, NOT_DEFECTIVE, OUT_OF_POLICY, OTHER).
+     */
+    RETURN_REFUSAL_REASON_REQUIRED("Give the reason nothing is refunded", 400),
+    /** BE-23, Q-11: goods are marked complete, or a return expires, only when no draft return receipt of it is open. */
+    RETURN_RECEIPT_DRAFT_OPEN("A return receipt of this return is still being counted; confirm or cancel it first", 409),
+    /**
+     * BE-22, Q-11: a return receipt takes only cartons of a SKU the return approved; other goods are kept in custody
+     * on the return request, not received into stock.
+     */
+    RETURN_CARTON_NOT_CLAIMED("This carton holds goods the return did not approve; record them in custody on the "
+            + "return request instead", 409),
+    /**
+     * Q-11 (audit round 3, RAD-3): goods kept in custody on a return leave only as the customer chose, and Sales have not
+     * recorded that choice yet.
+     */
+    RETURN_CUSTODY_CHOICE_REQUIRED("Sales have not recorded what the customer chose for these goods yet", 409),
+    /** BE-43, Q-18: loose units go no further than what the return approved and has not received yet. */
+    RETURN_LOOSE_EXCEEDS_APPROVED("More loose units than the return approved and has not received yet", 409),
+    /** BE-43, Q-18: loose units are recorded with a photo. */
+    RETURN_LOOSE_PHOTO_REQUIRED("Add a photo of the loose units", 400),
+    /**
+     * Q-18: a return receipt holding an opened carton or loose units is confirmed by a warehouse manager
+     * ({@code procurement-return-receipt-approvals:APPROVE}).
+     */
+    RETURN_RECEIPT_MANAGER_CONFIRMATION_REQUIRED("This receipt holds opened cartons or loose units; a warehouse "
+            + "manager confirms it", 403),
+    /** Q-18: such a receipt is confirmed by someone other than who counted it. */
+    RETURN_RECEIPT_SELF_CONFIRMATION("A return receipt is confirmed by someone other than who counted it", 409),
+    /**
+     * BE-18, Q-15: the portal decides per delivery - this one was already settled by a return; a further claim is
+     * Sales'.
+     */
+    RETURN_SHIPMENT_NOT_RETURNABLE("This delivery was already settled by a return; ask Sales to open a further claim",
+            409),
+
+    /**
+     * Contract e-signing: the one-time code a customer typed is wrong. {@code details.attemptsLeft} says how many tries
+     * the code has left (0: it is spent and a new one has to be asked for).
+     */
+    CONTRACT_OTP_INVALID("The confirmation code is not correct", 422),
+    /** There is no live code to check: none was asked for, it timed out, or its five tries are used up. */
+    CONTRACT_OTP_EXPIRED("The confirmation code has expired or can no longer be used", 422),
+    /**
+     * A signed file sent as the contract's signature was refused: not a PDF this can read, or digitally signed in a way
+     * that does not hold (the signature is broken, it does not cover the whole file, or it is over a different document
+     * than the one that was sent). {@code details.reason} names why, one of {@code SignedPdfInspector.Reasons}. A scan
+     * with no digital signature is never refused for that.
+     */
+    CONTRACT_SIGNED_FILE_REJECTED("The signed file cannot be accepted as the signed contract", 422),
 
     // ---- 429
     RATE_LIMITED("Too many requests", 429),
+    /**
+     * Contract e-signing: a new code was asked for too soon after the last, or too often in the last hour.
+     * {@code details.retryAfterSeconds} says when it will be answered.
+     */
+    CONTRACT_OTP_TOO_MANY("Too many confirmation codes were asked for this contract", 429),
+    /**
+     * Contract e-signing: wrong codes for this revision of the contract reached the lifetime cap
+     * ({@code ContractSignOtps.MAX_FAILED_TRIES}); no code is issued or checked until Sales extends the signing deadline
+     * or the contract is redrawn as a new revision. Not retryable: waiting does not lift it.
+     */
+    CONTRACT_OTP_LOCKED("Too many wrong confirmation codes were entered for this contract", 429),
+    /** ADR-0014: the per-user daily cap on assistant questions ({@code stockflow.assistant.daily-message-limit}). */
+    ASSISTANT_DAILY_LIMIT("You have asked the assistant as many questions as allowed today", 429),
+    /**
+     * ADR-0014: the model provider's own quota is used up — a daily quota, or a wait longer than
+     * a minute — for every model the assistant routes to ({@code stockflow.assistant.routing}).
+     * Not retryable: the same question meets the same refusal until the provider renews a quota,
+     * hours later. While one model still has a quota, a spent one is reported as
+     * {@code ASSISTANT_UNAVAILABLE}: asking again moves on to that model.
+     */
+    ASSISTANT_QUOTA_EXHAUSTED("The assistant has used up its model provider's quota; it answers "
+            + "again once the quota is renewed", 429),
 
     // ---- 5xx
     INTERNAL_ERROR("Internal server error", 500),
     /** A dependency we call failed. Separated from INTERNAL_ERROR so alerting can tell them apart. */
     EXTERNAL_SERVICE_ERROR("An upstream service is unavailable", 502),
     STORAGE_ERROR("File storage is unavailable", 503),
+    /**
+     * Contract e-signing: as many uploaded signed PDFs as the server checks at once are being checked
+     * ({@code SignedPdfInspector}); a PDF is parsed in memory, so the number at once is bounded. Retryable.
+     */
+    CONTRACT_INSPECTION_BUSY("Other signed files are being checked right now; try again in a moment", 503),
     /** No portal activation address is configured, so no invitation link can be built. */
     PORTAL_INVITATION_UNAVAILABLE("Portal invitations cannot be sent right now", 503),
     /** The company bank account customers transfer to is not configured for this deployment (SCRUM-193). */
@@ -1024,7 +1793,21 @@ public enum ErrorCode {
     SECRETS_UNAVAILABLE("Secrets cannot be saved right now", 503),
     /** The caller's permissions could not be looked up (ADR-0008). The token itself may be fine,
      *  which is why this is a 503 and not a 401 that would sign the user out. */
-    AUTHORIZATION_UNAVAILABLE("Permissions cannot be checked right now, please retry", 503);
+    AUTHORIZATION_UNAVAILABLE("Permissions cannot be checked right now, please retry", 503),
+    /**
+     * ADR-0014: the assistant's model provider could not be reached, timed out, or failed (a 5xx,
+     * a per-minute 429) after the adapter's own retries. Retryable.
+     */
+    ASSISTANT_UNAVAILABLE("The assistant cannot answer right now, please retry", 503),
+    /**
+     * ADR-0014: the model provider refused the key, the model name, the account or the request
+     * itself (400, 401, 402, 403, 404). Not retryable: nothing changes until an administrator
+     * fixes the configuration.
+     */
+    ASSISTANT_MISCONFIGURED("The assistant is not set up correctly; please tell an administrator",
+            503),
+    /** ADR-0014: the assistant is switched off, or has no credentials, in this deployment. Not retryable. */
+    ASSISTANT_DISABLED("The assistant is not available in this deployment", 503);
 
     private final String defaultMessage;
     private final int httpStatus;
@@ -1048,12 +1831,17 @@ public enum ErrorCode {
      * <p>Exposed so a client — or our own {@code RestClient} retry policy — can decide without
      * hard-coding a list of status codes. A 409 from an optimistic lock is worth retrying; a 409
      * from insufficient stock is not, because nothing about retrying makes stock appear.</p>
+     *
+     * <p>{@code ASSISTANT_QUOTA_EXHAUSTED} and {@code ASSISTANT_MISCONFIGURED} are absent on
+     * purpose, although one is a 429 and the other a 503: a spent quota comes back hours later and
+     * a refused key never does, so a client that retried would only spend the user's questions on
+     * the same refusal.</p>
      */
     public boolean isRetryable() {
         return switch (this) {
             case OPTIMISTIC_LOCK, LOCK_TIMEOUT, RATE_LIMITED,
                  EXTERNAL_SERVICE_ERROR, STORAGE_ERROR, IDEMPOTENT_REQUEST_IN_PROGRESS,
-                 AUTHORIZATION_UNAVAILABLE -> true;
+                 AUTHORIZATION_UNAVAILABLE, ASSISTANT_BUSY, ASSISTANT_UNAVAILABLE, CONTRACT_INSPECTION_BUSY -> true;
             default -> false;
         };
     }

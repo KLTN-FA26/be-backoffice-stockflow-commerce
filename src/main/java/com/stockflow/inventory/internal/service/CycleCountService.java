@@ -92,8 +92,8 @@ class CycleCountService implements CycleCounts {
     // ------------------------------------------------------------------ reads
 
     @Override
-    public PageResponse<CycleCountSummary> list(String status, UUID warehouse, boolean showExpected, int page,
-                                                int size) {
+    public PageResponse<CycleCountSummary> list(String status, UUID warehouse, UUID assignee, boolean showExpected,
+                                                int page, int size) {
         Pageable paging = Pages.of(page, size);
         CycleCountStatus wanted = parse(status);
         Set<UUID> scoped;
@@ -103,9 +103,9 @@ class CycleCountService implements CycleCounts {
         } else {
             scoped = WarehouseScope.restriction().map(allowed -> Set.copyOf(allowed.ids())).orElse(null);
         }
-        long total = counts.count(wanted, scoped);
+        long total = counts.count(wanted, scoped, assignee);
         List<CycleCountSummary> found = total == 0 ? List.of()
-                : counts.findHeaders(wanted, scoped, paging.getOffset(), paging.getPageSize()).stream()
+                : counts.findHeaders(wanted, scoped, assignee, paging.getOffset(), paging.getPageSize()).stream()
                         .map(header -> CycleCountViewMapper.summary(header, showExpected)).toList();
         return PageResponse.of(found, paging.getPageNumber(), paging.getPageSize(), total);
     }
@@ -237,8 +237,8 @@ class CycleCountService implements CycleCounts {
 
     @Override
     @Transactional
-    public CycleCountView count(UUID id, UUID lineId, boolean found, UUID actor, boolean mayDecide) {
-        return counting.count(id, lineId, found, actor, mayDecide);
+    public CycleCountView count(UUID id, UUID lineId, boolean found, String lpn, UUID actor, boolean mayDecide) {
+        return counting.count(id, lineId, found, lpn, actor, mayDecide);
     }
 
     @Override
@@ -316,7 +316,7 @@ class CycleCountService implements CycleCounts {
         }
         LocalDate day = BusinessCalendar.date(clock.instant());
         List<CountLineDraft> drafts = slots.stream()
-                .map(slot -> new CountLineDraft(slot, counts.bookQuantity(slot))).toList();
+                .map(slot -> new CountLineDraft(slot, counts.booked(slot))).toList();
         String text = "Recount of " + count.number() + (note == null || note.isBlank() ? "" : ": " + note.strip());
         counts.save(count);
         // Blind whatever the first count was: the counter must not be told what the doubted figure was.

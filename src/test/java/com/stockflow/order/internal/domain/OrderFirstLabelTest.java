@@ -68,25 +68,50 @@ class OrderFirstLabelTest {
     }
 
     @Test
-    @DisplayName("a labelled order is packed for good: requireNotPacked and every cancellation refuse it (ORDER_NOT_CANCELLABLE)")
-    void labelledOrderIsNotCancelled() {
+    @DisplayName("LC-HUY: a labelled order is still cancelled - the label locks nothing")
+    void labelledOrderIsStillCancelled() {
         Order order = picking();
         order.recordFirstLabel(NOW);
-        assertThat(order.packedForGood()).isTrue();
-        assertThat(code(catchThrowable(order::requireNotPacked))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
-        assertThat(code(catchThrowable(() -> order.cancel(CancellationReasonCode.CUSTOMER_REQUEST, null, null, STAFF,
-                NOW)))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
-        assertThat(order.status()).isEqualTo(OrderStatus.PICKING);
+        assertThat(order.packedForGood()).isFalse();
+        order.requireNotPacked();
+        order.cancel(CancellationReasonCode.CUSTOMER_REQUEST, null, null, STAFF, NOW);
+        assertThat(order.status()).isEqualTo(OrderStatus.CANCELLED);
     }
 
     @Test
-    @DisplayName("an order the repack station packed before the check station existed is locked too (packedAt)")
-    void packedByTheRepackStationIsLocked() {
+    @DisplayName("LC-HUY: a packed order not loaded yet is cancelled (PACKED -> CANCELLED)")
+    void packedOrderNotLoadedIsCancelled() {
         Order order = picking();
         order.markPacked(NOW, STAFF);
-        assertThat(order.firstLabeledAt()).isNull();
+        assertThat(order.status()).isEqualTo(OrderStatus.PACKED);
+        assertThat(order.packedForGood()).isFalse();
+        order.cancel(CancellationReasonCode.CUSTOMER_REQUEST, null, null, STAFF, NOW);
+        assertThat(order.status()).isEqualTo(OrderStatus.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("LC-HUY / LC-SAUXEP: from the first carton on a truck the order is not cancelled - ORDER_ALREADY_LOADING; "
+            + "recorded once, kept")
+    void orderOnATruckIsNotCancelled() {
+        Order order = picking();
+        order.markPacked(NOW, STAFF);
+        assertThat(order.recordLoadingStarted(NOW)).isTrue();
+        assertThat(order.recordLoadingStarted(NOW.plusSeconds(60))).isFalse();
+        assertThat(order.loadingStartedAt()).isEqualTo(NOW);
         assertThat(order.packedForGood()).isTrue();
-        assertThat(code(catchThrowable(order::requireNotPacked))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
+        assertThat(code(catchThrowable(order::requireNotPacked))).isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
+        assertThat(code(catchThrowable(() -> order.cancel(CancellationReasonCode.CUSTOMER_REQUEST, null, null, STAFF,
+                NOW)))).isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
+        assertThat(order.status()).isEqualTo(OrderStatus.PACKED);
+    }
+
+    @Test
+    @DisplayName("a cancelled order is not loaded: ORDER_CANCELLED, nothing recorded")
+    void cancelledOrderIsNotLoaded() {
+        Order order = picking();
+        order.cancel(CancellationReasonCode.OUT_OF_STOCK, null, null, STAFF, NOW);
+        assertThat(code(catchThrowable(() -> order.recordLoadingStarted(NOW)))).isEqualTo(ErrorCode.ORDER_CANCELLED);
+        assertThat(order.loadingStartedAt()).isNull();
     }
 
     @Test
@@ -104,7 +129,11 @@ class OrderFirstLabelTest {
     void heldOrderIsNotLabelled() {
         Order order = picking();
         order.putOnHold(com.stockflow.order.api.HoldReason.ADDRESS, "street number missing", STAFF, NOW);
-        assertThat(code(catchThrowable(() -> order.recordFirstLabel(NOW)))).isEqualTo(ErrorCode.PACK_STATE_CONFLICT);
+        var refusal = catchThrowable(() -> order.recordFirstLabel(NOW));
+        assertThat(code(refusal)).isEqualTo(ErrorCode.PACK_ORDER_ON_HOLD);
+        // WF4-K2: the refusal names the reason, for the station to say why and who unblocks it
+        assertThat(((com.stockflow.common.error.BusinessException) refusal).details()).containsEntry("holdReason",
+                "ADDRESS");
         assertThat(order.firstLabeledAt()).isNull();
         assertThat(order.packedForGood()).isFalse();
 
@@ -133,12 +162,46 @@ class OrderFirstLabelTest {
     }
 
     @Test
-    @DisplayName("rehydration restores the lock without recording it again")
+    @DisplayName("RTM-RTDCANCEL: a packed order whose shipment was cancelled before dispatch has its replacement cartons "
+            + "labelled: locked by its first label already, it answers false and keeps the first time")
+    void packedOrderLabelsItsReplacements() {
+        Order order = picking();
+        order.recordFirstLabel(NOW);
+        order.markPacked(NOW.plusSeconds(60), STAFF);
+        assertThat(order.status()).isEqualTo(OrderStatus.PACKED);
+        assertThat(order.recordFirstLabel(NOW.plusSeconds(600))).isFalse();
+        assertThat(order.firstLabeledAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    @DisplayName("RTM-RTDCANCEL (QA case 13): a labelled order held for stock (INVENTORY) has its replacements labelled - "
+            + "false, nothing recorded; held for anything else it is still refused")
+    void heldForStockLabelsItsReplacements() {
+        Order stock = picking();
+        stock.recordFirstLabel(NOW);
+        stock.markPacked(NOW.plusSeconds(60), STAFF);
+        stock.putOnHold(com.stockflow.order.api.HoldReason.INVENTORY, "shipment cancelled", STAFF, NOW.plusSeconds(90));
+        assertThat(stock.recordFirstLabel(NOW.plusSeconds(600))).isFalse();
+        assertThat(stock.firstLabeledAt()).isEqualTo(NOW);
+
+        Order other = picking();
+        other.recordFirstLabel(NOW);
+        other.putOnHold(com.stockflow.order.api.HoldReason.OTHER, "checking", STAFF, NOW.plusSeconds(90));
+        assertThat(code(catchThrowable(() -> other.recordFirstLabel(NOW.plusSeconds(600)))))
+                .isEqualTo(ErrorCode.PACK_ORDER_ON_HOLD);
+    }
+
+    @Test
+    @DisplayName("rehydration restores the first label (history) and the loading lock without recording them again")
     void rehydration() {
         Order order = picking();
         order.restoreFirstLabeled(NOW.minusSeconds(60));
         assertThat(order.firstLabeledAt()).isEqualTo(NOW.minusSeconds(60));
         assertThat(order.recordFirstLabel(NOW)).isFalse();
+        assertThat(order.packedForGood()).as("a label locks nothing").isFalse();
+        order.restoreLoadingStarted(NOW.minusSeconds(30));
+        assertThat(order.recordLoadingStarted(NOW)).isFalse();
+        assertThat(order.loadingStartedAt()).isEqualTo(NOW.minusSeconds(30));
         assertThat(order.packedForGood()).isTrue();
     }
 

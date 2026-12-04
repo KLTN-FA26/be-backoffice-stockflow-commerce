@@ -32,6 +32,13 @@ public interface DesignSnapshotJpaRepository extends BaseJpaRepository<DesignSna
     List<SnapshotOf> snapshotsOf(@Param("draftIds") Collection<UUID> draftIds);
 
     /**
+     * Every snapshot of {@code draftIds}' designs, approved or not: each may have been issued a customer SKU, and a
+     * question about the SKUs a design ever had (a quote naming it, DESIGN_ON_LIVE_QUOTE) must see all of them.
+     */
+    @Query("select s.draftId as draftId, s.id as id from DesignSnapshotJpaEntity s where s.draftId in :draftIds")
+    List<SnapshotOf> allSnapshotsOf(@Param("draftIds") Collection<UUID> draftIds);
+
+    /**
      * The customer-confirmed snapshots of one customer (the same eligibility {@code DesignService.verifySnapshot}
      * applies: confirmed by the owner, with a primary artifact), newest first.
      */

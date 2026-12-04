@@ -52,10 +52,12 @@ class OrderServiceImplLifecycleTest {
     private final OrderHoldJpaRepository holds = mock(OrderHoldJpaRepository.class);
     private final CancellationRequestRepository requests = mock(CancellationRequestRepository.class);
     private final PaymentService paymentService = mock(PaymentService.class);
+    private final com.stockflow.order.internal.repository.OrderRemainderClosureJpaRepository closures =
+            mock(com.stockflow.order.internal.repository.OrderRemainderClosureJpaRepository.class);
     private final OrderServiceImpl service = new OrderServiceImpl(repository, mock(OrderSearchRepository.class),
             inventory, events, Clock.fixed(NOW, ZoneOffset.UTC), mock(DesignService.class), holds,
             mock(CustomerService.class),
-            requests, paymentService, org.mockito.Mockito.mock(com.stockflow.product.api.CustomerSkus.class), org.mockito.Mockito.mock(com.stockflow.order.internal.domain.SalesContractRepository.class), org.mockito.Mockito.mock(com.stockflow.order.internal.service.DeliveryBatchService.class), org.mockito.Mockito.mock(com.stockflow.order.internal.domain.DeliveryBatchRecords.class), org.mockito.Mockito.mock(com.stockflow.order.internal.domain.DeliveryFailureCases.class));
+            requests, paymentService, org.mockito.Mockito.mock(com.stockflow.product.api.CustomerSkus.class), org.mockito.Mockito.mock(com.stockflow.order.internal.domain.SalesContractRepository.class), org.mockito.Mockito.mock(com.stockflow.order.internal.service.DeliveryBatchService.class), org.mockito.Mockito.mock(com.stockflow.order.internal.domain.DeliveryBatchRecords.class), org.mockito.Mockito.mock(com.stockflow.order.internal.domain.DeliveryFailureCases.class), org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class), closures);
 
     {
         // Without installments an order owes nothing in the system (4B-10).
@@ -184,13 +186,13 @@ class OrderServiceImplLifecycleTest {
         assertThat(row.getValue().getRaisedBy()).isEqualTo(STAFF);
         assertThat(row.getValue().getRaisedAt()).isEqualTo(NOW);
 
-        when(holds.findFirstByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(order.id().value()))
+        when(holds.findFirstByOrderIdAndResolvedAtIsNullAndSuspendedAtIsNullOrderByRaisedAtDesc(order.id().value()))
                 .thenReturn(Optional.of(row.getValue()));
         OrderSummary resolved = service.resolveHold(order.id().value(), "  replaced  ", STAFF);
 
         assertThat(resolved.status()).isEqualTo(OrderStatus.READY_TO_FULFILL);
         assertThat(row.getValue().getResolvedAt()).isEqualTo(NOW);
-        verify(holds, org.mockito.Mockito.times(2)).save(row.getValue());
+        verify(holds).saveAndFlush(row.getValue());
     }
 
     @Test
@@ -215,8 +217,8 @@ class OrderServiceImplLifecycleTest {
     }
 
     @Test
-    @DisplayName("a package completed closes a pending cancellation request: it can no longer be decided")
-    void packedClosesThePendingRequest() {
+    @DisplayName("LC-HUY: a package completed leaves a pending cancellation request open - a packed order no truck has loaded is still cancelled")
+    void packedLeavesThePendingRequestOpen() {
         Order order = loaded(OrderFixtures.released());
         CancellationRequest pending = CancellationRequest.open(order.id().value(), UUID.randomUUID(),
                 CancellationReasonCode.CUSTOMER_REQUEST, null, NOW);
@@ -225,25 +227,49 @@ class OrderServiceImplLifecycleTest {
         service.recordPacked(order.id().value());
 
         assertThat(order.packedAt()).isEqualTo(NOW);
-        verify(requests).save(pending);
-        assertThat(pending.decisionNote()).contains("can no longer be cancelled");
+        verify(requests, never()).save(any());
+        assertThat(pending.decisionNote()).isNull();
     }
 
     @Test
-    @DisplayName("the first label locks the order once and closes a pending cancellation request as EXPIRED (4C-6, 08 BR-04)")
-    void theFirstLabelLocksTheOrderAndClosesThePendingRequest() {
+    @DisplayName("LC-KHOP-0212: the first label no longer locks the order nor closes a pending cancellation request")
+    void theFirstLabelDoesNotLockTheOrder() {
         Order order = loaded(OrderFixtures.released());
         CancellationRequest pending = CancellationRequest.open(order.id().value(), UUID.randomUUID(),
                 CancellationReasonCode.CUSTOMER_REQUEST, null, NOW);
         when(requests.findPending(order.id().value())).thenReturn(Optional.of(pending));
 
         service.recordFirstLabel(order.id().value());
-        service.recordFirstLabel(order.id().value());
 
-        assertThat(order.firstLabeledAt()).isEqualTo(NOW);
-        verify(repository, org.mockito.Mockito.times(1)).save(order);
+        verify(requests, never()).save(any());
+        assertThat(pending.decisionNote()).isNull();
+    }
+
+    @Test
+    @DisplayName("LC-HUY: the first carton on a truck closes a pending cancellation request: it can no longer be decided")
+    void loadingStartedClosesThePendingRequest() {
+        Order order = loaded(OrderFixtures.released());
+        order.markPacked(NOW, OrderFixtures.STAFF);
+        CancellationRequest pending = CancellationRequest.open(order.id().value(), UUID.randomUUID(),
+                CancellationReasonCode.CUSTOMER_REQUEST, null, NOW);
+        when(requests.findPending(order.id().value())).thenReturn(Optional.of(pending));
+
+        service.recordLoadingStarted(order.id().value());
+        service.recordLoadingStarted(order.id().value());
+
+        assertThat(order.loadingStartedAt()).isEqualTo(NOW);
         verify(requests, org.mockito.Mockito.times(1)).save(pending);
-        assertThat(pending.decisionNote()).contains("labelled").contains("can no longer be cancelled");
+        assertThat(pending.decisionNote()).contains("on a truck").contains("can no longer be cancelled");
+        // CHAT-HOP-DONG D11.1 (F13): the expiry is said, once, for whoever follows the request (the chat's card).
+        org.mockito.ArgumentCaptor<Object> said = org.mockito.ArgumentCaptor.forClass(Object.class);
+        verify(events, org.mockito.Mockito.atLeastOnce()).publish(said.capture());
+        assertThat(said.getAllValues()).filteredOn(com.stockflow.contracts.OrderCancellationRequestDecided.class::isInstance)
+                .singleElement().satisfies(event -> {
+                    var decided = (com.stockflow.contracts.OrderCancellationRequestDecided) event;
+                    assertThat(decided.requestId()).isEqualTo(pending.id());
+                    assertThat(decided.outcome()).isEqualTo("EXPIRED");
+                    assertThat(decided.customerId()).isEqualTo(order.customerId());
+                });
     }
 
     @Test
@@ -279,6 +305,28 @@ class OrderServiceImplLifecycleTest {
                 .containsExactly(0, 5);
         lidHolds.forEach(hold -> verify(inventory).release(hold, "ORDER_CANCELLED"));
         assertThat(lids(order)).isNotNull();
+        // WF4-CLOSE-HIST-SCHEMA: the closure is one row of its own, with the reason, the note, who and when.
+        ArgumentCaptor<com.stockflow.order.internal.entity.OrderRemainderClosureJpaEntity> row =
+                ArgumentCaptor.forClass(com.stockflow.order.internal.entity.OrderRemainderClosureJpaEntity.class);
+        verify(closures).save(row.capture());
+        assertThat(row.getValue().getOrderId()).isEqualTo(order.id().value());
+        assertThat(row.getValue().getClosureId()).isEqualTo(order.lastClosureId());
+        assertThat(row.getValue().getReasonCode()).isEqualTo("OUT_OF_STOCK");
+        assertThat(row.getValue().getNote()).isEqualTo("no lids");
+        assertThat(row.getValue().getClosedBy()).isEqualTo(STAFF);
+        assertThat(row.getValue().getClosedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    @DisplayName("the order's closures are read oldest first as the API's entries, reason code and note kept")
+    void remainderClosuresAreRead() {
+        UUID orderId = UUID.randomUUID();
+        when(closures.findByOrderIdOrderByClosedAtAscIdAsc(orderId)).thenReturn(List.of(
+                new com.stockflow.order.internal.entity.OrderRemainderClosureJpaEntity(UUID.randomUUID(), orderId,
+                        UUID.randomUUID(), "OTHER", "  customer moved  ", STAFF, NOW)));
+
+        assertThat(service.remainderClosures(orderId)).containsExactly(new com.stockflow.order.api.RemainderClosure(
+                CancellationReasonCode.OTHER, "customer moved", STAFF, NOW));
     }
 
     @Test
@@ -290,6 +338,7 @@ class OrderServiceImplLifecycleTest {
                 CancellationReasonCode.OUT_OF_STOCK, null, STAFF)).isInstanceOf(
                 com.stockflow.order.internal.domain.InvalidOrderTransitionException.class);
         verify(inventory, never()).release(any(), anyString());
+        verify(closures, never()).save(any());
     }
 
     @Test

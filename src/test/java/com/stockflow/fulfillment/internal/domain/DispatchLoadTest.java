@@ -32,10 +32,13 @@ class DispatchLoadTest {
                 UUID.randomUUID());
     }
 
-    /** A plan's vehicle booked with no plate, its waybill number recorded, and being loaded. */
+    /** The driver every vehicle below is booked with. */
+    private static final String DRIVER = "Le Van Lai";
+
+    /** A plan's vehicle booked with its plate, waybill number and driver recorded, and being loaded. */
     private static DispatchLoad loading() {
         DispatchLoad load = vehicle();
-        load.book(GHN, null, null, null, "WB-0001", DISPATCHER, NOW);
+        load.book(GHN, "51C-123.45", DRIVER, null, "WB-0001", DISPATCHER, NOW);
         load.startLoading(DISPATCHER, NOW);
         return load;
     }
@@ -63,8 +66,8 @@ class DispatchLoadTest {
         return ((BusinessException) thrown).errorCode();
     }
 
-    private static final DispatchLoad.Handover SIGNED = new DispatchLoad.Handover("Nguyen Van Tai", "51C-123.45",
-            null, "MF-0001", true, null);
+    /** The handover as the warehouse confirms it now: documents ticked, nobody signs in the system. */
+    private static final DispatchLoad.Handover SIGNED = new DispatchLoad.Handover(null);
 
     @Test
     @DisplayName("a plan's vehicle is created PLANNED; a shipment of another warehouse, load or status is refused; the "
@@ -130,27 +133,6 @@ class DispatchLoadTest {
     }
 
     @Test
-    @DisplayName("3-5: a carrier's driver goes on a booked or loading vehicle and comes off it; once the vehicle left "
-            + "only the same driver changes nothing; with no vehicle booked, a driver is not expected")
-    void theCarriersDriver() {
-        DispatchLoad load = vehicle();
-        assertThat(code(() -> load.carrierAssignedDriver("Tài", "0900"))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
-        assertThat(code(load::carrierReleasedDriver)).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
-        load.book(GHN, null, null, null, "AHA-1", DISPATCHER, NOW);
-        assertThat(load.carrierReleasedDriver()).isFalse();
-        assertThat(load.carrierAssignedDriver(" Tài ", "0900")).isTrue();
-        assertThat(load.snapshot().driverName()).isEqualTo("Tài");
-        assertThat(load.carrierAssignedDriver("Tài", "0900")).isFalse();
-        assertThat(load.carrierReleasedDriver()).isTrue();
-        assertThat(load.snapshot().driverName()).isNull();
-        assertThat(load.snapshot().driverPhone()).isNull();
-        assertThat(load.snapshot().waybillNo()).isEqualTo("AHA-1");
-
-        DispatchLoad left = loading();
-        assertThat(left.carrierAssignedDriver("Hùng", "0911")).isTrue();
-    }
-
-    @Test
     @DisplayName("waybill number (09 §4.4, BR-23, BR-24): booked with it or recorded after, kept while the carrier stays, "
             + "gone with the booking, required to leave, corrected after leaving only with a reason")
     void theWaybillNumber() {
@@ -159,11 +141,19 @@ class DispatchLoadTest {
                 .isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
         assertThat(load.book(GHN, "51C-1", null, null, " WB-1 ", DISPATCHER, NOW)).isTrue();
         assertThat(load.waybillNo()).isEqualTo("WB-1");
-        // Booked again with the same carrier and no number: kept; with another carrier: a number is one carrier's.
+        // Booked again with the same carrier and no number: kept. Another carrier only through a cancelled booking
+        // (09 BR-16), which takes the number with it: a number is one carrier's.
         assertThat(load.book(GHN, "51C-2", null, null, DISPATCHER, NOW)).isTrue();
         assertThat(load.waybillNo()).isEqualTo("WB-1");
-        assertThat(load.book(UUID.randomUUID(), "51C-2", null, null, DISPATCHER, NOW)).isTrue();
+        UUID other = UUID.randomUUID();
+        assertThat(code(() -> load.book(other, "51C-2", null, null, DISPATCHER, NOW)))
+                .isEqualTo(ErrorCode.LOAD_CARRIER_CHANGE_NEEDS_CANCEL);
+        assertThat(load.carrierId()).isEqualTo(GHN);
+        assertThat(load.waybillNo()).isEqualTo("WB-1");
+        assertThat(load.cancelBooking("the truck is not coming", DISPATCHER, NOW)).isTrue();
+        assertThat(load.book(other, "51C-2", null, null, DISPATCHER, NOW)).isTrue();
         assertThat(load.waybillNo()).isNull();
+        assertThat(load.cancelBooking("back to the first carrier", DISPATCHER, NOW)).isTrue();
         assertThat(load.book(GHN, "51C-2", null, null, DISPATCHER, NOW)).isTrue();
         assertThat(load.recordWaybill("WB-2", null, "Tài", "0900", null)).isTrue();
         assertThat(load.snapshot().waybillNo()).isEqualTo("WB-2");
@@ -182,13 +172,13 @@ class DispatchLoadTest {
         UUID s1 = UUID.randomUUID();
         UUID parcel = UUID.randomUUID();
         noNumber.addShipment(ftl(s1, null), DISPATCHER, NOW);
-        noNumber.book(GHN, "51C-1", null, null, DISPATCHER, NOW);
+        noNumber.book(GHN, "51C-1", DRIVER, null, DISPATCHER, NOW);
         noNumber.startLoading(DISPATCHER, NOW);
         noNumber.scan(UUID.randomUUID(), placed(parcel, ftl(s1, null), HERE), DISPATCHER, NOW);
-        assertThat(code(() -> noNumber.handOver(SIGNED, Map.of(s1, Set.of(parcel)), Map.of(), DISPATCHER, NOW)))
+        assertThat(code(() -> noNumber.handOver(SIGNED, Map.of(s1, Set.of(parcel)), DISPATCHER, NOW)))
                 .isEqualTo(ErrorCode.LOAD_WAYBILL_MISSING);
         assertThat(noNumber.recordWaybill("WB-9", null, null, null, null)).isTrue();
-        assertThat(noNumber.handOver(SIGNED, Map.of(s1, Set.of(parcel)), Map.of(), DISPATCHER, NOW)).containsExactly(s1);
+        assertThat(noNumber.handOver(SIGNED, Map.of(s1, Set.of(parcel)), DISPATCHER, NOW)).containsExactly(s1);
 
         // After the vehicle left: a correction says why, and changes the number only - the plate and driver are on
         // the signed manifest.
@@ -205,49 +195,117 @@ class DispatchLoadTest {
     }
 
     @Test
-    @DisplayName("handover: unsigned 400, nothing on it LOAD_EMPTY, a parcel left behind LOAD_NOT_FULLY_LOADED naming "
-            + "it, no plate refused; a shipment withdrawn from the manifest lets the rest go; again: nothing changes")
-    void theSignature() {
+    @DisplayName("WF4-DRIVER: a load with no driver name is not handed over (LOAD_DRIVER_MISSING); typed, the driver "
+            + "lets it go")
+    void noDriverNoHandover() {
+        DispatchLoad load = vehicle();
+        UUID s1 = UUID.randomUUID();
+        UUID parcel = UUID.randomUUID();
+        load.addShipment(ftl(s1, null), DISPATCHER, NOW);
+        load.book(GHN, "51C-1", null, null, "WB-1", DISPATCHER, NOW);
+        load.startLoading(DISPATCHER, NOW);
+        load.scan(UUID.randomUUID(), placed(parcel, ftl(s1, null), HERE), DISPATCHER, NOW);
+        Map<UUID, Set<UUID>> parcels = Map.of(s1, Set.of(parcel));
+
+        assertThat(code(() -> load.handOver(SIGNED, parcels, DISPATCHER, NOW)))
+                .isEqualTo(ErrorCode.LOAD_DRIVER_MISSING);
+        assertThat(load.status()).isEqualTo(LoadStatus.LOADING);
+        assertThat(load.snapshot().driverName()).isNull();
+
+        assertThat(load.recordDriver(" Tài xế Hùng ", null)).isTrue();
+        assertThat(load.handOver(SIGNED, parcels, DISPATCHER, NOW)).containsExactly(s1);
+        assertThat(load.snapshot().driverName()).isEqualTo("Tài xế Hùng");
+    }
+
+    @Test
+    @DisplayName("WF4-DRIVER: the driver is typed on a booked or loading vehicle (name required, phone kept when left "
+            + "out, same values: no change, the waybill number untouched); with no vehicle booked, cancelled or once "
+            + "it left, it is refused")
+    void theDriverByHand() {
+        DispatchLoad load = vehicle();
+        assertThat(code(() -> load.recordDriver("Tài", null))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
+
+        load.book(GHN, null, null, null, "AHA-1", DISPATCHER, NOW);
+        assertThat(code(() -> load.recordDriver(" ", "0900"))).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(code(() -> load.recordDriver(null, "0900"))).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(load.recordDriver(" Tài ", "0900")).isTrue();
+        assertThat(load.recordDriver("Tài", "0900")).isFalse();
+        assertThat(load.recordDriver("Tài", null)).isFalse();
+        assertThat(load.recordDriver("Hùng", null)).isTrue();
+        assertThat(load.snapshot().driverName()).isEqualTo("Hùng");
+        assertThat(load.snapshot().driverPhone()).isEqualTo("0900");
+        assertThat(load.snapshot().waybillNo()).isEqualTo("AHA-1");
+
+        load.startLoading(DISPATCHER, NOW);
+        assertThat(load.recordDriver("Tài", null)).isTrue();
+
+        DispatchLoad cancelled = vehicle();
+        cancelled.cancel("Plan reopened", DISPATCHER, NOW);
+        assertThat(code(() -> cancelled.recordDriver("Tài", null))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
+
+        // Once the vehicle left, the driver is on its signed manifest.
+        DispatchLoad left = vehicle();
+        UUID s1 = UUID.randomUUID();
+        UUID parcel = UUID.randomUUID();
+        left.addShipment(ftl(s1, null), DISPATCHER, NOW);
+        left.book(GHN, "51C-1", "Tài", null, "WB-1", DISPATCHER, NOW);
+        left.startLoading(DISPATCHER, NOW);
+        left.scan(UUID.randomUUID(), placed(parcel, ftl(s1, null), HERE), DISPATCHER, NOW);
+        left.handOver(SIGNED, Map.of(s1, Set.of(parcel)), DISPATCHER, NOW);
+        assertThat(code(() -> left.recordDriver("Hùng", null))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
+        assertThat(left.snapshot().driverName()).isEqualTo("Tài");
+    }
+
+    @Test
+    @DisplayName("handover: nothing on it LOAD_EMPTY, no plate LOAD_PLATE_MISSING, a shipment with no parcel placed on "
+            + "the vehicle PACKAGE_NOT_READY; nobody scanned anything and nothing is signed in the system; a shipment "
+            + "withdrawn from the manifest lets the rest go; package_count is the parcels placed; again: nothing changes")
+    void theHandover() {
         DispatchLoad empty = loading();
-        assertThat(code(() -> empty.handOver(SIGNED, Map.of(), Map.of(), DISPATCHER, NOW)))
-                .isEqualTo(ErrorCode.LOAD_EMPTY);
+        assertThat(code(() -> empty.handOver(SIGNED, Map.of(), DISPATCHER, NOW))).isEqualTo(ErrorCode.LOAD_EMPTY);
+
+        DispatchLoad noPlate = vehicle();
+        UUID only = UUID.randomUUID();
+        noPlate.addShipment(ready(only), DISPATCHER, NOW);
+        noPlate.book(GHN, null, DRIVER, null, "WB-0001", DISPATCHER, NOW);
+        noPlate.startLoading(DISPATCHER, NOW);
+        assertThat(code(() -> noPlate.handOver(SIGNED, Map.of(only, Set.of(UUID.randomUUID())), DISPATCHER, NOW)))
+                .isEqualTo(ErrorCode.LOAD_PLATE_MISSING);
+        assertThat(noPlate.status()).isEqualTo(LoadStatus.LOADING);
 
         DispatchLoad load = loading();
         UUID s1 = UUID.randomUUID();
         UUID s2 = UUID.randomUUID();
         UUID p1 = UUID.randomUUID();
         UUID p2 = UUID.randomUUID();
-        UUID p3 = UUID.randomUUID();
         load.addShipment(ready(s1), DISPATCHER, NOW);
         load.addShipment(ready(s2), DISPATCHER, NOW);
-        load.scan(UUID.randomUUID(), sealed(p1, ready(s1)), DISPATCHER, NOW);
-        load.scan(UUID.randomUUID(), sealed(p2, ready(s1)), DISPATCHER, NOW);
-        load.scan(UUID.randomUUID(), sealed(p3, ready(s2)), DISPATCHER, NOW);
-        load.unscan(p3, DISPATCHER, NOW);
-        Map<UUID, Set<UUID>> parcels = Map.of(s1, Set.of(p1, p2), s2, Set.of(p3));
-        Map<UUID, String> labels = Map.of(p1, "PKG-A-1", p2, "PKG-A-2", p3, "PKG-B-1");
+        assertThat(load.activeParcels()).as("nothing was scanned").isEmpty();
 
-        assertThat(code(() -> load.handOver(new DispatchLoad.Handover("Tai", "51C", null, null, false, null),
-                parcels, labels, DISPATCHER, NOW))).isEqualTo(ErrorCode.HANDOVER_NOT_SIGNED);
-        Throwable missing = catchThrowable(() -> load.handOver(SIGNED, parcels, labels, DISPATCHER, NOW));
-        assertThat(((BusinessException) missing).errorCode()).isEqualTo(ErrorCode.LOAD_NOT_FULLY_LOADED);
-        assertThat(missing.getMessage()).contains("PKG-B-1").doesNotContain("PKG-A-1");
-        assertThat(code(() -> load.handOver(new DispatchLoad.Handover("Tai", null, null, null, true, null), parcels,
-                labels, DISPATCHER, NOW))).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        Throwable none = catchThrowable(() -> load.handOver(SIGNED, Map.of(s1, Set.of(p1, p2)), DISPATCHER, NOW));
+        assertThat(((BusinessException) none).errorCode()).as("s2 has no parcel placed on this vehicle")
+                .isEqualTo(ErrorCode.PACKAGE_NOT_READY);
+        assertThat(load.status()).isEqualTo(LoadStatus.LOADING);
 
-        // s2's parcel is off the vehicle already, so withdrawing it leaves nothing to unload.
+        // s2 leaves the manifest (its order was cancelled): nothing was on board, so nothing is to unload.
         assertThat(load.withdrawShipment(s2, "The order was cancelled", NOW)).isTrue();
         assertThat(load.pendingUnloads()).isEmpty();
-        assertThat(load.handOver(SIGNED, parcels, labels, DISPATCHER, NOW)).containsExactly(s1);
+        Map<UUID, Set<UUID>> parcels = Map.of(s1, Set.of(p1, p2));
+        assertThat(load.handOver(new DispatchLoad.Handover("  all ticked "), parcels, DISPATCHER, NOW))
+                .containsExactly(s1);
         assertThat(load.status()).isEqualTo(LoadStatus.DISPATCHED);
-        assertThat(load.handOver(SIGNED, parcels, labels, DISPATCHER, NOW)).isEmpty();
-        assertThat(code(() -> load.scan(UUID.randomUUID(), sealed(p3, ready(s2)), DISPATCHER, NOW)))
+        assertThat(load.snapshot().handoverNote()).isEqualTo("all ticked");
+        assertThat(load.snapshot().carrierRepresentative()).as("nobody signs for the carrier").isNull();
+        assertThat(load.snapshot().signatureRef()).isNull();
+        assertThat(load.snapshot().parcelCount()).as("package_count: the parcels the plan placed").isEqualTo(2);
+        assertThat(load.activeParcels()).isEmpty();
+        assertThat(load.handOver(SIGNED, parcels, DISPATCHER, NOW)).isEmpty();
+        assertThat(code(() -> load.scan(UUID.randomUUID(), sealed(p2, ready(s2)), DISPATCHER, NOW)))
                 .isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
         assertThat(code(() -> load.cancel("too late", DISPATCHER, NOW))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
         DispatchLoad.Snapshot s = load.snapshot();
-        assertThat(s.carrierRepresentative()).isEqualTo("Nguyen Van Tai");
+        assertThat(s.driverName()).isEqualTo(DRIVER);
         assertThat(s.vehiclePlate()).isEqualTo("51C-123.45");
-        assertThat(s.signatureRef()).isEqualTo("MF-0001");
         assertThat(s.dispatchedBy()).isEqualTo(DISPATCHER);
     }
 
@@ -287,7 +345,7 @@ class DispatchLoadTest {
     }
 
     @Test
-    @DisplayName("PLANNED -> booked (again: replaced; same: no-op) -> booking cancelled with a reason back to PLANNED "
+    @DisplayName("PLANNED -> booked (again, same carrier: replaced; same: no-op; another carrier: refused) -> booking cancelled with a reason back to PLANNED "
             + "-> booked -> LOADING; loading before booking, booking or cancelling the booking once loading are "
             + "INVALID_LOAD_TRANSITION")
     void bookingAndLoading() {
@@ -299,8 +357,11 @@ class DispatchLoadTest {
         assertThat(load.book(ghn, "51C-1", "Tai", null, DISPATCHER, NOW)).isTrue();
         assertThat(load.status()).isEqualTo(LoadStatus.VEHICLE_BOOKED);
         assertThat(load.book(ghn, "51C-1", "Tai", null, DISPATCHER, NOW)).isFalse();
-        assertThat(load.book(ghtk, "51C-2", null, null, DISPATCHER, NOW)).isTrue();
-        assertThat(load.carrierId()).isEqualTo(ghtk);
+        // 09 BR-16: the carrier changes only through a cancelled booking; the same carrier's details are replaced.
+        assertThat(code(() -> load.book(ghtk, "51C-2", null, null, DISPATCHER, NOW)))
+                .isEqualTo(ErrorCode.LOAD_CARRIER_CHANGE_NEEDS_CANCEL);
+        assertThat(load.book(ghn, "51C-2", null, null, DISPATCHER, NOW)).isTrue();
+        assertThat(load.carrierId()).isEqualTo(ghn);
         assertThat(code(() -> load.cancelBooking(" ", DISPATCHER, NOW))).isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(load.cancelBooking("carrier has no truck", DISPATCHER, NOW)).isTrue();
         DispatchLoad.Snapshot cancelled = load.snapshot();
@@ -331,7 +392,7 @@ class DispatchLoadTest {
         assertThat(load.addShipment(shipment, DISPATCHER, NOW)).isTrue();
         assertThat(code(() -> load.addShipment(ftl(UUID.randomUUID(), "LD-OTHER"), DISPATCHER, NOW)))
                 .isEqualTo(ErrorCode.SHIPMENT_ON_ANOTHER_LOAD);
-        load.book(GHN, "51C-1", null, null, "WB-0001", DISPATCHER, NOW);
+        load.book(GHN, "51C-1", DRIVER, null, "WB-0001", DISPATCHER, NOW);
         load.startLoading(DISPATCHER, NOW);
         UUID mine = UUID.randomUUID();
         UUID theirs = UUID.randomUUID();
@@ -341,12 +402,15 @@ class DispatchLoadTest {
         assertThat(wrong.getMessage()).contains("vehicle 2").contains("LD-20261022-0002");
         assertThat(((BusinessException) wrong).fieldErrors()).extracting(f -> f.field() + "=" + f.message())
                 .contains("vehicleSeq=2", "loadCode=LD-20261022-0002");
+        assertThat(((BusinessException) wrong).details()).containsEntry("planCode", "LP-1")
+                .containsEntry("vehicleSeq", 2).containsEntry("loadCode", "LD-20261022-0002")
+                .containsEntry("packageStatus", "SEALED");
         assertThat(code(() -> load.scan(UUID.randomUUID(), placed(theirs, shipment,
                 new DispatchLoad.Placement(false, null, null, null)), DISPATCHER, NOW)))
                 .isEqualTo(ErrorCode.PACKAGE_NOT_IN_LOAD);
         assertThat(load.scan(UUID.randomUUID(), placed(mine, shipment, HERE), DISPATCHER, NOW)).isTrue();
         // Only this vehicle's parcels are expected; the shipment's parcel on vehicle 2 is not.
-        assertThat(load.handOver(SIGNED, Map.of(s1, Set.of(mine)), Map.of(mine, "PKG-1"), DISPATCHER, NOW))
+        assertThat(load.handOver(SIGNED, Map.of(s1, Set.of(mine)), DISPATCHER, NOW))
                 .containsExactly(s1);
     }
 
@@ -361,7 +425,7 @@ class DispatchLoadTest {
         load.addShipment(ftl(doomed, null), DISPATCHER, NOW);
         load.addShipment(ftl(kept, null), DISPATCHER, NOW);
         assertThat(load.withdrawShipment(UUID.randomUUID(), "x", NOW)).isFalse();
-        load.book(UUID.randomUUID(), "51C-1", null, null, "WB-0001", DISPATCHER, NOW);
+        load.book(UUID.randomUUID(), "51C-1", DRIVER, null, "WB-0001", DISPATCHER, NOW);
         load.startLoading(DISPATCHER, NOW);
         UUID onBoard = UUID.randomUUID();
         UUID keptParcel = UUID.randomUUID();
@@ -376,13 +440,13 @@ class DispatchLoadTest {
             assertThat(u.reason()).isEqualTo("The order was cancelled");
         });
         Map<UUID, Set<UUID>> parcels = Map.of(kept, Set.of(keptParcel));
-        Throwable pending = catchThrowable(() -> load.handOver(SIGNED, parcels, Map.of(), DISPATCHER, NOW));
+        Throwable pending = catchThrowable(() -> load.handOver(SIGNED, parcels, DISPATCHER, NOW));
         assertThat(((BusinessException) pending).errorCode()).isEqualTo(ErrorCode.LOAD_UNLOAD_PENDING);
         assertThat(code(() -> load.confirmUnload(keptParcel, "PKG-K", DISPATCHER, NOW)))
                 .isEqualTo(ErrorCode.PACKAGE_NOT_IN_LOAD);
         assertThat(load.confirmUnload(onBoard, "PKG-D", DISPATCHER, NOW)).isTrue();
         assertThat(load.confirmUnload(onBoard, "PKG-D", DISPATCHER, NOW)).isFalse();
-        assertThat(load.handOver(SIGNED, parcels, Map.of(), DISPATCHER, NOW)).containsExactly(kept);
+        assertThat(load.handOver(SIGNED, parcels, DISPATCHER, NOW)).containsExactly(kept);
 
         // Restored with its unloads.
         DispatchLoad back = DispatchLoad.restore(load.snapshot());
@@ -462,7 +526,7 @@ class DispatchLoadTest {
                 .satisfies(u -> assertThat(u.overridden()).isFalse());
         assertThat(load.pendingUnloads()).extracting(DispatchLoad.Unload::packageId).containsExactly(p1);
         // Nothing of the cancelled load is ever handed over, and it is restored with all of it.
-        assertThat(code(() -> load.handOver(SIGNED, Map.of(), Map.of(), DISPATCHER, later)))
+        assertThat(code(() -> load.handOver(SIGNED, Map.of(), DISPATCHER, later)))
                 .isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
         assertThat(DispatchLoad.restore(load.snapshot()).snapshot()).isEqualTo(load.snapshot());
     }

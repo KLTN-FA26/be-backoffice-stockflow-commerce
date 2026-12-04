@@ -20,15 +20,13 @@ public sealed interface PrintAreaShape permits PrintAreaShape.Rect, PrintAreaSha
     }
 
     /**
-     * A conical band unrolled about the cone's apex.
+     * A conical band unrolled about the cone's apex, closing exactly once round the cup (no glue flap).
      *
-     * @param innerRadiusMm the trimmed band's radius at the base edge
-     * @param outerRadiusMm the trimmed band's radius at the rim edge
+     * @param innerRadiusMm the band's radius at the base edge
+     * @param outerRadiusMm the band's radius at the rim edge
      * @param sweepRad      the angle the rim's circumference spans
-     * @param seamMm        the glue flap past the sweep, measured along the inner radius
      */
-    record AnnularSector(double innerRadiusMm, double outerRadiusMm, double sweepRad, double seamMm)
-            implements PrintAreaShape {
+    record AnnularSector(double innerRadiusMm, double outerRadiusMm, double sweepRad) implements PrintAreaShape {
         public static final String TYPE = "annular-sector";
 
         @Override

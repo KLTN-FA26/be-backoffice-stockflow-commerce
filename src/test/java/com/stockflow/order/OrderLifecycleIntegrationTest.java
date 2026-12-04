@@ -165,6 +165,11 @@ class OrderLifecycleIntegrationTest {
                     + "VALUES (gen_random_uuid(), ?, '1 Le Loi, TP HCM', 'Tran Van A', 'Director', ?, 0, NOW()) "
                     + "ON CONFLICT (customer_id) DO UPDATE SET invoice_email = EXCLUDED.invoice_email", customer,
                     "ke.toan@" + customer + ".example.com");
+            // Its deliveries are invoiced below: a STANDARD product, quoted and invoiced at the day's rate. The
+            // fixture's EXEMPT product makes a 0% line, which an e-invoice refuses at submit
+            // (EINVOICE_TAX_EXEMPT_NOT_SUPPORTED).
+            jdbc.update("UPDATE product.products SET tax_class = 'STANDARD' WHERE id = (SELECT product_id FROM "
+                    + "product.customer_skus WHERE sku = ?)", sku);
         });
         OrderSummary order = picking(4);
         assertThat(order.status()).isEqualTo(OrderStatus.PICKING);
@@ -185,7 +190,8 @@ class OrderLifecycleIntegrationTest {
                 .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         assertThat(orders.recordHandover(order.orderId(), handover(order, s1, 1)).status())
                 .as("the same shipment again").isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
-        assertThat(orders.markPacked(order.orderId(), staff).status()).isEqualTo(OrderStatus.PACKED);
+        assertThat(orders.markPacked(order.orderId(), staff).status()).as("a part left already (WF4-PF-NEXT)")
+                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         OrderSummary shipped = orders.recordHandover(order.orderId(), handover(order, s2, 3));
         assertThat(shipped.status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(shipped.lifecycle().shipments()).hasSize(2);
@@ -193,8 +199,9 @@ class OrderLifecycleIntegrationTest {
                 .as("G4-Q5: an order with shipments is delivered per shipment").isEqualTo(ErrorCode.ORDER_DELIVERY_VIA_SHIPMENT);
 
         orders.recordShipmentDelivered(order.orderId(), s1, staff);
+        // WF-05 redelivery (team decision 2026-12-02): ON_HOLD from the failure; delivered after all lifts it.
         assertThat(orders.recordShipmentDeliveryFailed(order.orderId(), s2, DeliveryFailureReason.CUSTOMER_ABSENT, null,
-                staff).status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+                staff).status()).isEqualTo(OrderStatus.ON_HOLD);
         OrderSummary delivered = orders.recordShipmentDelivered(order.orderId(), s2, staff);
         assertThat(delivered.status()).isEqualTo(OrderStatus.DELIVERED);
         assertThat(delivered.lifecycle().lines()).singleElement().satisfies(line -> {
@@ -227,16 +234,19 @@ class OrderLifecycleIntegrationTest {
         assertThat(statusOf(order)).isEqualTo(OrderStatus.CLOSED);
 
         List<OrderStatusChange> history = orders.history(order.orderId());
+        // WF-05 redelivery (team decision 2026-12-02): the failed delivery holds the order at once (DELIVERY_FAILED >
+        // ON_HOLD); the carrier delivering after all lifts that hold (> PARTIALLY_FULFILLED) before DELIVERED.
         assertThat(history).extracting(OrderStatusChange::to).containsExactly(OrderStatus.DRAFT,
                 OrderStatus.PENDING_CONTRACT, OrderStatus.PENDING_PAYMENT, OrderStatus.CONFIRMED, OrderStatus.READY_TO_FULFILL, OrderStatus.PICKING, OrderStatus.ON_HOLD,
-                OrderStatus.PICKING, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.PACKED, OrderStatus.SHIPPED,
-                OrderStatus.DELIVERY_FAILED, OrderStatus.DELIVERED, OrderStatus.COMPLETED, OrderStatus.CLOSED);
+                OrderStatus.PICKING, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.SHIPPED,
+                OrderStatus.DELIVERY_FAILED, OrderStatus.ON_HOLD, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.DELIVERED,
+                OrderStatus.COMPLETED, OrderStatus.CLOSED);
         // The first two entries are the contract's: the order drafted, then waiting for its contract.
         assertThat(history.get(6).reason()).isEqualTo("ADDRESS: sai phường");
         assertThat(history.get(6).actorId()).isEqualTo(staff);
         assertThat(history.get(7).reason()).isEqualTo("HOLD_RESOLVED_ADDRESS: khách đã xác nhận");
-        assertThat(history.get(11).reason()).isEqualTo("CUSTOMER_ABSENT");
-        assertThat(history.get(14).actorId()).as("closed by the system").isNull();
+        assertThat(history.get(10).reason()).isEqualTo("CUSTOMER_ABSENT");
+        assertThat(history.get(15).actorId()).as("closed by the system").isNull();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_hold WHERE order_id = ? AND reason = 'ADDRESS' "
                 + "AND note = 'sai phường' AND raised_by = ? AND resolved_at IS NOT NULL", Long.class, order.orderId(), staff))
                 .isEqualTo(1);
@@ -306,8 +316,9 @@ class OrderLifecycleIntegrationTest {
     }
 
     @Test
-    @DisplayName("split: one shipment delivered, the other failed and returned - ON_HOLD for the failed delivery, "
-            + "its hold on record, neither resolved with a note nor closed past it")
+    @DisplayName("split, RTM-RETURNED-PARTIAL: one shipment delivered, the other failed and returned - its unit not "
+            + "closed on the carrier's word (Q-7), the order PARTIALLY_FULFILLED with no hold (never DELIVERED as a whole), and "
+            + "nothing is left for staff to close")
     void oneDeliveredOneReturned() {
         OrderSummary order = picking(3);
         orders.markPacked(order.orderId(), staff);
@@ -317,19 +328,21 @@ class OrderLifecycleIntegrationTest {
         orders.recordHandover(order.orderId(), handover(order, s2, 1));
         orders.recordShipmentDelivered(order.orderId(), s1, staff);
         orders.recordShipmentDeliveryFailed(order.orderId(), s2, DeliveryFailureReason.DAMAGED, "vỡ thùng", staff);
-        OrderSummary held = orders.recordShipmentReturned(order.orderId(), s2, staff);
-        assertThat(held.status()).as("WF-05: the order waits for Sales").isEqualTo(OrderStatus.ON_HOLD);
-        assertThat(held.lifecycle().holdReason()).isEqualTo(HoldReason.DELIVERY_FAILED);
-        assertThat(held.lifecycle().statusBeforeHold()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        OrderSummary back = orders.recordShipmentReturned(order.orderId(), s2, staff);
+        assertThat(back.status()).as("one delivered, one back").isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(back.lifecycle().holdReason()).isNull();
         assertThat(jdbc.queryForList("SELECT reason FROM ordering.order_hold WHERE order_id = ? AND resolved_at IS NULL",
-                String.class, order.orderId())).containsExactly("DELIVERY_FAILED");
-        assertThat(code(catchThrowable(() -> orders.resolveHold(order.orderId(), "a note is not a decision", staff))))
-                .isEqualTo(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION);
+                String.class, order.orderId())).isEmpty();
+        // WF-05 Q-7 (L-I8): the carrier's word closes nothing - the unit is on its way back, neither owed again nor
+        // closed; its return receipt closes and settles it (DeliveryFailureGoodsReceivedTest, OrderDeliveredInFullTest).
+        assertThat(jdbc.queryForObject("SELECT cancelled_quantity FROM ordering.order_line WHERE order_id = ?",
+                Integer.class, order.orderId())).as("nothing closed on the report").isZero();
+        assertThat(jdbc.queryForObject("SELECT units_closed_at IS NULL FROM ordering.order_shipment WHERE id = ?",
+                Boolean.class, s2)).as("the shipment still holds its unit").isTrue();
+        assertThat(orders.remainderClosures(order.orderId())).as("nothing settled before the receipt").isEmpty();
         assertThat(code(catchThrowable(() -> orders.closeRemainder(order.orderId(), CancellationReasonCode.OTHER,
-                "khách không lấy lại", staff)))).isEqualTo(ErrorCode.ORDER_INVALID_TRANSITION);
-        // The decision itself - deliver again, or cancel what was not delivered - is the delivery failure case's
-        // (FtlDispatchIntegrationTest#aFailedDelivery...): it needs the goods received back.
-        assertThat(statusOf(order.orderId())).isEqualTo(OrderStatus.ON_HOLD);
+                "khách không lấy lại", staff)))).as("nothing left to close").isEqualTo(ErrorCode.ORDER_INVALID_TRANSITION);
+        assertThat(statusOf(order.orderId())).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
     }
 
     @Test
@@ -400,6 +413,155 @@ class OrderLifecycleIntegrationTest {
         assertThat(orders.recordDelivery(order.orderId(), staff).status()).as("idempotent").isEqualTo(OrderStatus.DELIVERED);
     }
 
+    // ---- WF4-PF-STATUS (owner decision 2026-11-12, kltn-docs 08 §4.4 step 8) -------------------------------------
+
+    @Test
+    @DisplayName("WF4-PF-STATUS: completed in part at the check station - PARTIALLY_FULFILLED at once, the customer sees "
+            + "it in preparation and not shipped; nothing handed over and nothing labelled: no rest to close; the part "
+            + "handed over - still PARTIALLY_FULFILLED, in transit; the rest packed - still PARTIALLY_FULFILLED "
+            + "(WF4-PF-NEXT); handed over - SHIPPED")
+    void completedInPartThenTheRest() {
+        OrderSummary order = picking(4);
+        OrderSummary partial = orders.markPartlyPacked(order.orderId(), staff);
+        assertThat(partial.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(partial.lifecycle().shipments()).as("nothing handed over yet").isEmpty();
+        assertThat(orders.markPartlyPacked(order.orderId(), staff).status()).as("again: nothing changes")
+                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        CustomerOrders.Detail seen = customerOrders.myOrder(customer, order.orderId());
+        assertThat(seen.statusGroup()).as("17 §5.2: Đang chuẩn bị").isEqualTo(CustomerOrders.StatusGroup.PREPARING);
+        assertThat(seen.deliveryState()).isEqualTo(CustomerOrders.DeliveryState.NOT_SHIPPED);
+        assertThat(card(order.orderId()).deliveryState()).as("the list row too")
+                .isEqualTo(CustomerOrders.DeliveryState.NOT_SHIPPED);
+        assertThat(code(catchThrowable(() -> orders.closeRemainder(order.orderId(), CancellationReasonCode.OUT_OF_STOCK,
+                null, staff)))).as("no part to deliver: nothing handed over, nothing labelled")
+                .isEqualTo(ErrorCode.ORDER_INVALID_TRANSITION);
+
+        UUID s1 = UUID.randomUUID();
+        UUID s2 = UUID.randomUUID();
+        assertThat(orders.recordHandover(order.orderId(), handover(order, s1, 1)).status())
+                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(customerOrders.myOrder(customer, order.orderId()).deliveryState())
+                .isEqualTo(CustomerOrders.DeliveryState.IN_TRANSIT);
+        assertThat(card(order.orderId()).deliveryState()).isEqualTo(CustomerOrders.DeliveryState.IN_TRANSIT);
+        assertThat(orders.markPacked(order.orderId(), staff).status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(orders.recordHandover(order.orderId(), handover(order, s2, 3)).status())
+                .isEqualTo(OrderStatus.SHIPPED);
+        assertThat(orders.history(order.orderId())).extracting(OrderStatusChange::to).endsWith(OrderStatus.PICKING,
+                OrderStatus.PARTIALLY_FULFILLED, OrderStatus.SHIPPED);
+    }
+
+    @Test
+    @DisplayName("WF4-PF-NEXT: completed in part, the rest packed in full before anything left - PACKED (17 §5.1 "
+            + "\"phần còn lại kiểm đủ\"); both parts handed over - PARTIALLY_FULFILLED, then SHIPPED")
+    void completedInPartThenTheRestBeforeAnythingLeft() {
+        OrderSummary order = picking(4);
+        orders.markPartlyPacked(order.orderId(), staff);
+        assertThat(orders.markPacked(order.orderId(), staff).status()).isEqualTo(OrderStatus.PACKED);
+        assertThat(orders.recordHandover(order.orderId(), handover(order, UUID.randomUUID(), 1)).status())
+                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(orders.recordHandover(order.orderId(), handover(order, UUID.randomUUID(), 3)).status())
+                .isEqualTo(OrderStatus.SHIPPED);
+        assertThat(orders.history(order.orderId())).extracting(OrderStatusChange::to).endsWith(OrderStatus.PICKING,
+                OrderStatus.PARTIALLY_FULFILLED, OrderStatus.PACKED, OrderStatus.PARTIALLY_FULFILLED,
+                OrderStatus.SHIPPED);
+    }
+
+    @Test
+    @DisplayName("WF4-PF-STATUS: completed in part - not cancelled, by staff or on the customer's request; held and "
+            + "resolved back to PARTIALLY_FULFILLED; the part handed over, the rest closed: SHIPPED")
+    void cancellationAndHoldWhenCompletedInPart() {
+        OrderSummary order = picking(3);
+        orders.markPartlyPacked(order.orderId(), staff);
+        assertThat(code(catchThrowable(() -> WithCurrentUser.run(TestUsers.admin(), DataScope.ALL, () -> orders.cancel(
+                order.orderId(), "TEST"))))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
+        assertThat(code(catchThrowable(() -> orders.cancelOwn(order.orderId(), customer,
+                CancellationReasonCode.CUSTOMER_REQUEST, null, staff)))).isEqualTo(ErrorCode.ORDER_NOT_CANCELLABLE);
+        assertThat(customerOrders.myOrder(customer, order.orderId()).allowedActions().requestCancellation()).isFalse();
+
+        assertThat(orders.putOnHold(order.orderId(), HoldReason.ADDRESS, "sai phường", staff).lifecycle()
+                .statusBeforeHold()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(code(catchThrowable(() -> orders.markPartlyPacked(order.orderId(), staff))))
+                .isEqualTo(ErrorCode.ORDER_INVALID_TRANSITION);
+        assertThat(code(catchThrowable(() -> orders.recordHandover(order.orderId(),
+                handover(order, UUID.randomUUID(), 1))))).isEqualTo(ErrorCode.ORDER_INVALID_TRANSITION);
+        assertThat(orders.resolveHold(order.orderId(), "đúng địa chỉ", staff).status())
+                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+
+        orders.recordHandover(order.orderId(), handover(order, UUID.randomUUID(), 2));
+        OrderSummary closed = orders.closeRemainder(order.orderId(), CancellationReasonCode.OUT_OF_STOCK, null, staff);
+        assertThat(closed.status()).isEqualTo(OrderStatus.SHIPPED);
+        assertThat(jdbc.queryForObject("SELECT cancelled_quantity FROM ordering.order_line WHERE order_id = ?",
+                Integer.class, order.orderId())).as("the shortfall only").isEqualTo(1);
+        // WF4-CLOSE-HIST-SCHEMA: the closure is a row of its own - never a from = to row of the status history - and the
+        // table is append-only.
+        assertThat(orders.remainderClosures(order.orderId())).singleElement().satisfies(closure -> {
+            assertThat(closure.reasonCode()).isEqualTo(CancellationReasonCode.OUT_OF_STOCK);
+            assertThat(closure.note()).isNull();
+            assertThat(closure.closedBy()).isEqualTo(staff);
+            assertThat(closure.closedAt()).isNotNull();
+        });
+        assertThat(orders.history(order.orderId())).noneMatch(change -> change.from() == change.to());
+        assertThat(catchThrowable(() -> jdbc.update("UPDATE ordering.order_remainder_closure SET note = 'x' "
+                + "WHERE order_id = ?", order.orderId()))).hasMessageContaining("append-only");
+    }
+
+    @Test
+    @DisplayName("WF4-PF-STATUS / WF4-PF-NEXT with a delivery schedule (17 §4.5, BR-29): batch 1 completed in part - "
+            + "PARTIALLY_FULFILLED; batch 2 not released while batch 1 is not all handed over; batch 1's rest packed and "
+            + "handed over - PARTIALLY_FULFILLED throughout; batch 2 released and packed in full - still "
+            + "PARTIALLY_FULFILLED; handed over before its window opens, which blocks nothing - SHIPPED")
+    void completedInPartWithADeliverySchedule() {
+        CustomerSkuRows.Issued pairs = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
+        CustomerSkuRows.stock(jdbc, tx, pairs.sku(), 8);
+        UUID orderId = confirmedOrders.pay(confirmedOrders.signedInBatches(customer, 2,
+                ConfirmedOrders.Line.cartons(pairs, 4, PRICE))).orderId();
+        placed.add(orderId);
+        tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE ordering.customer_order SET allow_partial_shipment = TRUE WHERE id = ?", orderId));
+        confirmedOrders.release(orderId, DemoData.WAREHOUSE_HCM, staff);
+        OrderSummary order = orders.startPicking(orderId, staff);
+        List<UUID> batches = jdbc.queryForList("""
+                SELECT b.id FROM ordering.delivery_batch b JOIN ordering.sales_contract c ON c.id = b.contract_id
+                 WHERE c.order_id = ? ORDER BY b.seq""", UUID.class, orderId);
+
+        // Batch 1 (2 cartons, 4 pieces): one carton removed at the check station, the other completed in part.
+        assertThat(orders.markPartlyPacked(orderId, staff).status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(code(catchThrowable(() -> releaseNext(orderId)))).as("batch 1 is still in the warehouse")
+                .isEqualTo(ErrorCode.DELIVERY_BATCH_NOT_NEXT);
+        UUID s1 = UUID.randomUUID();
+        assertThat(orders.recordHandover(orderId, handover(order, s1, 2)).status())
+                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(code(catchThrowable(() -> releaseNext(orderId)))).as("batch 1 is not all handed over")
+                .isEqualTo(ErrorCode.DELIVERY_BATCH_NOT_NEXT);
+
+        // Batch 1's rest: packed in full, handed over - batch 2 still to come; a part left, so never PACKED again.
+        assertThat(orders.markPacked(orderId, staff).status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(orders.recordHandover(orderId, handover(order, UUID.randomUUID(), 2)).status())
+                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(jdbc.queryForList("SELECT DISTINCT delivery_batch_id FROM ordering.order_shipment WHERE order_id = ?",
+                UUID.class, orderId)).containsExactly(batches.get(0));
+
+        // Batch 2: released while PARTIALLY_FULFILLED, packed in full, handed over before its window opens - the start
+        // of the window is no handover condition: no refusal, no warning (owner decision 02/12/2026 evening).
+        assertThat(releaseNext(orderId).status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(orders.markPacked(orderId, staff).status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        UUID s3 = UUID.randomUUID();
+        assertThat(orders.handoverBlocks(List.of(orderId), java.time.Instant.now())).isEmpty();
+        assertThat(orders.recordHandover(orderId, handover(order, s3, 4)).status()).isEqualTo(OrderStatus.SHIPPED);
+        assertThat(jdbc.queryForObject("SELECT delivery_batch_id FROM ordering.order_shipment WHERE id = ?", UUID.class,
+                s3)).isEqualTo(batches.get(1));
+    }
+
+    private OrderSummary releaseNext(UUID orderId) {
+        return WithCurrentUser.call(confirmedOrders.sales(), DataScope.ALL,
+                () -> releases.release(orderId, DemoData.WAREHOUSE_HCM, staff));
+    }
+
+    private CustomerOrders.Card card(UUID orderId) {
+        return customerOrders.myOrders(customer, new CustomerOrders.Query(0, 50, List.of(), null, null, null, null))
+                .items().stream().filter(c -> c.orderId().equals(orderId)).findFirst().orElseThrow();
+    }
+
     @Test
     @DisplayName("the database refuses a jump the state machine does not have, and holds the same edges")
     void triggerRefusesJumps() {
@@ -408,7 +570,9 @@ class OrderLifecycleIntegrationTest {
                 "UPDATE ordering.customer_order SET status = 'SHIPPED', shipped_at = NOW() WHERE id = ?", order.orderId())));
         assertThat(jump).isInstanceOf(DataAccessException.class).hasMessageContaining("cannot move from CONFIRMED to SHIPPED");
         assertThat(jdbc.queryForList("SELECT from_status || '>' || to_status FROM ordering.order_status_transition",
-                String.class)).containsExactlyInAnyOrderElementsOf(OrderStatus.edges());
+                String.class)).containsExactlyInAnyOrderElementsOf(OrderStatus.edges())
+                .as("TT-4, V20261201000100: a voided refund reopens a refunded order")
+                .contains("REFUNDED>RETURNED", "PARTIALLY_REFUNDED>RETURNED");
     }
 
     @Test
@@ -427,10 +591,19 @@ class OrderLifecycleIntegrationTest {
                 () -> WithCurrentUser.call(TestUsers.admin(), DataScope.ALL, () -> orders.cancel(packRace.orderId(),
                         new com.stockflow.order.api.CancelOrderCommand(CancellationReasonCode.OUT_OF_STOCK, null, null,
                                 staff))));
-        assertThat(packOrCancel).filteredOn(OrderSummary.class::isInstance).hasSize(1);
-        assertThat(packOrCancel).filteredOn(BusinessException.class::isInstance).singleElement()
-                .satisfies(e -> assertThat(code((Throwable) e)).isIn(ErrorCode.ORDER_CANCELLED,
-                        ErrorCode.ORDER_NOT_CANCELLABLE));
+        // LC-HUY: PACKED -> CANCELLED is an edge now (a packed order no truck has loaded is cancelled), so the row lock may
+        // serialise them as pack, then cancel - both succeed and the order ends CANCELLED - or as cancel, then pack - the
+        // pack is refused. Never pack winning last over a cancellation.
+        List<Object> done = packOrCancel.stream().filter(OrderSummary.class::isInstance).toList();
+        List<Object> refused = packOrCancel.stream().filter(BusinessException.class::isInstance).toList();
+        assertThat(done.size() + refused.size()).isEqualTo(2);
+        if (refused.isEmpty()) {
+            assertThat(statusOf(packRace)).as("packed first, then cancelled").isEqualTo(OrderStatus.CANCELLED);
+        } else {
+            assertThat(refused).singleElement()
+                    .satisfies(e -> assertThat(code((Throwable) e)).isIn(ErrorCode.ORDER_CANCELLED,
+                            ErrorCode.ORDER_NOT_CANCELLABLE));
+        }
         assertThat(statusOf(packRace)).isIn(OrderStatus.PACKED, OrderStatus.CANCELLED);
 
         OrderSummary handoverRace = picking(2);
@@ -443,8 +616,9 @@ class OrderLifecycleIntegrationTest {
     }
 
     @Test
-    @DisplayName("a closure of one order leaves it SHIPPED; its last shipment then fails and comes back: held for the "
-            + "failed delivery from DELIVERY_FAILED, and closing again is Sales' decision on that")
+    @DisplayName("a closure of one order leaves it SHIPPED; its last shipment then fails and comes back: its unit "
+            + "waits for its return receipt (Q-7) - nothing closed on the report - and the order is PARTIALLY_FULFILLED "
+            + "(DELIVERY_FAILED -> PARTIALLY_FULFILLED, checked by tg_order_status_transition) with nothing left to close")
     void secondClosureIsNotLost() {
         OrderSummary order = picking(4);
         UUID a = UUID.randomUUID();
@@ -456,14 +630,14 @@ class OrderLifecycleIntegrationTest {
                 .isEqualTo(OrderStatus.SHIPPED);
         orders.recordShipmentDeliveryFailed(order.orderId(), b, DeliveryFailureReason.LOST, null, staff);
         assertThat(orders.recordShipmentReturned(order.orderId(), b, staff).status())
-                .as("held from DELIVERY_FAILED: the new edge, checked by tg_order_status_transition")
-                .isEqualTo(OrderStatus.ON_HOLD);
-        assertThat(code(catchThrowable(() -> orders.closeRemainder(order.orderId(), CancellationReasonCode.OTHER,
-                "hàng thất lạc", staff)))).as("the second closure is Sales' decision on the failed delivery now")
-                .isEqualTo(ErrorCode.ORDER_INVALID_TRANSITION);
+                .as("one delivered, one back").isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        // WF-05 Q-7: the one that came back is closed by its return receipt, not by the report.
+        assertThat(orders.remainderClosures(order.orderId())).as("only the first closure so far").hasSize(1);
         assertThat(jdbc.queryForObject("SELECT cancelled_quantity FROM ordering.order_line WHERE order_id = ?",
-                Integer.class, order.orderId())).as("two pieces closed by the first closure; the one that came back waits")
-                .isEqualTo(2);
+                Integer.class, order.orderId())).as("two pieces closed by the first closure").isEqualTo(2);
+        assertThat(code(catchThrowable(() -> orders.closeRemainder(order.orderId(), CancellationReasonCode.OTHER,
+                "hàng thất lạc", staff)))).as("nothing left to close").isEqualTo(ErrorCode.ORDER_INVALID_TRANSITION);
+        assertThat(orders.remainderClosures(order.orderId())).as("a refused closure leaves no row").hasSize(1);
     }
 
     /** Both calls released at once, each in its own transaction; what each returned or threw. */

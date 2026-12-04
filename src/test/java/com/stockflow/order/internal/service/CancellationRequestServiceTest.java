@@ -43,8 +43,10 @@ class CancellationRequestServiceTest {
     private final CancellationRequestRepository requests = mock(CancellationRequestRepository.class);
     private final OrderServiceImpl orders = mock(OrderServiceImpl.class);
     private final OrderService orderService = mock(OrderService.class);
+    private final com.stockflow.order.internal.repository.OrderTouch orderTouch =
+            mock(com.stockflow.order.internal.repository.OrderTouch.class);
     private final CancellationRequestService service = new CancellationRequestService(requests,
-            mock(CancellationRequestSearch.class), orders, orderService, Clock.fixed(NOW, ZoneOffset.UTC));
+            mock(CancellationRequestSearch.class), orders, orderService, Clock.fixed(NOW, ZoneOffset.UTC), orderTouch);
 
     private final UUID orderId = UUID.randomUUID();
     private final Order order = OrderFixtures.released();
@@ -83,13 +85,28 @@ class CancellationRequestServiceTest {
         assertThat(command.getValue().retainedPercent()).isEqualByComparingTo("30");
         assertThat(command.getValue().cancelledBy()).isEqualTo(STAFF);
         assertThat(command.getValue().agreedFee()).isNull();
+        // CHAT-HOP-DONG D11.1 (F13): the decision is said after the cancel, so the chat's card follows it.
+        inOrder.verify(orders).cancellationDecided(request, order);
+    }
+
+    @Test
+    @DisplayName("rejecting a request leaves the order as it is but brings it to the top of the order list (SORT-COL-0303)")
+    void rejectionTouchesTheOrder() {
+        CancellationRequest request = pending();
+
+        service.reject(orderId, request.id(), "already printed", STAFF);
+
+        assertThat(request.status()).isEqualTo(CancellationRequestStatus.REJECTED);
+        verify(orderTouch).touch(java.util.List.of(orderId));
+        verify(orders, org.mockito.Mockito.never()).cancelLoaded(any(), any());
     }
 
     @Test
     @DisplayName("an agreed amount (decision Q2) is passed to the cancellation instead of a percentage")
     void approvalWithAnAgreedFee() {
         CancellationRequest request = pending();
-        CancellationFee fee = new CancellationFee(new BigDecimal("500000"), "Printed blanks", "Plates and ink used");
+        CancellationFee fee = new CancellationFee(new BigDecimal("500000"), "Printed blanks", "Plates and ink used",
+                com.stockflow.order.api.CancellationFeeBearer.CUSTOMER);
 
         service.approve(orderId, request.id(), null, fee, null, STAFF);
 
@@ -138,6 +155,8 @@ class CancellationRequestServiceTest {
         assertThat(saved.decidedBy()).isEqualTo(STAFF);
         assertThat(saved.decisionNote()).isEqualTo("Already printed");
         verify(orders, never()).cancelLoaded(any(), any());
+        // D11.1 (F13): a rejection is said too, for the chat's card.
+        verify(orders).cancellationDecided(saved);
     }
 
     @Test

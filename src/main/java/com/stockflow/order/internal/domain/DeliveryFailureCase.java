@@ -21,14 +21,25 @@ import java.util.UUID;
  * order waits ON_HOLD for {@code DELIVERY_FAILED}, where a shipment's outcome used to move it to RETURNED by itself.</p>
  *
  * <pre>
- *   OPEN ─deliver again─▶ REDELIVERY ─released, picked, checked, handed over─▶ REDELIVERED
- *     └──────────────────────┴─cancel what was not delivered─▶ CANCELLED
+ *   OPEN ─redeliver(mode, fee, cause)─▶ REDELIVERY ─released (alone, or with the next batch), picked, checked,
+ *     │                                     │          handed over: the fee item opened when the fee is above 0─▶ REDELIVERED
+ *     └─terminate (cause)───────────────────┴─terminate while nothing is picked (the release withdrawn)─▶ CANCELLED
  * </pre>
  *
- * <p><b>The failed trip</b> is charged to the customer only when they made it fail - {@link DeliveryFailureReason#REFUSED}
- * or {@link DeliveryFailureReason#WRONG_ADDRESS} - and then it must be: Sales enter the amount, payment owes it on a
- * fee item. For any other reason nothing is charged and the case is marked for a claim against the carrier, which is
- * settled outside the system. {@code ck_delivery_failure_case_fee} says both again.</p>
+ * <p>Which receipts open a case Sales decide (WF-05 redelivery spec r2): a return for any reason but LOST or DAMAGED
+ * ({@link DeliveryFailureReason#waitsForSalesDecision}) - its units are owed again on the order and the case stays OPEN
+ * until Sales terminate (cancel, recording the {@link #decidedCause cause} they found) or deliver again. A LOST or
+ * DAMAGED return is the carrier's: the receipt settles its shipment at once and the system closes the case as a record
+ * (closure {@code RECORDED_ON_RETURN}, no cause).</p>
+ *
+ * <p><b>The redelivery fee</b> (redelivery spec PR 2; kltn-docs 17 §4.15 step 64a, D58 (4)) is the price of the trip
+ * that carries the goods again, under the contract's failed-delivery clause (R4). Sales must enter it with either
+ * {@link RedeliveryMode} - before VAT, whole dong, 0 allowed, never defaulted - and it may be above 0 only when the
+ * cause they found is the customer's ({@link DeliveryFailureReason#customerAttributable}): the carrier's word on the
+ * shipment ({@link #failureReason}) never decides money. Its VAT is fixed at the decision ({@link Redelivery}); the fee
+ * item, owing the fee with VAT, is opened only when the goods are handed over again ({@link #redelivered}): a decision
+ * withdrawn before the trip charges nothing. Cases decided before PR 2 keep their old failed-trip fee and
+ * {@link #carrierClaim} as stored, and are never invoiced. {@code ck_delivery_failure_case_fee} says it again.</p>
  *
  * <p>Its lines are the returned shipment's: the units of each order line that came back and are owed a delivery
  * again. The cartons are those the receipt listed, with the condition the warehouse noted - a copy for Sales to
@@ -54,17 +65,79 @@ public final class DeliveryFailureCase {
 
     /** A carton received back, as the return receipt listed it; {@code condition} null when nothing was noted. */
     public record Carton(String lpn, String sku, String lotNumber, int quantity, String condition) {
+
+        /** Q-18: it came back opened and was not put into stock. */
+        public boolean restocked() {
+            return condition == null || !condition.startsWith("NOT_STOCKED");
+        }
+    }
+
+    /**
+     * On what footing Sales terminated (review item 9, 17 §4.15 step 66): the customer AGREED to cancel what was not
+     * delivered, or the company terminated by NOTICE after the customer stayed silent past the contract's days. Recorded
+     * so that the rule the owner is deciding for a NOTICE fee can be applied to the cases it concerns; it changes no fee
+     * limit today.
+     */
+    public enum TerminationBasis { AGREED, NOTICE }
+
+    /**
+     * Sales' decision to deliver again, as fixed when it was made (redelivery spec PR 2): how, with which batch, and the
+     * fee - before VAT, the STANDARD rate of the decision day and its VAT, which the fee item and the e-invoice line
+     * later carry unchanged (D34: a rate that moved by then is flagged, never recomputed). Every rule here is stated
+     * again by {@code ck_delivery_failure_case_redelivery_decision}.
+     *
+     * @param travelsWithBatchId the batch the goods ride with - {@link RedeliveryMode#WITH_NEXT_BATCH} only
+     * @param feeNet             the fee Sales entered, before VAT, whole dong, 0 or more
+     * @param feeTaxRate         the STANDARD VAT rate of the decision day, a percentage
+     * @param feeTax             its VAT, whole dong, half up; 0 with a fee of 0
+     */
+    public record Redelivery(RedeliveryMode mode, UUID travelsWithBatchId, BigDecimal feeNet, BigDecimal feeTaxRate,
+                             BigDecimal feeTax) {
+
+        public Redelivery {
+            Objects.requireNonNull(mode, "mode");
+            if ((mode == RedeliveryMode.WITH_NEXT_BATCH) != (travelsWithBatchId != null)) {
+                throw new IllegalArgumentException("Only a redelivery with the next batch names the batch it rides with");
+            }
+            if (!wholeNotNegative(feeNet) || !wholeNotNegative(feeTax)) {
+                throw new IllegalArgumentException("A redelivery fee and its VAT are whole amounts, 0 or more");
+            }
+            if (feeTaxRate == null || feeTaxRate.signum() < 0 || feeTaxRate.compareTo(BigDecimal.valueOf(100)) > 0) {
+                throw new IllegalArgumentException("A VAT rate is a percentage, 0 to 100, not " + feeTaxRate);
+            }
+            if (feeNet.signum() == 0 && feeTax.signum() != 0) {
+                throw new IllegalArgumentException("A redelivery fee of 0 carries no VAT");
+            }
+        }
+
+        /** The fee with its VAT: what the fee item owes once the trip delivering them again has its outcome. */
+        public BigDecimal feeGross() {
+            return feeNet.add(feeTax);
+        }
+
+        /** Whether anything is charged: a fee of 0 opens no fee item and puts no line on an invoice. */
+        public boolean charges() {
+            return feeNet.signum() > 0;
+        }
+
+        private static boolean wholeNotNegative(BigDecimal amount) {
+            return amount != null && amount.signum() >= 0 && amount.stripTrailingZeros().scale() <= 0;
+        }
     }
 
     private final UUID id;
     private final UUID orderId;
     private final UUID shipmentId;
     private final UUID deliveryBatchId;
-    private final UUID receiptId;
-    private final String receiptNumber;
-    private final UUID warehouseId;
-    private final DeliveryFailureReason failureReason;
-    private final String failureNote;
+    /** The return receipt the goods came back on; null while they are on their way back (case opened at the report). */
+    private UUID receiptId;
+    private String receiptNumber;
+    private UUID warehouseId;
+    private DeliveryFailureReason failureReason;
+    private String failureNote;
+    /** When the warehouse confirmed the return receipt: the day the customer's answer period counts from (R3). */
+    private Instant goodsBackAt;
+    private TerminationBasis terminationBasis;
     private final Map<UUID, Integer> units;
     private final List<Carton> cartons;
     private final Instant openedAt;
@@ -81,7 +154,68 @@ public final class DeliveryFailureCase {
     private Instant redeliveredAt;
     private Instant closedAt;
     private UUID closedBy;
+    /**
+     * What Sales found had really happened, recorded when they decided (WF-05 redelivery spec r2): one of the six
+     * reasons, OTHER meaning "not the customer's, see the note". Null while OPEN, on the system's own closure of a
+     * carrier-path return, and on cases decided before it was recorded. Never changes {@link #failureReason}, which is
+     * the carrier's or the warehouse's word and chose the path at the receipt.
+     */
+    private DeliveryFailureReason decidedCause;
+    /** Sales' decision to deliver again (redelivery spec PR 2); null while OPEN, on a termination, and before PR 2. */
+    private Redelivery redelivery;
+    /**
+     * Review money M4: when the fee of a redelivery that did not arrive through the carrier's fault (LOST, DAMAGED, or
+     * any cause not the customer's) was dropped - never charged, never invoiced. Null otherwise.
+     */
+    private Instant redeliveryFeeCancelledAt;
+    /** Round 3: where the redelivery fee stands from the handover on; null without a fee above 0 handed over. */
+    private FeeState feeState;
+    /** What was paid on the fee item cancelled since and not refunded yet - owed back to the customer. */
+    private BigDecimal feeRefundOwed = BigDecimal.ZERO;
+    /** Round 4: the fee item cancelled when the fee last left CHARGED - a record of it. */
+    private UUID cancelledFeeItemId;
+    /** Round 4: why the last decision to deliver again was withdrawn, and when; null when none was. */
+    private WithdrawnReason withdrawnReason;
+    private Instant withdrawnAt;
+    /** Round 6 m6-1: when the warehouse last missed these goods' ride; null when it never did. */
+    private Instant lastMissedRideAt;
+
+    /** Round 4: why a decision to deliver again was withdrawn. */
+    public enum WithdrawnReason {
+        /** Sales withdrew it before its release. */
+        SALES,
+        /** Its batch left without the goods riding with it (R4-1): no trip of their own at the ride-along fee. */
+        MISSED_RIDE
+    }
     private final long version;
+
+    /** Restores one as stored, decided before the cause was recorded. */
+    public DeliveryFailureCase(UUID id, UUID orderId, UUID shipmentId, UUID deliveryBatchId, UUID receiptId,
+                               String receiptNumber, UUID warehouseId, DeliveryFailureReason failureReason,
+                               String failureNote, Map<UUID, Integer> units, List<Carton> cartons, Instant openedAt,
+                               Status status, UUID decidedBy, Instant decidedAt, String decisionNote,
+                               BigDecimal failedTripFee, UUID feeInstallmentId, boolean carrierClaim, Instant releasedAt,
+                               UUID releasedBy, UUID redeliveryShipmentId, Instant redeliveredAt, Instant closedAt,
+                               UUID closedBy, long version) {
+        this(id, orderId, shipmentId, deliveryBatchId, receiptId, receiptNumber, warehouseId, failureReason,
+                failureNote, units, cartons, openedAt, status, decidedBy, decidedAt, decisionNote, failedTripFee,
+                feeInstallmentId, carrierClaim, releasedAt, releasedBy, redeliveryShipmentId, redeliveredAt, closedAt,
+                closedBy, null, version);
+    }
+
+    /** Restores one as stored, decided before a redelivery recorded its mode and fee. */
+    public DeliveryFailureCase(UUID id, UUID orderId, UUID shipmentId, UUID deliveryBatchId, UUID receiptId,
+                               String receiptNumber, UUID warehouseId, DeliveryFailureReason failureReason,
+                               String failureNote, Map<UUID, Integer> units, List<Carton> cartons, Instant openedAt,
+                               Status status, UUID decidedBy, Instant decidedAt, String decisionNote,
+                               BigDecimal failedTripFee, UUID feeInstallmentId, boolean carrierClaim, Instant releasedAt,
+                               UUID releasedBy, UUID redeliveryShipmentId, Instant redeliveredAt, Instant closedAt,
+                               UUID closedBy, DeliveryFailureReason decidedCause, long version) {
+        this(id, orderId, shipmentId, deliveryBatchId, receiptId, receiptNumber, warehouseId, failureReason,
+                failureNote, units, cartons, openedAt, status, decidedBy, decidedAt, decisionNote, failedTripFee,
+                feeInstallmentId, carrierClaim, releasedAt, releasedBy, redeliveryShipmentId, redeliveredAt, closedAt,
+                closedBy, decidedCause, null, version);
+    }
 
     /** Restores one as stored. */
     public DeliveryFailureCase(UUID id, UUID orderId, UUID shipmentId, UUID deliveryBatchId, UUID receiptId,
@@ -90,13 +224,17 @@ public final class DeliveryFailureCase {
                                Status status, UUID decidedBy, Instant decidedAt, String decisionNote,
                                BigDecimal failedTripFee, UUID feeInstallmentId, boolean carrierClaim, Instant releasedAt,
                                UUID releasedBy, UUID redeliveryShipmentId, Instant redeliveredAt, Instant closedAt,
-                               UUID closedBy, long version) {
+                               UUID closedBy, DeliveryFailureReason decidedCause, Redelivery redelivery,
+                               long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.orderId = Objects.requireNonNull(orderId, "orderId");
         this.shipmentId = Objects.requireNonNull(shipmentId, "shipmentId");
         this.deliveryBatchId = deliveryBatchId;
-        this.receiptId = Objects.requireNonNull(receiptId, "receiptId");
-        this.receiptNumber = Objects.requireNonNull(receiptNumber, "receiptNumber");
+        if ((receiptId == null) != (receiptNumber == null)) {
+            throw new IllegalArgumentException("A case names its return receipt by id and number, or neither");
+        }
+        this.receiptId = receiptId;
+        this.receiptNumber = receiptNumber;
         this.warehouseId = Objects.requireNonNull(warehouseId, "warehouseId");
         this.failureReason = Objects.requireNonNull(failureReason, "failureReason");
         this.failureNote = failureNote;
@@ -116,6 +254,8 @@ public final class DeliveryFailureCase {
         this.redeliveredAt = redeliveredAt;
         this.closedAt = closedAt;
         this.closedBy = closedBy;
+        this.decidedCause = decidedCause;
+        this.redelivery = redelivery;
         this.version = version;
         if (this.units.isEmpty() || this.units.values().stream().anyMatch(u -> u == null || u <= 0)) {
             throw new IllegalArgumentException("A delivery failure case is about the units of a returned shipment");
@@ -132,64 +272,163 @@ public final class DeliveryFailureCase {
                                            String receiptNumber, UUID warehouseId, DeliveryFailureReason failureReason,
                                            String failureNote, Map<UUID, Integer> units, List<Carton> cartons,
                                            Instant at) {
-        return new DeliveryFailureCase(id, orderId, shipmentId, deliveryBatchId, receiptId, receiptNumber, warehouseId,
-                failureReason, failureNote, units, cartons, at, Status.OPEN, null, null, null, null, null, false, null,
-                null, null, null, null, null, 0L);
-    }
-
-    /** Whether the customer made the trip fail, and so pays for it when the goods are delivered again. */
-    public boolean customerPaysFailedTrip() {
-        return chargeable(failureReason);
-    }
-
-    /** The reasons that are the customer's doing: they refused the goods, or the address they gave was wrong. */
-    public static boolean chargeable(DeliveryFailureReason reason) {
-        return reason == DeliveryFailureReason.REFUSED || reason == DeliveryFailureReason.WRONG_ADDRESS;
+        DeliveryFailureCase opened = new DeliveryFailureCase(id, orderId, shipmentId, deliveryBatchId,
+                Objects.requireNonNull(receiptId, "receiptId"), Objects.requireNonNull(receiptNumber, "receiptNumber"),
+                warehouseId, failureReason, failureNote, units, cartons, at, Status.OPEN, null, null, null, null, null,
+                false, null, null, null, null, null, null, 0L);
+        opened.goodsBackAt = at;
+        return opened;
     }
 
     /**
-     * What a redelivery charges, checked before any money is written: a fee, more than zero and in whole units, when
-     * the customer made the trip fail; none otherwise.
+     * 17 §4.15 step 62, §5.7: the case the carrier's report opens for a shipment brought back for a reason Sales decide
+     * - OPEN at once, so Sales see it and may decide while the goods are on their way back, and the next batch waits.
+     * Its receipt, warehouse confirmation and cartons follow at the return receipt ({@link #attachReceipt}).
      *
-     * @throws BusinessException {@code DELIVERY_FAILURE_INVALID_TRANSITION} for a case not OPEN;
-     *         {@code VALIDATION_FAILED} for a fee missing, not wanted, or not a whole positive amount; a blank note
+     * @param warehouseId the order's shipping warehouse, where the goods come back to (17 BR-18)
      */
-    public void requireRedeliverable(BigDecimal fee, String note) {
-        requireStatus(Status.OPEN, "deliver again");
-        requireNote(note);
-        if (customerPaysFailedTrip()) {
-            if (fee == null || fee.signum() <= 0 || fee.stripTrailingZeros().scale() > 0) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("The delivery failed for %s: the failed trip "
-                        + "is charged to the customer, more than zero in whole units of the currency")
-                        .formatted(failureReason));
-            }
-        } else if (fee != null) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("The delivery failed for %s, which is not the "
-                    + "customer's doing: nothing is charged; the cost is claimed from the carrier")
-                    .formatted(failureReason));
+    public static DeliveryFailureCase openAtReport(UUID id, UUID orderId, UUID shipmentId, UUID deliveryBatchId,
+                                                   UUID warehouseId, DeliveryFailureReason failureReason,
+                                                   String failureNote, Map<UUID, Integer> units, Instant at) {
+        return new DeliveryFailureCase(id, orderId, shipmentId, deliveryBatchId, null, null, warehouseId,
+                failureReason, failureNote, units, List.of(), at, Status.OPEN, null, null, null, null, null, false,
+                null, null, null, null, null, null, null, 0L);
+    }
+
+    /** Rehydration of the redelivery fee's state, when it was dropped, and the refund it owes. */
+    public DeliveryFailureCase restoreFee(FeeState state, Instant cancelledAt, BigDecimal refundOwed,
+                                          UUID cancelledItemId) {
+        this.feeState = state;
+        this.redeliveryFeeCancelledAt = cancelledAt;
+        this.feeRefundOwed = refundOwed == null ? BigDecimal.ZERO : refundOwed;
+        this.cancelledFeeItemId = cancelledItemId;
+        return this;
+    }
+
+    /** Rehydration of the last withdrawal of a decision to deliver again, and of the last missed ride. */
+    public DeliveryFailureCase restoreWithdrawal(WithdrawnReason reason, Instant at, Instant lastMissedRideAt) {
+        this.withdrawnReason = reason;
+        this.withdrawnAt = at;
+        this.lastMissedRideAt = lastMissedRideAt;
+        return this;
+    }
+
+    /**
+     * WF-05 redelivery review round 3 (owner): where a redelivery fee above 0 stands from its handover on, re-evaluated
+     * from the facts of its trip every time they change ({@link TripFee#decide}) - never by a decision or a withdrawal.
+     */
+    public enum FeeState {
+        /** The trip's outcome, or the final cause on its follow-up case, is not known yet: nothing owed. */
+        PENDING,
+        /** Owed on a FAILED_TRIP_FEE item in force: the goods were delivered, or the trip failed through the customer. */
+        CHARGED,
+        /** Not owed: LOST, DAMAGED, a cause not the customer's, or the order closed while it was pending. */
+        DROPPED
+    }
+
+    /** Rehydration of when the goods were received back, and on what footing Sales terminated. */
+    public DeliveryFailureCase restoreReceiptAndBasis(Instant goodsBack, TerminationBasis basis) {
+        this.goodsBackAt = goodsBack;
+        this.terminationBasis = basis;
+        return this;
+    }
+
+    /** Whether the goods are still on their way back: opened at the report, no receipt yet. */
+    public boolean awaitingReceipt() {
+        return receiptId == null;
+    }
+
+    /**
+     * The goods of a case opened at the report were received back (17 §4.15 step 63): its receipt, the warehouse they
+     * came back to and the moment it was confirmed are recorded once - whatever Sales decided meanwhile; a case
+     * terminated before the receipt only books the goods in. {@code check_delivery_failure_case} says it again.
+     */
+    public void attachReceipt(UUID receipt, String number, UUID warehouse, Instant at) {
+        if (receiptId != null) {
+            throw new IllegalStateException("Delivery failure case " + id + " has its return receipt already");
         }
+        this.receiptId = Objects.requireNonNull(receipt, "receipt");
+        this.receiptNumber = Objects.requireNonNull(number, "number");
+        this.warehouseId = Objects.requireNonNull(warehouse, "warehouse");
+        this.goodsBackAt = Objects.requireNonNull(at, "at");
     }
 
     /**
-     * Sales decide to deliver the goods again: OPEN → REDELIVERY. {@code fee} with the fee item payment made for it
-     * when the customer made the trip fail; neither otherwise, and the case is marked for a claim against the carrier.
-     *
-     * @param feeInstallmentId the fee item owing {@code fee}; null with a null fee, and for an order without
-     *                         installments, which has nothing to owe it on
+     * The warehouse manager corrected the reason of the shipment it is about while the goods are on their way back -
+     * within the waiting reasons only (OrderShipment refuses a move across LOST / DAMAGED): the case keeps the
+     * shipment's word. Fixed from the receipt on.
      */
-    public void redeliver(BigDecimal fee, UUID feeInstallmentId, String note, UUID by, Instant at) {
-        requireRedeliverable(fee, note);
-        if (fee != null && feeInstallmentId == null) {
-            throw new BusinessException(ErrorCode.CONFLICT, "The failed trip is charged on a fee item of the order's "
-                    + "contract; this order has no installments to add one to");
+    public void followShipmentReason(DeliveryFailureReason reason, String note) {
+        if (!awaitingReceipt() || status != Status.OPEN) {
+            throw new IllegalStateException("Delivery failure case " + id + ": its reason is fixed");
+        }
+        this.failureReason = Objects.requireNonNull(reason, "reason");
+        this.failureNote = note;
+    }
+
+    /**
+     * Whether the customer pays for the trip that failed (deprecated on the API in favour of the decided cause). Once
+     * Sales decided, it is their cause ({@link #chargeable()}); before that, and on a case decided before the cause
+     * was recorded, the rule the old flow charged by: the shipment's reason REFUSED or WRONG_ADDRESS.
+     */
+    public boolean customerPaysFailedTrip() {
+        return decidedCause != null ? chargeable()
+                : failureReason == DeliveryFailureReason.REFUSED || failureReason == DeliveryFailureReason.WRONG_ADDRESS;
+    }
+
+    /**
+     * Whether a redelivery fee above 0 may be charged (redelivery spec r2, G10; 17 §4.15 step 64a): the cause Sales
+     * found is the customer's - absent, refused, wrong address. The shipment's {@link #failureReason} is the carrier's
+     * word and only chose the path at the receipt.
+     */
+    public boolean chargeable() {
+        return decidedCause != null && decidedCause.customerAttributable();
+    }
+
+    /**
+     * Sales decide to deliver the goods again (redelivery spec R2a / R2b; 17 §4.15 step 64): OPEN → REDELIVERY, with the
+     * cause they found and the fee they entered. Nothing is charged here: the fee item is opened when the trip handed
+     * over again has its outcome ({@link #chargeRedeliveryFee}; review lifecycle m1, owner decision 6c).
+     *
+     * <p>The contract's failed-delivery clause (A6) is the caller's to check - it is the contract's fact, not the
+     * case's - and so is that the batch a {@link RedeliveryMode#WITH_NEXT_BATCH} rides with is the next unreleased
+     * one.</p>
+     *
+     * @throws BusinessException {@code DELIVERY_FAILURE_INVALID_TRANSITION} for a case not OPEN; {@code VALIDATION_FAILED}
+     *         without a cause (field {@code cause}), for a fee above 0 with a cause that is not the customer's (field
+     *         {@code redeliveryFee}), for a blank note, or for a redelivery with the next batch of a shipment that
+     *         carried no batch
+     */
+    public void redeliver(Redelivery terms, DeliveryFailureReason cause, String note, UUID by, Instant at) {
+        Objects.requireNonNull(terms, "terms");
+        requireStatus(Status.OPEN, "be delivered again");
+        if (cause == null) {
+            throw fieldError("cause", "Deciding a delivery failure case records the cause Sales found", "NotNull");
+        }
+        requireNote(note);
+        if (terms.charges() && !cause.customerAttributable()) {
+            throw fieldError("redeliveryFee", ("A redelivery is charged only when the customer made the delivery fail; "
+                    + "the cause found is %s").formatted(cause), "CustomerCause");
+        }
+        if (terms.mode() == RedeliveryMode.WITH_NEXT_BATCH && deliveryBatchId == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("The shipment of receipt %s carried no delivery "
+                    + "batch; it is delivered again on a trip of its own").formatted(receiptNumber));
+        }
+        if (terms.travelsWithBatchId() != null && terms.travelsWithBatchId().equals(deliveryBatchId)) {
+            throw new IllegalArgumentException("A redelivery rides with a later batch than its own");
         }
         this.status = Status.REDELIVERY;
         this.decidedBy = Objects.requireNonNull(by, "by");
         this.decidedAt = Objects.requireNonNull(at, "at");
         this.decisionNote = note.strip();
-        this.failedTripFee = fee;
-        this.feeInstallmentId = fee == null ? null : feeInstallmentId;
-        this.carrierClaim = fee == null;
+        this.decidedCause = cause;
+        this.redelivery = terms;
+        this.carrierClaim = false;
+    }
+
+    private static BusinessException fieldError(String field, String message, String code) {
+        return new BusinessException(ErrorCode.VALIDATION_FAILED, message,
+                List.of(new com.stockflow.common.api.FieldError(field, message, code)));
     }
 
     /** Whether it waits to be released to the warehouse: decided to deliver again, not released yet. */
@@ -218,7 +457,10 @@ public final class DeliveryFailureCase {
         this.releasedBy = Objects.requireNonNull(by, "by");
     }
 
-    /** The goods were handed over again on {@code shipment}: REDELIVERY → REDELIVERED. */
+    /**
+     * The goods were handed over again on {@code shipment}: REDELIVERY → REDELIVERED. Nothing is charged here: a fee
+     * above 0 is PENDING until the facts of the trip settle it ({@link TripFee}).
+     */
     public void redelivered(UUID shipment, UUID by, Instant at) {
         if (!released()) {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case of "
@@ -232,14 +474,232 @@ public final class DeliveryFailureCase {
         this.redeliveredAt = Objects.requireNonNull(at, "at");
         this.closedAt = at;
         this.closedBy = by;
+        if (redelivery != null && redelivery.charges()) {
+            this.feeState = FeeState.PENDING;
+        }
+    }
+
+    /** Where the redelivery fee stands; null without a fee above 0 handed over (or decided before PR 2). */
+    public FeeState feeState() {
+        return feeState;
+    }
+
+    /** Whether the fee waits for the facts of its trip. */
+    public boolean redeliveryFeePending() {
+        return feeState == FeeState.PENDING;
+    }
+
+    /** Whether a redelivery fee is owed on an item in force. */
+    public boolean redeliveryFeeCharged() {
+        return feeState == FeeState.CHARGED;
     }
 
     /**
-     * What was not delivered is cancelled: OPEN or REDELIVERY → CANCELLED. From REDELIVERY the first decision stays on
-     * record - who decided to deliver again, and the fee of the failed trip, which is owed whatever becomes of the
-     * goods - and the cancellation is who closed it and why.
+     * What was paid on the fee item cancelled since and not refunded yet, owed back to the customer. Not part of the
+     * order's refund ({@code GET /api/v1/refunds}): Accounting refunds it by hand from the worklist
+     * {@code GET /api/v1/orders/delivery-failures/refunds-owed} and records it there ({@link #recordFeeRefund}). A fee
+     * charged again opens a new item and never credits this money (round 5, owner: no netting).
+     */
+    public BigDecimal feeRefundOwed() {
+        return feeRefundOwed;
+    }
+
+    /**
+     * The facts make the fee due: {@code feeGross} - the fee with the VAT fixed at the decision - owed on
+     * {@code feeInstallmentId}, opened in the same transaction. From PENDING or DROPPED (a delivery corrected back).
+     *
+     * @throws IllegalStateException when charged already; IllegalArgumentException for another figure
+     */
+    public void chargeRedeliveryFee(BigDecimal feeGross, UUID feeInstallmentId) {
+        if (feeState == null || feeState == FeeState.CHARGED) {
+            throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
+                    + ": no redelivery fee to charge");
+        }
+        if (feeGross == null || feeGross.compareTo(redelivery.feeGross()) != 0) {
+            throw new IllegalArgumentException("Delivery failure case of receipt " + receiptNumber
+                    + ": the fee item carries the fee with the VAT fixed at the decision");
+        }
+        this.feeState = FeeState.CHARGED;
+        this.failedTripFee = feeGross;
+        this.feeInstallmentId = Objects.requireNonNull(feeInstallmentId, "feeInstallmentId");
+        this.redeliveryFeeCancelledAt = null;
+    }
+
+    /**
+     * The facts no longer make the fee due, or not yet: to {@code to} (PENDING or DROPPED). A charge in force is undone -
+     * its item was cancelled by payment in the same transaction, and what had been paid on it ({@code paidOnItem}) is
+     * owed back to the customer.
+     */
+    public void unchargeRedeliveryFee(FeeState to, BigDecimal paidOnItem, Instant at) {
+        if (feeState == null || to == FeeState.CHARGED || to == null) {
+            throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
+                    + ": no redelivery fee to move to " + to);
+        }
+        if (feeState == FeeState.CHARGED) {
+            this.feeRefundOwed = feeRefundOwed.add(paidOnItem == null ? BigDecimal.ZERO : paidOnItem);
+            this.cancelledFeeItemId = feeInstallmentId;
+            this.failedTripFee = null;
+            this.feeInstallmentId = null;
+        }
+        this.feeState = to;
+        this.redeliveryFeeCancelledAt = to == FeeState.DROPPED ? Objects.requireNonNull(at, "at") : null;
+    }
+
+    /**
+     * Review C1 (owner decision 1): Sales withdraw a decision to deliver again before it is released - REDELIVERY → OPEN.
+     * Nothing of this case is charged before its own trip's outcome, and a decision never settles another trip's fee
+     * (round 3 R3-1), so the decision is simply undone: cause, mode, batch and fee cleared, for Sales to decide again.
+     * The audit log keeps who decided and who withdrew.
+     *
+     * @throws BusinessException {@code DELIVERY_FAILURE_INVALID_TRANSITION} for a case not decided to deliver again, or
+     *         released to the warehouse already (terminate it instead: its pick is withdrawn with the rest)
+     */
+    public void withdrawRedelivery(Instant at) {
+        if (!awaitingRelease() || redelivery == null) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case of "
+                    + "receipt %s is %s%s: only a decision to deliver again not yet released is withdrawn").formatted(
+                    receiptNumber, status, releasedAt == null ? "" : ", released"));
+        }
+        this.status = Status.OPEN;
+        this.decidedBy = null;
+        this.decidedAt = null;
+        this.decisionNote = null;
+        this.decidedCause = null;
+        this.redelivery = null;
+        this.withdrawnReason = WithdrawnReason.SALES;
+        this.withdrawnAt = Objects.requireNonNull(at, "at");
+    }
+
+    /**
+     * Round 4 R4-4: Accounting refunded the customer what is owed back, outside the system - the whole figure at once,
+     * so a case is either owed something or settled, and nothing is refunded twice.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED} (field {@code amount}) when nothing is owed, or for another
+     *         amount than what is owed
+     */
+    public void recordFeeRefund(BigDecimal amount) {
+        if (feeRefundOwed.signum() <= 0 || amount == null || amount.compareTo(feeRefundOwed) != 0) {
+            throw fieldError("amount", ("Delivery failure case of receipt %s owes %s back; a refund is recorded for "
+                    + "that whole amount").formatted(receiptNumber, feeRefundOwed.toPlainString()), "RefundOwed");
+        }
+        this.feeRefundOwed = BigDecimal.ZERO;
+    }
+
+    /**
+     * Round 5 m5-3: a refund recorded by mistake was voided - the case owes its {@code amount} back again.
+     */
+    public void voidFeeRefund(BigDecimal amount) {
+        if (amount == null || amount.signum() <= 0) {
+            throw new IllegalArgumentException("A refund voided gives back a positive amount");
+        }
+        this.feeRefundOwed = feeRefundOwed.add(amount);
+    }
+
+    /** The fee item cancelled when the fee last left CHARGED; null when none was. */
+    public UUID cancelledFeeItemId() { return cancelledFeeItemId; }
+    /**
+     * Round 5 R5-4 (owner): from when the customer's answer period counts - the receipt of the goods, or, after a ride
+     * the warehouse missed, that withdrawal: the customer had answered, and the seller's own failure never lets the
+     * period it answered in run out under them. Null while the goods are on their way back.
+     */
+    public Instant replyPeriodFrom() {
+        if (goodsBackAt == null) {
+            return null;
+        }
+        // Round 6 m6-1: the latest missed ride, whatever happened since - a later withdrawal by Sales (reason SALES)
+        // must not take the restart back and reopen the NOTICE footing R5-4 closed.
+        return lastMissedRideAt != null && lastMissedRideAt.isAfter(goodsBackAt) ? lastMissedRideAt : goodsBackAt;
+    }
+
+    /** When the warehouse last missed these goods' ride; null when it never did. */
+    public Instant lastMissedRideAt() {
+        return lastMissedRideAt;
+    }
+
+    /** Why the last decision to deliver again was withdrawn; null when none was. */
+    public WithdrawnReason withdrawnReason() { return withdrawnReason; }
+    public Instant withdrawnAt() { return withdrawnAt; }
+
+    /**
+     * Round 3 R3-4 (owner): goods riding with the next batch whose batch left without them - a short pick, or partial
+     * shipment allowed - never take a trip of their own at the ride-along fee. Their decision is withdrawn after its
+     * release: REDELIVERY → OPEN, the decision and the release cleared, nothing charged; Sales decide again.
+     *
+     * @throws IllegalStateException for a case not released to ride with a batch
+     */
+    public void missedTheRide(Instant at) {
+        if (!released() || redelivery == null || redelivery.mode() != RedeliveryMode.WITH_NEXT_BATCH) {
+            throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
+                    + " does not ride with a batch released");
+        }
+        this.status = Status.OPEN;
+        this.decidedBy = null;
+        this.decidedAt = null;
+        this.decisionNote = null;
+        this.decidedCause = null;
+        this.redelivery = null;
+        this.releasedAt = null;
+        this.releasedBy = null;
+        this.withdrawnReason = WithdrawnReason.MISSED_RIDE;
+        this.withdrawnAt = Objects.requireNonNull(at, "at");
+        this.lastMissedRideAt = at;
+    }
+
+    /** Whether it is delivered again on a trip of its own (decided since PR 2). */
+    public boolean ownTrip() {
+        return redelivery != null && redelivery.mode() == RedeliveryMode.OWN_TRIP;
+    }
+
+    /** Whether it is delivered again with delivery batch {@code batchId}. */
+    public boolean ridesWith(UUID batchId) {
+        return redelivery != null && redelivery.mode() == RedeliveryMode.WITH_NEXT_BATCH
+                && redelivery.travelsWithBatchId().equals(batchId);
+    }
+
+    /**
+     * Sales cancel what was not delivered: OPEN or REDELIVERY → CANCELLED. From OPEN this is Sales' decision on the
+     * case, and they record the cause they found ({@code decidedCause}, required: the reports and the redelivery fee
+     * read it, never the carrier's {@link #failureReason}). From REDELIVERY the first decision stays on record - who
+     * decided to deliver again, the cause found then, the mode and the fee they entered, none of it charged since the
+     * goods were not handed over again (spec A7; a case decided before PR 2 keeps the failed-trip fee it was charged) -
+     * so {@code decidedCause} is ignored, and the cancellation is who closed it and why.
+     *
+     * @throws BusinessException {@code DELIVERY_FAILURE_INVALID_TRANSITION} for a closed case; {@code VALIDATION_FAILED}
+     *         (field {@code cause}) for an OPEN case without a cause, or a blank note
+     */
+    public void cancel(String note, DeliveryFailureReason decidedCause, UUID by, Instant at) {
+        cancel(note, decidedCause, null, by, at);
+    }
+
+    /**
+     * The same, recording on what footing Sales terminated (review item 9) - required by the caller where the
+     * cancellation closes what was not delivered; null where it only records goods owed to nobody.
+     */
+    public void cancel(String note, DeliveryFailureReason decidedCause, TerminationBasis basis, UUID by, Instant at) {
+        if (status == Status.OPEN && decidedCause == null) {
+            String message = "Deciding a delivery failure case records the cause Sales found";
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, message,
+                    List.of(new com.stockflow.common.api.FieldError("cause", message, "NotNull")));
+        }
+        boolean decides = status == Status.OPEN;
+        close(note, by, at);
+        if (decides) {
+            this.decidedCause = decidedCause;
+        }
+        // A redelivery withdrawn by a termination is terminated on a footing too, whatever was decided first.
+        this.terminationBasis = basis;
+    }
+
+    /**
+     * The system's own closure of a case opened at a receipt that settled its shipment at once (a carrier-path return,
+     * closure {@code RECORDED_ON_RETURN}): OPEN → CANCELLED with no cause - nobody decided anything. Every decision by
+     * Sales goes through {@link #cancel(String, DeliveryFailureReason, UUID, Instant)}.
      */
     public void cancel(String note, UUID by, Instant at) {
+        close(note, by, at);
+    }
+
+    private void close(String note, UUID by, Instant at) {
         if (status.isClosed()) {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case of "
                     + "receipt %s is %s and is not decided again").formatted(receiptNumber, status));
@@ -308,6 +768,47 @@ public final class DeliveryFailureCase {
         return missing / unitsPerCarton;
     }
 
+    /**
+     * The units of order line {@code lineId} (of SKU {@code sku}) this case wants held now (review stock M2; 17 §4.15
+     * step 63, 03 BR-14): while it is OPEN only the goods that actually came back and were put into stock - the units
+     * of its cartons of that SKU not recorded {@code NOT_STOCKED} - since nothing is owed back to the customer until
+     * Sales decide, and holding other stock of the SKU would starve the customer's other orders for a delivery nobody
+     * decided. Once Sales decided to deliver again (PR 2) the whole of its units, waiting for stock to make up what did
+     * not come back (step 65). Never more than its units.
+     */
+    public int unitsWanted(UUID lineId, String sku, java.util.Set<String> putAway) {
+        int of = units.getOrDefault(lineId, 0);
+        if (status != Status.OPEN) {
+            return of;
+        }
+        // Review stock S3 (17 §4.15 step 63: "thùng gỡ cách ly, cất xong"): a carton still in quarantine is not held
+        // for yet - holding the SKU's other free stock in its place would take it from other orders while QC may still
+        // write the carton off.
+        int restocked = cartons.stream().filter(carton -> carton.sku().equals(sku) && carton.restocked()
+                        && putAway.contains(carton.lpn())).mapToInt(Carton::quantity).sum();
+        return Math.min(of, restocked);
+    }
+
+    /**
+     * The whole cartons still to hold of {@code wantedUnits} with {@code heldUnits} held: rounded down, never thrown on -
+     * review stock M3: a case whose units are not whole cartons (a defect upstream, which the receipt logs) must not
+     * stop every other order's top-up; it is held what whole cartons it can be.
+     */
+    public static int wholeCartonsToHold(int wantedUnits, int unitsPerCarton, int heldUnits) {
+        if (unitsPerCarton < 1) {
+            throw new IllegalArgumentException("A carton holds at least one unit");
+        }
+        return Math.max(0, wantedUnits - heldUnits) / unitsPerCarton;
+    }
+
+    /** Whether every line's units are whole cartons of it (WF-05 review N3) - asked without throwing. */
+    public boolean inWholeCartons(Map<UUID, Integer> unitsPerCarton) {
+        return units.entrySet().stream().allMatch(line -> {
+            int perCarton = unitsPerCarton.getOrDefault(line.getKey(), 1);
+            return perCarton >= 1 && line.getValue() % perCarton == 0;
+        });
+    }
+
     private void requireWholeCartons(UUID lineId, int unitsPerCarton) {
         if (unitsPerCarton < 1) {
             throw new IllegalArgumentException("A carton holds at least one unit");
@@ -351,5 +852,17 @@ public final class DeliveryFailureCase {
     public Instant redeliveredAt() { return redeliveredAt; }
     public Instant closedAt() { return closedAt; }
     public UUID closedBy() { return closedBy; }
+    /** The cause Sales recorded when they decided; null while OPEN, on a system closure, and on older decisions. */
+    public DeliveryFailureReason decidedCause() { return decidedCause; }
+    /** When the return receipt was confirmed; null while the goods are on their way back. */
+    public Instant goodsBackAt() { return goodsBackAt; }
+    /** On what footing Sales terminated; null unless a Sales termination recorded it. */
+    public TerminationBasis terminationBasis() { return terminationBasis; }
+    /** Sales' decision to deliver again with its fee; null while OPEN, when terminated from OPEN, and before PR 2. */
+    public Redelivery redelivery() { return redelivery; }
+    /** How the goods are delivered again; null without a {@link #redelivery()}. */
+    public RedeliveryMode redeliveryMode() { return redelivery == null ? null : redelivery.mode(); }
+    /** When the fee of a redelivery that failed for a cause not the customer's was dropped; null otherwise. */
+    public Instant redeliveryFeeCancelledAt() { return redeliveryFeeCancelledAt; }
     public long version() { return version; }
 }

@@ -34,9 +34,19 @@ import java.util.UUID;
 class WarehouseServiceImpl implements WarehouseService {
 
     private final LocationLookupRepository locations;
+    private final com.stockflow.warehouse.internal.domain.WarehouseRepository warehouses;
 
-    WarehouseServiceImpl(LocationLookupRepository locations) {
+    WarehouseServiceImpl(LocationLookupRepository locations,
+                         com.stockflow.warehouse.internal.domain.WarehouseRepository warehouses) {
         this.locations = locations;
+        this.warehouses = warehouses;
+    }
+
+    /** Prefixes are stored upper-case ({@code ck_warehouse_prefix}). */
+    @Override
+    public boolean isWarehousePrefix(String prefix) {
+        return prefix != null && !prefix.isBlank()
+                && warehouses.existsByPrefix(prefix.strip().toUpperCase(Locale.ROOT));
     }
 
     /** Upper-cased first: every part of a code is {@code [A-Z0-9]} (BR-10), and scanners and people disagree on case. */
@@ -95,6 +105,17 @@ class WarehouseServiceImpl implements WarehouseService {
         }
         return locations.findWarehouseHeader(warehouseId).map(w -> new WarehouseView(w.id(), w.prefix(), w.name(),
                 w.address(), w.status() == WarehouseStatus.ACTIVE));
+    }
+
+    @Override
+    public java.util.Map<UUID, WarehouseView> findWarehouses(java.util.Collection<UUID> warehouseIds) {
+        java.util.Set<UUID> ids = warehouseIds == null ? java.util.Set.of()
+                : warehouseIds.stream().filter(java.util.Objects::nonNull)
+                        .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        java.util.Map<UUID, WarehouseView> found = new java.util.HashMap<>();
+        locations.findWarehouseHeaders(ids).forEach(w -> found.put(w.id(), new WarehouseView(w.id(), w.prefix(),
+                w.name(), w.address(), w.status() == WarehouseStatus.ACTIVE)));
+        return java.util.Map.copyOf(found);
     }
 
     @Override

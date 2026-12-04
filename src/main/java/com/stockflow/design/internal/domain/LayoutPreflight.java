@@ -1,6 +1,7 @@
 package com.stockflow.design.internal.domain;
 
 import com.stockflow.product.api.PrintArea;
+import com.stockflow.product.api.PrintColor;
 import com.stockflow.product.api.PrintConfig;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -16,23 +17,25 @@ import java.util.Map;
  *   <li>{@code EMPTY_DESIGN} - no surface has a background or a visible element;</li>
  *   <li>{@code ELEMENT_INVALID} - an element the rules below cannot read (a placement, a size, a stroke missing or not
  *       a number);</li>
- *   <li>{@code OUTSIDE_PRINT_AREA} - an image or a drawing reaches past the bleed, or covers none of the trim; text
- *       anchored outside the trim;</li>
- *   <li>{@code CROSSES_SAFE_AREA} - an image or a drawing reaches outside the safe line, where the cut or, on a cup,
- *       the glue flap takes it - unless it covers the whole trim: that is a background, which reaches into the bleed
- *       by design (BR-05 keeps text and logos inside the safe area, and everything inside the print area and its
- *       bleed); text anchored outside the safe line;</li>
+ *   <li>{@code OUTSIDE_PRINT_AREA} - an image or a drawing reaches past the print area, or covers none of it - unless
+ *       it covers the whole area: that is a background, cut to the area; text anchored outside the area (BR-05 keeps
+ *       every image, text and logo on the print area; there is no bleed and no safe line any more - kltn-docs 12 BR-05,
+ *       owner decision 2026-12-01);</li>
  *   <li>{@code DPI_BELOW_MIN} - an image placed so large that it falls under the template's minimum resolution,
  *       counted from the pixel size the server measured, not the one the browser sent;</li>
  *   <li>{@code ASSET_INVALID} - an image that is not one of this design's, or no longer of a type or size the
  *       template takes;</li>
- *   <li>{@code FONT_NOT_ALLOWED} - text in a font the template does not allow.</li>
+ *   <li>{@code FONT_NOT_ALLOWED} - text in a font the template does not allow;</li>
+ *   <li>{@code COLOR_NOT_ALLOWED} - on a black-only template, a colour the design sets that is not black: text or its
+ *       outline, a drawing's stroke, a background colour, or any pattern background (two colours). An uploaded image
+ *       is not checked - it is never recoloured, and the coordinator judges it (kltn-docs 01 §4.10, 12 §4.3, BR-05;
+ *       owner decision 2026-12-02).</li>
  * </ul>
  *
  * <p>The geometry is the studio's own ({@code geometry/element.ts}, {@code preflight/rules/area.ts}), ported so that an
  * element is checked where the customer saw it. What it cannot check: the extent of text. Text is laid out by the
  * browser with its fonts; without their metrics the server cannot know how far a line reaches, so only the point a text
- * element is anchored at is checked, and its extent is left to the studio's own preflight and the Sales Manager's eye.
+ * element is anchored at is checked, and its extent is left to the studio's own preflight and the coordinator's eye.
  * Hidden elements are not printed and are not checked.</p>
  *
  * <p>Each finding carries, besides its English message, the numbers behind it ({@code values}: the DPI reached and the
@@ -83,6 +86,9 @@ public final class LayoutPreflight {
             }
             if (surface.get("background") instanceof Map<?, ?> background && !"none".equals(background.get("kind"))) {
                 content = true;
+                if (template.blackOnly() && !blackBackground(background)) {
+                    issues.add(colorIssue(area.code(), null));
+                }
             }
             PrintSurface flat = PrintSurface.of(template.model(), area);
             List<?> elements = surface.get("elements") instanceof List<?> list ? list : List.of();
@@ -131,8 +137,13 @@ public final class LayoutPreflight {
                     areaIssue(code, id, surface, placement, box, flip, Boolean.TRUE.equals(element.get("wrap")))
                             .ifPresent(issues::add);
                 }
-                case "drawing" -> areaIssue(code, id, surface, placement, strokeBox(element.get("strokes")),
-                        new Flip(false, false), false).ifPresent(issues::add);
+                case "drawing" -> {
+                    areaIssue(code, id, surface, placement, strokeBox(element.get("strokes")),
+                            new Flip(false, false), false).ifPresent(issues::add);
+                    if (template.blackOnly() && !blackStrokes(element.get("strokes"))) {
+                        issues.add(colorIssue(code, id));
+                    }
+                }
                 case "text" -> {
                     Object font = element.get("fontCode");
                     List<String> allowed = template.allowedFontCodes();
@@ -143,6 +154,11 @@ public final class LayoutPreflight {
                         issues.add(new Issue("FONT_NOT_ALLOWED", code, id, "The template does not allow this font"));
                     }
                     anchorIssue(code, id, surface, placement).ifPresent(issues::add);
+                    boolean outlineBlack = !(element.get("outline") instanceof Map<?, ?> outline)
+                            || isBlack(outline.get("color"));
+                    if (template.blackOnly() && !(isBlack(element.get("color")) && outlineBlack)) {
+                        issues.add(colorIssue(code, id));
+                    }
                 }
                 default -> throw new IllegalArgumentException("type");
             }
@@ -173,58 +189,81 @@ public final class LayoutPreflight {
     }
 
     /**
-     * {@code OUTSIDE_PRINT_AREA} when the element reaches past the bleed or covers none of the trim; otherwise
-     * {@code CROSSES_SAFE_AREA} when any of it is outside the safe line.
+     * {@code OUTSIDE_PRINT_AREA} when the element covers none of the print area, or reaches past it without covering all
+     * of it (a background covering the whole area is cut to it).
      */
+    private static Issue colorIssue(String code, String id) {
+        return new Issue("COLOR_NOT_ALLOWED", code, id, "This template prints black only");
+    }
+
+    /** Black as the studio writes it ({@code #000000}, either case); anything else, a missing colour too, is not. */
+    private static boolean isBlack(Object color) {
+        return color instanceof String hex && PrintColor.BLACK.equalsIgnoreCase(hex);
+    }
+
+    /** A colour background in black; a pattern has two colours and is never black only. */
+    private static boolean blackBackground(Map<?, ?> background) {
+        return "color".equals(background.get("kind")) && isBlack(background.get("color"));
+    }
+
+    /** Every drawn stroke black; an erase stroke prints nothing, whatever colour it carries. */
+    private static boolean blackStrokes(Object strokes) {
+        if (!(strokes instanceof List<?> list)) {
+            return true;
+        }
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> stroke && !"erase".equals(stroke.get("mode"))
+                    && !isBlack(stroke.get("color"))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static java.util.Optional<Issue> areaIssue(String code, String id, PrintSurface surface,
                                                        Placement placement, Box box, Flip flip, boolean wrap) {
         boolean wrapped = wrap && surface.sector();
         List<PrintSurface.Point> outline = pulledIn(outline(surface, placement, box, flip, wrapped));
         // On a sector the inner arc is concave: the middle of a straight edge leaves the area before its corners do.
         List<PrintSurface.Point> points = surface.sector() && !wrapped ? alongEdges(outline) : outline;
-        boolean pastBleed = points.stream().anyMatch(p -> !surface.contains(p, PrintSurface.Region.BLEED));
-        if (pastBleed || !overlapsTrim(surface, outline)) {
+        if (!overlapsArea(surface, outline)) {
             return java.util.Optional.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
                     "The element lies outside the print area and would be cut off"));
         }
-        // A background covers all of the trim and reaches into the bleed on purpose, so the cut leaves no white edge.
-        if (surface.trimSamples().stream().allMatch(p -> inPolygon(p, outline))) {
+        // A background covers all of the area: what reaches past it is cut to the area, on purpose.
+        if (surface.areaSamples().stream().allMatch(p -> inPolygon(p, outline))) {
             return java.util.Optional.empty();
         }
-        if (points.stream().anyMatch(p -> !surface.contains(p, PrintSurface.Region.SAFE))) {
-            return java.util.Optional.of(new Issue("CROSSES_SAFE_AREA", code, id,
-                    "The element crosses the safe line and may be cut or hidden by the seam"));
+        if (points.stream().anyMatch(p -> !surface.contains(p))) {
+            return java.util.Optional.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
+                    "The element reaches past the print area and would be cut off"));
         }
         return java.util.Optional.empty();
     }
 
     /**
-     * Where a text element is anchored: inside the trim, and inside the safe line. How far the text then reaches is
-     * the studio's to check - it has the fonts.
+     * Where a text element is anchored: on the print area. How far the text then reaches is the studio's to check - it
+     * has the fonts.
      */
     private static java.util.Optional<Issue> anchorIssue(String code, String id, PrintSurface surface,
                                                          Placement placement) {
         PrintSurface.Placed anchor = surface.toFlat(placement.u(), placement.v());
         PrintSurface.Point point = new PrintSurface.Point(anchor.x(), anchor.y());
-        if (!surface.contains(point, PrintSurface.Region.TRIM)) {
+        if (!surface.contains(point)) {
             return java.util.Optional.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
                     "The text is anchored outside the print area"));
-        }
-        if (!surface.contains(point, PrintSurface.Region.SAFE)) {
-            return java.util.Optional.of(new Issue("CROSSES_SAFE_AREA", code, id,
-                    "The text is anchored outside the safe line"));
         }
         return java.util.Optional.empty();
     }
 
     /**
-     * Whether the element covers any of the trim: an edge runs through it, or the element encloses it. A full-bleed
-     * background has every corner in the bleed strip yet covers the whole trim, so corners alone are not enough.
+     * Whether the element covers any of the area: an edge runs through it, or the element encloses it. A background
+     * larger than the area has every corner outside it yet covers all of it, so corners alone are not enough.
      */
-    private static boolean overlapsTrim(PrintSurface surface, List<PrintSurface.Point> outline) {
+    private static boolean overlapsArea(PrintSurface surface, List<PrintSurface.Point> outline) {
         PrintSurface.Placed centre = surface.toFlat((surface.uFrom() + surface.uTo()) / 2,
                 (surface.vFrom() + surface.vTo()) / 2);
-        return alongEdges(outline).stream().anyMatch(p -> surface.contains(p, PrintSurface.Region.TRIM))
+        return alongEdges(outline).stream().anyMatch(surface::contains)
                 || inPolygon(new PrintSurface.Point(centre.x(), centre.y()), outline);
     }
 

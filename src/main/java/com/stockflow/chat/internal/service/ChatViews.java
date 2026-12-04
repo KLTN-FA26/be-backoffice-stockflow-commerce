@@ -12,15 +12,19 @@ import com.stockflow.chat.internal.domain.Conversation;
 import com.stockflow.chat.internal.domain.ConversationContext;
 import com.stockflow.chat.internal.domain.ConversationRepository;
 import com.stockflow.chat.internal.domain.ConversationStatus;
+import com.stockflow.chat.internal.domain.InternalRequest;
+import com.stockflow.chat.internal.domain.InternalRequestRepository;
 import com.stockflow.chat.internal.domain.LogEntry;
 import com.stockflow.chat.internal.domain.ReadMarkers;
+import com.stockflow.customer.api.CustomerLabel;
 import com.stockflow.customer.api.CustomerService;
+import com.stockflow.design.api.CustomerDesign;
+import com.stockflow.design.api.CustomerDesigns;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -34,16 +38,12 @@ import java.util.stream.Collectors;
  * unread counts, contexts) for a whole page, never one per row.
  *
  * <p>What the customer may see is decided by the {@link Audience} handed in, which the message repository applies in
- * its queries; the staff-only fields of a conversation (the escalation reason, the moves open to the caller) are only
- * filled for the staff.</p>
+ * its queries; the staff-only fields of a conversation (the escalation reason, the moves open to the caller, whom it
+ * waits for by name, the customer's code, the snooze, the open internal questions - CHAT-HOP-DONG §3.4) are only filled
+ * for the staff.</p>
  */
 @Component
 public class ChatViews {
-
-    /** The moves the staff ask for by hand (Conversation#changeStatus); the others happen. */
-    private static final Set<ConversationStatus> ASKED_FOR = EnumSet.of(ConversationStatus.ACTIVE,
-            ConversationStatus.WAITING_ON_CUSTOMER, ConversationStatus.WAITING_ON_INTERNAL,
-            ConversationStatus.ESCALATED, ConversationStatus.RESOLVED);
 
     private final ConversationRepository conversations;
     private final ChatMessageRepository messages;
@@ -54,11 +54,16 @@ public class ChatViews {
     private final CustomerService customers;
     private final ObjectMapper json;
     private final ChatProperties properties;
+    private final InternalRequestRepository requests;
+    private final CustomerDesigns designs;
     private final Clock clock;
 
     public ChatViews(ConversationRepository conversations, ChatMessageRepository messages, ReadMarkers markers,
                      ContextResolver contexts, AgentDirectory agents, ChatPresence presence,
-                     CustomerService customers, ObjectMapper json, ChatProperties properties, Clock clock) {
+                     CustomerService customers, ObjectMapper json, ChatProperties properties,
+                     InternalRequestRepository requests, CustomerDesigns designs, Clock clock) {
+        this.designs = designs;
+        this.requests = requests;
         this.properties = properties;
         this.conversations = conversations;
         this.messages = messages;
@@ -87,6 +92,22 @@ public class ChatViews {
      * @param staff the staff member looking, or null for the customer
      */
     public List<ChatConversationView> rows(List<Conversation> page, UUID viewerId, Actor staff) {
+        return rows(page, viewerId, staff, true);
+    }
+
+    /**
+     * The row pushed to the user queues of the people who read the conversation as theirs (the agent, the working owner,
+     * the cover in force: {@link ChatAccess#rowRecipients}): one payload for all of them, so it is no one's view. Its
+     * {@code nextStatuses} are the agent in charge's (what they always were for an assigned conversation), and the
+     * reader's own {@code canReply}, {@code canClaim}, {@code canAssign} are left null - a client reads them from its
+     * own GET. Never published on the staff queue topic, which every staff member follows (role screens §C-C).
+     */
+    public ChatConversationView staffBroadcastRow(Conversation c) {
+        UUID inCharge = c.assignedAgentId() == null ? new UUID(0L, 0L) : c.assignedAgentId();
+        return rows(List.of(c), null, Actor.agent(inCharge, false), false).get(0);
+    }
+
+    private List<ChatConversationView> rows(List<Conversation> page, UUID viewerId, Actor staff, boolean forViewer) {
         if (page.isEmpty()) {
             return List.of();
         }
@@ -95,10 +116,20 @@ public class ChatViews {
         Map<UUID, ChatMessage> last = messages.lastOf(ids, audience);
         Map<UUID, Long> unread = viewerId == null ? Map.of() : messages.unread(ids, viewerId, audience);
         Map<UUID, List<ConversationContext>> about = conversations.contextsOf(ids);
-        Map<UUID, String> customerNames = customers.fullNames(page.stream().map(Conversation::customerId)
+        Map<UUID, CustomerLabel> labels = customers.labels(page.stream().map(Conversation::customerId)
                 .collect(Collectors.toSet()));
+        Map<UUID, InternalRequest> oldest = staff == null ? Map.of() : requests.oldestOpenOf(ids);
+        Map<UUID, Long> openRequests = staff == null ? Map.of() : requests.openCounts(ids);
+        Map<UUID, ChatMessage> waitingCards = messages.latestOpenCardOf(ids);
+        Set<UUID> projectIds = page.stream().map(Conversation::projectId).filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<UUID, CustomerDesign> projects = projectIds.isEmpty() ? Map.of() : designs.projects(projectIds);
         Set<UUID> people = new HashSet<>();
-        page.forEach(c -> people.add(c.assignedAgentId()));
+        page.forEach(c -> {
+            people.add(c.assignedAgentId());
+            people.add(c.escalatedToId());
+        });
+        oldest.values().forEach(r -> people.add(r.assigneeId()));
         last.values().forEach(m -> people.add(m.senderId()));
         Map<UUID, String> names = agents.names(people);
         Instant now = clock.instant();
@@ -106,10 +137,78 @@ public class ChatViews {
             ChatMessage newest = last.get(c.id());
             List<ChatConversationView.Context> rows = about.getOrDefault(c.id(), List.of()).stream()
                     .map(x -> new ChatConversationView.Context(x.id(), x.ref().kind(), x.ref().id(), x.primary(), null,
-                            null, x.attachedAt())).toList();
-            return view(c, staff, name(customerNames, c.customerId()), name(names, c.assignedAgentId()), now,
-                    newest == null ? null : message(newest, names), unread.getOrDefault(c.id(), 0L), rows, null);
+                            null, null, null, null, x.attachedAt())).toList();
+            CustomerLabel label = labels.get(c.customerId());
+            ChatConversationView row = view(c, staff, forViewer, label == null ? null : label.name(),
+                    name(names, c.assignedAgentId()), now, newest == null ? null : message(newest, names),
+                    unread.getOrDefault(c.id(), 0L), rows, null);
+            return row.withHandling(handling(c, staff, forViewer, label, oldest.get(c.id()),
+                    openRequests.getOrDefault(c.id(), 0L), names, now, project(c, projects),
+                    latestStatus(waitingCards.get(c.id()))));
         }).toList();
+    }
+
+    /**
+     * The overhaul's fields of one conversation (CHAT-HOP-DONG §3.4): whom it waits on - the pure
+     * {@link Conversation#waitingOn} given its oldest open internal question - and, for the staff, by name; and what the
+     * staff caller may do, asked of the aggregate's own predicates as the older {@code can*} are.
+     */
+    private ChatConversationView.Handling handling(Conversation c, Actor staff, boolean forViewer, CustomerLabel label,
+                                                   InternalRequest oldest, long openRequests, Map<UUID, String> names,
+                                                   Instant now, ChatConversationView.Project project,
+                                                   ChatConversationView.LatestStatus latestStatus) {
+        Conversation.Waiting waiting = c.waitingOn(oldest == null ? null : oldest.askedAt(),
+                oldest == null ? null : oldest.assigneeId());
+        boolean isStaff = staff != null;
+        boolean viewer = isStaff && forViewer;
+        boolean open = !c.status().isEnded();
+        return new ChatConversationView.Handling(c.general(), waiting.on(), waiting.since(),
+                isStaff && waiting.who() != null ? new ChatConversationView.Person(waiting.who(),
+                        name(names, waiting.who())) : null,
+                isStaff ? c.awaitingReplySince() : null, isStaff && label != null ? label.code() : null,
+                isStaff ? c.escalatedToId() : null, isStaff ? name(names, c.escalatedToId()) : null,
+                isStaff ? c.escalatedAt() : null, isStaff ? c.snoozedUntil() : null,
+                viewer ? staff.userId().equals(c.snoozedBy()) : null, isStaff ? (int) openRequests : null,
+                c.mergedIntoId(), null, null,
+                viewer ? c.snoozableBy(staff) : null,
+                // canMerge: never. A merge stays inside one project (audit round 2 C1), and a customer has at most one
+                // open conversation per project and one general (uk_conversation_open_project / _general), so no
+                // open conversation has a candidate; offering the action would only lead to a refusal.
+                viewer ? Boolean.FALSE : null,
+                viewer ? c.status().isEnded() && c.mergedIntoId() == null && c.steers(staff) : null,
+                viewer ? c.takeOverOpenTo(staff) : null,
+                viewer ? open && c.steers(staff) : null, project, latestStatus);
+    }
+
+    private static ChatConversationView.Project project(Conversation c, Map<UUID, CustomerDesign> projects) {
+        if (c.projectId() == null) {
+            return null;
+        }
+        CustomerDesign found = projects.get(c.projectId());
+        return new ChatConversationView.Project(c.projectId(), found == null ? null : found.name());
+    }
+
+    /** The number fields the cards carry, a card's own document's first. */
+    private static final List<String> NUMBER_FIELDS = List.of("number", "quoteNumber", "contractNumber",
+            "rmaNumber", "productionOrderCode", "orderNumber", "code");
+
+    private ChatConversationView.LatestStatus latestStatus(ChatMessage card) {
+        if (card == null || card.card() == null) {
+            return null;
+        }
+        JsonNode payload = parse(card.card().payloadJson());
+        String number = null;
+        if (payload != null) {
+            for (String field : NUMBER_FIELDS) {
+                if (payload.hasNonNull(field) && !payload.get(field).asText().isBlank()) {
+                    number = payload.get(field).asText();
+                    break;
+                }
+            }
+        }
+        String status = payload != null && payload.hasNonNull("status") ? payload.get("status").asText() : null;
+        return new ChatConversationView.LatestStatus(card.card().kind().name(), status, number, card.id(), card.seq(),
+                card.sentAt());
     }
 
     /** A conversation's page: its contexts with their numbers and statuses, and everyone's read markers. */
@@ -117,19 +216,27 @@ public class ChatViews {
         ChatConversationView row = rows(List.of(c), viewerId, staff).get(0);
         List<ChatConversationView.Context> about = new ArrayList<>();
         for (ConversationContext x : conversations.contextsOf(c.id())) {
-            Optional<ContextResolver.Resolved> found = contexts.find(x.ref());
+            Optional<ContextResolver.Resolved> found = contexts.find(x.ref(), staff == null);
             about.add(new ChatConversationView.Context(x.id(), x.ref().kind(), x.ref().id(), x.primary(),
                     found.map(ContextResolver.Resolved::label).orElse(null),
-                    found.map(ContextResolver.Resolved::status).orElse(null), x.attachedAt()));
+                    found.map(ContextResolver.Resolved::status).orElse(null),
+                    found.map(ContextResolver.Resolved::productId).orElse(null),
+                    found.map(ContextResolver.Resolved::sku).orElse(null),
+                    found.map(ContextResolver.Resolved::slug).orElse(null), x.attachedAt()));
         }
         List<ChatReadMarkerView> read = markers.of(c.id()).stream()
                 .map(m -> new ChatReadMarkerView(c.id(), m.userId(), m.readerType(), m.seq(), m.at())).toList();
+        List<ChatConversationView.MergedFrom> merged = conversations.mergedInto(c.id()).stream()
+                .map(source -> new ChatConversationView.MergedFrom(source.id(), source.subject(), source.createdAt(),
+                        source.mergedAt(), source.lastMessageSeq())).toList();
         return new ChatConversationView(row.id(), row.customerId(), row.customerName(), row.subject(), row.status(),
                 row.nextStatuses(), row.assignedAgentId(), row.assignedAgentName(), row.agentOnline(),
                 row.escalationReason(), row.firstResponseDueAt(), row.firstRespondedAt(), row.firstResponseOverdue(),
                 row.resolutionDueAt(), row.resolutionOverdue(), row.reopenUntil(), row.continuedFromId(),
                 row.createdAt(), row.lastMessageAt(), row.lastSeq(), row.unread(), row.lastMessage(), about, read,
-                row.withinBusinessHours(), row.expectedResponseAt(), row.resolvedAt(), row.canRate(), row.csatScore(), row.csatComment(), row.csatSubmittedAt());
+                row.withinBusinessHours(), row.expectedResponseAt(), row.resolvedAt(), row.canRate(), row.csatScore(), row.csatComment(), row.csatSubmittedAt(),
+                row.canReply(), row.canClaim(), row.canAssign(), row.priority(),
+                row.handling().withMergedFrom(merged));
     }
 
     public List<ChatLogEntryView> log(List<LogEntry> entries) {
@@ -144,22 +251,20 @@ public class ChatViews {
                 name(names, e.targetUserId()), e.note(), parse(e.detailJson()))).toList();
     }
 
-    private ChatConversationView view(Conversation c, Actor staff, String customerName, String agentName,
-                                      Instant now, ChatMessageView newest, long unread,
+    /**
+     * One conversation as {@code staff} sees it (or the customer, when null). What the staff caller is offered - the
+     * moves, replying, taking it, handing it on - is asked of the aggregate's own predicates, the ones its methods
+     * enforce, so a button the view shows is never answered with {@code CHAT_NOT_ASSIGNEE}.
+     *
+     * @param forViewer whether {@code staff} is the person looking; false for the queue's realtime row
+     */
+    private ChatConversationView view(Conversation c, Actor staff, boolean forViewer, String customerName,
+                                      String agentName, Instant now, ChatMessageView newest, long unread,
                                       List<ChatConversationView.Context> about, List<ChatReadMarkerView> read) {
         Conversation.Snapshot s = c.snapshot();
         BusinessHours hours = properties.businessHours();
-        Set<ConversationStatus> next = null;
-        if (staff != null) {
-            next = EnumSet.noneOf(ConversationStatus.class);
-            boolean allowed = s.status() != ConversationStatus.ESCALATED || staff.supervisor();
-            for (ConversationStatus target : s.status().next()) {
-                if (allowed && ASKED_FOR.contains(target)) {
-                    next.add(target);
-                }
-            }
-            next = Set.copyOf(next);
-        }
+        Set<ConversationStatus> next = staff == null ? null : c.movesOpenTo(staff);
+        boolean viewer = staff != null && forViewer;
         long lastSeq = staff != null ? s.lastMessageSeq() : newest == null ? 0 : newest.seq();
         Instant lastAt = staff != null ? s.lastMessageAt() : newest == null ? null : newest.sentAt();
         return new ChatConversationView(s.id(), s.customerId(), customerName, s.subject(), s.status(), next,
@@ -169,7 +274,9 @@ public class ChatViews {
                 staff != null && c.resolutionOverdueAt(now), s.reopenUntil(), s.continuedFromId(), s.createdAt(),
                 lastAt, lastSeq, unread, newest, about, read, hours.isOpenAt(now), expectedResponseAt(c, hours, now),
                 s.resolvedAt(), s.status() == ConversationStatus.RESOLVED && s.csatSubmittedAt() == null, s.csatScore(),
-                staff == null ? null : s.csatComment(), s.csatSubmittedAt());
+                staff == null ? null : s.csatComment(), s.csatSubmittedAt(),
+                viewer ? c.answerableBy(staff) : null, viewer ? c.claimableBy(staff) : null,
+                viewer ? c.assignableBy(staff) : null, staff != null && s.requeuedAt() != null, null);
     }
 
     private ChatMessageView message(ChatMessage m, Map<UUID, String> names) {

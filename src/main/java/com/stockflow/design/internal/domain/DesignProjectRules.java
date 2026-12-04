@@ -2,6 +2,9 @@ package com.stockflow.design.internal.domain;
 
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -16,8 +19,11 @@ public final class DesignProjectRules {
     public static final int MAX_ASSETS = 30;
     /** Texts a project's library holds, counted apart from its files (FE request 2026-11-13 E-1, beyond kltn-docs). */
     public static final int MAX_TEXTS = 30;
-    /** A batch is at least two drafts (BR-19); a single one is submitted on its own. */
-    public static final int MIN_BATCH = 2;
+    /**
+     * A batch is at least one draft (BR-19): a design is submitted only through its project, alone or with others
+     * (owner decision 2026-12-01; before, two at least, and a single one went on its own).
+     */
+    public static final int MIN_BATCH = 1;
 
     private DesignProjectRules() {
     }
@@ -29,11 +35,35 @@ public final class DesignProjectRules {
         }
     }
 
-    /** A closed project takes no design, no batch and no quote request, and is not renamed (BR-22). */
+    /**
+     * A closed project takes no design, no batch, no move and no library change, and is not renamed (BR-22); a quote
+     * request only over approved designs ({@link #requireQuotable}).
+     */
     public static void requireActive(ProjectStatus status) {
         if (status != ProjectStatus.ACTIVE) {
             throw new BusinessException(ErrorCode.DESIGN_PROJECT_ARCHIVED, "This design project is closed");
         }
+    }
+
+    /**
+     * Whether the project's quote request may name these designs (BR-22, BR-23.5, owner decision 2026-12-01): an open
+     * project asks over any design its request may name; a closed one only over approved designs - every line, the ones
+     * kept as well as the ones added - since the quote request of the project is the only way left to order a closed
+     * project's approved design again. A closed project has no design waiting for review and submits none, so its
+     * request is ready at once.
+     *
+     * @param notApproved the designs the request would name that are not approved
+     * @throws BusinessException 409 {@code DESIGN_PROJECT_ARCHIVED} with {@code details.designIds} for a closed project
+     *         and a design not approved
+     */
+    public static void requireQuotable(ProjectStatus status, Collection<UUID> notApproved) {
+        if (status == ProjectStatus.ACTIVE || notApproved.isEmpty()) {
+            return;
+        }
+        throw new BusinessException(ErrorCode.DESIGN_PROJECT_ARCHIVED,
+                "This design project is closed; its quote request names approved designs only", List.of(),
+                Map.of("designIds", notApproved.stream().sorted().map(UUID::toString).toList()),
+                "refusal.design.projectClosedApprovedOnly");
     }
 
     /** Room for one more design beside {@code designs} not archived (B42). */
@@ -61,19 +91,20 @@ public final class DesignProjectRules {
     }
 
     /**
-     * Whether a design may join a project (BR-17): not archived, and in no project yet. A design already in this very
-     * project is the caller's to treat as done.
+     * Whether a design may join a project (BR-17, BR-23.4): not archived; and, when it is in another project now, not
+     * waiting for review, since it then moves out of that one. A design waiting for review in no project may join:
+     * no round of a project holds it. A design already in this very project is the caller's to treat as done.
      */
     public static void requireJoinable(DesignStatus status, UUID currentProject) {
         if (status == DesignStatus.ARCHIVED) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
         if (currentProject != null) {
-            throw new BusinessException(ErrorCode.DESIGN_IN_ANOTHER_PROJECT, "This design belongs to another project");
+            requireNotPending(status);
         }
     }
 
-    /** A design waiting for review neither leaves its project nor moves to another (BR-17). */
+    /** A design waiting for review does not move to another project: its round is its project's (BR-17, BR-23.4). */
     public static void requireNotPending(DesignStatus status) {
         if (status == DesignStatus.PENDING_REVIEW) {
             throw new BusinessException(ErrorCode.DESIGN_PENDING_IN_PROJECT,

@@ -7,6 +7,18 @@
 \set ON_ERROR_STOP on
 BEGIN;
 
+-- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
+-- its customer's QA project, made here once per customer.
+CREATE FUNCTION pg_temp.qa_design_project(p_customer UUID) RETURNS UUID LANGUAGE sql AS $f$
+    INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+    SELECT md5('qa:design-project:' || c.id)::uuid, c.id,
+           COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id LIMIT 1)), 'QA project', 'ACTIVE',
+           NOW()
+      FROM customer.customer c WHERE c.id = p_customer
+    ON CONFLICT (id) DO NOTHING;
+    SELECT md5('qa:design-project:' || p_customer)::uuid;
+$f$;
+
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN
@@ -32,31 +44,30 @@ END $$;
 
 \echo '--- customer prices (catalog.customer_price, catalog.customer_price_tier)'
 -- The demo customer's own SKU (2F-7), drawn on a customizable product of this script's own.
-INSERT INTO product.products (id, code, name, slug, status, kind, version, created_at)
-VALUES (md5('qa:cp428:product')::uuid, 'QACP', 'QA ly giay', 'qa-cp', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, version, created_at)
+VALUES (md5('qa:cp428:product')::uuid, 'QACP', 'QA ly giay', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa:cp428:blank')::uuid, md5('qa:cp428:product')::uuid, 'QA-CP-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,
         NOW());
-INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
+INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
 VALUES (md5('qa:cp428:draft')::uuid, 'c0000000-0000-4000-8000-000000000001', md5('qa:cp428:product')::uuid, 'DRAFT',
-        NOW(), '{}'::jsonb);
+        NOW(), '{}'::jsonb, pg_temp.qa_design_project('c0000000-0000-4000-8000-000000000001'));
 INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
 VALUES (md5('qa:cp428:snapshot')::uuid, md5('qa:cp428:draft')::uuid, repeat('e', 64), 'https://example.com/p.pdf', NOW(),
         NOW(), '[]'::jsonb);
-INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
-                              created_at, owner_customer_id, design_snapshot_id, source_variant_id)
-VALUES (md5('qa:cp428:own')::uuid, md5('qa:cp428:product')::uuid, 'QA-CP-OWN', 'QA ly in logo', 'ACTIVE', FALSE,
-        'OWNED-SKU:QA-CP-OWN', 1, 0, NOW(), 'c0000000-0000-4000-8000-000000000001', md5('qa:cp428:snapshot')::uuid,
-        md5('qa:cp428:blank')::uuid);
+INSERT INTO product.customer_skus (id, product_id, sku, name, status, version, created_at, customer_id,
+                                  design_snapshot_id, variant_id)
+VALUES ( md5('qa:cp428:own')::uuid, md5('qa:cp428:product')::uuid, 'QA-CP-OWN', 'QA ly in logo', 'ACTIVE', 0, NOW(),
+       'c0000000-0000-4000-8000-000000000001', md5('qa:cp428:snapshot')::uuid, md5('qa:cp428:blank')::uuid);
 INSERT INTO customer.customer (id, full_name, email, status, version, created_at)
 VALUES (md5('qa:cp428:other')::uuid, 'QA khach khac', 'qa-cp-other@example.com', 'ACTIVE', 0, NOW());
 SELECT pg_temp.expect_ok('P1 a customer price for the customer''s own SKU', $q$
     INSERT INTO catalog.customer_price (id, customer_id, sku, created_at)
     VALUES (md5('qa:cp428:1')::uuid, 'c0000000-0000-4000-8000-000000000001', 'QA-CP-OWN', NOW()) $q$);
-SELECT pg_temp.expect_fail('P1a a customer price for a stock variant (13 BR-05: own SKUs only, 4B-2)', $q$
+SELECT pg_temp.expect_fail('P1a a customer price for a catalogue variant, no customer''s (13 BR-05: own SKUs only, 4B-2)', $q$
     INSERT INTO catalog.customer_price (id, customer_id, sku, created_at)
-    VALUES (gen_random_uuid(), 'c0000000-0000-4000-8000-000000000001', 'SOFA-3S-GREY', NOW()) $q$);
+    VALUES (gen_random_uuid(), 'c0000000-0000-4000-8000-000000000001', 'HOP-GIAY-DEMO-GREY-PAPER', NOW()) $q$);
 SELECT pg_temp.expect_fail('P1b a customer price for another customer''s SKU', $q$
     INSERT INTO catalog.customer_price (id, customer_id, sku, created_at)
     VALUES (gen_random_uuid(), md5('qa:cp428:other')::uuid, 'QA-CP-OWN', NOW()) $q$);
@@ -68,7 +79,7 @@ SELECT pg_temp.expect_fail('P3 a SKU that does not exist (no customer owns it: t
     VALUES (gen_random_uuid(), 'c0000000-0000-4000-8000-000000000001', 'QA-NO-SUCH-SKU', NOW()) $q$);
 SELECT pg_temp.expect_fail('P4 a customer that does not exist (owns no SKU: tg_customer_price_own_sku, before the key)', $q$
     INSERT INTO catalog.customer_price (id, customer_id, sku, created_at)
-    VALUES (gen_random_uuid(), gen_random_uuid(), 'TABLE-OAK-160', NOW()) $q$);
+    VALUES (gen_random_uuid(), gen_random_uuid(), 'LY-GIAY-DEMO-12OZ-DO', NOW()) $q$);
 SELECT pg_temp.expect_fail('P5 a currency other than VND', $q$
     UPDATE catalog.customer_price SET currency = 'USD' WHERE id = md5('qa:cp428:1')::uuid $q$);
 SELECT pg_temp.expect_ok('P6 two tiers, from 1 and 10 cartons', $q$

@@ -40,8 +40,8 @@ class ProductAttributeSetTest {
     private final UUID OZ16 = value(CAPACITY, "16OZ");
     private final UUID CLEAR = colorValue(COLOR, "CLEAR");
     private final UUID PET = value(MATERIAL, "PET");
-    private final UUID FABRIC = value(MATERIAL, "FABRIC");
-    private final UUID OAK = value(MATERIAL, "OAK");
+    private final UUID KRAFT = value(MATERIAL, "KRAFT");
+    private final UUID BAMBOO = value(MATERIAL, "BAMBOO");
     private final UUID LID = value(FEATURES, "LID");
     private final UUID STRAW = value(FEATURES, "STRAW");
 
@@ -162,7 +162,7 @@ class ProductAttributeSetTest {
     @Test
     void anAttributeCannotBeInBothRoles() {
         var set = draft();
-        set.replaceDescriptives(List.of(new DescriptiveSpec(MATERIAL.id(), 0, List.of(PET), null, null, null)), dictionary(), ids());
+        set.replaceDescriptives(List.of(new DescriptiveSpec(MATERIAL.id(), 0)), dictionary(), ids());
         assertThatThrownBy(() -> set.replaceAxes(List.of(spec(MATERIAL, PET)), dictionary(), Set.of(), ids()))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
                     assertThat(e.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
@@ -170,60 +170,66 @@ class ProductAttributeSetTest {
                 });
         var other = draft(axis(CAPACITY, OZ12));
         assertCode(() -> other.replaceDescriptives(
-                List.of(new DescriptiveSpec(CAPACITY.id(), 0, List.of(OZ12), null, null, null)), dictionary(), ids()),
+                List.of(new DescriptiveSpec(CAPACITY.id(), 0)), dictionary(), ids()),
                 VALIDATION_FAILED);
     }
 
+    /** kltn-docs 13 chốt lại 2026-12-04: the product declares the attributes, each variant holds its values. */
     @Test
     void descriptiveValuesFollowTheType() {
         var d = dictionary();
         var set = draft();
+        set.replaceDescriptives(List.of(decl(MATERIAL), decl(COLOR), decl(FEATURES), decl(NOTE), decl(WEIGHT),
+                decl(RECYCLABLE)), d, ids());
         // SELECT / COLOR: exactly one value
-        set.replaceDescriptives(List.of(sel(MATERIAL, PET)), d, ids());
-        assertThat(set.descriptives().getFirst().values()).hasSize(1);
-        assertCode(() -> set.replaceDescriptives(List.of(sel(MATERIAL, PET, FABRIC)), d, ids()), VALIDATION_FAILED);
-        assertCode(() -> set.replaceDescriptives(List.of(sel(MATERIAL)), d, ids()), VALIDATION_FAILED);
-        set.replaceDescriptives(List.of(sel(COLOR, CLEAR)), d, ids());
+        assertThat(values(set, sel(MATERIAL, PET)).get(MATERIAL.id())).hasSize(1);
+        assertCode(() -> values(set, sel(MATERIAL, PET, KRAFT)), VALIDATION_FAILED);
+        assertCode(() -> values(set, sel(MATERIAL)), VALIDATION_FAILED);
+        values(set, sel(COLOR, CLEAR));
         // MULTISELECT: one or more
-        set.replaceDescriptives(List.of(sel(FEATURES, LID, STRAW)), d, ids());
-        assertThat(set.descriptives().getFirst().values()).hasSize(2);
-        assertCode(() -> set.replaceDescriptives(List.of(sel(FEATURES)), d, ids()), VALIDATION_FAILED);
+        assertThat(values(set, sel(FEATURES, LID, STRAW)).get(FEATURES.id())).hasSize(2);
+        assertCode(() -> values(set, sel(FEATURES)), VALIDATION_FAILED);
         // a value must belong to the attribute
-        assertCode(() -> set.replaceDescriptives(List.of(sel(MATERIAL, LID)), d, ids()), VALIDATION_FAILED);
+        assertCode(() -> values(set, sel(MATERIAL, LID)), VALIDATION_FAILED);
         // TEXT
-        set.replaceDescriptives(List.of(new DescriptiveSpec(NOTE.id(), 0, List.of(), "hello", null, null)), d, ids());
-        assertCode(() -> set.replaceDescriptives(List.of(new DescriptiveSpec(NOTE.id(), 0, List.of(), "  ", null, null)), d, ids()),
-                VALIDATION_FAILED);
-        assertCode(() -> set.replaceDescriptives(List.of(new DescriptiveSpec(NOTE.id(), 0, List.of(), null, null, null)), d, ids()),
-                VALIDATION_FAILED);
+        values(set, new DescriptiveValueSpec(NOTE.id(), List.of(), "hello", null, null));
+        assertCode(() -> values(set, new DescriptiveValueSpec(NOTE.id(), List.of(), "  ", null, null)), VALIDATION_FAILED);
+        assertCode(() -> values(set, new DescriptiveValueSpec(NOTE.id(), List.of(), null, null, null)), VALIDATION_FAILED);
         // NUMBER
-        set.replaceDescriptives(List.of(new DescriptiveSpec(WEIGHT.id(), 0, List.of(), null, BigDecimal.TEN, null)), d, ids());
-        assertCode(() -> set.replaceDescriptives(List.of(new DescriptiveSpec(WEIGHT.id(), 0, List.of(), null, null, null)), d, ids()),
-                VALIDATION_FAILED);
+        values(set, new DescriptiveValueSpec(WEIGHT.id(), List.of(), null, BigDecimal.TEN, null));
+        assertCode(() -> values(set, new DescriptiveValueSpec(WEIGHT.id(), List.of(), null, null, null)), VALIDATION_FAILED);
         // BOOLEAN
-        set.replaceDescriptives(List.of(new DescriptiveSpec(RECYCLABLE.id(), 0, List.of(), null, null, true)), d, ids());
-        assertCode(() -> set.replaceDescriptives(List.of(new DescriptiveSpec(RECYCLABLE.id(), 0, List.of(PET), null, null, true)), d, ids()),
+        values(set, new DescriptiveValueSpec(RECYCLABLE.id(), List.of(), null, null, true));
+        assertCode(() -> values(set, new DescriptiveValueSpec(RECYCLABLE.id(), List.of(PET), null, null, true)),
                 VALIDATION_FAILED);
-        assertCode(() -> set.replaceDescriptives(List.of(new DescriptiveSpec(RECYCLABLE.id(), 0, List.of(), null, null, null)), d, ids()),
+        assertCode(() -> values(set, new DescriptiveValueSpec(RECYCLABLE.id(), List.of(), null, null, null)),
                 VALIDATION_FAILED);
         // a foreign field on any type
-        assertCode(() -> set.replaceDescriptives(List.of(new DescriptiveSpec(MATERIAL.id(), 0, List.of(PET), "t", null, null)), d, ids()),
+        assertCode(() -> values(set, new DescriptiveValueSpec(MATERIAL.id(), List.of(PET), "t", null, null)),
                 VALIDATION_FAILED);
-        assertCode(() -> set.replaceDescriptives(List.of(new DescriptiveSpec(NOTE.id(), 0, List.of(), "t", BigDecimal.ONE, null)), d, ids()),
+        assertCode(() -> values(set, new DescriptiveValueSpec(NOTE.id(), List.of(), "t", BigDecimal.ONE, null)),
                 VALIDATION_FAILED);
-        assertCode(() -> set.replaceDescriptives(List.of(new DescriptiveSpec(WEIGHT.id(), 0, List.of(), "t", BigDecimal.ONE, null)), d, ids()),
+        assertCode(() -> values(set, new DescriptiveValueSpec(WEIGHT.id(), List.of(), "t", BigDecimal.ONE, null)),
                 VALIDATION_FAILED);
-        assertCode(() -> set.replaceDescriptives(List.of(new DescriptiveSpec(RECYCLABLE.id(), 0, List.of(), null, BigDecimal.ONE, true)), d, ids()),
+        assertCode(() -> values(set, new DescriptiveValueSpec(RECYCLABLE.id(), List.of(), null, BigDecimal.ONE, true)),
                 VALIDATION_FAILED);
+        // a declared attribute left out has no value
+        assertThat(values(set, sel(MATERIAL, PET))).containsOnlyKeys(MATERIAL.id());
     }
 
     @Test
     void descriptiveRulesAboutAttributeIdentity() {
         var d = dictionary();
         var set = draft();
-        assertCode(() -> set.replaceDescriptives(List.of(sel(MATERIAL, PET), sel(MATERIAL, FABRIC)), d, ids()), VALIDATION_FAILED);
-        assertCode(() -> set.replaceDescriptives(List.of(sel(attribute("GHOST", AttributeDataType.SELECT))), d, ids()),
+        assertCode(() -> set.replaceDescriptives(List.of(decl(MATERIAL), decl(MATERIAL)), d, ids()), VALIDATION_FAILED);
+        assertCode(() -> set.replaceDescriptives(List.of(decl(attribute("GHOST", AttributeDataType.SELECT))), d, ids()),
                 ErrorCode.ATTRIBUTE_NOT_FOUND);
+        set.replaceDescriptives(List.of(decl(MATERIAL)), d, ids());
+        assertCode(() -> values(set, sel(MATERIAL, PET), sel(MATERIAL, KRAFT)), VALIDATION_FAILED);
+        assertCode(() -> values(set, new DescriptiveValueSpec(NOTE.id(), List.of(), "x", null, null)), VALIDATION_FAILED);
+        var pending = new ProductAttributeSet(Identifiers.newId(), ProductStatus.PENDING_APPROVAL, List.of(),
+                set.descriptives());
+        assertCode(() -> values(pending, sel(MATERIAL, PET)), ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION);
     }
 
     @Test
@@ -236,28 +242,30 @@ class ProductAttributeSetTest {
         assertThat(set.axes().getFirst().options().getFirst().id()).isEqualTo(optionId);
         assertThat(set.axes().getFirst().options().getLast().id()).isNotIn(axisId, optionId);
 
+        UUID materialId = Identifiers.newId();
         var withDescriptives = new ProductAttributeSet(Identifiers.newId(), ProductStatus.DRAFT, List.of(), List.of(
-                new DescriptiveAttribute(Identifiers.newId(), MATERIAL.id(), 0,
-                        List.of(new DescriptiveValue(Identifiers.newId(), FABRIC, null, null, null))),
-                new DescriptiveAttribute(Identifiers.newId(), NOTE.id(), 1,
-                        List.of(new DescriptiveValue(Identifiers.newId(), null, "old", null, null))),
-                new DescriptiveAttribute(Identifiers.newId(), FEATURES.id(), 2,
-                        List.of(new DescriptiveValue(Identifiers.newId(), LID, null, null, null)))));
-        UUID selectRow = withDescriptives.descriptives().get(0).values().getFirst().id();
-        UUID textRow = withDescriptives.descriptives().get(1).values().getFirst().id();
-        UUID lidRow = withDescriptives.descriptives().get(2).values().getFirst().id();
-        UUID materialId = withDescriptives.descriptives().get(0).id();
-        withDescriptives.replaceDescriptives(List.of(
-                sel(MATERIAL, OAK),
-                new DescriptiveSpec(NOTE.id(), 1, List.of(), "new", null, null),
-                new DescriptiveSpec(FEATURES.id(), 2, List.of(LID, STRAW), null, null, null)), dictionary(), ids());
+                new DescriptiveAttribute(materialId, MATERIAL.id(), 0),
+                new DescriptiveAttribute(Identifiers.newId(), NOTE.id(), 1),
+                new DescriptiveAttribute(Identifiers.newId(), FEATURES.id(), 2)));
+        withDescriptives.replaceDescriptives(List.of(decl(MATERIAL), decl(NOTE), decl(FEATURES)), dictionary(), ids());
         assertThat(withDescriptives.descriptives().get(0).id()).isEqualTo(materialId);
-        assertThat(withDescriptives.descriptives().get(0).values().getFirst().id()).isEqualTo(selectRow);
-        assertThat(withDescriptives.descriptives().get(0).values().getFirst().valueId()).isEqualTo(OAK);
-        assertThat(withDescriptives.descriptives().get(1).values().getFirst().id()).isEqualTo(textRow);
-        assertThat(withDescriptives.descriptives().get(1).values().getFirst().text()).isEqualTo("new");
-        assertThat(withDescriptives.descriptives().get(2).values().getFirst().id()).isEqualTo(lidRow);
-        assertThat(withDescriptives.descriptives().get(2).values()).hasSize(2);
+
+        UUID selectRow = Identifiers.newId();
+        UUID textRow = Identifiers.newId();
+        UUID lidRow = Identifiers.newId();
+        var after = withDescriptives.variantValues(List.of(
+                sel(MATERIAL, BAMBOO),
+                new DescriptiveValueSpec(NOTE.id(), List.of(), "new", null, null),
+                sel(FEATURES, LID, STRAW)), dictionary(), Map.of(
+                MATERIAL.id(), List.of(new DescriptiveValue(selectRow, KRAFT, null, null, null)),
+                NOTE.id(), List.of(new DescriptiveValue(textRow, null, "old", null, null)),
+                FEATURES.id(), List.of(new DescriptiveValue(lidRow, LID, null, null, null))), ids());
+        assertThat(after.get(MATERIAL.id()).getFirst().id()).isEqualTo(selectRow);
+        assertThat(after.get(MATERIAL.id()).getFirst().valueId()).isEqualTo(BAMBOO);
+        assertThat(after.get(NOTE.id()).getFirst().id()).isEqualTo(textRow);
+        assertThat(after.get(NOTE.id()).getFirst().text()).isEqualTo("new");
+        assertThat(after.get(FEATURES.id()).getFirst().id()).isEqualTo(lidRow);
+        assertThat(after.get(FEATURES.id())).hasSize(2);
     }
 
     // ---- fixtures ----
@@ -282,8 +290,16 @@ class ProductAttributeSetTest {
         return new AxisSpec(attribute.id(), 0, List.of(valueIds));
     }
 
-    private static DescriptiveSpec sel(Attribute attribute, UUID... valueIds) {
-        return new DescriptiveSpec(attribute.id(), 0, List.of(valueIds), null, null, null);
+    private static DescriptiveSpec decl(Attribute attribute) {
+        return new DescriptiveSpec(attribute.id(), 0);
+    }
+
+    private static DescriptiveValueSpec sel(Attribute attribute, UUID... valueIds) {
+        return new DescriptiveValueSpec(attribute.id(), List.of(valueIds), null, null, null);
+    }
+
+    private Map<UUID, List<DescriptiveValue>> values(ProductAttributeSet set, DescriptiveValueSpec... specs) {
+        return set.variantValues(List.of(specs), dictionary(), Map.of(), ids());
     }
 
     private Map<UUID, Attribute> dictionary() {

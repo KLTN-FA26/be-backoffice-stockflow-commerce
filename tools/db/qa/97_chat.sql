@@ -8,6 +8,17 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- V20270301000800: a customer has one open general conversation (and one per project). This script places
+-- several open conversations of one customer to attack other rules, so the unique index is dropped inside this
+-- rolled-back transaction; 99_chat_conversation_project.sql attacks that rule itself.
+DROP INDEX chat.uk_conversation_open_general;
+-- These fixtures draw quotes up with no project and lines of any SKU: they stand for legacy quotes (V20270301000100),
+-- which is what the new column's default says inside this rolled-back transaction.
+ALTER TABLE ordering.quote ALTER COLUMN legacy_no_project SET DEFAULT true;
+-- V20270210000200: WAITING_ON_INTERNAL needs an open internal question, checked at commit. This script sweeps the
+-- lifecycle alone - 99_chat_overhaul.sql checks that invariant - and places conversations in every state with the
+-- lifecycle trigger off, which pending deferred checks would forbid; so the deferred check is off here.
+ALTER TABLE chat.conversation DISABLE TRIGGER tg_conversation_waiting_on_internal;
 -- Refused by the named rule: a statement that breaks something else proves nothing.
 CREATE FUNCTION pg_temp.expect_fail_by(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
@@ -204,10 +215,16 @@ SELECT pg_temp.expect_fail_by('CX1 another customer''s order', '16 BR-02', $q$
 SELECT pg_temp.expect_fail_by('CX2 another customer''s quote', '16 BR-02', $q$
     INSERT INTO chat.conversation_context (id, conversation_id, kind, quote_id, attached_at, version, created_at)
     VALUES (gen_random_uuid(), md5('qa97:c1')::uuid, 'QUOTE', md5('qa97:quote-b')::uuid, NOW(), 0, NOW()) $q$);
+-- A customer's SKU is a row of product.customer_skus since V20270105000100 (column customer_sku_id).
 SELECT pg_temp.expect_fail_by('CX3 a catalogue variant is no customer''s own SKU', '16 BR-02', $q$
-    INSERT INTO chat.conversation_context (id, conversation_id, kind, variant_id, attached_at, version, created_at)
+    INSERT INTO chat.conversation_context (id, conversation_id, kind, customer_sku_id, attached_at, version, created_at)
     SELECT gen_random_uuid(), md5('qa97:c1')::uuid, 'CUSTOMER_SKU', v.id, NOW(), 0, NOW()
-      FROM product.variants v WHERE v.sku = 'SOFA-3S-GREY' $q$);
+      FROM product.variants v WHERE v.sku = 'LY-GIAY-DEMO-12OZ' $q$);
+SELECT pg_temp.expect_fail_by('CX3b another customer''s own SKU', '16 BR-02', $q$
+    INSERT INTO chat.conversation_context (id, conversation_id, kind, customer_sku_id, attached_at, version, created_at)
+    SELECT gen_random_uuid(), c.id, 'CUSTOMER_SKU', s.id, NOW(), 0, NOW()
+      FROM chat.conversation c JOIN product.customer_skus s ON s.customer_id <> c.customer_id
+     WHERE c.id = md5('qa97:c1')::uuid ORDER BY s.sku LIMIT 1 $q$);
 SELECT pg_temp.expect_fail_by('CX4 a context names the reference of its kind', 'ck_conversation_context_reference', $q$
     INSERT INTO chat.conversation_context (id, conversation_id, kind, quote_id, attached_at, version, created_at)
     VALUES (gen_random_uuid(), md5('qa97:c2')::uuid, 'ORDER', md5('qa97:quote-b')::uuid, NOW(), 0, NOW()) $q$);
@@ -233,7 +250,7 @@ SELECT pg_temp.expect_ok('CX10 the customer''s own quote, and a catalogue produc
     VALUES (md5('qa97:c2:quote-b')::uuid, md5('qa97:c2')::uuid, 'QUOTE', md5('qa97:quote-b')::uuid, NOW(), 0, NOW());
     INSERT INTO chat.conversation_context (id, conversation_id, kind, product_id, attached_at, version, created_at)
     SELECT gen_random_uuid(), md5('qa97:c1')::uuid, 'PRODUCT', p.id, NOW(), 0, NOW()
-      FROM product.products p WHERE p.code = 'SOFA-3S' $q$);
+      FROM product.products p WHERE p.code = 'HOP-GIAY-DEMO' $q$);
 
 \echo '--- BR-07: internal notes, and who writes what (ck_message_*)'
 SELECT pg_temp.expect_fail_by('MV1 an internal note shown to the customer', 'ck_message_internal_note', $q$

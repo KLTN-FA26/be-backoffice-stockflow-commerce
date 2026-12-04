@@ -32,13 +32,13 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  # -------------------------------------------------------------------------
+  # The static checks and the architecture gates: seconds, no containers. They run beside the
+  # test shards, so a violation is reported in about two minutes instead of after the suite.
+  # -------------------------------------------------------------------------
+  checks:
     runs-on: ubuntu-latest
-    # Integration tests start Postgres through Testcontainers, which needs a Docker socket. The
-    # ubuntu runner has one; a container-based runner would not.
-    # The suite alone takes about 17 minutes (5,175 tests on 02/11); 20 cut green runs short.
-    timeout-minutes: 30
-
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,46 +57,33 @@ jobs:
           # re-downloads every dependency while the cache step reports success.
           cache: maven
 
-      # ---------------------------------------------------------------------
       # The repository's own static checks (tools/verify.py, CLAUDE.md §1): module boundaries by
-      # import, DTO and pagination conventions, migration naming. No Maven, no network, about a
-      # second - so it goes first, and a violation fails here rather than after the test suite.
-      # ---------------------------------------------------------------------
+      # import, DTO and pagination conventions, migration naming. No Maven, no network.
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Static checks (verify.py)
+        env:
+          # The migrations a new one must be newer than (check 11b): on a push to develop, develop as
+          # it was before the push - what the VPS may already have run; on a pull request, its target.
+          MIGRATION_BASE: ${{ github.event_name == 'push' && github.event.before || format('origin/{0}', github.base_ref) }}
         run: python3 tools/verify.py
 
-      # ---------------------------------------------------------------------
-      # Compile first, on its own. A compile error should fail in thirty seconds with a clear
-      # message, not after Testcontainers has spent two minutes pulling a Postgres image.
-      # ---------------------------------------------------------------------
+      # A compile error should fail in thirty seconds with a clear message.
       - name: Compile
         run: mvn -B -ntp clean compile
 
-      # ---------------------------------------------------------------------
-      # The architecture gates, before anything slow. They need no database and no containers, so
-      # they finish in seconds - and a boundary violation is exactly the kind of thing you want to
-      # hear about before waiting for the full suite.
-      # ---------------------------------------------------------------------
+      # The architecture gates. They need no database and no containers, and a boundary violation
+      # is exactly the kind of thing you want to hear about before waiting for the full suite.
       - name: Module boundaries and architecture
         run: mvn -B -ntp test -Dtest='ModularityTest,ArchitectureTest' -DfailIfNoTests=false
 
-      - name: Unit and integration tests
-        run: >-
-          mvn -B -ntp verify
-          -Dgit.commit=${{ github.sha }}
-          -Dgit.branch=${{ github.ref_name }}
-
-      # ---------------------------------------------------------------------
       # Migrations are validated by the integration tests booting against a real Postgres. What is
       # NOT covered there is somebody editing a migration that has already been applied - Flyway
       # detects that by checksum at startup, and this makes the failure loud in CI rather than
       # during a deployment.
-      # ---------------------------------------------------------------------
       - name: Check migrations are append-only
         if: github.event_name == 'pull_request'
         run: |
@@ -116,6 +103,106 @@ jobs:
           fi
           echo "No applied migration was modified."
 
+      # The generated C4 diagrams and module canvases. Written by ModularityTest, so they always
+      # match the code that produced them - which is what makes them worth putting in the report.
+      - name: Publish generated architecture docs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: architecture-docs
+          path: target/spring-modulith-docs/
+          retention-days: 30
+
+  # -------------------------------------------------------------------------
+  # The suite, split over six runners at once (support/TestShardFilter). In one JVM it had grown
+  # to 37 minutes (7,866 tests on 28/11) against a 45-minute limit; Surefire's forkCount would not
+  # help, because forks get classes one at a time and every fork would start most of the ~90 Spring
+  # contexts again. A shard keeps every class of a context together, so each context still starts
+  # once. Every shard runs a disjoint part and together they run every test class exactly once.
+  # Three shards took about 17 minutes each (run 47233788777, 04/12). Split six ways the same
+  # classes come to 7 to 13 minutes a shard (the weights are rough, so the split is not even), and
+  # the limit below still leaves room for a slow runner. Integration tests start Postgres through
+  # Testcontainers, which needs the ubuntu runner's Docker socket.
+  # -------------------------------------------------------------------------
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # Every shard runs to the end: a red build is when all the failures are wanted at once.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Unit and integration tests (shard ${{ matrix.shard }} of 6)
+        run: >-
+          mvn -B -ntp verify
+          -Dstockflow.test.shard=${{ matrix.shard }}/6
+          -Dgit.commit=${{ github.sha }}
+          -Dgit.branch=${{ github.ref_name }}
+
+      # Uploaded even on failure; the build job below merges the shards' reports and coverage.
+      - name: Keep the shard's test reports and coverage
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-shard-${{ matrix.shard }}
+          path: |
+            target/surefire-reports/
+            target/jacoco.exec
+          retention-days: 1
+
+  # -------------------------------------------------------------------------
+  # The required check, under the name it always had (branch protection and the docker job wait for
+  # "build"): green only when the checks and every shard are. It also puts the shards' reports and
+  # coverage back together for the run's page, the artifact and Sonar.
+  # -------------------------------------------------------------------------
+  build:
+    runs-on: ubuntu-latest
+    needs: [checks, test]
+    if: always()
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Sonar needs the history for blame and new-code detection.
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch the shards' reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-shard-*
+          path: target/shards
+
+      # The classes for the coverage report, the six shards' coverage merged into target/jacoco.exec
+      # (pom.xml, execution merge-shards), and their test reports side by side as one run's.
+      - name: Merge coverage and test reports
+        run: |
+          set -euo pipefail
+          mkdir -p target/surefire-reports
+          for d in target/shards/*/surefire-reports; do [ -d "$d" ] && cp -r "$d"/. target/surefire-reports/; done
+          mvn -B -ntp compile jacoco:merge@merge-shards jacoco:report
+
       # Coverage per module on the run's own page. The artifact below holds the full HTML report,
       # but a number nobody downloads a zip to read is a number nobody reads.
       - name: Coverage summary
@@ -132,16 +219,6 @@ jobs:
             target/surefire-reports/
             target/site/jacoco/
           retention-days: 7
-
-      # The generated C4 diagrams and module canvases. Written by ModularityTest, so they always
-      # match the code that produced them - which is what makes them worth putting in the report.
-      - name: Publish generated architecture docs
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: architecture-docs
-          path: target/spring-modulith-docs/
-          retention-days: 30
 
       # ---------------------------------------------------------------------
       # SonarQube Cloud. Reuses the classes, test reports and JaCoCo XML the steps above already
@@ -170,8 +247,7 @@ jobs:
             echo "::notice::SonarQube Cloud analysis skipped: SONAR_TOKEN secret or SONAR_ORGANIZATION variable is not available."
           fi
 
-      # Version pinned: sonar-maven-plugin 5.8.0.7211. fetch-depth: 0 above gives Sonar the history
-      # it needs for blame and new-code detection; setup-java above caches ~/.m2.
+      # Version pinned: sonar-maven-plugin 5.8.0.7211.
       - name: SonarQube Cloud analysis
         if: steps.sonar.outputs.enabled == 'true'
         continue-on-error: true
@@ -183,6 +259,13 @@ jobs:
           org.sonarsource.scanner.maven:sonar-maven-plugin:5.8.0.7211:sonar
           -Dsonar.organization="$SONAR_ORGANIZATION"
           -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
+
+      # Last, so the reports above are published whatever happened: the verdict of the jobs it waits for.
+      - name: Checks and every test shard passed
+        if: always()
+        run: |
+          echo "checks: ${{ needs.checks.result }}, test: ${{ needs.test.result }}"
+          [ "${{ needs.checks.result }}" = success ] && [ "${{ needs.test.result }}" = success ]
 
   # -------------------------------------------------------------------------
   # The image is built on every push to a protected branch, not only at release. An image that is

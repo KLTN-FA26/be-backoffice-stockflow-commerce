@@ -16,6 +16,12 @@ public final class FulfillmentPermissions {
     /** CREATE opens a task for a released order; UPDATE (re)assigns it and lists who it can go to. */
     public static final String TASK_ASSIGNMENT = "fulfillment-task-assignment";
 
+    /**
+     * The consolidation switch (VC-13; V20270204000130): READ for whoever plans loads, the Sales Manager and the
+     * administrator; UPDATE, logged, for the administrator alone. Declared by {@code ConsolidationSettingController}.
+     */
+    public static final String CONSOLIDATION_SETTINGS = "fulfillment-consolidation-settings";
+
     /** READ: every task of the caller's warehouses, not only the ones assigned to them. */
     public static final String TASK_OVERSIGHT = "fulfillment-task-oversight";
 
@@ -28,6 +34,12 @@ public final class FulfillmentPermissions {
      */
     public static final String PACKING = "fulfillment-packing";
 
+    /**
+     * UPDATE: hand a carton-check session that is in progress to another warehouse staff member (08 BR-12;
+     * V20270206000600) - the warehouse manager's.
+     */
+    public static final String PACKING_ASSIGNMENT = "fulfillment-packing-assignment";
+
     /** UPDATE: add and edit carriers in the carrier catalogue. */
     public static final String CARRIERS = "fulfillment-carriers";
 
@@ -35,8 +47,9 @@ public final class FulfillmentPermissions {
     public static final String VEHICLE_TYPES = "fulfillment-vehicle-types";
 
     /**
-     * CREATE: estimate how a released order loads before packing (advisory, LP2-1); READ: an estimate and the current
-     * estimate of an order (V20261022001200).
+     * CREATE: estimate how an order loads before packing (advisory, LP2-1); READ: an estimate, the current estimate
+     * of an order and its estimate state at its shipping warehouse (V20261022001200; role screens W-5). The warehouse
+     * manager's: Sales lost both with V20270130000100 (the estimate is warehouse work, role screens §5).
      */
     public static final String LOAD_ESTIMATES = "fulfillment-load-estimates";
 
@@ -67,16 +80,10 @@ public final class FulfillmentPermissions {
     public static final String WAYBILL_IMPORTS = "fulfillment-waybill-imports";
 
     /**
-     * READ: the template and past imports; CREATE: preview and apply a file of delivery outcomes (WF-05 fix plan item
-     * 5; V20261122000100). Warehouse managers and the system admin.
+     * UPDATE: record a milestone of a vehicle's journey the carrier told the warehouse about - picked up, on its way
+     * (kltn-docs 09 §4.5, decision 2026-12-02; V20270206000120). Warehouse manager and system admin.
      */
-    public static final String DELIVERY_OUTCOME_IMPORTS = "fulfillment-delivery-outcome-imports";
-
-    /**
-     * READ: what carriers reported through their webhooks, and the error list; UPDATE: mark an error-list event dealt
-     * with, with a note (3-5; kltn-docs 09 §4.5 step 8; V20261108001700). Warehouse manager and system admin.
-     */
-    public static final String CARRIER_EVENTS = "fulfillment-carrier-events";
+    public static final String TRACKING_MILESTONES = "fulfillment-tracking-milestones";
 
     /**
      * UPDATE: correct a shipment's outcome the carrier reported wrongly, DELIVERED ↔ DELIVERY_FAILED with a reason
@@ -89,6 +96,21 @@ public final class FulfillmentPermissions {
      * move the order and bill it (kltn-docs 09 BR-02).
      */
     public static final String DELIVERY_OUTCOMES = "fulfillment-delivery-outcomes";
+
+    /**
+     * READ: an order's proofs of delivery and the waybill files of the vehicles that carried it, which Sales sends a
+     * customer who asks in the chat (kltn-docs 09 §2, §7 row 16; V20261207010100). Sales staff, Sales Manager and the
+     * system admin; never the customer (BR-05).
+     */
+    public static final String DELIVERY_DOCUMENTS = "fulfillment-delivery-documents";
+
+    /**
+     * UPDATE: cancel a shipment waiting for dispatch, with a reason and the cartons that are damaged - the order is
+     * held for stock, the cartons go to quarantine or back onto a bin, and replacements are reallocated, picked and
+     * checked into a new shipment (kltn-docs 09 §5.1 "Cancelled", 08 §5.1; RTM-RTDCANCEL; V20261207010600). Warehouse
+     * manager and system admin.
+     */
+    public static final String SHIPMENT_CANCELLATIONS = "fulfillment-shipment-cancellations";
 
     private FulfillmentPermissions() {
     }

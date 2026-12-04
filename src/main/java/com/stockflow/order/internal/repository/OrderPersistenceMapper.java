@@ -43,6 +43,10 @@ final class OrderPersistenceMapper {
                     if (line.getDesignChecksum() != null) { mapped.recordDesignChecksum(line.getDesignChecksum()); }
                     if (line.getCartons() != null) {
                         mapped.withCartons(line.getUomConversionId(), line.getCartons(), line.getUnitsPerCarton());
+                        mapped.withShippingPlan(line.getBatchCartons(), line.getShippingSurchargePerCarton());
+                        mapped.withCartonSurcharge(line.getCartonSurchargePerCarton() == null ? null
+                                : new com.stockflow.order.internal.domain.CartonSurcharge(
+                                        line.getCartonSurchargePerCarton(), line.getCartonSurchargeReason()));
                     }
                     if (line.getTaxRate() != null) {
                         mapped.withTax(line.getTaxRate(), new Money(line.getTaxAmount(),
@@ -69,7 +73,7 @@ final class OrderPersistenceMapper {
         order.restoreRelease(entity.getWarehouseId(), entity.getReleasedAt(), entity.getReleasedBy());
         order.restoreCancellation(entity.getCancellationReasonCode(), entity.getCancellationRetainedAmount());
         order.restoreCancellationFee(entity.getCancellationFeeAmount(), entity.getCancellationFeeReason(),
-                entity.getCancellationFeeDetail());
+                entity.getCancellationFeeDetail(), entity.getCancellationFeeBearer());
         order.restoreFulfilmentFacts(entity.getPrintingStartedAt(), entity.getPackedAt());
         order.restoreGoodsLeft(entity.getGoodsLeftAt());
         order.restoreContractSigned(entity.getContractSignedAt());
@@ -78,9 +82,11 @@ final class OrderPersistenceMapper {
         order.restorePartialShipment(entity.isAllowPartialShipment());
         order.restoreFulfilmentStarted(entity.getFulfilmentStartedAt());
         order.restoreFirstLabeled(entity.getFirstLabeledAt());
+        order.restoreLoadingStarted(entity.getLoadingStartedAt());
         order.restoreLifecycle(entity.getHoldReason(), entity.getStatusBeforeHold(), entity.getHoldNote(),
                 entity.getShippedAt(), entity.getDeliveredAt(), entity.getDeliveryFailureReason(),
                 entity.getCompletedAt(), entity.getRefundedAt(), entity.getClosedAt());
+        order.restoreReturnPath(entity.getStatusBeforeReturn(), entity.getRemainderClosedAt());
         order.attachFees(entity.getFees().stream()
                 .map(fee -> new com.stockflow.order.internal.domain.OrderFee(fee.getId(), fee.getKind(),
                         fee.getSku() == null ? null : new Sku(fee.getSku()),
@@ -91,7 +97,11 @@ final class OrderPersistenceMapper {
                 .map(row -> new OrderShipment(row.getId(), row.getQuantities(), row.getAmount(), row.getHandedOverAt(),
                         row.getHandedOverBy(), row.getStatus(), row.getOutcomeAt(), row.getOutcomeBy(),
                         row.getFailureReason(), row.getFailureNote(), row.getCarriage())
-                        .restoreDeliveryBatch(row.getDeliveryBatchId()))
+                        .restoreDeliveryBatch(row.getDeliveryBatchId())
+                        .restoreUnitsClosed(row.getUnitsClosedAt())
+                        .restoreClosedMoney(row.getClosedGoodsValue(), row.getShippingFeeWaived())
+                        .restoreDecisionFacts(row.getPathFixedAt(), row.getOwedAgainEndedAt())
+                        .restoreRedelivered(row.getRedeliveredAt()))
                 .toList());
         return order;
     }
@@ -111,7 +121,11 @@ final class OrderPersistenceMapper {
                 order.contactPhone(), toEntity(order.shippingAddress()),
                 toEntity(order.billingAddress()));
         entity.replaceLines(toLineEntities(order));
-        entity.addMissingFees(toFeeEntities(order));
+        if (order.feesReplaced()) {
+            entity.replaceFees(toFeeEntities(order));   // §6.4: amended by a supplementary quote
+        } else {
+            entity.addMissingFees(toFeeEntities(order));
+        }
         entity.applyTax(order.taxTotal().amount());
         applyState(order, entity);
         return entity;
@@ -121,7 +135,7 @@ final class OrderPersistenceMapper {
         entity.applyRelease(order.warehouseId(), order.releasedAt(), order.releasedBy());
         entity.applyCancellation(order.cancellationReasonCode(), order.cancellationRetainedAmount());
         entity.applyCancellationFee(order.cancellationFeeAmount(), order.cancellationFeeReason(),
-                order.cancellationFeeDetail());
+                order.cancellationFeeDetail(), order.cancellationFeeBearer());
         entity.applyFulfilmentFacts(order.printingStartedAt(), order.packedAt());
         entity.applyGoodsLeft(order.goodsLeftAt());
         entity.applyContractSigned(order.contractSignedAt());
@@ -132,9 +146,16 @@ final class OrderPersistenceMapper {
         entity.applyClosedAmount(order.closedAmount());
         entity.applyFulfilmentStarted(order.fulfilmentStartedAt());
         entity.applyFirstLabeled(order.firstLabeledAt());
+        entity.applyLoadingStarted(order.loadingStartedAt());
+        // Written only when Sales changed it (WF04 G2): the row's own values are what the snapshot was read from, and
+        // writing them back normalised would touch an address tg_order_label_lock keeps after the first label.
+        if (!java.util.Objects.equals(toDomain(entity.getShippingAddress()), order.shippingAddress())) {
+            entity.applyShippingAddress(toEntity(order.shippingAddress()));
+        }
         entity.applyLifecycle(order.holdReason(), order.statusBeforeHold(), order.holdNote(), order.shippedAt(),
                 order.deliveredAt(), order.deliveryFailureReason(), order.completedAt(), order.refundedAt(),
                 order.closedAt());
+        entity.applyReturnPath(order.statusBeforeReturn(), order.remainderClosedAt());
     }
 
     /** For the paginated order-history query only. Deliberately never touches {@code
@@ -174,14 +195,15 @@ final class OrderPersistenceMapper {
                         ? new OrderSummary.Cancellation(entity.getCancellationReasonCode(),
                                 entity.getCancellationReason(), entity.getCancellationRetainedAmount(),
                                 entity.getCancellationFeeReason(), entity.getCancellationFeeDetail(),
-                                entity.getCancellationFeeAmount())
+                                entity.getCancellationFeeAmount(), entity.getCancellationFeeBearer())
                         : null,
                 // A list row: the hold and the milestones; no lines, no shipments, no derived amounts.
                 new OrderSummary.Lifecycle(entity.getHoldReason(), entity.getStatusBeforeHold(), entity.getHoldNote(),
                         entity.getPackedAt(), entity.getShippedAt(), entity.getDeliveredAt(),
                         entity.getDeliveryFailureReason(), entity.getCompletedAt(), entity.getClosedAt(), null, null,
-                        List.of(), List.of(), entity.isAllowPartialShipment(), null, entity.getFirstLabeledAt()),
-                rowCharges(entity));
+                        List.of(), List.of(), entity.isAllowPartialShipment(), null, entity.getFirstLabeledAt(),
+                        entity.getLoadingStartedAt()),
+                rowCharges(entity), entity.getVersion());
     }
 
     /**
@@ -200,7 +222,7 @@ final class OrderPersistenceMapper {
         }
         return new OrderSummary.AddressSummary(a.getRecipientName(), a.getPhone(), a.getLine1(), a.getLine2(),
                 a.getWardCode(), a.getWardName(), a.getProvinceCode(), a.getProvinceName(),
-                a.getCountryCode(), a.getPostalCode());
+                a.getCountryCode(), a.getPostalCode(), a.getGeo());
     }
 
     static void applyToEntity(Order order, OrderJpaEntity entity) {
@@ -208,7 +230,11 @@ final class OrderPersistenceMapper {
         entity.apply(order.status(), total.amount(),
                 total.currency().getCurrencyCode(), order.cancellationReason());
         entity.replaceLines(toLineEntities(order));
-        entity.addMissingFees(toFeeEntities(order));
+        if (order.feesReplaced()) {
+            entity.replaceFees(toFeeEntities(order));   // §6.4: amended by a supplementary quote
+        } else {
+            entity.addMissingFees(toFeeEntities(order));
+        }
         entity.applyTax(order.taxTotal().amount());
         applyState(order, entity);
     }
@@ -234,6 +260,10 @@ final class OrderPersistenceMapper {
                     mapped.setCancelledQuantity(line.cancelledQuantity());
                     mapped.setRequestedDeliveryDate(line.requestedDeliveryDate());
                     mapped.setCartons(line.uomConversionId(), line.cartons(), line.unitsPerCarton());
+                    mapped.setShippingPlan(line.batchCartons(), line.shippingSurchargePerCarton());
+                    mapped.setCartonSurcharge(
+                            com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
+                            com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge()));
                     mapped.setTax(line.taxRate(), line.taxAmount() == null ? null : line.taxAmount().amount());
                     return mapped;
                 })
@@ -245,7 +275,7 @@ final class OrderPersistenceMapper {
         return new OrderAddressSnapshot(address.getRecipientName(), address.getPhone(),
                 address.getLine1(), address.getLine2(), address.getWardCode(), address.getWardName(),
                 address.getProvinceCode(), address.getProvinceName(), address.getCountryCode(),
-                address.getPostalCode());
+                address.getPostalCode(), address.getGeo());
     }
 
     private static OrderAddressJpaEmbeddable toEntity(OrderAddressSnapshot address) {
@@ -253,6 +283,6 @@ final class OrderPersistenceMapper {
         return new OrderAddressJpaEmbeddable(address.recipientName(), address.phone(),
                 address.line1(), address.line2(), address.wardCode(), address.wardName(),
                 address.provinceCode(), address.provinceName(), address.countryCode(),
-                address.postalCode());
+                address.postalCode(), address.geo());
     }
 }

@@ -82,7 +82,10 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
             @AttributeOverride(name = "provinceCode", column = @Column(name = "shipping_province_code", length = 20)),
             @AttributeOverride(name = "provinceName", column = @Column(name = "shipping_province_name", length = 120)),
             @AttributeOverride(name = "countryCode", column = @Column(name = "shipping_country_code", length = 2)),
-            @AttributeOverride(name = "postalCode", column = @Column(name = "shipping_postal_code", length = 20))
+            @AttributeOverride(name = "postalCode", column = @Column(name = "shipping_postal_code", length = 20)),
+            @AttributeOverride(name = "latitude", column = @Column(name = "shipping_latitude", precision = 9, scale = 6)),
+            @AttributeOverride(name = "longitude", column = @Column(name = "shipping_longitude", precision = 9, scale = 6)),
+            @AttributeOverride(name = "geoSource", column = @Column(name = "shipping_geo_source", length = 16))
     })
     private OrderAddressJpaEmbeddable shippingAddress;
 
@@ -97,7 +100,10 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
             @AttributeOverride(name = "provinceCode", column = @Column(name = "billing_province_code", length = 20)),
             @AttributeOverride(name = "provinceName", column = @Column(name = "billing_province_name", length = 120)),
             @AttributeOverride(name = "countryCode", column = @Column(name = "billing_country_code", length = 2)),
-            @AttributeOverride(name = "postalCode", column = @Column(name = "billing_postal_code", length = 20))
+            @AttributeOverride(name = "postalCode", column = @Column(name = "billing_postal_code", length = 20)),
+            @AttributeOverride(name = "latitude", column = @Column(name = "billing_latitude", precision = 9, scale = 6)),
+            @AttributeOverride(name = "longitude", column = @Column(name = "billing_longitude", precision = 9, scale = 6)),
+            @AttributeOverride(name = "geoSource", column = @Column(name = "billing_geo_source", length = 16))
     })
     private OrderAddressJpaEmbeddable billingAddress;
 
@@ -159,6 +165,10 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     @Column(name = "first_labeled_at")
     private Instant firstLabeledAt;
 
+    /** V20270207000600 (LC-HUY): when the order locked - its first vehicle handed over (04/12/2026; before, its first carton scanned onto a truck). */
+    @Column(name = "loading_started_at")
+    private Instant loadingStartedAt;
+
     @Column(name = "warehouse_id")
     private UUID warehouseId;
 
@@ -168,7 +178,7 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     @Column(name = "released_by")
     private UUID releasedBy;
 
-    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
+    @Enumerated(EnumType.STRING)
     @Column(name = "cancellation_reason_code", length = 32)
     private com.stockflow.order.api.CancellationReasonCode cancellationReasonCode;
 
@@ -211,6 +221,11 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     @Column(name = "cancellation_fee_detail", length = 2000)
     private String cancellationFeeDetail;
 
+    /** V20270131000600 (D46, D50): who bears the fee kept at cancellation, agreed amount or share; null for none. */
+    @Column(name = "cancellation_fee_bearer", length = 8)
+    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
+    private com.stockflow.order.api.CancellationFeeBearer cancellationFeeBearer;
+
     /** V20261021000100 (G3-2): why it is on hold and where it goes back; the milestones. */
     @Enumerated(EnumType.STRING)
     @Column(name = "hold_reason", length = 24)
@@ -222,6 +237,19 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
 
     @Column(name = "hold_note", length = 1000)
     private String holdNote;
+
+    /**
+     * WF-05 BE-40 (V20261217000200): while RETURN_REQUESTED or RETURNED by a claim, the status the claim was opened
+     * from - what the order goes back to when its claims end without money. Null otherwise, and on rows opened before
+     * it was kept.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status_before_return", length = 32)
+    private OrderStatus statusBeforeReturn;
+
+    /** D23 (V20261217000200): when the rest of the order was last closed; null when it never was. */
+    @Column(name = "remainder_closed_at")
+    private Instant remainderClosedAt;
 
     @Column(name = "shipped_at")
     private Instant shippedAt;
@@ -310,11 +338,22 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     public Instant getFulfilmentStartedAt() { return fulfilmentStartedAt; }
 
 
+    /** Sales changed the delivery address before the first label (kltn-docs 17 BR-16; tg_order_label_lock after it). */
+    public void applyShippingAddress(OrderAddressJpaEmbeddable address) {
+        this.shippingAddress = address;
+    }
+
     public void applyFirstLabeled(Instant firstLabeled) {
         this.firstLabeledAt = firstLabeled;
     }
 
     public Instant getFirstLabeledAt() { return firstLabeledAt; }
+
+    public void applyLoadingStarted(Instant loadingStarted) {
+        this.loadingStartedAt = loadingStarted;
+    }
+
+    public Instant getLoadingStartedAt() { return loadingStartedAt; }
 
     public void applyClosedAmount(java.math.BigDecimal closed) {
         this.closedAmount = closed == null ? java.math.BigDecimal.ZERO : closed;
@@ -346,6 +385,18 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     }
 
     public List<OrderFeeLineJpaEntity> getFees() { return fees; }
+
+    /**
+     * Flow audit 2026-12-03 §6.4: the fee lines written whole after a supplementary quote amended the order - a fee of
+     * the same id is written in place (the merge copies it onto the row), a fee gone is removed with it.
+     */
+    public void replaceFees(List<OrderFeeLineJpaEntity> replacement) {
+        this.fees.clear();
+        replacement.forEach(fee -> {
+            fee.attachTo(this);
+            this.fees.add(fee);
+        });
+    }
     public java.math.BigDecimal getTaxAmount() { return taxAmount; }
 
     public void replaceLines(List<OrderLineJpaEntity> replacement) {
@@ -377,6 +428,7 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     public String getCancellationFeeReason() { return cancellationFeeReason; }
     public java.math.BigDecimal getCancellationFeeAmount() { return cancellationFeeAmount; }
     public String getCancellationFeeDetail() { return cancellationFeeDetail; }
+    public com.stockflow.order.api.CancellationFeeBearer getCancellationFeeBearer() { return cancellationFeeBearer; }
 
     public void applyFulfilmentFacts(Instant printingStarted, Instant packed) {
         this.printingStartedAt = printingStarted;
@@ -411,10 +463,12 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     public Instant getGoodsLeftAt() { return goodsLeftAt; }
     public Instant getContractSignedAt() { return contractSignedAt; }
 
-    public void applyCancellationFee(java.math.BigDecimal amount, String reason, String detail) {
+    public void applyCancellationFee(java.math.BigDecimal amount, String reason, String detail,
+                                     com.stockflow.order.api.CancellationFeeBearer bearer) {
         this.cancellationFeeAmount = amount;
         this.cancellationFeeReason = reason;
         this.cancellationFeeDetail = detail;
+        this.cancellationFeeBearer = bearer;
     }
     public void applyLifecycle(com.stockflow.order.api.HoldReason holdReason, OrderStatus statusBeforeHold,
                                String holdNote, Instant shippedAt, Instant deliveredAt,
@@ -447,6 +501,22 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
         this.holdNote = holdNote;
     }
 
+    /**
+     * Sets the failed delivery's reason alone: a step of a stepwise save through DELIVERY_FAILED carries one, any other
+     * step none, as {@code ck_order_delivery_failure} requires (WF-05 redelivery 2026-12-02: an order held at the
+     * failure passes DELIVERY_FAILED on its way to ON_HOLD, which itself carries none).
+     */
+    public void deliveryFailureColumn(com.stockflow.order.api.DeliveryFailureReason reason) {
+        this.deliveryFailureReason = reason;
+    }
+
+    public void applyReturnPath(OrderStatus before, Instant remainderClosed) {
+        this.statusBeforeReturn = before;
+        this.remainderClosedAt = remainderClosed;
+    }
+
+    public OrderStatus getStatusBeforeReturn() { return statusBeforeReturn; }
+    public Instant getRemainderClosedAt() { return remainderClosedAt; }
     public com.stockflow.order.api.HoldReason getHoldReason() { return holdReason; }
     public OrderStatus getStatusBeforeHold() { return statusBeforeHold; }
     public String getHoldNote() { return holdNote; }
@@ -475,5 +545,10 @@ public class OrderJpaEntity extends BaseEntity implements ScopedEntity {
     @Override
     public String warehouseAttribute() {
         return null;
+    }
+
+    /** The order changed as a whole at {@code at}, though none of its own columns did; see {@link #touch}. */
+    public void touchedAt(java.time.Instant at) {
+        touch(at);
     }
 }

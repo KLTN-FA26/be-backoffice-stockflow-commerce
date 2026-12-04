@@ -27,9 +27,6 @@ import java.time.Instant;
 @Table(name = "pick", schema = "fulfillment")
 public class PickJpaEntity extends BaseEntity {
 
-    @Column(name = "wave_id")
-    private UUID waveId;
-
     @Column(name = "order_id", nullable = false)
     private UUID orderId;
 
@@ -43,6 +40,13 @@ public class PickJpaEntity extends BaseEntity {
      */
     @Column(name = "redelivery_case_id", updatable = false)
     private UUID redeliveryCaseId;
+
+    /**
+     * The task's human number {@code PK-yyyyMMdd-nnnn}, given once when it is opened ({@code PickNumbers}); the back
+     * office showed a slice of the UUID before. {@code uk_pick_task_number}, {@code tg_pick_task_number} (never changes).
+     */
+    @Column(name = "task_number", nullable = false, updatable = false, length = 32)
+    private String taskNumber;
 
     /** The order's number when the task was opened, so a pick list needs no call to the orders module (SCRUM-466). */
     @Column(name = "order_number", nullable = false, length = 32)
@@ -61,6 +65,8 @@ public class PickJpaEntity extends BaseEntity {
     @Column(name = "picked_at") private Instant pickedAt;
     /** Goods already taken off their bins for a cancelled order: someone puts them back (17 BR-03). */
     @Column(name = "needs_put_back", nullable = false) private boolean needsPutBack;
+    /** When the task was cancelled; null while it is not. The put-back queue goes by it (07 §4.5 step 13). */
+    @Column(name = "cancelled_at") private Instant cancelledAt;
     /** 4C-5: where the cartons go; {@code ck_pick_destination}. */
     @Enumerated(EnumType.STRING)
     @Column(name = "destination", nullable = false, length = 16)
@@ -72,14 +78,19 @@ public class PickJpaEntity extends BaseEntity {
     /** 4C-5: when, and by whom, the staged task was moved to dispatch (07 §4.3 step 8). */
     @Column(name = "moved_to_dispatch_at") private Instant movedToDispatchAt;
     @Column(name = "moved_to_dispatch_by") private UUID movedToDispatchBy;
+    /**
+     * WF-05 redelivery (team decision 2026-12-02): the DISPATCH area this task's cartons were brought to when they left
+     * stock - where a carrier's return of them for a reason Sales decide goes back to. Written once
+     * ({@code tg_pick_dispatch_area}); null before the first carton left, or in a warehouse with no dispatch area.
+     */
+    @Column(name = "dispatch_location_code", length = 64) private String dispatchLocationCode;
 
     protected PickJpaEntity() {
     }
 
-    public PickJpaEntity(UUID id, UUID waveId, UUID orderId, String orderNumber, UUID warehouseId,
+    public PickJpaEntity(UUID id, UUID orderId, String orderNumber, UUID warehouseId,
                          PickStatus status) {
         super(id);
-        this.waveId = waveId;
         this.orderId = orderId;
         this.orderNumber = java.util.Objects.requireNonNull(orderNumber, "orderNumber");
         this.warehouseId = java.util.Objects.requireNonNull(warehouseId, "warehouseId");
@@ -87,9 +98,9 @@ public class PickJpaEntity extends BaseEntity {
     }
 
     /** A new task with its destination: {@code stagingLocationCode} for a STAGING task, null for a DISPATCH one. */
-    public PickJpaEntity(UUID id, UUID waveId, UUID orderId, String orderNumber, UUID warehouseId,
+    public PickJpaEntity(UUID id, UUID orderId, String orderNumber, UUID warehouseId,
                          PickStatus status, PickDestination destination, String stagingLocationCode) {
-        this(id, waveId, orderId, orderNumber, warehouseId, status);
+        this(id, orderId, orderNumber, warehouseId, status);
         applyDestination(destination, stagingLocationCode);
     }
 
@@ -189,6 +200,16 @@ public class PickJpaEntity extends BaseEntity {
     }
 
     /**
+     * Records the DISPATCH area the task's cartons are brought to, the first time one of them leaves stock; later
+     * cartons go to the same area, so it is never changed. Null (a warehouse with no dispatch area) records nothing.
+     */
+    public void recordDispatchArea(String locationCode) {
+        if (dispatchLocationCode == null && locationCode != null) {
+            dispatchLocationCode = locationCode;
+        }
+    }
+
+    /**
      * Back to PICKING, for the same assignee, until the new lines are picked and the task completes again:
      * <ul>
      *   <li>from PICKED, the order's remaining cartons were allocated and added to the task (a top-up, 07 §4.3 step 7).
@@ -207,17 +228,35 @@ public class PickJpaEntity extends BaseEntity {
         status = PickStatus.PICKING;
     }
     /**
+     * The rest of the order was closed while this task was back at PICKING for a top-up (07 §4.3 step 7; 17 §4.8 step
+     * 33, WF4-CLOSE-REST 2026-11-13): its open lines were cancelled, and with every line now picked or cancelled it is
+     * PICKED again, so the check station can finish its labelled cartons. Any other status is left as it is.
+     *
+     * @return whether this changed the task
+     */
+    public boolean pickedOnClosedRest(Instant now) {
+        if (status != PickStatus.PICKING) {
+            return false;
+        }
+        status = PickStatus.PICKED;
+        pickedAt = java.util.Objects.requireNonNull(now, "now");
+        return true;
+    }
+
+    /**
      * The order was cancelled (SCRUM-460). Once picking has started, goods may be off their bins, so
      * the pick is flagged for a put-back. Idempotent.
      *
+     * @param now when the task is cancelled: where it stands in the put-back queue (07 §4.5 step 13)
      * @return false when it was already cancelled
      */
-    public boolean cancel() {
+    public boolean cancel(Instant now) {
         if (status == PickStatus.CANCELLED) {
             return false;
         }
         needsPutBack = status != PickStatus.PENDING;
         status = PickStatus.CANCELLED;
+        cancelledAt = java.util.Objects.requireNonNull(now, "now");
         return true;
     }
     public void requireAssigned(UUID actor) {
@@ -226,7 +265,6 @@ public class PickJpaEntity extends BaseEntity {
         }
     }
 
-    public UUID getWaveId() { return waveId; }
     public UUID getOrderId() { return orderId; }
 
     /** 4B-8 (07 BR-07): the released delivery batch this task picks; null for an order without a schedule. */
@@ -240,11 +278,18 @@ public class PickJpaEntity extends BaseEntity {
         return this;
     }
 
+    /** Set once, when the task is opened, before it is first saved. */
+    public PickJpaEntity numbered(String taskNumber) {
+        this.taskNumber = java.util.Objects.requireNonNull(taskNumber, "taskNumber");
+        return this;
+    }
+
     /** Set once, when the task is opened. */
     public PickJpaEntity forDeliveryBatch(UUID batchId) {
         this.deliveryBatchId = batchId;
         return this;
     }
+    public String getTaskNumber() { return taskNumber; }
     public String getOrderNumber() { return orderNumber; }
     public UUID getWarehouseId() { return warehouseId; }
     public PickStatus getStatus() { return status; }
@@ -252,10 +297,12 @@ public class PickJpaEntity extends BaseEntity {
     public Instant getAssignedAt() { return assignedAt; }
     public Instant getStartedAt() { return startedAt; }
     public Instant getPickedAt() { return pickedAt; }
+    public Instant getCancelledAt() { return cancelledAt; }
     public boolean isNeedsPutBack() { return needsPutBack; }
     public PickDestination getDestination() { return destination; }
     public String getStagingLocationCode() { return stagingLocationCode; }
     public Instant getStagedAt() { return stagedAt; }
     public Instant getMovedToDispatchAt() { return movedToDispatchAt; }
     public UUID getMovedToDispatchBy() { return movedToDispatchBy; }
+    public String getDispatchLocationCode() { return dispatchLocationCode; }
 }

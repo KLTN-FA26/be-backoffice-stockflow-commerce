@@ -20,6 +20,8 @@ public class OrderHoldJpaEntity extends BaseEntity {
     @Column(name = "resolved_at") private Instant resolvedAt;
     @Column(name = "resolved_by") private UUID resolvedBy;
     @Column(name = "resolution_note", length = 1000) private String resolutionNote;
+    /** Review lifecycle M2: suspended under a DELIVERY_FAILED hold - open, but not the hold the order stands on. */
+    @Column(name = "suspended_at") private Instant suspendedAt;
     protected OrderHoldJpaEntity() { }
     /** V20261021000100: what the coordinator wrote when raising it, and who raised it (null: the system). */
     @Column(name = "note", length = 1000, updatable = false) private String note;
@@ -37,6 +39,14 @@ public class OrderHoldJpaEntity extends BaseEntity {
     public String getReason() { return reason; }
     public Instant getRaisedAt() { return raisedAt; }
     public Instant getResolvedAt() { return resolvedAt; }
+    public Instant getSuspendedAt() { return suspendedAt; }
+    /** Suspended under the order's failed-delivery hold, from {@code at} (never before it was raised). */
+    public OrderHoldJpaEntity suspend(Instant at) {
+        if (suspendedAt == null && resolvedAt == null) { suspendedAt = at.isBefore(raisedAt) ? raisedAt : at; }
+        return this;
+    }
+    /** The order stands on this hold again (a redelivery restored it). */
+    public void restore() { suspendedAt = null; }
     public void resolve(UUID actor, String note, Instant now) {
         if (resolvedAt != null) { return; }
         if (note == null || note.isBlank()) { throw new IllegalArgumentException("A hold resolution needs evidence"); }

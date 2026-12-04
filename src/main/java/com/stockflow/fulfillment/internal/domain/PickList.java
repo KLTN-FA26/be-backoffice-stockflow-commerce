@@ -67,11 +67,16 @@ public final class PickList {
      * Where a put-back wants to go, as the warehouse map describes it; null fields for an unknown code.
      *
      * @param quarantine a QUARANTINE area: where a carton the check station removed as damaged goes (4C-6)
+     * @param overflow   an OVERFLOW area: where a carton goes when no bin takes it (07 BR-12); inventory judges that
      */
     public record PutBackTarget(String locationCode, UUID warehouseId, boolean bin, boolean usable,
-                                boolean quarantine) {
+                                boolean quarantine, boolean overflow) {
         public PutBackTarget(String locationCode, UUID warehouseId, boolean bin, boolean usable) {
-            this(locationCode, warehouseId, bin, usable, false);
+            this(locationCode, warehouseId, bin, usable, false, false);
+        }
+
+        public PutBackTarget(String locationCode, UUID warehouseId, boolean bin, boolean usable, boolean quarantine) {
+            this(locationCode, warehouseId, bin, usable, quarantine, false);
         }
     }
 
@@ -142,6 +147,19 @@ public final class PickList {
      *         before, so such a hold was written around both, and a line for it could be confirmed by no LPN
      */
     public List<PickLine> plan(List<OrderLine> orderLines, Map<UUID, Hold> holds, Supplier<UUID> ids) {
+        return plan(orderLines, holds, Set.of(), ids);
+    }
+
+    /**
+     * {@link #plan(List, Map, Supplier)}, with the holds an approved count gave up with their carton before the task
+     * existed ({@code givenUp}; WF4-COUNT-EDGE b, kltn-docs 20 §4.2 step 8): the order was released, the carton then
+     * counted missing, and no line stood on its allocation. Each gets the line it would have had, SHORT at once
+     * ({@code NOT_FOUND}, nothing deducted) - the shortage a picker's report makes (07 §4.4 step 9) - for the warehouse
+     * manager to reallocate as any short line ({@link #replaceShort}). A given-up hold that had a line once is left
+     * alone, as every hold is.
+     */
+    public List<PickLine> plan(List<OrderLine> orderLines, Map<UUID, Hold> holds, Set<UUID> givenUp,
+                               Supplier<UUID> ids) {
         boolean opening = status == PickStatus.PENDING || status == PickStatus.PICKING;
         boolean topUp = (status == PickStatus.STAGED || status == PickStatus.PICKED) && !lines.isEmpty();
         if (!opening && !topUp) {
@@ -149,20 +167,21 @@ public final class PickList {
         }
         Set<UUID> planned = new java.util.HashSet<>();
         lines.stream().map(PickLine::reservationId).filter(Objects::nonNull).forEach(planned::add);
-        record Stop(UUID orderLineId, Hold hold) { }
+        record Stop(UUID orderLineId, Hold hold, boolean shortage) { }
         List<Stop> stops = new ArrayList<>();
         Set<String> elsewhere = new TreeSet<>();
         for (OrderLine line : orderLines) {
             for (UUID reservationId : line.reservationIds()) {
                 Hold hold = holds.get(reservationId);
-                if (hold == null || !hold.live() || planned.contains(reservationId)) {
+                boolean shortage = hold != null && !hold.live() && givenUp.contains(reservationId);
+                if (hold == null || !hold.live() && !shortage || planned.contains(reservationId)) {
                     continue;       // consumed, released or expired, or a line has it: nothing new to take off a shelf
                 }
                 if (!warehouseId.equals(hold.warehouseId())) {
                     elsewhere.add(hold.sku());
                     continue;
                 }
-                stops.add(new Stop(line.lineId(), hold));
+                stops.add(new Stop(line.lineId(), hold, shortage));
             }
         }
         if (!elsewhere.isEmpty()) {
@@ -178,8 +197,12 @@ public final class PickList {
         int sequence = lines.stream().mapToInt(PickLine::sequenceNo).max().orElse(0) + 1;
         for (Stop stop : stops) {
             Hold hold = stop.hold();
-            added.add(PickLine.open(ids.get(), stop.orderLineId(), hold.reservationId(), hold.sku(),
-                    hold.locationCode(), hold.lotNumber(), sequence++, hold.quantity(), hold.lpn(), hold.wholeCarton()));
+            PickLine line = PickLine.open(ids.get(), stop.orderLineId(), hold.reservationId(), hold.sku(),
+                    hold.locationCode(), hold.lotNumber(), sequence++, hold.quantity(), hold.lpn(), hold.wholeCarton());
+            if (stop.shortage()) {
+                line.reportShort(ShortPickReason.NOT_FOUND, hold.locationCode());
+            }
+            added.add(line);
         }
         lines.addAll(added);
         return added;
@@ -188,8 +211,10 @@ public final class PickList {
     // ------------------------------------------------------------------ confirming
 
     /**
-     * The picker scanned a stop: its location, then its carton's LPN (07 §4.2 step 5). On success the line takes the
-     * whole carton - no quantity is entered (BR-04) - and, by the task's destination:
+     * The picker scanned the carton of a stop: its LPN, nothing else (PICK-LPN-0303, 07 §4.2 step 5). The bin is
+     * guidance only - the pick sheet and the route still show it - so no location is scanned or checked here; the line
+     * records its own location as the place the carton came from. On success the line takes the whole carton - no
+     * quantity is entered (BR-04) - and, by the task's destination:
      * <ul>
      *   <li>DISPATCH: PICKED; the caller deducts its hold in the same transaction and records it with
      *       {@link PickLine#recordConsumed};</li>
@@ -198,16 +223,16 @@ public final class PickList {
      * </ul>
      * Only the line's own LPN is accepted, in any case (BR-10): the hold is deducted from (or moves with) that carton,
      * and the SKU, the barcode or another carton of the same SKU would let the picker take a carton the books do not
-     * say left.
+     * say left. That check is what keeps the books right now that the bin is not scanned.
      *
      * @throws BusinessException {@code NOT_FOUND} for a line of another task; {@code PICK_TASK_STATE_CONFLICT}
      *         unless the task is PICKING; {@code PICK_LINE_NOT_OPEN}, also for a line with no carton to scan;
-     *         {@code PICK_LOCATION_MISMATCH}; {@code PICK_ITEM_MISMATCH} for anything but the line's LPN
+     *         {@code PICK_ITEM_MISMATCH} for anything but the line's LPN
      */
-    public Confirmation confirm(UUID lineId, String scannedLocation, String scannedLpn, UUID actor, Instant now) {
+    public Confirmation confirm(UUID lineId, String scannedLpn, UUID actor, Instant now) {
         PickLine line = requireLine(lineId);
         if ((line.status() == PickLineStatus.PICKED || line.status() == PickLineStatus.STAGED)
-                && sameCode(scannedLocation, line.locationCode()) && lpnMatches(line, scannedLpn)) {
+                && lpnMatches(line, scannedLpn)) {
             return new Confirmation(line, true);
         }
         if (status != PickStatus.PICKING) {
@@ -218,17 +243,13 @@ public final class PickList {
             throw new BusinessException(ErrorCode.PICK_LINE_NOT_OPEN, line.lpn() == null
                     ? "The line names no carton to pick" : "The line is " + line.status());
         }
-        if (!sameCode(scannedLocation, line.locationCode())) {
-            throw new BusinessException(ErrorCode.PICK_LOCATION_MISMATCH,
-                    "This line is picked from " + line.locationCode());
-        }
         if (!lpnMatches(line, scannedLpn)) {
-            throw new BusinessException(ErrorCode.PICK_ITEM_MISMATCH, "This line picks carton " + line.lpn());
+            throw wrongCarton("This line picks carton " + line.lpn(), line.lpn());
         }
         if (stagingLocationCode != null) {
-            line.stage(scannedLocation.trim(), line.lpn(), stagingLocationCode, actor, now);
+            line.stage(line.lpn(), stagingLocationCode, actor, now);
         } else {
-            line.pick(scannedLocation.trim(), line.lpn(), actor, now);
+            line.pick(line.lpn(), actor, now);
         }
         return new Confirmation(line, false);
     }
@@ -240,9 +261,13 @@ public final class PickList {
      * @throws BusinessException {@code PICK_LINES_INCOMPLETE}, naming how many lines are still open
      */
     public void requireAllPicked() {
-        // A CANCELLED line of a live task is a short line whose allocation was moved: its new lines count instead.
+        // A CANCELLED line of a live task is a short line whose allocation was moved: its new lines count instead. A
+        // PUT_BACK line of a live task was picked, and its carton left the order at the check station - damaged, to
+        // quarantine (08 §4.2 step 4), or no longer wanted once the rest was closed, onto a bin: it is done, and a
+        // replacement picked in a top-up counts instead.
         long open = lines.stream().filter(line -> line.status() != PickLineStatus.PICKED
-                && line.status() != PickLineStatus.STAGED && line.status() != PickLineStatus.CANCELLED).count();
+                && line.status() != PickLineStatus.STAGED && line.status() != PickLineStatus.CANCELLED
+                && line.status() != PickLineStatus.PUT_BACK).count();
         if (open > 0) {
             throw new BusinessException(ErrorCode.PICK_LINES_INCOMPLETE,
                     "%d of %d lines are not picked yet".formatted(open, lines.size()));
@@ -309,11 +334,31 @@ public final class PickList {
                     ? "The line names no carton to report" : "The line is " + line.status());
         }
         if (!sameCode(scannedLocation, expectedAt(line))) {
-            throw new BusinessException(ErrorCode.PICK_LOCATION_MISMATCH,
-                    "This line's carton is at " + expectedAt(line));
+            throw wrongLocation("This line's carton is at " + expectedAt(line), expectedAt(line));
         }
         line.reportShort(reason, scannedLocation.trim());
         return new Confirmation(line, false);
+    }
+
+    /**
+     * The carton of a line was written off by an approved count's shortage while the line still stood on its hold
+     * (kltn-docs 20 §4.2 step 8): a shortage of the goods held for the order, handled as a short pick (07 §4.4 step 9)
+     * without anyone at the bin. The line turns SHORT, {@code NOT_FOUND}, of the whole carton, where the carton was
+     * expected; nothing is deducted. Unlike {@link #reportShort} it needs no scan and no task state: the task may not
+     * have started, and the line may be OPEN or STAGED. A line already SHORT (the picker reported it first), or one that
+     * is no longer live (picked, put back, superseded), is left as it is.
+     *
+     * @return the line when it turned SHORT now; empty when there was nothing to change
+     */
+    public Optional<PickLine> shortByCount(UUID lineId) {
+        PickLine line = requireLine(lineId);
+        if (status == PickStatus.CANCELLED
+                || line.status() != PickLineStatus.OPEN && line.status() != PickLineStatus.STAGED
+                || line.lpn() == null) {
+            return Optional.empty();
+        }
+        line.reportShort(ShortPickReason.NOT_FOUND, expectedAt(line));
+        return Optional.of(line);
     }
 
     /**
@@ -390,7 +435,8 @@ public final class PickList {
      * for a PICKED or STAGED line, only onto an active bin of the task's own warehouse - stock never changes warehouse,
      * a put-back least of all. A STAGED line's carton was never deducted: it is moved back from the staging area
      * ({@link PutBack#fromStaging}). Only a carton the line took whole goes back (a line picked loose before 4C-4 took
-     * part of one). Whether the carton fits the bin (BR-12, else an OVERFLOW area) is team plan 5-4's.
+     * part of one). Whether the carton fits the bin, or no bin takes it and an OVERFLOW area is the place (BR-12), is
+     * inventory's to judge when the carton moves.
      *
      * @throws BusinessException {@code NOT_FOUND}; {@code PUT_BACK_NOT_REQUIRED}, also for a loose line of before
      *         4C-4 (V20261113000400 stops on any still waiting); {@code PICK_ITEM_MISMATCH} for anything but the line's
@@ -412,19 +458,32 @@ public final class PickList {
      */
     public PutBack putBack(UUID lineId, String scannedLpn, PutBackTarget target, boolean removedDamaged, UUID actor,
                            Instant now) {
+        return putBack(lineId, scannedLpn, target, removedDamaged, false, actor, now);
+    }
+
+    /**
+     * As {@link #putBack(UUID, String, PutBackTarget, boolean, UUID, Instant)}; with {@code removedToBin}, the line's
+     * carton was removed while the task goes on and is good: the rest of its order was closed (17 §4.8 step 33,
+     * WF4-CLOSE-REST 2026-11-13), or its shipment was cancelled before dispatch and it was not marked damaged (09 §5.1,
+     * RTM-RTDCANCEL 2026-11-19). It goes back onto an active bin of the task's warehouse although the task itself goes
+     * on.
+     */
+    public PutBack putBack(UUID lineId, String scannedLpn, PutBackTarget target, boolean removedDamaged,
+                           boolean removedToBin, UUID actor, Instant now) {
         PickLine line = requireLine(lineId);
         if (line.status() == PickLineStatus.PUT_BACK && lpnMatches(line, scannedLpn)) {
             return new PutBack(line, true);
         }
         boolean staged = line.status() == PickLineStatus.STAGED;
-        boolean queued = removedDamaged ? line.status() == PickLineStatus.PICKED
+        // Round 3 m-3: a carton removed while still at the staging area waits too, moved back from there.
+        boolean queued = removedDamaged || removedToBin ? line.status() == PickLineStatus.PICKED || staged
                 : status == PickStatus.CANCELLED && needsPutBack && (line.status() == PickLineStatus.PICKED || staged);
         if (!queued || line.pickedQty() == 0 || line.lpn() == null) {
             throw new BusinessException(ErrorCode.PUT_BACK_NOT_REQUIRED,
                     "Task %s, line %s: nothing to put back".formatted(status, line.status()));
         }
         if (!lpnMatches(line, scannedLpn)) {
-            throw new BusinessException(ErrorCode.PICK_ITEM_MISMATCH, "This line puts back carton " + line.lpn());
+            throw wrongCarton("This line puts back carton " + line.lpn(), line.lpn());
         }
         if (line.pickedQty() != line.allocatedQty()) {
             throw new BusinessException(ErrorCode.STOCK_PACKAGE_TAKEN_WHOLE, ("The line took %d of carton %s's %d; only a "
@@ -436,9 +495,11 @@ public final class PickList {
                 throw new BusinessException(ErrorCode.PUT_BACK_LOCATION_INVALID,
                         "A damaged carton goes into an active quarantine area of this task's warehouse");
             }
-        } else if (target == null || !target.bin() || !target.usable() || !warehouseId.equals(target.warehouseId())) {
+        } else if (target == null || !(target.bin() || target.overflow()) || !target.usable()
+                || !warehouseId.equals(target.warehouseId())) {
             throw new BusinessException(ErrorCode.PUT_BACK_LOCATION_INVALID,
-                    "Goods go back onto an active bin of this task's warehouse");
+                    "Goods go back onto an active bin of this task's warehouse, or into its OVERFLOW area when no bin "
+                            + "takes the carton");
         }
         line.putBack(target.locationCode(), actor, now);
         return new PutBack(line, false, staged, removedDamaged);
@@ -479,6 +540,20 @@ public final class PickList {
                     "Task %s: stock for %s is held loose, in no carton; a line is picked by its carton's LPN"
                             .formatted(taskId, String.join(", ", loose)));
         }
+    }
+
+    /**
+     * {@code PICK_LOCATION_MISMATCH}, carrying the bin the scan should have been in as {@code details.expectedLocationCode}
+     * (WF4-R01): a client shows it, or highlights it, without reading it out of the English message.
+     */
+    private static BusinessException wrongLocation(String message, String expectedLocationCode) {
+        return new BusinessException(ErrorCode.PICK_LOCATION_MISMATCH, message, List.of(),
+                Map.of("expectedLocationCode", expectedLocationCode));
+    }
+
+    /** {@code PICK_ITEM_MISMATCH}, carrying the carton to scan as {@code details.expectedLpn} (WF4-R01). */
+    private static BusinessException wrongCarton(String message, String expectedLpn) {
+        return new BusinessException(ErrorCode.PICK_ITEM_MISMATCH, message, List.of(), Map.of("expectedLpn", expectedLpn));
     }
 
     /** The line's own LPN, in any case (07 BR-10). A line with no carton matches nothing. */

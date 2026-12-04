@@ -66,6 +66,8 @@ class InactiveSkuQuoteIntegrationTest {
     private static final Duration ASYNC = Duration.ofSeconds(15);
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired CustomerService customers;
     @Autowired ProductService products;
     @Autowired ProductTaxonomyService taxonomy;
@@ -94,6 +96,7 @@ class InactiveSkuQuoteIntegrationTest {
         productId = ProductFixtures.approved(products, ProductFixtures.taxonomy(taxonomy, suffix), suffix, editor,
                 approver).productId();
         UUID variant = jdbc.queryForObject("SELECT id FROM product.variants WHERE sku = ?", UUID.class, "FX-" + suffix);
+        tx.executeWithoutResult(s -> ReferenceRows.standardPriceOfOne(entityManager, "FX-" + suffix));
         // 4B-2: what is quoted is the customer's own SKU, drawn on this product - suspending the product stops it too.
         sku = CustomerSkuRows.issueOn(jdbc, tx, customerId, new ReferenceRows.ProductRow(productId, variant,
                 "FX-" + suffix), 10).sku();
@@ -127,12 +130,12 @@ class InactiveSkuQuoteIntegrationTest {
     }
 
     private Quotes.QuoteView drafted() {
-        return quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customerId, draft()));
+        return quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft()));
     }
 
     private Quotes.QuoteView sent() {
         Quotes.QuoteView created = drafted();
-        return quotes.send(sales, created.id(), created.version());
+        return sendable().send(sales, created.id(), created.version());
     }
 
     private Quotes.QuoteView accepted() {
@@ -179,7 +182,7 @@ class InactiveSkuQuoteIntegrationTest {
         Quotes.QuoteView created = drafted();
         suspend();
 
-        Throwable send = catchThrowable(() -> quotes.send(sales, created.id(), created.version()));
+        Throwable send = catchThrowable(() -> sendable().send(sales, created.id(), created.version()));
         assertRefusedFor(send, "PRODUCT_INACTIVE");
         assertThat(((BusinessException) send).getMessage()).contains("line 1");
         assertThat(((BusinessException) send).fieldErrors()).extracting(f -> f.field())
@@ -190,7 +193,7 @@ class InactiveSkuQuoteIntegrationTest {
         assertThat(status(created.id())).isEqualTo(QuoteStatus.DRAFT);
 
         products.resume(productId, productVersion());
-        assertThat(quotes.send(sales, created.id(), created.version()).status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(sendable().send(sales, created.id(), created.version()).status()).isEqualTo(QuoteStatus.SENT);
     }
 
     @Test
@@ -199,8 +202,10 @@ class InactiveSkuQuoteIntegrationTest {
         Quotes.QuoteView sent = sent();
         products.discontinue(productId, "End of line", productVersion());
 
-        assertRefusedFor(catchThrowable(() -> quotes.accept(portal, sent.id(), acceptance(sent))),
-                "PRODUCT_DISCONTINUED");
+        Throwable accept = catchThrowable(() -> quotes.accept(portal, sent.id(), acceptance(sent)));
+        assertRefusedFor(accept, "PRODUCT_DISCONTINUED");
+        assertThat(((BusinessException) accept).messageKey()).as("NEW-FE-2: worded for the customer")
+                .isEqualTo("refusal.quote.skuInactive.accept");
         assertThat(status(sent.id())).isEqualTo(QuoteStatus.SENT);
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM ordering.quote_status_history WHERE quote_id = ? AND to_status = 'ACCEPTED'""",
@@ -265,6 +270,24 @@ class InactiveSkuQuoteIntegrationTest {
                 new Quotes.Conversion(cancelled.version(), null, null))))).isEqualTo(ErrorCode.INVALID_QUOTE_TRANSITION);
     }
 
+    @Test
+    @DisplayName("LC-2: an accepted quote of a customer no longer active is cancelled with a reason, every SKU active")
+    void anAcceptedQuoteOfABlockedCustomerIsCancelled() {
+        Quotes.QuoteView accepted = accepted();
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.customer SET status = 'BLOCKED' WHERE id = ?",
+                customerId));
+
+        assertThat(code(catchThrowable(() -> quotes.cancel(sales, accepted.id(), accepted.version(), " "))))
+                .as("a reason is still required").isEqualTo(ErrorCode.VALIDATION_FAILED);
+        Quotes.QuoteView cancelled = quotes.cancel(sales, accepted.id(), accepted.version(),
+                "Customer blocked by accounting; the quote cannot become an order");
+        assertThat(cancelled.status()).isEqualTo(QuoteStatus.CANCELLED);
+        assertThat(cancelled.history()).last().satisfies(t -> {
+            assertThat(t.fromStatus()).isEqualTo(QuoteStatus.ACCEPTED);
+            assertThat(t.reason()).startsWith("Customer blocked");
+        });
+    }
+
     private static ErrorCode code(Throwable thrown) {
         assertThat(thrown).isInstanceOf(BusinessException.class);
         return ((BusinessException) thrown).errorCode();
@@ -306,5 +329,13 @@ class InactiveSkuQuoteIntegrationTest {
         assertRefusedFor(catchThrowable(() -> quotes.convert(sales, sent.id(),
                 new Quotes.Conversion(quotes.get(sales, sent.id()).version(), null, null))), "PRODUCT_INACTIVE");
         assertThat(accepted.status()).isEqualTo(QuoteStatus.ACCEPTED);
+    }
+
+    /**
+     * What a send needs since the shipping fee plan of 2026-12-01 - the delivery address, the origin warehouse, the
+     * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
+     */
+    private com.stockflow.support.SendableQuotes sendable() {
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
     }
 }

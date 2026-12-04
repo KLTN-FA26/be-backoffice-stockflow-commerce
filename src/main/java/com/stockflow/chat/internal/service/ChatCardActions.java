@@ -15,17 +15,14 @@ import com.stockflow.chat.internal.domain.MessageKind;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
-import com.stockflow.design.api.QuoteRequests;
 import com.stockflow.order.api.QuoteCards;
+import com.stockflow.order.api.QuotesFromRequests;
 import com.stockflow.order.api.SampleRoundCards;
 import com.stockflow.payment.api.CustomerInstallments;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.time.Instant;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,8 +34,8 @@ import java.util.UUID;
  * then shows the result, and the action is logged on the conversation with who took it (BR-01).
  *
  * <p><b>Who acts.</b> The customer accepts or sends back a quote and answers a print sample (BR-10: "agent không duyệt
- * thay khách") - Sales are refused those, whatever the customer wrote. Sales draw up a quote from a quote request, only
- * once its design is approved (BR-11), and send transfer details, only as the system's card (BR-06). Each action is
+ * thay khách") - Sales are refused those, whatever the customer wrote. Sales draw up a quote from a project's quote request,
+ * only once every design on it is approved (BR-11), and send transfer details, only as the system's card (BR-06). Each action is
  * offered only while the card is OPEN ({@link CardActions}); a document that moved meanwhile refuses it in its module,
  * which rolls the whole action back.</p>
  *
@@ -62,7 +59,12 @@ public class ChatCardActions {
      * @param comment  RATE: optional
      */
     public record Action(String action, Long version, Map<UUID, Integer> cartons, String note, Integer score,
-                         String comment) {
+                         String comment, UUID productionOrderLineId) {
+
+        public Action(String action, Long version, Map<UUID, Integer> cartons, String note, Integer score,
+                      String comment) {
+            this(action, version, cartons, note, score, comment, null);
+        }
     }
 
     private final ChatCallers callers;
@@ -72,27 +74,29 @@ public class ChatCardActions {
     private final DocumentCards documents;
     private final ChatViews views;
     private final QuoteCards quotes;
-    private final QuoteRequests quoteRequests;
+    private final QuotesFromRequests fromRequests;
+    private final QuoteRequestAnswers answers;
     private final SampleRoundCards samples;
     private final CustomerInstallments installments;
-    private final ChatProperties properties;
+    private final ChatAccess access;
     private final Clock clock;
 
     public ChatCardActions(ChatCallers callers, ConversationWriter writer, ChatMessageRepository messages,
                            ChatCards cards, DocumentCards documents, ChatViews views, QuoteCards quotes,
-                           QuoteRequests quoteRequests, SampleRoundCards samples, CustomerInstallments installments,
-                           ChatProperties properties, Clock clock) {
+                           QuotesFromRequests fromRequests, QuoteRequestAnswers answers, SampleRoundCards samples,
+                           CustomerInstallments installments, ChatAccess access, Clock clock) {
         this.callers = callers;
+        this.access = access;
         this.writer = writer;
         this.messages = messages;
         this.cards = cards;
         this.documents = documents;
         this.views = views;
         this.quotes = quotes;
-        this.quoteRequests = quoteRequests;
+        this.fromRequests = fromRequests;
+        this.answers = answers;
         this.samples = samples;
         this.installments = installments;
-        this.properties = properties;
         this.clock = clock;
     }
 
@@ -120,17 +124,23 @@ public class ChatCardActions {
             case CardActions.REQUEST_CHANGES -> {
                 long version = request.version() != null ? request.version() : payload.path("version").asLong();
                 QuoteCards.Card quote = quotes.requestChanges(user, uuid(payload, "quoteId"), version,
-                        required(request.note(), "Say what to change in the quote"));
+                        required(request.note(), "Say what to change in the quote", "refusal.chat.changesNote"));
                 cards.update(card.id(), CardState.ACTED, documents.quotePayload(quote), actor, action,
                         "{\"quoteId\":\"" + quote.id() + "\",\"quoteStatus\":\"" + quote.status() + "\"}");
             }
             case CardActions.APPROVE, CardActions.REQUEST_REPRINT -> {
                 boolean approved = CardActions.APPROVE.equals(action);
-                String note = approved ? null : required(request.note(), "Say why the sample is to be printed again");
+                String note = approved ? null : required(request.note(), "Say why the sample is to be printed again",
+                        "refusal.chat.reprintNote");
+                // D137: one SKU of the round when the card names it, else every SKU still waiting.
                 SampleRoundCards.Card round = samples.answer(caller.customerId(), user.userId(),
-                        uuid(payload, "roundId"), approved, note);
-                cards.update(card.id(), CardState.ACTED, samplePayload(payload, round), actor, action,
-                        "{\"roundId\":\"" + round.roundId() + "\",\"result\":\"" + round.status() + "\"}");
+                        uuid(payload, "roundId"), request.productionOrderLineId(), approved, note);
+                // Some SKU still waiting: the card stays open for it.
+                CardState state = "WAITING".equals(round.status()) ? null : CardState.ACTED;
+                cards.update(card.id(), state, documents.samplePayload(round), actor, action,
+                        "{\"roundId\":\"" + round.roundId() + "\",\"result\":\"" + round.status() + "\""
+                                + (request.productionOrderLineId() == null ? ""
+                                : ",\"productionOrderLineId\":\"" + request.productionOrderLineId() + "\"") + "}");
             }
             case CardActions.RATE -> {
                 int score = request.score() == null ? 0 : request.score();
@@ -146,64 +156,67 @@ public class ChatCardActions {
     /**
      * Sales act on a card of a conversation they are in charge of: draw up a DRAFT quote from a quote request (16 §4.2,
      * BR-11; 14 BR-22) - its SKUs, the cartons asked as a suggestion, the delivery date asked - once every design on
-     * it is approved. The request is then closed in the design module, and the quote attached to the conversation, so
-     * the quote's card lands here when Sales send it.
+     * it is approved. Drawing it up and closing the request are the order module's {@link QuotesFromRequests}, the
+     * operation the back office's request inbox calls too, so the two cannot drift; this adds the chat's own checks
+     * before it (the conversation, who is in charge, the card offering the action) and its own error codes, which the
+     * chat's screen matches on, and then {@link QuoteRequestAnswers} shows the quote on the card and attaches it to
+     * the conversation, so the quote's card lands here when Sales send it. A request answered already from the inbox
+     * answers that quote here too.
      *
-     * @throws BusinessException {@code CHAT_CARD_ACTION_NOT_ALLOWED} for the customer's actions (BR-10, BR-11) or a
-     *         card no longer open; {@code CHAT_DESIGN_NOT_APPROVED} while a design waits for review;
+     * <p>Only a project's request is quoted. A card of a request asked on a single design - before quotes were asked
+     * per project only - names a request that no longer exists; the migration closed those cards, and this refuses
+     * one still reached (a stale screen, a card the migration missed) as a closed request, before any other check,
+     * so it reads the same whether the card is open or closed.</p>
+     *
+     * @throws BusinessException {@code DESIGN_QUOTE_REQUEST_CLOSED} for a single design's request card;
+     *         {@code CHAT_CARD_ACTION_NOT_ALLOWED} for the customer's actions (BR-10, BR-11), a card no longer open or
+     *         a request closed without a quote; {@code CHAT_DESIGN_NOT_APPROVED} while a design waits for review;
      *         {@code CHAT_NOT_ASSIGNEE}
      */
     public ChatMessageView staffAct(CurrentUser user, UUID conversationId, UUID messageId, Action request) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
+        access.requireReadable(user, c);
         ChatMessage card = cardOf(c, messageId, Audience.STAFF);
+        JsonNode payload = cards.readPayload(card.card().payloadJson());
+        if (card.card().kind() == CardKind.QUOTE_REQUEST && !"PROJECT".equals(payload.path("scope").asText())) {
+            // Checked first: requireOffered would refuse such a card too (it offers nothing), but as "not available"
+            // when closed and "design not approved" when open - neither says why.
+            throw new BusinessException(ErrorCode.DESIGN_QUOTE_REQUEST_CLOSED,
+                    "A quote is asked per project only: this design's request is closed")
+                    .localized("refusal.design.requestNotOpen");
+        }
         String action = requireOffered(card, request, false);
         c.requireInCharge(staff, false);
         if (!CardActions.CREATE_QUOTE.equals(action) || card.card().kind() != CardKind.QUOTE_REQUEST) {
             throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
         }
-        JsonNode payload = cards.readPayload(card.card().payloadJson());
-        boolean project = "PROJECT".equals(payload.path("scope").asText());
-        UUID requestId = uuid(payload, "requestId");
-        List<QuoteCards.DraftLine> lines;
-        LocalDate wanted;
-        ObjectNode next;
-        if (project) {
-            QuoteRequests.ProjectRequest asked = quoteRequests.projectRequest(requestId)
-                    .orElseThrow(() -> new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED));
-            if (asked.lines().stream().anyMatch(l -> !"APPROVED".equals(l.designStatus()) || l.customerSku() == null)) {
-                throw new BusinessException(ErrorCode.CHAT_DESIGN_NOT_APPROVED);
-            }
-            lines = asked.lines().stream().map(l -> new QuoteCards.DraftLine(l.customerSku(), l.cartons())).toList();
-            wanted = asked.desiredDeliveryDate();
-            next = (ObjectNode) payload.deepCopy();
-        } else {
-            QuoteRequests.DesignRequest asked = quoteRequests.designRequest(requestId)
-                    .orElseThrow(() -> new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED));
-            if (!"APPROVED".equals(asked.designStatus()) || asked.customerSku() == null) {
-                throw new BusinessException(ErrorCode.CHAT_DESIGN_NOT_APPROVED);
-            }
-            if (!"OPEN".equals(asked.status())) {
-                throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED, "The quote request is closed");
-            }
-            lines = List.of(new QuoteCards.DraftLine(asked.customerSku(), asked.cartons()));
-            wanted = asked.desiredDeliveryDate();
-            next = documents.designRequestPayload(asked, null);
+        QuotesFromRequests.Drawn quote;
+        try {
+            quote = fromRequests.draw(user, QuotesFromRequests.Scope.PROJECT, uuid(payload, "requestId"));
+        } catch (BusinessException refused) {
+            throw onTheCard(refused);
         }
-        Instant now = clock.instant();
-        LocalDate today = LocalDate.ofInstant(now, properties.businessHours().zone());
-        QuoteCards.Card quote = quotes.draft(user, new QuoteCards.Draft(draftRequestId(card.id()), c.customerId(),
-                lines, wanted == null || wanted.isBefore(today) ? null : wanted,
-                now.plus(properties.draftQuoteValidity())));
-        if (!project) {
-            quoteRequests.close(requestId, staff.userId());
-            next.put("requestStatus", "CLOSED");
+        if (!quote.customerId().equals(c.customerId())) {
+            // BR-02: the quote is the request's customer's; a card about another customer's request draws up nothing.
+            throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
         }
-        next.put("quoteId", quote.id().toString());
-        next.put("quoteNumber", quote.number());
-        cards.attach(c, new ContextRef(ContextKind.QUOTE, quote.id()), staff);
-        cards.update(card.id(), CardState.ACTED, next, staff, action, "{\"quoteId\":\"" + quote.id() + "\"}");
+        answers.answer(c, card, quote.quoteId(), quote.quoteNumber(), staff);
         return views.message(messages.findById(card.id(), Audience.STAFF).orElseThrow());
+    }
+
+    /**
+     * The card's own words for the request's refusals: the chat's screen matches on {@code CHAT_DESIGN_NOT_APPROVED},
+     * and a request gone or closed is an action the card no longer offers. The quote's own refusals pass through.
+     */
+    private static BusinessException onTheCard(BusinessException refused) {
+        return switch (refused.errorCode()) {
+            case DESIGN_NOT_APPROVED -> new BusinessException(ErrorCode.CHAT_DESIGN_NOT_APPROVED);
+            case DESIGN_QUOTE_REQUEST_CLOSED -> new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED,
+                    "The quote request is closed").localized("refusal.chat.requestClosed");
+            case NOT_FOUND -> new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
+            default -> refused;
+        };
     }
 
     /**
@@ -211,13 +224,19 @@ public class ChatCardActions {
      * draws the card - the company's account from configuration, the amount and content from the installment -
      * {@code reminder} marking it as a reminder of an overdue one. There is no other way to send an account number.
      *
+     * <p>The card goes where the contract's cards go (design §7.0, audit round 2 C2): the conversation of the
+     * contract's project, opened if none is, else the general one - not whichever conversation Sales happen to have
+     * open, so a project's money talk never lands in another project's thread. Its payload names the project. The
+     * view returned carries the conversation it landed in. Lock order as every card: {@code chat-open:<customer>} then
+     * that conversation (the one Sales act from is read, not locked).</p>
+     *
      * @throws BusinessException {@code CHAT_CONTEXT_NOT_FOUND} for an installment that is not the conversation's
      *         customer's (BR-02); {@code CHAT_CARD_ACTION_NOT_ALLOWED} for one paid or cancelled
      */
     public ChatMessageView sendTransferDetails(CurrentUser user, UUID conversationId, UUID installmentId,
                                                boolean reminder) {
         Actor staff = callers.staff(user);
-        Conversation c = writer.lock(conversationId);
+        Conversation c = access.requireReadable(user, conversationId);
         c.requireInCharge(staff, false);
         CustomerInstallments.Transfer transfer = installments.transfer(installmentId)
                 .filter(t -> t.customerId().equals(c.customerId()))
@@ -225,12 +244,16 @@ public class ChatCardActions {
         if (transfer.outstanding().signum() <= 0 || "CANCELLED".equals(transfer.status())
                 || "PAID".equals(transfer.status())) {
             throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED, "Installment %s owes nothing"
-                    .formatted(transfer.transferReference()));
+                    .formatted(transfer.transferReference()))
+                    .localized("refusal.chat.nothingOwed", transfer.transferReference());
         }
-        UUID contextId = cards.attach(c, new ContextRef(ContextKind.CONTRACT, transfer.contractId()), staff);
-        UUID posted = cards.postInto(c, contextId, reminder ? CardKind.PAYMENT_REMINDER : CardKind.PAYMENT_INFO,
-                documents.transferPayload(transfer, reminder), (reminder ? "Nhắc thanh toán " : "Thông tin chuyển khoản ")
-                        + transfer.transferReference(), staff).messageId();
+        List<ContextRef> related = transfer.orderId() == null ? List.of()
+                : List.of(new ContextRef(ContextKind.ORDER, transfer.orderId()));
+        UUID posted = cards.post(new ChatCards.NewCard(c.customerId(),
+                new ContextRef(ContextKind.CONTRACT, transfer.contractId()), related,
+                reminder ? CardKind.PAYMENT_REMINDER : CardKind.PAYMENT_INFO, documents.transferPayload(transfer,
+                reminder), (reminder ? "Nhắc thanh toán " : "Thông tin chuyển khoản ") + transfer.transferReference(),
+                staff.userId(), false)).messageId();
         return views.message(messages.findById(posted, Audience.STAFF).orElseThrow());
     }
 
@@ -239,11 +262,6 @@ public class ChatCardActions {
         UUID agent = c.assignedAgentId();
         c.rate(customer, score, comment, clock.instant());
         writer.save(c, agent);
-    }
-
-    /** The same quote request card asks the same draft: a retried click answers the quote the first one drew up. */
-    static UUID draftRequestId(UUID cardId) {
-        return UUID.nameUUIDFromBytes(("chat-quote-request-card:" + cardId).getBytes(StandardCharsets.UTF_8));
     }
 
     private ChatMessage cardOf(Conversation c, UUID messageId, Audience audience) {
@@ -258,13 +276,20 @@ public class ChatCardActions {
                 .toUpperCase(java.util.Locale.ROOT);
         if (customer != CUSTOMER_ACTIONS.contains(action)) {
             throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED, customer
-                    ? "This is the staff's to do" : "This is the customer's to do on the card (16 BR-10, BR-11)");
+                    ? "This is the staff's to do" : "This is the customer's to do on the card (16 BR-10, BR-11)")
+                    .localized(customer ? "refusal.chat.staffAction" : "refusal.chat.customerAction");
         }
-        CardActions.Available offered = CardActions.of(card.card().kind(), card.card().state(),
-                cards.readPayload(card.card().payloadJson()));
+        com.fasterxml.jackson.databind.JsonNode payload = cards.readPayload(card.card().payloadJson());
+        CardActions.Available offered = CardActions.of(card.card().kind(), card.card().state(), payload);
         if (!(customer ? offered.customer() : offered.staff()).contains(action)) {
             if (card.card().kind() == CardKind.QUOTE_REQUEST && card.card().state() == CardState.OPEN
                     && CardActions.CREATE_QUOTE.equals(action)) {
+                if (payload != null && "PENDING".equals(payload.path("merge").path("state").asText())) {
+                    // G7: the customer's merge ask is Sales' to answer first, not a design to approve.
+                    throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED,
+                            "The customer asked to merge this request into a quote: answer the ask first")
+                            .localized("refusal.chat.mergeAskPending");
+                }
                 throw new BusinessException(ErrorCode.CHAT_DESIGN_NOT_APPROVED);
             }
             throw new BusinessException(ErrorCode.CHAT_CARD_ACTION_NOT_ALLOWED);
@@ -272,17 +297,9 @@ public class ChatCardActions {
         return action;
     }
 
-    private static ObjectNode samplePayload(JsonNode old, SampleRoundCards.Card round) {
-        ObjectNode next = (ObjectNode) old.deepCopy();
-        next.put("status", round.status());
-        next.put("productionOrderStatus", round.productionOrderStatus());
-        next.put("answeredAt", round.answeredAt() == null ? null : round.answeredAt().toString());
-        return next;
-    }
-
-    private static String required(String text, String why) {
+    private static String required(String text, String why, String key) {
         if (text == null || text.isBlank()) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, why);
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, why).localized(key);
         }
         return text.strip();
     }

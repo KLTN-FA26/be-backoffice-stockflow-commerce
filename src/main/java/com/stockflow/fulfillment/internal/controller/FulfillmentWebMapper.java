@@ -22,11 +22,19 @@ class FulfillmentWebMapper {
                 task.paymentDue() == null ? null : new FulfillmentTaskResponse.PaymentDue(
                         task.paymentDue().amountDueBeforeHandover(), task.paymentDue().currency()),
                 task.shipmentId(), task.destination().name(), task.stagingLocationCode(), task.stagedAt(),
-                task.movedToDispatchAt());
+                task.movedToDispatchAt(), task.topUpAvailable(), task.taskNumber(), task.warehouseCode(),
+                task.warehouseName(), task.redeliveryCaseId(), task.travelsWithBatchSeq());
     }
 
     AssigneeResponse toResponse(FulfillmentAssignee assignee) {
         return new AssigneeResponse(assignee.userId(), assignee.displayName(), assignee.roles());
+    }
+
+    com.stockflow.fulfillment.internal.controller.dto.PickRouteStopResponse toResponse(PickLists.PickRouteStop stop) {
+        return new com.stockflow.fulfillment.internal.controller.dto.PickRouteStopResponse(stop.sequence(),
+                stop.locationCode(), stop.x(), stop.y(), stop.path() == null ? null : stop.path().stream()
+                        .map(p -> new com.stockflow.fulfillment.internal.controller.dto.PickRouteStopResponse.Point(
+                                p.x(), p.y())).toList(), stop.lineIds());
     }
 
     PickLineResponse toResponse(PickLists.PickLineView line) {
@@ -34,12 +42,14 @@ class FulfillmentWebMapper {
                 line.barcode(), line.locationCode(), line.lotNumber(), line.allocatedQty(), line.pickedQty(),
                 line.status(), line.pickedAt(), line.putBackQty(), line.putBackLocationCode(), line.putBackAt(),
                 line.shortQty(), line.shortReason() == null ? null : line.shortReason().name(), line.lpn(),
-                line.wholeCarton(), line.stagedAt(), line.stagedLocationCode());
+                line.wholeCarton(), line.stagedAt(), line.stagedLocationCode(), line.removalReason(),
+                line.replacementPending());
     }
 
     PutBackRowResponse toResponse(PickLists.PutBackRow row) {
         return new PutBackRowResponse(row.taskId(), row.orderNumber(), row.warehouseId(), row.lineId(), row.sku(),
                 row.lotNumber(), row.lpn(), row.pickedQty(), row.fromLocationCode(), row.pickedAt(),
-                row.quarantine());
+                row.quarantine(), row.overflowLocationCodes(), row.taskNumber(), row.warehouseCode(),
+                row.warehouseName());
     }
 }

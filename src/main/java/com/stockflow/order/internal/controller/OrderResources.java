@@ -25,6 +25,27 @@ public final class OrderResources {
     public static final String HOLDS = "sales-order-holds";
 
     /**
+     * The customer module's resource, declared there ({@code SalesWorkloadResourceDeclaration}, V20270128000140): the
+     * Sales Managers' workload board, served by this module because most of its figures are orders' documents.
+     */
+    public static final String SALES_WORKLOAD = "sales-workload";
+
+    /**
+     * The payment module's resource, declared there: refunds to customers, Accounting's. WF-05 redelivery round 4: the
+     * refund owed for a redelivery fee paid and then dropped is recorded and listed under it, as every refund is.
+     */
+    public static final String PAYMENT_REFUNDS = "payment-refunds";
+
+    /**
+     * Reading an order's delivery schedule (17 §4.5, BR-29): the batches, the window in force, what is held and released.
+     * Its own resource, not {@code sales-contracts:READ}, which opens the contract itself: the warehouse manager releases
+     * batch by batch and must see the schedule without seeing the contract (WF4 BE-13). Held by everyone who read the
+     * schedule before and by whoever releases ({@link #RELEASES}); seeded by V20261124000650. Window changes stay
+     * {@code sales-contracts:UPDATE}.
+     */
+    public static final String DELIVERY_BATCHES = "sales-order-delivery-batches";
+
+    /**
      * Fulfillment's resource, declared there: recording that an order without shipments was delivered or was not
      * answers to the same {@code :APPROVE} as a shipment's outcome (09 BR-02) - the warehouse manager's since team
      * plan 5-7 (17 §2, BR-27).
@@ -45,10 +66,39 @@ public final class OrderResources {
     public static final String QUOTE_CONVERSIONS = "sales-quote-conversions";
 
     /**
+     * Approving or rejecting the prices of a quote held for approval (kltn-docs 14 BR-10 as changed on 2026-11-26): the
+     * Sales Manager's. Its own resource: neither editing quotes ({@code sales-quotes:UPDATE}, Sales') nor the customer's
+     * answer ({@code sales-quotes:APPROVE}, the portal's) stands for it. Seeded by V20261230000200.
+     */
+    public static final String QUOTE_PRICE_APPROVALS = "sales-quote-price-approvals";
+
+    /**
+     * The shipping estimate of a quote (HOP-DONG-API-2 SE, V20270131000100): how many trucks of each active vehicle type
+     * a quote's cartons take, worked out on demand while Sales price it (CREATE) and kept for each revision sent (READ).
+     * Sales, the Sales Manager and the administrator. Its own resource, not {@code fulfillment-load-estimates}, which is
+     * the warehouse manager's planning screen since V20270130000100: Sales get a figure for their price, not the
+     * warehouse's plan. Never shown to the customer.
+     */
+    public static final String QUOTE_SHIPPING_ESTIMATES = "sales-quote-shipping-estimates";
+
+    /**
      * 4B-4 (kltn-docs 14 §4.3): the sales contract of an order - Sales draws it up, edits, sends and records it signed
      * (APPROVE); accounting and the Sales Manager read it. Seeded by V20261108002200.
      */
     public static final String SALES_CONTRACTS = "sales-contracts";
+
+    /**
+     * Approving or rejecting the non-standard terms of a draft contract before it is sent (QĐ-4 of the contract e-signing
+     * plan, 2026-11-28): the Sales Manager's. Its own resource: Sales draw the contract up ({@code sales-contracts:UPDATE})
+     * and may not approve their own deviations. Seeded by V20270129000110.
+     */
+    public static final String SALES_CONTRACT_TERMS = "sales-contract-terms";
+
+    /**
+     * Signing a contract for the company once the customer has signed (QĐ-2): the Sales Manager's and the System Admin's,
+     * never the account that drew the contract up or sent it. Seeded by V20270129000110, with the signing machinery.
+     */
+    public static final String SALES_CONTRACT_SIGNATURES = "sales-contract-signatures";
 
     /**
      * PACK-PARTIAL (lead's decision 2026-10-21): Sales decides whether an order may ship in parts. Its own resource,
@@ -56,6 +106,14 @@ public final class OrderResources {
      * for SALES_STAFF (and SYSTEM_ADMIN, who holds everything).
      */
     public static final String PARTIAL_SHIPMENTS = "sales-order-partial-shipments";
+
+    /**
+     * WF04 G2 (kltn-docs 17 §4.7 steps 23-24, BR-16; 08 BR-04): Sales change the delivery address of an order until its
+     * first carton is labelled. Its own resource, not {@code sales-orders:UPDATE}, which the portal customer holds for
+     * their own orders: the customer asks, Sales changes it. Seeded by V20261204006100 for SALES_STAFF (and
+     * SYSTEM_ADMIN, who holds everything).
+     */
+    public static final String ADDRESSES = "sales-order-addresses";
 
     /**
      * 4B-7 (kltn-docs 17 §4.2 steps 2-3): the warehouse an order of a contract ships from, and how much of its stock is
@@ -66,16 +124,34 @@ public final class OrderResources {
 
     /**
      * 4A-1 (kltn-docs 17 §4.3): the producer catalogue - kept by the Production Coordinator (00 §2.1, 2026-11-07), read
-     * by the Sales Manager, Sales and the warehouse manager. A new code: the old {@code production-*} codes went with
-     * in-house production (V20261108000100).
+     * by the Sales Manager and the warehouse manager. Not by Sales since V20270130000100: which producer prints a
+     * customer's goods is kept from them ({@link #PRODUCTION_DISPATCH}), and the catalogue would tell them. A new code:
+     * the old {@code production-*} codes went with in-house production (V20261108000100).
      */
     public static final String PRODUCERS = "sales-producers";
 
     /**
-     * 4A-2 (kltn-docs 17 §4.3, BR-23): production orders - the Production Coordinator draws up, edits, submits, cancels
-     * and closes (CREATE, UPDATE); the Sales Manager approves and returns (APPROVE); Sales and the warehouse manager read.
+     * 4A-2 (kltn-docs 17 §4.3): production orders - the Production Coordinator draws up, edits, sends, cancels and
+     * closes (CREATE, UPDATE); nobody approves one since V20261213000200, which retired APPROVE; Sales, the Sales
+     * Manager and the warehouse manager read. A production order's slip, dispatch log and producer are
+     * {@link #PRODUCTION_DISPATCH}, which Sales do not hold.
      */
     public static final String PRODUCTION_ORDERS = "production-orders";
+
+    /**
+     * A production order's slip, its dispatch log and who its producer is (V20270130000100, declared by
+     * {@code ProductionDispatchResourceDeclaration}): every reader of {@link #PRODUCTION_ORDERS} but Sales - the
+     * Production Coordinator, the Sales Manager, the warehouse manager (QUYET-DINH F4) and the administrator. Sales
+     * follow their customers' production without learning which producer prints it (B6).
+     */
+    public static final String PRODUCTION_DISPATCH = "production-dispatch";
+
+    /**
+     * Those told when a production order is sent (V20261213000200; kltn-docs 17 §2): the Sales Manager and the
+     * administrator, oversight after the fact now that nobody approves one. An audience only, guarding no endpoint;
+     * split from {@link #PRODUCTION_ORDERS} because its READ is held too widely to be who is told.
+     */
+    public static final String PRODUCTION_ORDER_SENDS = "production-order-sends";
 
     /**
      * 4A-4 (kltn-docs 13 §4.3 step 5, BR-13): the storefront's print samples to approve - the customer reads and
@@ -92,11 +168,18 @@ public final class OrderResources {
     public static final String PRODUCTION_SCHEDULE = "production-schedule";
 
     /**
-     * 4A-7 (17 §4.12 step 49): the delay flags of an order, for the order page - Sales, the Sales Manager and the
-     * warehouse manager; its holders who can see the order's shipping warehouse are the ones told of DELIVERY_LATE
-     * (BR-30: not the Production Coordinator).
+     * 4A-7 (17 §4.12 step 49): the delay flags of an order, for the order page - Sales, the Sales Manager, the
+     * warehouse manager and (V20261209000400) the Production Coordinator. DELIVERY_LATE is listed only to holders of
+     * {@link #DELIVERY_DELAY_ALERTS} too.
      */
     public static final String DELAY_ALERTS = "delay-alerts";
+
+    /**
+     * Those who follow delivery (V20261209000400; 17 §3, BR-30): they see DELIVERY_LATE in the alert list, and its
+     * holders who can see the order's shipping warehouse are the ones told of it. Split from {@link #DELAY_ALERTS} so
+     * the Production Coordinator can read the production alerts without being told of late deliveries.
+     */
+    public static final String DELIVERY_DELAY_ALERTS = "delivery-delay-alerts";
 
     /**
      * Return requests (SCRUM-243, seeded by V20260903000100, UPDATE added by V20261101020000): CREATE opens one and adds
@@ -106,12 +189,59 @@ public final class OrderResources {
     public static final String RMAS = "sales-rmas";
 
     /**
+     * WF-05 Q-11 (audit round 2, M4): recording goods kept in custody for the customer on a return - the one write the
+     * warehouse makes on a return request ("kho ghi biên nhận giữ hộ trên yêu cầu trả", docs 03 §4.2 step 10). CREATE
+     * only; WAREHOUSE_STAFF, WAREHOUSE_MANAGER and SALES_STAFF (V20261223000330).
+     */
+    public static final String RMA_CUSTODY = "sales-rma-custody";
+
+    /**
      * The refund of goods that came back: UPDATE proposes (Sales), APPROVE approves it - four eyes, the
      * Accountant (V20261101020000). Counting a returned parcel in ({@code sales-rma-receipts}) and QC's verdict
      * ({@code sales-rma-inspections}) went with team plan 4D-3: goods come back on a return receipt
      * ({@code procurement-goods-receipts}) and nobody inspects them (V20261114000200).
      */
     public static final String RMA_RESOLUTIONS = "sales-rma-resolutions";
+
+    /**
+     * BE1 (kltn-docs 06 §2, §4.6): the warehouse capacity board - the warehouse manager (their warehouses), the
+     * Production Coordinator and the Sales Manager (V20261125000100). Not Sales since V20270130000100: choosing a
+     * shipping warehouse they see the one warning the chooser gives, not the board's figures. Owned here because the
+     * board is worked out here; named for what it shows.
+     */
+    public static final String WAREHOUSE_CAPACITY = "warehouse-capacity";
+
+    /**
+     * WF-05 decision Q-12 (BE-17): closing the part of an order a shipment the carrier lost was to deliver - its units
+     * closed and their money settled as a carrier's return is (Q-2), on the carrier's written confirmation of the loss.
+     * APPROVE, an approval-level grant of its own (as recording a shipment brought back takes
+     * {@code fulfillment-delivery-outcomes:APPROVE}, Q-7): Sales (V20261216000050).
+     */
+    public static final String LOST_SHIPMENT_CLOSURES = "sales-lost-shipment-closures";
+
+    /**
+     * The vehicle budget parameters (VC-4, VC-12, VC-14; HOP-DONG-API §3.2): READ for Sales, who price with them, the
+     * Sales Manager and the administrator; UPDATE, logged, for the Sales Manager and the administrator - who keeps a
+     * parameter is not who uses it. Seeded by V20270204000130, declared by {@code FreightBudgetSettingController}.
+     */
+    public static final String FREIGHT_BUDGET_SETTINGS = "sales-freight-budget-settings";
+
+    /**
+     * The profit and loss of carriage (VC-15; owner decision 2026-12-04): an order's freight margin and the freight P&L
+     * report. READ for the Sales Manager, the accountant and the administrator - not Sales, who price with the budget
+     * but do not read what carriage earned. Seeded by V20270204000130, declared by the reporting module's
+     * {@code FreightPnlReportController}.
+     */
+    public static final String FREIGHT_PNL = "reporting-freight-pnl";
+
+    /**
+     * The pricing settings (pricing plan 2026-12-03 sections 1 and 3, owner decision Q6): the price-approval threshold
+     * and the default plate fees, each with its change log. READ for Sales, who price against them, the Sales Manager
+     * and the administrator; UPDATE for the Sales Manager and the administrator. Seeded by V20270303000400, declared by
+     * {@code PricingSettingController}. The shipping fee policy by distance band keeps {@link #FREIGHT_BUDGET_SETTINGS},
+     * as the plan says.
+     */
+    public static final String PRICING_SETTINGS = "sales-pricing-settings";
 
     private OrderResources() {
     }

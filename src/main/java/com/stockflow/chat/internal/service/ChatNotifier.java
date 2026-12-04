@@ -26,15 +26,26 @@ import java.util.UUID;
  *       trang giữa chừng") - at most once per conversation per {@link ChatProperties#customerNoticePeriod}, however
  *       many replies come in it: the inbox's dedupe key names the period. The first notice of a period also asks the
  *       notification module to e-mail them ({@link CustomerChatReplied}), sent only where customer mail is on;</li>
- *   <li><b>the chat supervisors</b>, when a first answer is late (BR-09), once per conversation; and when a
- *       conversation is not resolved by its resolution target, once per run of its clock (a reopened conversation's
- *       new clock may alert again: the dedupe key names the due time).</li>
+ *   <li><b>the chat supervisors and the assigned agent</b> (CHAT-HOP-DONG D10 B11: the agent was never told, F27),
+ *       when a first answer is late (BR-09), once per conversation; and when a conversation is not resolved by its
+ *       resolution target, once per run of its clock (a reopened conversation's new clock may alert again: the dedupe
+ *       key names the due time). The agent's copy has its own key ({@code :agent}), so a supervisor who is also the
+ *       agent is told once each way.</li>
  * </ul>
+ * The staff's other chat bells (a conversation given, escalated, an internal question...) are
+ * {@link ChatStaffNotices}'s.
  * Every notice is posted in the caller's transaction: a reply rolled back tells nobody. Titles and bodies are the
  * system's own words - never what anyone typed, which the bell would show to someone else.
  */
 @Component
 public class ChatNotifier {
+
+    /**
+     * Where each app opens a conversation: the storefront's page is {@code /chat/{id}}, the back office's
+     * {@code /admin/chat/{id}}. The API path {@code /chat/conversations/{id}} is neither, and both bells led to a 404.
+     */
+    static final String CUSTOMER_LINK = "/chat/";
+    static final String STAFF_LINK = "/admin/chat/";
 
     private static final String ANSWERS_ESCALATIONS = ChatCallers.SUPERVISION + ":UPDATE";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy");
@@ -67,43 +78,59 @@ public class ChatNotifier {
         Instant period = periodOf(at);
         ResourceBundle m = bundle();
         int told = inbox.post(away, new InboxMessage("CHAT", InboxSeverity.INFO, m.getString("inbox.chat.reply.title"),
-                m.getString("inbox.chat.reply.body"), "/chat/conversations/" + c.id(), "CHAT_CONVERSATION",
+                m.getString("inbox.chat.reply.body"), CUSTOMER_LINK + c.id(), "CHAT_CONVERSATION",
                 c.id().toString(), "chat-reply:" + c.id() + ":" + period.getEpochSecond()));
         if (told > 0) {
             events.publishEvent(new CustomerChatReplied(c.id(), c.customerId(), period, at));
         }
     }
 
-    /** The first answer of {@code c} is late: the chat supervisors hear of it, once (the job marks it told). */
+    /**
+     * The first answer of {@code c} is late: the chat supervisors and its agent hear of it, once (the job marks it
+     * told).
+     */
     public void firstResponseOverdue(Conversation c) {
         List<UUID> supervisors = identity.notificationRecipientsHolding(ANSWERS_ESCALATIONS, null).stream()
                 .map(StaffContact::userId).toList();
-        if (supervisors.isEmpty()) {
-            return;
-        }
         ResourceBundle m = bundle();
         String due = c.firstResponseDueAt() == null ? "" : TIME.withZone(ZoneId.of(properties.businessZone()))
                 .format(c.firstResponseDueAt());
-        inbox.post(supervisors, new InboxMessage("CHAT_SLA", InboxSeverity.WARN,
-                m.getString("inbox.chat.overdue.title"), m.getString("inbox.chat.overdue.body").formatted(due),
-                "/chat/conversations/" + c.id(), "CHAT_CONVERSATION", c.id().toString(),
-                "chat-first-response-overdue:" + c.id()));
+        String key = "chat-first-response-overdue:" + c.id();
+        slaAlert(supervisors, c, m.getString("inbox.chat.overdue.title"),
+                m.getString("inbox.chat.overdue.body").formatted(due), key);
+        agentAlert(c, m.getString("inbox.chat.overdue.title"), m.getString("inbox.chat.overdue.body").formatted(due),
+                key);
     }
 
-    /** {@code c} is not resolved by its target: the chat supervisors hear of it, once per due time. */
+    private void slaAlert(List<UUID> to, Conversation c, String title, String body, String key) {
+        if (!to.isEmpty()) {
+            inbox.post(to, new InboxMessage("CHAT_SLA", InboxSeverity.WARN, title, body, STAFF_LINK + c.id(),
+                    "CHAT_CONVERSATION", c.id().toString(), key));
+        }
+    }
+
+    /** D10 B11: the agent on the conversation hears of its SLA alert too, under the alert's key plus their id. */
+    private void agentAlert(Conversation c, String title, String body, String key) {
+        UUID agent = c.assignedAgentId();
+        if (agent != null) {
+            slaAlert(List.of(agent), c, title, body, key + ":" + agent);
+        }
+    }
+
+    /** {@code c} is not resolved by its target: the chat supervisors and its agent hear of it, once per due time. */
     public void resolutionOverdue(Conversation c) {
-        List<UUID> supervisors = identity.notificationRecipientsHolding(ANSWERS_ESCALATIONS, null).stream()
-                .map(StaffContact::userId).toList();
-        if (supervisors.isEmpty() || c.resolutionDueAt() == null) {
+        if (c.resolutionDueAt() == null) {
             return;
         }
+        List<UUID> supervisors = identity.notificationRecipientsHolding(ANSWERS_ESCALATIONS, null).stream()
+                .map(StaffContact::userId).toList();
         ResourceBundle m = bundle();
         String due = TIME.withZone(ZoneId.of(properties.businessZone())).format(c.resolutionDueAt());
-        inbox.post(supervisors, new InboxMessage("CHAT_SLA", InboxSeverity.WARN,
-                m.getString("inbox.chat.resolution-overdue.title"),
-                m.getString("inbox.chat.resolution-overdue.body").formatted(due), "/chat/conversations/" + c.id(),
-                "CHAT_CONVERSATION", c.id().toString(),
-                "chat-resolution-overdue:" + c.id() + ":" + c.resolutionDueAt().getEpochSecond()));
+        String title = m.getString("inbox.chat.resolution-overdue.title");
+        String body = m.getString("inbox.chat.resolution-overdue.body").formatted(due);
+        String key = "chat-resolution-overdue:" + c.id() + ":" + c.resolutionDueAt().getEpochSecond();
+        slaAlert(supervisors, c, title, body, key);
+        agentAlert(c, title, body, key);
     }
 
     /** The start of the notice period {@code at} falls in: periods are counted from the epoch, so all agree on them. */

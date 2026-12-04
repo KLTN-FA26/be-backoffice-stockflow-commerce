@@ -16,14 +16,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
@@ -56,13 +54,15 @@ class InventoryCatalogIntegrationTest {
         var f = fixture("APPROVED");
         gallery(f);
         String second = f.sku() + "-2";
+        write("insert into product.variants(id,product_id,sku,name,status,attribute_signature,published_at,published_by)"
+                + " values (?,?,?,'Second','ACTIVE','SECOND',now(),'qa')", UUID.randomUUID(), f.product(), second);
+        // ACTIVE but not marked for the storefront (kltn-docs 13 BR-19): not projected.
         write("insert into product.variants(id,product_id,sku,name,status,attribute_signature)"
-                + " values (?,?,?,'Second','ACTIVE','SECOND')", UUID.randomUUID(), f.product(), second);
+                + " values (?,?,?,'Third','ACTIVE','THIRD')", UUID.randomUUID(), f.product(), f.sku() + "-3");
         write("update product.products set status='PUBLISHED',published_at=now() where id=?", f.product());
         var source = jdbc.queryForMap("select * from product.products where id=?", f.product());
         projection.project(f.product());
-        assertThat(catalog.detail(catalog.get(f.product()).slug()).variants())
-                .extracting(CatalogCommerceService.Variant::sku).containsExactlyInAnyOrder(f.sku(), second);
+        assertThat(listed(f)).containsExactlyInAnyOrder(f.sku(), second);
         assertThat(jdbc.queryForMap("select * from product.products where id=?", f.product())).isEqualTo(source);
     }
 
@@ -79,11 +79,11 @@ class InventoryCatalogIntegrationTest {
         gallery(f);
         write("update product.products set status='PUBLISHED',published_at=now() where id=?", f.product());
         write("update product.media set is_published=false where variant_id=?", f.skuId());
-        assertThatThrownBy(() -> projection.project(f.product()))
-                .isInstanceOfSatisfying(BusinessException.class,
-                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PRODUCT_GALLERY_REQUIRED));
-        assertThat(jdbc.queryForObject("select count(*) from catalog.product_listing where product_id=?",
-                Long.class, f.product())).isZero();
+        // Without a published image no card can be whole: the backfill hides it and settles, not refuses (a refusal
+        // would roll the hiding back and leave a stale card listed; 13 Q13, chốt lại 2026-12-04).
+        projection.project(f.product());
+        assertThat(listed(f)).isEmpty();
+        assertThat(projection.needsRepair(f.product())).isFalse();
     }
 
     @Test
@@ -100,7 +100,12 @@ class InventoryCatalogIntegrationTest {
         assertThat(jdbc.queryForMap("select * from catalog.catalog_entry where sku=?", f.sku())).isEqualTo(entry);
     }
 
-    record Fixture(UUID product, UUID skuId, String sku, UUID itemId) {}
+    /**
+     * A catalogue product and its variant ({@code sku}, what the catalog lists), and a customer's SKU drawn on it
+     * ({@code stockSku}) with the inventory item an order of it made (owner decisions Q4, Q5, V20270105000100): a
+     * catalogue variant has no item and holds no stock, so what is stocked and described is the customer's SKU.
+     */
+    record Fixture(UUID product, UUID skuId, String sku, String stockSku, UUID itemId) {}
 
     int write(String sql, Object... args) {
         return transactions.execute(status -> jdbc.update(sql, args));
@@ -120,16 +125,15 @@ class InventoryCatalogIntegrationTest {
                 "/" + code);
         write(
                 """
-insert into product.products(id,code,name,name_en,tax_class,slug,status,submitted_by,submitted_at,approved_by,approved_at,discontinued_at,
-                             brand_id,discontinue_reason)
-values (?,?,?,'Furniture','STANDARD',?,?,md5('demo:user:editor')::uuid,now(),
+insert into product.products(id,code,name,tax_class,status,submitted_by,submitted_at,approved_by,approved_at,discontinued_at,
+                             discontinue_reason)
+values (?,?,?,'STANDARD',?,md5('demo:user:editor')::uuid,now(),
         md5('demo:user:approver')::uuid,now(),case when ?='DISCONTINUED' then now() end,
-        md5('demo:brand:NHAXINH')::uuid,case when ?='DISCONTINUED' then 'test fixture' end)
+        case when ?='DISCONTINUED' then 'test fixture' end)
 """,
                 product,
                 code,
-                "Test furniture",
-                code.toLowerCase(),
+                "Test paper cup",
                 status,
                 status,
                 status);
@@ -145,8 +149,11 @@ values (?,?,?,'Furniture','STANDARD',?,?,md5('demo:user:editor')::uuid,now(),
                 sku,
                 product,
                 code);
-        UUID itemId = inventory.itemIdsOf(List.of(code)).get(code);
-        return new Fixture(product, sku, code, itemId);
+        String stockSku = com.stockflow.support.CustomerSkuRows.issueOn(jdbc, transactions,
+                com.stockflow.support.DemoData.CUSTOMER_ID,
+                new com.stockflow.support.ReferenceRows.ProductRow(product, sku, code), 2).sku();
+        UUID itemId = transactions.execute(s -> com.stockflow.support.CartonRows.item(jdbc, stockSku));
+        return new Fixture(product, sku, code, stockSku, itemId);
     }
 
     void gallery(Fixture f) {
@@ -158,28 +165,15 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
 """,
                 UUID.randomUUID(),
                 f.skuId());
+        // With its own image the variant is marked for the storefront (kltn-docs 13 BR-19): the product may go up.
+        write("update product.variants set published_at=now(), published_by='qa' where id=?", f.skuId());
     }
 
-    /** A row in no carton: only ever an emptied one ({@code quantity} 0) since V20261117000100. */
-    UUID stock(Fixture f, int quantity, Instant receipt) {
-        UUID id = UUID.randomUUID();
-        write(
-                """
-insert into inventory.stock_item(id,sku,location_code,lot_number,on_hand,reserved,status,received_at,created_at)
-values (?,?,'HCM-A01-1-A','UNTRACED',?,0,'AVAILABLE',?,now())
-""",
-                id,
-                f.sku(),
-                quantity,
-                receipt == null ? null : Timestamp.from(receipt));
-        return id;
-    }
-
-    /** One sealed carton of 2 units at HCM-A01-1-A; its stock row's id. */
+    /** One sealed carton of 2 units at HCM-A01-1-A; its id. */
     UUID carton(Fixture f, Instant receipt) {
-        // In a transaction: the pool does not auto-commit, and the carton and its row are checked together at commit.
-        return transactions.execute(status -> com.stockflow.support.CartonRows.stock(jdbc, f.sku(), "HCM-A01-1-A", 1,
-                2, null, receipt)).getFirst().stockItemId();
+        // In a transaction: the pool does not auto-commit.
+        return transactions.execute(status -> com.stockflow.support.CartonRows.stock(jdbc, f.stockSku(), "HCM-A01-1-A", 1,
+                2, null, receipt)).getFirst().id();
     }
 
     /** Describes the item with the logistics it already has: a write that advances the version and nothing else. */
@@ -193,22 +187,25 @@ values (?,?,'HCM-A01-1-A','UNTRACED',?,0,'AVAILABLE',?,now())
         var b = fixture("DRAFT");
         Instant received = Instant.parse("2026-01-02T00:00:00Z");
         // Since team plan 4C-2 only whole sealed cartons nothing holds are promised: two free cartons of 2 count; a
-        // held one and cartons not AVAILABLE do not, nor an emptied loose row (no row in no carton holds units since
-        // V20261117000100, ck_stock_item_whole_cartons).
+        // held one - a live allocation names it (ADR-0011) - and cartons not AVAILABLE do not.
         transactions.executeWithoutResult(s -> {
-            com.stockflow.support.CartonRows.stock(jdbc, a.sku(), "HCM-A01-1-A", 2, 2, null, received);
-            UUID held = com.stockflow.support.CartonRows.stock(jdbc, a.sku(), "HCM-A01-1-A", 1, 2, null, received)
-                    .getFirst().stockItemId();
-            jdbc.update("update inventory.stock_item set reserved=2 where id=?", held);
+            com.stockflow.support.CartonRows.stock(jdbc, a.stockSku(), "HCM-A01-1-A", 2, 2, null, received);
+            UUID held = com.stockflow.support.CartonRows.stock(jdbc, a.stockSku(), "HCM-A01-1-A", 1, 2, null, received)
+                    .getFirst().id();
+            // Held for an order: one HELD allocation naming the carton is what "taken" is. Any order of the demo will do.
+            jdbc.update("""
+                    insert into inventory.stock_reservation (id, stock_package_id, order_id, root_request_id, request_id,
+                                                             reserved_at, status, sku, cartons, units_per_carton)
+                    select ?, ?, (select id from ordering.customer_order order by id limit 1), ?, ?, now(), 'HELD', ?, 1, 2
+                    """, UUID.randomUUID(), held, UUID.randomUUID(), UUID.randomUUID(), a.stockSku());
             for (String status : List.of("INBOUND", "BLOCKED")) {
-                com.stockflow.support.CartonRows.stock(jdbc, a.sku(), "HCM-A01-1-A", 1, 2, null, received, status);
+                com.stockflow.support.CartonRows.stock(jdbc, a.stockSku(), "HCM-A01-1-A", 1, 2, null, received, status);
             }
-            com.stockflow.support.CartonRows.stock(jdbc, b.sku(), "HCM-A01-1-A", 1, 10, null, received, "QUARANTINE");
+            com.stockflow.support.CartonRows.stock(jdbc, b.stockSku(), "HCM-A01-1-A", 1, 2, null, received, "QUARANTINE");
         });
-        stock(a, 0, Instant.parse("2026-01-01T00:00:00Z"));
-        var available = inventory.availableQuantities(Set.of(a.sku(), b.sku(), "MISSING-SKU"));
-        assertThat(available.get(a.sku())).isEqualTo(4L);
-        assertThat(available.getOrDefault(b.sku(), 0L)).isZero();
+        var available = inventory.availableQuantities(Set.of(a.stockSku(), b.stockSku(), "MISSING-SKU"));
+        assertThat(available.get(a.stockSku())).isEqualTo(4L);
+        assertThat(available.getOrDefault(b.stockSku(), 0L)).isZero();
         assertThat(available.getOrDefault("MISSING-SKU", 0L)).isZero();
     }
 
@@ -220,37 +217,35 @@ values (?,?,'HCM-A01-1-A','UNTRACED',?,0,'AVAILABLE',?,now())
         assertThatThrownBy(() -> touch(a, 0)).isInstanceOf(BusinessException.class);
     }
 
-    /** 5-3 (kltn-docs 13 §4.1 step 2): publishing needs an approved product and gallery, never a price. */
+    /**
+     * 5-3 (kltn-docs 13 §4.1 step 2): publishing needs an approved product, never a price. A marked variant is not
+     * asked for (13 Q13, chốt lại 2026-12-04): published with none, the storefront shows nothing until one is marked.
+     */
     @Test
-    void draftSeoIsPrivateAndPublicationRequiresAnApprovedGalleryButNoPrice() {
+    void aDraftIsPrivateAndPublicationNeedsApprovalButNoMarkedVariantOrPrice() {
         var f = fixture("DRAFT");
-        catalog.edit(f.product(), 0, "draft-" + f.sku(), "Private SEO", null);
         projection.project(f.product());
-        assertThatThrownBy(() -> catalog.detail("draft-" + f.sku().toLowerCase()))
-                .isInstanceOf(BusinessException.class);
+        assertThat(listed(f)).isEmpty();
         assertThatThrownBy(() -> catalog.publish(f.product()))
                 .isInstanceOf(BusinessException.class);
         write("update product.products set status='APPROVED' where id=?", f.product());
-        assertThatThrownBy(() -> catalog.publish(f.product()))
-                .isInstanceOf(BusinessException.class);
-        gallery(f);
         catalog.publish(f.product());
         projection.project(f.product());
-        assertThat(catalog.detail("draft-" + f.sku().toLowerCase()).variants())
-                .extracting(CatalogCommerceService.Variant::sku).containsExactly(f.sku());
+        assertThat(listed(f)).as("published, nothing marked: no card").isEmpty();
+        gallery(f);
+        projection.project(f.product());
+        assertThat(listed(f)).containsExactly(f.sku());
     }
 
     @Test
     void publishProjectsAllSkusAndUnpublishHidesImmediatelyEvenBeforeProjection() {
         var f = fixture("APPROVED");
         gallery(f);
-        catalog.edit(f.product(), 0, "public-" + f.sku(), "SEO", null);
         catalog.publish(f.product());
         projection.project(f.product());
-        String slug = catalog.get(f.product()).slug();
-        assertThat(catalog.detail(slug).variants()).hasSize(1);
+        assertThat(listed(f)).hasSize(1);
         catalog.unpublish(f.product());
-        assertThatThrownBy(() -> catalog.detail(slug)).isInstanceOf(BusinessException.class);
+        assertThat(listed(f)).isEmpty();
         projection.project(f.product()); // A late event must not resurrect the product.
         assertThat(
                         jdbc.queryForObject(
@@ -259,18 +254,6 @@ values (?,?,'HCM-A01-1-A','UNTRACED',?,0,'AVAILABLE',?,now())
                                 Integer.class,
                                 f.product()))
                 .isZero();
-    }
-
-    @Test
-    void duplicateNormalizedSlugIsConflictAndPublishedSlugCannotChange() {
-        var a = fixture("DRAFT");
-        var b = fixture("DRAFT");
-        String slug = "unique-" + a.sku();
-        catalog.edit(a.product(), 0, slug, null, null);
-        assertThatThrownBy(() -> catalog.edit(b.product(), 0, slug.toLowerCase(), null, null))
-                .isInstanceOfSatisfying(
-                        BusinessException.class,
-                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.CATALOG_SLUG_EXISTS));
     }
 
     @Test
@@ -284,7 +267,7 @@ values (?,?,'HCM-A01-1-A','UNTRACED',?,0,'AVAILABLE',?,now())
 {"version":-1,"unitOfMeasure":"EACH","storageClass":"NORMAL","requiresAdultSignature":false}
 """))
                 .andExpect(MockMvcResultMatchers.status().isBadRequest());
-        mvc.perform(MockMvcRequestBuilders.get("/api/v1/catalog/products"))
+        mvc.perform(MockMvcRequestBuilders.get("/api/v1/catalog/variants"))
                 .andExpect(MockMvcResultMatchers.status().isOk());
     }
 
@@ -292,18 +275,15 @@ values (?,?,'HCM-A01-1-A','UNTRACED',?,0,'AVAILABLE',?,now())
     // independent of its product's status (spec D1); the policy is editable in every product state.
 
     @Test
-    void duplicatePublicationDoesNotIncrementRevisionAndOlderEventUsesLatestSeo() {
+    void duplicatePublicationDoesNotIncrementRevision() {
         var f = fixture("APPROVED");
         gallery(f);
-        catalog.edit(f.product(), 0, "repeat-" + f.sku(), "Old SEO", null);
         catalog.publish(f.product());
-        long revision = catalog.get(f.product()).revision();
+        long revision = revisionOf(f);
         catalog.publish(f.product());
-        assertThat(catalog.get(f.product()).revision()).isEqualTo(revision);
-        catalog.edit(f.product(), revision, catalog.get(f.product()).slug(), "New SEO", null);
+        assertThat(revisionOf(f)).isEqualTo(revision);
         projection.project(f.product());
         projection.project(f.product());
-        assertThat(catalog.detail(catalog.get(f.product()).slug()).seoTitle()).isEqualTo("New SEO");
         assertThat(
                         jdbc.queryForObject(
                                 "select count(*) from catalog.catalog_entry where product_id=?",
@@ -336,50 +316,15 @@ values (?,?,'HCM-A01-1-A','UNTRACED',?,0,'AVAILABLE',?,now())
         }
     }
 
+    /**
+     * The catalogue variant has no inventory item (V20270105000100); the customer's SKU drawn on it has one once
+     * ordered, versioned on its own: describing it moves its version, not the variant's.
+     */
     @Test
-    void simultaneousSlugClaimHasOneWinnerAndOneBusinessConflict() throws Exception {
-        var a = fixture("DRAFT");
-        var b = fixture("DRAFT");
-        String slug = "race-" + a.sku();
-        try (var executor = Executors.newFixedThreadPool(2)) {
-            var start = new CountDownLatch(1);
-            var futures =
-                    List.of(a, b).stream()
-                            .map(
-                                    f ->
-                                            executor.submit(
-                                                    () -> {
-                                                        start.await();
-                                                        try {
-                                                            catalog.edit(
-                                                                    f.product(),
-                                                                    0,
-                                                                    slug,
-                                                                    null,
-                                                                    null);
-                                                            return true;
-                                                        } catch (BusinessException e) {
-                                                            assertThat(e.errorCode())
-                                                                    .isEqualTo(
-                                                                            ErrorCode
-                                                                                    .CATALOG_SLUG_EXISTS);
-                                                            return false;
-                                                        }
-                                                    }))
-                            .toList();
-            start.countDown();
-            assertThat(
-                            List.of(
-                                    futures.get(0).get(15, TimeUnit.SECONDS),
-                                    futures.get(1).get(15, TimeUnit.SECONDS)))
-                    .containsExactlyInAnyOrder(true, false);
-        }
-    }
-
-    @Test
-    void canonicalVariantCreatesInventoryItemWithItsOwnVersion() {
+    void anOrderedCustomerSkusItemHasItsOwnVersionAndTheVariantNone() {
         var f = fixture("DRAFT");
         write("update product.variants set status='DRAFT' where id=?", f.skuId());
+        assertThat(inventory.itemIdsOf(List.of(f.sku()))).isEmpty();
         var initial = items.get(f.itemId());
         var saved = touch(f, initial.version());
         assertThat(saved.version()).isEqualTo(initial.version() + 1);
@@ -396,81 +341,19 @@ values (?,?,'HCM-A01-1-A','UNTRACED',?,0,'AVAILABLE',?,now())
     }
 
     @Test
-    void seoReadsCanonicalSourceAndProjectionRefreshesAfterDirectSourceEdit() {
+    void publicationNeedsAPublishedImageAndBlockedVariantsCannotBePurchased() {
         var f = fixture("APPROVED");
         gallery(f);
-        var listing = catalog.edit(f.product(), 0, "source-" + f.sku(), "First", "d".repeat(600));
-        assertThat(
-                        jdbc.queryForObject(
-                                "select seo_title from product.products where id=?",
-                                String.class,
-                                f.product()))
-                .isEqualTo("First");
-        catalog.publish(f.product());
-        projection.project(f.product());
-        long staleRevision = catalog.get(f.product()).revision();
-        write(
-                "update product.products set seo_title='Canonical edit',version=version+1 where"
-                        + " id=?",
-                f.product());
-        assertThat(catalog.get(f.product()).seoTitle()).isEqualTo("Canonical edit");
-        assertThatThrownBy(
-                        () ->
-                                catalog.edit(
-                                        f.product(),
-                                        staleRevision,
-                                        listing.slug(),
-                                        "Stale edit",
-                                        null))
-                .isInstanceOfSatisfying(
-                        BusinessException.class,
-                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.CONFLICT));
-        projection.project(f.product());
-        assertThat(catalog.detail(listing.slug()).seoTitle()).isEqualTo("Canonical edit");
-        assertThat(catalog.detail(listing.slug()).seoDescription()).hasSize(600);
-        catalog.unpublish(f.product());
-        assertThatThrownBy(
-                        () ->
-                                catalog.edit(
-                                        f.product(),
-                                        catalog.get(f.product()).revision(),
-                                        "changed-" + f.sku(),
-                                        null,
-                                        null))
-                .isInstanceOf(BusinessException.class);
-        assertThatThrownBy(
-                        () ->
-                                write(
-                                        "update product.products set slug=? where id=?",
-                                        "changed-" + f.sku().toLowerCase(),
-                                        f.product()))
-                .isInstanceOf(DataIntegrityViolationException.class);
-    }
-
-    @Test
-    void publicationRejectsSelfApprovedMediaAndBlockedVariantsCannotBePurchased() {
-        var f = fixture("APPROVED");
-        gallery(f);
-        write(
-                "update product.media set created_by=published_by::text where variant_id=?",
-                f.skuId());
-        catalog.edit(f.product(), 0, "media-" + f.sku(), null, null);
+        write("update product.media set is_published=false where variant_id=?", f.skuId());
         assertThatThrownBy(() -> catalog.publish(f.product()))
                 .isInstanceOfSatisfying(
                         BusinessException.class,
                         e ->
                                 assertThat(e.errorCode())
                                         .isEqualTo(ErrorCode.PRODUCT_GALLERY_REQUIRED));
-        write("update product.media set created_by='demo.approver' where variant_id=?", f.skuId());
-        assertThatThrownBy(() -> catalog.publish(f.product()))
-                .isInstanceOfSatisfying(
-                        BusinessException.class,
-                        e ->
-                                assertThat(e.errorCode())
-                                        .isEqualTo(ErrorCode.PRODUCT_GALLERY_REQUIRED));
+        // An image its own uploader published counts: no second person since ADR-0012.
         write(
-                "update product.media set created_by=md5('demo:user:editor')::uuid::text where"
-                        + " variant_id=?",
+                "update product.media set is_published=true, created_by=published_by::text where variant_id=?",
                 f.skuId());
         catalog.publish(f.product());
         projection.project(f.product());
@@ -488,10 +371,11 @@ values (?,?,'HCM-A01-1-A','UNTRACED',?,0,'AVAILABLE',?,now())
                         + " (?,?,'https://example.test/private.jpg')",
                 UUID.randomUUID(),
                 f.skuId());
-        var listing = catalog.edit(f.product(), 0, "gallery-" + f.sku(), null, null);
         catalog.publish(f.product());
         projection.project(f.product());
-        String path = "/api/v1/catalog/products/" + listing.slug();
+        // The storefront page is the variant's (kltn-docs 13 chốt lại 2026-12-02).
+        String path = "/api/v1/catalog/variants/"
+                + jdbc.queryForObject("select slug from product.variants where id=?", String.class, f.skuId());
         mvc.perform(MockMvcRequestBuilders.get(path))
                 .andExpect(
                         MockMvcResultMatchers.jsonPath("$.data.galleryUrl")
@@ -505,5 +389,16 @@ values (?,?,'HCM-A01-1-A','UNTRACED',?,0,'AVAILABLE',?,now())
         catalog.unpublish(f.product());
         mvc.perform(MockMvcRequestBuilders.get(path + "/gallery"))
                 .andExpect(MockMvcResultMatchers.status().isNotFound());
+    }
+
+    /** The SKUs of the product on the storefront now: its published catalogue entries. */
+    private List<String> listed(Fixture f) {
+        return jdbc.queryForList("select sku from catalog.catalog_entry where product_id=? and published", String.class,
+                f.product());
+    }
+
+    private long revisionOf(Fixture f) {
+        return jdbc.queryForObject("select revision from catalog.product_listing where product_id=?", Long.class,
+                f.product());
     }
 }

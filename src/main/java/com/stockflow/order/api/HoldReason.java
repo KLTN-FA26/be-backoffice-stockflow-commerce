@@ -8,9 +8,10 @@ package com.stockflow.order.api;
  * design is checked at
  * packing any more (kltn-docs 08 §1): the DESIGN_MISMATCH hold went, and V20261108000500 resolved the orders it held.</p>
  *
- * <p>{@code DELIVERY_FAILED} is set by the system too (WF-05 fix plan, sections 2-3): a shipment of the order came back
- * from the carrier. It is not resolved with a note like the others: Sales decide its delivery failure case - deliver the
- * goods again, or cancel what was not delivered - and the decision lifts the hold.</p>
+ * <p>{@code DELIVERY_FAILED} is set by the system too (WF-05 redelivery spec R1): goods of a shipment the carrier
+ * brought back were received, for a reason Sales decide. It is not resolved with a note like the others: Sales decide
+ * its delivery failure case - deliver the goods again, or cancel what was not delivered - and the decision lifts the
+ * hold.</p>
  */
 public enum HoldReason {
     /** Over the customer's credit limit, or overdue: decided through credit approval (15 §4.3). */
@@ -28,8 +29,11 @@ public enum HoldReason {
     /** Anything else; the note must say what. */
     OTHER,
     /**
-     * A shipment came back from the carrier (09 §4.3 step 3): the order waits for Sales to deliver again or cancel what
-     * was not delivered. Raised by the shipment's outcome, lifted by that decision.
+     * Goods of a shipment that came back were received for any reason but LOST or DAMAGED (WF-05 redelivery spec R1):
+     * their units are owed again, and the order waits - from PARTIALLY_FULFILLED, its later batches not released - for
+     * Sales to terminate what was not delivered or deliver again, as the contract's failed-delivery clause lets the
+     * customer choose. Raised at the return receipt, not at the carrier's report (the goods are not seen then; G1 keeps
+     * the next batch back meanwhile); a hold for another reason open then is superseded. Lifted only by that decision.
      */
     DELIVERY_FAILED;
 

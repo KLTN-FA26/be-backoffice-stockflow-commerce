@@ -3,8 +3,10 @@ package com.stockflow.order.internal.repository;
 import com.stockflow.order.internal.domain.DelayAlert;
 import com.stockflow.order.internal.domain.DelayAlertRepository;
 import com.stockflow.order.internal.domain.DelayAlertType;
+import com.stockflow.order.internal.domain.ProductionOrderKind;
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.domain.ProductionScheduleQuery;
+import org.springframework.data.domain.AuditorAware;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -18,8 +20,10 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -45,9 +49,11 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
             a.id, a.type, a.production_order_id, a.delivery_batch_id, a.sales_order_id, a.opened_at, a.closed_at""";
 
     private final NamedParameterJdbcTemplate named;
+    private final AuditorAware<String> auditor;
 
-    DelayAlertRepositoryAdapter(JdbcTemplate jdbc) {
+    DelayAlertRepositoryAdapter(JdbcTemplate jdbc, AuditorAware<String> auditor) {
         this.named = new NamedParameterJdbcTemplate(jdbc);
+        this.auditor = auditor;
     }
 
     // ---- DelayAlertRepository ---------------------------------------------------------------------------------------
@@ -74,23 +80,26 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
     public boolean open(DelayAlert alert) {
         return named.update("""
                         INSERT INTO ordering.delay_alert (id, type, production_order_id, delivery_batch_id,
-                                                          sales_order_id, opened_at)
-                        VALUES (:id, :type, :production, :batch, :order, :opened)
+                                                          sales_order_id, opened_at, last_modified_at, last_modified_by)
+                        VALUES (:id, :type, :production, :batch, :order, :opened, :opened, :by)
                         ON CONFLICT (type, subject_id) WHERE closed_at IS NULL DO NOTHING""",
                 new MapSqlParameterSource("id", alert.id())
                         .addValue("type", alert.type().name())
                         .addValue("production", alert.productionOrderId())
                         .addValue("batch", alert.deliveryBatchId())
                         .addValue("order", alert.salesOrderId())
-                        .addValue("opened", Timestamp.from(alert.openedAt()))) == 1;
+                        .addValue("opened", Timestamp.from(alert.openedAt()))
+                        .addValue("by", auditor.getCurrentAuditor().orElse(null))) == 1;
     }
 
     @Override
     public boolean close(UUID id, Instant at) {
         return named.update("""
-                        UPDATE ordering.delay_alert SET closed_at = GREATEST(:at, opened_at)
+                        UPDATE ordering.delay_alert SET closed_at = GREATEST(:at, opened_at),
+                               last_modified_at = GREATEST(now(), :at), last_modified_by = :by
                          WHERE id = :id AND closed_at IS NULL""",
-                new MapSqlParameterSource("id", id).addValue("at", Timestamp.from(at))) == 1;
+                new MapSqlParameterSource("id", id).addValue("at", Timestamp.from(at))
+                        .addValue("by", auditor.getCurrentAuditor().orElse(null))) == 1;
     }
 
     @Override
@@ -122,6 +131,20 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
 
     // ---- ProductionScheduleQuery ------------------------------------------------------------------------------------
 
+    /**
+     * Batch {@code b}'s window in force as {@code w.w_start} / {@code w.w_end} (17 BR-28): its latest move, read in the
+     * order {@code DeliveryBatchRecords.windowInForce} and the handover trigger read the moves, else the window signed -
+     * what draw-up and the coverage go by, so the schedule shows and filters on the same days.
+     */
+    private static final String WINDOW_IN_FORCE = """
+              LEFT JOIN LATERAL (SELECT c.new_window_start, c.new_window_end
+                                   FROM ordering.delivery_batch_window_change c
+                                  WHERE c.delivery_batch_id = b.id
+                                  ORDER BY c.changed_at DESC, c.id DESC LIMIT 1) m ON TRUE
+             CROSS JOIN LATERAL (SELECT COALESCE(m.new_window_start, b.window_start) AS w_start,
+                                        COALESCE(m.new_window_end, b.window_end) AS w_end) w
+            """;
+
     @Override
     public List<ScheduledProduction> openProductionOrders(UUID producerId, UUID warehouseId, LocalDate from,
                                                           LocalDate to, Collection<UUID> warehouses,
@@ -136,13 +159,15 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                 .addValue("warehouses", warehouses).addValue("limit", limit);
         String sql = """
                 SELECT p.id, p.code, p.status, p.producer_id, pr.code AS producer_code, pr.name AS producer_name,
-                       p.sales_order_id, o.order_number, p.customer_id, p.delivery_batch_id, b.seq, b.window_start,
-                       b.window_end, p.receiving_warehouse_id, p.need_by_date, p.expected_completion_date,
-                       COALESCE(l.cartons, 0) AS cartons, COALESCE(l.received, 0) AS received
+                       p.sales_order_id, o.order_number, p.customer_id, p.delivery_batch_id, b.seq, w.w_start,
+                       w.w_end, p.receiving_warehouse_id, p.need_by_date, p.expected_completion_date,
+                       COALESCE(l.cartons, 0) AS cartons, COALESCE(l.received, 0) AS received,
+                       p.sample_approval_required, p.kind
                   FROM ordering.production_order p
                   JOIN ordering.producer pr ON pr.id = p.producer_id
                   JOIN ordering.customer_order o ON o.id = p.sales_order_id
                   JOIN ordering.delivery_batch b ON b.id = p.delivery_batch_id
+                """ + WINDOW_IN_FORCE + """
                   LEFT JOIN (SELECT production_order_id, SUM(cartons) AS cartons, SUM(received_cartons) AS received
                                FROM ordering.production_order_line GROUP BY production_order_id) l
                     ON l.production_order_id = p.id
@@ -165,9 +190,22 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                 rs.getObject("producer_id", UUID.class), rs.getString("producer_code"), rs.getString("producer_name"),
                 rs.getObject("sales_order_id", UUID.class), rs.getString("order_number"),
                 rs.getObject("customer_id", UUID.class), rs.getObject("delivery_batch_id", UUID.class),
-                rs.getInt("seq"), date(rs, "window_start"), date(rs, "window_end"),
+                rs.getInt("seq"), date(rs, "w_start"), date(rs, "w_end"),
                 rs.getObject("receiving_warehouse_id", UUID.class), date(rs, "need_by_date"),
-                date(rs, "expected_completion_date"), rs.getInt("cartons"), rs.getInt("received")));
+                date(rs, "expected_completion_date"), rs.getInt("cartons"), rs.getInt("received"),
+                rs.getBoolean("sample_approval_required"), ProductionOrderKind.valueOf(rs.getString("kind"))));
+    }
+
+    @Override
+    public Set<UUID> productionOrdersWithOpenAlerts() {
+        return new HashSet<>(named.getJdbcTemplate().queryForList("""
+                SELECT a.production_order_id FROM ordering.delay_alert a
+                 WHERE a.closed_at IS NULL AND a.production_order_id IS NOT NULL
+                UNION
+                SELECT p.id FROM ordering.delay_alert a
+                  JOIN ordering.production_order p ON p.delivery_batch_id = a.delivery_batch_id
+                 WHERE a.closed_at IS NULL AND a.type = 'DELIVERY_LATE' AND p.status IN """ + OPEN_STATUSES,
+                UUID.class));
     }
 
     @Override
@@ -201,19 +239,20 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                   FROM ordering.customer_order o
                   JOIN ordering.sales_contract c ON c.order_id = o.id
                   JOIN ordering.delivery_batch b ON b.contract_id = c.id
+                """ + WINDOW_IN_FORCE + """
                  WHERE """ + FOLLOWED + """
                            AND o.contract_signed_at IS NOT NULL
                    AND (CAST(:warehouse AS uuid) IS NULL OR o.shipping_warehouse_id = :warehouse)
-                   AND (b.window_start IS NOT NULL OR NOT :ranged)
-                   AND (CAST(:from AS date) IS NULL OR b.window_start >= :from)
-                   AND (CAST(:to AS date) IS NULL OR b.window_start <= :to)
+                   AND (w.w_start IS NOT NULL OR NOT :ranged)
+                   AND (CAST(:from AS date) IS NULL OR w.w_start >= :from)
+                   AND (CAST(:to AS date) IS NULL OR w.w_start <= :to)
                 """ + (warehouses == null ? "" : "   AND o.shipping_warehouse_id IN (:warehouses)\n")
                 + (!alertsOnly ? "" : """
                    AND EXISTS (SELECT 1 FROM ordering.delay_alert a
                                 WHERE a.delivery_batch_id = b.id AND a.closed_at IS NULL)
                 """) + """
                  GROUP BY o.id, o.order_number, o.customer_id, o.shipping_warehouse_id, o.status, o.contract_signed_at
-                 ORDER BY MIN(b.window_start) NULLS LAST, o.contract_signed_at, o.id
+                 ORDER BY MIN(w.w_start) NULLS LAST, o.contract_signed_at, o.id
                  LIMIT :limit""";
         return named.query(sql, params, (rs, row) -> new FollowedOrder(rs.getObject("id", UUID.class),
                 rs.getString("order_number"), rs.getObject("customer_id", UUID.class),
@@ -221,13 +260,13 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
     }
 
     @Override
-    public AlertPage alerts(UUID salesOrderId, DelayAlertType type, boolean openOnly, Collection<UUID> warehouses,
-                            int limit, long offset) {
-        if (warehouses != null && warehouses.isEmpty()) {
+    public AlertPage alerts(UUID salesOrderId, Collection<DelayAlertType> types, boolean openOnly,
+                            Collection<UUID> warehouses, int limit, long offset) {
+        if (types.isEmpty() || warehouses != null && warehouses.isEmpty()) {
             return new AlertPage(List.of(), 0);
         }
         MapSqlParameterSource params = new MapSqlParameterSource("order", salesOrderId)
-                .addValue("type", type == null ? null : type.name()).addValue("open", openOnly)
+                .addValue("types", types.stream().map(DelayAlertType::name).toList()).addValue("open", openOnly)
                 .addValue("warehouses", warehouses)
                 .addValue("limit", limit).addValue("offset", offset);
         // The warehouse an alert concerns, where it lives now: the production order's receiving warehouse, the order's
@@ -238,7 +277,7 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                   LEFT JOIN ordering.production_order p ON p.id = a.production_order_id
                   LEFT JOIN ordering.delivery_batch b ON b.id = a.delivery_batch_id
                  WHERE (CAST(:order AS uuid) IS NULL OR a.sales_order_id = :order)
-                   AND (CAST(:type AS varchar) IS NULL OR a.type = :type)
+                   AND a.type IN (:types)
                    AND (NOT :open OR a.closed_at IS NULL)
                 """ + (warehouses == null ? ""
                 : "   AND COALESCE(p.receiving_warehouse_id, o.shipping_warehouse_id) IN (:warehouses)\n");
@@ -246,7 +285,7 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
         List<AlertView> items = named.query("SELECT " + ALERT_COLUMNS + """
                         , o.order_number, p.code AS production_code, b.seq,
                                COALESCE(p.receiving_warehouse_id, o.shipping_warehouse_id) AS warehouse_id
-                        """ + from + " ORDER BY a.opened_at DESC, a.id LIMIT :limit OFFSET :offset", params,
+                        """ + from + " ORDER BY coalesce(a.last_modified_at, a.opened_at) DESC, a.id DESC LIMIT :limit OFFSET :offset", params,
                 (rs, row) -> {
                     DelayAlert alert = alert(rs, row);
                     Object seq = rs.getObject("seq");

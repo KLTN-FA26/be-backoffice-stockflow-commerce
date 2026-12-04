@@ -13,7 +13,7 @@ import java.util.UUID;
  * aggregate collects.
  *
  * <p>Two constraints pull in opposite directions. {@code contracts} records must stay flat and
- * import nothing, so they cannot implement {@code DomainEvent}. But {@link StockItem} wants to
+ * import nothing, so they cannot implement {@code DomainEvent}. But {@link StockPackage} wants to
  * register events with an id and a timestamp so they can be de-duplicated and ordered. A sealed
  * wrapper satisfies both: the payload published to listeners is still the plain contract record,
  * while the envelope carries the metadata.</p>
@@ -64,6 +64,30 @@ public sealed interface StockEvent extends DomainEvent {
 
     record Deducted(UUID eventId, Instant occurredAt, StockDeducted payload) implements StockEvent {
         public Deducted(StockDeducted payload) {
+            this(UUID.randomUUID(), Instant.now(), payload);
+        }
+
+        @Override
+        public String aggregateId() {
+            return payload.sku() + "@" + payload.locationCode();
+        }
+    }
+
+    record WrittenOffByCount(UUID eventId, Instant occurredAt, com.stockflow.contracts.StockWrittenOffByCount payload)
+            implements StockEvent {
+        public WrittenOffByCount(com.stockflow.contracts.StockWrittenOffByCount payload) {
+            this(UUID.randomUUID(), Instant.now(), payload);
+        }
+
+        @Override
+        public String aggregateId() {
+            return payload.sku() + "@" + payload.warehouseCode();
+        }
+    }
+
+    record HeldCartonWrittenOff(UUID eventId, Instant occurredAt, com.stockflow.contracts.StockHeldCartonWrittenOff payload)
+            implements StockEvent {
+        public HeldCartonWrittenOff(com.stockflow.contracts.StockHeldCartonWrittenOff payload) {
             this(UUID.randomUUID(), Instant.now(), payload);
         }
 

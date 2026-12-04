@@ -20,18 +20,85 @@ public interface DeliveryFailureCases {
 
     Optional<DeliveryFailureCase> find(UUID id);
 
+    /**
+     * WF-05 redelivery (team decision 2026-12-03): the case was released on a trip of its own with every carton still in
+     * the dispatch area - picked where it waits, the order straight at the carton check. Written once, in the release's
+     * transaction ({@code ck_delivery_failure_case_straight_to_check}).
+     */
+    void releasedStraightToCheck(UUID caseId);
+
+    /** Of {@code caseIds}, the ones released straight to the carton check ({@link #releasedStraightToCheck}). */
+    java.util.Set<UUID> straightToCheck(Collection<UUID> caseIds);
+
     /** The case of a returned shipment, if its goods were received back. */
     Optional<DeliveryFailureCase> findByShipment(UUID shipmentId);
+
+    /**
+     * The cases whose goods {@code shipmentId} carried again (redelivery spec PR 2): at most one, the column is unique,
+     * but a list reads as "none" without a special case.
+     */
+    List<DeliveryFailureCase> findByRedeliveryShipment(UUID shipmentId);
+
+    /**
+     * WF-05 BE-13: cartons of a later return receipt of the case's shipment, added to the case - whatever its status,
+     * the cartons being a record of what came back (append-only). A carton the case lists already (an event seen again)
+     * is left as it is.
+     *
+     * @return how many were added
+     */
+    int appendCartons(UUID caseId, java.util.List<DeliveryFailureCase.Carton> cartons);
 
     /** The order's cases, oldest first. */
     List<DeliveryFailureCase> ofOrder(UUID orderId);
 
     /**
-     * Cases in {@code status} (any when null), oldest first: what waits for Sales. {@code warehouses} not null keeps
+     * Cases in {@code status} (any when null), newest first (WF-05: most are records the system closed).
+     * {@code warehouses} not null keeps
      * the cases whose goods came back to one of them - empty keeps none (a caller limited to warehouses and assigned
      * none sees nothing, never everything).
      */
-    List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses, int limit);
+    default List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses, int limit) {
+        return list(status, warehouses, null, limit);
+    }
+
+    /**
+     * The same, also kept to the cases of orders of one of {@code customers} when it is not null (role screens Q-6: the
+     * customers the caller answers for). The order's customer is read in this schema; the ids come from
+     * {@code customer :: api}, whose schema is not joined.
+     *
+     * @throws IllegalArgumentException for an empty {@code customers}: a caller who answers for no customer is
+     *         answered without a read
+     */
+    default List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses,
+                                           Collection<UUID> customers, int limit) {
+        return list(status, warehouses, customers, null, limit);
+    }
+
+    /**
+     * Redelivery spec R3: a case past the days its customer had to answer - OPEN, its shipment's units owed again,
+     * and {@code now} at or after the start of the day following the last of them (Asia/Ho_Chi_Minh), counted from the
+     * case's opening; the days are the order's contract's, or {@code defaultReplyDays} for a contract without the
+     * clause.
+     */
+    record Overdue(java.time.Instant now, int defaultReplyDays) {
+    }
+
+    /** The same, kept to the overdue cases when {@code overdue} is not null. */
+    List<DeliveryFailureCase> list(DeliveryFailureCase.Status status, Collection<UUID> warehouses,
+                                   Collection<UUID> customers, Overdue overdue, int limit);
+
+    /**
+     * How many cases {@link #list(DeliveryFailureCase.Status, Collection, Collection, int)} keeps under the same
+     * filters, with no limit (role screens Q-7: the tile's count, where the list is capped).
+     */
+
+    default long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers) {
+        return count(status, warehouses, customers, null);
+    }
+
+    /** The same, kept to the overdue cases when {@code overdue} is not null. */
+    long count(DeliveryFailureCase.Status status, Collection<UUID> warehouses, Collection<UUID> customers,
+               Overdue overdue);
 
     /**
      * The orders with a case that still wants its goods held - OPEN, or to be delivered again and not released yet -
@@ -48,10 +115,25 @@ public interface DeliveryFailureCases {
     List<UUID> ordersWantingGoodsHeld(Collection<String> skus);
 
     /**
-     * Orders RETURNED whose every delivery failure case is closed and one of them CANCELLED, with no shipment
-     * DELIVERED: nothing of the order was delivered and Sales cancelled what was not - they wait only for their
-     * refunds. An order with goods delivered is RETURNED by a return request, which moves it (WF-05 review F2). Oldest decision first, the first
-     * {@code skip} left out (the ones a run looked at and left as they were).
+     * The cases released to be delivered again (REDELIVERY, {@code released_at} set) of PARTIALLY_FULFILLED orders,
+     * at {@code warehouseId} (any when null) - kltn-docs 17 §4.15 step 65: what a redelivery pick is opened for. A
+     * case handed over is REDELIVERED and no longer one of them.
+     */
+    List<com.stockflow.order.api.ReleasedRedeliveryOfOrder> releasedRedeliveriesOfPartiallyFulfilled(UUID warehouseId);
+
+    /**
+     * By shipment id, the id and status of the case of each of {@code shipmentIds} that has one (one per shipment,
+     * {@code uk_delivery_failure_case_shipment}) - for the cartons that came back on it. One read.
+     */
+    java.util.Map<UUID, ShipmentCase> casesOfShipments(Collection<UUID> shipmentIds);
+
+    /** The case of a shipment that came back, as the warehouse names it. */
+    record ShipmentCase(UUID caseId, DeliveryFailureCase.Status status) {
+    }
+
+    /**
+     * RTM-RETURNED: orders a shipment of which came back, waiting for the refund of what it closed - RETURNED with
+     * nothing delivered, or PARTIALLY_FULFILLED with every other shipment delivered - oldest return first.
      */
     List<UUID> ordersReturnedByCancellation(int skip, int limit);
 
@@ -65,4 +147,35 @@ public interface DeliveryFailureCases {
 
     /** The holds that replaced {@code replaced} (its allocations at release) stand for the same case and line. */
     void carry(UUID replaced, Collection<UUID> replacements);
+
+    /**
+     * WF-05 redelivery review round 3/4: the cases still owing a customer back what was paid on a redelivery fee item
+     * cancelled since ({@code redelivery_fee_refund_owed} above 0), newest first - Accounting's worklist. Null
+     * {@code warehouses} / {@code customers}: no limit; empty: none.
+     */
+    List<DeliveryFailureCase> withRefundOwed(Collection<UUID> warehouses, Collection<UUID> customers, int limit);
+
+    /**
+     * Round 4 R4-4: Accounting refunded what a case owed back, outside the system; round 5 m5-3: voided with why when
+     * recorded by mistake ({@code voidedAt} null otherwise).
+     */
+    record FeeRefund(UUID id, UUID caseId, java.math.BigDecimal amount, java.time.LocalDate refundedOn, String reference,
+                     String note, UUID recordedBy, java.time.Instant recordedAt, java.time.Instant voidedAt,
+                     UUID voidedBy, String voidReason) {
+
+        /** Recorded now, not voided. */
+        public FeeRefund(UUID id, UUID caseId, java.math.BigDecimal amount, java.time.LocalDate refundedOn,
+                         String reference, String note, UUID recordedBy, java.time.Instant recordedAt) {
+            this(id, caseId, amount, refundedOn, reference, note, recordedBy, recordedAt, null, null, null);
+        }
+    }
+
+    /** Round 5 m5-3: voids refund {@code refundId}, recorded by mistake - append-only. */
+    void voidFeeRefund(UUID refundId, String reason, UUID by, java.time.Instant at);
+
+    /** Records {@code refund} - append-only. */
+    void recordFeeRefund(FeeRefund refund);
+
+    /** The refunds recorded for a case, oldest first. */
+    List<FeeRefund> feeRefundsOf(UUID caseId);
 }

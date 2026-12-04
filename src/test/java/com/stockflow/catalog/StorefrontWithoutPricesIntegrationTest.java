@@ -80,9 +80,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class StorefrontWithoutPricesIntegrationTest {
 
-    private static final String LIST = "/api/v1/catalog/products";
-    private static final String SUGGEST = "/api/v1/catalog/search/suggestions";
-    private static final String AVAILABILITY = LIST + "/availability";
+    /** The storefront shows variants (kltn-docs 13 chốt lại 2026-12-02); prices and availability stay by SKU. */
+    private static final String LIST = "/api/v1/catalog/variants";
+    private static final String SKUS = "/api/v1/catalog/products";
+    private static final String AVAILABILITY = SKUS + "/availability";
     private static final String PASSWORD = "Storefront53Pass";
 
     /** Pieces in a carton of every customer SKU this class issues. */
@@ -124,11 +125,12 @@ class StorefrontWithoutPricesIntegrationTest {
         Buyer owner = buyer("ACTIVE");
         Buyer other = buyer("ACTIVE");
         ReferenceRows.ProductRow product = approvedWithGallery(marker);
-        String slug = publish(product, marker);
+        String slug = publish(product);
         awaitListed(owner, marker);
 
         // Everything a price or a stock figure could be read from: the customer's internal price on its own SKU, a price
-        // kept from before 4B-2 on the variant the page shows, and plenty of stock on both.
+        // kept from before 4B-2 on the variant the page shows, and plenty of stock on the customers' SKUs (a variant
+        // holds none since V20270105000100: only a customer's SKU has an inventory item).
         String own = CustomerSkuRows.issueOn(jdbc, tx, owner.customerId(), product, CARTON).sku();
         String others = CustomerSkuRows.issueOn(jdbc, tx, other.customerId(), product, CARTON).sku();
         mvc.perform(post(customerPrice(owner.customerId(), own)).header("Authorization", bearer(manager))
@@ -136,27 +138,28 @@ class StorefrontWithoutPricesIntegrationTest {
                         .content("{\"tiers\":[{\"minQuantity\":2,\"unitPrice\":" + INTERNAL + "}]}"))
                 .andExpect(status().isCreated());
         KeptCheckoutPrices.give(jdbc, tx, owner.customerId(), product.sku(), KEPT);
-        for (String sku : List.of(own, others, product.sku())) CustomerSkuRows.stock(jdbc, tx, sku, 600);
+        for (String sku : List.of(own, others)) CustomerSkuRows.stock(jdbc, tx, sku, 600);
 
         JsonNode cards = storefront(owner, LIST, "q", marker).get("items");
         assertThat(cards).hasSize(1);
         assertThat(cards.get(0).get("productId").asText()).isEqualTo(product.productId().toString());
-        // A card lists the variants (quy cách), each a code and a name; a customer's own SKU is not a variant.
-        assertThat(cards.get(0).get("skus").findValuesAsText("sku")).containsExactly(product.sku());
+        // A card is a variant (quy cách); a customer's own SKU is not one.
+        assertThat(cards.get(0).get("sku").asText()).isEqualTo(product.sku());
+        assertThat(cards.get(0).get("slug").asText()).isEqualTo(slug);
 
         JsonNode page = storefront(owner, LIST + "/" + slug);
-        assertThat(page.get("variants").findValuesAsText("sku")).containsExactly(product.sku());
+        assertThat(page.get("sku").asText()).isEqualTo(product.sku());
+        assertThat(page.get("siblings").findValuesAsText("sku")).containsExactly(product.sku());
+        // The page is titled as the card is.
+        assertThat(page.get("title").asText()).isNotBlank().isEqualTo(cards.get(0).get("title").asText());
         assertThat(storefront(owner, LIST + "/" + slug + "/gallery").get("images")).isNotEmpty();
-        assertThat(storefront(owner, SUGGEST, "q", marker).findValuesAsText("slug")).contains(slug);
 
         // Nothing sorts by a price there is not (13 §1).
         mvc.perform(get(LIST).param("sort", "price").header("Authorization", bearer(owner.token())))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("UNSUPPORTED_PARAMETER"));
 
         // BR-02: another customer's SKU does not exist for this one, whatever is typed.
-        for (String path : List.of(LIST, SUGGEST)) {
-            assertThat(storefront(owner, path, "q", others).toString()).doesNotContain(others);
-        }
+        assertThat(storefront(owner, LIST, "q", others).toString()).doesNotContain(others);
         assertThat(page.toString()).doesNotContain(others);
     }
 
@@ -168,10 +171,12 @@ class StorefrontWithoutPricesIntegrationTest {
         Buyer other = buyer("ACTIVE");
         ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
 
-        // Pieces on hand -> indicator, cartons of 10, low at 5 cartons or fewer: a part carton is no carton.
+        // Pieces on hand -> indicator, cartons of 10, low at 5 cartons or fewer. A figure that is not whole cartons of 10
+        // is stocked as one carton of that count (CustomerSkuRows.stock), and a carton of another count is no carton the
+        // SKU is sold in (ADR-0011): 9 and 59 pieces are none.
         Map<String, String> expected = new LinkedHashMap<>();
         int[] pieces = {0, 9, 10, 50, 59, 60, 500};
-        String[] indicator = {"OUT_OF_STOCK", "OUT_OF_STOCK", "LOW_STOCK", "LOW_STOCK", "LOW_STOCK", "IN_STOCK",
+        String[] indicator = {"OUT_OF_STOCK", "OUT_OF_STOCK", "LOW_STOCK", "LOW_STOCK", "OUT_OF_STOCK", "IN_STOCK",
                 "IN_STOCK"};
         for (int i = 0; i < pieces.length; i++) {
             String sku = CustomerSkuRows.issueOn(jdbc, tx, owner.customerId(), product, CARTON).sku();
@@ -184,10 +189,10 @@ class StorefrontWithoutPricesIntegrationTest {
         stock(secondWarehouse, split, 30);
         expected.put(split, "IN_STOCK");
 
-        // Not the caller's: another customer's SKU and a variant (quy cách), both well stocked.
+        // Not the caller's: another customer's SKU, well stocked, and a variant (quy cách), which holds no stock and
+        // has no inventory item at all (V20270105000100).
         String others = CustomerSkuRows.issueOn(jdbc, tx, other.customerId(), product, CARTON).sku();
         CustomerSkuRows.stock(jdbc, tx, others, 600);
-        CustomerSkuRows.stock(jdbc, tx, product.sku(), 600);
 
         List<String> asked = new ArrayList<>(expected.keySet());
         asked.add(others);
@@ -254,7 +259,7 @@ class StorefrontWithoutPricesIntegrationTest {
         String price = "{\"price\":" + INTERNAL + ",\"currency\":\"VND\",\"version\":0}";
         // Suppliers, not builders: a builder adds a header on every call, so one reused would carry two tokens.
         List<Supplier<MockHttpServletRequestBuilder>> removed = List.of(
-                () -> get(LIST + "/prices").param("sku", own),
+                () -> get(SKUS + "/prices").param("sku", own),
                 () -> get(variant), () -> put(variant).contentType("application/json").content(price),
                 () -> get(bySku), () -> put(bySku).contentType("application/json").content(price),
                 () -> get("/api/v1/catalog/segment-prices").param("segmentId", segment.toString()),
@@ -269,7 +274,7 @@ class StorefrontWithoutPricesIntegrationTest {
                 mvc.perform(request.get().header("Authorization", bearer(caller))).andExpect(status().isNotFound());
             }
         }
-        mvc.perform(get(LIST + "/prices").param("sku", own).header("Authorization", bearer(owner.token())))
+        mvc.perform(get(SKUS + "/prices").param("sku", own).header("Authorization", bearer(owner.token())))
                 .andExpect(status().isNotFound());
         assertThat(footprint(owner.customerId(), product, segment)).isEqualTo(before);
 
@@ -299,7 +304,7 @@ class StorefrontWithoutPricesIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM catalog.customer_price WHERE sku = ?", Long.class,
                 product.sku())).as("not a price of any kind for its SKU").isZero();
 
-        String slug = publish(product, marker);
+        String slug = publish(product);
 
         assertThat(jdbc.queryForObject("SELECT status FROM product.products WHERE id = ?", String.class,
                 product.productId())).isEqualTo("PUBLISHED");
@@ -417,7 +422,8 @@ class StorefrontWithoutPricesIntegrationTest {
                     UPDATE product.products SET name = ?, description = 'Ly giay in theo thiet ke cua khach',
                            kind = 'CUSTOMIZABLE' WHERE id = ?""", "Ly giay " + marker, product.productId());
             jdbc.update("INSERT INTO product.product_categories(id, product_id, category_id, is_primary)"
-                    + " VALUES (?, ?, md5('demo:cat:SOFA')::uuid, TRUE)", Identifiers.newId(), product.productId());
+                    + " VALUES (?, ?, md5('demo:wf02:category:LY_GIAY')::uuid, TRUE)", Identifiers.newId(),
+                    product.productId());
             jdbc.update("""
                     INSERT INTO product.media(id, variant_id, url, is_published, published_at, published_by, created_by)
                     VALUES (?, ?, 'https://example.test/ly-giay.jpg', TRUE, NOW(), md5('demo:user:approver')::uuid,
@@ -427,17 +433,13 @@ class StorefrontWithoutPricesIntegrationTest {
     }
 
     /** Publishes as the Sales Manager does in the back office (13 §4.1): the listing's slug, then publication. */
-    private String publish(ReferenceRows.ProductRow product, String marker) throws Exception {
+    private String publish(ReferenceRows.ProductRow product) throws Exception {
         String path = "/api/v1/products/" + product.productId();
-        long revision = mapper.readTree(mvc.perform(get(path + "/ecommerce").header("Authorization", bearer(manager)))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).at("/data/revision").asLong();
-        String slug = "ly-giay-" + marker;
-        mvc.perform(put(path + "/ecommerce").header("Authorization", bearer(manager)).contentType("application/json")
-                        .content("{\"revision\":%d,\"slug\":\"%s\",\"seoTitle\":\"Ly giay %s\"}"
-                                .formatted(revision, slug, marker)))
-                .andExpect(status().isOk());
+        // Its variants marked for the storefront first (kltn-docs 13 BR-19, Q13), then the product.
+        tx.executeWithoutResult(s -> jdbc.update("update product.variants set published_at=now(), published_by='qa' "
+                + "where product_id=? and status='ACTIVE'", product.productId()));
         mvc.perform(post(path + "/publication").header("Authorization", bearer(manager))).andExpect(status().isOk());
-        return slug;
+        return jdbc.queryForObject("select slug from product.variants where sku=?", String.class, product.sku());
     }
 
     /** The storefront is a projection, refreshed after the publication commits (13 §4.1 step 3). */
@@ -462,7 +464,7 @@ class StorefrontWithoutPricesIntegrationTest {
 
     /**
      * {@code pieces} of {@code sku}, sellable, at {@code location}, received a while ago: whole cartons of the SKU's
-     * carton unit ({@link #CARTON}), since stock is kept in cartons only (ck_stock_item_whole_cartons).
+     * carton unit ({@link #CARTON}), since stock is cartons and nothing else (ADR-0011).
      */
     private void stock(String location, String sku, int pieces) {
         tx.executeWithoutResult(s -> CartonRows.stock(jdbc, sku, location, pieces / CARTON, CARTON, null,

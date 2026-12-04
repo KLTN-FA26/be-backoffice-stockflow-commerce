@@ -65,7 +65,7 @@ class LoadWaybillController {
     @PutMapping("/waybill")
     @Operation(summary = "Record the carrier's waybill number (and the plate, driver when known) on a booked load. After "
             + "the vehicle left: a correction, with a reason and fulfillment-waybill-corrections. 409 "
-            + "INVALID_LOAD_TRANSITION (no carrier booked, or cancelled), WAYBILL_DUPLICATE, WAYBILL_FROM_CARRIER_API")
+            + "INVALID_LOAD_TRANSITION (no carrier booked, or cancelled), WAYBILL_DUPLICATE")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId",
             details = "{waybillNo: #request.waybillNo()}")
@@ -142,6 +142,6 @@ class LoadWaybillController {
 
     private static WaybillFileResponse toResponse(LoadWaybillFiles.WaybillFile f) {
         return new WaybillFileResponse(f.id(), f.loadId(), f.fileName(), f.contentType(), f.sizeBytes(),
-                f.uploadedBy(), f.uploadedAt());
+                f.uploadedBy(), f.uploadedAt(), f.uploadedByName());
     }
 }

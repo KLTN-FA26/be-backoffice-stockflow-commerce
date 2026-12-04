@@ -12,7 +12,8 @@ import java.util.List;
  * buttons the server will accept - and never a button on a card that is no longer open.
  *
  * <ul>
- *   <li>QUOTE_REQUEST: Sales {@code CREATE_QUOTE}, only once every design on it is approved (BR-11);</li>
+ *   <li>QUOTE_REQUEST: Sales {@code CREATE_QUOTE}, only on a project's request, only once every design on it is
+ *       approved (BR-11), and not while a merge ask on it is pending (G7);</li>
  *   <li>QUOTE: the customer {@code ACCEPT} (cartons per line) or {@code REQUEST_CHANGES} (feedback), while sent;</li>
  *   <li>SAMPLE_APPROVAL: the customer {@code APPROVE} or {@code REQUEST_REPRINT} (note required), while the round
  *       waits - never Sales (BR-10);</li>
@@ -53,26 +54,32 @@ public final class CardActions {
     }
 
     /**
-     * Whether a quote request's card may be quoted: its request is open, and every design on it approved with the
-     * customer's own SKU issued (BR-11; 14 BR-22).
+     * Whether a quote request's card may be quoted: it is a project's request (a quote is no longer asked on a single
+     * design, so an older card of such a request offers nothing), the request is open, and every design on it approved
+     * with the customer's own SKU issued (BR-11; 14 BR-22). Not while the customer's ask to merge its designs into a
+     * quote is PENDING (flow audit 2026-12-03 §4; round 3, G7): Sales answer the ask - absorb or decline - first, and a
+     * separate quote drawn up meanwhile would quote the same designs twice.
      */
     static boolean quotable(JsonNode payload) {
         if (!payload.path("quoteId").isMissingNode() && !payload.path("quoteId").isNull()) {
             return false;
         }
-        if ("PROJECT".equals(payload.path("scope").asText())) {
-            JsonNode lines = payload.path("lines");
-            if (!lines.isArray() || lines.isEmpty()) {
+        if ("PENDING".equals(payload.path("merge").path("state").asText())) {
+            return false;
+        }
+        if (!"PROJECT".equals(payload.path("scope").asText()) || !"OPEN".equals(payload.path("status").asText())) {
+            return false;
+        }
+        JsonNode lines = payload.path("lines");
+        if (!lines.isArray() || lines.isEmpty()) {
+            return false;
+        }
+        for (JsonNode line : lines) {
+            if (!approved(line)) {
                 return false;
             }
-            for (JsonNode line : lines) {
-                if (!approved(line)) {
-                    return false;
-                }
-            }
-            return true;
         }
-        return "OPEN".equals(payload.path("requestStatus").asText()) && approved(payload);
+        return true;
     }
 
     private static boolean approved(JsonNode design) {

@@ -3,6 +3,8 @@ package com.stockflow.order.internal.repository;
 import com.stockflow.common.domain.Money;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.persistence.IdLists;
+import com.stockflow.order.internal.domain.ContractAgreement;
 import com.stockflow.order.internal.domain.ContractParty;
 import com.stockflow.order.internal.domain.DeliveryBatch;
 import com.stockflow.order.internal.domain.PaymentMilestone;
@@ -54,6 +56,19 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
     }
 
     @Override
+    public Map<UUID, SalesContract> findLiveByOrderIds(Collection<UUID> orderIds) {
+        if (orderIds.isEmpty()) {
+            return Map.of();
+        }
+        // Chunked: JPQL, and the restore's IN (:ids), bind one parameter per id; the driver takes 65,535 (review N-4).
+        Map<UUID, SalesContract> byOrder = new HashMap<>();
+        for (List<UUID> chunk : IdLists.chunks(new java.util.LinkedHashSet<>(orderIds))) {
+            restore(jpa.findLiveByOrderIds(chunk)).forEach(c -> byOrder.put(c.orderId(), c));
+        }
+        return byOrder;
+    }
+
+    @Override
     public List<SalesContract> findByOrderId(UUID orderId) {
         return restore(jpa.findByOrderIdOrderByCreatedAtDesc(orderId));
     }
@@ -73,7 +88,8 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
             entity = new SalesContractJpaEntity(contract.id(), contract.contractNumber(), contract.orderId(),
                     seller.name(), seller.taxCode(), seller.address(), seller.representative(),
                     seller.representativeTitle(), buyer.name(), buyer.taxCode(), buyer.address(),
-                    buyer.representative(), buyer.representativeTitle());
+                    buyer.representative(), buyer.representativeTitle(), contract.salesOwnerId());
+            entity.drawnUpBy(contract.drawnUpBy());
         } else if (entity.getVersion() != contract.version()) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "Contract %s changed since it was read"
                     .formatted(contract.contractNumber()));
@@ -82,7 +98,30 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
                 contract.sentDocumentKey(), contract.signedOn(), contract.signedFileKey(), contract.signedFileName(),
                 contract.signedAt(), contract.signedBy(), contract.cancelledAt(), contract.cancelledBy(),
                 contract.cancellationReason(), contract.completedAt());
+        boolean wasWaiting = !created && entity.isCreditReviewPending();
+        entity.applyLiquidated(contract.liquidatedAt());
+        entity.applyAgreement(contract.agreement(), contract.nonStandard());
+        entity.applySigning(contract.revision(), contract.signBy(), contract.customerSignedAt());
+        entity.applyTermsReview(contract.termsReview(), contract.termsReviewNote(), contract.termsReviewRequestedBy(),
+                contract.termsReviewRequestedAt(), contract.termsReviewedBy(), contract.termsReviewedAt());
+        entity.agreeReturnWindow(contract.returnWindowDays());
+        entity.printFailedDeliveryReplyDays(contract.failedDeliveryReplyDays());
+        entity.creditReview(contract.creditReviewPending());
+        entity.contentStaleSince(contract.contentStaleSince());
         SalesContractJpaEntity saved = jpa.saveAndFlush(entity);
+        if (wasWaiting && contract.status() == SalesContractStatus.CANCELLED) {
+            // 15 BR-11: cancelled while it waited for accounting - by Sales, or with its order - its review is withdrawn
+            // with the cancellation's reason, on every path that cancels it.
+            named.update("""
+                    UPDATE ordering.contract_credit_review
+                       SET outcome = 'WITHDRAWN', decided_by = :by, decided_at = :at, note = :note,
+                           version = version + 1, last_modified_at = :at
+                     WHERE contract_id = :contract AND outcome = 'PENDING'""", new MapSqlParameterSource()
+                    .addValue("by", contract.cancelledBy())
+                    .addValue("at", java.sql.Timestamp.from(contract.cancelledAt()))
+                    .addValue("note", contract.cancellationReason())
+                    .addValue("contract", contract.id()));
+        }
         if (contract.status() == SalesContractStatus.DRAFT) {
             writeTerms(contract);
             if (!created) {
@@ -103,6 +142,30 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
         }
         Set<String> kept = new HashSet<>(jpa.sentDocumentKeysIn(keys));
         kept.addAll(jpa.signedFileKeysIn(keys));
+        // Every column that names a stored file, kept while a row names it: the PDF handed to the company's signer to
+        // sign outside and its certificate page, the files of the evidence (a customer's uploaded signed file, the
+        // company's signed file, the certificate page), and the PDF of every revision sent.
+        MapSqlParameterSource in = new MapSqlParameterSource("keys", keys);
+        kept.addAll(named.queryForList("SELECT outside_document_key FROM ordering.sales_contract "
+                + "WHERE outside_document_key IN (:keys)", in, String.class));
+        kept.addAll(named.queryForList("SELECT outside_page_key FROM ordering.sales_contract "
+                + "WHERE outside_page_key IN (:keys)", in, String.class));
+        kept.addAll(named.queryForList("SELECT file_key FROM ordering.sales_contract_signature "
+                + "WHERE file_key IN (:keys)", in, String.class));
+        kept.addAll(named.queryForList("SELECT certificate_page_key FROM ordering.sales_contract_signature "
+                + "WHERE certificate_page_key IN (:keys)", in, String.class));
+        // What each earlier revision was sent as: the contract row names only its current revision's PDF, and an
+        // earlier one stays the record of what the customer was sent before asking for changes.
+        kept.addAll(named.queryForList("SELECT sent_document_key FROM ordering.sales_contract_revision "
+                + "WHERE sent_document_key IN (:keys)", in, String.class));
+        // The customer's consent on file to a change the signed contract did not foresee (BE-2 review S2-5): a moved
+        // delivery window (17 BR-28) and a delivery address changed after signing (HOP-DONG-API-2 AC). Each is kept
+        // under the contract's retention - the record of what the customer agreed to - so the sweep must not call it
+        // orphaned.
+        kept.addAll(named.queryForList("SELECT evidence_file_key FROM ordering.delivery_batch_window_change "
+                + "WHERE evidence_file_key IN (:keys)", in, String.class));
+        kept.addAll(named.queryForList("SELECT evidence_file_key FROM ordering.order_address_change "
+                + "WHERE evidence_file_key IN (:keys)", in, String.class));
         return kept;
     }
 
@@ -216,6 +279,19 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
                 e.getFreeSampleRounds(), schedule, plan, e.getSentAt(), e.getSentBy(), e.getSentDocumentKey(),
                 e.getSignedOn(), e.getSignedFileKey(), e.getSignedFileName(), e.getSignedAt(), e.getSignedBy(),
                 e.getCancelledAt(), e.getCancelledBy(), e.getCancellationReason(), e.getCompletedAt(),
-                e.getVersion());
+                e.getVersion()).restoreReturnWindow(e.getReturnWindowDays()).restoreLiquidated(e.getLiquidatedAt())
+                .restoreFailedDeliveryReplyDays(e.getFailedDeliveryReplyDays())
+                .restoreSalesOwner(e.getSalesOwnerId())
+                .restoreCreditReview(e.isCreditReviewPending())
+                .restoreAgreement(new ContractAgreement(e.getSpecialTerms(), e.getPenaltyPercent(),
+                        e.getQuantityTolerancePercent(), e.getWarrantyMonths(),
+                        new ContractAgreement.SellerSigner(e.getSellerSignerName(), e.getSellerSignerTitle(),
+                                e.getSellerSignerAuthorizationRef()),
+                        new ContractAgreement.BuyerSigner(e.getBuyerSignerName(), e.getBuyerSignerTitle())),
+                        e.isNonStandardTerms())
+                .restoreSigning(e.getRevision(), e.getSignBy(), e.getCustomerSignedAt(), e.getDrawnUpBy())
+                .restoreTermsReview(e.getTermsReview(), e.getTermsReviewNote(), e.getTermsReviewRequestedBy(),
+                        e.getTermsReviewRequestedAt(), e.getTermsReviewedBy(), e.getTermsReviewedAt())
+                .restoreContentStale(e.getContentStaleSince());
     }
 }

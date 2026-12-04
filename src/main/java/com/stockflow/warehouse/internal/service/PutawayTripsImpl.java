@@ -44,6 +44,10 @@ import java.util.UUID;
  * until a carton is put away, the place of the last carton put away after that. Ordering them from the start area
  * every time would send a clerk standing at the first stop to whatever is nearest to the door they left behind.</p>
  *
+ * <p>Each stop also carries the line to walk to it (WalkingPath, issue #410): round shelves, walls and closed
+ * doors, from the very point the order was measured from, so the first leg drawn is the one the order assumed. Only
+ * the drawn line follows the free space; the order is still {@link PutawayRoute#order}'s Manhattan distance.</p>
+ *
  * <p>Package-private class, public interface: other modules inject it by the interface.</p>
  */
 @Service
@@ -53,13 +57,15 @@ class PutawayTripsImpl implements PutawayTrips {
     private final PutawayTripRepository trips;
     private final PutawayTaskRepository tasks;
     private final PutawayStopReader stopReader;
+    private final RouteBuilder routes;
     private final Clock clock;
 
     PutawayTripsImpl(PutawayTripRepository trips, PutawayTaskRepository tasks, PutawayStopReader stopReader,
-                     Clock clock) {
+                     RouteBuilder routes, Clock clock) {
         this.trips = trips;
         this.tasks = tasks;
         this.stopReader = stopReader;
+        this.routes = routes;
         this.clock = clock;
     }
 
@@ -89,6 +95,14 @@ class PutawayTripsImpl implements PutawayTrips {
     @Override
     public PutawayTripView lockForUpdate(UUID tripId) {
         return toView(locked(tripId));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<UUID> assignedLocationOf(UUID putawayTaskId) {
+        return trips.findOpenTripCarrying(putawayTaskId).flatMap(trips::findById)
+                .flatMap(trip -> trip.items().stream().filter(item -> putawayTaskId.equals(item.taskId()))
+                        .map(PutawayTrip.Item::assignedLocationId).filter(java.util.Objects::nonNull).findFirst());
     }
 
     @Override
@@ -206,7 +220,7 @@ class PutawayTripsImpl implements PutawayTrips {
 
     /** The stop number of each task: nearest neighbour from the origin, cartons for one bin sharing a stop. */
     private Map<UUID, Integer> stopNumbers(Map<UUID, UUID> assignedLocationByTask, List<UUID> origins) {
-        List<PutawayRoute.Stop> route = route(new LinkedHashSet<>(assignedLocationByTask.values()), origins);
+        List<PutawayRoute.Stop> route = routes.route(new LinkedHashSet<>(assignedLocationByTask.values()), origins).stops();
         Map<UUID, Integer> numberOfLocation = new HashMap<>();
         for (int i = 0; i < route.size(); i++) {
             numberOfLocation.put(route.get(i).locationId(), i + 1);
@@ -220,26 +234,6 @@ class PutawayTripsImpl implements PutawayTrips {
         return stopByTask;
     }
 
-    /**
-     * @param origins where the route may start, best first (nulls allowed): the first one the map can place is used;
-     *                with none, the route begins at the first stop by code
-     */
-    private List<PutawayRoute.Stop> route(Set<UUID> locationIds, List<UUID> origins) {
-        locationIds.remove(null);
-        Set<UUID> wanted = new LinkedHashSet<>(locationIds);
-        origins.stream().filter(Objects::nonNull).forEach(wanted::add);
-        Map<UUID, PutawayRoute.Stop> known = stopReader.stopsOf(wanted);
-        PutawayRoute.Point start = origins.stream().filter(Objects::nonNull).map(known::get)
-                .filter(stop -> stop != null && stop.point() != null)
-                .map(PutawayRoute.Stop::point).findFirst().orElse(null);
-        List<PutawayRoute.Stop> stops = new ArrayList<>();
-        for (UUID location : locationIds) {
-            // A location the map does not know still gets a stop: after every one it can place.
-            stops.add(known.getOrDefault(location, new PutawayRoute.Stop(location, location.toString(), null, false)));
-        }
-        return PutawayRoute.order(start, stops);
-    }
-
     private PutawayTripView toView(PutawayTrip trip) {
         List<PutawayTripView.Carton> cartons = trip.items().stream()
                 .map(item -> new PutawayTripView.Carton(item.taskId(), item.status().name(),
@@ -247,17 +241,21 @@ class PutawayTripsImpl implements PutawayTrips {
                         item.placedAt())).toList();
         List<PutawayTripView.Stop> stops = List.of();
         PutawayRoute.Point start = null;
+        PutawayRoute.Stop origin = null;
         if (trip.status() == PutawayTripStatus.IN_PROGRESS) {
             Set<UUID> remaining = new LinkedHashSet<>();
             trip.items().stream()
                     .filter(item -> item.status() == PutawayTripItemStatus.ON_CART && item.assignedLocationId() != null)
                     .forEach(item -> remaining.add(item.assignedLocationId()));
-            List<PutawayRoute.Stop> route = route(remaining, origins(trip));
+            RouteBuilder.Route route = routes.route(remaining, origins(trip));
+            origin = route.origin();
+            List<List<PutawayTripView.MapPoint>> paths = routes.paths(trip.warehouseId(), route);
             List<PutawayTripView.Stop> numbered = new ArrayList<>();
-            for (int i = 0; i < route.size(); i++) {
-                PutawayRoute.Stop stop = route.get(i);
+            for (int i = 0; i < route.stops().size(); i++) {
+                PutawayRoute.Stop stop = route.stops().get(i);
                 numbered.add(new PutawayTripView.Stop(i + 1, stop.locationId(), stop.locationCode(),
-                        stop.point() == null ? null : stop.point().x(), stop.point() == null ? null : stop.point().y()));
+                        stop.point() == null ? null : stop.point().x(), stop.point() == null ? null : stop.point().y(),
+                        paths.get(i)));
             }
             stops = numbered;
             if (trip.startLocationId() != null) {
@@ -268,6 +266,8 @@ class PutawayTripsImpl implements PutawayTrips {
         }
         return new PutawayTripView(trip.id(), trip.warehouseId(), trip.operatorId(), trip.status().name(),
                 trip.startLocationId(), start == null ? null : start.x(), start == null ? null : start.y(),
-                trip.startedAt(), trip.lastActivityAt(), trip.closedAt(), trip.closedBy(), cartons, stops);
+                origin == null ? null : origin.locationId(), origin == null ? null : origin.point().x(),
+                origin == null ? null : origin.point().y(), trip.startedAt(), trip.lastActivityAt(), trip.closedAt(),
+                trip.closedBy(), cartons, stops);
     }
 }

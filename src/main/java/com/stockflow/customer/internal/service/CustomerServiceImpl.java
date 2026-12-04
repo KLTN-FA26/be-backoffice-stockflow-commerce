@@ -31,7 +31,6 @@ import com.stockflow.customer.internal.domain.CustomerStatusChange;
 import com.stockflow.customer.internal.domain.CustomerStatusHistory;
 import com.stockflow.customer.internal.repository.CustomerSearchRepository;
 import com.stockflow.identity.api.PortalAccountService;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -47,7 +46,7 @@ class CustomerServiceImpl implements CustomerService {
 
     private static final SortWhitelist SORT = SortWhitelist
             .of("fullName", "email", "createdAt", "status")
-            .withDefault("createdAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     private final CustomerRepository customers;
     private final CustomerSearchRepository search;
@@ -158,6 +157,25 @@ class CustomerServiceImpl implements CustomerService {
 
     @Override
     @Transactional(readOnly = true)
+    public java.util.Map<UUID, String> defaultShippingProvinceNames(java.util.Collection<UUID> customerIds) {
+        return search.defaultShippingProvinceNames(customerIds);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, String> addressLabels(java.util.Collection<UUID> addressIds) {
+        return search.addressLabels(addressIds);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, com.stockflow.customer.api.CustomerLabel> labels(
+            java.util.Collection<UUID> customerIds) {
+        return search.labels(customerIds);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public Optional<CustomerSummary> findByUserId(UUID userId) {
         return customers.findByUserId(userId).map(CustomerServiceImpl::toSummary);
     }
@@ -166,7 +184,12 @@ class CustomerServiceImpl implements CustomerService {
     @Transactional(readOnly = true)
     public PageResponse<CustomerSummary> list(ListCustomersQuery query) {
         var pageable = Pages.of(query.page(), query.size(), SORT.parse(query.sort()));
-        return Pages.toResponse(search.search(query.search(), query.status(), query.segmentId(), pageable));
+        if (query.customerIds() != null && query.customerIds().isEmpty()) {
+            // A scope naming nobody (a manager's "responsible to me", a salesperson covering no one): nothing to ask.
+            return PageResponse.empty(query.page(), query.size());
+        }
+        return Pages.toResponse(search.search(query.search(), query.status(), query.segmentId(), query.salesOwnerId(),
+                query.salesOwnerState(), Boolean.TRUE.equals(query.taxCodeMissing()), query.customerIds(), pageable));
     }
 
     @Override
@@ -384,6 +407,25 @@ class CustomerServiceImpl implements CustomerService {
                 toCheckoutAddress(shipping), toCheckoutAddress(billing));
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public CheckoutCustomer resolveCheckoutWithShipping(UUID customerId, CheckoutCustomer.CheckoutAddress agreedShipping,
+                                                        UUID billingAddressId) {
+        java.util.Objects.requireNonNull(agreedShipping, "agreedShipping");
+        Customer customer = require(customerId);
+        if (customer.status() != CustomerStatus.ACTIVE) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Customer is not allowed to place orders");
+        }
+        // VC-8: the billing address as before - chosen, else the default BILLING one - and else the agreed shipping
+        // address, never a default SHIPPING one the customer did not agree to.
+        CheckoutCustomer.CheckoutAddress billing = billingAddressId != null
+                ? toCheckoutAddress(chosenAddress(customer, billingAddressId, AddressType.BILLING))
+                : customer.addresses().stream().filter(a -> a.type() == AddressType.BILLING && a.defaultAddress())
+                        .findFirst().map(CustomerServiceImpl::toCheckoutAddress).orElse(agreedShipping);
+        return new CheckoutCustomer(customer.id(), customer.fullName(), customer.email(), customer.phone(),
+                agreedShipping, billing);
+    }
+
     /** An address the caller named: 404 if it is not this customer's, 400 if it is the wrong kind. */
     private static CustomerAddress chosenAddress(Customer customer, UUID addressId, AddressType type) {
         CustomerAddress address = customer.address(addressId)
@@ -417,7 +459,7 @@ class CustomerServiceImpl implements CustomerService {
                     command.recipientName(), command.phone(), command.line1(), command.line2(),
                     command.wardCode(), command.wardName(), command.provinceCode(),
                     command.provinceName(), command.countryCode(), command.postalCode(),
-                    command.defaultAddress(), version);
+                    command.defaultAddress(), version, command.geo());
         } catch (IllegalArgumentException invalid) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, invalid.getMessage());
         }
@@ -433,13 +475,14 @@ class CustomerServiceImpl implements CustomerService {
         return new CustomerAddressSummary(address.id(), customerId, address.type().name(),
                 address.recipientName(), address.phone(), address.line1(), address.line2(),
                 address.wardCode(), address.wardName(), address.provinceCode(), address.provinceName(),
-                address.countryCode(), address.postalCode(), address.defaultAddress(), address.version());
+                address.countryCode(), address.postalCode(), address.defaultAddress(), address.version(),
+                address.geo());
     }
 
     private static CheckoutCustomer.CheckoutAddress toCheckoutAddress(CustomerAddress address) {
         return new CheckoutCustomer.CheckoutAddress(address.recipientName(), address.phone(),
                 address.line1(), address.line2(), address.wardCode(), address.wardName(),
                 address.provinceCode(), address.provinceName(), address.countryCode(),
-                address.postalCode());
+                address.postalCode(), address.geo());
     }
 }

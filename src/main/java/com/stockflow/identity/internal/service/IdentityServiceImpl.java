@@ -4,12 +4,14 @@ import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.identity.api.AssignableUser;
 import com.stockflow.identity.api.StaffContact;
+import com.stockflow.identity.api.StaffMember;
 import com.stockflow.identity.api.ChangePasswordCommand;
 import com.stockflow.identity.api.CreateRoleCommand;
 import com.stockflow.identity.api.CreateStaffUserCommand;
 import com.stockflow.identity.api.CreatedStaffUser;
 import com.stockflow.identity.api.ListUsersQuery;
 import com.stockflow.identity.api.PasswordReset;
+import com.stockflow.identity.api.SalesStaff;
 import com.stockflow.identity.api.StaffUser;
 import com.stockflow.identity.api.UpdateRoleCommand;
 import com.stockflow.identity.api.UpdateUserCommand;
@@ -26,8 +28,8 @@ import com.stockflow.identity.internal.entity.UserWarehouseJpaEntity;
 import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.security.Roles;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Sort;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.identity.api.SessionSummary;
 import com.stockflow.identity.api.LoginCommand;
@@ -63,6 +65,7 @@ import com.stockflow.common.security.PermissionCode;
 import com.stockflow.common.security.RoleMatrixAssembler;
 import com.stockflow.common.security.RoleMatrixView;
 import com.stockflow.common.security.SessionValidator;
+import com.stockflow.contracts.CredentialsReset;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.AuditorAware;
 
@@ -106,7 +109,12 @@ import java.util.Locale;
 @Transactional
 class IdentityServiceImpl implements IdentityService {
 
-    private static final Duration MAX_TOKEN_TTL = Duration.ofHours(24);
+    /**
+     * The longest sign-in the application accepts. The default (and prod) is 8 hours; the shared dev/staging server
+     * runs a week ({@code application-dev.yml}) so the team and the supervisor are not signed out mid-demo. Anything
+     * longer is refused at startup.
+     */
+    private static final Duration MAX_TOKEN_TTL = Duration.ofDays(7);
 
     /** The right to edit the matrix itself. Some role must always keep it. */
     private static final PermissionCode MANAGE_PERMISSIONS = PermissionCode.of("identity-rbac", Action.APPROVE);
@@ -132,15 +140,17 @@ class IdentityServiceImpl implements IdentityService {
     private final UserWarehouseJpaRepository userWarehouses;
     private final WarehouseService warehouses;
     private final UserStatusChangeJpaRepository statusChanges;
+    private final ApplicationEventPublisher events;
 
     private static final SortWhitelist USER_SORT =
             SortWhitelist.of("username", "fullName", "status", "lastLoginAt", "createdAt")
-                    .withDefault("username", Sort.Direction.ASC);
+                    .withDefaultUpdated();
 
     /**
      * How long a token, and its session, lives. It was a fixed hour because nothing could end a token
      * early; now that a session can be revoked (logout, password change, role change) the lifetime
-     * only bounds how long an abandoned or stolen device keeps working, so it can be a working day.
+     * only bounds how long an abandoned or stolen device keeps working, so it can be a working day
+     * (the default, {@code PT8H}) or, on the shared dev/staging server, a week ({@code P7D}).
      * Configured by {@code stockflow.security.token-ttl}.
      */
     private final Duration tokenTtl;
@@ -158,11 +168,12 @@ class IdentityServiceImpl implements IdentityService {
                         AuditorAware<String> auditor, UserJpaRepository users, PrivilegeGuard guard,
                         LoginAttempts loginAttempts, UserWarehouseJpaRepository userWarehouses,
                         WarehouseService warehouses, UserStatusChangeJpaRepository statusChanges,
+                        ApplicationEventPublisher events,
                         @Value("${stockflow.security.token-ttl:PT8H}") Duration tokenTtl) {
         if (tokenTtl == null || tokenTtl.isZero() || tokenTtl.isNegative()
                 || tokenTtl.compareTo(MAX_TOKEN_TTL) > 0) {
             throw new IllegalArgumentException(
-                    "stockflow.security.token-ttl must be positive and at most 24h, got " + tokenTtl);
+                    "stockflow.security.token-ttl must be positive and at most 7 days (P7D), got " + tokenTtl);
         }
         this.roles = roles;
         this.permissions = permissions;
@@ -182,6 +193,7 @@ class IdentityServiceImpl implements IdentityService {
         this.userWarehouses = userWarehouses;
         this.warehouses = warehouses;
         this.statusChanges = statusChanges;
+        this.events = events;
         this.tokenTtl = tokenTtl;
         this.dummyPasswordHash = passwordEncoder.encode(Identifiers.newId().toString());
     }
@@ -394,6 +406,7 @@ class IdentityServiceImpl implements IdentityService {
     @Override
     @Auditable(action = AuditAction.GRANT, resourceType = "user", resourceId = "#userId")
     public void assignRole(UUID userId, String roleCode) {
+        users.lockById(userId);
         UserJpaEntity account = requireAccount(userId);
         RoleJpaEntity role = findRoleByCode(roleCode);
         List<String> held = codesOf(rolesOf(new UserId(userId)));
@@ -408,11 +421,16 @@ class IdentityServiceImpl implements IdentityService {
         }
         userRoles.save(new UserRoleJpaEntity(Identifiers.newId(), userId, role.getId()));
         endSessionsAfterRoleChange(userId);
+        if (SalesStaff.SALES_ROLES.contains(role.getCode()) && account.getStatus() == UserStatus.ACTIVE) {
+            events.publishEvent(new com.stockflow.contracts.StaffAccountReactivated(userId, actorId(),
+                    clock.instant()));
+        }
     }
 
     @Override
     @Auditable(action = AuditAction.REVOKE, resourceType = "user", resourceId = "#userId")
     public void revokeRole(UUID userId, String roleCode) {
+        users.lockById(userId);
         UserJpaEntity account = requireAccount(userId);
         RoleJpaEntity role = findRoleByCode(roleCode);
         if (Roles.CUSTOMER.equals(role.getCode())) {
@@ -429,6 +447,15 @@ class IdentityServiceImpl implements IdentityService {
         }
         userRoles.delete(held.get());
         endSessionsAfterRoleChange(userId);
+        if (SalesStaff.SALES_ROLES.contains(role.getCode()) && account.getStatus() == UserStatus.ACTIVE) {
+            events.publishEvent(new com.stockflow.contracts.StaffAccountDeactivated(userId,
+                    com.stockflow.contracts.StaffAccountDeactivated.SALES_ROLE_REVOKED, actorId(), clock.instant()));
+        }
+    }
+
+    /** The signed-in administrator, null when no signed-in user acts. */
+    private UUID actorId() {
+        return guard.actor().map(com.stockflow.common.security.CurrentUser::userId).orElse(null);
     }
 
     /** Refuses to leave the platform without an active SYSTEM_ADMIN, if {@code userId} is one now. */
@@ -445,7 +472,7 @@ class IdentityServiceImpl implements IdentityService {
     /** A token names the roles held at sign-in, so it must not outlive a change to them. Permission
      *  changes need no such step: they are resolved per request (ADR-0008). */
     private void endSessionsAfterRoleChange(UUID userId) {
-        sessions.revokeLive(userId, null, clock.instant(), SessionEndReason.ROLE_CHANGED);
+        endLiveSessions(userId, null, SessionEndReason.ROLE_CHANGED);
     }
 
     // ---- single-permission edits and custom roles (SCRUM-455) -------------------------------
@@ -626,9 +653,26 @@ class IdentityServiceImpl implements IdentityService {
             return java.util.Map.of();
         }
         var names = new java.util.HashMap<UUID, String>();
-        users.findAllById(ids).forEach(user -> names.put(user.getId(),
-                user.getFullName() == null || user.getFullName().isBlank() ? user.getUsername() : user.getFullName()));
+        users.findAllById(ids).forEach(user -> names.put(user.getId(), displayName(user)));
         return names;
+    }
+
+    /** Full name, or the username when none was given: the one rule {@link #displayNames} and {@link #userLabels} share. */
+    private static String displayName(UserJpaEntity user) {
+        return user.getFullName() == null || user.getFullName().isBlank() ? user.getUsername() : user.getFullName();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, com.stockflow.identity.api.UserLabel> userLabels(java.util.Collection<UUID> userIds) {
+        var ids = userIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return java.util.Map.of();
+        }
+        var labels = new java.util.HashMap<UUID, com.stockflow.identity.api.UserLabel>();
+        users.findAllById(ids).forEach(user -> labels.put(user.getId(), new com.stockflow.identity.api.UserLabel(
+                user.getId(), displayName(user), user.getStatus() == UserStatus.ACTIVE)));
+        return labels;
     }
 
     @Override
@@ -699,6 +743,11 @@ class IdentityServiceImpl implements IdentityService {
             details = "{change: #change.name(), reason: #reason}")
     public StaffUser changeUserStatus(UUID userId, UserStatusChange change, String reason) {
         String why = StatusChangeReason.require(reason);
+        // Finding C2: the account's row first, FOR UPDATE, before anything is read. A write that makes the account
+        // responsible for something reads it FOR SHARE (SalesStaff.lockActiveSalesAgent, the triggers): one waits for the
+        // other, so a lock never commits between such a write's check and its commit, which would leave customers
+        // assigned to a locked account after the listener that releases them had run.
+        users.lockById(userId);
         requireStaffAccount(userId);
         User user = loadUser(userId);
         UserStatus before = user.status();
@@ -722,11 +771,29 @@ class IdentityServiceImpl implements IdentityService {
                 before.name(), user.status().name(), why, actor.map(com.stockflow.common.security.CurrentUser::userId).orElse(null),
                 actor.map(com.stockflow.common.security.CurrentUser::username).orElse("system"), clock.instant()));
         if (change == UserStatusChange.LOCK) {
-            sessions.revokeLive(userId, null, clock.instant(), SessionEndReason.ACCOUNT_LOCKED);
+            endLiveSessions(userId, null, SessionEndReason.ACCOUNT_LOCKED);
         } else if (change == UserStatusChange.DISABLE) {
-            sessions.revokeLive(userId, null, clock.instant(), SessionEndReason.ACCOUNT_DISABLED);
+            endLiveSessions(userId, null, SessionEndReason.ACCOUNT_DISABLED);
         }
+        publishActivityChange(userId, before, user.status(), actor.map(com.stockflow.common.security.CurrentUser::userId)
+                .orElse(null));
         return user(userId);
+    }
+
+    /**
+     * Sales-owner plan BR-S08 / BR-S10: tells the other modules that a staff account stopped or started working again.
+     * Only a real change of whether the account works counts - ACTIVE to LOCKED or DISABLED, or back to ACTIVE - so a
+     * locked account being disabled, or an unlock that only ends a wrong-password lockout, says nothing. Published in
+     * this transaction: identity's own listener cancels the covers the account stood in for before the commit, the
+     * other modules hear it after.
+     */
+    private void publishActivityChange(UUID userId, UserStatus before, UserStatus after, UUID byUserId) {
+        if (before == UserStatus.ACTIVE && after != UserStatus.ACTIVE) {
+            events.publishEvent(new com.stockflow.contracts.StaffAccountDeactivated(userId, after.name(), byUserId,
+                    clock.instant()));
+        } else if (before != UserStatus.ACTIVE && after == UserStatus.ACTIVE) {
+            events.publishEvent(new com.stockflow.contracts.StaffAccountReactivated(userId, byUserId, clock.instant()));
+        }
     }
 
     /**
@@ -818,7 +885,9 @@ class IdentityServiceImpl implements IdentityService {
         User user = loadUser(userId);
         user.resetPassword(passwordEncoder.encode(password), clock.instant());
         userRepository.save(user);
-        int ended = sessions.revokeLive(userId, null, clock.instant(), SessionEndReason.PASSWORD_RESET);
+        int ended = endLiveSessions(userId, null, SessionEndReason.PASSWORD_RESET);
+        // The sessions end here; credentials held elsewhere (personal MCP tokens) end with this event (ADR-0017).
+        events.publishEvent(new CredentialsReset(userId, CredentialsReset.Cause.ADMINISTRATOR_RESET, clock.instant()));
         return new PasswordReset(temporary, ended);
     }
 
@@ -921,6 +990,40 @@ class IdentityServiceImpl implements IdentityService {
                 .toList();
     }
 
+    /** Three statements whatever the answer: the accounts, their role rows, the roles. */
+    @Override
+    @Transactional(readOnly = true)
+    public List<StaffMember> activeStaff(String nameQuery, int limit) {
+        String text = nameQuery == null ? "" : nameQuery.strip();
+        String pattern = text.isEmpty() ? null
+                : "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+        List<UserJpaEntity> found = users.findActiveStaffNamed(pattern,
+                Math.max(1, Math.min(limit, MAX_STAFF_PICKED)));
+        if (found.isEmpty()) {
+            return List.of();
+        }
+        List<UserRoleJpaEntity> rows = userRoles.findByUserIdIn(found.stream().map(UserJpaEntity::getId).toList());
+        Map<UUID, RoleJpaEntity> roleById = new java.util.HashMap<>();
+        roles.findAllById(rows.stream().map(UserRoleJpaEntity::getRoleId).distinct().toList())
+                .forEach(role -> roleById.put(role.getId(), role));
+        Map<UUID, List<StaffMember.Role>> held = new java.util.HashMap<>();
+        rows.forEach(row -> {
+            RoleJpaEntity role = roleById.get(row.getRoleId());
+            if (role != null) {
+                held.computeIfAbsent(row.getUserId(), id -> new java.util.ArrayList<>())
+                        .add(new StaffMember.Role(role.getCode(), role.getName()));
+            }
+        });
+        held.values().forEach(list -> list.sort(
+                java.util.Comparator.comparing(StaffMember.Role::code)));
+        return found.stream()
+                .map(user -> new StaffMember(user.getId(),
+                        user.getFullName() == null || user.getFullName().isBlank()
+                                ? user.getUsername() : user.getFullName(),
+                        held.getOrDefault(user.getId(), List.of())))
+                .toList();
+    }
+
     @Override
     @Transactional(readOnly = true)
     public List<StaffContact> notificationRecipients(java.util.Set<String> roleCodes, UUID warehouseId) {
@@ -1011,14 +1114,31 @@ class IdentityServiceImpl implements IdentityService {
         if (sessionId == null) {
             return;
         }
-        sessions.findByIdAndUserId(sessionId, userId)
-                .ifPresent(session -> session.revoke(clock.instant(), SessionEndReason.LOGOUT));
+        sessions.findByIdAndUserId(sessionId, userId).ifPresent(session -> {
+            session.revoke(clock.instant(), SessionEndReason.LOGOUT);
+            events.publishEvent(new com.stockflow.contracts.SignInSessionsEnded(userId, clock.instant()));
+        });
+    }
+
+    /**
+     * Ends the account's live sessions but {@code keep}, and says so ({@code SignInSessionsEnded}) when any ended: a
+     * REST request on one is refused by {@code SessionValidator}, but a socket opened with one is not a request - the
+     * chat closes it on the event (role screens §C-7).
+     *
+     * @return how many ended
+     */
+    private int endLiveSessions(UUID userId, UUID keep, SessionEndReason reason) {
+        int ended = sessions.revokeLive(userId, keep, clock.instant(), reason);
+        if (ended > 0) {
+            events.publishEvent(new com.stockflow.contracts.SignInSessionsEnded(userId, clock.instant()));
+        }
+        return ended;
     }
 
     @Override
     @Auditable(action = AuditAction.LOGOUT, resourceType = "user", resourceId = "#userId")
     public int logoutOtherSessions(UUID userId, UUID keepSessionId) {
-        return sessions.revokeLive(userId, keepSessionId, clock.instant(), SessionEndReason.LOGOUT_OTHERS);
+        return endLiveSessions(userId, keepSessionId, SessionEndReason.LOGOUT_OTHERS);
     }
 
     @Override
@@ -1064,10 +1184,13 @@ class IdentityServiceImpl implements IdentityService {
         boolean forced = user.mustChangePassword();
         user.changePasswordHash(passwordEncoder.encode(command.newPassword()));
         userRepository.save(user);
-        return forced || command.logoutOtherDevices()
-                ? sessions.revokeLive(command.userId(), command.currentSessionId(), clock.instant(),
-                        SessionEndReason.PASSWORD_CHANGED)
-                : 0;
+        if (!forced && !command.logoutOtherDevices()) {
+            return 0;
+        }
+        // Signing out everywhere else covers the personal MCP tokens too (ADR-0017); a plain change keeps them.
+        events.publishEvent(new CredentialsReset(command.userId(),
+                CredentialsReset.Cause.CHANGED_SIGNING_OUT_ELSEWHERE, clock.instant()));
+        return endLiveSessions(command.userId(), command.currentSessionId(), SessionEndReason.PASSWORD_CHANGED);
     }
 
     @Override

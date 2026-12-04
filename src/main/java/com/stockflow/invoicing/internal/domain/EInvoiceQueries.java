@@ -17,22 +17,54 @@ public interface EInvoiceQueries {
                    String orderNumber, UUID shipmentId, String shipmentCode, UUID customerId, String buyerName,
                    String buyerTaxCode, LocalDate issueDate, Instant issueDueAt, String templateCode, String symbol,
                    Integer invoiceNumber, BigDecimal subtotal, BigDecimal taxTotal, BigDecimal grandTotal,
-                   String warnings, String rejectionCode, Instant issuedAt) {
+                   String warnings, String rejectionCode, Instant issuedAt, String correctionBasis,
+                   Instant reversedAt, LocalDate deliveredOn) {
     }
 
     /**
      * What to list; every field is optional.
      *
-     * @param dueBefore invoices not yet issued whose deadline is before this instant: what is late or about to be
+     * @param dueBefore  invoices not yet issued whose deadline is before this instant: what is late or about to be
+     * @param customerIn only the invoices of these customers - the reader's reach (role screens C-I: Sales read the
+     *                   invoices of the customers they act for); null for every customer. An empty set lists nothing:
+     *                   a reach that names no customer is never read as "no restriction"
      */
     record Filter(EInvoiceStatus status, EInvoiceType type, UUID orderId, UUID customerId, LocalDate issuedFrom,
-                  LocalDate issuedTo, Instant dueBefore) {
+                  LocalDate issuedTo, Instant dueBefore, EInvoice.Warning warning,
+                  java.util.Collection<UUID> customerIn) {
+
+        public Filter {
+            customerIn = customerIn == null ? null : java.util.Set.copyOf(customerIn);
+        }
+
+        /** Every filter but the reader's reach: every customer's invoices. */
+        public Filter(EInvoiceStatus status, EInvoiceType type, UUID orderId, UUID customerId, LocalDate issuedFrom,
+                      LocalDate issuedTo, Instant dueBefore, EInvoice.Warning warning) {
+            this(status, type, orderId, customerId, issuedFrom, issuedTo, dueBefore, warning, null);
+        }
+
+        /** Every filter but the warning (WF-05 Q-10: "issued late" is the warning ISSUED_LATE). */
+        public Filter(EInvoiceStatus status, EInvoiceType type, UUID orderId, UUID customerId, LocalDate issuedFrom,
+                      LocalDate issuedTo, Instant dueBefore) {
+            this(status, type, orderId, customerId, issuedFrom, issuedTo, dueBefore, null, null);
+        }
+
+        /** The same filter, held to {@code customers} (null: every customer). */
+        public Filter within(java.util.Collection<UUID> customers) {
+            return new Filter(status, type, orderId, customerId, issuedFrom, issuedTo, dueBefore, warning, customers);
+        }
     }
 
     /** A page of invoices: those still to issue first, the nearest deadline first; then the newest. */
     List<Listing> list(Filter filter, int offset, int limit);
 
     long count(Filter filter);
+
+    /**
+     * The customer an invoice is issued to, read alone - what decides whether a reader may see it before anything else
+     * of it is read (role screens C-I); empty for no such invoice.
+     */
+    java.util.Optional<UUID> customerOf(UUID invoiceId);
 
     /**
      * The adjustments and the replacement of an invoice, voided ones too, oldest first: those that name it, and the
@@ -44,10 +76,37 @@ public interface EInvoiceQueries {
      * A page of the invoices issued to one customer, the newest invoice date first: what the customer sees on the
      * portal. Issued ones only - ISSUED, and REPLACED so the customer still finds the invoice a replacement names; a
      * draft, a refused or a voided invoice is the seller's working paper and never the customer's.
+     *
+     * @param orderId only the invoices of this order; null for every order. The customer stays the bound that counts:
+     *                another customer's order id finds nothing, exactly as an order with no invoice yet does
      */
-    List<Listing> issuedTo(UUID customerId, int offset, int limit);
+    List<Listing> issuedTo(UUID customerId, UUID orderId, int offset, int limit);
 
-    long countIssuedTo(UUID customerId);
+    long countIssuedTo(UUID customerId, UUID orderId);
+
+    /** An invoice named by another one: its id and its code. */
+    record Reference(UUID id, String code) {
+    }
+
+    /**
+     * How an issued invoice stands in a replacement chain, as its buyer may read it (TT 91 Điều 10).
+     *
+     * @param replaces   the invoice this replacement replaces; null on anything but a replacement
+     * @param replacedBy the issued invoice that replaced this one - itself possibly replaced again since, the chain
+     *                   followed one link at a time; null while no replacement of it has been issued, a draft or one at
+     *                   the provider included
+     */
+    record Replacements(Reference replaces, Reference replacedBy) {
+
+        public static final Replacements NONE = new Replacements(null, null);
+    }
+
+    /**
+     * The replacement links of those of {@code invoiceIds} issued to {@code customerId}, in one statement for a page of
+     * them. Only invoices the customer may see are named - ISSUED or REPLACED, and its own - so a replacement still a
+     * draft, refused or at the provider is not one. An id without a link has no entry.
+     */
+    java.util.Map<UUID, Replacements> replacementsOf(UUID customerId, java.util.Collection<UUID> invoiceIds);
 
     /**
      * The one invoice issued to {@code customerId}; empty for a draft, for another customer's invoice and for no
@@ -58,6 +117,10 @@ public interface EInvoiceQueries {
     /**
      * Those of {@code shipmentIds} that have an invoice in force: ISSUED, and not an adjustment - an original, or the
      * invoice that replaced it. What an order's completion asks about its delivered shipments.
+     *
+     * <p>WF-05 HĐ-3: an original reversed because its delivery was corrected to a failure is not in force - the
+     * shipment delivered again counts once its new original is issued - and a shipment whose reversal is not issued yet
+     * counts as not invoiced: until it is, an invoice stands in law for goods the customer did not receive.</p>
      */
     java.util.Set<UUID> invoicedAmong(java.util.Collection<UUID> shipmentIds);
 

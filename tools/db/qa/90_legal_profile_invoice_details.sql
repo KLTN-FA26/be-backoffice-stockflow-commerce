@@ -86,20 +86,32 @@ SELECT pg_temp.expect_fail('a field nobody keeps history of is refused',
       VALUES (gen_random_uuid(), md5('qa90:customer')::uuid, 'PHONE', NULL, '0900000000', NOW())$$);
 
 -- Grants -----------------------------------------------------------------------------------------------------------
-SELECT pg_temp.expect_true('Sales, the Sales Manager, the accountant and the administrator read and change legal profiles',
-    (SELECT count(*) = 8 FROM identity.role_permission rp
+-- The accountant only reads them since V20270130000100 (kltn-docs 18 §2, 21: accounting asks Sales to complete the
+-- buyer's details) and resends an invoice e-mail with einvoice-mails:UPDATE instead.
+SELECT pg_temp.expect_true('Sales, the Sales Manager and the administrator read and change legal profiles; the accountant reads them',
+    (SELECT array_agg(r.code::text || ':' || p.action::text ORDER BY r.code, p.action) FROM identity.role_permission rp
        JOIN identity.app_role r ON r.id = rp.role_id
        JOIN identity.permission p ON p.id = rp.permission_id
       WHERE p.resource = 'customer-legal-profiles'
-        AND r.code IN ('SALES_STAFF', 'SALES_MANAGER', 'ACCOUNTANT', 'SYSTEM_ADMIN')));
+        AND r.code IN ('SALES_STAFF', 'SALES_MANAGER', 'ACCOUNTANT', 'SYSTEM_ADMIN'))
+    = ARRAY['ACCOUNTANT:READ', 'SALES_MANAGER:READ', 'SALES_MANAGER:UPDATE', 'SALES_STAFF:READ', 'SALES_STAFF:UPDATE',
+            'SYSTEM_ADMIN:READ', 'SYSTEM_ADMIN:UPDATE']);
 SELECT pg_temp.expect_true('nobody else holds a legal-profile permission - a portal customer least of all',
     (SELECT count(*) = 0 FROM identity.role_permission rp
        JOIN identity.app_role r ON r.id = rp.role_id
        JOIN identity.permission p ON p.id = rp.permission_id
       WHERE p.resource = 'customer-legal-profiles'
         AND r.code NOT IN ('SALES_STAFF', 'SALES_MANAGER', 'ACCOUNTANT', 'SYSTEM_ADMIN')));
+-- The WF-05 demo's two customers (V20261222000200) are the exception on purpose: Mộc has an invoice e-mail of its own
+-- (Q-14) and Lá none at all (HĐ-8), which is what their demo cases show.
 SELECT pg_temp.expect_true('every profile of the demo seed took its contact e-mail as invoice e-mail',
     (SELECT count(*) = 0 FROM customer.customer_legal_profile p JOIN customer.customer c ON c.id = p.customer_id
-      WHERE p.id <> md5('qa90:profile')::uuid AND p.invoice_email IS DISTINCT FROM lower(btrim(c.email))));
+      WHERE p.id <> md5('qa90:profile')::uuid AND p.invoice_email IS DISTINCT FROM lower(btrim(c.email))
+        AND p.customer_id NOT IN (md5('demo:wf05:customer:MOC')::uuid, md5('demo:wf05:customer:LA')::uuid)));
+SELECT pg_temp.expect_true('the WF-05 demo: Mộc invoiced at its own invoice e-mail, Lá with none',
+    (SELECT count(*) = 0 FROM customer.customer_legal_profile p
+      WHERE (p.customer_id = md5('demo:wf05:customer:MOC')::uuid
+             AND p.invoice_email IS DISTINCT FROM 'hoadon.moc@stockflow.local')
+         OR (p.customer_id = md5('demo:wf05:customer:LA')::uuid AND p.invoice_email IS NOT NULL)));
 
 ROLLBACK;

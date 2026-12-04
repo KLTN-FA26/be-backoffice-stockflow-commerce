@@ -81,7 +81,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>Every order is a contract's ({@link ConfirmedOrders}): paid in full on signing, paying 30% on signing and the rest
  * before delivery - which holds the goods at the signature until it is paid (15 BR-08) - or paying after delivery on the
  * customer's approved credit, due once the order is delivered in full (15 BR-09). Its lines are the test customer's own
- * sofa (14 BR-04), handled like the catalogue's, in cartons of at least two.</p>
+ * cup (14 BR-04), handled like the catalogue's, in cartons of at least two.</p>
  *
  * <p>Its own context, hence its own database: shipped orders keep their stock.</p>
  */
@@ -104,12 +104,13 @@ class DispatchHandoverIntegrationTest {
     private static final UUID HCM = DemoData.WAREHOUSE_HCM;
     private static final String BASE = "/api/v1/fulfillment";
     private static final String PLANS = BASE + "/load-plans";
-    /** KIT-FORCE: the sofa ships as 2 boxes; packed in an ordinary package, it needs a reason. */
-    private static final String ONE_CARTON = "{\"kitOverrideReason\":\"test: packed as one carton\"}";
     private static final String MEASURES = "{\"weightKg\":52.5,\"lengthCm\":215,\"widthCm\":95,\"heightCm\":90}";
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    com.stockflow.common.storage.StagedUploads staged;
+    @Autowired com.stockflow.common.storage.FileTransfers transfers;
     @Autowired OrderService orders;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
@@ -134,11 +135,12 @@ class DispatchHandoverIntegrationTest {
     private UUID ghtk;
     private UUID truck5t;
     private ConfirmedOrders confirmedOrders;
-    /** The test customer's own sofa (see the class comment). */
-    private Sku sofa;
+    /** The test customer's own cup (see the class comment). */
+    private Sku cup;
 
     @BeforeEach
     void setUp() {
+        com.stockflow.support.OutcomeEvidenceUploads.acceptAsPdf(staged, transfers);
         coordinator = staff("WAREHOUSE_MANAGER", HCM);
         sales = staff("SALES_STAFF");
         manager = staff("WAREHOUSE_MANAGER", HCM);
@@ -153,7 +155,7 @@ class DispatchHandoverIntegrationTest {
         customer = customerOf(customerUser);
         customerOf(otherCustomerUser);
         confirmedOrders = new ConfirmedOrders(context);
-        sofa = new Sku(CustomerSkuRows.like(jdbc, tx, entityManager, customer, "SOFA-3S-GREY", 50).sku());
+        cup = new Sku(CustomerSkuRows.like(jdbc, tx, entityManager, customer, DemoData.SKU_STOCKED, 50).sku());
         stock(40);
         // Credit approved by accounting, ample: a contract paying after delivery fits it (15 BR-11).
         tx.executeWithoutResult(s -> jdbc.update("""
@@ -229,8 +231,10 @@ class DispatchHandoverIntegrationTest {
         return json.readTree(result.andReturn().getResponse().getContentAsString()).path("data");
     }
 
+    /** A JSON body; an outcome that needs evidence gets one upload (decision 2026-12-04, OutcomeEvidenceUploads). */
     private static MockHttpServletRequestBuilder body(MockHttpServletRequestBuilder request, String content) {
-        return request.contentType("application/json").content(content);
+        return request.contentType("application/json").content(content)
+                .with(com.stockflow.support.OutcomeEvidenceUploads.attached());
     }
 
     /** How a contract asks to be paid (15 §4.1-§4.3). */
@@ -256,12 +260,12 @@ class DispatchHandoverIntegrationTest {
     }
 
     /**
-     * An order of the test customer for {@code sofas} sofas (at least two: one carton) at {@code price}, its contract
+     * An order of the test customer for {@code cups} cups (at least two: one carton) at {@code price}, its contract
      * signed with {@code plan} and its installment on signing paid - CONFIRMED - released at HCM.
      */
-    private OrderSummary order(Plan plan, int sofas, long price) {
+    private OrderSummary order(Plan plan, int cups, long price) {
         ConfirmedOrders.Signed signed = confirmedOrders.signed(customer, plan.installments(),
-                ConfirmedOrders.Line.units(sofa, sofas, Money.vnd(price)));
+                ConfirmedOrders.Line.units(cup, cups, Money.vnd(price)));
         UUID orderId = confirmedOrders.pay(signed).orderId();
         // Split shipments throughout: Sales allowed them on the order (PACK-PARTIAL, lead's decision 2026-10-21).
         tx.executeWithoutResult(s -> jdbc.update(
@@ -309,14 +313,14 @@ class DispatchHandoverIntegrationTest {
         return task;
     }
 
-    /** One shipment of {@code perPackage} sofas in each new package, completed (partial when asked). */
+    /** One shipment of {@code perPackage} cups in each new package, completed (partial when asked). */
     private UUID ship(UUID task, boolean partial, int... perPackage) throws Exception {
         as(picker, "WAREHOUSE_STAFF", post(BASE + "/tasks/" + task + "/packing-start")).andExpect(status().isOk());
         for (int units : perPackage) {
             UUID parcel = UUID.fromString(data(as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task
-                    + "/packages"), ONE_CARTON)).andExpect(status().isCreated())).path("packageId").asText());
+                    + "/packages"), "{}")).andExpect(status().isCreated())).path("packageId").asText());
             as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task + "/packages/" + parcel + "/scans"),
-                    "{\"scanId\":\"" + UUID.randomUUID() + "\",\"scannedCode\":\"" + sofa.code() + "\",\"quantity\":"
+                    "{\"scanId\":\"" + UUID.randomUUID() + "\",\"scannedCode\":\"" + cup.code() + "\",\"quantity\":"
                             + units + "}")).andExpect(status().isOk());
             as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task + "/packages/" + parcel + "/seal"),
                     MEASURES)).andExpect(status().isOk());
@@ -372,9 +376,9 @@ class DispatchHandoverIntegrationTest {
 
     /** The vehicle booked with {@code carrier} and its waybill number (09 §4.2 step 6) and loading: LOADING. */
     private JsonNode loading(String loadId, UUID carrier) throws Exception {
-        dispatch(body(post(BASE + "/loads/" + loadId + "/booking"), "{\"carrierId\":\"" + carrier
-                + "\",\"vehiclePlate\":\"51C-123.45\",\"waybillNo\":\"WB-" + loadId + "\"}"))
-                .andExpect(status().isOk());
+        dispatch(body(post(BASE + "/loads/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
+                + "\",\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + loadId
+                + "\"}")).andExpect(status().isOk());
         return data(dispatch(post(BASE + "/loads/" + loadId + "/loading-start")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("LOADING")));
     }
@@ -526,6 +530,8 @@ class DispatchHandoverIntegrationTest {
         String mine = as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.deliveryState").value("IN_TRANSIT"))
+                // WF-05 TH-1: the id a return of these goods names, once the order was delivered in several.
+                .andExpect(jsonPath("$.data.shipments[0].shipmentId").value(shipment.toString()))
                 .andExpect(jsonPath("$.data.shipments[0].status").value("HANDED_OVER"))
                 .andExpect(jsonPath("$.data.shipments[0].packageCount").value(2))
                 .andExpect(jsonPath("$.data.shipments[0].carrierName").value("Xe tải Nhanh"))
@@ -644,7 +650,7 @@ class DispatchHandoverIntegrationTest {
         // An open parcel: its label exists but it is not sealed.
         as(picker, "WAREHOUSE_STAFF", post(BASE + "/tasks/" + task + "/packing-start")).andExpect(status().isOk());
         UUID open = UUID.fromString(data(as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task
-                + "/packages"), ONE_CARTON)).andExpect(status().isCreated())).path("packageId").asText());
+                + "/packages"), "{}")).andExpect(status().isCreated())).path("packageId").asText());
         String openLabel = jdbc.queryForObject("SELECT label_code FROM fulfillment.package WHERE id = ?", String.class,
                 open);
         scan(load, openLabel).andExpect(status().isConflict())
@@ -652,7 +658,7 @@ class DispatchHandoverIntegrationTest {
 
         // A parcel of a shipment waiting for dispatch but in no load plan.
         as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task + "/packages/" + open + "/scans"),
-                "{\"scanId\":\"" + UUID.randomUUID() + "\",\"scannedCode\":\"" + sofa.code() + "\",\"quantity\":1}"))
+                "{\"scanId\":\"" + UUID.randomUUID() + "\",\"scannedCode\":\"" + cup.code() + "\",\"quantity\":1}"))
                 .andExpect(status().isOk());
         as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task + "/packages/" + open + "/seal"), MEASURES))
                 .andExpect(status().isOk());
@@ -706,9 +712,11 @@ class DispatchHandoverIntegrationTest {
         outcome(first, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\",\"note\":"
                 + "\"gate locked, private note\"}").andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipment.failureReason").value("CUSTOMER_ABSENT"));
-        assertThat(statusOf(order)).as("one failed, one still out").isEqualTo(OrderStatus.SHIPPED);
+        assertThat(statusOf(order)).as("one failed, one still out: held at the failure (WF-05, 2026-12-02)")
+                .isEqualTo(OrderStatus.ON_HOLD);
         outcome(second, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"REFUSED\"}").andExpect(status().isOk());
-        assertThat(statusOf(order)).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // WF-05 redelivery (team decision 2026-12-02): held at the first failure for Sales to decide.
+        assertThat(statusOf(order)).isEqualTo(OrderStatus.ON_HOLD);
         String view = as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.deliveryState").value("DELIVERY_FAILED"))
                 .andReturn().getResponse().getContentAsString();
@@ -835,11 +843,13 @@ class DispatchHandoverIntegrationTest {
         assertThat(shipped.lifecycle().shipments()).isEmpty();
         as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipments.length()").value(1))
+                .andExpect(jsonPath("$.data.shipments[0].shipmentId").doesNotExist())
                 .andExpect(jsonPath("$.data.shipments[0].status").value("HANDED_OVER"));
 
         outcome(shipment, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\"}")
                 .andExpect(status().isOk());
-        assertThat(statusOf(order)).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // WF-05 redelivery (team decision 2026-12-02): ON_HOLD from the failure.
+        assertThat(statusOf(order)).isEqualTo(OrderStatus.ON_HOLD);
         as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipments[0].status").value("DELIVERY_FAILED"))
                 .andExpect(jsonPath("$.data.shipments[0].failureReason").value("CUSTOMER_ABSENT"));
@@ -925,8 +935,8 @@ class DispatchHandoverIntegrationTest {
         }
         assertThat(plan.path("vehicles")).hasSize(1);
         String loadId = plan.path("vehicles").get(0).path("load").path("loadId").asText();
-        String booking = "{\"carrierId\":\"" + ghn + "\",\"vehiclePlate\":\"51C-123.45\",\"waybillNo\":\"WB-"
-                + loadId + "\"}";
+        String booking = "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn + "\",\"vehiclePlate\":\"51C-123.45\","
+                + "\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + loadId + "\"}";
         as(admin, "SYSTEM_ADMIN", body(post(BASE + "/loads/" + loadId + "/booking"), booking))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("VEHICLE_BOOKED"));
         as(admin, "SYSTEM_ADMIN", body(post(BASE + "/loads/" + loadId + "/booking-cancellation"),
@@ -973,11 +983,11 @@ class DispatchHandoverIntegrationTest {
         UUID shipment = ship(pickedTask(order(Plan.PAID_ON_SIGNING, 2, 1_000_000)), false, 2);
         String loadId = plannedVehicle(shipment);
         String booking = BASE + "/loads/" + loadId + "/booking";
-        dispatch(body(post(booking), "{\"carrierId\":\"" + aha.path("carrierId").asText() + "\"}"))
+        dispatch(body(post(booking), "{\"agreedPrice\":1500000,\"carrierId\":\"" + aha.path("carrierId").asText() + "\"}"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CARRIER_INACTIVE"));
-        dispatch(body(post(booking), "{\"carrierId\":\"" + UUID.randomUUID() + "\"}"))
+        dispatch(body(post(booking), "{\"agreedPrice\":1500000,\"carrierId\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("CARRIER_NOT_FOUND"));
-        as(dispatcherElsewhere, "WAREHOUSE_STAFF", body(post(booking), "{\"carrierId\":\"" + ghn + "\"}"))
+        as(dispatcherElsewhere, "WAREHOUSE_STAFF", body(post(booking), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn + "\"}"))
                 .andExpect(status().isForbidden());
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.dispatch_load WHERE id = ?::uuid", String.class,
                 loadId)).isEqualTo("PLANNED");
@@ -985,13 +995,13 @@ class DispatchHandoverIntegrationTest {
 
     // ---- E2E QA 2026-10-21 ---------------------------------------------------------------------------
 
-    /** {@code sofas} of the test customer's sofa free at HCM, received long ago: picked first. */
-    private void stock(int sofas) {
+    /** {@code cups} of the test customer's cup free at HCM, received long ago: picked first. */
+    private void stock(int cups) {
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO inventory.stock_item (id, sku, location_code, lot_number, on_hand, reserved, status, version,
                     created_at, received_at)
                 VALUES (?, ?, 'HCM-A02-1-A', ?, 0, 'AVAILABLE', 0, NOW(), NOW() - interval '400 days')""",
-                Identifiers.newId(), sofa.code(), sofas));
+                Identifiers.newId(), cup.code(), cups));
     }
 
     /** Packs, plans, loads and delivers one order on credit: delivered, what it pays after delivery is due. */
@@ -1178,121 +1188,5 @@ class DispatchHandoverIntegrationTest {
         } finally {
             pool.shutdownNow();
         }
-    }
-
-    // ---- kits ("bộ", SCRUM-287 PR K, LP2-6) -------------------------------------------------------------------
-
-    @Test
-    @DisplayName("LP2-6: a kit of 2 leaves only with both parts scanned - a part left behind holds back its shipment, "
-            + "named with its kit; the load and the manifest show each part's kit")
-    void everyPartOfAKitIsScanned() throws Exception {
-        // Two sofas (one carton): one leaves now, in its kit - a shipment of that kit alone.
-        OrderSummary order = order(Plan.PAID_ON_SIGNING, 2, 1_000_000);
-        UUID task = pickedTask(order);
-        UUID line = order.lines().getFirst().lineId();
-        as(picker, "WAREHOUSE_STAFF", post(BASE + "/tasks/" + task + "/packing-start")).andExpect(status().isOk());
-        JsonNode kit = data(as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task + "/package-kits"),
-                "{\"orderLineId\":\"" + line + "\"}")).andExpect(status().isCreated()));
-        List<String> parts = new ArrayList<>();
-        kit.path("packages").forEach(p -> parts.add(p.path("packageId").asText()));
-        assertThat(parts).hasSize(2);
-        as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task + "/packages/" + parts.get(0) + "/scans"),
-                "{\"scanId\":\"" + UUID.randomUUID() + "\",\"scannedCode\":\"" + sofa.code() + "\",\"quantity\":1}"))
-                .andExpect(status().isOk());
-        for (String part : parts) {
-            as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task + "/packages/" + part + "/seal"),
-                    MEASURES)).andExpect(status().isOk());
-        }
-        UUID shipment = UUID.fromString(data(as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task
-                + "/packing-completion"), "{\"partial\":true,\"note\":\"one sofa now\"}")).andExpect(status().isOk()))
-                .path("shipmentId").asText());
-        List<String> labels = labels(shipment);
-        assertThat(labels).hasSize(2);
-
-        String load = vehicle(ghn, shipment).path("loadId").asText();
-        scan(load, labels.get(0)).andExpect(status().isOk());
-        handOver(load).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("LOAD_NOT_FULLY_LOADED"))
-                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(
-                        labels.get(1) + " (kit part 2/2)")));
-        assertThat(shipmentRow(shipment)).containsEntry("status", "READY_TO_DISPATCH");
-        dispatch(get(BASE + "/loads/" + load)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.expectedPackageCount").value(2))
-                .andExpect(jsonPath("$.data.loadedPackageCount").value(1))
-                .andExpect(jsonPath("$.data.shipments[0].packages[1].kit.partNo").value(2))
-                .andExpect(jsonPath("$.data.shipments[0].packages[1].kit.partCount").value(2))
-                .andExpect(jsonPath("$.data.shipments[0].packages[1].loaded").value(false));
-
-        scan(load, labels.get(1)).andExpect(status().isOk());
-        handOver(load).andExpect(status().isOk());
-        assertThat(shipmentRow(shipment)).containsEntry("status", "HANDED_OVER");
-        assertThat(statusOf(order)).as("one sofa of two gone").isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
-        JsonNode manifest = data(dispatch(get(BASE + "/loads/" + load + "/manifest")).andExpect(status().isOk()));
-        assertThat(manifest.path("packageCount").asInt()).isEqualTo(2);
-        assertThat(manifest.path("shipments").get(0).path("packages").findValuesAsText("groupId"))
-                .containsOnly(kit.path("kitGroupId").asText());
-    }
-
-    /** A kit of the line opened, the unit scanned into part 1, every part sealed; its parts, part 1 first. */
-    private List<String> packKit(UUID task, UUID line) throws Exception {
-        JsonNode kit = data(as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task + "/package-kits"),
-                "{\"orderLineId\":\"" + line + "\"}")).andExpect(status().isCreated()));
-        List<String> parts = new ArrayList<>();
-        kit.path("packages").forEach(p -> parts.add(p.path("packageId").asText()));
-        as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task + "/packages/" + parts.get(0) + "/scans"),
-                "{\"scanId\":\"" + UUID.randomUUID() + "\",\"scannedCode\":\"" + sofa.code() + "\",\"quantity\":1}"))
-                .andExpect(status().isOk());
-        for (String part : parts) {
-            as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task + "/packages/" + part + "/seal"),
-                    MEASURES)).andExpect(status().isOk());
-        }
-        return parts;
-    }
-
-    @Test
-    @DisplayName("review of #155: a kit shipped in part of the order and returned stays whole on its shipment; its unit is "
-            + "packed again in a new kit and ships with the rest")
-    void aReturnedKitIsPackedAgain() throws Exception {
-        OrderSummary order = order(Plan.PAID_ON_SIGNING, 2, 1_000_000);
-        UUID task = pickedTask(order);
-        UUID line = order.lines().getFirst().lineId();
-        as(picker, "WAREHOUSE_STAFF", post(BASE + "/tasks/" + task + "/packing-start")).andExpect(status().isOk());
-        List<String> first = packKit(task, line);
-        UUID s1 = UUID.fromString(data(as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task
-                + "/packing-completion"), "{\"partial\":true,\"note\":\"one sofa now\"}")).andExpect(status().isOk()))
-                .path("shipmentId").asText());
-        String load = vehicle(ghn, s1).path("loadId").asText();
-        labels(s1).forEach(code -> {
-            try {
-                scan(load, code).andExpect(status().isOk());
-            } catch (Exception e) {
-                throw new IllegalStateException(e);
-            }
-        });
-        handOver(load).andExpect(status().isOk());
-        outcome(s1, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"REFUSED\"}").andExpect(status().isOk());
-        as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/shipments/" + s1 + "/delivery-outcome"),
-                "{\"outcome\":\"RETURNED\"}")).andExpect(status().isOk());
-
-        // The returned kit's unit is the order's to ship again: both sofas are packed anew, each in its own kit.
-        as(picker, "WAREHOUSE_STAFF", get(BASE + "/tasks/" + task + "/packing-session")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.lines[0].packed").value(0));
-        List<String> second = packKit(task, line);
-        List<String> third = packKit(task, line);
-        UUID s2 = UUID.fromString(data(as(picker, "WAREHOUSE_STAFF", body(post(BASE + "/tasks/" + task
-                + "/packing-completion"), "{}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.packStatus").value("PACKED"))).path("shipmentId").asText());
-        assertThat(shipmentRow(s1)).containsEntry("status", "RETURNED");
-        assertThat(jdbc.queryForList("SELECT shipment_id || '/' || status FROM fulfillment.package WHERE id IN "
-                + "(?::uuid, ?::uuid)", String.class, first.get(0), first.get(1))).containsOnly(s1 + "/SEALED");
-        assertThat(jdbc.queryForObject("SELECT package_count FROM fulfillment.shipment WHERE id = ?", Integer.class,
-                s2)).isEqualTo(4);
-        assertThat(jdbc.queryForObject("SELECT count(DISTINCT kit_group_id) FROM fulfillment.package WHERE shipment_id "
-                + "= ?", Integer.class, s2)).isEqualTo(2);
-        assertThat(jdbc.queryForObject("SELECT COALESCE(SUM(pl.quantity), 0) FROM fulfillment.package_line pl JOIN "
-                + "fulfillment.package p ON p.id = pl.package_id WHERE p.shipment_id = ?", Integer.class, s2))
-                .isEqualTo(2);
-        assertThat(second).hasSize(2);
-        assertThat(third).hasSize(2);
     }
 }

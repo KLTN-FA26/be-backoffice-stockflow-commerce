@@ -1,5 +1,6 @@
 package com.stockflow.inventory;
 
+import com.stockflow.support.StockedSkus;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -56,10 +57,9 @@ class InventoryItemSecurityIntegrationTest {
         String sku = "SEC-IT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         itemId = tx.execute(s -> {
             UUID product = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,slug) values (?,?,?,?)", product, sku,
-                    "Security fixture", sku.toLowerCase(Locale.ROOT));
-            jdbc.update("insert into product.variants(id,product_id,sku,name,attribute_signature)"
-                    + " values (?,?,?,'Security fixture','')", Identifiers.newId(), product, sku);
+            jdbc.update("insert into product.products(id,code,name) values (?,?,?)", product, sku,
+                    "Security fixture");
+            StockedSkus.customerSkuOn(jdbc, product, sku, "Security fixture");
             return jdbc.queryForObject("select id from inventory.inventory_items where sku=?", UUID.class, sku);
         });
         originalPermissions = identity.roleMatrix(REWRITTEN_ROLE).groups().stream()

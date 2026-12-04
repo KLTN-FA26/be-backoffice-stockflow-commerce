@@ -12,7 +12,8 @@ public enum QuoteStatus {
     public boolean canTransitionTo(QuoteStatus target) {
         return switch (this) {
             case DRAFT -> target == SENT || target == CANCELLED;
-            case SENT -> target == ACCEPTED || target == CHANGES_REQUESTED || target == EXPIRED;
+            // DRAFT: Sales take a sent quote back to change it, with a reason (flow audit 2026-12-03 §5, decision Q4).
+            case SENT -> target == ACCEPTED || target == CHANGES_REQUESTED || target == EXPIRED || target == DRAFT;
             case CHANGES_REQUESTED -> target == DRAFT;
             // CANCELLED: decision 2026-10-17 - Sales, with a reason, when a SKU on it stopped (QuoteService).
             case ACCEPTED -> target == CONVERTED || target == CANCELLED;

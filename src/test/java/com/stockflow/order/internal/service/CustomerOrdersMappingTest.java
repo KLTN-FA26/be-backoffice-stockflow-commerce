@@ -29,8 +29,8 @@ class CustomerOrdersMappingTest {
     private static final UUID DESIGN = UUID.randomUUID();
 
     private static OrderSummary.LineSummary line(UUID id, int quantity, UUID design) {
-        return new OrderSummary.LineSummary(id, "SOFA-3S-GREY", quantity, Money.vnd(1000), Money.vnd(1000L * quantity),
-                List.of(), design, design == null ? null : "a".repeat(64));
+        return new OrderSummary.LineSummary(id, "LY-GIAY-DEMO-12OZ-XANH", quantity, Money.vnd(1000),
+                Money.vnd(1000L * quantity), List.of(), design, design == null ? null : "a".repeat(64));
     }
 
     private static CustomerOrders.Production production(OrderSummary.LineSummary line, OrderStatus status) {
@@ -53,7 +53,8 @@ class CustomerOrdersMappingTest {
         for (OrderStatus status : OrderStatus.values()) {
             assertThat(CustomerOrdersService.statusGroup(status)).as(status.name()).isNotNull();
         }
-        assertThat(CustomerOrdersService.statusGroup(OrderStatus.DRAFT)).isEqualTo(StatusGroup.AWAITING_PAYMENT);
+        assertThat(CustomerOrdersService.statusGroup(OrderStatus.DRAFT)).as("C1: a contract being redrawn")
+                .isEqualTo(StatusGroup.CONTRACT_UPDATING);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.PENDING_PAYMENT)).isEqualTo(StatusGroup.AWAITING_PAYMENT);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.ON_HOLD)).isEqualTo(StatusGroup.UNDER_REVIEW);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.CONFIRMED)).isEqualTo(StatusGroup.CONFIRMED);
@@ -91,7 +92,11 @@ class CustomerOrdersMappingTest {
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.PARTIALLY_FULFILLED)).isEqualTo(StatusGroup.PREPARING);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.PACKED)).isEqualTo(StatusGroup.PREPARING);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.DELIVERY_FAILED)).isEqualTo(StatusGroup.SHIPPING);
-        assertThat(CustomerOrdersService.statusGroup(OrderStatus.RETURN_REQUESTED)).isEqualTo(StatusGroup.RETURNED);
+        assertThat(CustomerOrdersService.statusGroup(OrderStatus.RETURN_REQUESTED))
+                .as("a return being decided is its own group: nothing came back yet")
+                .isEqualTo(StatusGroup.RETURN_REQUESTED);
+        assertThat(CustomerOrdersService.deliveryState(OrderStatus.RETURN_REQUESTED))
+                .as("the goods are still with the customer").isEqualTo(DeliveryState.DELIVERED);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.REFUNDED)).isEqualTo(StatusGroup.RETURNED);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.PARTIALLY_REFUNDED)).isEqualTo(StatusGroup.RETURNED);
         assertThat(CustomerOrdersService.statusGroup(OrderStatus.CLOSED)).isEqualTo(StatusGroup.DELIVERED);
@@ -121,6 +126,26 @@ class CustomerOrdersMappingTest {
                 .isEqualTo(DeliveryState.PARTIALLY_DELIVERED);
         assertThat(CustomerOrdersService.deliveryState(OrderStatus.ON_HOLD, lifecycle(null, List.of())))
                 .isEqualTo(DeliveryState.NOT_SHIPPED);
+    }
+
+    @Test
+    @DisplayName("WF4-PF-STATUS (08 §4.4, 2026-11-12): an order completed in part at the check station is "
+            + "PARTIALLY_FULFILLED before anything left - not shipped, in the detail and in a list row; in transit once "
+            + "a part was handed over")
+    void partiallyFulfilledBeforeAnythingLeft() {
+        var inTransit = shipment(com.stockflow.order.api.OrderShipmentStatus.HANDED_OVER);
+        assertThat(CustomerOrdersService.deliveryState(OrderStatus.PARTIALLY_FULFILLED, lifecycle(null, List.of())))
+                .as("detail, nothing handed over").isEqualTo(DeliveryState.NOT_SHIPPED);
+        assertThat(CustomerOrdersService.rowDeliveryState(OrderStatus.PARTIALLY_FULFILLED, lifecycle(null, List.of()),
+                false)).as("list row, nothing handed over").isEqualTo(DeliveryState.NOT_SHIPPED);
+        assertThat(CustomerOrdersService.rowDeliveryState(OrderStatus.PARTIALLY_FULFILLED, lifecycle(null, List.of()),
+                true)).as("list row, a part handed over").isEqualTo(DeliveryState.IN_TRANSIT);
+        assertThat(CustomerOrdersService.rowDeliveryState(OrderStatus.SHIPPED, lifecycle(null, List.of()), false))
+                .as("other statuses as before").isEqualTo(DeliveryState.IN_TRANSIT);
+        assertThat(CustomerOrdersService.deliveryState(OrderStatus.PARTIALLY_FULFILLED, lifecycle(null,
+                List.of(inTransit)))).isEqualTo(DeliveryState.IN_TRANSIT);
+        assertThat(CustomerOrdersService.statusGroup(OrderStatus.PARTIALLY_FULFILLED)).as("17 §5.2: Đang chuẩn bị")
+                .isEqualTo(StatusGroup.PREPARING);
     }
 
     private static com.stockflow.order.api.OrderSummary.Lifecycle lifecycle(java.time.Instant completedAt,

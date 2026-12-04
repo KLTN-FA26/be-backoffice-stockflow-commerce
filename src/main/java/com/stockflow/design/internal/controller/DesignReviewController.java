@@ -25,12 +25,13 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * The Sales Manager's review of customers' designs (kltn-docs 12 §4.4). Handlers are public so the permission proxy
- * advises them; the resource is declared once, on {@code DesignController}.
+ * The Production Coordinator's review of customers' designs (kltn-docs 12 §4.4; the Sales Manager's until
+ * V20261213000200 moved {@code design-designs:APPROVE}). Handlers are public so the permission proxy advises them; the
+ * resource is declared once, on {@code DesignController}.
  */
 @RestController
 @RequestMapping("/api/v1/designs")
-@Tag(name = "Design review", description = "Customers' designs waiting for the Sales Manager")
+@Tag(name = "Design review", description = "Customers' designs waiting for the Production Coordinator")
 class DesignReviewController {
 
     private final DesignReviewService reviews;
@@ -59,7 +60,7 @@ class DesignReviewController {
     }
 
     @GetMapping("/review-queue")
-    @Operation(summary = "Customers' designs waiting for review, the longest waiting first")
+    @Operation(summary = "Customers' designs waiting for review, changed last first")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.APPROVE)
     public ApiResponse<PageResponse<DesignDraftResponse>> queue(@RequestParam(defaultValue = "0") int page,
                                                                 @RequestParam(required = false) Integer size) {

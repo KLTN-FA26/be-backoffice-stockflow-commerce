@@ -4,15 +4,23 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.AssignedWarehouses;
 import com.stockflow.common.security.WarehouseScope;
+import com.stockflow.customer.api.CustomerLabel;
+import com.stockflow.customer.api.CustomerService;
+import com.stockflow.design.api.SkuDesign;
+import com.stockflow.design.api.SkuDesigns;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.DelayAlert;
 import com.stockflow.order.internal.domain.DelayAlertType;
 import com.stockflow.order.internal.domain.DeliveryBatch;
 import com.stockflow.order.internal.domain.Order;
-import com.stockflow.order.internal.domain.OrderLine;
+import com.stockflow.order.internal.domain.DeliveryBatchRecords;
+import com.stockflow.order.internal.domain.OrderAddressSnapshot;
 import com.stockflow.order.internal.domain.WarehouseDirectory;
 import com.stockflow.order.internal.domain.ProductionScheduleQuery;
+import com.stockflow.order.internal.domain.ProductionScheduleQuery.FollowedOrder;
 import com.stockflow.order.internal.domain.ProductionScheduleQuery.ScheduledProduction;
+import com.stockflow.product.api.CustomerSku;
+import com.stockflow.product.api.CustomerSkus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,7 +30,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -48,10 +57,12 @@ import java.util.UUID;
  * manager) sees only their warehouses (step 47: "Quản lý kho chỉ thấy kho mình").</p>
  *
  * <p>Read live, not from a stored projection: the short batches come from the same count a production order is drawn up
- * from ({@link ProductionOrderService#shortage}), so the screen and the draw-up never disagree. That count is a few
- * statements per order, so it runs only for candidates SQL already narrowed (a batch in the range of days, with an
+ * from ({@link ProductionOrderService#shortages}, counted as {@link ProductionOrderService#shortage} counts one), so
+ * the screen and the draw-up never disagree. That count reads every candidate at once, in a fixed number of statements
+ * (#525), and runs only for candidates SQL already narrowed (a batch in the range of days, with an
  * alert when only those are asked for), the most urgent first, and at most {@code limit} of them; the open production
- * orders are cut at {@code limit} too. {@link Schedule#truncated} says a list was cut, so the screen asks to narrow the
+ * orders are cut at {@code limit} too. Every day shown or filtered on is a batch's window in force (17 BR-28), the one
+ * draw-up takes the need-by day from, not the window signed. {@link Schedule#truncated} says a list was cut, so the screen asks to narrow the
  * filters rather than showing a partial list as whole.</p>
  */
 @Service
@@ -60,20 +71,37 @@ public class ProductionScheduleService {
 
     /** A delay flag on a schedule line. */
     public record Flag(UUID alertId, DelayAlertType type, Instant openedAt) {
+
+        static List<Flag> of(Collection<DelayAlert> alerts) {
+            return alerts.stream().map(a -> new Flag(a.id(), a.type(), a.openedAt())).toList();
+        }
     }
 
-    /** An open production order on the schedule. */
-    public record Entry(ScheduledProduction production, String warehouseCode, List<Flag> alerts) {
+    /** An open production order on the schedule, with its customer's name and code (null when the customer is gone). */
+    public record Entry(ScheduledProduction production, String warehouseCode, String customerName,
+                        String customerCode, List<Flag> alerts) {
     }
 
-    /** What one line of a short batch lacks, in cartons. */
-    public record ShortLine(UUID orderLineId, String sku, int cartons) {
+    /**
+     * What one line of a short batch lacks, in cartons, and how that was counted (17 §4.3 step 6):
+     * {@code cartons == max(0, neededCartons - heldCartons - arrivingCartons)}, what a production order drawn up now
+     * would carry; {@code units} is {@code cartons} in units. The product name and design say what is printed on it
+     * (null for a SKU that is not a customer's own, or a design that is gone).
+     */
+    public record ShortLine(UUID orderLineId, String sku, String productName, String designName, String previewUrl,
+                            Integer unitsPerCarton, int units, int neededCartons, int heldCartons, int arrivingCartons,
+                            int cartons) {
     }
 
-    /** A delivery batch that lacks cartons no open production order brings. */
-    public record ShortBatch(UUID salesOrderId, String orderNumber, UUID customerId, UUID shippingWarehouseId,
-                             String warehouseCode, UUID deliveryBatchId, int seq, LocalDate windowStart,
-                             LocalDate windowEnd, int shortCartons, List<ShortLine> lines, List<Flag> alerts) {
+    /**
+     * A delivery batch that lacks cartons no open production order brings, with what says whose it is: the customer's
+     * name and code, the order's contact and the province it ships to. Its window is the one in force (17 BR-28).
+     */
+    public record ShortBatch(UUID salesOrderId, String orderNumber, UUID customerId, String customerName,
+                             String customerCode, String contactName, String shippingProvince,
+                             UUID shippingWarehouseId, String warehouseCode, UUID deliveryBatchId, int seq,
+                             LocalDate windowStart, LocalDate windowEnd, int shortCartons, List<ShortLine> lines,
+                             List<Flag> alerts, String holdReason) {
     }
 
     /** The schedule: open production orders by need-by day, then the short batches by window; truncated when cut. */
@@ -89,13 +117,20 @@ public class ProductionScheduleService {
     private final ProductionOrderService productionOrders;
     private final WarehouseDirectory warehouses;
     private final DelayAlertService alerts;
+    private final CustomerService customers;
+    private final SkuDesigns designs;
+    private final CustomerSkus customerSkus;
 
     ProductionScheduleService(ProductionScheduleQuery query, ProductionOrderService productionOrders,
-                              WarehouseDirectory warehouses, DelayAlertService alerts) {
+                              WarehouseDirectory warehouses, DelayAlertService alerts, CustomerService customers,
+                              SkuDesigns designs, CustomerSkus customerSkus) {
         this.query = query;
         this.productionOrders = productionOrders;
         this.warehouses = warehouses;
         this.alerts = alerts;
+        this.customers = customers;
+        this.designs = designs;
+        this.customerSkus = customerSkus;
     }
 
     /** {@link #schedule(UUID, UUID, LocalDate, LocalDate, boolean, int)} with the default limit. */
@@ -104,6 +139,9 @@ public class ProductionScheduleService {
     }
 
     /**
+     * Names are read once for the whole answer, whatever its size: one customer-label read, one design read and one
+     * customer-SKU read.
+     *
      * @param limit the most rows each list holds, 1 to {@link #MAX_LIMIT}
      * @throws BusinessException {@code VALIDATION_FAILED} when {@code from} is after {@code to}, or the limit is out of
      *         range
@@ -123,87 +161,153 @@ public class ProductionScheduleService {
         if (truncated) {
             open = new ArrayList<>(open.subList(0, limit));
         }
-        Cut<ShortBatch> cut = shortBatches(warehouseId, from, to, scope, alertsOnly, limit);
-        List<ShortBatch> shortBatches = cut.items();
+        Cut<Counted> cut = shortBatches(warehouseId, from, to, scope, alertsOnly, limit);
         truncated |= cut.truncated();
 
-        Set<UUID> subjects = new LinkedHashSet<>();
-        open.forEach(p -> {
-            subjects.add(p.productionOrderId());
-            subjects.add(p.deliveryBatchId());
-        });
-        shortBatches.forEach(b -> subjects.add(b.deliveryBatchId()));
-        Map<UUID, List<Flag>> flags = new HashMap<>();
-        for (DelayAlert alert : alerts.openOn(subjects)) {
-            flags.computeIfAbsent(alert.subjectId(), id -> new ArrayList<>())
+        Map<UUID, UUID> batchOf = new LinkedHashMap<>();
+        open.forEach(p -> batchOf.put(p.productionOrderId(), p.deliveryBatchId()));
+        Map<UUID, List<DelayAlert>> productionFlags = alerts.flagsOfProductionOrders(batchOf);
+        Map<UUID, List<Flag>> batchFlags = new HashMap<>();
+        for (DelayAlert alert : alerts.openOn(cut.items().stream().map(c -> c.batch().id()).toList())) {
+            batchFlags.computeIfAbsent(alert.subjectId(), id -> new ArrayList<>())
                     .add(new Flag(alert.id(), alert.type(), alert.openedAt()));
         }
+        Set<UUID> customerIds = new HashSet<>();
+        open.forEach(p -> customerIds.add(p.customerId()));
+        cut.items().forEach(c -> customerIds.add(c.order().customerId()));
+        customerIds.remove(null);
+        Map<UUID, CustomerLabel> labels = customerIds.isEmpty() ? Map.of() : customers.labels(customerIds);
+        List<String> skus = cut.items().stream().flatMap(c -> c.order().lines().stream())
+                .map(line -> line.sku().code()).distinct().toList();
+        Map<String, SkuDesign> designOf = skus.isEmpty() ? Map.of() : designs.ofSkus(skus);
+        Map<String, CustomerSku> skuOf = skus.isEmpty() ? Map.of() : customerSkus.findAll(skus);
         Map<UUID, String> codes = new HashMap<>();
 
         List<Entry> entries = new ArrayList<>();
         for (ScheduledProduction production : open) {
-            List<Flag> own = new ArrayList<>(flags.getOrDefault(production.productionOrderId(), List.of()));
-            flags.getOrDefault(production.deliveryBatchId(), List.of()).stream()
-                    .filter(flag -> flag.type() == DelayAlertType.DELIVERY_LATE).forEach(own::add);
+            List<Flag> own = Flag.of(productionFlags.getOrDefault(production.productionOrderId(), List.of()));
             if (!alertsOnly || !own.isEmpty()) {
-                entries.add(new Entry(production, code(codes, production.receivingWarehouseId()), own));
+                CustomerLabel customer = labels.get(production.customerId());
+                entries.add(new Entry(production, code(codes, production.receivingWarehouseId()),
+                        customer == null ? null : customer.name(), customer == null ? null : customer.code(), own));
             }
         }
         List<ShortBatch> batches = new ArrayList<>();
-        for (ShortBatch batch : shortBatches) {
-            List<Flag> own = flags.getOrDefault(batch.deliveryBatchId(), List.of());
+        for (Counted counted : cut.items()) {
+            List<Flag> own = batchFlags.getOrDefault(counted.batch().id(), List.of());
             if (!alertsOnly || !own.isEmpty()) {
-                batches.add(new ShortBatch(batch.salesOrderId(), batch.orderNumber(), batch.customerId(),
-                        batch.shippingWarehouseId(), code(codes, batch.shippingWarehouseId()), batch.deliveryBatchId(),
-                        batch.seq(), batch.windowStart(), batch.windowEnd(), batch.shortCartons(), batch.lines(),
-                        List.copyOf(own)));
+                batches.add(counted.toBatch(labels.get(counted.order().customerId()), designOf, skuOf,
+                        code(codes, counted.order().shippingWarehouseId()), List.copyOf(own)));
             }
         }
         return new Schedule(entries, batches, truncated);
+    }
+
+    /**
+     * Flow audit L5: the Production Coordinator's work row "Cần lập đơn sản xuất" - the short batches of the schedule
+     * ({@link #schedule}, the same rows and order), counted over at most {@link #MAX_LIMIT} of them.
+     *
+     * @param total                     the short batches found ({@code truncated}: there were more)
+     * @param awaitingShippingWarehouse of them, those whose order has no shipping warehouse yet - not drawn up until
+     *                                  Sales choose it (L6)
+     * @param onHold                    of them, those with a shipping warehouse whose order is on hold - followed for
+     *                                  their delays, but not drawn up until the hold is resolved ({@code PRODUCIBLE});
+     *                                  so {@code total - awaitingShippingWarehouse - onHold} is what can be drawn up now
+     * @param items                     the first {@code limit} of them
+     */
+    public record ShortBatchSummary(int total, int awaitingShippingWarehouse, int onHold, boolean truncated,
+                                    List<ShortBatch> items) {
+    }
+
+    /** {@link ShortBatchSummary}, the first {@code limit} rows (1 to {@link #MAX_LIMIT}). */
+    public ShortBatchSummary shortBatchSummary(int limit) {
+        if (limit < 1 || limit > MAX_LIMIT) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "limit must be between 1 and " + MAX_LIMIT);
+        }
+        Schedule all = schedule(null, null, null, null, false, MAX_LIMIT);
+        List<ShortBatch> found = all.shortBatches();
+        int waiting = (int) found.stream().filter(batch -> batch.shippingWarehouseId() == null).count();
+        int held = (int) found.stream()
+                .filter(batch -> batch.shippingWarehouseId() != null && batch.holdReason() != null).count();
+        return new ShortBatchSummary(found.size(), waiting, held, all.truncated(),
+                List.copyOf(found.subList(0, Math.min(limit, found.size()))));
     }
 
     /** At most a limit of rows, and whether there were more. */
     private record Cut<T>(List<T> items, boolean truncated) {
     }
 
+    /** A short batch as counted, before the names of what it lists are read for the whole answer at once. */
+    private record Counted(FollowedOrder followed, Order order, DeliveryBatch batch,
+                           DeliveryBatchRecords.Window window, Map<UUID, ProductionOrderService.LineShortage> lines) {
+
+        int shortCartons() {
+            return lines.values().stream().mapToInt(ProductionOrderService.LineShortage::lacking).sum();
+        }
+
+        ShortBatch toBatch(CustomerLabel customer, Map<String, SkuDesign> designs, Map<String, CustomerSku> skus,
+                           String warehouseCode, List<Flag> alerts) {
+            List<ShortLine> shortLines = order.lines().stream()
+                    .filter(line -> lines.containsKey(line.id()) && lines.get(line.id()).lacking() > 0)
+                    .map(line -> {
+                        ProductionOrderService.LineShortage counted = lines.get(line.id());
+                        String sku = line.sku().code();
+                        SkuDesign design = designs.get(sku);
+                        CustomerSku own = skus.get(sku);
+                        Integer perCarton = line.unitsPerCarton();
+                        return new ShortLine(line.id(), sku, own == null ? null : own.name(),
+                                design == null ? null : design.name(), design == null ? null : design.previewUrl(),
+                                perCarton, perCarton == null ? 0 : counted.lacking() * perCarton, counted.needed(),
+                                counted.held(), counted.arriving(), counted.lacking());
+                    }).toList();
+            OrderAddressSnapshot address = order.shippingAddress();
+            return new ShortBatch(followed.salesOrderId(), followed.orderNumber(), followed.customerId(),
+                    customer == null ? null : customer.name(), customer == null ? null : customer.code(),
+                    order.contactName(), address == null ? null : address.provinceName(),
+                    followed.shippingWarehouseId(), warehouseCode, batch.id(), batch.seq(), window.start(),
+                    window.end(), shortCartons(), shortLines, alerts, holdReason());
+        }
+
+        /**
+         * Live run 03/12, bug 9: the order's hold, when it is on one. Shortages stay followed through a hold (their delay
+         * alerts must not vanish), so the batch shows; but no production order is drawn up for it until the hold is
+         * resolved, and the coordinator has to see why rather than be refused.
+         */
+        String holdReason() {
+            return order.status() == OrderStatus.ON_HOLD && order.holdReason() != null
+                    ? order.holdReason().name() : null;
+        }
+    }
+
     /**
-     * The short batches of the followed orders of a contract in scope, by window (none last), order, number: counted
-     * for at most {@code limit} candidate orders, the most urgent first, and cut at {@code limit} batches.
+     * The short batches of the followed orders of a contract in scope, by window in force (none last), order, number:
+     * counted for at most {@code limit} candidate orders, the most urgent first, and cut at {@code limit} batches.
      */
-    private Cut<ShortBatch> shortBatches(UUID warehouseId, LocalDate from, LocalDate to, Collection<UUID> scope,
-                                         boolean alertsOnly, int limit) {
+    private Cut<Counted> shortBatches(UUID warehouseId, LocalDate from, LocalDate to, Collection<UUID> scope,
+                                      boolean alertsOnly, int limit) {
         List<String> statuses = DelayAlertService.SHORTAGE_FOLLOWED.stream().map(OrderStatus::name).toList();
-        List<ProductionScheduleQuery.FollowedOrder> candidates = query.ordersIn(statuses, warehouseId, scope, from, to,
-                alertsOnly, limit + 1);
+        List<FollowedOrder> candidates = query.ordersIn(statuses, warehouseId, scope, from, to, alertsOnly, limit + 1);
         boolean truncated = candidates.size() > limit;
-        List<ShortBatch> found = new ArrayList<>();
-        for (ProductionScheduleQuery.FollowedOrder followed : candidates.subList(0, Math.min(limit,
-                candidates.size()))) {
-            ProductionOrderService.Shortage shortage = productionOrders.shortage(followed.salesOrderId());
-            if (shortage == null || shortage.lackingByBatch().values().stream()
-                    .noneMatch(lines -> lines.values().stream().anyMatch(c -> c > 0))) {
+        List<FollowedOrder> asked = candidates.subList(0, Math.min(limit, candidates.size()));
+        Map<UUID, ProductionOrderService.Shortage> shortages = productionOrders.shortages(
+                asked.stream().map(FollowedOrder::salesOrderId).toList());
+        List<Counted> found = new ArrayList<>();
+        for (FollowedOrder followed : asked) {
+            ProductionOrderService.Shortage shortage = shortages.get(followed.salesOrderId());
+            if (shortage == null) {
                 continue;
             }
-            Map<UUID, Map<UUID, Integer>> lacking = shortage.lackingByBatch();
-            Order order = shortage.order();
-            Map<UUID, String> skus = new HashMap<>();
-            order.lines().forEach(line -> skus.put(line.id(), line.sku().code()));
             for (DeliveryBatch batch : shortage.schedule()) {
-                Map<UUID, Integer> lines = lacking.getOrDefault(batch.id(), Map.of());
-                int cartons = lines.values().stream().mapToInt(Integer::intValue).sum();
-                if (cartons <= 0 || !within(batch.windowStart(), from, to)) {
-                    continue;
+                Counted counted = new Counted(followed, shortage.order(), batch, shortage.windows().get(batch.id()),
+                        shortage.linesByBatch().getOrDefault(batch.id(), Map.of()));
+                if (counted.shortCartons() > 0 && within(counted.window().start(), from, to)) {
+                    found.add(counted);
                 }
-                List<ShortLine> shortLines = order.lines().stream().map(OrderLine::id)
-                        .filter(id -> lines.getOrDefault(id, 0) > 0)
-                        .map(id -> new ShortLine(id, skus.get(id), lines.get(id))).toList();
-                found.add(new ShortBatch(followed.salesOrderId(), followed.orderNumber(), followed.customerId(),
-                        followed.shippingWarehouseId(), null, batch.id(), batch.seq(), batch.windowStart(),
-                        batch.windowEnd(), cartons, shortLines, List.of()));
             }
         }
-        found.sort(Comparator.comparing(ShortBatch::windowStart, Comparator.nullsLast(Comparator.naturalOrder()))
-                .thenComparing(ShortBatch::orderNumber).thenComparingInt(ShortBatch::seq));
+        found.sort(Comparator.comparing((Counted c) -> c.window().start(),
+                        Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(c -> c.followed().orderNumber()).thenComparingInt(c -> c.batch().seq()));
         if (found.size() > limit) {
             return new Cut<>(List.copyOf(found.subList(0, limit)), true);
         }

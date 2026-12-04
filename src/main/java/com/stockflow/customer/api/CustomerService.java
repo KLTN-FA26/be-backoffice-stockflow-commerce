@@ -34,6 +34,28 @@ public interface CustomerService {
      */
     java.util.Map<UUID, String> fullNames(java.util.Collection<UUID> customerIds);
 
+    /**
+     * The name and code of these customers, in one query: a page of installments, receipts or orders shows whose each
+     * row is without a lookup per row. Unknown ids are absent; null or empty in, empty out.
+     */
+    java.util.Map<UUID, CustomerLabel> labels(java.util.Collection<UUID> customerIds);
+
+    /**
+     * The province of each of these customers' default SHIPPING address (kltn-docs 18: one default per address type),
+     * in one query: a page of the customer list tells same-named customers apart without a call per row. A customer
+     * with no shipping address, and an unknown id, is absent; null or empty in, empty out. The caller decides whether
+     * its user may read addresses ({@code customer-addresses:READ}): this answers for any customer asked about.
+     */
+    java.util.Map<UUID, String> defaultShippingProvinceNames(java.util.Collection<UUID> customerIds);
+
+    /**
+     * A one-line label - "line, ward, province" - of each of these addresses, in one query: a list of quote requests
+     * names the delivery address each asks for without a call per row (flow audit 2026-12-03 §3.3). An address deleted
+     * since, and an unknown id, is absent; null or empty in, empty out. The caller decides who may read it, as for
+     * {@link #defaultShippingProvinceNames}.
+     */
+    java.util.Map<UUID, String> addressLabels(java.util.Collection<UUID> addressIds);
+
     Optional<CustomerSummary> findByUserId(UUID userId);
 
     PageResponse<CustomerSummary> list(ListCustomersQuery query);
@@ -68,6 +90,19 @@ public interface CustomerService {
 
     /** Resolves defaults and returns immutable checkout data without exposing internal entities. */
     CheckoutCustomer resolveCheckout(UUID customerId, UUID shippingAddressId, UUID billingAddressId);
+
+    /**
+     * {@link #resolveCheckout} for an order whose delivery address was agreed on its quote (shipping fee plan
+     * 2026-12-01, VC-8): the shipping address is {@code agreedShipping} as given - never the book's default, so no
+     * default shipping address is needed - and the billing address is the one chosen, else the default BILLING one,
+     * else the agreed shipping address. The customer must be ACTIVE, as for {@link #resolveCheckout}.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code CUSTOMER_NOT_FOUND}; {@code CONFLICT} for a customer
+     *         not ACTIVE; {@code ADDRESS_NOT_FOUND} / {@code VALIDATION_FAILED} for a billing address that is not this
+     *         customer's BILLING address
+     */
+    CheckoutCustomer resolveCheckoutWithShipping(UUID customerId, CheckoutCustomer.CheckoutAddress agreedShipping,
+                                                 UUID billingAddressId);
 
     /**
      * The customer's credit (kltn-docs 18 §3, 15 BR-12): the limit and the days to pay after delivery; no credit when

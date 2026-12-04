@@ -1,10 +1,22 @@
 -- =============================================================================
 -- Adversarial checks + happy paths: print sample rounds and the producer's acceptance (V20261108003100, team plan
 -- 4A-4; kltn-docs 17 §4.3 steps 8-10, §5.3, BR-24; 13 BR-13; 14 BR-18). Needs the demo seed (demo.editor is the
--- coordinator, demo.approver approves). Fixtures as 21_production_orders.sql. Rolled back at the end.
+-- coordinator and sends, V20261213000100). Fixtures as 21_production_orders.sql. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+
+-- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
+-- its customer's QA project, made here once per customer.
+CREATE FUNCTION pg_temp.qa_design_project(p_customer UUID) RETURNS UUID LANGUAGE sql AS $f$
+    INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+    SELECT md5('qa:design-project:' || c.id)::uuid, c.id,
+           COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id LIMIT 1)), 'QA project', 'ACTIVE',
+           NOW()
+      FROM customer.customer c WHERE c.id = p_customer
+    ON CONFLICT (id) DO NOTHING;
+    SELECT md5('qa:design-project:' || p_customer)::uuid;
+$f$;
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN
@@ -38,27 +50,27 @@ END $$;
 -- Fixtures: the first customer's own SKU in cartons of 50; an order of 20 cartons at 2,000 a piece with 10% VAT -
 -- 2,200,000 with tax - whose contract, in two batches of 10 cartons, pays half on signing (due 3 days later) and half
 -- before the second batch is handed over. Signed five days ago.
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qa25:product')::uuid, 'QAPRD', 'QA ly dot', 'qa-prd', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qa25:product')::uuid, 'QAPRD', 'QA ly dot', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa25:blank')::uuid, md5('qa25:product')::uuid, 'QA-PRD-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,
         NOW());
-INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-SELECT md5('qa25:draft')::uuid, c.id, md5('qa25:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb
+INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
+SELECT md5('qa25:draft')::uuid, c.id, md5('qa25:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(c.id)
   FROM customer.customer c ORDER BY c.id LIMIT 1;
 INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
 VALUES (md5('qa25:snap')::uuid, md5('qa25:draft')::uuid, repeat('c', 64), 'https://example.com/c.pdf', NOW(), NOW(),
         '[]'::jsonb);
-INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
-                              created_at, owner_customer_id, design_snapshot_id, source_variant_id)
-SELECT md5('qa25:own')::uuid, md5('qa25:product')::uuid, 'QA-PRD-OWN', 'QA ly in logo', 'ACTIVE', FALSE,
-       'OWNED-SKU:QA-PRD-OWN', 1, 0, NOW(), c.id, md5('qa25:snap')::uuid, md5('qa25:blank')::uuid
+INSERT INTO product.customer_skus (id, product_id, sku, name, status, version, created_at, customer_id,
+                                  design_snapshot_id, variant_id)
+SELECT md5('qa25:own')::uuid, md5('qa25:product')::uuid, 'QA-PRD-OWN', 'QA ly in logo', 'ACTIVE', 0, NOW(),
+       c.id, md5('qa25:snap')::uuid, md5('qa25:blank')::uuid
   FROM customer.customer c ORDER BY c.id LIMIT 1;
-INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor, is_base, default_purchase, active,
-                                       version, created_at, default_shipping)
-SELECT md5('qa25:carton')::uuid, i.id, 'CARTON', 50, FALSE, FALSE, TRUE, 0, NOW(), TRUE
-  FROM inventory.inventory_items i WHERE i.sku = 'QA-PRD-OWN';
+INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor, active,
+                                       version, created_at)
+SELECT md5('qa25:carton')::uuid, i.variant_id, 'CARTON', 50, TRUE, 0, NOW()
+  FROM product.customer_skus i WHERE i.sku = 'QA-PRD-OWN';
 INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount, tax_amount,
                                      currency, placed_at, created_at)
 SELECT md5('qa25:order')::uuid, 'SO-QA-PRD', c.id, gen_random_uuid(), 'DRAFT', 2200000, 200000, 'VND', NOW(), NOW()
@@ -130,12 +142,29 @@ CREATE FUNCTION pg_temp.round(round_id UUID, po_id UUID, round_no INTEGER, reaso
     LANGUAGE sql AS $$
     INSERT INTO ordering.production_order_sample_round (id, production_order_id, round_no, reprint_reason, opened_by,
                                                         opened_at)
-    VALUES (round_id, po_id, round_no, reason, md5('demo:user:editor')::uuid, NOW())
+    VALUES (round_id, po_id, round_no, reason, md5('demo:user:editor')::uuid, NOW());
+    -- D137 (V20270305000100): round 1 shows every SKU of the order, a later one those sent back in the one before.
+    INSERT INTO ordering.production_order_sample_round_line (sample_round_id, production_order_line_id)
+    SELECT round_id, l.id FROM ordering.production_order_line l
+     WHERE l.production_order_id = po_id
+       AND ($3 = 1 OR EXISTS (SELECT 1 FROM ordering.production_order_sample_round_line pl
+                                      JOIN ordering.production_order_sample_round pr ON pr.id = pl.sample_round_id
+                                     WHERE pr.production_order_id = po_id AND pr.round_no = $3 - 1
+                                       AND pl.production_order_line_id = l.id AND pl.result = 'REPRINT_REQUESTED'))
+$$;
+-- The customer's answer to every SKU of a round, before the round's own (D137).
+CREATE FUNCTION pg_temp.answer_skus(round_id UUID, answer TEXT, note TEXT) RETURNS void LANGUAGE sql AS $$
+    UPDATE ordering.production_order_sample_round_line SET result = answer, customer_note = note,
+           answered_by = pg_temp.portal(), answered_at = NOW()
+     WHERE sample_round_id = round_id
 $$;
 CREATE FUNCTION pg_temp.media(round_id UUID, media_key TEXT, media_type TEXT) RETURNS void LANGUAGE sql AS $$
-    INSERT INTO ordering.production_order_sample_media (id, sample_round_id, storage_key, file_name, content_type,
-                                                        size_bytes, uploaded_by, uploaded_at)
-    VALUES (gen_random_uuid(), round_id, media_key, 'sample', media_type, 1000, md5('demo:user:editor')::uuid, NOW())
+    INSERT INTO ordering.production_order_sample_media (id, sample_round_id, production_order_line_id, storage_key,
+                                                        file_name, content_type, size_bytes, uploaded_by, uploaded_at)
+    VALUES (gen_random_uuid(), round_id, (SELECT min(rl.production_order_line_id::text)::uuid
+                                            FROM ordering.production_order_sample_round_line rl
+                                           WHERE rl.sample_round_id = round_id),
+            media_key, 'sample', media_type, 1000, md5('demo:user:editor')::uuid, NOW())
 $$;
 
 -- Two production orders of batch 2, sent: PO1 wants a print sample, PO2's was waived.
@@ -143,10 +172,7 @@ SELECT pg_temp.draft(md5('qa25:po1')::uuid, 'HCM', TRUE, TRUE, NULL, 'PRD-202611
 SELECT pg_temp.line(md5('qa25:po1')::uuid, 10, 'QA-PRD-OWN');
 SELECT pg_temp.draft(md5('qa25:po2')::uuid, 'HCM', TRUE, FALSE, 'a re-run of a tested design', 'PRD-20261109-2502');
 SELECT pg_temp.line(md5('qa25:po2')::uuid, 10, 'QA-PRD-OWN');
-UPDATE ordering.production_order SET status = 'PENDING_APPROVAL', submitted_at = NOW()
- WHERE id IN (md5('qa25:po1')::uuid, md5('qa25:po2')::uuid);
-UPDATE ordering.production_order SET status = 'SENT', approved_by = md5('demo:user:approver')::uuid,
-       approved_at = NOW(), sent_at = NOW()
+UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
  WHERE id IN (md5('qa25:po1')::uuid, md5('qa25:po2')::uuid);
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
@@ -215,6 +241,7 @@ SELECT pg_temp.expect_fail('SR15 in production while no round is approved', $q$
     UPDATE ordering.production_order SET status = 'IN_PRODUCTION', production_started_at = NOW()
      WHERE id = md5('qa25:po1')::uuid $q$);
 SELECT pg_temp.expect_ok('SR16 round 1 sent back by the customer with a note', $q$
+    SELECT pg_temp.answer_skus(md5('qa25:r1')::uuid, 'REPRINT_REQUESTED', 'the logo is smudged');
     UPDATE ordering.production_order_sample_round SET result = 'REPRINT_REQUESTED', answered_by = pg_temp.portal(),
            answered_at = NOW(), customer_note = 'the logo is smudged' WHERE id = md5('qa25:r1')::uuid $q$);
 SELECT pg_temp.expect_fail('SR17 its answer changed', $q$
@@ -251,6 +278,7 @@ SELECT pg_temp.expect_fail('SR23 a round deleted', $q$
 SELECT pg_temp.expect_fail('SR23a a photo deleted', $q$
     DELETE FROM ordering.production_order_sample_media WHERE sample_round_id = md5('qa25:r1')::uuid $q$);
 SELECT pg_temp.expect_ok('SR24 round 2 approved by the customer: mass printing starts', $q$
+    SELECT pg_temp.answer_skus(md5('qa25:r2')::uuid, 'APPROVED', NULL);
     UPDATE ordering.production_order_sample_round SET result = 'APPROVED', answered_by = pg_temp.portal(),
            answered_at = NOW() WHERE id = md5('qa25:r2')::uuid;
     UPDATE ordering.production_order SET status = 'IN_PRODUCTION', production_started_at = NOW()

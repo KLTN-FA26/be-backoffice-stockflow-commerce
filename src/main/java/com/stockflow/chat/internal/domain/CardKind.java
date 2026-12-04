@@ -6,7 +6,10 @@ package com.stockflow.chat.internal.domain;
  * {@code EnumType.STRING}; {@code ck_message_card_kind} holds the same list.
  */
 public enum CardKind {
-    /** A quote request from the customer's design or design project (BR-11). */
+    /**
+     * A quote request on the customer's design project (BR-11). Older cards of a request on a single design keep this
+     * kind, closed: a quote is asked per project only now.
+     */
     QUOTE_REQUEST,
     /** A quote the customer accepts or asks to change on the card (16 §4.3 step 7). */
     QUOTE,
@@ -25,5 +28,14 @@ public enum CardKind {
     /** Where a production order stands (16 §4.5 step 14). */
     PRODUCTION_PROGRESS,
     /** The satisfaction survey sent when a conversation is resolved (16 §4.6 step 18). */
-    CSAT_SURVEY
+    CSAT_SURVEY,
+    /**
+     * A cancellation request of an order and how it was decided (CHAT-HOP-DONG D11.1): shown, never acted on in the
+     * chat - the decision is the order module's (16 BR-03).
+     */
+    CANCELLATION_REQUEST,
+    /** A return request and where it stands, from the request to the refund (D11.2). */
+    RETURN_REQUEST,
+    /** A delivery that failed and what Sales decided: deliver again or cancel the rest (D11.3). */
+    DELIVERY_FAILURE
 }

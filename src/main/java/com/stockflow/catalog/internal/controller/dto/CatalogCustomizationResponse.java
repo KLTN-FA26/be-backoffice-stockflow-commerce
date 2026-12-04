@@ -6,12 +6,17 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * {@code GET /api/v1/catalog/products/{slug}/customization} (the storefront's P2): the shape the design studio parses
+ * {@code GET /api/v1/catalog/variants/{slug}/customization} (the storefront's P2): the shape the design studio parses
  * with its {@code customizationDtoSchema} - every length in millimetres, the model and shapes discriminated by
  * {@code kind} and {@code type}.
  */
 @Schema(description = "The templates a customer may design on, one per ACTIVE variant that has an active template")
-public record CatalogCustomizationResponse(UUID productId, String kind, List<Template> templates) {
+public record CatalogCustomizationResponse(
+        UUID productId, String kind, List<Template> templates,
+        @Schema(description = "The variant page's title: the same value as `title` on GET "
+                + "/api/v1/catalog/variants/{slug} and on the list cards, so the studio needs no second call to name "
+                + "a design")
+        String productTitle) {
 
     /**
      * One variant's active template. {@code hasCartonSpec}: the variant has an active packing unit of more than one
@@ -19,8 +24,8 @@ public record CatalogCustomizationResponse(UUID productId, String kind, List<Tem
      * {@code .glb} and which mesh each print area is drawn on, or null when it has no file - the studio then draws the
      * parametric {@code model}.
      */
-    public record Template(UUID templateId, String code, String name, String sku, int minDpi, String colorMode,
-                           List<String> allowedFileFormats, int maxFileSizeMb, Integer maxColors,
+    public record Template(UUID templateId, String code, String name, String sku, int minDpi, String printColor,
+                           List<String> allowedFileFormats, int maxFileSizeMb,
                            List<String> allowedFontCodes, Model model, List<Area> printAreas, boolean hasCartonSpec,
                            Model3d model3d) {
     }
@@ -38,17 +43,17 @@ public record CatalogCustomizationResponse(UUID productId, String kind, List<Tem
 
     /** The parametric model; only the fields of its {@code kind} are present. */
     public record Model(String kind, Double topDiameterMm, Double bottomDiameterMm, Double heightMm, Double rimMm,
-                        Double seamMm, Double bandTopOffsetMm, Double bandBottomOffsetMm, Double widthMm,
-                        Double gussetMm, Double topFoldMm, String handle, String material) {
+                        Double bandTopOffsetMm, Double bandBottomOffsetMm, Double widthMm, Double gussetMm,
+                        Double topFoldMm, Double bottomMarginMm, String material) {
     }
 
-    /** A print area; its size is the trimmed area's flat bounding box (the bleed lies outside it). */
+    /** A print area; its size is the area's flat bounding box. */
     public record Area(String code, String name, double xMm, double yMm, double widthMm, double heightMm,
-                       double safeMarginMm, double bleedMm, Shape shape, UvMapping uvMapping) {
+                       Shape shape, UvMapping uvMapping) {
     }
 
-    /** {@code rect}, or {@code annular-sector} with its trim radii, sweep and glue flap. */
-    public record Shape(String type, Double innerRadiusMm, Double outerRadiusMm, Double sweepRad, Double seamMm) {
+    /** {@code rect}, or {@code annular-sector} with its radii and sweep. */
+    public record Shape(String type, Double innerRadiusMm, Double outerRadiusMm, Double sweepRad) {
     }
 
     /** The 3D model part the area is wrapped on. */

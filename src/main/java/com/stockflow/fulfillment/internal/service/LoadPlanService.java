@@ -2,6 +2,8 @@ package com.stockflow.fulfillment.internal.service;
 
 import com.stockflow.common.api.FieldError;
 import com.stockflow.common.api.PageResponse;
+import com.stockflow.common.audit.AuditAction;
+import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
@@ -10,8 +12,10 @@ import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.Specs;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
+import com.stockflow.fulfillment.internal.domain.DeliveryKey;
 import com.stockflow.fulfillment.internal.domain.DispatchLoad;
 import com.stockflow.fulfillment.internal.domain.LoadPlan;
+import com.stockflow.fulfillment.internal.domain.LoadPlanPreviewKind;
 import com.stockflow.fulfillment.internal.domain.LoadPlanReleaseReason;
 import com.stockflow.fulfillment.internal.domain.LoadPlanStatus;
 import com.stockflow.fulfillment.internal.domain.LoadStatus;
@@ -36,6 +40,7 @@ import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadUnloadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanPackageJpaEntity;
+import com.stockflow.fulfillment.internal.entity.LoadPlanPreviewJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.VehicleTypeJpaEntity;
@@ -121,6 +126,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
     private final DispatchLoadStore loadStore;
     private final LoadNumbers loadNumbers;
     private final WarehouseService warehouses;
+    private final com.stockflow.identity.api.IdentityService identities;
     private final LoadPlanEstimateComparison estimates;
     private final com.stockflow.fulfillment.internal.repository.PickJpaRepository picks;
     /** What a parcel holds: a carton's pick line or a repack parcel's lines (4C-6). */
@@ -129,12 +135,21 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
     /** A labelled carton takes its SKU's corrected carton spec as it joins a plan (4C-6, 08 edge case). */
     private final CartonMeasures cartonMeasures;
     private final Clock clock;
+    private RidingTogether ridingTogether;
+
+    /** WF-05 redelivery review round 2 N2: setter-injected, so the constructor every test builds is unchanged. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void ridingTogether(RidingTogether ridingTogether) {
+        this.ridingTogether = ridingTogether;
+    }
     private final Duration budget;
     private final Duration wallLimit;
     /** The short read transaction before the search (SCRUM-496, SOLVER-TX). */
     private final TransactionTemplate reads;
     /** The short write transaction after the search. */
     private final TransactionTemplate writes;
+    /** XEP-THU: the trial step of a preview - read-write, because planning refreshes carton specs, but always rolled back. */
+    private final TransactionTemplate trial;
     /** The search. A seam for the tests: they check no transaction is open while it runs. */
     private Function<LoadPlanRequest, LoadPlanResult> solver = new LoadPlanner()::plan;
 
@@ -146,7 +161,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                     ShipmentJpaRepository shipments, ShipmentLocks shipmentLocks,
                     VehicleTypeJpaRepository vehicleTypes, DispatchLoadJpaRepository loads,
                     DispatchLoadStore loadStore, LoadNumbers loadNumbers, WarehouseService warehouses,
-                    LoadPlanEstimateComparison estimates,
+                    com.stockflow.identity.api.IdentityService identities, LoadPlanEstimateComparison estimates,
                     com.stockflow.fulfillment.internal.repository.PickJpaRepository picks,
                     com.stockflow.fulfillment.internal.repository.ParcelContents packageLines,
                     com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository loadMembers,
@@ -157,6 +172,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         this.reads = new TransactionTemplate(transactionManager);
         this.reads.setReadOnly(true);
         this.writes = new TransactionTemplate(transactionManager);
+        this.trial = new TransactionTemplate(transactionManager);
         this.plans = plans;
         this.members = members;
         this.planVehicles = planVehicles;
@@ -171,6 +187,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         this.loadStore = loadStore;
         this.loadNumbers = loadNumbers;
         this.warehouses = warehouses;
+        this.identities = identities;
         this.estimates = estimates;
         this.picks = picks;
         this.packageLines = packageLines;
@@ -180,6 +197,25 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         this.budget = budget;
         this.wallLimit = wallLimit == null ? LoadPlanRequest.DEFAULT_WALL_LIMIT : wallLimit;
     }
+
+    /**
+     * VC-13: the consolidation switch, read when a plan is created. Setter-injected, as {@link #ridingTogether}, so the
+     * constructor every test builds is unchanged; never optional in the application.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    void consolidationSettings(ConsolidationSettings consolidationSettings) {
+        this.consolidationSettings = consolidationSettings;
+    }
+
+    private ConsolidationSettings consolidationSettings;
+
+    /** XEP-THU: the stored previews, setter-injected as the two above so the constructor every test builds is unchanged. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void previewStore(LoadPlanPreviewStore previewStore) {
+        this.previewStore = previewStore;
+    }
+
+    private LoadPlanPreviewStore previewStore;
 
     /** For the tests: the search to run in place of the planner. */
     void solveWith(Function<LoadPlanRequest, LoadPlanResult> search) {
@@ -205,6 +241,9 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         Set<UUID> heldElsewhere = heldElsewhereOrAwaitingUnload(sealed, loadPlanId);
         Map<UUID, LoadPlanParcels.Parcel> described = parcels.describe(sealed);
         Map<UUID, OrderSummary> orders = parcels.ordersOf(waiting);
+        Map<UUID, String> customerNames = parcels.customerNamesOf(orders.values());
+        Map<UUID, List<UUID>> together = ridingTogether == null ? Map.of() : ridingTogether.partnersOf(waiting);
+        DeliveryKey planKey = loadPlanId == null ? null : singleKeyOf(loadPlanId);
         List<CandidateShipment> out = new ArrayList<>();
         for (ShipmentJpaEntity s : waiting) {
             List<LoadPlanParcels.Parcel> mine = described.values().stream()
@@ -223,12 +262,58 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                 }
             }
             OrderSummary order = orders.get(s.getOrderId());
+            DeliveryKey key = deliveryKey(order);
+            if (planKey != null && !planKey.equals(key)) {
+                continue;   // VC-13: the plan was created with consolidation off and holds another key's goods
+            }
+            OrderSummary.AddressSummary address = order == null ? null : order.shippingAddress();
             out.add(new CandidateShipment(s.getId(), s.getCode(), s.getOrderId(),
                     order == null ? null : order.orderNumber(), allowsPartial(order), s.getReadyAt(), free.size(),
                     mine.size() - free.size(), weight, volume,
-                    free.stream().map(p -> parcelView(p, null, null)).toList(), LoadPlan.SOURCE_ORDER));
+                    free.stream().map(p -> parcelView(p, null, null)).toList(), LoadPlan.SOURCE_ORDER,
+                    order == null ? null : customerNames.get(order.customerId()),
+                    address == null ? null : address.provinceName(),
+                    together.getOrDefault(s.getId(), List.of()), order == null ? null : order.customerId(),
+                    key == null ? null : key.value(), address == null ? null
+                            : DeliveryKey.addressLine(address.line1(), address.line2(), address.wardName(),
+                            address.provinceName())));
         }
         return out;
+    }
+
+    /**
+     * VC-13: the one delivery key a plan created with consolidation off holds, or null - for a plan that may combine
+     * keys, holds no shipment yet, or is not the caller's (the candidates are then unfiltered, as without a plan).
+     */
+    private DeliveryKey singleKeyOf(UUID loadPlanId) {
+        LoadPlanJpaEntity header = plans.findById(loadPlanId).orElse(null);
+        if (header == null || header.isConsolidationAllowed() || !WarehouseScope.restriction()
+                .map(allowed -> allowed.ids().contains(header.getWarehouseId())).orElse(true)) {
+            return null;
+        }
+        Set<UUID> held = members.findByLoadPlanIdOrderByAddedAtAscIdAsc(loadPlanId).stream()
+                .filter(LoadPlanPackageJpaEntity::isActive).map(LoadPlanPackageJpaEntity::getShipmentId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (held.isEmpty()) {
+            return null;
+        }
+        List<ShipmentJpaEntity> rows = shipments.findAllById(held);
+        Map<UUID, OrderSummary> orders = parcels.ordersOf(rows);
+        return rows.stream().findFirst().map(s -> deliveryKey(orders.get(s.getOrderId()))).orElse(null);
+    }
+
+    /**
+     * VC-13, O-15: the customer and the shipping address snapshot of the order the shipment is of - the order's own,
+     * which every shipment of it shares. Null for an order not found; an order with no address still has a key (its
+     * customer alone).
+     */
+    static DeliveryKey deliveryKey(OrderSummary order) {
+        if (order == null) {
+            return null;
+        }
+        OrderSummary.AddressSummary a = order.shippingAddress();
+        return a == null ? DeliveryKey.of(order.customerId(), null, null, null, null)
+                : DeliveryKey.of(order.customerId(), a.wardCode(), a.provinceCode(), a.line1(), a.line2());
     }
 
     /**
@@ -303,13 +388,20 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                 .orElseThrow(() -> new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND));
         String sourceType = source(request.sourceType());
         Instant now = clock.instant();
+        // VC-13: the switch as it stands now, kept on the plan for its life (a later switch moves nothing planned).
         LoadPlan plan = LoadPlan.draft(Identifiers.newId(), numbers.next(LocalDate.ofInstant(now, BUSINESS_ZONE)),
-                request.requestId(), request.warehouseId(), mode(request.selectionMode()), request.note(), sourceType);
+                request.requestId(), request.warehouseId(), mode(request.selectionMode()), request.note(), sourceType,
+                consolidationSettings.allowed());
         boolean withInputs = request.shipmentIds() != null && !request.shipmentIds().isEmpty()
                 || request.vehicleTypeIds() != null && !request.vehicleTypeIds().isEmpty();
         if (withInputs) {
             lockPicksOf(request.shipmentIds());
-            applyInputs(plan, request.shipmentIds(), request.vehicleTypeIds(), null, actor.userId(), now);
+            applyInputs(plan, request.shipmentIds(), request.vehicleTypeIds(), null, request.fillOrderLineIds(),
+                    actor.userId(), now);
+        } else if (request.fillOrderLineIds() != null && !request.fillOrderLineIds().isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Filler cargo is chosen among the plan's shipments",
+                    List.of(new FieldError("fillOrderLineIds", "needs the shipments they belong to",
+                            "LOAD_PLAN_FILL_LINE_UNKNOWN")));
         }
         LoadPlanJpaEntity header = claim(() -> store.insert(plan, now));
         log.info("Load plan {} created at warehouse {}: {} package(s)", plan.code(), plan.warehouseId(),
@@ -335,8 +427,11 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
             filters.add(Specs.contains("code", search.trim()));
         }
         var found = plans.findAll(Specification.allOf(filters),
-                Pages.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt", "id")));
+                Pages.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst()));
+        Map<UUID, com.stockflow.warehouse.api.WarehouseView> warehouseById = warehouses.findWarehouses(
+                found.getContent().stream().map(LoadPlanJpaEntity::getWarehouseId).collect(Collectors.toSet()));
         return Pages.toResponse(found, header -> {
+            var warehouse = warehouseById.get(header.getWarehouseId());
             List<LoadPlanPackageJpaEntity> held = members.findByLoadPlanIdOrderByAddedAtAscIdAsc(header.getId())
                     .stream().filter(LoadPlanPackageJpaEntity::isActive).toList();
             long shipmentCount = held.stream().map(LoadPlanPackageJpaEntity::getShipmentId).distinct().count();
@@ -346,7 +441,8 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
             return new PlanRow(header.getId(), header.getCode(), header.getWarehouseId(), header.getStatus().name(),
                     header.getSelectionMode().name(), (int) shipmentCount, held.size(), (int) vehicleCount,
                     (int) unplaced, header.getCreatedAt(), header.getCalculatedAt(), header.getConfirmedAt(),
-                    header.getVersion(), header.getSourceType());
+                    header.getVersion(), header.getSourceType(), warehouse == null ? null : warehouse.prefix(),
+                    warehouse == null ? null : warehouse.name());
         });
     }
 
@@ -363,7 +459,21 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         LoadPlanJpaEntity header = lock(loadPlanId, inputs.expectedVersion());
         LoadPlan plan = store.load(header);
         Instant now = clock.instant();
-        applyInputs(plan, inputs.shipmentIds(), inputs.vehicleTypeIds(), inputs.selectionMode(), actor.userId(), now);
+        applyInputs(plan, inputs.shipmentIds(), inputs.vehicleTypeIds(), inputs.selectionMode(),
+                inputs.fillOrderLineIds(), actor.userId(), now);
+        return saved(plan, header, now);
+    }
+
+    @Override
+    public PlanDetail removeShipment(UUID loadPlanId, UUID shipmentId, Long expectedVersion, CurrentUser actor) {
+        LoadPlanJpaEntity header = lock(loadPlanId, expectedVersion);
+        LoadPlan plan = store.load(header);
+        Instant now = clock.instant();
+        Set<UUID> released = plan.removeShipment(shipmentId, now);
+        plan.refreshUsage(cartons(parcels.of(plan.placedPackageIds())));
+        log.info("Load plan {}: shipment {} taken out ({} package(s)); vehicle(s) {} to recalculate", plan.code(),
+                shipmentId, released.size(), plan.activeVehicles().stream().filter(LoadPlan.Vehicle::needsRecalculation)
+                        .map(LoadPlan.Vehicle::seq).toList());
         return saved(plan, header, now);
     }
 
@@ -381,9 +491,14 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                 .forEach(orderId -> picks.lockAllByOrderId(orderId));
     }
 
-    /** Whole shipments (LP-5) of this warehouse's full truckloads waiting for dispatch, with their free parcels. */
+    /**
+     * Whole shipments (LP-5) of this warehouse's full truckloads waiting for dispatch, with their free parcels; the
+     * filler cargo, ticked by order line (RTM-LPGROUP; null keeps the plan's), is every parcel of those lines. A plan
+     * created with consolidation off takes one delivery key only (VC-13, {@link LoadPlan#requireOneDeliveryKey}),
+     * checked under the shipments' locks before any parcel is claimed.
+     */
     private void applyInputs(LoadPlan plan, List<UUID> shipmentIds, List<UUID> typeIds, String selectionMode,
-                             UUID by, Instant at) {
+                             List<UUID> fillOrderLineIds, UUID by, Instant at) {
         Set<UUID> wanted = new LinkedHashSet<>(shipmentIds == null ? List.of() : shipmentIds);
         Map<UUID, ShipmentJpaEntity> rows = shipmentLocks.lock(wanted).stream()
                 .collect(Collectors.toMap(ShipmentJpaEntity::getId, Function.identity()));
@@ -391,7 +506,10 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         List<PackageJpaEntity> taken = new ArrayList<>();
         for (UUID id : wanted) {
             ShipmentJpaEntity s = rows.get(id);
-            if (s == null) {
+            // BR-SEC-002: a shipment of a warehouse the caller is not assigned to is answered as unknown, before its
+            // code or status is named by a refusal below.
+            if (s == null || !WarehouseScope.restriction()
+                    .map(allowed -> allowed.ids().contains(s.getWarehouseId())).orElse(true)) {
                 throw new BusinessException(ErrorCode.SHIPMENT_NOT_FOUND, "No shipment " + id);
             }
             if (s.getStatus() != ShipmentStatus.READY_TO_DISPATCH) {
@@ -425,13 +543,50 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
             free.forEach(p -> chosen.put(p.getId(), id));
             taken.addAll(free);
         }
+        if (!plan.consolidationAllowed()) {
+            Map<UUID, OrderSummary> orders = parcels.ordersOf(wanted.stream().map(rows::get).toList());
+            Map<UUID, DeliveryKey> keys = new LinkedHashMap<>();
+            wanted.forEach(id -> keys.put(id, Objects.requireNonNullElseGet(
+                    deliveryKey(orders.get(rows.get(id).getOrderId())),
+                    () -> new DeliveryKey("order:" + rows.get(id).getOrderId()))));
+            plan.requireOneDeliveryKey(keys);
+        }
         // 08 edge case: a carton spec corrected after the check applies when the vehicle is planned. Under the tasks'
         // and shipments' locks, before the plan holds the cartons (from then tg_package_in_load_plan freezes them).
         cartonMeasures.refreshForPlanning(taken);
-        LoadPlanParcels.requireMeasured(parcels.describe(taken).values());
+        Map<UUID, LoadPlanParcels.Parcel> described = parcels.describe(taken);
+        LoadPlanParcels.requireMeasured(described.values());
         List<UUID> types = typeIds == null ? plan.vehicleTypeIds() : typeIds;
         requireUsableTypes(types);
-        plan.setInputs(chosen, types, selectionMode == null ? null : mode(selectionMode), by, at);
+        plan.setInputs(chosen, types, selectionMode == null ? null : mode(selectionMode),
+                fillPackages(fillOrderLineIds, described.values()), by, at);
+    }
+
+    /**
+     * The parcels of the order lines ticked as filler (null: none ticked now, the plan keeps its own). A line no parcel
+     * of the plan holds is refused: the dispatcher ticks among the plan's own cargo.
+     */
+    private static Set<UUID> fillPackages(List<UUID> fillOrderLineIds, Collection<LoadPlanParcels.Parcel> parcels) {
+        if (fillOrderLineIds == null) {
+            return null;
+        }
+        Set<UUID> wanted = new LinkedHashSet<>(fillOrderLineIds);
+        Set<UUID> out = new LinkedHashSet<>();
+        Set<UUID> seen = new HashSet<>();
+        for (LoadPlanParcels.Parcel p : parcels) {
+            if (p.orderLineId() != null && wanted.contains(p.orderLineId())) {
+                out.add(p.packageId());
+                seen.add(p.orderLineId());
+            }
+        }
+        List<FieldError> problems = wanted.stream().filter(id -> !seen.contains(id))
+                .map(id -> new FieldError(id.toString(), "no package of the plan holds this order line",
+                        "LOAD_PLAN_FILL_LINE_UNKNOWN")).toList();
+        if (!problems.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Filler cargo is ticked among the plan's order "
+                    + "lines", problems);
+        }
+        return out;
     }
 
     private List<VehicleTypeJpaEntity> requireUsableTypes(Collection<UUID> typeIds) {
@@ -455,9 +610,12 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
 
     // ------------------------------------------------------------------ calculation (09 §4.2 step 2)
 
-    /** What the read step hands the search, and the write step needs after it. */
+    /**
+     * What the read step hands the search, and the write step needs after it. {@code held}: the plan's parcels as the
+     * read step described them - what a preview shows (sizes, labels), exactly as the search saw them.
+     */
     private record Calculation(LoadPlanRequest request, Map<UUID, VehicleSpec> specs,
-                               Map<UUID, CargoPackage> cartons) { }
+                               Map<UUID, CargoPackage> cartons, Map<UUID, LoadPlanParcels.Parcel> held) { }
 
     /**
      * SCRUM-496, SOLVER-TX: the search runs with no transaction, so it holds no row lock and no connection for the
@@ -487,11 +645,20 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
     private Calculation calculationInputs(UUID loadPlanId, Long expectedVersion) {
         LoadPlanJpaEntity header = read(loadPlanId);
         requireVersion(header, expectedVersion);
-        LoadPlan plan = store.load(header);
+        return calculationOf(store.load(header));
+    }
+
+    /** The calculation's status check, shared by the direct path and the preview (XEP-THU). */
+    private static void requireCalculable(LoadPlan plan) {
         if (plan.status() != LoadPlanStatus.DRAFT && plan.status() != LoadPlanStatus.PLANNED) {
             throw new BusinessException(ErrorCode.INVALID_LOAD_PLAN_TRANSITION,
                     "Load plan %s is %s and cannot be calculated".formatted(plan.code(), plan.status()));
         }
+    }
+
+    /** The search's request for the plan as it is: what {@link #calculate} and a whole-plan preview both solve. */
+    private Calculation calculationOf(LoadPlan plan) {
+        requireCalculable(plan);
         if (plan.activePackageIds().isEmpty() || plan.vehicleTypeIds().isEmpty()) {
             throw new BusinessException(ErrorCode.LOAD_PLAN_EMPTY,
                     "Load plan %s needs at least one shipment and one vehicle type".formatted(plan.code()));
@@ -503,9 +670,13 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
             specs.put(t.getId(), spec(t));
         }
         Map<UUID, CargoPackage> cartons = cartons(held);
-        LoadPlanRequest request = new LoadPlanRequest(List.copyOf(cartons.values()), List.copyOf(specs.values()),
+        // 09 §3: the main / filler split is read by PRIORITY_FILL only (the plan has no filler under another mode).
+        Set<UUID> fill = plan.fillPackageIds();
+        List<CargoPackage> offered = cartons.values().stream()
+                .map(c -> fill.contains(UUID.fromString(c.ref())) ? c.asFill() : c).toList();
+        LoadPlanRequest request = new LoadPlanRequest(offered, List.copyOf(specs.values()),
                 plan.mode(), List.of(), KitDistribution.AUTO, false, null, 0L, budget, wallLimit);
-        return new Calculation(request, specs, cartons);
+        return new Calculation(request, specs, cartons, held);
     }
 
     /** As {@link #calculate}: read, search with no transaction, write after the version check. */
@@ -529,7 +700,11 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
     private Calculation vehicleInputs(UUID loadPlanId, int seq, Long expectedVersion, List<UUID> addPackageIds) {
         LoadPlanJpaEntity header = read(loadPlanId);
         requireVersion(header, expectedVersion);
-        LoadPlan plan = store.load(header);
+        return vehicleOf(store.load(header), seq, addPackageIds);
+    }
+
+    /** The search's request for one vehicle of the plan as it is: what {@link #recalculateVehicle} and its preview solve. */
+    private Calculation vehicleOf(LoadPlan plan, int seq, List<UUID> addPackageIds) {
         if (plan.status() != LoadPlanStatus.PLANNED) {
             throw new BusinessException(ErrorCode.INVALID_LOAD_PLAN_TRANSITION,
                     "Load plan %s is %s; only a PLANNED plan recalculates a vehicle".formatted(plan.code(),
@@ -555,7 +730,253 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         List<CargoPackage> offered = given.stream().map(cartons::get).toList();
         LoadPlanRequest request = new LoadPlanRequest(offered, List.of(vehicle.spec()), SelectionMode.SINGLE_TYPE,
                 List.of(), KitDistribution.AUTO, false, null, 0L, budget, wallLimit);
-        return new Calculation(request, Map.of(), cartons);
+        return new Calculation(request, Map.of(), cartons, all);
+    }
+
+    // ------------------------------------------------------------------ previews: "tính thử rồi mới lưu" (XEP-THU)
+
+    /**
+     * What a preview's first step hands on: the search's request, and the plan exactly as that step left it - with the
+     * new inputs applied, for a preview with inputs - which the write step copies and applies the answer to.
+     */
+    private record PreviewBasis(Calculation calculation, LoadPlan.Snapshot snapshot) { }
+
+    /**
+     * XEP-THU: as {@link #calculate} - a first step, the search with no transaction, a short write step - but the answer
+     * is stored as a preview and the plan is not written: no {@code store.save}, no row lock on the plan, so its version,
+     * vehicles, members and carton measures are exactly as they were.
+     *
+     * <p>The first step is read-write and always rolled back: with inputs it runs the very checks and writes of
+     * {@link #applyInputs} (the carton specs corrected for planning are flushed there), and rolling back takes them
+     * away - nothing is claimed, nothing is re-measured. The write step checks the version again (a change made during
+     * the search is 409 {@code OPTIMISTIC_LOCK}, nothing stored), applies the answer to a copy of the plan the first
+     * step left, and keeps it with the version it was calculated on. A preview with inputs is acceptable only while
+     * the plan stays at that version, so nothing it shows can have gone out of date unnoticed.</p>
+     */
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Preview previewCalculation(UUID loadPlanId, Long expectedVersion, Inputs inputsOrNull, CurrentUser actor) {
+        PreviewBasis basis = trial.execute(status -> {
+            status.setRollbackOnly();
+            return planPreviewBasis(loadPlanId, expectedVersion, inputsOrNull, actor);
+        });
+        Calculation in = basis.calculation();
+        LoadPlanResult result = solver.apply(in.request());
+        LoadPlanPreviewKind kind = inputsOrNull == null ? LoadPlanPreviewKind.PLAN : LoadPlanPreviewKind.PLAN_WITH_INPUTS;
+        return writes.execute(status -> {
+            LoadPlanJpaEntity header = read(loadPlanId);
+            requireVersion(header, expectedVersion);
+            Instant now = clock.instant();
+            LoadPlan copy = LoadPlan.restore(basis.snapshot());
+            copy.applyCalculation(result, in.specs(), Identifiers::newId, actor.userId(), now, in.cartons());
+            LoadPlanPreviewStore.StoredInputs storedInputs = inputsOrNull == null ? null
+                    : new LoadPlanPreviewStore.StoredInputs(inputsOrNull.shipmentIds(), inputsOrNull.vehicleTypeIds(),
+                            inputsOrNull.selectionMode(), inputsOrNull.fillOrderLineIds());
+            LoadPlanPreviewJpaEntity row = previewStore.replace(Identifiers.newId(), loadPlanId, kind, null,
+                    header.getVersion(), storedInputs,
+                    new LoadPlanPreviewStore.StoredPreview(result, in.specs(), null, null), actor.userId(), now);
+            log.info("Load plan {} preview {} ({}) calculated on version {}: {} vehicle(s), {} placed, {} unplaced in "
+                    + "{} ms{}", copy.code(), row.getId(), kind, header.getVersion(), result.vehicles().size(),
+                    result.placedCount(), result.unplaced().size(), result.meta().elapsedMillis(),
+                    result.meta().budgetExhausted() ? " (budget exhausted)" : "");
+            return preview(row, header, copy, in.held(), meta(result.meta()));
+        });
+    }
+
+    /** The first step of a whole-plan preview: the checks of {@link #calculationInputs}, the inputs applied when given. */
+    private PreviewBasis planPreviewBasis(UUID loadPlanId, Long expectedVersion, Inputs inputs, CurrentUser actor) {
+        LoadPlanJpaEntity header = read(loadPlanId);
+        requireVersion(header, expectedVersion);
+        LoadPlan plan = store.load(header);
+        requireCalculable(plan);
+        if (inputs != null) {
+            // The order of setInputs: the orders' tasks first. The plan's own row is never locked here.
+            lockPicksOf(inputs.shipmentIds());
+            applyInputs(plan, inputs.shipmentIds(), inputs.vehicleTypeIds(), inputs.selectionMode(),
+                    inputs.fillOrderLineIds(), actor.userId(), clock.instant());
+        }
+        return new PreviewBasis(calculationOf(plan), plan.snapshot());
+    }
+
+    /** XEP-THU: as {@link #recalculateVehicle}, shown and not stored; the plan and layouts are the whole plan's. */
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Preview previewVehicle(UUID loadPlanId, int seq, Long expectedVersion, List<UUID> addPackageIds,
+                                  CurrentUser actor) {
+        PreviewBasis basis = reads.execute(status -> {
+            LoadPlanJpaEntity header = read(loadPlanId);
+            requireVersion(header, expectedVersion);
+            LoadPlan plan = store.load(header);
+            return new PreviewBasis(vehicleOf(plan, seq, addPackageIds), plan.snapshot());
+        });
+        Calculation in = basis.calculation();
+        LoadPlanResult result = solver.apply(in.request());
+        return writes.execute(status -> {
+            LoadPlanJpaEntity header = read(loadPlanId);
+            requireVersion(header, expectedVersion);
+            Instant now = clock.instant();
+            LoadPlan copy = LoadPlan.restore(basis.snapshot());
+            copy.applyVehicleRecalculation(seq, result, in.cartons(), now);
+            List<UUID> given = in.request().cartons().stream().map(c -> UUID.fromString(c.ref())).toList();
+            List<UUID> added = addPackageIds == null ? List.of() : List.copyOf(new LinkedHashSet<>(addPackageIds));
+            LoadPlanPreviewJpaEntity row = previewStore.replace(Identifiers.newId(), loadPlanId,
+                    LoadPlanPreviewKind.VEHICLE, seq, header.getVersion(), null,
+                    new LoadPlanPreviewStore.StoredPreview(result, null, given, added), actor.userId(), now);
+            log.info("Load plan {} preview {} (VEHICLE {}) calculated on version {}: {} placed, {} unplaced", copy.code(),
+                    row.getId(), seq, header.getVersion(), result.placedCount(), result.unplaced().size());
+            return preview(row, header, copy, in.held(), header.getSolverMeta());
+        });
+    }
+
+    /**
+     * The preview as the caller sees it: {@code copy} is the plan as it would be saved, shown at the version it was
+     * calculated on, with every vehicle drawn from the parcels as the search saw them. The header is only read.
+     */
+    private Preview preview(LoadPlanPreviewJpaEntity row, LoadPlanJpaEntity header, LoadPlan copy,
+                            Map<UUID, LoadPlanParcels.Parcel> held, Map<String, Object> solverMeta) {
+        PlanDetail shown = detail(header, copy, held, solverMeta);
+        List<Layout> layouts = copy.activeVehicles().stream().map(v -> layoutOf(v, held)).toList();
+        return new Preview(row.getId(), row.getKind().name(), row.getVehicleSeq(), row.getBaseVersion(),
+                row.getExpiresAt(), shown, layouts);
+    }
+
+    /**
+     * XEP-THU: applies the stored answer through the methods the direct path uses, in one write transaction, in this
+     * order: the preview (404 if it is not the caller's, this plan's or live); for a preview with inputs the orders'
+     * tasks, as {@link #setInputs} locks them, before the plan's row; the plan's row and the version the dispatcher
+     * saw (409 {@code OPTIMISTIC_LOCK}), which must also be the version the preview was calculated on (409
+     * {@code LOAD_PLAN_PREVIEW_STALE}); the inputs applied for real, claiming the parcels (a race ends in
+     * {@link #claim}'s 409); the stored answer checked against the plan as it is now ({@link #requireStillFits}); the
+     * answer applied; the preview deleted; the plan saved. Every change to a plan moves its version, so a plan at the
+     * version of the preview is the plan that was calculated: the checks after it are a second line, not the first.
+     */
+    @Override
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "load-plan", resourceId = "#loadPlanId",
+            details = "{previewId: #previewId, kind: #result?.kind(), vehicleSeq: #result?.vehicleSeq(), "
+                    + "vehicles: #result?.plan()?.vehicles()?.size(), unplaced: #result?.plan()?.unplacedCount()}")
+    public AcceptedPreview acceptPreview(UUID loadPlanId, UUID previewId, Long expectedVersion, CurrentUser actor) {
+        Instant now = clock.instant();
+        LoadPlanPreviewJpaEntity row = previewStore.find(previewId)
+                .filter(p -> p.getLoadPlanId().equals(loadPlanId) && p.getCreatedBy().equals(actor.userId())
+                        && p.getExpiresAt().isAfter(now))
+                .orElseThrow(() -> new BusinessException(ErrorCode.LOAD_PLAN_PREVIEW_NOT_FOUND));
+        LoadPlanPreviewStore.StoredInputs inputs = previewStore.inputsOf(row);
+        if (inputs != null) {
+            lockPicksOf(inputs.shipmentIds());
+        }
+        LoadPlanJpaEntity header = lock(loadPlanId, expectedVersion);
+        if (row.getBaseVersion() != header.getVersion()) {
+            throw stalePreview("it was calculated on version %d and the plan is at %d".formatted(row.getBaseVersion(),
+                    header.getVersion()));
+        }
+        LoadPlan plan = store.load(header);
+        if (inputs != null) {
+            applyInputs(plan, inputs.shipmentIds(), inputs.vehicleTypeIds(), inputs.selectionMode(),
+                    inputs.fillOrderLineIds(), actor.userId(), now);
+        }
+        Map<UUID, LoadPlanParcels.Parcel> held = parcels.of(plan.activePackageIds());
+        LoadPlanParcels.requireMeasured(held.values());
+        Map<UUID, CargoPackage> cartons = cartons(held);
+        LoadPlanPreviewStore.StoredPreview stored = previewStore.resultOf(row);
+        LoadPlanResult result = stored.result();
+        requireStillFits(row, stored, plan, cartons);
+        if (row.getKind() == LoadPlanPreviewKind.VEHICLE) {
+            plan.applyVehicleRecalculation(row.getVehicleSeq(), result, cartons, now);
+        } else {
+            plan.applyCalculation(result, stored.specs(), Identifiers::newId, actor.userId(), now, cartons);
+            header.setSolverMeta(meta(result.meta()));
+        }
+        previewStore.remove(row);
+        PlanDetail saved = saved(plan, header, now);
+        log.info("Load plan {} preview {} ({}) accepted: {} vehicle(s), {} placed, {} unplaced", plan.code(), previewId,
+                row.getKind(), saved.vehicles().size(), saved.placedCount(), saved.unplacedCount());
+        return new AcceptedPreview(saved, row.getKind().name(), row.getVehicleSeq());
+    }
+
+    /**
+     * The stored answer still describes this plan: it names every parcel the plan holds exactly once and no other;
+     * the vehicle types it was solved for are still usable; and every vehicle it lays out passes the loading rules with
+     * the cartons as they are now (BR-10) - a carton offered to the plan after the preview whose spec was corrected
+     * meanwhile no longer fits where it was drawn. A vehicle preview must find its vehicle still carrying the parcels
+     * the solver was given, less those taken from the tray, which must still be there. Anything else is 409
+     * {@code LOAD_PLAN_PREVIEW_STALE}.
+     */
+    private void requireStillFits(LoadPlanPreviewJpaEntity row, LoadPlanPreviewStore.StoredPreview stored,
+                                  LoadPlan plan, Map<UUID, CargoPackage> cartons) {
+        LoadPlanResult result = stored.result();
+        Set<UUID> answered = new LinkedHashSet<>();
+        int answers = 0;
+        for (PlannedVehicle pv : result.vehicles()) {
+            for (Placement p : pv.placements()) {
+                answered.add(UUID.fromString(p.ref()));
+                answers++;
+            }
+        }
+        for (var u : result.unplaced()) {
+            answered.add(UUID.fromString(u.ref()));
+            answers++;
+        }
+        if (answers != answered.size()) {
+            throw stalePreview("a parcel is named twice");
+        }
+        if (row.getKind() == LoadPlanPreviewKind.VEHICLE) {
+            LoadPlan.Vehicle vehicle = plan.activeVehicles().stream().filter(v -> v.seq() == row.getVehicleSeq())
+                    .findFirst().orElseThrow(() -> stalePreview("vehicle %d is no longer in the plan"
+                            .formatted(row.getVehicleSeq())));
+            Set<UUID> added = new LinkedHashSet<>(stored.addPackageIds() == null ? List.of() : stored.addPackageIds());
+            Set<UUID> expected = new LinkedHashSet<>();
+            vehicle.placements().forEach(p -> expected.add(p.packageId()));
+            expected.addAll(added);
+            if (!expected.equals(new HashSet<>(stored.given() == null ? List.of() : stored.given()))
+                    || !plan.unplacedPackageIds().containsAll(added) || !expected.equals(answered)
+                    || result.vehicles().size() > 1) {
+                throw stalePreview("vehicle %d no longer holds what it was solved with".formatted(vehicle.seq()));
+            }
+            requireFits(vehicle.spec(), result.vehicles().stream().flatMap(v -> v.placements().stream()).toList(),
+                    cartons);
+            return;
+        }
+        if (!answered.equals(plan.activePackageIds())) {
+            throw stalePreview("the plan's parcels are not the ones it was calculated for");
+        }
+        requireUsableTypes(stored.specs().keySet());
+        for (PlannedVehicle pv : result.vehicles()) {
+            VehicleSpec spec = stored.specs().get(pv.vehicleTypeId());
+            if (spec == null) {
+                throw stalePreview("vehicle type %s is not among those it was calculated for".formatted(pv.vehicleCode()));
+            }
+            requireFits(spec, pv.placements(), cartons);
+        }
+    }
+
+    private static void requireFits(VehicleSpec spec, List<Placement> placements, Map<UUID, CargoPackage> cartons) {
+        List<PlacementValidator.Item> items = new ArrayList<>();
+        for (Placement p : placements) {
+            CargoPackage c = cartons.get(UUID.fromString(p.ref()));
+            if (c == null) {
+                throw stalePreview("parcel %s has no sizes now".formatted(p.ref()));
+            }
+            items.add(new PlacementValidator.Item(c, p.x(), p.y(), p.z(), p.w(), p.h(), p.d()));
+        }
+        if (!PlacementValidator.validate(spec, items).isEmpty()) {
+            throw stalePreview("a vehicle %s layout breaks a loading rule with the parcels as they are now"
+                    .formatted(spec.code()));
+        }
+    }
+
+    private static BusinessException stalePreview(String why) {
+        return new BusinessException(ErrorCode.LOAD_PLAN_PREVIEW_STALE, "The preview no longer describes the plan: " + why);
+    }
+
+    /**
+     * XEP-THU: the caller's own preview of this plan is dropped; nobody else's is touched and an id that is gone is
+     * answered as if it had just been dropped, so a page that leaves twice does no harm. The plan itself must exist and
+     * be in the caller's warehouses.
+     */
+    @Override
+    public void discardPreview(UUID loadPlanId, UUID previewId, CurrentUser actor) {
+        read(loadPlanId);
+        previewStore.discard(previewId, loadPlanId, actor.userId());
     }
 
     // ------------------------------------------------------------------ layouts (FE #71)
@@ -681,6 +1102,19 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                         "Load plan %s has no package placed: nothing to confirm".formatted(plan.code()));
             }
             requirePartialAllowed(plan, held);
+            // Round 3 m-2 / R3-4: returned goods riding with the next batch are placed on a vehicle carrying it - caught
+            // here, before anything is loaded, not at the dock.
+            if (ridingTogether != null) {
+                Map<UUID, Set<UUID>> vehiclesOfShipment = new HashMap<>();
+                plan.activeVehicles().forEach(v -> v.placements().forEach(placement -> {
+                    LoadPlanParcels.Parcel parcel = held.get(placement.packageId());
+                    UUID shipmentId = parcel == null ? null : parcel.row().getShipmentId();
+                    if (shipmentId != null) {
+                        vehiclesOfShipment.computeIfAbsent(shipmentId, k -> new HashSet<>()).add(v.id());
+                    }
+                }));
+                ridingTogether.requireRidersWithTheirBatch(vehiclesOfShipment);
+            }
             // 09 BR-01: what leaves still waits for dispatch (locked: nothing hands it over or cancels it meanwhile).
             Set<UUID> leaving = new HashSet<>();
             plan.placedPackageIds().forEach(id -> {
@@ -823,8 +1257,10 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                     && m.releaseReason() == LoadPlanReleaseReason.PLAN_CANCELLED) {
                 counted.put(m.packageId(), false);
             } else if (m.releaseReason() == LoadPlanReleaseReason.LEFT_BEHIND
-                    || m.releaseReason() == LoadPlanReleaseReason.VEHICLE_DROPPED) {
-                // Left in the warehouse: at the confirmation, or with a vehicle dropped from the plan (SCRUM-474).
+                    || m.releaseReason() == LoadPlanReleaseReason.VEHICLE_DROPPED
+                    || m.releaseReason() == LoadPlanReleaseReason.REMOVED_FROM_VEHICLE) {
+                // Left in the warehouse: at the confirmation, with a vehicle dropped from the plan (SCRUM-474), or taken
+                // off a vehicle under its controlled cancel (09 §4.2 step 9).
                 counted.put(m.packageId(), true);
             }
         }
@@ -1102,6 +1538,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         return out;
     }
 
+    /** Any mode of 09 §4.2 (WF4-LP-MODES); none named: SINGLE_TYPE, the docs' default "Một loại". */
     private static SelectionMode mode(String raw) {
         if (raw == null || raw.isBlank()) {
             return SelectionMode.SINGLE_TYPE;
@@ -1110,7 +1547,9 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
             return SelectionMode.valueOf(raw.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Invalid selection mode",
-                    List.of(new FieldError("selectionMode", "SINGLE_TYPE or FEWEST_VEHICLES", "LOAD_PLAN_MODE_INVALID")));
+                    List.of(new FieldError("selectionMode",
+                            "SINGLE_TYPE, FEWEST_VEHICLES, KEEP_LINES, PRIORITY_FILL or OVER_CAPACITY",
+                            "LOAD_PLAN_MODE_INVALID")));
         }
     }
 
@@ -1125,14 +1564,30 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
     }
 
     private static ParcelView parcelView(LoadPlanParcels.Parcel p, Integer seq, String unplacedReason) {
+        return parcelView(p, seq, unplacedReason, false);
+    }
+
+    private static ParcelView parcelView(LoadPlanParcels.Parcel p, Integer seq, String unplacedReason, boolean fill) {
         CargoPackage c = p.carton();
         return new ParcelView(p.packageId(), p.row().getLabelCode(), p.row().getShipmentId(),
                 p.shipment() == null ? null : p.shipment().getCode(), p.partName(), c == null ? 0 : c.lengthMm(),
                 c == null ? 0 : c.widthMm(), c == null ? 0 : c.heightMm(), p.row().getWeightKg(), p.row().isRotatable(),
-                seq, unplacedReason);
+                seq, unplacedReason, p.orderLineId(), fill, p.productName(), p.row().getLpn());
     }
 
     private PlanDetail detail(LoadPlanJpaEntity header, LoadPlan plan) {
+        return detail(header, plan, null, header.getSolverMeta());
+    }
+
+    /**
+     * The plan as the screens show it. {@code known}: the plan's parcels when the caller already described them, which
+     * marks a preview (XEP-THU): it shows them as its search saw them, not as the rows read now say (a carton re-measured
+     * in a trial that was rolled back is not in the rows), and it has no dispatch load - it is a plan never stored; null
+     * reads the parcels and the loads. {@code solverMeta} is shown as the plan's own (a preview's is its answer's, not
+     * the header's).
+     */
+    private PlanDetail detail(LoadPlanJpaEntity header, LoadPlan plan, Map<UUID, LoadPlanParcels.Parcel> known,
+                              Map<String, Object> solverMeta) {
         boolean cancelled = plan.status() == LoadPlanStatus.CANCELLED;
         List<LoadPlan.Member> shown = plan.members().stream().filter(m -> m.active()
                 || cancelled && m.releaseReason() == LoadPlanReleaseReason.PLAN_CANCELLED).toList();
@@ -1142,8 +1597,8 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
             v.placements().forEach(p -> seqOf.put(p.packageId(), v.seq()));
             countOf.put(v.seq(), v.placements().size());
         }
-        Map<UUID, LoadPlanParcels.Parcel> described = parcels.of(shown.stream().map(LoadPlan.Member::packageId)
-                .toList());
+        Map<UUID, LoadPlanParcels.Parcel> described = known != null ? known
+                : parcels.of(shown.stream().map(LoadPlan.Member::packageId).toList());
         List<ParcelView> parcelViews = new ArrayList<>();
         Map<UUID, int[]> perShipment = new LinkedHashMap<>();
         for (LoadPlan.Member m : shown) {
@@ -1152,18 +1607,21 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                 continue;
             }
             parcelViews.add(parcelView(p, seqOf.get(m.packageId()),
-                    m.unplacedReason() == null ? null : m.unplacedReason().name()));
+                    m.unplacedReason() == null ? null : m.unplacedReason().name(), m.fill()));
             perShipment.computeIfAbsent(m.shipmentId(), k -> new int[1])[0]++;
         }
         Map<UUID, ShipmentJpaEntity> shipmentRows = shipments.findAllById(perShipment.keySet()).stream()
                 .collect(Collectors.toMap(ShipmentJpaEntity::getId, Function.identity()));
         Map<UUID, OrderSummary> orders = parcels.ordersOf(shipmentRows.values());
         List<ShipmentInPlan> shipmentViews = new ArrayList<>();
+        Map<UUID, List<UUID>> together = ridingTogether == null ? Map.of()
+                : ridingTogether.partnersOf(shipmentRows.values());
         perShipment.forEach((id, n) -> {
             ShipmentJpaEntity s = shipmentRows.get(id);
             OrderSummary order = s == null ? null : orders.get(s.getOrderId());
             shipmentViews.add(new ShipmentInPlan(id, s == null ? null : s.getCode(), s == null ? null : s.getOrderId(),
-                    order == null ? null : order.orderNumber(), allowsPartial(order), n[0]));
+                    order == null ? null : order.orderNumber(), allowsPartial(order), n[0],
+                    together.getOrDefault(id, List.of())));
         });
         Map<UUID, VehicleTypeJpaEntity> typeRows = vehicleTypes.findAllById(plan.vehicleTypeIds()).stream()
                 .collect(Collectors.toMap(VehicleTypeJpaEntity::getId, Function.identity()));
@@ -1171,7 +1629,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                 .map(t -> new VehicleTypeChoice(t.getId(), t.getCode(), t.getName(), t.getKind(),
                         t.getAvailableCount(), t.getStatus())).toList();
         Map<UUID, DispatchLoadJpaEntity> loadOf = new HashMap<>();
-        List<DispatchLoadJpaEntity> allLoads = loadsOf(plan);
+        List<DispatchLoadJpaEntity> allLoads = known != null ? List.of() : loadsOf(plan);
         allLoads.stream().sorted(Comparator.comparing(DispatchLoadJpaEntity::getCreatedAt,
                         Comparator.nullsFirst(Comparator.naturalOrder())))
                 .forEach(l -> loadOf.merge(l.getLoadPlanVehicleId(), l, (a, b) ->
@@ -1185,14 +1643,20 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         }).toList();
         LoadPlan.Snapshot s = plan.snapshot();
         Acknowledgement ack = s.acknowledgedAt() == null ? null
-                : new Acknowledgement(s.acknowledgedAt(), s.acknowledgedBy(), s.acknowledgeNote());
+                : new Acknowledgement(s.acknowledgedAt(), s.acknowledgedBy(), s.acknowledgeNote(),
+                        s.acknowledgedBy() == null ? null
+                                : identities.displayNames(List.of(s.acknowledgedBy())).get(s.acknowledgedBy()));
+        var warehouse = warehouses.findWarehouses(List.of(plan.warehouseId())).get(plan.warehouseId());
         return new PlanDetail(plan.id(), plan.code(), plan.warehouseId(), s.sourceType(), plan.mode().name(),
                 plan.status().name(), s.note(), typeViews, shipmentViews, vehicleViews, parcelViews,
                 plan.activePackageIds().size(), plan.placedPackageIds().size(), plan.unplacedPackageIds().size(), ack,
-                s.calculatedAt(), header.getSolverMeta(), s.confirmedAt(), s.reopenedAt(), s.reopenReason(),
+                s.calculatedAt(), solverMeta, s.confirmedAt(), s.reopenedAt(), s.reopenReason(),
                 s.dispatchedAt(), s.cancelledAt(), s.cancelReason(), header.getCreatedAt(), header.getVersion(),
                 plan.cancelReasonCode() == null ? null : plan.cancelReasonCode().name(),
-                pendingUnloads(plan), plan.cancelReasonCode() != null || controlledCancelled(allLoads));
+                known != null ? List.of() : pendingUnloads(plan),
+                plan.cancelReasonCode() != null || controlledCancelled(allLoads),
+                warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
+                plan.consolidationAllowed());
     }
 
     /**

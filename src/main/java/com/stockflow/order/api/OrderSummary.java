@@ -1,5 +1,6 @@
 package com.stockflow.order.api;
 
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.domain.Money;
 
 import java.math.BigDecimal;
@@ -34,8 +35,24 @@ public record OrderSummary(
         Instant releasedAt,
         Cancellation cancellation,
         Lifecycle lifecycle,
-        Charges charges
+        Charges charges,
+        Long version
 ) {
+
+    /**
+     * Without the version: callers written before it (WF-05 Q-12). {@code version} is the order's optimistic-lock
+     * version, which a write that guards against a concurrent change (the lost-shipment closure) sends back; null
+     * where it was not read.
+     */
+    public OrderSummary(UUID orderId, String orderNumber, UUID customerId, OrderStatus status, Money total,
+                        List<LineSummary> lines, Instant placedAt, String createdBy, Instant lastModifiedAt,
+                        String lastModifiedBy, String contactName, String contactEmail, String contactPhone,
+                        AddressSummary shippingAddress, AddressSummary billingAddress, UUID warehouseId,
+                        Instant releasedAt, Cancellation cancellation, Lifecycle lifecycle, Charges charges) {
+        this(orderId, orderNumber, customerId, status, total, lines, placedAt, createdBy, lastModifiedAt,
+                lastModifiedBy, contactName, contactEmail, contactPhone, shippingAddress, billingAddress, warehouseId,
+                releasedAt, cancellation, lifecycle, charges, null);
+    }
 
     /** Without the charges block (4B-3): the total is all there is, with no VAT or fee line. */
     public OrderSummary(UUID orderId, String orderNumber, UUID customerId, OrderStatus status, Money total,
@@ -45,7 +62,7 @@ public record OrderSummary(
                         Instant releasedAt, Cancellation cancellation, Lifecycle lifecycle) {
         this(orderId, orderNumber, customerId, status, total, lines, placedAt, createdBy, lastModifiedAt,
                 lastModifiedBy, contactName, contactEmail, contactPhone, shippingAddress, billingAddress, warehouseId,
-                releasedAt, cancellation, lifecycle, null);
+                releasedAt, cancellation, lifecycle, (Charges) null);
     }
 
     /**
@@ -60,8 +77,19 @@ public record OrderSummary(
         }
     }
 
-    /** A fee line: the plate fee of a SKU produced for the first time, or the shipping fee; its VAT. */
-    public record FeeSummary(FeeKind kind, String sku, Money amount, java.math.BigDecimal taxRate, Money taxAmount) {
+    /**
+     * A fee line: the plate fee of a SKU produced for the first time, the shipping fee, or a SKU's carton surcharge;
+     * its VAT. A {@code CARTON_SURCHARGE} also says what it is made of (pricing round 2 item 7): the surcharge per
+     * carton, the reason the customer reads, and the cartons it is charged on - null on every other kind.
+     */
+    public record FeeSummary(FeeKind kind, String sku, Money amount, java.math.BigDecimal taxRate, Money taxAmount,
+                             java.math.BigDecimal cartonSurchargePerCarton, String cartonSurchargeReason,
+                             Integer cartons) {
+
+        /** A fee line that is no carton surcharge. */
+        public FeeSummary(FeeKind kind, String sku, Money amount, java.math.BigDecimal taxRate, Money taxAmount) {
+            this(kind, sku, amount, taxRate, taxAmount, null, null, null);
+        }
     }
 
     /** The total before tax: {@link Charges#netTotal()}, or the total of an order without charges. */
@@ -97,18 +125,34 @@ public record OrderSummary(
      *                               2026-10-21): packing may complete part of it and part of it may be handed over
      * @param goodsLeftAt            SCRUM-392: when goods of the order first left on a load plan's vehicle, before a
      *                               shipment of it is handed over - from then it is not cancelled (review of #162)
-     * @param firstLabeledAt         4C-6: when the order's first shipping carton was labelled - from then it is not
-     *                               cancelled and its delivery address does not change (kltn-docs 08 BR-04)
+     * @param firstLabeledAt         4C-6: when the order's first shipping carton was labelled; no longer a lock
+     *                               (owner decision LC-KHOA2-0212): kept for history
+     * @param loadingStartedAt       LC-HUY / LC-SAUXEP: when the first vehicle carrying the order was handed over (before
+     *                               04/12/2026: its first carton scanned onto a truck) -
+     *                               from then it is not cancelled and its delivery address does not change
      */
     public record Lifecycle(HoldReason holdReason, OrderStatus statusBeforeHold, String holdNote, Instant packedAt,
                             Instant shippedAt, Instant deliveredAt, DeliveryFailureReason deliveryFailureReason, Instant completedAt,
                             Instant closedAt, BigDecimal effectiveTotal, BigDecimal amountDueBeforeHandover,
                             List<LineProgress> lines, List<Shipment> shipments,
-                            boolean allowPartialShipment, Instant goodsLeftAt, Instant firstLabeledAt) {
+                            boolean allowPartialShipment, Instant goodsLeftAt, Instant firstLabeledAt,
+                            Instant loadingStartedAt) {
 
         public Lifecycle {
             lines = lines == null ? List.of() : List.copyOf(lines);
             shipments = shipments == null ? List.of() : List.copyOf(shipments);
+        }
+
+        /** Without loadingStartedAt (callers written before LC-HUY): nothing of the order handed over yet. */
+        public Lifecycle(HoldReason holdReason, OrderStatus statusBeforeHold, String holdNote, Instant packedAt,
+                         Instant shippedAt, Instant deliveredAt, DeliveryFailureReason deliveryFailureReason,
+                         Instant completedAt, Instant closedAt, BigDecimal effectiveTotal,
+                         BigDecimal amountDueBeforeHandover, List<LineProgress> lines,
+                         List<Shipment> shipments, boolean allowPartialShipment, Instant goodsLeftAt,
+                         Instant firstLabeledAt) {
+            this(holdReason, statusBeforeHold, holdNote, packedAt, shippedAt, deliveredAt, deliveryFailureReason,
+                    completedAt, closedAt, effectiveTotal, amountDueBeforeHandover, lines, shipments,
+                    allowPartialShipment, goodsLeftAt, firstLabeledAt, null);
         }
 
         /** Without the first label (callers written before 4C-6): no carton labelled. */
@@ -123,11 +167,11 @@ public record OrderSummary(
         }
 
         /**
-         * The order is locked against cancellation and a change of delivery address: a carton labelled (08 BR-04), or a
-         * package the repack station completed before 4C-6.
+         * The order is locked against cancellation and a change of delivery address: a carton of it is on a truck
+         * (LC-HUY / LC-SAUXEP).
          */
         public boolean packedForGood() {
-            return firstLabeledAt != null || packedAt != null;
+            return loadingStartedAt != null;
         }
 
         /** Without goodsLeftAt (callers written before SCRUM-392): no goods left on a vehicle yet. */
@@ -165,14 +209,32 @@ public record OrderSummary(
      * One shipment of the order, as the order knows it (from its handover). Nothing is collected on delivery
      * (kltn-docs 09 BR-08).
      *
-     * @param carriage number, parcels and carrier as fulfillment handed it over (G4-2a); null before that
+     * @param carriage      number, parcels and carrier as fulfillment handed it over (G4-2a); null before that
+     * @param unitsClosedAt WF-05 Q-7 / Q-12: when its units were closed without being delivered - its return receipt
+     *                      confirmed, or closed as lost; null while they are still the shipment's
      */
     public record Shipment(UUID shipmentId, OrderShipmentStatus status, BigDecimal amount, Instant handedOverAt,
                            Instant outcomeAt, DeliveryFailureReason failureReason, List<ShipmentLine> lines,
-                           ShipmentHandover.Carriage carriage) {
+                           ShipmentHandover.Carriage carriage, Instant unitsClosedAt) {
 
         public Shipment {
             lines = lines == null ? List.of() : List.copyOf(lines);
+        }
+
+        /** Without when its units were closed (WF-05): callers written before it. */
+        public Shipment(UUID shipmentId, OrderShipmentStatus status, BigDecimal amount, Instant handedOverAt,
+                        Instant outcomeAt, DeliveryFailureReason failureReason, List<ShipmentLine> lines,
+                        ShipmentHandover.Carriage carriage) {
+            this(shipmentId, status, amount, handedOverAt, outcomeAt, failureReason, lines, carriage, null);
+        }
+
+        /**
+         * WF-05 F-5 (Q-12): Sales may close it as lost - it failed as LOST, or came back from the carrier with no
+         * return receipt yet - and its units are still on it. The same rule {@code Order.closeLostShipment} applies.
+         */
+        public boolean lostClosable() {
+            return unitsClosedAt == null && (status == OrderShipmentStatus.RETURNED
+                    || status == OrderShipmentStatus.DELIVERY_FAILED && failureReason == DeliveryFailureReason.LOST);
         }
 
         /** Without the carriage (G4-2a): callers written before it. */
@@ -198,12 +260,20 @@ public record OrderSummary(
      * @param retainedAmount what the order kept of money it received; 0 since 4B-10 - the fee is settled on the
      *                       installments (4B-9, {@code GET /api/v1/refunds/orders/{orderId}})
      * @param feeAmount      the amount agreed with the customer (Q2)
+     * @param feeBearer      who bears the fee kept, agreed amount or share (D46, D50); null when none was kept
      */
     public record Cancellation(CancellationReasonCode reasonCode, String reason, BigDecimal retainedAmount,
-                               String feeReason, String feeDetail, BigDecimal feeAmount) {
+                               String feeReason, String feeDetail, BigDecimal feeAmount,
+                               CancellationFeeBearer feeBearer) {
+
+        /** Without who bears the fee (D46, D50). */
+        public Cancellation(CancellationReasonCode reasonCode, String reason, BigDecimal retainedAmount,
+                            String feeReason, String feeDetail, BigDecimal feeAmount) {
+            this(reasonCode, reason, retainedAmount, feeReason, feeDetail, feeAmount, null);
+        }
 
         public Cancellation(CancellationReasonCode reasonCode, String reason, BigDecimal retainedAmount) {
-            this(reasonCode, reason, retainedAmount, null, null, null);
+            this(reasonCode, reason, retainedAmount, null, null, null, null);
         }
     }
 
@@ -225,7 +295,16 @@ public record OrderSummary(
 
     public record AddressSummary(String recipientName, String phone, String line1, String line2,
                                  String wardCode, String wardName, String provinceCode,
-                                 String provinceName, String countryCode, String postalCode) {
+                                 String provinceName, String countryCode, String postalCode,
+                                 /* the address's point on the map, or null (kltn-docs 14 BR-24, 09 BR-29) */
+                                 GeoPoint geo) {
+        /** An address not placed on the map. */
+        public AddressSummary(String recipientName, String phone, String line1, String line2, String wardCode,
+                              String wardName, String provinceCode, String provinceName, String countryCode,
+                              String postalCode) {
+            this(recipientName, phone, line1, line2, wardCode, wardName, provinceCode, provinceName, countryCode,
+                    postalCode, null);
+        }
     }
 
     /**

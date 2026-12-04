@@ -49,11 +49,14 @@ class FulfillmentController {
     private final FulfillmentService fulfillment;
     private final PickLists pickLists;
     private final FulfillmentWebMapper mapper;
+    private final com.stockflow.fulfillment.internal.service.ShortageReallocation shortages;
 
-    FulfillmentController(FulfillmentService fulfillment, PickLists pickLists, FulfillmentWebMapper mapper) {
+    FulfillmentController(FulfillmentService fulfillment, PickLists pickLists, FulfillmentWebMapper mapper,
+                          com.stockflow.fulfillment.internal.service.ShortageReallocation shortages) {
         this.fulfillment = fulfillment;
         this.pickLists = pickLists;
         this.mapper = mapper;
+        this.shortages = shortages;
     }
 
     @PostMapping("/tasks")
@@ -72,10 +75,12 @@ class FulfillmentController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) UUID warehouseId,
             @RequestParam(required = false) UUID assignedUserId,
+            @RequestParam(required = false) UUID orderId,
+            @RequestParam(required = false) String search,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size) {
         return ApiResponse.ok(fulfillment
-                .listTasks(actor, new FulfillmentTaskQuery(status, warehouseId, assignedUserId, page,
+                .listTasks(actor, new FulfillmentTaskQuery(status, warehouseId, assignedUserId, orderId, search, page,
                         size == null ? Pages.DEFAULT_PAGE_SIZE : size))
                 .map(mapper::toResponse));
     }
@@ -185,19 +190,35 @@ class FulfillmentController {
     }
 
     /**
-     * Confirms one line by scan (kltn-docs 07 §4.2 step 5): the bin, then the carton's LPN - only the line's own; a SKU,
-     * a barcode or another carton is 409 {@code PICK_ITEM_MISMATCH} (BR-10). No quantity: the carton is taken whole
-     * (BR-04). In the same transaction ({@code inventory :: consumption}, SCRUM-275): a DISPATCH task deducts the line's
-     * hold (PICKED); a STAGING task moves the carton to its staging area, still held, nothing deducted (STAGED). Only
-     * the assignee; the same scan again answers 200 with the line unchanged. Send an {@code Idempotency-Key} per scan.
+     * Where the task's open lines are on the warehouse map, in walking order: nearest first from the bin of the last
+     * carton taken, each with the line to walk to it (putaway's route, issue #410). Advice only: any line may still
+     * be picked in any order. Same readers as the pick list. {@code lineIds} keeps the walk to the cartons the picker
+     * chose for it, {@code cartons} to the nearest that many; with neither, every open line.
+     */
+    @GetMapping("/tasks/{taskId}/route")
+    @RequiresPermission(resource = FulfillmentResources.PICK_LISTS, action = Action.READ)
+    public ApiResponse<List<com.stockflow.fulfillment.internal.controller.dto.PickRouteStopResponse>> pickRoute(
+            @PathVariable UUID taskId, @RequestParam(required = false) List<UUID> lineIds,
+            @RequestParam(required = false) Integer cartons, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(pickLists.route(taskId, lineIds, cartons, actor).stream().map(mapper::toResponse)
+                .toList());
+    }
+
+    /**
+     * Confirms one line by scan (kltn-docs 07 §4.2 step 5, PICK-LPN-0303): the carton's LPN - only the line's own; a
+     * SKU, a barcode or another carton is 409 {@code PICK_ITEM_MISMATCH} (BR-10). The bin is not scanned: it is
+     * guidance on the pick sheet and route, the line records its own location, and a {@code locationCode} in the body
+     * is accepted for older clients but ignored. No quantity: the carton is taken whole (BR-04). In the same
+     * transaction ({@code inventory :: consumption}, SCRUM-275): a DISPATCH task deducts the line's hold (PICKED); a
+     * STAGING task moves the carton to its staging area, still held, nothing deducted (STAGED). Only the assignee; the
+     * same scan again answers 200 with the line unchanged. Send an {@code Idempotency-Key} per scan.
      */
     @PostMapping("/tasks/{taskId}/pick-lines/{lineId}/confirmation")
     @RequiresPermission(resource = FulfillmentResources.PICKING, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "fulfillment-task", resourceId = "#taskId")
     public ApiResponse<PickLineResponse> confirmPick(@PathVariable UUID taskId, @PathVariable UUID lineId,
             @Valid @RequestBody ConfirmPickRequest request, @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(pickLists.confirm(taskId, lineId, request.locationCode(),
-                request.lpn(), actor)));
+        return ApiResponse.ok(mapper.toResponse(pickLists.confirm(taskId, lineId, request.lpn(), actor)));
     }
 
     /**
@@ -249,21 +270,34 @@ class FulfillmentController {
      * bins of the warehouse, FIFO, never the short one; the answer is the new lines to pick. The order resumes
      * once no line is SHORT. Too little stock is 409 {@code INSUFFICIENT_STOCK} and nothing changes. A decision of
      * whoever assigns the work (the warehouse manager), not of the picker.
+     *
+     * <p>The same for a line whose carton the check station removed as damaged (08 §4.2 step 4, handled as a short
+     * pick): a replacement carton is allocated and joins the task as a top-up (07 §4.3 step 7), to be picked, checked
+     * in the same session and handed over. Too little stock is 409 {@code INSUFFICIENT_STOCK}, and the order is then
+     * held {@code INVENTORY} for Sales to decide (07 §4.4 step 11).</p>
      */
     @PostMapping("/tasks/{taskId}/pick-lines/{lineId}/reallocation")
     @RequiresPermission(resource = FulfillmentResources.TASK_ASSIGNMENT, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "fulfillment-task", resourceId = "#taskId")
     public ApiResponse<List<PickLineResponse>> reallocateShort(@PathVariable UUID taskId, @PathVariable UUID lineId,
             @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(pickLists.reallocateShort(taskId, lineId, actor).stream().map(mapper::toResponse)
+        return ApiResponse.ok(shortages.reallocate(taskId, lineId, actor).stream().map(mapper::toResponse)
                 .toList());
     }
 
     /**
-     * Completes packing (G4-5, docs 08 step 7-9): every sealed package not shipped yet becomes one shipment,
-     * READY_TO_DISPATCH ({@code shipmentId} in the answer). Without a body, everything the order wants must be packed
-     * (409 PACKING_INCOMPLETE); {@code partial} ships what is sealed and leaves the rest for later. Completed again,
-     * the same.
+     * "Đã kiểm thùng" (team plan 4C-6, kltn-docs 08 §4.4 steps 8-9; XUAT3-KT, 04/12/2026: nobody scans a carton), checked
+     * in the order of step 8: the session IN_PROGRESS and the caller the worker who started it or a manager (08 BR-06), the
+     * order not on hold; the session's set of labels printed once ({@code print-set}, else 409
+     * PACK_PRINT_SET_NOT_PRINTED); every carton not removed and in no shipment has a label (409 LABEL_NOT_PRINTED) of which
+     * the current version was printed - none labelled the old way, none whose label a reprint or an address change
+     * replaced and nobody printed (409 LABEL_REPRINT_NEEDED); at least one such carton (409 PACK_NOTHING_TO_SHIP); and a
+     * shortfall against what the task's delivery batch wants only with {@code partial} and a note on an order Sales
+     * allowed to ship in parts (409 PACKING_INCOMPLETE otherwise). Those cartons are then LABELED - checked, the print
+     * being the check - and become one shipment READY_TO_DISPATCH ({@code shipmentId} in the answer); an installment
+     * BEFORE_DELIVERY still unpaid comes back as a warning ({@code paymentDue}), not a refusal (08 BR-11). Without a
+     * body the whole of it must be there; {@code partial} ships what is there and leaves the rest for the cartons picked
+     * later. Completed again, or the same {@code requestId} again, it answers as it is.
      */
     @PostMapping("/tasks/{taskId}/packing-completion")
     @RequiresPermission(resource = FulfillmentResources.PACKING, action = Action.UPDATE)

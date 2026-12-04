@@ -1,10 +1,22 @@
 -- =============================================================================
 -- Adversarial checks + happy paths: production orders (V20261108002700, team plan 4A-2; kltn-docs 17 §4.3, §5.3,
--- BR-05, BR-06, BR-23, BR-24). Needs the demo seed (demo.editor draws up, demo.approver approves). Rolled back at
--- the end.
+-- BR-05, BR-06, BR-23, BR-24; no price since V20261207000100; sent by the coordinator with no approval since
+-- V20261213000100). Needs the demo seed (demo.editor draws up and sends). Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+
+-- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
+-- its customer's QA project, made here once per customer.
+CREATE FUNCTION pg_temp.qa_design_project(p_customer UUID) RETURNS UUID LANGUAGE sql AS $f$
+    INSERT INTO design.design_project (id, customer_id, owner_user_id, name, status, created_at)
+    SELECT md5('qa:design-project:' || c.id)::uuid, c.id,
+           COALESCE(c.user_id, (SELECT u.id FROM identity.app_user u ORDER BY u.id LIMIT 1)), 'QA project', 'ACTIVE',
+           NOW()
+      FROM customer.customer c WHERE c.id = p_customer
+    ON CONFLICT (id) DO NOTHING;
+    SELECT md5('qa:design-project:' || p_customer)::uuid;
+$f$;
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN
@@ -38,27 +50,27 @@ END $$;
 -- Fixtures: the first customer's own SKU in cartons of 50; an order of 20 cartons at 2,000 a piece with 10% VAT -
 -- 2,200,000 with tax - whose contract, in two batches of 10 cartons, pays half on signing (due 3 days later) and half
 -- before the second batch is handed over. Signed five days ago.
-INSERT INTO product.products (id, code, name, slug, status, kind, tax_class, version, created_at)
-VALUES (md5('qa21:product')::uuid, 'QAPRD', 'QA ly dot', 'qa-prd', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
+INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
+VALUES (md5('qa21:product')::uuid, 'QAPRD', 'QA ly dot', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
 VALUES (md5('qa21:blank')::uuid, md5('qa21:product')::uuid, 'QA-PRD-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,
         NOW());
-INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts)
-SELECT md5('qa21:draft')::uuid, c.id, md5('qa21:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb
+INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
+SELECT md5('qa21:draft')::uuid, c.id, md5('qa21:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(c.id)
   FROM customer.customer c ORDER BY c.id LIMIT 1;
 INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
 VALUES (md5('qa21:snap')::uuid, md5('qa21:draft')::uuid, repeat('c', 64), 'https://example.com/c.pdf', NOW(), NOW(),
         '[]'::jsonb);
-INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
-                              created_at, owner_customer_id, design_snapshot_id, source_variant_id)
-SELECT md5('qa21:own')::uuid, md5('qa21:product')::uuid, 'QA-PRD-OWN', 'QA ly in logo', 'ACTIVE', FALSE,
-       'OWNED-SKU:QA-PRD-OWN', 1, 0, NOW(), c.id, md5('qa21:snap')::uuid, md5('qa21:blank')::uuid
+INSERT INTO product.customer_skus (id, product_id, sku, name, status, version, created_at, customer_id,
+                                  design_snapshot_id, variant_id)
+SELECT md5('qa21:own')::uuid, md5('qa21:product')::uuid, 'QA-PRD-OWN', 'QA ly in logo', 'ACTIVE', 0, NOW(),
+       c.id, md5('qa21:snap')::uuid, md5('qa21:blank')::uuid
   FROM customer.customer c ORDER BY c.id LIMIT 1;
-INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor, is_base, default_purchase, active,
-                                       version, created_at, default_shipping)
-SELECT md5('qa21:carton')::uuid, i.id, 'CARTON', 50, FALSE, FALSE, TRUE, 0, NOW(), TRUE
-  FROM inventory.inventory_items i WHERE i.sku = 'QA-PRD-OWN';
+INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor, active,
+                                       version, created_at)
+SELECT md5('qa21:carton')::uuid, i.variant_id, 'CARTON', 50, TRUE, 0, NOW()
+  FROM product.customer_skus i WHERE i.sku = 'QA-PRD-OWN';
 INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount, tax_amount,
                                      currency, placed_at, created_at)
 SELECT md5('qa21:order')::uuid, 'SO-QA-PRD', c.id, gen_random_uuid(), 'DRAFT', 2200000, 200000, 'VND', NOW(), NOW()
@@ -146,33 +158,36 @@ SELECT pg_temp.expect_ok('PO5 a draft for batch 2: 10 cartons of 50 at HCM, a sa
     SELECT pg_temp.line(md5('qa21:po1')::uuid, 10, 'QA-PRD-OWN') $q$);
 SELECT pg_temp.expect_true('PO5a its line counts its units', (SELECT total_units FROM ordering.production_order_line
     WHERE production_order_id = md5('qa21:po1')::uuid) = 500);
-SELECT pg_temp.expect_fail('PO6 sent without being submitted and approved (17 §5.3)', $q$
-    UPDATE ordering.production_order SET status = 'SENT', approved_by = md5('demo:user:approver')::uuid,
-           approved_at = NOW(), sent_at = NOW() WHERE id = md5('qa21:po1')::uuid $q$);
+SELECT pg_temp.expect_fail('PO6 sent with no one named as its sender', $q$
+    UPDATE ordering.production_order SET status = 'SENT', sent_at = NOW() WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO7 moved to another sales order', $q$
     UPDATE ordering.production_order SET sales_order_id = gen_random_uuid() WHERE id = md5('qa21:po1')::uuid $q$);
-
-\echo '--- submitted, approved by someone else (BR-23)'
-SELECT pg_temp.expect_ok('PO8 submitted for approval', $q$
+SELECT pg_temp.expect_fail('PO8 submitted for approval: the step is gone (V20261213000100)', $q$
     UPDATE ordering.production_order SET status = 'PENDING_APPROVAL', submitted_at = NOW()
      WHERE id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO9 its need-by date changed once submitted (B33)', $q$
+-- V20261207000100: a production order carries no money. The expect_ok updates around here (PO8a, PO17) also prove the
+-- rewritten check_production_order() no longer reads the dropped unit_price - the old body would fail on every UPDATE.
+SELECT pg_temp.expect_true('PO9c no price: unit_price and currency are gone (owner, 2026-11-19)', NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = 'ordering' AND table_name = 'production_order' AND column_name IN ('unit_price', 'currency')));
+SELECT pg_temp.expect_fail('PO9d a price written to it', $q$
+    UPDATE ordering.production_order SET unit_price = 1000 WHERE id = md5('qa21:po1')::uuid $q$);
+
+\echo '--- sent by the coordinator, with no approval (BR-23 rewritten 2026-11-20)'
+SELECT pg_temp.expect_ok('PO8a sent by the coordinator who drew it up', $q$
+    UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
+     WHERE id = md5('qa21:po1')::uuid $q$);
+SELECT pg_temp.expect_fail('PO9 its need-by date changed once sent (B33)', $q$
     UPDATE ordering.production_order SET need_by_date = need_by_date + 1 WHERE id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO9a its note changed once submitted (B33)', $q$
+SELECT pg_temp.expect_fail('PO9a its note changed once sent (B33)', $q$
     UPDATE ordering.production_order SET note = 'one more thing' WHERE id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO9b returned to draft without a reason (BR-23)', $q$
-    UPDATE ordering.production_order SET status = 'DRAFT' WHERE id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO10 its lines changed once submitted', $q$
+SELECT pg_temp.expect_fail('PO9b a sent production order back to draft', $q$
+    UPDATE ordering.production_order SET status = 'DRAFT', sent_by = NULL, sent_at = NULL
+     WHERE id = md5('qa21:po1')::uuid $q$);
+SELECT pg_temp.expect_fail('PO10 its lines changed once sent', $q$
     UPDATE ordering.production_order_line SET cartons = 9 WHERE production_order_id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO11 approved by the one who drew it up', $q$
-    UPDATE ordering.production_order SET status = 'SENT', approved_by = md5('demo:user:editor')::uuid,
-           approved_at = NOW(), sent_at = NOW() WHERE id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_ok('PO12 approved by the approver, so sent', $q$
-    UPDATE ordering.production_order SET status = 'SENT', approved_by = md5('demo:user:approver')::uuid,
-           approved_at = NOW(), sent_at = NOW() WHERE id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_fail('PO12a its approval rewritten (BR-23)', $q$
-    UPDATE ordering.production_order SET approved_at = approved_at - INTERVAL '1 hour',
-           sent_at = sent_at - INTERVAL '1 hour' WHERE id = md5('qa21:po1')::uuid $q$);
+SELECT pg_temp.expect_fail('PO12a its sending rewritten (BR-23)', $q$
+    UPDATE ordering.production_order SET sent_at = sent_at - INTERVAL '1 hour' WHERE id = md5('qa21:po1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO13 sent, received at another warehouse', $q$
     UPDATE ordering.production_order SET receiving_warehouse_id = gen_random_uuid()
      WHERE id = md5('qa21:po1')::uuid $q$);
@@ -199,11 +214,21 @@ SELECT pg_temp.expect_ok('PO17 accepted, its sample approved, in production, the
      WHERE id = md5('qa21:po1')::uuid;
     INSERT INTO ordering.production_order_sample_round (id, production_order_id, round_no, opened_by, opened_at)
     VALUES (md5('qa21:r1')::uuid, md5('qa21:po1')::uuid, 1, md5('demo:user:editor')::uuid, NOW());
-    INSERT INTO ordering.production_order_sample_media (id, sample_round_id, storage_key, file_name, content_type,
-                                                        size_bytes, uploaded_by, uploaded_at)
-    VALUES (gen_random_uuid(), md5('qa21:r1')::uuid, 'print-samples/2026/11/09/qa21.jpg', 'sample.jpg', 'image/jpeg',
-            1000, md5('demo:user:editor')::uuid, NOW());
+    -- D137 (V20270305000100): round 1 shows every SKU of the order, each photo names its SKU.
+    INSERT INTO ordering.production_order_sample_round_line (sample_round_id, production_order_line_id)
+    SELECT md5('qa21:r1')::uuid, l.id FROM ordering.production_order_line l
+     WHERE l.production_order_id = md5('qa21:po1')::uuid;
+    INSERT INTO ordering.production_order_sample_media (id, sample_round_id, production_order_line_id, storage_key,
+                                                        file_name, content_type, size_bytes, uploaded_by, uploaded_at)
+    SELECT gen_random_uuid(), md5('qa21:r1')::uuid, l.id, 'print-samples/2026/11/09/qa21-' || l.id || '.jpg',
+           'sample.jpg', 'image/jpeg', 1000, md5('demo:user:editor')::uuid, NOW()
+      FROM ordering.production_order_line l WHERE l.production_order_id = md5('qa21:po1')::uuid;
     UPDATE ordering.production_order SET status = 'SAMPLE_PENDING' WHERE id = md5('qa21:po1')::uuid;
+    UPDATE ordering.production_order_sample_round_line rl SET result = 'APPROVED', answered_at = NOW(),
+           answered_by = (SELECT c.user_id FROM customer.customer c JOIN ordering.customer_order o
+                                                                        ON o.customer_id = c.id
+                           WHERE o.id = md5('qa21:order')::uuid)
+     WHERE rl.sample_round_id = md5('qa21:r1')::uuid;
     UPDATE ordering.production_order_sample_round r SET result = 'APPROVED', answered_at = NOW(),
            answered_by = (SELECT c.user_id FROM customer.customer c JOIN ordering.customer_order o
                                                                         ON o.customer_id = c.id
@@ -222,22 +247,23 @@ SELECT pg_temp.expect_fail('PO19 its history rewritten', $q$
     UPDATE ordering.production_order_status_history SET to_status = 'SENT' WHERE id = md5('qa21:h1')::uuid $q$);
 SELECT pg_temp.expect_fail('PO20 deleted', $q$
     DELETE FROM ordering.production_order WHERE id = md5('qa21:po1')::uuid $q$);
-SELECT pg_temp.expect_true('PO21 the 18 edges of 17 §5.3',
-    (SELECT count(*) FROM ordering.production_order_status_transition) = 18);
+SELECT pg_temp.expect_true('PO21 the 15 edges of 17 §5.3 (DRAFT -> SENT since V20261213000100)',
+    (SELECT count(*) FROM ordering.production_order_status_transition) = 15);
 
-\echo '--- who does what (00 §2.1, 17 BR-23)'
+\echo '--- who does what (00 §2.1, 17 §4.3)'
 CREATE FUNCTION pg_temp.grants(role_code TEXT, permission_code TEXT) RETURNS BOOLEAN LANGUAGE sql AS $$
     SELECT EXISTS (SELECT 1 FROM identity.role_permission rp
                      JOIN identity.app_role r ON r.id = rp.role_id
                      JOIN identity.permission p ON p.id = rp.permission_id
                     WHERE r.code = role_code AND p.code = permission_code)
 $$;
-SELECT pg_temp.expect_true('PO22 the coordinator draws up, the Sales Manager approves, Sales and the warehouse read',
+SELECT pg_temp.expect_true('PO22 the coordinator draws up and sends, nobody approves, Sales and the warehouse read',
     pg_temp.grants('PRODUCTION_COORDINATOR', 'production-orders:CREATE')
     AND pg_temp.grants('PRODUCTION_COORDINATOR', 'production-orders:UPDATE')
-    AND NOT pg_temp.grants('PRODUCTION_COORDINATOR', 'production-orders:APPROVE')
-    AND pg_temp.grants('SALES_MANAGER', 'production-orders:APPROVE')
+    AND NOT EXISTS (SELECT 1 FROM identity.permission WHERE code = 'production-orders:APPROVE')
+    AND pg_temp.grants('SALES_MANAGER', 'production-order-sends:READ')
     AND NOT pg_temp.grants('SALES_MANAGER', 'production-orders:CREATE')
+    AND NOT pg_temp.grants('SALES_MANAGER', 'production-orders:UPDATE')
     AND pg_temp.grants('SALES_STAFF', 'production-orders:READ')
     AND pg_temp.grants('WAREHOUSE_MANAGER', 'production-orders:READ')
     AND pg_temp.grants('PRODUCTION_COORDINATOR', 'sales-orders:READ')

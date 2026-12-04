@@ -99,6 +99,13 @@ public interface IdentityService {
     java.util.Map<UUID, String> displayNames(java.util.Collection<UUID> userIds);
 
     /**
+     * {@link #displayNames} with whether each account is still ACTIVE, for a screen that names a colleague who may have
+     * left (the back office customer list's salesperson, owner decision 2026-11-27): one query, users that exist only.
+     * Like the names it needs no user-management permission - it tells active from not, never why.
+     */
+    java.util.Map<UUID, UserLabel> userLabels(java.util.Collection<UUID> userIds);
+
+    /**
      * Create a staff account with its roles. The password is temporary: the user must change it.
      *
      * @throws com.stockflow.common.error.BusinessException {@code USERNAME_ALREADY_EXISTS},
@@ -164,6 +171,18 @@ public interface IdentityService {
      * or status. Not paged on purpose: the answer is bounded by one warehouse's staff.
      */
     List<AssignableUser> assignableUsers(java.util.Set<String> roleCodes, UUID warehouseId);
+
+    /** The most {@link #activeStaff} returns at once: a picker narrows by typing, it does not page. */
+    int MAX_STAFF_PICKED = 50;
+
+    /**
+     * The ACTIVE staff whose display name (full name, or the username) contains {@code nameQuery} - case and Vietnamese
+     * accents ignored, every one when it is blank - by name, at most {@code limit}, kept between 1 and
+     * {@link #MAX_STAFF_PICKED}. For a screen where a colleague is picked (a chat note's mentions): like
+     * {@link #assignableUsers} it reveals no e-mail, phone or status, so it needs no user-management permission.
+     * Anybody who holds the CUSTOMER role is never returned.
+     */
+    List<StaffMember> activeStaff(String nameQuery, int limit);
 
     /**
      * The ACTIVE staff to notify about something in {@code warehouseId} (or system-wide when it is {@code null}),

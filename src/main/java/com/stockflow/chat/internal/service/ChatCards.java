@@ -3,6 +3,7 @@ package com.stockflow.chat.internal.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.stockflow.chat.api.PostedCard;
 import com.stockflow.chat.internal.domain.Actor;
 import com.stockflow.chat.internal.domain.Audience;
@@ -10,9 +11,9 @@ import com.stockflow.chat.internal.domain.CardKind;
 import com.stockflow.chat.internal.domain.CardState;
 import com.stockflow.chat.internal.domain.ChatMessage;
 import com.stockflow.chat.internal.domain.ChatMessageRepository;
+import com.stockflow.chat.internal.domain.ContextKind;
 import com.stockflow.chat.internal.domain.ContextRef;
 import com.stockflow.chat.internal.domain.Conversation;
-import com.stockflow.chat.internal.domain.ConversationContext;
 import com.stockflow.chat.internal.domain.ConversationEventType;
 import com.stockflow.chat.internal.domain.ConversationRepository;
 import com.stockflow.chat.internal.domain.MessageKind;
@@ -35,12 +36,16 @@ import java.util.UUID;
  * the one place a card is written, so every card is logged (CARD_SENT, CARD_ACTION, CARD_STATE_CHANGED) and pushed the
  * same way, whichever module's event or which side's action caused it.
  *
- * <p><b>Which conversation a card goes to.</b> The customer's open conversation about the card's document; else one
- * about a related document (an invoice's order, an installment's contract); else the customer's most recently active
- * open conversation, whatever it is about - a customer talks to Sales in one thread, and a card should land where they
- * already are; only when there is none does the system open a conversation for it, routed like any other (16 §4.1).
- * The card's document is attached to the conversation it lands in, so the card names it and the document's page lists
- * the conversation.</p>
+ * <p><b>Which conversation a card goes to</b> (owner decision Q8 of 2026-12-03, design §7.0, replacing the five tiers
+ * of D88). A customer has one conversation per design project and one general conversation. The card of a document of
+ * project X - a request, a quote, a supplement, a contract, a sample round, an installment, an invoice, an after-sales
+ * case - goes to X's conversation, opened under {@code chat-open:<customer>} if none is open, so two first cards at once
+ * open one; a document of no project (a quote made before quotes named projects) goes to the general conversation. The
+ * project is the document's own, else that of a related document (an invoice's order). A conversation the customer
+ * is typing in when they ask for a quote is the project's own conversation or the general one: from the general one the
+ * request card lands in the project's conversation (design §7.5). The card's document is attached to the conversation
+ * it lands in, so the card names it and the document's page lists the conversation. Every card's payload names its
+ * project ({@code projectId}, {@code projectName}, 7.6), kept when a later update draws the payload again.</p>
  */
 @Service
 @Transactional
@@ -98,9 +103,53 @@ public class ChatCards {
     public PostedCard post(NewCard card) {
         ContextResolver.Resolved about = contexts.requireOwnedBy(card.about(), card.customerId(), false);
         Actor sender = card.sentBy() == null ? Actor.system() : Actor.agent(card.sentBy(), false);
-        Conversation c = conversationFor(card, about, sender);
+        UUID projectId = projectOf(card, about);
+        Conversation c = writer.openOfProject(card.customerId(), projectId, null,
+                sender.isStaff() ? sender : Actor.system(), List.of(about), null, null, card.asksSales())
+                .conversation();
         UUID contextId = attach(c, about.ref(), sender);
-        return postInto(c, contextId, card.kind(), card.payload(), card.fallbackText(), sender);
+        return postInto(c, contextId, card.kind(), withProject(card.payload(), projectId), card.fallbackText(),
+                sender);
+    }
+
+    /** The card's project: its document's, else the first related document's that names one (an invoice's order). */
+    private UUID projectOf(NewCard card, ContextResolver.Resolved about) {
+        Optional<UUID> found = contexts.projectOf(about);
+        for (ContextRef related : card.related()) {
+            if (found.isPresent()) {
+                break;
+            }
+            found = contexts.find(related).filter(r -> card.customerId().equals(r.customerId()))
+                    .flatMap(contexts::projectOf);
+        }
+        return found.orElse(null);
+    }
+
+    /** The payload naming its project, for the card and the dossier (design §7.6); the general one names none. */
+    private JsonNode withProject(JsonNode payload, UUID projectId) {
+        if (projectId == null || !(payload instanceof ObjectNode object) || object.hasNonNull("projectId")) {
+            return payload;
+        }
+        ObjectNode named = object.deepCopy();
+        named.put("projectId", projectId.toString());
+        named.put("projectName", contexts.find(new ContextRef(ContextKind.DESIGN_PROJECT, projectId))
+                .map(ContextResolver.Resolved::label).orElse(null));
+        return named;
+    }
+
+    /** A payload drawn again keeps the project the card was posted with, which its document's module does not name. */
+    private JsonNode keepProject(JsonNode payload, String storedJson) {
+        if (!(payload instanceof ObjectNode object) || object.has("projectId")) {
+            return payload;
+        }
+        JsonNode stored = readPayload(storedJson);
+        if (!stored.hasNonNull("projectId")) {
+            return payload;
+        }
+        ObjectNode kept = object.deepCopy();
+        kept.set("projectId", stored.get("projectId"));
+        kept.set("projectName", stored.get("projectName"));
+        return kept;
     }
 
     /**
@@ -114,13 +163,34 @@ public class ChatCards {
         Instant now = clock.instant();
         String body = write(payload);
         ConversationWriter.Posted posted = writer.post(c, sender, null, fallbackText,
-                conversation -> conversation.acceptSystemMessage(now),
+                conversation -> conversation.acceptCard(sender, now),
                 seq -> ChatMessage.card(Identifiers.newId(), c.id(), seq, sender, kind, body, contextId, fallbackText,
                         now));
         c.logMessageAction(ConversationEventType.CARD_SENT, sender, posted.message().id(), contextId, null,
                 "{\"card\":\"" + kind.name() + "\"}", now);
         conversations.append(c.pullLog());
         return new PostedCard(c.id(), posted.message().id(), posted.message().seq());
+    }
+
+    /**
+     * Audit B1: a rating is asked of a RESOLVED conversation only (16 §4.6 step 18; {@code Conversation.rate} refuses
+     * otherwise), so its open survey card closes as soon as the conversation is anything else - reopened by the customer
+     * or by Sales, written to again within its window, or closed for good - and never offers a RATE the server refuses.
+     * A later resolution asks again with a new card. Call it after the conversation's change, in its transaction.
+     *
+     * @return how many survey cards were closed
+     */
+    public int closeSurveysUnlessResolved(Conversation c) {
+        if (c.status() == com.stockflow.chat.internal.domain.ConversationStatus.RESOLVED) {
+            return 0;
+        }
+        int closed = 0;
+        for (ChatMessage survey : messages.openCardsIn(c.id(), CardKind.CSAT_SURVEY)) {
+            if (update(survey.id(), CardState.CLOSED, null, Actor.system(), null, null)) {
+                closed++;
+            }
+        }
+        return closed;
     }
 
     /**
@@ -138,7 +208,7 @@ public class ChatCards {
                 .orElseThrow(() -> new BusinessException(ErrorCode.CHAT_MESSAGE_NOT_FOUND));
         Conversation c = writer.lock(found.conversationId());
         ChatMessage card = messages.findById(messageId, Audience.STAFF).orElseThrow();
-        String next = payload == null ? null : write(payload);
+        String next = payload == null ? null : write(keepProject(payload, card.card().payloadJson()));
         boolean samePayload = next == null || sameJson(card.card().payloadJson(), next);
         boolean sameState = state == null || state == card.card().state();
         boolean acted = action != null && actor.type() != com.stockflow.chat.internal.domain.SenderType.SYSTEM;
@@ -195,32 +265,7 @@ public class ChatCards {
      * @return the context's id
      */
     public UUID attach(Conversation c, ContextRef ref, Actor by) {
-        Optional<ConversationContext> existing = conversations.findContext(c.id(), ref);
-        if (existing.isPresent()) {
-            return existing.get().id();
-        }
-        Instant now = clock.instant();
-        boolean first = conversations.contextsOf(c.id()).isEmpty();
-        ConversationContext attached = conversations.attach(new ConversationContext(Identifiers.newId(), c.id(), ref,
-                first, by.userId(), now));
-        c.contextAttached(by, attached.id(), now);
-        conversations.append(c.pullLog());
-        return attached.id();
-    }
-
-    private Conversation conversationFor(NewCard card, ContextResolver.Resolved about, Actor sender) {
-        Optional<Conversation> found = conversations.findOpenAbout(card.customerId(), card.about());
-        for (ContextRef related : card.related()) {
-            if (found.isPresent()) {
-                break;
-            }
-            found = conversations.findOpenAbout(card.customerId(), related);
-        }
-        if (found.isEmpty()) {
-            found = conversations.newestOpenOf(card.customerId());
-        }
-        return found.map(c -> writer.lock(c.id())).orElseGet(() -> writer.open(card.customerId(), null,
-                sender.isStaff() ? sender : Actor.system(), List.of(about), null, null, card.asksSales()));
+        return writer.attach(c, ref, by);
     }
 
     private String write(JsonNode payload) {

@@ -9,7 +9,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.Collection;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Publishes the chat's events to the socket ({@link ChatTopics}), <b>after the transaction commits</b>: a message
@@ -22,7 +24,10 @@ import java.util.UUID;
  *
  * <p>Where a message goes is decided here, once, by its visibility: a customer-visible one to the conversation's topic
  * (and the customer's own queue), a staff-only one to the staff topic alone. Nothing staff-only is ever published where
- * a customer can subscribe (16 BR-07).</p>
+ * a customer can subscribe (16 BR-07). And nothing of a conversation is published where a staff member who may not
+ * read it can subscribe (role screens §C-C): the staff queue topic, which every staff member follows, carries only
+ * that a conversation changed ({@link #inbox}); its content goes to the conversation's own topics, whose subscribers
+ * were checked, and to the user queues of the people who read it.</p>
  */
 @Component
 public class ChatBroadcaster {
@@ -59,14 +64,41 @@ public class ChatBroadcaster {
         afterCommit(() -> send(ChatTopics.conversation(conversationId), event));
     }
 
-    /** An event for the staff's queue. */
-    public void inbox(ChatEvent event) {
+    /**
+     * Tells the staff's queue that conversation {@code conversationId} changed - and nothing else: no row, no message,
+     * not even its customer ({@link ChatEvent#changed}). Taking an id rather than an event, so no content can be put on
+     * the one topic every staff member follows.
+     */
+    public void inbox(UUID conversationId, java.time.Instant at) {
+        ChatEvent event = ChatEvent.changed(conversationId, at);
         afterCommit(() -> send(ChatTopics.INBOX, event));
     }
 
-    /** An event for one person ({@code /user/queue/chat}). */
+    /** An event for one person ({@code /user/queue/chat}): only someone who may read what it carries. */
     public void toUser(UUID userId, ChatEvent event) {
         afterCommit(() -> sendToUser(userId, event));
+    }
+
+    /**
+     * An event for the people {@code recipients} names, worked out <b>after the commit</b>, when the push goes out - not
+     * when it is asked for: a person who stopped reading the conversation in a change that committed in between is not
+     * sent it. A failure to work them out is logged and the push dropped, like a failed send.
+     *
+     * @param recipients who may read what the event carries, as things are now; run after the commit, in a transaction
+     *                   of its own
+     */
+    public void toReaders(ChatEvent event, Supplier<? extends Collection<UUID>> recipients) {
+        afterCommit(() -> {
+            Collection<UUID> readers;
+            try {
+                readers = recipients.get();
+            } catch (RuntimeException failed) {
+                log.warn("Chat push {}: its readers could not be worked out; clients catch up over REST",
+                        event.type(), failed);
+                return;
+            }
+            readers.forEach(reader -> sendToUser(reader, event));
+        });
     }
 
     public void presence(ChatEvent event) {

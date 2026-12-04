@@ -30,8 +30,9 @@ public class ConversationContextJpaEntity extends BaseEntity {
     @Column(name = "product_id", updatable = false)
     private UUID productId;
 
-    @Column(name = "variant_id", updatable = false)
-    private UUID variantId;
+    /** A customer's own SKU ({@code product.customer_skus.id}; the column was variant_id until V20270105000100). */
+    @Column(name = "customer_sku_id", updatable = false)
+    private UUID customerSkuId;
 
     @Column(name = "design_id", updatable = false)
     private UUID designId;
@@ -53,6 +54,10 @@ public class ConversationContextJpaEntity extends BaseEntity {
 
     @Column(name = "einvoice_id", updatable = false)
     private UUID einvoiceId;
+
+    /** A catalogue variant ({@code product.variants.id}) a context of kind VARIANT names (V20270220110300). */
+    @Column(name = "variant_id", updatable = false)
+    private UUID variantId;
 
     @Column(name = "is_primary", nullable = false, updatable = false)
     private boolean primary;
@@ -76,7 +81,7 @@ public class ConversationContextJpaEntity extends BaseEntity {
         this.attachedAt = attachedAt;
         switch (kind) {
             case PRODUCT -> this.productId = reference;
-            case CUSTOMER_SKU -> this.variantId = reference;
+            case CUSTOMER_SKU -> this.customerSkuId = reference;
             case DESIGN -> this.designId = reference;
             case DESIGN_PROJECT -> this.designProjectId = reference;
             case QUOTE -> this.quoteId = reference;
@@ -84,6 +89,7 @@ public class ConversationContextJpaEntity extends BaseEntity {
             case CONTRACT -> this.contractId = reference;
             case PRODUCTION_ORDER -> this.productionOrderId = reference;
             case EINVOICE -> this.einvoiceId = reference;
+            case VARIANT -> this.variantId = reference;
         }
     }
 
@@ -91,7 +97,7 @@ public class ConversationContextJpaEntity extends BaseEntity {
     public UUID getReference() {
         return switch (kind) {
             case PRODUCT -> productId;
-            case CUSTOMER_SKU -> variantId;
+            case CUSTOMER_SKU -> customerSkuId;
             case DESIGN -> designId;
             case DESIGN_PROJECT -> designProjectId;
             case QUOTE -> quoteId;
@@ -99,6 +105,7 @@ public class ConversationContextJpaEntity extends BaseEntity {
             case CONTRACT -> contractId;
             case PRODUCTION_ORDER -> productionOrderId;
             case EINVOICE -> einvoiceId;
+            case VARIANT -> variantId;
         };
     }
 

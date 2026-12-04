@@ -27,9 +27,11 @@ public final class ChatRequests {
      *                        order, contract, production order or invoice); both null for "Chat with Sales"
      * @param text            the first message; may be null
      * @param clientMessageId the client's own id of that first message, so a retried open does not post it twice
+     * @param fresh           "Cuộc trò chuyện mới" (CHAT-HOP-DONG D2): always a new conversation, with a subject of
+     *                        3-120 characters; absent or false reuses an open one
      */
     public record OpenConversation(String subject, ContextKind contextKind, UUID contextId, String text,
-                                   String clientMessageId) {
+                                   String clientMessageId, Boolean fresh) {
     }
 
     /** Sales open a conversation with a customer, about a document of theirs or none. */
@@ -49,6 +51,10 @@ public final class ChatRequests {
     }
 
     /** A message's new text (its author, within the edit window). */
+    /** Sales move a message into a design project's conversation (design §7.0). */
+    public record MoveMessage(UUID projectId) {
+    }
+
     public record EditMessage(String text) {
     }
 
@@ -58,7 +64,11 @@ public final class ChatRequests {
      * {@code CREATE_QUOTE} for Sales.
      */
     public record CardAction(String action, Long version, java.util.Map<UUID, Integer> cartons, String note,
-                             Integer score, String comment) {
+                             Integer score, String comment,
+                             @io.swagger.v3.oas.annotations.media.Schema(description = "D137: with APPROVE or "
+                                     + "REQUEST_REPRINT on a print sample card, the one SKU (production-order line) "
+                                     + "answered; null answers every SKU of the round still waiting")
+                             UUID productionOrderLineId) {
     }
 
     /** Sales send the transfer details of one installment of the customer's; {@code reminder} for an overdue one. */
@@ -90,10 +100,37 @@ public final class ChatRequests {
     }
 
     /**
-     * A move of the conversation: {@code WAITING_ON_CUSTOMER}, {@code WAITING_ON_INTERNAL}, {@code ESCALATED} (reason
-     * required), {@code RESOLVED} or {@code ACTIVE}.
+     * A move of the conversation: {@code WAITING_ON_CUSTOMER}, {@code WAITING_ON_INTERNAL} (with a question inline, or
+     * one already open: CHAT-HOP-DONG D4), {@code ESCALATED} (reason and {@code targetUserId}, a chat supervisor, both
+     * required: D6), {@code RESOLVED} or {@code ACTIVE}.
      */
-    public record ChangeStatus(ConversationStatus status, String reason) {
+    public record ChangeStatus(ConversationStatus status, String reason, UUID targetUserId,
+                               InternalQuestion internalRequest) {
+    }
+
+    /** An internal question asked inline with the move to WAITING_ON_INTERNAL (D4). */
+    public record InternalQuestion(UUID assigneeId, String question, UUID contextId) {
+    }
+
+    /**
+     * An internal question to ask (D4): whom (a holder of {@code chat-internal-requests:UPDATE}), what (1-2000
+     * characters), about which of the conversation's documents, and whether the conversation waits on it (default
+     * true).
+     */
+    public record AskInternal(UUID assigneeId, String question, UUID contextId,
+                              @com.fasterxml.jackson.annotation.JsonProperty("wait") Boolean waitOnIt) {
+    }
+
+    /** The answer of the person asked (1-4000 characters). */
+    public record AnswerInternal(String text) {
+    }
+
+    /** Merge this conversation into {@code targetId} (D7). */
+    public record Merge(UUID targetId, String note) {
+    }
+
+    /** Remind the agent at {@code until} (D8): 5 minutes to 30 days from now. */
+    public record Snooze(java.time.Instant until) {
     }
 
     /** A document of the conversation's customer to attach to it. */

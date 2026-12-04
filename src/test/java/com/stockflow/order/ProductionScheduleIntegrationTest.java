@@ -13,6 +13,8 @@ import com.stockflow.common.storage.FileUpload;
 import com.stockflow.common.storage.IncomingFiles;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.DelayAlertType;
+import com.stockflow.order.internal.domain.DeliveryBatchRecords;
+import com.stockflow.order.internal.domain.WindowChangeReason;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderLine;
 import com.stockflow.order.internal.domain.OrderNumber;
@@ -22,6 +24,7 @@ import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionScheduleQuery.AlertView;
 import com.stockflow.order.internal.service.DelayAlertService;
 import com.stockflow.order.internal.service.ProducerService;
+import com.stockflow.order.internal.service.ProductionOrderLabels;
 import com.stockflow.order.internal.service.ProductionOrderService;
 import com.stockflow.order.internal.service.ProductionScheduleService;
 import com.stockflow.order.internal.service.ProductionScheduleService.Entry;
@@ -46,6 +49,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.mockito.Mockito;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayInputStream;
@@ -120,6 +125,11 @@ class ProductionScheduleIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired ApplicationContext context;
     @MockitoBean JavaMailSenderImpl mail;
+    // As in ProductionOrderIntegrationTest, so both still share one context: #523 counts the label reads.
+    @MockitoSpyBean com.stockflow.customer.api.CustomerService customerService;
+    @MockitoSpyBean com.stockflow.design.api.SkuDesigns skuDesigns;
+    @Autowired ProductionOrderLabels labels;
+    @Autowired DeliveryBatchRecords batchRecords;
 
     private CurrentUser sales;
     private UUID coordinator;
@@ -138,6 +148,11 @@ class ProductionScheduleIntegrationTest {
         UUID salesUser = tx.execute(s -> ReferenceRows.user(entityManager));
         sales = new CurrentUser(salesUser, "sales-" + salesUser, Set.of(Role.SALES_STAFF), Set.of(), DataScope.ALL,
                 Set.of(), Set.of());
+        // Strict mode (14 BR-25) never blocks a manager: the drafting account draws contracts whoever owns the customer.
+        sql("""
+                INSERT INTO identity.user_role (id, user_id, role_id, version, created_at)
+                SELECT ?, ?, r.id, 0, NOW() FROM identity.app_role r WHERE r.code = 'SALES_MANAGER'""",
+                Identifiers.newId(), salesUser);
         coordinator = tx.execute(s -> ReferenceRows.user(entityManager));
         manager = tx.execute(s -> ReferenceRows.user(entityManager));
         customerId = Identifiers.newId();
@@ -209,18 +224,17 @@ class ProductionScheduleIntegrationTest {
             UUID variant = Identifiers.newId();
             String code = product.sku() + "-C" + variant.toString().substring(24, 28).toUpperCase(Locale.ROOT);
             jdbc.update("""
-                    INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature,
-                        position, version, created_at, owner_customer_id, design_snapshot_id, source_variant_id)
-                    VALUES (?, ?, ?, 'Printed cup', 'ACTIVE', FALSE, ?, 1, 0, NOW(), ?, ?, ?)""",
-                    variant, product.productId(), code, "OWNED-SKU:" + code, customerId, design.snapshotId(),
-                    product.variantId());
-            UUID item = jdbc.queryForObject("SELECT id FROM inventory.inventory_items WHERE sku = ?", UUID.class, code);
+                    INSERT INTO product.customer_skus (id, product_id, variant_id, customer_id, design_snapshot_id, sku,
+                        name, status, version, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'Printed cup', 'ACTIVE', 0, NOW())""",
+                    variant, product.productId(), product.variantId(), customerId, design.snapshotId(), code);
+            // The order of the SKU made its inventory item (owner decision Q5); the test stocks or receives it.
+            UUID item = com.stockflow.support.CartonRows.item(jdbc, code);
             UUID carton = Identifiers.newId();
             jdbc.update("""
-                    INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor, is_base,
-                        weight_kg, length_cm, width_cm, height_cm, default_purchase, active, version, created_at,
-                        default_shipping)
-                    VALUES (?, ?, 'CARTON', ?, FALSE, 4.2, 60, 40, 35, FALSE, TRUE, 0, NOW(), TRUE)""",
+                    INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor,
+                        weight_kg, length_cm, width_cm, height_cm, active, version, created_at)
+                    VALUES (?, (select variant_id from inventory.inventory_items where id = ?), 'CARTON', ?, 4.2, 60, 40, 35, TRUE, 0, NOW())""",
                     carton, item, PER_CARTON);
             return new IssuedSku(code, design.snapshotId(), design.checksum(), carton);
         });
@@ -294,9 +308,8 @@ class ProductionScheduleIntegrationTest {
         return productionOrders.drawUp(orderId, batchSeq, producer.id(), coordinator);
     }
 
-    private ProductionOrder approved(ProductionOrder draft) {
-        ProductionOrder pending = productionOrders.submit(draft.id(), draft.version(), coordinator);
-        return productionOrders.approve(pending.id(), pending.version(), manager);
+    private ProductionOrder sent(ProductionOrder draft) {
+        return productionOrders.send(draft.id(), draft.version(), coordinator);
     }
 
     private void sql(String statement, Object... args) {
@@ -454,7 +467,7 @@ class ProductionScheduleIntegrationTest {
         ProductionOrder madeAtA = drawUp(atA, 1);
         ProductionOrder madeAtB = drawUp(atB, 1);
         sql("UPDATE ordering.production_order SET need_by_date = ? WHERE id = ?", today.minusDays(1), madeAtB.id());
-        approved(productionOrders.detail(madeAtB.id()).order());
+        sent(productionOrders.detail(madeAtB.id()).order());
         alerts.recompute(atB);
         alerts.recompute(atA);
         assertThat(openAlert(DelayAlertType.PRODUCTION_LATE, madeAtB.id())).isNotNull();
@@ -497,6 +510,8 @@ class ProductionScheduleIntegrationTest {
     void poNeededOpensAndClosesItself() {
         UUID coordinatorUser = staff("PRODUCTION_COORDINATOR", null);
         UUID salesUser = staff("SALES_STAFF", null);
+        // 17 BR-30 (2026-11-28): of Sales, the customer's owner is told.
+        new com.stockflow.support.SalesOwners(context).own(customerId, salesUser);
         UUID managerOfA = staff("WAREHOUSE_MANAGER", a);
 
         UUID later = confirmedOrder(oneBatchIn(15), a);
@@ -551,7 +566,7 @@ class ProductionScheduleIntegrationTest {
         alerts.recompute(orderId);
         assertThat(openAlert(DelayAlertType.PRODUCTION_LATE, draft.id())).as("a draft is with no producer").isNull();
 
-        ProductionOrder sent = approved(productionOrders.detail(draft.id()).order());
+        ProductionOrder sent = sent(productionOrders.detail(draft.id()).order());
         alerts.recompute(orderId);
         UUID late = openAlert(DelayAlertType.PRODUCTION_LATE, sent.id());
         assertThat(late).as("sent, past its need-by day").isNotNull();
@@ -562,7 +577,7 @@ class ProductionScheduleIntegrationTest {
                 DataAccessException.class).hasMessageContaining("ck_production_order_expected_completion");
         // Accepted the way the coordinator records it (4A-4): the database refuses the status written around it.
         productionOrders.accept(sent.id(), productionOrders.detail(sent.id()).order().version(), today.plusDays(5),
-                coordinator);
+                null, coordinator);
         alerts.recompute(orderId);
         UUID risk = openAlert(DelayAlertType.AT_RISK, sent.id());
         assertThat(risk).as("expected after the need-by day").isNotNull();
@@ -595,6 +610,8 @@ class ProductionScheduleIntegrationTest {
     void deliveryLateAndTheNightlySweep() throws Exception {
         UUID coordinatorUser = staff("PRODUCTION_COORDINATOR", null);
         UUID salesUser = staff("SALES_STAFF", null);
+        // 17 BR-30 (2026-11-28): of Sales, the customer's owner is told.
+        new com.stockflow.support.SalesOwners(context).own(customerId, salesUser);
         UUID managerOfA = staff("WAREHOUSE_MANAGER", a);
         UUID managerOfB = staff("WAREHOUSE_MANAGER", b);
 
@@ -626,6 +643,11 @@ class ProductionScheduleIntegrationTest {
         assertThat(messages(salesUser, late)).isEqualTo(1);
         assertThat(asSales(() -> alerts.list(orderId, null, true, 0, 50).items())).extracting(AlertView::type)
                 .containsExactlyInAnyOrder(DelayAlertType.DELIVERY_LATE, DelayAlertType.PO_NEEDED);
+        // V20261209000400 (17 §3, BR-30): the list leaves DELIVERY_LATE out for a reader who does not follow delivery.
+        assertThat(asSales(() -> alerts.list(orderId, null, false, true, 0, 50).items())).extracting(AlertView::type)
+                .as("without DELIVERY_LATE").containsExactly(DelayAlertType.PO_NEEDED);
+        assertThat(asSales(() -> alerts.list(orderId, DelayAlertType.DELIVERY_LATE, false, true, 0, 50).items()))
+                .as("asked for by type, still left out").isEmpty();
 
         assertThatThrownBy(() -> sql("""
                 INSERT INTO ordering.delay_alert (id, type, delivery_batch_id, sales_order_id, opened_at)
@@ -652,7 +674,10 @@ class ProductionScheduleIntegrationTest {
                 "SALES_STAFF", "SYSTEM_ADMIN", "WAREHOUSE_MANAGER");
         assertThat(holders("production-schedule:VIEW_PAGE")).containsExactly("PRODUCTION_COORDINATOR",
                 "SALES_MANAGER", "SALES_STAFF", "SYSTEM_ADMIN", "WAREHOUSE_MANAGER");
-        assertThat(holders("delay-alerts:READ")).as("BR-30: DELIVERY_LATE is not the coordinator's")
+        assertThat(holders("delay-alerts:READ")).as("V20261209000400: the coordinator reads the alerts too (17 §3)")
+                .containsExactly("PRODUCTION_COORDINATOR", "SALES_MANAGER", "SALES_STAFF", "SYSTEM_ADMIN",
+                        "WAREHOUSE_MANAGER");
+        assertThat(holders("delivery-delay-alerts:READ")).as("BR-30: DELIVERY_LATE is not the coordinator's")
                 .containsExactly("SALES_MANAGER", "SALES_STAFF", "SYSTEM_ADMIN", "WAREHOUSE_MANAGER");
     }
 
@@ -687,6 +712,53 @@ class ProductionScheduleIntegrationTest {
     }
 
     @Test
+    @DisplayName("#525: the short batches are counted in a fixed number of statements whatever the number of candidate "
+            + "orders, and as one order's shortage counts them")
+    void shortBatchesInFixedStatements() {
+        java.sql.Timestamp started = jdbc.queryForObject("SELECT now()", java.sql.Timestamp.class);
+        Warehouse own = warehouse();
+        // Both rounds hold the same kinds of order (one with a production order drawn up, one without), so a read skipped
+        // for an empty list is skipped in both.
+        UUID drawn = confirmedOrder(this::twoBatches, own);
+        drawUp(drawn, 1);
+        UUID plain = confirmedOrder(oneBatchIn(25), own);
+        long two = statementsForSchedule(own.id(), 2, started);
+
+        UUID drawnToo = confirmedOrder(this::twoBatches, own);
+        drawUp(drawnToo, 1);
+        List<UUID> more = List.of(drawn, plain, drawnToo, confirmedOrder(oneBatchIn(30), own));
+        long four = statementsForSchedule(own.id(), more.size(), started);
+
+        assertThat(four).as("statements with 4 candidates as with 2").isEqualTo(two);
+        Map<UUID, ProductionOrderService.Shortage> batched = asSales(() -> productionOrders.shortages(more));
+        for (UUID orderId : more) {
+            ProductionOrderService.Shortage single = asSales(() -> productionOrders.shortage(orderId));
+            assertThat(batched.get(orderId).linesByBatch()).as("order %s", orderId).isEqualTo(single.linesByBatch());
+            assertThat(batched.get(orderId).windows()).isEqualTo(single.windows());
+        }
+    }
+
+    private long statementsForSchedule(UUID warehouseId, int orders, java.sql.Timestamp started) {
+        // Hibernate's statistics count every thread: the after-commit listeners of the fixtures (chat cards, alerts)
+        // finish first, or their statements would be counted as the schedule's. Only this test's events: one another
+        // test left unfinished must not hold this one up.
+        await().atMost(WAIT).until(() -> jdbc.queryForObject("SELECT count(*) FROM event_publication"
+                + " WHERE completion_date IS NULL AND publication_date >= ?", Long.class, started) == 0);
+        org.hibernate.stat.Statistics statistics = entityManager.getEntityManagerFactory()
+                .unwrap(org.hibernate.SessionFactory.class).getStatistics();
+        scheduleOf(null, warehouseId, null, null, false); // warm the caches, so only the counting is measured
+        statistics.setStatisticsEnabled(true);
+        statistics.clear();
+        try {
+            ProductionScheduleService.Schedule found = scheduleOf(null, warehouseId, null, null, false);
+            assertThat(found.shortBatches().stream().map(ShortBatch::salesOrderId).distinct()).hasSize(orders);
+            return statistics.getPrepareStatementCount();
+        } finally {
+            statistics.setStatisticsEnabled(false);
+        }
+    }
+
+    @Test
     @DisplayName("an order on hold is followed only when held after confirmation; a credit hold at signing is not")
     void heldOrders() {
         UUID orderId = confirmedOrder(oneBatchIn(10), a);
@@ -695,12 +767,24 @@ class ProductionScheduleIntegrationTest {
         alerts.recompute(orderId);
         UUID opened = openAlert(DelayAlertType.PO_NEEDED, batch);
         assertThat(opened).isNotNull();
+        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId)).singleElement()
+                .extracting(ShortBatch::holdReason).as("not on hold: nothing to say").isNull();
 
         hold(orderId, "PAYMENT", "CONFIRMED");
         assertThat(alerts.recompute(orderId)).as("held for payment after confirmation: still owes its batch")
                 .isEqualTo(new DelayAlertService.Recomputed(0, 0));
         assertThat(openAlert(DelayAlertType.PO_NEEDED, batch)).isEqualTo(opened);
-        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId)).hasSize(1);
+        // Live run 03/12, bug 9: still listed for its delays, but saying why no production order can be drawn up for it.
+        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId)).singleElement()
+                .extracting(ShortBatch::holdReason).isEqualTo("PAYMENT");
+        ProductionScheduleService.ShortBatchSummary summary =
+                asSales(() -> schedule.shortBatchSummary(ProductionScheduleService.MAX_LIMIT));
+        assertThat(summary.items()).filteredOn(row -> row.salesOrderId().equals(orderId)).singleElement()
+                .extracting(ShortBatch::holdReason).isEqualTo("PAYMENT");
+        assertThat(summary.onHold()).as("counted apart from what can be drawn up").isPositive();
+        assertThat(summary.total() - summary.awaitingShippingWarehouse() - summary.onHold())
+                .isEqualTo((int) summary.items().stream()
+                        .filter(row -> row.shippingWarehouseId() != null && row.holdReason() == null).count());
         assertThat(alerts.sweepCandidates()).contains(orderId);
 
         hold(orderId, "CREDIT", null);
@@ -763,6 +847,8 @@ class ProductionScheduleIntegrationTest {
             + "no recompute asked for")
     void theOrdersWritesAreTriggers() {
         UUID salesUser = staff("SALES_STAFF", null);
+        // 17 BR-30 (2026-11-28): of Sales, the customer's owner is told.
+        new com.stockflow.support.SalesOwners(context).own(customerId, salesUser);
         UUID orderId = confirmedOrder(oneBatchIn(10), a);
         UUID batch = batchId(orderId, 1);
 
@@ -800,6 +886,157 @@ class ProductionScheduleIntegrationTest {
     }
 
     /** Every listener of the events naming {@code id} has finished, so none of them races what the test does next. */
+    // ---- #523: what a planner draws up, the window in force, the list's delay flags --------------------------------
+
+    @Test
+    @DisplayName("#523: a short batch says whose it is, what is printed, and how its shortage was counted; names are "
+            + "read once for the whole answer")
+    void shortBatchDetails() {
+        UUID orderId = confirmedOrder(this::twoBatches, a);
+        UUID otherOrder = confirmedOrder(oneBatchIn(28), a);
+        String[] contact = tx.execute(st -> {
+            Order order = orderRepository.findById(new com.stockflow.order.internal.domain.OrderId(orderId))
+                    .orElseThrow();
+            return new String[] {order.contactName(), order.shippingAddress() == null ? null
+                    : order.shippingAddress().provinceName()};
+        });
+        int[] reads = readsOnThisThread();
+
+        ProductionScheduleService.Schedule found = scheduleOf(null, a.id(), null, null, false);
+
+        assertThat(reads).as("customer-label reads, design reads").containsExactly(1, 1);
+        assertThat(shortOf(found, otherOrder)).as("a second order on the page costs no more reads").hasSize(1);
+        com.stockflow.customer.api.CustomerLabel customer = customerService.labels(List.of(customerId))
+                .get(customerId);
+        com.stockflow.design.api.SkuDesign design = skuDesigns.ofSkus(List.of(sku.sku())).get(sku.sku());
+        ShortBatch first = shortOf(found, orderId).getFirst();
+        assertThat(first.customerName()).isEqualTo("Schedule Test Co");
+        assertThat(first.customerCode()).isEqualTo(customer.code());
+        assertThat(first.contactName()).isEqualTo(contact[0]);
+        assertThat(first.shippingProvince()).isEqualTo(contact[1]);
+        assertThat(first.lines()).singleElement().satisfies(line -> {
+            assertThat(line.productName()).isEqualTo("Printed cup");
+            assertThat(design).isNotNull();
+            assertThat(line.designName()).isEqualTo(design.name()).isNotBlank();
+            assertThat(line.unitsPerCarton()).isEqualTo(PER_CARTON);
+            assertThat(line.neededCartons()).isEqualTo(12);
+            assertThat(line.heldCartons()).as("nothing in stock").isZero();
+            assertThat(line.arrivingCartons()).isZero();
+            assertThat(line.cartons()).isEqualTo(12);
+            assertThat(line.units()).isEqualTo(12 * PER_CARTON);
+        });
+
+        ProductionOrder forFirst = drawUp(orderId, 1);
+        Entry entry = scheduleOf(producer.id(), a.id(), null, null, false).productionOrders().stream()
+                .filter(e -> e.production().productionOrderId().equals(forFirst.id())).findFirst().orElseThrow();
+        assertThat(entry.customerName()).isEqualTo("Schedule Test Co");
+        assertThat(entry.customerCode()).isEqualTo(customer.code());
+        assertThat(entry.production().kind()).isEqualTo(com.stockflow.order.internal.domain.ProductionOrderKind.STANDARD);
+        assertThat(entry.production().sampleApprovalRequired()).isEqualTo(forFirst.sampleApprovalRequired());
+
+        ProductionOrder forSecond = drawUp(orderId, 2);
+        reads = readsOnThisThread();
+        ProductionOrderLabels.Labels names = labels.of(List.of(forFirst, forSecond), null);
+        assertThat(reads).as("customer-label reads, design reads").containsExactly(1, 1);
+        assertThat(names.productName(sku.sku())).isEqualTo("Printed cup");
+        assertThat(names.design(sku.sku()).name()).isEqualTo(design.name());
+        assertThat(names.batch(forFirst.deliveryBatchId()))
+                .isEqualTo(new DeliveryBatchRecords.BatchWindow(1, today.plusDays(21), today.plusDays(23)));
+    }
+
+    @Test
+    @DisplayName("#523 item 5: the schedule shows and filters on a batch's window in force, not the window signed")
+    void windowInForce() {
+        UUID orderId = confirmedOrder(this::twoBatches, a);
+        UUID second = batchId(orderId, 2);
+        // Moved as DeliveryBatchService records a move with a file as the customer's consent.
+        tx.executeWithoutResult(s -> batchRecords.recordWindowChange(orderId, new DeliveryBatchRecords.WindowChange(
+                Identifiers.newId(), second, today.plusDays(35), today.plusDays(37), today.plusDays(45),
+                today.plusDays(47), WindowChangeReason.CUSTOMER_REQUEST, "The customer asked by e-mail",
+                "test/consent.pdf", "consent.pdf", null, sales.userId(), Instant.now())));
+
+        assertThat(shortOf(scheduleOf(null, a.id(), null, null, false), orderId))
+                .extracting(ShortBatch::seq, ShortBatch::windowStart, ShortBatch::windowEnd)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(1, today.plusDays(21), today.plusDays(23)),
+                        org.assertj.core.groups.Tuple.tuple(2, today.plusDays(45), today.plusDays(47)));
+        assertThat(shortOf(scheduleOf(null, a.id(), today.plusDays(30), today.plusDays(40), false), orderId))
+                .as("the window signed is no longer in the range").isEmpty();
+        assertThat(shortOf(scheduleOf(null, a.id(), today.plusDays(44), today.plusDays(46), false), orderId))
+                .as("the window in force is").extracting(ShortBatch::seq).containsExactly(2);
+
+        ProductionOrder forSecond = drawUp(orderId, 2);
+        assertThat(forSecond.needByDate()).isEqualTo(today.plusDays(45));
+        Entry entry = scheduleOf(producer.id(), a.id(), null, null, false).productionOrders().stream()
+                .filter(e -> e.production().productionOrderId().equals(forSecond.id())).findFirst().orElseThrow();
+        assertThat(entry.production().windowStart()).as("the same day as its need-by day")
+                .isEqualTo(entry.production().needByDate());
+        assertThat(entry.production().windowEnd()).isEqualTo(today.plusDays(47));
+        assertThat(labels.of(List.of(forSecond), null).batch(second))
+                .isEqualTo(new DeliveryBatchRecords.BatchWindow(2, today.plusDays(45), today.plusDays(47)));
+    }
+
+    @Test
+    @DisplayName("#523 item 4: the production order list filters on open delay flags in the database, paged, and "
+            + "carries the flags")
+    void listWithAlertsOnly() {
+        UUID orderId = confirmedOrder(line -> List.of(
+                new SalesContracts.Batch(today.plusDays(21), today.plusDays(23),
+                        List.of(new SalesContracts.BatchLine(line, 7))),
+                new SalesContracts.Batch(today.plusDays(28), today.plusDays(30),
+                        List.of(new SalesContracts.BatchLine(line, 7))),
+                new SalesContracts.Batch(today.plusDays(35), today.plusDays(37),
+                        List.of(new SalesContracts.BatchLine(line, 6)))), a);
+        List<UUID> late = new java.util.ArrayList<>();
+        for (int seq = 1; seq <= 2; seq++) {
+            ProductionOrder draft = drawUp(orderId, seq);
+            sql("UPDATE ordering.production_order SET need_by_date = ? WHERE id = ?", today.minusDays(1), draft.id());
+            late.add(sent(productionOrders.detail(draft.id()).order()).id());
+        }
+        ProductionOrder onTime = drawUp(orderId, 3);
+        alerts.recompute(orderId);
+
+        assertThat(productionOrders.list(null, null, null, orderId, false, 0, 10, null).totalElements()).isEqualTo(3);
+        var page0 = productionOrders.list(null, null, null, orderId, true, 0, 1, null);
+        var page1 = productionOrders.list(null, null, null, orderId, true, 1, 1, null);
+        assertThat(page0.totalElements()).as("counted by the database, not on the page").isEqualTo(2);
+        assertThat(page0.items()).hasSize(1);
+        assertThat(page1.items()).hasSize(1);
+        assertThat(java.util.stream.Stream.concat(page0.items().stream(), page1.items().stream())
+                .map(ProductionOrder::id)).containsExactlyInAnyOrderElementsOf(late).doesNotContain(onTime.id());
+
+        ProductionOrderLabels.Labels names = labels.of(page0.items(), null);
+        assertThat(names.flags(page0.items().getFirst().id())).extracting(com.stockflow.order.internal.domain.DelayAlert::type)
+                .contains(DelayAlertType.PRODUCTION_LATE);
+        assertThat(labels.of(List.of(onTime), null).flags(onTime.id())).isEmpty();
+
+        // A production order no longer open is not flagged by its batch running late: the schedule shows open ones.
+        ProductionOrder cancelled = productionOrders.cancel(onTime.id(), onTime.version(), "Not needed", coordinator);
+        moveWindow(batchId(orderId, 3), today.minusDays(5), today.minusDays(2));
+        alerts.recompute(orderId);
+        assertThat(openAlert(DelayAlertType.DELIVERY_LATE, batchId(orderId, 3))).as("the batch is late").isNotNull();
+        assertThat(productionOrders.list(null, null, null, orderId, true, 0, 10, null).items())
+                .extracting(ProductionOrder::id).containsExactlyInAnyOrderElementsOf(late);
+        assertThat(labels.of(List.of(cancelled), null).flags(cancelled.id())).isEmpty();
+    }
+
+    /**
+     * Counts the customer-label and design reads made on the test's thread from now on, as ThreadStatements counts
+     * statements: listeners after commit read them on other threads too.
+     */
+    private int[] readsOnThisThread() {
+        int[] reads = new int[2];
+        Thread test = Thread.currentThread();
+        Mockito.doAnswer(call -> {
+            reads[0] += Thread.currentThread() == test ? 1 : 0;
+            return call.callRealMethod();
+        }).when(customerService).labels(Mockito.any());
+        Mockito.doAnswer(call -> {
+            reads[1] += Thread.currentThread() == test ? 1 : 0;
+            return call.callRealMethod();
+        }).when(skuDesigns).ofSkus(Mockito.any());
+        return reads;
+    }
+
     private void awaitListeners(UUID id) {
         await().atMost(WAIT).until(() -> jdbc.queryForObject("""
                 SELECT count(*) FROM event_publication WHERE serialized_event LIKE ? AND completion_date IS NULL""",

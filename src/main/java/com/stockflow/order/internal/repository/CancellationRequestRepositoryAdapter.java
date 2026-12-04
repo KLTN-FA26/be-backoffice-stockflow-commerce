@@ -17,9 +17,33 @@ import java.util.UUID;
 class CancellationRequestRepositoryAdapter implements CancellationRequestRepository, CancellationRequestSearch {
 
     private final OrderCancellationRequestJpaRepository jpa;
+    private final org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate jdbc;
 
-    CancellationRequestRepositoryAdapter(OrderCancellationRequestJpaRepository jpa) {
+    CancellationRequestRepositoryAdapter(OrderCancellationRequestJpaRepository jpa,
+                                         org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate jdbc) {
         this.jpa = jpa;
+        this.jdbc = jdbc;
+    }
+
+    @Override
+    public java.util.Map<UUID, OrderFacts> orderFacts(java.util.Collection<UUID> orderIds) {
+        if (orderIds == null || orderIds.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<UUID, OrderFacts> facts = new java.util.HashMap<>();
+        jdbc.query("""
+                SELECT id, order_number, customer_id, status, total_amount, currency, printing_started_at
+                  FROM ordering.customer_order WHERE id IN (:ids)""",
+                java.util.Map.of("ids", java.util.List.copyOf(orderIds)), rs -> {
+                    java.sql.Timestamp printing = rs.getTimestamp("printing_started_at");
+                    UUID id = rs.getObject("id", UUID.class);
+                    facts.put(id, new OrderFacts(id, rs.getString("order_number"),
+                            rs.getObject("customer_id", UUID.class), rs.getString("status"),
+                            rs.getBigDecimal("total_amount")
+                                    .setScale(0, java.math.RoundingMode.HALF_UP),
+                            rs.getString("currency"), printing == null ? null : printing.toInstant()));
+                });
+        return facts;
     }
 
     @Override
@@ -66,11 +90,32 @@ class CancellationRequestRepositoryAdapter implements CancellationRequestReposit
     }
 
     @Override
-    public Page<CancellationRequest> search(CancellationRequestStatus status, UUID orderId, Pageable pageable) {
+    public Page<CancellationRequest> search(CancellationRequestStatus status, UUID orderId, UUID customerId,
+                                            java.util.Collection<UUID> customerIds, Pageable pageable) {
         Specification<OrderCancellationRequestJpaEntity> spec = Specification
                 .<OrderCancellationRequestJpaEntity>where(Specs.eq("status", status))
-                .and(Specs.eq("orderId", orderId));
+                .and(Specs.eq("orderId", orderId))
+                .and(customerId == null ? null : ofCustomers(java.util.List.of(customerId)))
+                .and(customerIds == null ? null : ofCustomers(customerIds));
         return jpa.findAll(spec, pageable).map(CancellationRequestRepositoryAdapter::toDomain);
+    }
+
+    /**
+     * Requests on orders of one of {@code customerIds}: a subquery on the order, in this schema (a request names its
+     * order, not its customer). Never empty: refused, so that no caller reads every request for a set it found empty.
+     */
+    private static Specification<OrderCancellationRequestJpaEntity> ofCustomers(
+            java.util.Collection<UUID> customerIds) {
+        if (customerIds.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "No customer to list: a caller who answers for none is answered without a read");
+        }
+        return (root, query, cb) -> {
+            var orders = query.subquery(UUID.class);
+            var order = orders.from(com.stockflow.order.internal.entity.OrderJpaEntity.class);
+            orders.select(order.get("id")).where(order.get("customerId").in(customerIds));
+            return root.get("orderId").in(orders);
+        };
     }
 
     private static CancellationRequest toDomain(OrderCancellationRequestJpaEntity e) {

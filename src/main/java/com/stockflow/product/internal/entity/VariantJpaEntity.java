@@ -15,11 +15,13 @@ import java.util.UUID;
  * JPA mapping of a variant (table {@code product.variants}): one sellable form of a product,
  * identified everywhere downstream by its {@code sku}.
  *
- * <p>Inserting a row creates the SKU's inventory item (trigger {@code tg_variant_inventory_item},
- * docs 01 BR-07); the SKU may be renamed only while the variant is {@code DRAFT}
- * ({@code tg_variants_sku_frozen}), and the rename follows to the inventory item through
- * {@code ON UPDATE CASCADE}. {@code attributeSignature} is the normalised attribute combination
- * ({@code COLOR=GREY;SIZE=12OZ}) that {@code uk_variants_combination} keeps unique per product.</p>
+ * <p>A variant is the catalogue's alone since V20270105000100: a customer's own SKU is a row of
+ * {@code product.customer_skus} drawn on one ({@code CustomerSkuJpaEntity}), and no variant has an inventory item -
+ * it carries the carton ({@code inventory.uom_conversions.variant_id}) and the standard price that its customers' SKUs
+ * are packed in and priced from. The SKU may be renamed only while the variant is {@code DRAFT}
+ * ({@code tg_variants_sku_frozen}), and never to a customer's SKU's code ({@code tg_variants_code_free}).
+ * {@code attributeSignature} is the normalised attribute combination ({@code COLOR=GREY;SIZE=12OZ}) that
+ * {@code uk_variants_combination} keeps unique per product.</p>
  */
 @Entity
 @Table(name = "variants", schema = "product")
@@ -50,15 +52,37 @@ public class VariantJpaEntity extends BaseEntity {
     @Column(name = "obsoleted_at")
     private Instant obsoletedAt;
 
-    /** A customer's own SKU (kltn-docs 12 §4.5): the customer, the approved design and the variant it was drawn on. */
-    @Column(name = "owner_customer_id", updatable = false)
-    private UUID ownerCustomerId;
+    /**
+     * Whether a carton of this variant may be turned (owner decision Q9, V20270104000200): every SKU of the variant is
+     * packed in its carton, so inventory and the load planner ask the variant, through {@code inventory :: spi}.
+     */
+    @Column(name = "rotatable", nullable = false)
+    private boolean rotatable = true;
 
-    @Column(name = "design_snapshot_id", updatable = false)
-    private UUID designSnapshotId;
+    /** The variant's own description: HTML cleaned by {@code RichTextPolicy}; null shows the product's (ADR-0013). */
+    @Column(name = "description", columnDefinition = "text")
+    private String description;
 
-    @Column(name = "source_variant_id", updatable = false)
-    private UUID sourceVariantId;
+    /** Storefront slug of the variant (kltn-docs 13 BR-09, Q15): born from the SKU, frozen once first published. */
+    @Column(name = "slug", nullable = false, length = 255)
+    private String slug;
+
+    @Column(name = "seo_title", length = 255)
+    private String seoTitle;
+
+    @Column(name = "seo_description", columnDefinition = "text")
+    private String seoDescription;
+
+    /** Marked to go on the storefront (13 BR-19); shown only while its product is PUBLISHED and it is ACTIVE. */
+    @Column(name = "published_at")
+    private Instant publishedAt;
+
+    @Column(name = "published_by", length = 100)
+    private String publishedBy;
+
+    /** Stamped by {@code tg_variants_preserve_slug} on the first marking and never moved: read only here. */
+    @Column(name = "first_published_at", insertable = false, updatable = false)
+    private Instant firstPublishedAt;
 
     protected VariantJpaEntity() {
     }
@@ -73,29 +97,65 @@ public class VariantJpaEntity extends BaseEntity {
         this.position = position;
         this.defaultVariant = defaultVariant;
         this.status = VariantStatus.DRAFT;
+        this.slug = defaultSlug(sku);
+    }
+
+    /**
+     * The slug a SKU gives, as a product's code gives its slug ({@code Slugs.of}): lower case, every run of other
+     * characters one hyphen, no hyphen at either end. {@code ck_variants_sku} makes it non-empty.
+     */
+    public static String defaultSlug(String sku) {
+        return sku.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
     }
 
     public void setDetails(String sku, String name, String attributeSignature, int position) {
+        // A slug still the one the old SKU gave, never on the storefront, follows a renamed SKU.
+        if (firstPublishedAt == null && this.sku != null && slug.equals(defaultSlug(this.sku))) {
+            this.slug = defaultSlug(sku);
+        }
         this.sku = sku;
         this.name = name;
         this.attributeSignature = attributeSignature;
         this.position = position;
     }
 
-    /**
-     * Makes this new variant a customer's own SKU, ACTIVE at once (kltn-docs 12 §4.5: the design's approval stands in for
-     * a variant's activation). Never changed afterwards ({@code tg_variants_customer_sku}).
-     */
-    public void ownBy(UUID ownerCustomerId, UUID designSnapshotId, UUID sourceVariantId) {
-        this.ownerCustomerId = ownerCustomerId;
-        this.designSnapshotId = designSnapshotId;
-        this.sourceVariantId = sourceVariantId;
-        this.status = VariantStatus.ACTIVE;
+    public void describe(String description) {
+        this.description = description;
+    }
+
+    public void setRotatable(boolean rotatable) {
+        this.rotatable = rotatable;
     }
 
     public void moveTo(VariantStatus target, Instant now) {
         this.status = target;
         this.obsoletedAt = target == VariantStatus.OBSOLETE ? now : null;
+        if (target == VariantStatus.OBSOLETE) {
+            unpublish(); // ck_variants_obsolete_unpublished: a final variant never stays marked
+        }
+    }
+
+    /** Takes the slug the caller checked to be free (a SKU folding onto another's slug gets a suffix). */
+    public void useSlug(String slug) {
+        this.slug = slug;
+    }
+
+    /** Storefront content of the variant (kltn-docs 13 BR-18); the slug only until it has been on the storefront. */
+    public void editCommerce(String slug, String seoTitle, String seoDescription) {
+        this.slug = slug;
+        this.seoTitle = seoTitle;
+        this.seoDescription = seoDescription;
+    }
+
+    /** Marks the variant to go on the storefront (13 BR-19); the checklist is the caller's. */
+    public void publish(String by, Instant now) {
+        this.publishedAt = now;
+        this.publishedBy = by;
+    }
+
+    public void unpublish() {
+        this.publishedAt = null;
+        this.publishedBy = null;
     }
 
     public UUID getProductId() { return productId; }
@@ -106,7 +166,13 @@ public class VariantJpaEntity extends BaseEntity {
     public String getAttributeSignature() { return attributeSignature; }
     public int getPosition() { return position; }
     public Instant getObsoletedAt() { return obsoletedAt; }
-    public UUID getOwnerCustomerId() { return ownerCustomerId; }
-    public UUID getDesignSnapshotId() { return designSnapshotId; }
-    public UUID getSourceVariantId() { return sourceVariantId; }
+    public boolean isRotatable() { return rotatable; }
+    public String getDescription() { return description; }
+    public String getSlug() { return slug; }
+    public String getSeoTitle() { return seoTitle; }
+    public String getSeoDescription() { return seoDescription; }
+    public Instant getPublishedAt() { return publishedAt; }
+    public String getPublishedBy() { return publishedBy; }
+    public Instant getFirstPublishedAt() { return firstPublishedAt; }
+    public boolean isPublished() { return publishedAt != null; }
 }

@@ -2,17 +2,23 @@ package com.stockflow.chat.internal.controller;
 
 import com.stockflow.chat.internal.controller.dto.ChatRequests;
 import com.stockflow.chat.internal.domain.ContextKind;
+import com.stockflow.chat.internal.domain.Conversation;
 import com.stockflow.chat.internal.domain.ConversationStatus;
+import com.stockflow.chat.internal.domain.InboxFilter;
+import com.stockflow.chat.internal.service.ChatAgentLoadView;
 import com.stockflow.chat.internal.service.ChatAgentView;
 import com.stockflow.chat.internal.service.ChatAttachmentService;
 import com.stockflow.chat.internal.service.ChatConversationView;
 import com.stockflow.chat.internal.service.ChatCustomerOverview;
 import com.stockflow.chat.internal.service.ChatLogEntryView;
+import com.stockflow.chat.internal.service.ChatMessageMoves;
 import com.stockflow.chat.internal.service.ChatMessagePage;
 import com.stockflow.chat.internal.service.ChatMessageView;
 import com.stockflow.chat.internal.service.ChatReadMarkerView;
+import com.stockflow.chat.internal.service.ChatStaffView;
 import com.stockflow.chat.internal.service.CustomerChatService;
 import com.stockflow.chat.internal.service.CustomerOverviewService;
+import com.stockflow.chat.internal.service.InternalRequests;
 import com.stockflow.chat.internal.service.StaffChatService;
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
@@ -52,12 +58,17 @@ import java.util.UUID;
  * notes, claiming and handing on, the moves of 16 §5, and the customer beside it.
  *
  * <p>The CUSTOMER role holds {@code chat-conversations} too, for its own side ({@link CustomerChatController}); every
- * handler here refuses a portal account (403) through the service before it reads or validates anything. Who may answer
- * and move a conversation - the agent in charge, or a holder of {@code chat-supervision:UPDATE} - is the aggregate's
- * rule, answered with {@code CHAT_NOT_ASSIGNEE}.</p>
+ * handler here refuses a portal account (403) through the service before it reads or validates anything. A staff
+ * member reads only the conversations of the customers they act for today and the open ones assigned to them (a chat
+ * supervisor reads all, role screens §C-C): the lists leave the others out, and a single one they may not read is
+ * {@code 404 CHAT_CONVERSATION_NOT_FOUND}, the answer for one that does not exist. Who may answer and move a
+ * conversation - the agent in charge, or a holder of {@code chat-supervision:UPDATE} - is the aggregate's rule,
+ * answered with {@code CHAT_NOT_ASSIGNEE}.</p>
  *
- * <p>Realtime: subscribe to {@code /topic/chat.inbox}, {@code /topic/chat.conversations.{id}} and
- * {@code /topic/chat.conversations.{id}.staff} (internal notes) over STOMP at {@code /ws}.</p>
+ * <p>Realtime over STOMP at {@code /ws}: {@code /topic/chat.inbox} says only that a conversation changed (no content:
+ * fetch what you may read), {@code /user/queue/chat} carries the full rows of the conversations one answers for, and
+ * {@code /topic/chat.conversations.{id}} and {@code /topic/chat.conversations.{id}.staff} (internal notes) are
+ * subscribed by those who read the conversation.</p>
  */
 @RestController
 @RequestMapping("/api/v1/chat")
@@ -70,17 +81,28 @@ class StaffChatController {
     private final StaffChatService chat;
     private final ChatAttachmentService attachments;
     private final CustomerOverviewService overviews;
+    private final ChatMessageMoves moves;
 
-    StaffChatController(StaffChatService chat, ChatAttachmentService attachments, CustomerOverviewService overviews) {
+    StaffChatController(StaffChatService chat, ChatAttachmentService attachments, CustomerOverviewService overviews,
+                        ChatMessageMoves moves) {
+        this.moves = moves;
         this.chat = chat;
         this.attachments = attachments;
         this.overviews = overviews;
     }
 
     @GetMapping("/conversations")
-    @Operation(summary = "The queue: by status (default: every status but the ended ones), mine, unassigned, overdue "
-            + "(a late first response or resolution), customer or document; the overdue first (16 BR-09), then the "
-            + "most recent")
+    @Operation(summary = "The queue of the conversations the caller may read: by status (default: every status but "
+            + "the ended ones), mine, unassigned, overdue (a late first response or resolution), unread (only those "
+            + "with a message the caller has not read, counted as /unread-count counts them; every status unless "
+            + "status is given), awaitingReply (\"Khách đang chờ trả lời\": the open ones the caller answers for - "
+            + "assigned to them, or of a customer they own or cover today - whose customer's last message no staff "
+            + "message to the customer answered yet: unanswered, not unread, CHAT-HOP-DONG D12.1), customer or "
+            + "document; the overdue first (16 BR-09), then the most recent. D8/D12: sort PRIORITY (default) | WAITING_LONGEST | RECENT; "
+            + "snoozed EXCLUDE (default: the caller's snoozed ones hidden) | ONLY | INCLUDE; mentioned (a note names "
+            + "the caller after their read marker); waitingOn (several, the values of the view's waitingOn); "
+            + "escalatedToMe; projectId (the one conversation of that design project, design §7.0). Each row carries "
+            + "project {id, name} (null: the general conversation) and latestStatus (the newest card still waiting)")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<PageResponse<ChatConversationView>> inbox(@AuthenticatedUser CurrentUser user,
             @RequestParam(required = false) Set<ConversationStatus> status,
@@ -89,15 +111,26 @@ class StaffChatController {
             @RequestParam(defaultValue = "false") boolean overdue,
             @RequestParam(required = false) UUID customerId,
             @RequestParam(required = false) ContextKind contextKind, @RequestParam(required = false) UUID contextId,
-            @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size) {
+            @RequestParam(defaultValue = "false") boolean unread,
+            @RequestParam(defaultValue = "false") boolean awaitingReply,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) InboxFilter.Sort sort,
+            @RequestParam(required = false) InboxFilter.Snoozed snoozed,
+            @RequestParam(defaultValue = "false") boolean mentioned,
+            @RequestParam(required = false) Set<Conversation.WaitingOn> waitingOn,
+            @RequestParam(defaultValue = "false") boolean escalatedToMe,
+            @RequestParam(required = false) UUID projectId) {
         return ApiResponse.ok(chat.inbox(user, new StaffChatService.InboxQuery(status, mine, unassigned, overdue,
-                customerId, CustomerChatService.ref(contextKind, contextId), page, size)));
+                customerId, CustomerChatService.ref(contextKind, contextId), unread, awaitingReply, page, size, sort,
+                snoozed, mentioned, waitingOn == null ? Set.of() : waitingOn, escalatedToMe, projectId)));
     }
 
     @PostMapping("/conversations")
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Open a conversation with a customer (optionally about a document of theirs), assigned to the "
-            + "caller; optionally with a first message")
+    @Operation(summary = "Open a conversation with a customer (optionally about a document of theirs); optionally with "
+            + "a first message. The customer's owner, cover, a manager or a chat supervisor (anyone for a customer "
+            + "with no active owner): else 409 CUSTOMER_OWNED_BY_OTHER_SALES, details.salesOwnerName (16 BR-12). "
+            + "It goes to the owner or cover acting today, else the caller")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.CREATE)
     public ApiResponse<ChatConversationView> open(@AuthenticatedUser CurrentUser user,
                                                   @RequestBody ChatRequests.StaffOpenConversation request) {
@@ -108,7 +141,8 @@ class StaffChatController {
 
     @GetMapping("/conversations/{conversationId}")
     @Operation(summary = "A conversation: its contexts with their numbers and statuses, the agent, the clocks, the read "
-            + "markers, and the moves open to the caller")
+            + "markers, and the moves open to the caller. 404 CHAT_CONVERSATION_NOT_FOUND for one the caller may not "
+            + "read, as for none")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<ChatConversationView> get(@PathVariable UUID conversationId,
                                                  @AuthenticatedUser CurrentUser user) {
@@ -140,7 +174,8 @@ class StaffChatController {
 
     @PostMapping("/conversations/{conversationId}/notes")
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "An internal note, never shown to the customer (16 BR-07), with @mentions of staff")
+    @Operation(summary = "An internal note, never shown to the customer (16 BR-07), with @mentions of staff who read "
+            + "the conversation: anyone else is 409 CHAT_MENTION_NOT_READER, details.userIds, and nothing is stored")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
     @RateLimit(limit = 120, perSeconds = 60, key = RateLimit.Key.USER, bucket = "chat-messages")
     public ApiResponse<ChatMessageView> note(@PathVariable UUID conversationId, @AuthenticatedUser CurrentUser user,
@@ -166,7 +201,8 @@ class StaffChatController {
     }
 
     @GetMapping("/conversations/{conversationId}/attachments/{attachmentId}/link")
-    @Operation(summary = "A short-lived link to download a file of the conversation")
+    @Operation(summary = "A short-lived link to download a file of the conversation (404 unless the caller reads the "
+            + "conversation and the file is in it)")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ResponseEntity<ApiResponse<DownloadLink>> link(@PathVariable UUID conversationId,
                                                           @PathVariable UUID attachmentId,
@@ -184,7 +220,9 @@ class StaffChatController {
     }
 
     @PostMapping("/conversations/{conversationId}/claim")
-    @Operation(summary = "Take a conversation nobody has; 409 CHAT_ALREADY_ASSIGNED when someone does")
+    @Operation(summary = "Take a conversation nobody has; 409 CHAT_ALREADY_ASSIGNED when someone else does. A "
+            + "salesperson who takes one of a customer with no active Sales owner becomes the owner (16 BR-13); of a "
+            + "customer another salesperson owns: 409 CUSTOMER_UNASSIGNED_CLAIM_ONLY, details.salesOwnerName")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
     public ApiResponse<ChatConversationView> claim(@PathVariable UUID conversationId,
                                                    @AuthenticatedUser CurrentUser user) {
@@ -202,13 +240,21 @@ class StaffChatController {
     }
 
     @PostMapping("/conversations/{conversationId}/status")
-    @Operation(summary = "Move the conversation (16 §5): WAITING_ON_CUSTOMER, WAITING_ON_INTERNAL, ESCALATED (reason "
-            + "required), RESOLVED, ACTIVE. 409 CHAT_TRANSITION_NOT_ALLOWED for a move 16 §5 does not have from here")
+    @Operation(summary = "Move the conversation (16 §5): WAITING_ON_CUSTOMER, WAITING_ON_INTERNAL (an internal "
+            + "question inline - internalRequest {assigneeId, question, contextId} - or one already open, else 409 "
+            + "CHAT_INTERNAL_REQUEST_REQUIRED; from ASSIGNED, REOPENED or WAITING_ON_CUSTOMER through ACTIVE), ESCALATED "
+            + "(reason and targetUserId, an active chat supervisor, required: 409 CHAT_ESCALATION_TARGET_INVALID), "
+            + "RESOLVED (open internal questions withdrawn), ACTIVE. 409 CHAT_TRANSITION_NOT_ALLOWED for a move 16 §5 "
+            + "does not have from here; 409 CHAT_CONSULTEE_NOT_AVAILABLE for an inline question to someone who does not "
+            + "answer them")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
     public ApiResponse<ChatConversationView> status(@PathVariable UUID conversationId,
                                                     @AuthenticatedUser CurrentUser user,
                                                     @RequestBody ChatRequests.ChangeStatus request) {
-        return ApiResponse.ok(chat.changeStatus(user, conversationId, request.status(), request.reason()));
+        ChatRequests.InternalQuestion asked = request.internalRequest();
+        return ApiResponse.ok(chat.changeStatus(user, conversationId, request.status(), request.reason(),
+                request.targetUserId(), asked == null ? null : new InternalRequests.Ask(asked.assigneeId(),
+                        asked.question(), asked.contextId(), true)));
     }
 
     @PostMapping("/conversations/{conversationId}/contexts")
@@ -221,6 +267,20 @@ class StaffChatController {
         return ApiResponse.ok(chat.attachContext(user, conversationId,
                 request.kind() == null || request.id() == null ? null
                         : CustomerChatService.ref(request.kind(), request.id())));
+    }
+
+    @PostMapping("/conversations/{conversationId}/messages/{messageId}/move")
+    @Operation(summary = "Move a text or file message into the conversation of one of the customer's design projects "
+            + "(design 7.0): copied there (the conversation opened if none is open), a system line left under the "
+            + "original; logged MESSAGE_MOVED on both and audited; the same move again returns the first copy "
+            + "(replayed). 404 CHAT_CONTEXT_NOT_FOUND for another customer's project, CHAT_MESSAGE_NOT_FOUND; 409 "
+            + "CHAT_NOT_ASSIGNEE, CHAT_CONVERSATION_ENDED (closed); 400 VALIDATION_FAILED for a card, note or "
+            + "system line, or a message already in that project's conversation")
+    @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
+    public ApiResponse<ChatMessageMoves.Moved> move(@PathVariable UUID conversationId, @PathVariable UUID messageId,
+                                                    @AuthenticatedUser CurrentUser user,
+                                                    @RequestBody ChatRequests.MoveMessage request) {
+        return ApiResponse.ok(moves.move(user, conversationId, messageId, request.projectId()));
     }
 
     @GetMapping("/conversations/{conversationId}/events")
@@ -238,9 +298,33 @@ class StaffChatController {
         return ApiResponse.ok(chat.agents(user));
     }
 
+    @GetMapping("/agents/workload")
+    @Operation(summary = "The managers' assignment board (sales-owner plan §10.4): per active salesperson, and anyone "
+            + "else with an open conversation, how many open conversations and how many of them overdue (16 BR-09); "
+            + "the busiest first")
+    @RequiresPermission(resource = ChatResources.SALES_WORKLOAD, action = Action.READ)
+    public ApiResponse<List<ChatAgentLoadView>> workload(@AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(chat.workload(user));
+    }
+
+    @GetMapping("/staff")
+    @Operation(summary = "Colleagues an internal note may mention, by name: active staff (any role, never a customer) "
+            + "whose name contains q, case and accents ignored; with conversationId, only those who read that "
+            + "conversation (404 CHAT_CONVERSATION_NOT_FOUND when the caller does not); at most limit (default 20, at "
+            + "most 50)")
+    @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
+    public ApiResponse<List<ChatStaffView>> staff(@AuthenticatedUser CurrentUser user,
+                                                  @RequestParam(required = false) String q,
+                                                  @RequestParam(required = false) Integer limit,
+                                                  @RequestParam(required = false) UUID conversationId) {
+        return ApiResponse.ok(chat.staff(user, q, limit, conversationId));
+    }
+
     @GetMapping("/customers/{customerId}/overview")
     @Operation(summary = "The customer beside the conversation: profile, recent orders, quotes, contracts, production "
-            + "orders, open instalments, designs and conversations, each from its own module")
+            + "orders, open instalments, designs and the conversations the caller may read, each from its own module; "
+            + "taxCode, contactName, receivable {outstanding, overdue, currency, openCount} over every open installment, "
+            + "and the orders not yet ended (CHAT-HOP-DONG D13)")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<ChatCustomerOverview> overview(@PathVariable UUID customerId,
                                                       @AuthenticatedUser CurrentUser user) {

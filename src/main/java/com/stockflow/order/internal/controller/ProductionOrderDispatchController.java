@@ -23,12 +23,16 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
  * How a production order went to its producer (4A-3, kltn-docs 17 §4.3 step 7): the slip it was sent with, and every
- * message the producer was sent - read by those who read production orders, a warehouse manager those coming to their
- * warehouses. The resource is {@link ProductionOrderController}'s.
+ * message the producer was sent, with the producer's address - read under {@code production-dispatch:READ}
+ * (V20270130000100): the Production Coordinator, the Sales Manager, the warehouse manager, who expects the goods by the
+ * slip (QUYET-DINH F4), those coming to their warehouses. Not Sales, who read production orders: which producer prints
+ * a customer's goods is not theirs to know (B6). Sending the message again stays the coordinator's
+ * {@code production-orders:UPDATE}.
  *
  * <p>Handler methods are public, as on {@link ProductionOrderController}: the permission aspect needs a proxied public
  * method.</p>
@@ -50,7 +54,14 @@ class ProductionOrderDispatchController {
                            @Schema(description = "Why it failed or was not sent, a code") String failure,
                            int attemptNumber, String recipient,
                            @Schema(description = "0 for the message as the production order's events sent it; each "
-                                   + "re-send by staff is the next") int generation) {
+                                   + "re-send by staff is the next") int generation,
+                           @Schema(description = "The kind of message, a stable code: SENT, SAMPLE_APPROVED or STOPPED")
+                           String mailType,
+                           @Schema(description = "When the system tries this failed message again; null when no retry "
+                                   + "is scheduled") Instant nextAttemptAt,
+                           @Schema(description = "True when this attempt failed and the system will not try again (the "
+                                   + "last allowed attempt, or a refusal that cannot succeed): resend by hand")
+                           boolean gaveUp) {
     }
 
     /** Which message goes to the producer again. */
@@ -61,7 +72,10 @@ class ProductionOrderDispatchController {
     /** How the production order went to its producer. */
     @Schema(name = "ProductionOrderDispatch")
     record DispatchResponse(@Schema(description = "EMAIL: the system e-mails the producer; PDF: the coordinator hands "
-            + "the slip over") String channel, SlipResponse slip, PageResponse<MessageResponse> messages) {
+            + "the slip over") String channel, SlipResponse slip, PageResponse<MessageResponse> messages,
+                            @Schema(description = "The latest attempt of each kind of message (mailType) that was "
+                                    + "attempted, whatever page messages is on - what says whether the producer got it, or "
+                                    + "whether the system is still trying") List<MessageResponse> latest) {
     }
 
     private final ProductionOrderDispatch dispatch;
@@ -73,7 +87,7 @@ class ProductionOrderDispatchController {
     @GetMapping("/slip")
     @Operation(summary = "A link of minutes to the slip (PDF) the production order was sent with, after checking the "
             + "stored file is still the one sent. 404 PRODUCTION_ORDER_SLIP_NOT_FOUND, 409 PRODUCTION_ORDER_SLIP_MISMATCH")
-    @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.READ, scope = DataScope.ALL)
+    @RequiresPermission(resource = OrderResources.PRODUCTION_DISPATCH, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<DownloadLink> slip(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(dispatch.slipLink(id));
@@ -82,7 +96,7 @@ class ProductionOrderDispatchController {
     @GetMapping("/dispatch")
     @Operation(summary = "How the production order went to its producer: the channel, the slip and every message the "
             + "producer was sent (sent, sample approved, stopped), newest first")
-    @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.READ, scope = DataScope.ALL)
+    @RequiresPermission(resource = OrderResources.PRODUCTION_DISPATCH, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<DispatchResponse> dispatch(@PathVariable UUID id,
                                                   @RequestParam(defaultValue = "0") int page,
                                                   @RequestParam(required = false) Integer size,
@@ -92,7 +106,8 @@ class ProductionOrderDispatchController {
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size);
         return ApiResponse.ok(new DispatchResponse(view.channel(), view.slip() == null ? null
                 : new SlipResponse(view.slip().sha256(), view.slip().sizeBytes(), view.slip().createdAt()),
-                view.messages().map(ProductionOrderDispatchController::message)));
+                view.messages().map(ProductionOrderDispatchController::message),
+                view.latest().stream().map(ProductionOrderDispatchController::message).toList()));
     }
 
     @PostMapping("/dispatch/resend")
@@ -109,6 +124,7 @@ class ProductionOrderDispatchController {
 
     private static MessageResponse message(DeliveryAttemptSummary attempt) {
         return new MessageResponse(attempt.templateCode(), attempt.status(), attempt.attemptedAt(), attempt.sentAt(),
-                attempt.failure(), attempt.attemptNumber(), attempt.recipient(), attempt.generation());
+                attempt.failure(), attempt.attemptNumber(), attempt.recipient(), attempt.generation(),
+                attempt.mailType(), attempt.nextAttemptAt(), attempt.gaveUp());
     }
 }

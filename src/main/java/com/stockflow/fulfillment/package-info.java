@@ -5,11 +5,15 @@
  *
  * <p><b>May depend on:</b> order, inventory, warehouse, identity, customer (only to find the signed-in customer
  * whose order's vehicles the portal shows, 3-6; no longer design: the warehouse checks no design,
- * kltn-docs 08 §1). Plus {@code common} and {@code contracts}, which are
+ * kltn-docs 08 §1), payment, product (only the names of the SKUs a delivery note prints; product depends on inventory
+ * and identity alone, so there is no cycle). Plus {@code common} and {@code contracts}, which are
  * available to every module. From inventory it uses two named interfaces: {@code api}, and
  * {@code consumption} — the narrow one that deducts picked stock, books put-backs and moves cartons into and out of
  * a staging area, in the pick line's own transaction (SCRUM-275, team plan 4C-5). No other module may use
- * {@code consumption}.</p>
+ * {@code consumption}. It implements inventory's {@code spi}: which consumed cartons are picked for an order and not
+ * handed over yet, asked when an LPN label is printed again (kltn-docs 03 §4.1 step 4). From order it uses {@code api}, and implements {@code spi}: which units of an order are labelled
+ * and not handed over, asked when Sales closes the rest of an order (WF4-CLOSE-REST, 2026-11-13). Carriers are booked
+ * outside the system and declared by hand (decision 2026-12-02): the module calls no carrier and hears from none.</p>
  *
  * <p>The module has two packages and the split is the whole point:</p>
  * <ul>
@@ -19,6 +23,7 @@
  *       you reaching in; {@code ModularityTest} will.</li>
  * </ul>
  */
-@org.springframework.modulith.ApplicationModule(allowedDependencies = {"order :: api", "inventory :: api",
-        "inventory :: consumption", "warehouse :: api", "identity :: api", "customer :: api", "payment :: api"})
+@org.springframework.modulith.ApplicationModule(allowedDependencies = {"order :: api", "order :: spi", "inventory :: api",
+        "inventory :: consumption", "inventory :: spi", "warehouse :: api", "identity :: api", "customer :: api", "payment :: api",
+        "product :: api"})
 package com.stockflow.fulfillment;

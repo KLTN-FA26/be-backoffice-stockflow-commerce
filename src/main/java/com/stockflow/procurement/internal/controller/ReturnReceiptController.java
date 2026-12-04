@@ -8,6 +8,8 @@ import com.stockflow.common.security.AuthenticatedUser;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.procurement.internal.controller.dto.CreateReturnReceiptRequest;
+import com.stockflow.procurement.internal.controller.dto.QuarantineReturnCartonRequest;
+import com.stockflow.procurement.internal.controller.dto.RecordLooseUnitsRequest;
 import com.stockflow.procurement.internal.controller.dto.ScanReturnCartonRequest;
 import com.stockflow.procurement.internal.domain.GoodsReceiptStatus;
 import com.stockflow.procurement.internal.service.ReturnReceiptService;
@@ -20,6 +22,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -51,13 +54,19 @@ class ReturnReceiptController {
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Open a return receipt (DRAFT) for a returned shipment or an approved return request",
             description = """
-                    Exactly one of `shipmentId` (a shipment the carrier brought back: `RETURNED`) and \
-                    `returnRequestId` (a return request approved and awaiting its goods: `AWAITING_RETURN`). The \
+                    Exactly one of `shipmentId` (a shipment the carrier brought back: `RETURNED`; one receipt per \
+                    trip) and `returnRequestId` (a return request approved and its refund not settled - \
+                    AWAITING_RETURN, RECEIVED, SETTLEMENT_PENDING, EXPIRED, or CANCELLED after approval: WF-05 \
+                    Q-11; its `receiptOpenable`). The \
                     receipt is at the warehouse the goods left from, into `quarantineLocationCode`, a usable \
-                    QUARANTINE area of it. Refusals: `VALIDATION_FAILED` (neither or both), `SHIPMENT_NOT_FOUND`, \
+                    QUARANTINE area of it - except a shipment the carrier brought back for a reason Sales decide \
+                    (any but LOST / DAMAGED, or none; WF-05 redelivery 2026-12-02), whose cartons go back to the \
+                    DISPATCH area each left from (`returnsToDispatchOrigin`, `expectedCartons[].returnLocationCode`) \
+                    and which takes no quarantine area (`RETURN_DISPATCH_ORIGIN_UNKNOWN`, 409, when a carton's area \
+                    is unknown or unusable; `details.lpns`). Refusals: `VALIDATION_FAILED` (neither or both), `SHIPMENT_NOT_FOUND`, \
                     `RETURN_REQUEST_NOT_FOUND` (404), `SHIPMENT_NOT_RETURNED`, `RETURN_NOT_AWAITING_GOODS`, \
-                    `RETURN_RECEIPT_ALREADY_OPEN` (409, one receipt not cancelled per shipment and per return \
-                    request; `details.receiptId` names it), `LOCATION_NOT_FOUND`, `LOCATION_AREA_MISMATCH`, \
+                    `RETURN_RECEIPT_ALREADY_OPEN` (409, one DRAFT at a time per shipment and per return request; \
+                    `details.receiptId` names it), `LOCATION_NOT_FOUND`, `LOCATION_AREA_MISMATCH`, \
                     `LOCATION_NOT_USABLE`.""")
     @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.CREATE)
     public ApiResponse<ReturnReceiptView> create(@Valid @RequestBody CreateReturnReceiptRequest request,
@@ -67,7 +76,7 @@ class ReturnReceiptController {
     }
 
     @GetMapping
-    @Operation(summary = "Return receipts, newest first")
+    @Operation(summary = "Return receipts, changed last first")
     @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.READ)
     public ApiResponse<PageResponse<ReturnReceiptService.ReturnReceiptRow>> list(
             @RequestParam(name = "status", required = false) List<GoodsReceiptStatus> statuses,
@@ -86,9 +95,18 @@ class ReturnReceiptController {
     @GetMapping("/{receiptId}")
     @Operation(summary = "One return receipt: its cartons, and the cartons its shipment or order carried",
             description = """
-                    `expectedCartons` is what the source carried - the shipment's cartons, or those delivered on the \
-                    return request's order - each `scanned` when it is on the receipt (03 §4.2 step 11). Fewer \
-                    scanned than expected does not stop the confirmation.""")
+                    `expectedCartons` is what the source carried - the shipment's cartons, or for a return request \
+                    those of the SKUs it approved - each `scanned` when it is on the receipt (03 §4.2 step 11), \
+                    `receivedEarlier` when it came back on a receipt of the same shipment or return confirmed before \
+                    (an earlier trip or parcel: not missing). Fewer scanned than expected does not stop the \
+                    confirmation. A return request's receipt also carries `returnProgress`, per approved SKU: \
+                    `approvedQuantity`, `confirmedReceivedQuantity` (its other CLOSED receipts), \
+                    `currentReceiptQuantity` (this receipt, 0 once CANCELLED) and `remainingQuantity` (the approval \
+                    less every receipt not cancelled, drafts included - what the scan caps by). While it is a DRAFT, \
+                    `candidateCartons` lists every carton of its source with an `eligibility` (`RECEIVABLE`, \
+                    `COUNT_REQUIRED`, `ON_THIS_RECEIPT`, or why not: `SKU_NOT_APPROVED`, \
+                    `APPROVED_QUANTITY_REACHED`, `IN_WAREHOUSE`, `RETURNED_OPENED`, `CUSTOMER_GOODS`, `NOT_FOUND`) \
+                    and `maxReceivableQuantity`. Advisory: the scan decides again. Both lists are empty otherwise.""")
     @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.READ)
     public ApiResponse<ReturnReceiptView> get(@PathVariable UUID receiptId) {
         return ApiResponse.ok(receipts.get(receiptId));
@@ -100,13 +118,68 @@ class ReturnReceiptController {
                     Only a carton that left on the receipt's shipment, or was delivered on the return request's \
                     order, and is not in the warehouse: `RETURN_CARTON_NOT_OF_SOURCE`, `RETURN_CARTON_IN_WAREHOUSE` \
                     (409). It keeps its LPN, SKU, count and lot. The same LPN again is the same carton: a \
-                    `condition` sent replaces the one noted before. `INVALID_RECEIPT_TRANSITION` once the receipt \
-                    is not a draft.""")
+                    `condition` sent replaces the one noted before, and so does a `countedQuantity`. \
+                    `countedQuantity` (WF-05 TH-4): the units found inside, 0 to its label (`VALIDATION_FAILED` \
+                    above it); omitted, sealed. Fewer than its label marks it `opened`: it is not put into stock on \
+                    confirmation (`stockEntered` false, WF-05 Q-18) - it stays consumed, its goods destroyed - and \
+                    the receipt is then confirmed by a warehouse manager; the return refunds what was counted. A \
+                    return request against a shipment takes that shipment's cartons only, and only of a SKU the \
+                    return approved while some of it is still to come back: `RETURN_CARTON_NOT_CLAIMED` (409) \
+                    otherwise - record such goods in custody on the return request (`POST /returns/{id}/custody`). \
+                    A carton that came back opened before is `RETURN_CARTON_IN_WAREHOUSE`; its `details.reason` says \
+                    which refusal: `IN_WAREHOUSE`, `RETURNED_OPENED` or `CUSTOMER_GOODS`. \
+                    `INVALID_RECEIPT_TRANSITION` once the receipt is not a draft.""")
     @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.UPDATE)
     public ApiResponse<ReturnReceiptView> scan(@PathVariable UUID receiptId,
                                                @Valid @RequestBody ScanReturnCartonRequest request,
                                                @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(receipts.scan(receiptId, request.lpn(), request.condition(), user.userId()));
+        return ApiResponse.ok(receipts.scan(receiptId, request.lpn(), request.condition(), request.countedQuantity(),
+                user.userId()));
+    }
+
+    @PutMapping("/{receiptId}/cartons/{lpn}/quarantine")
+    @Operation(summary = "Send a scanned carton into quarantine, or back to its dispatch area",
+            description = """
+                    WF-05 redelivery (team decision 2026-12-03): on a carrier's return for a reason Sales decide - \
+                    `returnsToDispatchOrigin` - each carton goes back to the dispatch area it left from; one the \
+                    warehouse finds damaged goes into a QUARANTINE area of the receipt's warehouse instead: \
+                    `quarantineLocationCode`, or blank / null for back to its dispatch area. The carton is answered \
+                    with its `quarantineLocationCode`. `VALIDATION_FAILED` for a carton not on the receipt or opened \
+                    (it goes into no stock); `INVALID_RECEIPT_TRANSITION` once not a draft, or on a receipt whose \
+                    cartons all go into its quarantine area (LOST / DAMAGED, a return request); \
+                    `LOCATION_NOT_FOUND`, `LOCATION_NOT_USABLE`, `LOCATION_AREA_MISMATCH` for the area.""")
+    @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.UPDATE)
+    public ApiResponse<ReturnReceiptView> quarantineCarton(@PathVariable UUID receiptId, @PathVariable String lpn,
+                                                           @Valid @RequestBody QuarantineReturnCartonRequest request,
+                                                           @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(receipts.quarantineCarton(receiptId, lpn, request.quarantineLocationCode(),
+                user.userId()));
+    }
+
+    @PostMapping("/{receiptId}/loose-lines")
+    @Operation(summary = "Record units that came back with no carton label onto a DRAFT return receipt",
+            description = """
+                    WF-05 TH-4: the SKU (one of the order's, else `VALIDATION_FAILED`), the lot when it can be read, \
+                    how many, and `photoId` - one of this receipt's photos (`RETURN_LOOSE_PHOTO_REQUIRED` 400 \
+                    without one, WF-05 Q-18). The SKU's units back for the return, every receipt counted, never \
+                    exceed what it approved (`RETURN_LOOSE_EXCEEDS_APPROVED` 409). On a receipt against a return \
+                    request only (`INVALID_RECEIPT_TRANSITION` for a returned shipment's, or once not a draft). \
+                    Recorded on the receipt and never put into stock - the units are destroyed - but received for \
+                    the return; the receipt is then confirmed by a warehouse manager who counted nothing on it. The \
+                    same SKU and lot again replaces the count, the photo and whose count it is.""")
+    @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.UPDATE)
+    public ApiResponse<ReturnReceiptView> recordLoose(@PathVariable UUID receiptId,
+                                                      @Valid @RequestBody RecordLooseUnitsRequest request,
+                                                      @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(receipts.recordLoose(receiptId, request.sku(), request.lotNumber(), request.quantity(),
+                request.photoId(), user.userId()));
+    }
+
+    @DeleteMapping("/{receiptId}/loose-lines/{lineId}")
+    @Operation(summary = "Take loose units recorded by mistake off a DRAFT return receipt")
+    @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.UPDATE)
+    public ApiResponse<ReturnReceiptView> removeLoose(@PathVariable UUID receiptId, @PathVariable UUID lineId) {
+        return ApiResponse.ok(receipts.removeLoose(receiptId, lineId));
     }
 
     @DeleteMapping("/{receiptId}/cartons/{lpn}")
@@ -117,17 +190,23 @@ class ReturnReceiptController {
     }
 
     @PostMapping("/{receiptId}/confirmation")
-    @Operation(summary = "Confirm: the cartons go back into stock in quarantine, and the receipt is CLOSED",
+    @Operation(summary = "Confirm: the sealed cartons go back into stock in quarantine, and the receipt is CLOSED",
             description = """
-                    Each carton comes back whole - CONSUMED to IN_STOCK at the receipt's quarantine area, its stock \
-                    QUARANTINE (not available to promise), its lot kept - with one RECEIPT ledger line naming the \
-                    receipt. No putaway task: a warehouse manager releases or writes off each carton afterwards. \
-                    `ReturnedGoodsReceived` is published for the order and payment. Confirmed again, it answers as \
-                    it is. `INVALID_RECEIPT_TRANSITION` (cancelled, or no carton), \
+                    Each sealed carton comes back whole - CONSUMED to IN_STOCK at the receipt's quarantine area, its \
+                    stock QUARANTINE (not available to promise), its lot kept - with one RECEIPT ledger line naming \
+                    the receipt. An opened or empty carton is not put into stock (WF-05 Q-18): it stays CONSUMED, \
+                    marked opened, its count on the receipt only. No putaway task: a warehouse manager releases or \
+                    writes off each carton afterwards. A receipt with an opened carton or loose units \
+                    (`managerConfirmationRequired`) is confirmed only with procurement-return-receipt-approvals:APPROVE \
+                    (`RETURN_RECEIPT_MANAGER_CONFIRMATION_REQUIRED` 403) by someone who counted nothing on it \
+                    (`RETURN_RECEIPT_SELF_CONFIRMATION` 409). `ReturnedGoodsReceived` is published for the order and \
+                    payment - the money of a carrier's return is settled now (WF-05 Q-7). Confirmed again, it answers \
+                    as it is. `INVALID_RECEIPT_TRANSITION` (cancelled, or nothing received), \
                     `INVALID_STOCK_PACKAGE_TRANSITION` (a carton came back on another receipt meanwhile).""")
     @RequiresPermission(resource = GoodsReceiptResources.GOODS_RECEIPTS, action = Action.UPDATE)
     public ApiResponse<ReturnReceiptView> confirm(@PathVariable UUID receiptId, @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(receipts.confirm(receiptId, user.userId()));
+        return ApiResponse.ok(receipts.confirm(receiptId, user.userId(),
+                user.can(GoodsReceiptResources.RETURN_RECEIPT_APPROVALS, Action.APPROVE)));
     }
 
     @PostMapping("/{receiptId}/cancellation")

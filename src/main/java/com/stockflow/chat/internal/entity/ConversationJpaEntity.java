@@ -110,12 +110,46 @@ public class ConversationJpaEntity extends BaseEntity {
     @Column(name = "merged_into_id")
     private UUID mergedIntoId;
 
+    @Column(name = "requeued_at")
+    private Instant requeuedAt;
+
+    /**
+     * The general conversation, of no project: {@code project_id IS NULL}, stated again as
+     * {@code ck_conversation_general_project} so the older readers of the flag stay right (design §7.0).
+     */
+    @Column(name = "general", nullable = false, updatable = false)
+    private boolean general;
+
+    /** The design project it is the conversation of (design §7.0); null for the general one. Never changed. */
+    @Column(name = "project_id", updatable = false)
+    private UUID projectId;
+
+    @Column(name = "awaiting_reply_since")
+    private Instant awaitingReplySince;
+
+    @Column(name = "escalated_at")
+    private Instant escalatedAt;
+
+    @Column(name = "snoozed_until")
+    private Instant snoozedUntil;
+
+    @Column(name = "snoozed_by")
+    private UUID snoozedBy;
+
+    @Column(name = "merged_at")
+    private Instant mergedAt;
+
+    @Column(name = "merged_by")
+    private UUID mergedBy;
+
     protected ConversationJpaEntity() {
     }
 
     public ConversationJpaEntity(UUID id, UUID customerId, UUID orderId, String subject, SenderType openedByType,
-                                 UUID openedBy, UUID continuedFromId) {
+                                 UUID openedBy, UUID continuedFromId, UUID projectId) {
         super(id);
+        this.projectId = projectId;
+        this.general = projectId == null;
         this.customerId = customerId;
         this.orderId = orderId;
         this.subject = subject;
@@ -130,7 +164,15 @@ public class ConversationJpaEntity extends BaseEntity {
                       Instant resolutionDueAt, Instant resolutionAlertedAt, String escalationReason,
                       UUID escalatedToId, Instant resolvedAt, UUID resolvedBy, Instant autoClosedAt, Instant closedAt,
                       Instant reopenUntil, Instant lastCustomerMessageAt, Instant lastMessageAt, long lastMessageSeq,
-                      Integer csatScore, String csatComment, Instant csatSubmittedAt, UUID mergedIntoId) {
+                      Integer csatScore, String csatComment, Instant csatSubmittedAt, UUID mergedIntoId,
+                      Instant requeuedAt, Instant awaitingReplySince, Instant escalatedAt, Instant snoozedUntil,
+                      UUID snoozedBy, Instant mergedAt, UUID mergedBy) {
+        this.awaitingReplySince = awaitingReplySince;
+        this.escalatedAt = escalatedAt;
+        this.snoozedUntil = snoozedUntil;
+        this.snoozedBy = snoozedBy;
+        this.mergedAt = mergedAt;
+        this.mergedBy = mergedBy;
         this.status = status;
         this.assignedAgentId = assignedAgentId;
         this.assignedAt = assignedAt;
@@ -154,6 +196,7 @@ public class ConversationJpaEntity extends BaseEntity {
         this.csatComment = csatComment;
         this.csatSubmittedAt = csatSubmittedAt;
         this.mergedIntoId = mergedIntoId;
+        this.requeuedAt = requeuedAt;
     }
 
     public UUID getCustomerId() { return customerId; }
@@ -185,4 +228,13 @@ public class ConversationJpaEntity extends BaseEntity {
     public Instant getCsatSubmittedAt() { return csatSubmittedAt; }
     public UUID getContinuedFromId() { return continuedFromId; }
     public UUID getMergedIntoId() { return mergedIntoId; }
+    public Instant getRequeuedAt() { return requeuedAt; }
+    public boolean isGeneral() { return general; }
+    public UUID getProjectId() { return projectId; }
+    public Instant getAwaitingReplySince() { return awaitingReplySince; }
+    public Instant getEscalatedAt() { return escalatedAt; }
+    public Instant getSnoozedUntil() { return snoozedUntil; }
+    public UUID getSnoozedBy() { return snoozedBy; }
+    public Instant getMergedAt() { return mergedAt; }
+    public UUID getMergedBy() { return mergedBy; }
 }

@@ -44,6 +44,47 @@ public final class OrderShipment {
      * shipment handed over before batches were released one by one.
      */
     private UUID deliveryBatchId;
+    /**
+     * WF-05 Q-7 / Q-12, redelivery spec R1: when the units left this shipment - the return receipt of a shipment the
+     * carrier brought back was confirmed (RETURNED), or Sales closed a shipment the carrier lost (DELIVERY_FAILED,
+     * reason LOST). Null while the units are still the shipment's: with the carrier, with the customer, or on their way
+     * back. A carrier's word alone never moves them (L-I8): until the goods are seen, a RETURNED shipment still holds
+     * its units and nothing of its money moves. Whether they were also closed on their lines is
+     * {@link #closedGoodsValue}: this shipment never carries them again either way, so the column is set once.
+     */
+    private Instant unitsClosedAt;
+    /**
+     * WF-05 Q-2: what the units that left with {@link #unitsClosedAt} were worth with their VAT - what payment settled
+     * when they were closed on their lines. Null while the units are the shipment's, and - with
+     * {@link #unitsClosedAt} set - when they are {@link #owedAgain() owed again} on the order instead of closed: a row
+     * the backfill of {@code V20261217000400} marked, or a return waiting for Sales' decision (R1).
+     */
+    private BigDecimal closedGoodsValue;
+    /**
+     * WF-05 Q-19: the part of the order's shipping fee, with its VAT, payment waived when the units were closed - the
+     * shipment's share of the order's goods (payment works it out; the order keeps its answer, for invoicing to
+     * invoice the fee less it). Zero otherwise.
+     */
+    private BigDecimal shippingFeeWaived = BigDecimal.ZERO;
+    /**
+     * Redelivery spec G2 and D58 (9): when the shipment's path was fixed - its units left it at a return receipt
+     * (either path), a lost closure, or a termination that closed goods on their way back. Set with
+     * {@link #unitsClosedAt} by everything since the change; null on rows written before it, which keep the rules they
+     * had: their reason stays editable, they count as done for their batch, and A1 never applies to them.
+     */
+    private Instant pathFixedAt;
+    /**
+     * Redelivery spec R1: when units owed again for Sales' decision ({@link #awaitsDecision}) stopped being owed - closed
+     * with the rest by a termination, or carried by a redelivery (PR 2). Set once; null while they wait, and on rows that
+     * were never owed again on this path.
+     */
+    private Instant owedAgainEndedAt;
+    /**
+     * Redelivery spec PR 2: when its units owed again left on a redelivery - {@link #owedAgainEndedAt} ended by a trip
+     * rather than a termination. The goods were then delivered on this order after all, so it does not count as ended
+     * undelivered ({@link #endedUndelivered}): a fully redelivered order is DELIVERED, not partly fulfilled.
+     */
+    private Instant redeliveredAt;
 
     public OrderShipment(UUID id, Map<UUID, Integer> quantities, BigDecimal amount, Instant handedOverAt,
                          UUID handedOverBy, OrderShipmentStatus status, Instant outcomeAt, UUID outcomeBy,
@@ -77,6 +118,38 @@ public final class OrderShipment {
         return shipment;
     }
 
+    /** Rehydration of when its units were closed (WF-05 Q-7 / Q-12); null: they are still the shipment's. */
+    public OrderShipment restoreUnitsClosed(Instant at) {
+        this.unitsClosedAt = at;
+        return this;
+    }
+
+    /** Rehydration of what its closed units were worth and the shipping fee waived with them (WF-05 Q-2, Q-19). */
+    public OrderShipment restoreClosedMoney(BigDecimal goodsValue, BigDecimal feeWaived) {
+        this.closedGoodsValue = goodsValue;
+        this.shippingFeeWaived = feeWaived == null ? BigDecimal.ZERO : feeWaived;
+        return this;
+    }
+
+    /** Rehydration of {@link #pathFixedAt} and {@link #owedAgainEndedAt}. */
+    public OrderShipment restoreDecisionFacts(Instant pathFixed, Instant owedAgainEnded) {
+        this.pathFixedAt = pathFixed;
+        this.owedAgainEndedAt = owedAgainEnded;
+        return this;
+    }
+
+    /** Rehydration of {@link #redeliveredAt}. */
+    public OrderShipment restoreRedelivered(Instant redelivered) {
+        this.redeliveredAt = redelivered;
+        return this;
+    }
+
+    /** Redelivery spec PR 2: its units owed again left on a redelivery handed over at {@code at}. */
+    void redelivered(Instant at) {
+        endOwedAgain(at);
+        this.redeliveredAt = at;
+    }
+
     /** Rehydration of the batch it carried (4B-8). */
     public OrderShipment restoreDeliveryBatch(UUID batchId) {
         this.deliveryBatchId = batchId;
@@ -87,6 +160,13 @@ public final class OrderShipment {
     boolean delivered(Instant at, UUID by) {
         if (status == OrderShipmentStatus.DELIVERED) {
             return false;
+        }
+        // Its units left it: a lost shipment Sales closed - off the order, their money settled (Q-12) - or goods back
+        // in the warehouse, owed again on the order (R1). Delivering it now would hand the customer goods this shipment
+        // no longer carries; a redelivery is a new shipment.
+        if (unitsClosedAt != null) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s gave up its units "
+                    + "at %s: it is not delivered on this order any more").formatted(id, unitsClosedAt));
         }
         move(OrderShipmentStatus.DELIVERED);
         this.outcomeAt = at;
@@ -129,6 +209,49 @@ public final class OrderShipment {
         return true;
     }
 
+    /**
+     * The warehouse manager learnt the real reason a delivery failed (kltn-docs 09 edge "hoàn hàng khi còn Handed Over
+     * ... Quản lý kho sửa lý do thất bại nếu biết lý do thật"): the reason and note of a failed or returned shipment.
+     *
+     * @return false when they are the ones recorded
+     */
+    boolean correctFailureReason(DeliveryFailureReason reason, String note) {
+        if (status != OrderShipmentStatus.DELIVERY_FAILED && status != OrderShipmentStatus.RETURNED) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION,
+                    "Shipment %s is %s: only a failed delivery has a reason to correct".formatted(id, status));
+        }
+        // Redelivery spec G2: once the path is fixed - the units left the shipment at its receipt, a lost closure or a
+        // termination - the reason has chosen how its money went, and its case copied it. A change now would make the
+        // shipment say one path while its money took the other. Rows from before the change (pathFixedAt null) keep the
+        // edits they had (D58 (9)). tg_order_shipment_reason_locked says it again.
+        if (pathFixedAt != null) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s gave up its units "
+                    + "at %s: its failure reason stays as it was").formatted(id, unitsClosedAt));
+        }
+        Objects.requireNonNull(reason, "reason");
+        // Review m6 / stock m3: once the carrier reported it back, the path is chosen by its reason - LOST / DAMAGED
+        // settle at the receipt, anything else waits for Sales, and its case is open from the report. A correction may
+        // say more precisely what happened within one path, never move it to the other: that would let the warehouse
+        // decide whether money moves, before or after the goods are seen.
+        if (status == OrderShipmentStatus.RETURNED && holdsUnits()
+                && carriersFault(reason) != carriersFault(failureReason)) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s came back as %s: a "
+                    + "correction stays on the same side of LOST / DAMAGED").formatted(id,
+                    failureReason == null ? "no reason" : failureReason));
+        }
+        if (reason == failureReason && Objects.equals(note, failureNote)) {
+            return false;
+        }
+        this.failureReason = reason;
+        this.failureNote = note;
+        return true;
+    }
+
+    /** LOST and DAMAGED: the carrier's own failures, settled at the receipt. */
+    private static boolean carriersFault(DeliveryFailureReason reason) {
+        return reason != null && !reason.waitsForSalesDecision();
+    }
+
     /** @return false when it already came back */
     boolean returned(Instant at, UUID by) {
         if (status == OrderShipmentStatus.RETURNED) {
@@ -157,6 +280,134 @@ public final class OrderShipment {
         return status == OrderShipmentStatus.RETURNED;
     }
 
+    /**
+     * Closes the shipment's units (WF-05 Q-7 / Q-12): from now on they are not the shipment's, and the order counts
+     * them closed on their lines. Only a shipment that came back or failed.
+     *
+     * @return false when they were closed already
+     */
+    boolean closeUnits(Instant at) {
+        if (unitsClosedAt != null) {
+            return false;
+        }
+        if (status != OrderShipmentStatus.RETURNED && status != OrderShipmentStatus.DELIVERY_FAILED) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION,
+                    "Shipment %s is %s: only a shipment not delivered has its units closed".formatted(id, status));
+        }
+        this.unitsClosedAt = Objects.requireNonNull(at, "at");
+        this.pathFixedAt = at;
+        return true;
+    }
+
+    /**
+     * The return receipt of a shipment brought back for a reason Sales decide (redelivery spec R1): its units leave it
+     * - this shipment never carries them again, whatever Sales decide - but are not closed on their lines and nothing
+     * is settled: they are owed again on the order ({@link #owedAgain}) until Sales terminate (a closure of the rest
+     * closes them, with its fee) or deliver them again on a new shipment. {@link #closedGoodsValue} stays null, which is
+     * what tells this from a closure. {@code check_order_shipment_units_closed} says it again.
+     *
+     * @throws IllegalStateException for a shipment not RETURNED, not holding its units, or brought back for LOST or
+     *         DAMAGED - the carrier's, which the receipt settles ({@code Order.closeReturnedShipment})
+     */
+    void releaseUnitsForDecision(Instant at) {
+        if (status != OrderShipmentStatus.RETURNED || !holdsUnits()
+                || failureReason != null && !failureReason.waitsForSalesDecision()) {
+            throw new IllegalStateException(("Shipment %s is %s%s%s: only a shipment brought back for a reason Sales "
+                    + "decide, its units still on it, has them owed again").formatted(id, status,
+                    failureReason == null ? "" : " (" + failureReason + ")", holdsUnits() ? "" : ", units gone"));
+        }
+        this.unitsClosedAt = Objects.requireNonNull(at, "at");
+        this.pathFixedAt = at;
+    }
+
+    /**
+     * Its units, owed again for Sales' decision, are no longer owed: a termination closed them with the rest, or a
+     * redelivery carried them (PR 2). A closure makes it done for its batch; units carried again count through the
+     * redelivery shipment instead, once it is delivered (review M3).
+     */
+    void endOwedAgain(Instant at) {
+        if (!awaitsDecision()) {
+            throw new IllegalStateException("Shipment " + id + ": only units owed again for a decision stop being owed");
+        }
+        this.owedAgainEndedAt = Objects.requireNonNull(at, "at");
+    }
+
+    /**
+     * Redelivery spec R1: its units were left owed again by its own return receipt (or a termination before it), and
+     * Sales have not ended that yet. Rows backfilled before the change are {@link #owedAgain} but not this: they keep
+     * the rules they had.
+     */
+    public boolean awaitsDecision() {
+        return pathFixedAt != null && owedAgain() && owedAgainEndedAt == null;
+    }
+
+    /** Owed again on this path at some time - waiting, or ended by a decision. */
+    public boolean owedAgainForDecision() {
+        return pathFixedAt != null && owedAgain();
+    }
+
+    /** What the closure of its units settled (WF-05 Q-2): their value with VAT. */
+    void recordClosedValue(BigDecimal goodsValue) {
+        if (unitsClosedAt == null || goodsValue.signum() < 0) {
+            throw new IllegalStateException("Shipment " + id + ": only closed units carry a value, zero or more");
+        }
+        this.closedGoodsValue = goodsValue;
+    }
+
+    /** The share of the shipping fee payment waived with its closed units (WF-05 Q-19); once, in the closure's unit. */
+    void recordShippingFeeWaived(BigDecimal waived) {
+        if (unitsClosedAt == null || waived.signum() < 0 || shippingFeeWaived.signum() != 0) {
+            throw new IllegalStateException("Shipment " + id + ": a waiver is recorded once, on closed units, zero or "
+                    + "more");
+        }
+        this.shippingFeeWaived = waived;
+    }
+
+    /**
+     * Whether the shipment still holds its units - with the carrier, with the customer, or on their way back after
+     * the carrier reported it returned and before its receipt is confirmed. What the order counts as shipped.
+     */
+    public boolean holdsUnits() {
+        return unitsClosedAt == null;
+    }
+
+    /**
+     * Its units left it without being closed on their lines: they are owed again on the order, for Sales to decide. Two
+     * kinds of row have it. The backfill of {@code V20261217000400} marked every shipment RETURNED at that time as of
+     * its outcome, with no value, because before Q-7 such a shipment's units were owed again until Sales decided (Q-13,
+     * BE-16). And since redelivery spec R1 a return receipt for any reason but LOST or DAMAGED does the same
+     * ({@link #releaseUnitsForDecision}). Every closure - a carrier-path receipt, a lost shipment closed (Q-12) -
+     * records what it settled ({@link #recordClosedValue}, zero or more, never null). So the value missing is what tells
+     * units owed again from units Sales closed as lost that the carrier later brought back (audit r2 lifecycle M-3): the
+     * first wait for a decision, the second are owed to nobody.
+     */
+    public boolean owedAgain() {
+        return unitsClosedAt != null && closedGoodsValue == null;
+    }
+
+    /** The carrier reported it back and its return receipt is not confirmed yet: its units wait for that (Q-7). */
+    public boolean awaitingReturnReceipt() {
+        return status == OrderShipmentStatus.RETURNED && unitsClosedAt == null;
+    }
+
+    /**
+     * Its goods will not be delivered on this order: it came back (RETURNED), or it failed and Sales closed it as lost.
+     * What makes an order whose other shipments arrived partly fulfilled rather than delivered.
+     */
+    public boolean endedUndelivered() {
+        return (status == OrderShipmentStatus.RETURNED || unitsClosedAt != null) && redeliveredAt == null;
+    }
+
+    /** Still to be decided: in transit, or failed and neither delivered again, brought back nor closed as lost. */
+    public boolean pending() {
+        return status == OrderShipmentStatus.HANDED_OVER
+                || status == OrderShipmentStatus.DELIVERY_FAILED && unitsClosedAt == null;
+    }
+
+    public Instant pathFixedAt() { return pathFixedAt; }
+    public Instant owedAgainEndedAt() { return owedAgainEndedAt; }
+    /** When its units owed again left on a redelivery; null otherwise. */
+    public Instant redeliveredAt() { return redeliveredAt; }
     public UUID id() { return id; }
     public Map<UUID, Integer> quantities() { return quantities; }
     public BigDecimal amount() { return amount; }
@@ -169,4 +420,9 @@ public final class OrderShipment {
     public String failureNote() { return failureNote; }
     public com.stockflow.order.api.ShipmentHandover.Carriage carriage() { return carriage; }
     public UUID deliveryBatchId() { return deliveryBatchId; }
+    public Instant unitsClosedAt() { return unitsClosedAt; }
+    /** What its closed units were worth with VAT; null while they are not closed, or on a row closed before WF-05. */
+    public BigDecimal closedGoodsValue() { return closedGoodsValue; }
+    /** The part of the order's shipping fee waived when its units were closed (Q-19); zero otherwise. */
+    public BigDecimal shippingFeeWaived() { return shippingFeeWaived; }
 }

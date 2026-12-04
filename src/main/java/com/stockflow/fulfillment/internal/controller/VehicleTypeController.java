@@ -47,13 +47,14 @@ class VehicleTypeController {
     }
 
     @GetMapping
-    @Operation(summary = "Vehicle types, by name (paged); status ACTIVE / INACTIVE, search in code or name")
+    @Operation(summary = "Vehicle types, changed last first (paged; sort=name,asc for a picker); status ACTIVE / INACTIVE, "
+            + "search in code or name")
     @RequiresPermission(resource = FulfillmentResources.VEHICLE_TYPES, action = Action.READ)
     public ApiResponse<PageResponse<VehicleTypeResponse>> list(@RequestParam(required = false) String status,
             @RequestParam(required = false) String search, @RequestParam(defaultValue = "0") int page,
-            @RequestParam(required = false) Integer size) {
+            @RequestParam(required = false) Integer size, @RequestParam(required = false) String sort) {
         return ApiResponse.ok(vehicleTypes.list(status, search, page,
-                size == null ? Pages.DEFAULT_PAGE_SIZE : size).map(mapper::toResponse));
+                size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort).map(mapper::toResponse));
     }
 
     @GetMapping("/{vehicleTypeId}")

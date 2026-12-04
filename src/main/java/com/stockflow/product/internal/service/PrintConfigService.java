@@ -13,7 +13,9 @@ import com.stockflow.product.api.ProductKind;
 import com.stockflow.product.api.ProductModel;
 import com.stockflow.product.api.ProductStatus;
 import com.stockflow.product.api.TemplateModel3d;
+import com.stockflow.product.internal.domain.ModelFileRules;
 import com.stockflow.product.internal.domain.PrintConfigRules;
+import com.stockflow.product.internal.domain.PrintFacts;
 import com.stockflow.product.internal.domain.VariantStatus;
 import com.stockflow.product.internal.entity.CustomizationTemplateJpaEntity;
 import com.stockflow.product.internal.entity.PrintAreaJpaEntity;
@@ -57,6 +59,11 @@ import java.util.stream.Collectors;
  * pure {@link PrintConfigRules}, which also computes the print areas; everything else is a fact about its variant and
  * product. Saving replaces the areas whole - they are derived, never edited one by one - and a template is born
  * inactive, so a half-entered one is never offered to a customer.</p>
+ *
+ * <p>A template carries two versions. {@code version} is the optimistic lock and moves with every write. The print
+ * version ({@link PrintConfig#printVersion}) moves only when an edit changes what customers' files are drawn on
+ * ({@link PrintFacts}): renaming, activating, deactivating - including the variant's template retired by another's
+ * activation - and attaching a reference die-line leave it, so designs waiting for review stay approvable.</p>
  *
  * <p>Every write takes the product lock first, then the template's: the same order as every other write of a product,
  * and what makes "one active template per variant" (activation retires the one active before it) safe under two
@@ -125,16 +132,35 @@ public class PrintConfigService implements PrintConfigs {
         return assemble(List.of(templateOf(variantId, templateId)), Map.of(variantId, variant)).get(0);
     }
 
-    /** A new, inactive template on a variant of a CUSTOMIZABLE product. */
-    @Transactional
+    /**
+     * A new, inactive template on a variant of a CUSTOMIZABLE product, created with its {@code .glb}: the back office
+     * generates the measurements from that file, so a template never exists without the file they came from
+     * ({@code PRINT_CONFIG_MODEL_FILE_REQUIRED} when {@code modelFile} is null). Not transactional itself, as
+     * {@link #attachReference} is not: the file is checked, scanned and stored first with no lock held, and the
+     * template is written with it in one short transaction ({@link PreparedFiles}); a failure leaves nothing but the
+     * stored object, which is deleted.
+     */
     @Auditable(action = AuditAction.CREATE, resourceType = "product-customization-template",
             resourceId = "#result?.templateId()")
-    public PrintConfig create(UUID productId, UUID variantId, Draft draft) {
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public PrintConfig create(UUID productId, UUID variantId, Draft draft, FileUpload modelFile) {
+        if (modelFile == null) {
+            throw new BusinessException(ErrorCode.PRINT_CONFIG_MODEL_FILE_REQUIRED,
+                    "A template is created together with its 3D model file (.glb)");
+        }
+        // Cheap and pure: a draft that cannot be saved is refused before its file is scanned and stored.
+        computeAreas(draft);
+        try (PreparedFiles prepared = files.prepare(FileCategory.PRINT_MODEL, modelFile)) {
+            return tx.execute(status -> createLocked(productId, variantId, draft, prepared));
+        }
+    }
+
+    private PrintConfig createLocked(UUID productId, UUID variantId, Draft draft, PreparedFiles prepared) {
         ProductJpaEntity product = lockCustomizable(productId);
         VariantJpaEntity variant = variantOf(productId, variantId);
         requireWritable(product, variant);
         if (draft.code() == null || !CODE.matcher(draft.code()).matches()) {
-            throw new BusinessException(ErrorCode.PRINT_CONFIG_INVALID,
+            throw PrintConfigRules.invalid("code", "Pattern",
                     "A template code is 1 to 50 capital letters, digits or hyphens");
         }
         if (templates.existsByVariantIdAndCode(variantId, draft.code())) {
@@ -142,39 +168,90 @@ public class PrintConfigService implements PrintConfigs {
                     "Variant %s already has a template %s".formatted(variant.getSku(), draft.code()));
         }
         var computed = computeAreas(draft);
+        List<TemplateModel3d.Surface> surfaces =
+                requireSurfaces(draft.surfaces() == null ? List.of() : draft.surfaces(), computed);
+        requireComplete(surfaces, codes(computed));
         var template = new CustomizationTemplateJpaEntity(Identifiers.newId(), variantId, draft.code());
         describe(template, draft);
-        template.mapModelSurfaces(PrintConfigPersistenceMapper.surfaces(
-                requireSurfaces(draft.surfaces() == null ? List.of() : draft.surfaces(), computed)));
-        templates.save(template);
+        template.mapModelSurfaces(PrintConfigPersistenceMapper.surfaces(surfaces));
+        PreparedFiles.PreparedFile file = prepared.single();
+        template.attachModelFile(file.file().key(), file.file().originalName(), file.sha256());
+        templates.saveAndFlush(template);
+        prepared.adopt();
         replaceAreas(template.getId(), computed);
         return assemble(List.of(template), Map.of(variantId, variant)).get(0);
     }
 
-    /** Everything but the code; the print areas are computed again. */
-    @Transactional
+    /**
+     * Everything but the code; the print areas are computed again. With {@code modelFile} the template's {@code .glb}
+     * is replaced in the same transaction as the measurements it determines; without one, those measurements, the
+     * model's kind and the mesh map must stay as they are ({@link ModelFileRules}), since the back office generates
+     * them from the file and a file alone, or measurements alone, would leave the two disagreeing. The file is
+     * prepared before the transaction, as on {@link #create}.
+     */
     @Auditable(action = AuditAction.UPDATE, resourceType = "product-customization-template", resourceId = "#templateId")
-    public PrintConfig update(UUID productId, UUID variantId, UUID templateId, long version, Draft draft) {
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public PrintConfig update(UUID productId, UUID variantId, UUID templateId, long version, Draft draft,
+                              FileUpload modelFile) {
+        if (modelFile == null) {
+            return tx.execute(status -> updateLocked(productId, variantId, templateId, version, draft, null));
+        }
+        computeAreas(draft);
+        try (PreparedFiles prepared = files.prepare(FileCategory.PRINT_MODEL, modelFile)) {
+            return tx.execute(status -> updateLocked(productId, variantId, templateId, version, draft, prepared));
+        }
+    }
+
+    /** {@link #update} inside its transaction; {@code prepared} is the new {@code .glb}, or null for none. */
+    private PrintConfig updateLocked(UUID productId, UUID variantId, UUID templateId, long version, Draft draft,
+                                     PreparedFiles prepared) {
         ProductJpaEntity product = lockCustomizable(productId);
         VariantJpaEntity variant = variantOf(productId, variantId);
         requireWritable(product, variant);
         CustomizationTemplateJpaEntity template = lockTemplate(variantId, templateId, version);
+        PrintFacts before = PrintFacts.of(assemble(List.of(template), Map.of(variantId, variant)).get(0));
         var computed = computeAreas(draft);
-        // The areas' names and margins live in their own rows: an edit of only those leaves the template row as it
+        TemplateModel3d current = PrintConfigPersistenceMapper.model3d(template);
+        List<TemplateModel3d.Surface> requested = draft.surfaces() == null ? null
+                : requireSurfaces(draft.surfaces(), computed);
+        if (prepared == null) {
+            ModelFileRules.requireUnchangedWithoutFile(PrintConfigPersistenceMapper.model(template.getModelParams()),
+                    current.surfaces(), draft.model(), requested);
+        }
+        List<TemplateModel3d.Surface> surfaces = requested != null ? requested
+                : keptSurfaces(current.surfaces(), computed);
+        if (prepared != null || current.hasFile()) {
+            requireComplete(surfaces, codes(computed));
+        }
+        // The areas' names live in their own rows: an edit of only those leaves the template row as it
         // was, and its version would not move - a second editor holding the same version would then overwrite it.
         entityManager.lock(template, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
         describe(template, draft);
-        template.mapModelSurfaces(PrintConfigPersistenceMapper.surfaces(draft.surfaces() != null
-                ? requireSurfaces(draft.surfaces(), computed)
-                : keptSurfaces(PrintConfigPersistenceMapper.model3d(template).surfaces(), computed)));
+        template.mapModelSurfaces(PrintConfigPersistenceMapper.surfaces(surfaces));
+        if (prepared != null) {
+            PreparedFiles.PreparedFile file = prepared.single();
+            template.attachModelFile(file.file().key(), file.file().originalName(), file.sha256());
+        }
+        // The edit as it will be stored, areas included, against the template as it was: only a change customers'
+        // files are drawn on outdates them.
+        PrintFacts after = PrintFacts.of(PrintConfigPersistenceMapper.toConfig(template, productId, variant.getSku(),
+                PrintConfigPersistenceMapper.toRows(templateId, computed)));
+        if (!after.equals(before)) {
+            template.movePrintVersion(PrintFacts.next(template.getPrintVersion()));
+        }
         templates.saveAndFlush(template);
+        if (prepared != null) {
+            prepared.adopt();
+        }
         replaceAreas(templateId, computed);
         return assemble(List.of(template), Map.of(variantId, variant)).get(0);
     }
 
     /**
      * Customers may start designs on this template. The variant's template active until now, if any, is retired in
-     * the same transaction: a customer starts a design on "the" template of a variant (kltn-docs 13 BR-14).
+     * the same transaction: a customer starts a design on "the" template of a variant (kltn-docs 13 BR-14). Only a
+     * template with its {@code .glb} and every print area mapped to its {@code print:<code>} mesh is offered: the
+     * storefront draws the 3D view from them, and a template written before files were required may lack both.
      */
     @Transactional
     @Auditable(action = AuditAction.UPDATE, resourceType = "product-customization-template", resourceId = "#templateId")
@@ -183,10 +260,16 @@ public class PrintConfigService implements PrintConfigs {
         VariantJpaEntity variant = variantOf(productId, variantId);
         requireWritable(product, variant);
         CustomizationTemplateJpaEntity template = lockTemplate(variantId, templateId, version);
-        if (template.getModelParams() == null) {
-            throw new BusinessException(ErrorCode.PRINT_CONFIG_INVALID,
-                    "Enter the product model before activating the template");
+        // A template written before files were required may lack its model, its file or both: either way the fix is
+        // the same - upload the .glb with its measurements - so the answer is the same 409 (FE request 2026-11-17 B-2).
+        if (template.getModelParams() == null || template.getModelFileKey() == null) {
+            throw new BusinessException(ErrorCode.PRINT_CONFIG_MODEL_FILE_REQUIRED,
+                    "Upload the template's 3D model file (.glb) with its measurements before activating it");
         }
+        requireComplete(PrintConfigPersistenceMapper.model3d(template).surfaces(),
+                areas.findByTemplateIdInOrderByTemplateIdAscSortOrderAsc(List.of(templateId)).stream()
+                        .map(PrintAreaJpaEntity::getCode)
+                        .toList());
         if (!template.isActive()) {
             for (CustomizationTemplateJpaEntity other : templates.findByVariantIdInAndActiveTrue(List.of(variantId))) {
                 other.setActive(false);
@@ -237,31 +320,6 @@ public class PrintConfigService implements PrintConfigs {
         }
     }
 
-    /**
-     * Attaches the template's 3D model, a glTF 2.0 binary ({@code .glb}, at most 10 MB) the back office measured the
-     * model from (FE request 2026-11-13 B-1, B-5); replaces the one before. Checked by its signature and version,
-     * scanned and stored as the reference die-line is; the server never reads inside it, and keeps its SHA-256 so the
-     * measurements can be traced to the file. The template's version moves like any other change of its print
-     * configuration (B39): drafts follow, an approved design keeps the model frozen in its snapshot.
-     */
-    @Auditable(action = AuditAction.UPDATE, resourceType = "product-customization-template", resourceId = "#templateId")
-    @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public PrintConfig attachModel(UUID productId, UUID variantId, UUID templateId, long version, FileUpload upload) {
-        try (PreparedFiles prepared = files.prepare(FileCategory.PRINT_MODEL, upload)) {
-            return tx.execute(status -> {
-                ProductJpaEntity product = lockCustomizable(productId);
-                VariantJpaEntity variant = variantOf(productId, variantId);
-                requireWritable(product, variant);
-                CustomizationTemplateJpaEntity template = lockTemplate(variantId, templateId, version);
-                PreparedFiles.PreparedFile file = prepared.single();
-                template.attachModelFile(file.file().key(), file.file().originalName(), file.sha256());
-                templates.saveAndFlush(template);
-                prepared.adopt();
-                return assemble(List.of(template), Map.of(variantId, variant)).get(0);
-            });
-        }
-    }
-
     /** A short-lived link to the template's 3D model, for the back office. */
     @Transactional(readOnly = true)
     public DownloadLink modelLink(UUID productId, UUID variantId, UUID templateId) {
@@ -296,7 +354,7 @@ public class PrintConfigService implements PrintConfigs {
             return List.of();
         }
         List<VariantJpaEntity> active = variants.findByProductIdOrderByPositionAscIdAsc(productId).stream()
-                .filter(v -> v.getStatus() == VariantStatus.ACTIVE && v.getOwnerCustomerId() == null)
+                .filter(v -> v.getStatus() == VariantStatus.ACTIVE)
                 .toList();
         if (active.isEmpty()) {
             return List.of();
@@ -332,7 +390,7 @@ public class PrintConfigService implements PrintConfigs {
     public boolean designable(UUID templateId) {
         return templates.findById(templateId)
                 .flatMap(template -> variants.findById(template.getVariantId()))
-                .filter(variant -> variant.getStatus() == VariantStatus.ACTIVE && variant.getOwnerCustomerId() == null)
+                .filter(variant -> variant.getStatus() == VariantStatus.ACTIVE)
                 .flatMap(variant -> products.findById(variant.getProductId()))
                 .filter(product -> product.getKind() == ProductKind.CUSTOMIZABLE
                         && (product.getStatus() == ProductStatus.APPROVED || product.getStatus() == ProductStatus.PUBLISHED))
@@ -343,14 +401,14 @@ public class PrintConfigService implements PrintConfigs {
 
     private void describe(CustomizationTemplateJpaEntity template, Draft draft) {
         if (draft.name() == null || draft.name().isBlank() || draft.name().length() > 255) {
-            throw new BusinessException(ErrorCode.PRINT_CONFIG_INVALID, "A template needs a name of at most 255 characters");
+            throw PrintConfigRules.invalid("name", "Size", "A template needs a name of at most 255 characters");
         }
         if (draft.model() == null) {
-            throw new BusinessException(ErrorCode.PRINT_CONFIG_INVALID, "A template needs the product model");
+            throw PrintConfigRules.invalid("model", "NotNull", "A template needs the product model");
         }
         PrintConfigRules.Limits limits = PrintConfigRules.requireValid(draft.limits());
-        template.describe(draft.name().trim(), limits.minDpi(), limits.colorMode(),
-                limits.allowedFileFormats().toArray(String[]::new), limits.maxFileSizeMb(), limits.maxColors(),
+        template.describe(draft.name().trim(), limits.minDpi(), limits.printColor(),
+                limits.allowedFileFormats().toArray(String[]::new), limits.maxFileSizeMb(),
                 limits.allowedFontCodes() == null ? null : limits.allowedFontCodes().toArray(String[]::new),
                 PrintConfigPersistenceMapper.modelParams(draft.model()));
     }
@@ -358,7 +416,7 @@ public class PrintConfigService implements PrintConfigs {
     /** The print areas of {@code draft}'s model, checked before anything is written. */
     private static List<PrintArea> computeAreas(Draft draft) {
         if (draft.model() == null) {
-            throw new BusinessException(ErrorCode.PRINT_CONFIG_INVALID, "A template needs the product model");
+            throw PrintConfigRules.invalid("model", "NotNull", "A template needs the product model");
         }
         return PrintConfigRules.areas(draft.model(), draft.areaSpecs());
     }
@@ -400,6 +458,23 @@ public class PrintConfigService implements PrintConfigs {
                     "The 3D model's surfaces do not match the template's print areas", errors);
         }
         return checked;
+    }
+
+    /**
+     * {@code surfaces} as a template with a {@code .glb} needs them: every print area mapped, each to its
+     * {@code print:<code>} mesh, the only name the storefront looks for. 422 naming every entry at fault and every area
+     * left out.
+     */
+    private static void requireComplete(List<TemplateModel3d.Surface> surfaces, List<String> areaCodes) {
+        List<FieldError> errors = ModelFileRules.incompleteSurfaces(surfaces, areaCodes);
+        if (!errors.isEmpty()) {
+            throw new BusinessException(ErrorCode.PRINT_CONFIG_SURFACES_INVALID,
+                    "Every print area of a template with a 3D model is drawn on its own print:<code> mesh", errors);
+        }
+    }
+
+    private static List<String> codes(List<PrintArea> computed) {
+        return computed.stream().map(PrintArea::code).toList();
     }
 
     /**

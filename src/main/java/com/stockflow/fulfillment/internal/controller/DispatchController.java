@@ -13,21 +13,35 @@ import com.stockflow.fulfillment.internal.controller.dto.BookingRequest;
 import com.stockflow.fulfillment.internal.controller.dto.CancelLoadRequest;
 import com.stockflow.fulfillment.internal.controller.dto.ControlledCancelRequest;
 import com.stockflow.fulfillment.internal.controller.dto.ControlledCancelResponse;
+import com.stockflow.fulfillment.internal.controller.dto.DriverRequest;
 import com.stockflow.fulfillment.internal.controller.dto.HandoverRequest;
 import com.stockflow.fulfillment.internal.controller.dto.LoadResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadRowResponse;
+import com.stockflow.fulfillment.internal.controller.dto.LoadScanPreviewResponse;
 import com.stockflow.fulfillment.internal.controller.dto.LoadScanRequest;
 import com.stockflow.fulfillment.internal.controller.dto.ManifestResponse;
+import com.stockflow.fulfillment.internal.controller.dto.ShipmentRemovalRequest;
+import com.stockflow.fulfillment.internal.controller.dto.TrackingMilestoneRequest;
 import com.stockflow.fulfillment.internal.controller.dto.UnloadOverrideRequest;
 import com.stockflow.fulfillment.internal.controller.dto.UnloadRequest;
 import com.stockflow.fulfillment.internal.service.Dispatching;
+import com.stockflow.fulfillment.internal.service.DocumentPackService;
+import com.stockflow.fulfillment.internal.service.IssueVoucherService;
+import com.stockflow.fulfillment.internal.service.LoadScanPreviews;
+import com.stockflow.fulfillment.internal.service.ManifestFiles;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -36,10 +50,15 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
 
 /**
- * Loading and handover of a load plan's vehicles (SCRUM-288/292/293, SCRUM-392; kltn-docs 09 §4.2): every order ships
- * as a full truckload (09 BR-08), so a load is born from a confirmed plan, never opened by hand.
- * {@code fulfillment-shipments:READ} to look (managers too); {@code fulfillment-dispatch:UPDATE} to book, load and
- * sign - seeded for the warehouse (09 §2 Dispatch Staff). Calling a plan's vehicle off after loading
+ * Booking and handover of a load plan's vehicles (SCRUM-288/292/293, SCRUM-392; kltn-docs 09 §4.2): every order ships
+ * as a full truckload (09 BR-08), so a load is born from a confirmed plan, never opened by hand. Since 04/12/2026 a
+ * vehicle is handed over by documents, not by scanning: the warehouse prints its document pack ({@code
+ * POST .../document-pack}), ticks every document and confirms ({@code POST .../handover}); "Thử quét" ({@code GET
+ * .../scan-preview}) only says what a code is; "Gỡ lô khỏi xe" ({@code POST .../shipment-removals}) takes shipments off a
+ * booked vehicle. {@code fulfillment-shipments:READ} to look, print the vouchers and the manifest (managers too);
+ * {@code fulfillment-dispatch:UPDATE} to book, print the pack, hand over and take shipments off - seeded for the
+ * warehouse (09 §2 Dispatch Staff). The scanning, "loading started" and controlled-cancel calls below are for the loads
+ * that were scanned before the change and leave with it. Calling a plan's vehicle off after loading
  * started, dropping one from its plan and confirming a parcel off without a scan is
  * {@code fulfillment-controlled-cancellations:UPDATE} (SCRUM-474). Every call is limited to the caller's warehouses.
  */
@@ -49,20 +68,28 @@ import java.util.UUID;
 class DispatchController {
 
     private final Dispatching dispatching;
-    private final com.stockflow.fulfillment.internal.service.Bookings bookings;
     private final DispatchWebMapper mapper;
+    private final DocumentPackService documentPacks;
+    private final IssueVoucherService vouchers;
+    private final ManifestFiles manifestFiles;
+    private final LoadScanPreviews scanPreviews;
 
-    DispatchController(Dispatching dispatching, com.stockflow.fulfillment.internal.service.Bookings bookings,
-                       DispatchWebMapper mapper) {
+    DispatchController(Dispatching dispatching, DispatchWebMapper mapper, DocumentPackService documentPacks,
+                       IssueVoucherService vouchers, ManifestFiles manifestFiles, LoadScanPreviews scanPreviews) {
         this.dispatching = dispatching;
-        this.bookings = bookings;
         this.mapper = mapper;
+        this.documentPacks = documentPacks;
+        this.vouchers = vouchers;
+        this.manifestFiles = manifestFiles;
+        this.scanPreviews = scanPreviews;
     }
 
     @GetMapping
-    @Operation(summary = "Loads of the caller's warehouses, newest first; status PLANNED, VEHICLE_BOOKED, LOADING, "
-            + "DISPATCHED, CANCELLED (400 UNSUPPORTED_PARAMETER otherwise); search in load code, plate or the load "
-            + "plan's code")
+    @Operation(summary = "Loads of the caller's warehouses, changed last first; status PLANNED, VEHICLE_BOOKED, LOADING, "
+            + "DISPATCHED, CANCELLED (400 UNSUPPORTED_PARAMETER otherwise); search (case-insensitive, partial) in load "
+            + "code, plate, waybill number, the load plan's code, the number of an order on the load or the code of a "
+            + "shipment on it; each row lists its orders: orders[{orderId, orderNumber}], each order once, by order "
+            + "number, from the shipments on the load now (taken off or cancelled ones left out)")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
     public ApiResponse<PageResponse<LoadRowResponse>> list(@RequestParam(required = false) UUID warehouseId,
             @RequestParam(required = false) String status, @RequestParam(required = false) UUID carrierId,
@@ -73,7 +100,8 @@ class DispatchController {
     }
 
     @GetMapping("/{loadId}")
-    @Operation(summary = "A load with its manifest: shipments, parcels, which are on the vehicle; 404 LOAD_NOT_FOUND")
+    @Operation(summary = "A load with its manifest: shipments, parcels, which are on the vehicle, and its orders "
+            + "(orders[{orderId, orderNumber}], as in the list); 404 LOAD_NOT_FOUND")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
     public ApiResponse<LoadResponse> get(@PathVariable UUID loadId) {
         return ApiResponse.ok(mapper.toResponse(dispatching.get(loadId)));
@@ -86,8 +114,70 @@ class DispatchController {
         return ApiResponse.ok(mapper.toResponse(dispatching.manifest(loadId)));
     }
 
+    @GetMapping(value = "/{loadId}/manifest.pdf", produces = MediaType.APPLICATION_PDF_VALUE)
+    @Operation(summary = "The vehicle's manifest - biên bản bàn giao hàng cho hãng vận chuyển - as a PDF (09 BR-39): trip, "
+            + "plan and vehicle, warehouse, carrier, plate, driver, waybill; the cartons grouped by order with the code "
+            + "their label carries, SKU, pieces, weight and size; totals; the signatures of the warehouse, the carrier "
+            + "and the driver. A cancelled trip says so. 404 LOAD_NOT_FOUND; 403 for another warehouse's load")
+    @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
+    public ResponseEntity<byte[]> manifestPdf(@PathVariable UUID loadId) {
+        ManifestFiles.File file = manifestFiles.pdf(loadId);
+        return pdf(file.fileName(), file.content());
+    }
+
+    @GetMapping("/{loadId}/manifest.xlsx")
+    @Operation(summary = "The vehicle's manifest as a workbook (09 BR-39; only the trip's handover record has an Excel): "
+            + "sheet 'Theo đơn' (order, lots, recipient, phone, address, cartons, weight) and 'Chi tiết kiện' (every "
+            + "carton by order, lot and number). 404 LOAD_NOT_FOUND; 403 for another warehouse's load")
+    @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
+    public ResponseEntity<byte[]> manifestXlsx(@PathVariable UUID loadId) {
+        ManifestFiles.File file = manifestFiles.xlsx(loadId);
+        return com.stockflow.common.export.ExportResponses.xlsx(file.content(), file.fileName());
+    }
+
+    @GetMapping(value = "/{loadId}/orders/{orderId}/issue-voucher", produces = MediaType.APPLICATION_PDF_VALUE)
+    @Operation(summary = "The phiếu xuất kho (Mẫu số 02 - VT, Thông tư 99/2025/TT-BTC) of one order on this vehicle as a "
+            + "PDF (09 BR-38): number <load code>/<order number>, the driver as receiver, the carrier and plate as "
+            + "department, one line per SKU of the cartons placed on the vehicle; price and amount left blank. 404 "
+            + "LOAD_NOT_FOUND; 404 NOT_FOUND (the order has no carton on this vehicle)")
+    @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
+    public ResponseEntity<byte[]> issueVoucher(@PathVariable UUID loadId, @PathVariable UUID orderId,
+                                               @AuthenticatedUser CurrentUser actor) {
+        IssueVoucherService.Pdf file = vouchers.voucher(loadId, orderId, actor);
+        return pdf(file.fileName(), file.content());
+    }
+
+    @PostMapping(value = "/{loadId}/document-pack", produces = MediaType.APPLICATION_PDF_VALUE)
+    @Operation(summary = "Print the vehicle's handover document pack as ONE PDF (09 BR-37): a phiếu xuất kho per order, "
+            + "the manifest, a delivery note per shipment, the loading sheet - one copy each - and record who printed "
+            + "it, when and what it said (the load then answers documentPack with printId and the documents to tick). "
+            + "Of a booked vehicle (a LOADING one from before the change too); after the handover it prints a copy. "
+            + "Errors are the usual JSON: 404 LOAD_NOT_FOUND; 409 INVALID_LOAD_TRANSITION (planned, cancelled, no "
+            + "plan), INVALID_LOAD_PLAN_TRANSITION, LOAD_EMPTY, LOAD_WAYBILL_MISSING, LOAD_DRIVER_MISSING, "
+            + "LOAD_PLATE_MISSING, LABEL_REPRINT_NEEDED (details.labelCodes), LOAD_DOCUMENTS_OUTDATED (the vehicle "
+            + "changed while it was drawn: print again)")
+    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
+    @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId")
+    public ResponseEntity<byte[]> documentPack(@PathVariable UUID loadId, @AuthenticatedUser CurrentUser actor) {
+        DocumentPackService.Pdf file = documentPacks.print(loadId, actor);
+        return pdf(file.fileName(), file.content());
+    }
+
+    @GetMapping("/{loadId}/scan-preview")
+    @Operation(summary = "\"Thử quét\": what a code is, writing nothing (no lock, not audited): kind LPN, LABEL "
+            + "(its version, whether it is the newest) or UNKNOWN (no such carton, or of a warehouse the caller is not "
+            + "assigned to), with the carton's order, number, SKU, pieces, status, shipment, the live load whose plan "
+            + "places it and inThisContext (placed on this vehicle). 400 VALIDATION_FAILED for a blank code or one "
+            + "over 64 characters; 404 LOAD_NOT_FOUND")
+    @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
+    public ApiResponse<LoadScanPreviewResponse> scanPreview(@PathVariable UUID loadId, @RequestParam String code) {
+        return ApiResponse.ok(mapper.toResponse(scanPreviews.preview(loadId, code)));
+    }
+
     @PostMapping("/{loadId}/scans")
-    @Operation(summary = "Scan a parcel onto the vehicle by its label code; the same scanId again answers as before. "
+    @Operation(summary = "Legacy - for a load scanned before 04/12/2026, removed with the scanning (nothing scans a "
+            + "parcel onto a vehicle any more; \"Thử quét\" is GET .../scan-preview). Scan a parcel onto the vehicle "
+            + "by its label code; the same scanId again answers as before. "
             + "404 PACKAGE_NOT_FOUND; 409 PACKAGE_NOT_IN_LOAD, PACKAGE_ALREADY_LOADED, PACKAGE_NOT_READY, "
             + "PACKAGE_UNLOAD_PENDING, LOAD_SCAN_ID_CONFLICT, INVALID_LOAD_TRANSITION")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
@@ -99,7 +189,7 @@ class DispatchController {
     }
 
     @DeleteMapping("/{loadId}/scans/{packageId}")
-    @Operation(summary = "Take a scanned parcel off the vehicle again before the handover")
+    @Operation(summary = "Legacy (scanning is removed): take a scanned parcel off the vehicle again before the handover")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> unscan(@PathVariable UUID loadId, @PathVariable UUID packageId,
@@ -107,55 +197,118 @@ class DispatchController {
         return ApiResponse.ok(mapper.toResponse(dispatching.unscan(loadId, packageId, actor)));
     }
 
+    @PutMapping("/{loadId}/driver")
+    @Operation(summary = "Record the driver's name (and phone) on a booked or loading vehicle, when the carrier names the "
+            + "driver after the booking. The driver only, never the waybill number. 409 INVALID_LOAD_TRANSITION (no "
+            + "carrier booked, cancelled, or the vehicle left)")
+    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
+    @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId",
+            details = "{driverName: #request.driverName()}")
+    public ApiResponse<LoadResponse> recordDriver(@PathVariable UUID loadId, @Valid @RequestBody DriverRequest request,
+                                                  @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(mapper.toResponse(dispatching.recordDriver(loadId,
+                new Dispatching.DriverEntry(request.driverName(), request.driverPhone()), actor)));
+    }
+
     @PostMapping("/{loadId}/handover")
-    @Operation(summary = "Both sides sign the manifest of a load plan's vehicle (SCRUM-392): DISPATCHED once every "
-            + "parcel placed on it is scanned; a shipment is HANDED_OVER at its last vehicle, the order "
-            + "PARTIALLY_FULFILLED / SHIPPED, the plan DISPATCHED with the last vehicle. 400 HANDOVER_NOT_SIGNED; 409 "
-            + "LOAD_EMPTY, LOAD_NOT_FULLY_LOADED, LOAD_UNLOAD_PENDING, OPTIMISTIC_LOCK, ORDER_BALANCE_NOT_PAID, "
-            + "ORDER_INVALID_TRANSITION (on hold); again: answered as it is")
+    @Operation(summary = "Confirm the handover of a load plan's vehicle by its documents (09 §4.2 step 8): the pack was "
+            + "printed (POST .../document-pack), every document of that print is ticked (confirmedDocuments = the keys "
+            + "of documentPack.documents), nobody scans a parcel. One transaction: DISPATCHED, the vehicle's "
+            + "left-behind parcels split into a new shipment, a shipment HANDED_OVER at its last vehicle, the order "
+            + "PARTIALLY_FULFILLED / SHIPPED, the plan DISPATCHED with the last vehicle. A booked vehicle (or a LOADING "
+            + "one from before the change); again: answered as it is. 409 INVALID_LOAD_TRANSITION, OPTIMISTIC_LOCK, "
+            + "LOAD_UNLOAD_PENDING, LOAD_WAYBILL_MISSING, LOAD_DRIVER_MISSING, LOAD_PLATE_MISSING, LOAD_EMPTY, "
+            + "LOAD_DOCUMENTS_NOT_PRINTED, LOAD_DOCUMENTS_OUTDATED (details.printedAt), LOAD_DOCUMENTS_NOT_CONFIRMED "
+            + "(details.missing), LABEL_REPRINT_NEEDED (details.labelCodes), ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED, "
+            + "ORDER_BALANCE_NOT_PAID / LOAD_HANDOVER_BLOCKED (an unpaid installment before delivery blocks it; "
+            + "details.orders), ORDER_INVALID_TRANSITION (on hold); a delivery window not open yet is no condition "
+            + "and no warning")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> handOver(@PathVariable UUID loadId, @Valid @RequestBody HandoverRequest request,
                                               @AuthenticatedUser CurrentUser actor) {
         return ApiResponse.ok(mapper.toResponse(dispatching.handOver(loadId, new Dispatching.Handover(
-                request.version(), request.carrierRepresentative(), request.vehiclePlate(), request.driverPhone(),
-                request.signatureRef(), request.signed(), request.note()), actor)));
+                request.version(), request.printId(), request.confirmedDocuments(), request.note()), actor)));
+    }
+
+    @PostMapping("/{loadId}/shipment-removals")
+    @Operation(summary = "\"Gỡ lô khỏi xe\" (09 BR-40): take shipments off a BOOKED vehicle of a confirmed plan before "
+            + "its handover, without calling the vehicle off: each shipment leaves the vehicle and the plan "
+            + "(REMOVED_FROM_VEHICLE), its cartons wait at the dispatch area for another plan, only this vehicle's "
+            + "layout is recalculated, the booking and the status stay, the document pack becomes outdated (print it "
+            + "again). Answers the same load. 400 VALIDATION_FAILED (a shipment not on the manifest, or every "
+            + "shipment of the vehicle: cancel the booking or drop the vehicle instead); 404 LOAD_NOT_FOUND; 409 "
+            + "INVALID_LOAD_TRANSITION (not booked), INVALID_LOAD_PLAN_TRANSITION, LOAD_REMOVAL_SPLITS_SHIPMENT (a "
+            + "shipment with parcels on another vehicle), LOAD_PLAN_RELAYOUT_INCOMPLETE, "
+            + "ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED (an order that may not ship in parts: take off every lot of it, or "
+            + "let Sales allow partial shipment; nothing is changed), OPTIMISTIC_LOCK (the load or its plan changed)")
+    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId",
+            details = "{shipmentIds: #request.shipmentIds(), note: #request.note()}")
+    public ApiResponse<LoadResponse> removeShipments(@PathVariable UUID loadId,
+            @Valid @RequestBody ShipmentRemovalRequest request, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(mapper.toResponse(dispatching.removeShipments(loadId,
+                new Dispatching.ShipmentRemoval(request.expectedVersion(), request.shipmentIds(), request.note()),
+                actor)));
+    }
+
+    /** A PDF to save: an attachment, never cached (the papers carry customers' names and addresses). */
+    private static ResponseEntity<byte[]> pdf(String fileName, byte[] content) {
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(fileName).build()
+                        .toString())
+                .body(content);
     }
 
     // ---- a load plan's vehicle (SCRUM-392; 09 §4.2 step 5) --------------------------------------------------------
 
     @PostMapping("/{loadId}/booking")
-    @Operation(summary = "A confirmed load plan's vehicle booked with a carrier (outside the system): PLANNED -> "
-            + "VEHICLE_BOOKED; again before loading replaces the booking. 404 CARRIER_NOT_FOUND; 409 "
+    @Operation(summary = "A confirmed load plan's vehicle booked with a carrier outside the system and declared here: "
+            + "PLANNED -> VEHICLE_BOOKED; again before loading replaces the booking. agreedPrice, the price agreed with "
+            + "the carrier in whole VND excluding VAT, is required (400 VALIDATION_FAILED). 404 CARRIER_NOT_FOUND; 409 "
             + "INVALID_LOAD_TRANSITION (loading started), INVALID_LOAD_PLAN_TRANSITION (plan not CONFIRMED), "
-            + "CARRIER_INACTIVE, WAYBILL_DUPLICATE (the waybill number, if given). An API_BOOKING carrier (3-4) is booked "
-            + "through its API: give pickupAt and the stops' order, not the plate, driver or number - 422 "
-            + "CARRIER_PICKUP_NOT_CONFIGURED, CARRIER_SERVICE_NOT_CONFIGURED, CARRIER_STOP_OUT_OF_AREA, "
-            + "CARRIER_BOOKING_FAILED (the carrier's reason); 409 CARRIER_BOOKING_IN_PROGRESS; 502 when it does not "
-            + "answer")
+            + "CARRIER_INACTIVE, WAYBILL_DUPLICATE (the waybill number, if given)")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> book(@PathVariable UUID loadId, @Valid @RequestBody BookingRequest request,
                                           @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(bookings.book(loadId, new com.stockflow.fulfillment.internal.service
-                .Bookings.Request(request.carrierId(), request.vehiclePlate(), request.driverName(),
-                request.driverPhone(), request.waybillNo(), request.pickupAt(), request.stopShipmentIds()), actor)));
+        return ApiResponse.ok(mapper.toResponse(dispatching.book(loadId, new Dispatching.Booking(request.carrierId(),
+                request.vehiclePlate(), request.driverName(), request.driverPhone(), request.waybillNo(),
+                request.agreedPrice()), actor)));
     }
 
     @PostMapping("/{loadId}/booking-cancellation")
-    @Operation(summary = "The booking fell through before loading: back to PLANNED with the reason, to book again. "
-            + "An order at an API_BOOKING carrier is cancelled there first: 409 CARRIER_CANCEL_REFUSED when the carrier "
-            + "will not (the driver picked up). 409 INVALID_LOAD_TRANSITION once loading started")
+    @Operation(summary = "The booking fell through before loading: back to PLANNED with the reason, to book again (the "
+            + "booking made with the carrier is cancelled with it outside the system). 409 INVALID_LOAD_TRANSITION "
+            + "once loading started")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> cancelBooking(@PathVariable UUID loadId,
             @Valid @RequestBody CancelLoadRequest request, @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(bookings.cancelBooking(loadId, request.reason(), actor)));
+        return ApiResponse.ok(mapper.toResponse(dispatching.cancelBooking(loadId, request.reason(), actor)));
+    }
+
+    @PostMapping("/{loadId}/tracking-milestones")
+    @Operation(summary = "09 §4.5 (decision 2026-12-02): a milestone of the journey the carrier told the warehouse about "
+            + "- PICKED_UP or IN_TRANSIT - at the time it gave, on a vehicle that left. Each once per load, never "
+            + "changed; it moves no shipment or order. 400 VALIDATION_FAILED (unknown milestone, reportedAt before the "
+            + "vehicle left or in the future); 404 LOAD_NOT_FOUND; 409 TRACKING_MILESTONE_LOAD_NOT_DISPATCHED, "
+            + "TRACKING_MILESTONE_ALREADY_RECORDED")
+    @RequiresPermission(resource = FulfillmentResources.TRACKING_MILESTONES, action = Action.UPDATE)
+    @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId")
+    public ApiResponse<LoadResponse> recordTrackingMilestone(@PathVariable UUID loadId,
+            @Valid @RequestBody TrackingMilestoneRequest request, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(mapper.toResponse(dispatching.recordTrackingMilestone(loadId,
+                new Dispatching.TrackingMilestoneEntry(request.milestone(), request.reportedAt()), actor)));
     }
 
     @PostMapping("/{loadId}/loading-start")
-    @Operation(summary = "The booked vehicle arrived: LOADING - the plan can no longer be reopened or cancelled "
-            + "the plain way (BR-14; only the controlled cancellation). 409 INVALID_LOAD_TRANSITION (not booked), INVALID_LOAD_PLAN_TRANSITION")
+    @Operation(summary = "Legacy (removed with the loading step, decision 04/12/2026: the handover does what this did): "
+            + "the booked vehicle arrived: LOADING - the plan can no longer be reopened or cancelled the plain way "
+            + "(BR-14; only the controlled cancellation). 409 INVALID_LOAD_TRANSITION (not booked), "
+            + "INVALID_LOAD_PLAN_TRANSITION")
     @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<LoadResponse> startLoading(@PathVariable UUID loadId, @AuthenticatedUser CurrentUser actor) {
@@ -178,15 +331,18 @@ class DispatchController {
             + "(SCRUM-474, 09 BR-14): its load is CANCELLED at once with the reason code (XE_HONG, SAI_XE, "
             + "KIEN_KHONG_VUA, KHAC) and note, its scanned parcels stay locked until each is scanned off "
             + "(POST .../unloads) or confirmed off (POST .../unload-overrides), and a PLANNED load with the same layout "
-            + "and manifest replaces it, to book with another truck; the plan and its other vehicles carry on. 409 "
-            + "INVALID_LOAD_TRANSITION (not LOADING), INVALID_LOAD_PLAN_TRANSITION; 400 "
+            + "and manifest replaces it, to book with another truck; the plan and its other vehicles carry on. "
+            + "removedShipmentIds (09 §4.2 step 9): shipments taken off with it leave the plan (REMOVED_FROM_VEHICLE) "
+            + "and the replacement carries the rest on a layout recalculated for this vehicle - none when nothing is "
+            + "left. 409 INVALID_LOAD_TRANSITION (not LOADING), INVALID_LOAD_PLAN_TRANSITION, "
+            + "LOAD_REMOVAL_SPLITS_SHIPMENT, LOAD_PLAN_RELAYOUT_INCOMPLETE, ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED; 400 "
             + "VALIDATION_FAILED. Again: answered as it is")
     @RequiresPermission(resource = FulfillmentResources.CONTROLLED_CANCELLATIONS, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "dispatch-load", resourceId = "#loadId")
     public ApiResponse<ControlledCancelResponse> cancelControlled(@PathVariable UUID loadId,
             @Valid @RequestBody ControlledCancelRequest request, @AuthenticatedUser CurrentUser actor) {
         return ApiResponse.ok(mapper.toResponse(dispatching.cancelControlled(loadId, request.reasonCode(),
-                request.note(), actor)));
+                request.note(), request.removedShipmentIds(), actor)));
     }
 
     @PostMapping("/{loadId}/plan-removal")

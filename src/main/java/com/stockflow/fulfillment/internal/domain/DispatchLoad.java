@@ -18,13 +18,17 @@ import java.util.UUID;
  * both sides sign for it (kltn-docs 09 §4.2 step 4-5, BR-08, BR-15). Every order ships as a full truckload (09 BR-08,
  * 2026-11-05): there is no parcel load any more. It is created PLANNED from the plan's vehicle, with the shipments
  * whose parcels are placed on that vehicle - one shipment may span several vehicles of the plan (LP-3). The dispatcher
- * books the vehicle (VEHICLE_BOOKED; a booking is cancelled back to PLANNED until loading starts), starts loading when
- * it arrives (LOADING), scans only the parcels placed on it (others are refused naming their vehicle; "đối chiếu danh
- * sách") and both sides sign: DISPATCHED, and the shipments are handed over, each with all its parcels (BR-03 at the
- * shipment's level). A parcel of an order cancelled while it is on board is to be unloaded first
- * ({@link #withdrawShipment}): the vehicle is not handed over while one is pending ({@code LOAD_UNLOAD_PENDING}).
- * Loads of the parcel shipping that was removed (V20261108000400) are read back as history: dispatched or cancelled,
- * with no plan vehicle.
+ * books the vehicle (VEHICLE_BOOKED; a booking is cancelled back to PLANNED until the handover), prints its document
+ * pack and confirms the handover (DISPATCHED): the shipments are handed over, each with all its parcels (BR-03 at the
+ * shipment's level) - the parcels the plan placed on the vehicle; nobody scans them (decision 04/12/2026, XUAT4-XEP:
+ * there is no "start loading" step and no scanning, the signatures are on the printed documents). Shipments may be taken
+ * off a booked vehicle before that ({@link #withdrawShipment}, "Gỡ lô khỏi xe") and an order cancelled meanwhile leaves
+ * the manifest the same way.
+ *
+ * <p>LOADING, {@link #startLoading}, {@link #scan}, {@link #unscan}, the loaded parcels and the pending unloads are
+ * what a vehicle that was being scanned before 04/12/2026 still carries; it is handed over by the same documents, and
+ * these go with the endpoints that use them. Loads of the parcel shipping that was removed (V20261108000400) are read
+ * back as history: dispatched or cancelled, with no plan vehicle.</p>
  *
  * <p>Every step on an open load is idempotent: a shipment already on it, a parcel already loaded, a parcel not loaded,
  * a load already dispatched - nothing changes and nothing is refused. What another load holds is refused, naming that
@@ -53,9 +57,18 @@ public final class DispatchLoad {
      * @param shipment      its shipment; null for a parcel in none (still at the packing table)
      * @param otherLoadCode the open load it is loaded on, when not this one
      * @param placement     where the load plan placed it; null when no plan holds it
+     * @param labelVersion  the version of its shipping label now; 0 for a parcel that has none
+     * @param scannedLabelVersion the version of the label the loader scanned; null when it scanned no versioned label
      */
     public record ParcelFacts(UUID packageId, String labelCode, PackageStatus status, ShipmentFacts shipment,
-                              String otherLoadCode, Placement placement) { }
+                              String otherLoadCode, Placement placement, int labelVersion, Integer scannedLabelVersion) {
+
+        /** A parcel with no label version to record (a repack parcel, or a test of the loading rules). */
+        public ParcelFacts(UUID packageId, String labelCode, PackageStatus status, ShipmentFacts shipment,
+                           String otherLoadCode, Placement placement) {
+            this(packageId, labelCode, status, shipment, otherLoadCode, placement, 0, null);
+        }
+    }
 
     /**
      * Where the load plan placed a scanned parcel (09 edge "quét nhầm kiện của xe / chuyến khác → chặn, báo kiện thuộc xe
@@ -100,11 +113,21 @@ public final class DispatchLoad {
 
     /** A parcel on the vehicle; {@code scanId} is the last scan that put it there. */
     public record Loaded(UUID packageId, UUID shipmentId, UUID scanId, Instant loadedAt, UUID loadedBy, boolean active,
-                         Instant removedAt, UUID removedBy) { }
+                         Instant removedAt, UUID removedBy, Integer scannedLabelVersion) {
 
-    /** Both sides sign the manifest (§4.1 step 3). */
-    public record Handover(String carrierRepresentative, String vehiclePlate, String driverPhone, String signatureRef,
-                           boolean signed, String note) { }
+        /** A parcel on the vehicle with no label version recorded (loaded before labels had a code). */
+        public Loaded(UUID packageId, UUID shipmentId, UUID scanId, Instant loadedAt, UUID loadedBy, boolean active,
+                      Instant removedAt, UUID removedBy) {
+            this(packageId, shipmentId, scanId, loadedAt, loadedBy, active, removedAt, removedBy, null);
+        }
+    }
+
+    /**
+     * The handover of a vehicle (09 §4.2 step 8, decision XUAT4-TICK 04/12/2026): the warehouse printed the document
+     * pack, ticked every document and confirms. The signatures are on the paper, so the system records no signer, no
+     * signature reference and no "signed" flag; the plate and the driver's phone are the load's own.
+     */
+    public record Handover(String note) { }
 
     public record Snapshot(UUID id, String code, UUID requestId, UUID warehouseId, UUID carrierId,
                            UUID loadPlanVehicleId, String vehiclePlate, String driverName, String driverPhone,
@@ -113,7 +136,45 @@ public final class DispatchLoad {
                            Instant cancelledAt, UUID cancelledBy, String cancelReason,
                            long version, List<Member> members, List<Loaded> loaded, Instant bookedAt, UUID bookedBy,
                            Instant bookingCancelledAt, UUID bookingCancelledBy, String bookingCancelReason,
-                           List<Unload> unloads, UnloadReasonCode cancelReasonCode, String waybillNo) {
+                           List<Unload> unloads, UnloadReasonCode cancelReasonCode, String waybillNo,
+                           BookedPrice bookedPrice, Integer parcelCount) {
+
+        /**
+         * Without the parcel count: a load that was not handed over by documents. {@code parcelCount} is the parcels
+         * the plan placed on the vehicle, kept from the handover on ({@code package_count}); null before it, while
+         * the column follows what is scanned onto the vehicle (a load that was scanned before the change).
+         */
+        public Snapshot(UUID id, String code, UUID requestId, UUID warehouseId, UUID carrierId,
+                        UUID loadPlanVehicleId, String vehiclePlate, String driverName, String driverPhone,
+                        LoadStatus status, Instant loadingStartedAt, UUID loadingStartedBy, Instant dispatchedAt,
+                        UUID dispatchedBy, String carrierRepresentative, String signatureRef, String handoverNote,
+                        Instant cancelledAt, UUID cancelledBy, String cancelReason,
+                        long version, List<Member> members, List<Loaded> loaded, Instant bookedAt, UUID bookedBy,
+                        Instant bookingCancelledAt, UUID bookingCancelledBy, String bookingCancelReason,
+                        List<Unload> unloads, UnloadReasonCode cancelReasonCode, String waybillNo,
+                        BookedPrice bookedPrice) {
+            this(id, code, requestId, warehouseId, carrierId, loadPlanVehicleId, vehiclePlate, driverName,
+                    driverPhone, status, loadingStartedAt, loadingStartedBy, dispatchedAt, dispatchedBy,
+                    carrierRepresentative, signatureRef, handoverNote, cancelledAt, cancelledBy,
+                    cancelReason, version, members, loaded, bookedAt, bookedBy, bookingCancelledAt,
+                    bookingCancelledBy, bookingCancelReason, unloads, cancelReasonCode, waybillNo, bookedPrice, null);
+        }
+
+        /** Without the booked price (VC-11): a load not booked, or booked before the price was recorded. */
+        public Snapshot(UUID id, String code, UUID requestId, UUID warehouseId, UUID carrierId,
+                        UUID loadPlanVehicleId, String vehiclePlate, String driverName, String driverPhone,
+                        LoadStatus status, Instant loadingStartedAt, UUID loadingStartedBy, Instant dispatchedAt,
+                        UUID dispatchedBy, String carrierRepresentative, String signatureRef, String handoverNote,
+                        Instant cancelledAt, UUID cancelledBy, String cancelReason,
+                        long version, List<Member> members, List<Loaded> loaded, Instant bookedAt, UUID bookedBy,
+                        Instant bookingCancelledAt, UUID bookingCancelledBy, String bookingCancelReason,
+                        List<Unload> unloads, UnloadReasonCode cancelReasonCode, String waybillNo) {
+            this(id, code, requestId, warehouseId, carrierId, loadPlanVehicleId, vehiclePlate, driverName,
+                    driverPhone, status, loadingStartedAt, loadingStartedBy, dispatchedAt, dispatchedBy,
+                    carrierRepresentative, signatureRef, handoverNote, cancelledAt, cancelledBy,
+                    cancelReason, version, members, loaded, bookedAt, bookedBy, bookingCancelledAt,
+                    bookingCancelledBy, bookingCancelReason, unloads, cancelReasonCode, waybillNo, null);
+        }
 
         /** Without the waybill number (callers written before 3-2). */
         public Snapshot(UUID id, String code, UUID requestId, UUID warehouseId, UUID carrierId,
@@ -188,10 +249,53 @@ public final class DispatchLoad {
     private String cancelReason;
     private UnloadReasonCode cancelReasonCode;
     private String waybillNo;
+    /** VC-11: what the booking cost; null while not booked (or booked before the price was recorded). */
+    private BookedPrice bookedPrice;
+    /** The parcels the plan placed on the vehicle, set by the handover; null before it (see {@link #handOver}). */
+    private Integer parcelCount;
     private final long version;
     private final Map<UUID, Member> members = new LinkedHashMap<>();
     private final Map<UUID, Loaded> loaded = new LinkedHashMap<>();
     private final Map<UUID, Unload> unloads = new LinkedHashMap<>();
+    /** The bookings {@link #cancelBooking} took off since this load was read, until the store writes them. */
+    private final List<CancelledBooking> cancelledBookings = new ArrayList<>();
+
+    /**
+     * A booking taken off the load, as it stood (09 §4.2 step 6: the carrier, waybill number, plate and driver leave the
+     * load but stay in its history; RTM 09A-125). {@code cancelledBy} is null when the system cancelled it.
+     */
+    public record CancelledBooking(UUID carrierId, String waybillNo, String vehiclePlate, String driverName,
+                                   String driverPhone, Instant bookedAt, UUID bookedBy, Instant cancelledAt,
+                                   UUID cancelledBy, String reason, BookedPrice bookedPrice) {
+
+        /** A booking that had no recorded price. */
+        public CancelledBooking(UUID carrierId, String waybillNo, String vehiclePlate, String driverName,
+                                String driverPhone, Instant bookedAt, UUID bookedBy, Instant cancelledAt,
+                                UUID cancelledBy, String reason) {
+            this(carrierId, waybillNo, vehiclePlate, driverName, driverPhone, bookedAt, bookedBy, cancelledAt,
+                    cancelledBy, reason, null);
+        }
+    }
+
+    /**
+     * <b>What a booking cost</b> (VC-11; decision 2026-12-02): the price the warehouse agreed with the carrier, typed
+     * when it records the booking, excluding VAT. It is the booking's: a booking taken off takes it along into its
+     * history, and a booking made again replaces it. A cost, never shown to the customer. Stated again as
+     * {@code ck_dispatch_load_booked_price}.
+     *
+     * @param price excluding VAT, whole VND, not negative
+     * @param at    when it was recorded
+     */
+    public record BookedPrice(java.math.BigDecimal price, Instant at) {
+
+        public BookedPrice {
+            Objects.requireNonNull(price, "price");
+            Objects.requireNonNull(at, "at");
+            if (price.signum() < 0) {
+                throw new IllegalArgumentException("a price is not negative");
+            }
+        }
+    }
 
     private DispatchLoad(Snapshot s) {
         this.id = Objects.requireNonNull(s.id(), "id");
@@ -221,6 +325,8 @@ public final class DispatchLoad {
         this.cancelReason = s.cancelReason();
         this.cancelReasonCode = s.cancelReasonCode();
         this.waybillNo = s.waybillNo();
+        this.bookedPrice = s.bookedPrice();
+        this.parcelCount = s.parcelCount();
         this.version = s.version();
         if (s.members() != null) {
             s.members().forEach(m -> members.put(m.shipmentId(), m));
@@ -285,10 +391,12 @@ public final class DispatchLoad {
     }
 
     /**
-     * The shipment's order was cancelled before the handover (08 BR-05, 09 edge "đơn bị huỷ khi kiện đã nằm trong kế
-     * hoạch chuyến xe"): off the manifest. On a vehicle being loaded, its parcels already scanned on board are to be
-     * unloaded ({@link #confirmUnload}) before the vehicle may leave; before loading there are none. Not on it, or the
-     * load is no longer open: nothing changes.
+     * The shipment leaves the manifest before the handover: its order was cancelled (08 BR-05, 09 edge "đơn bị huỷ khi
+     * kiện đã nằm trong kế hoạch chuyến xe") or the warehouse took it off the booked vehicle ("Gỡ lô khỏi xe", 09 BR-40).
+     * A booked vehicle has nothing on board - nobody scans - so there is nothing to unload and no unload row is written
+     * (decision XUAT4-HUY-XEP 04/12/2026: no "chờ dỡ"). Only a vehicle that was LOADING before the change, whose parcels
+     * were scanned on board, has them unloaded ({@link #confirmUnload}) before it may leave. Not on it, or the load is
+     * no longer open: nothing changes.
      *
      * @return whether it changed the load
      */
@@ -353,8 +461,8 @@ public final class DispatchLoad {
 
     /**
      * The vehicle was booked with a carrier outside the system and is recorded here (09 §4.2 step 5 assumption: plate
-     * and driver may be known now or at the signature): PLANNED → VEHICLE_BOOKED. Booked again before loading: the
-     * booking's details are replaced; the same details again change nothing.
+     * and driver may be known now or at the signature): PLANNED → VEHICLE_BOOKED. Booked again before loading, with the
+     * same carrier (BR-16): the booking's details are replaced; the same details again change nothing.
      *
      * @return whether it changed the load
      */
@@ -365,24 +473,33 @@ public final class DispatchLoad {
     /**
      * {@link #book(UUID, String, String, String, UUID, Instant)}, with the waybill number when the carrier gave it at
      * booking (09 §4.2 step 6: "nhập biển số / tài xế / mã vận đơn nếu đã có"). Left null, the number the load has is
-     * kept while the carrier stays the same and dropped when it changes: a number is one carrier's.
+     * kept. Booked again, it is with the same carrier: BR-16 changes the carrier only through a cancelled booking.
      *
-     * @throws BusinessException {@code VALIDATION_FAILED} for a malformed number
+     * @throws BusinessException {@code VALIDATION_FAILED} for a malformed number; {@code LOAD_CARRIER_CHANGE_NEEDS_CANCEL}
+     *         for another carrier while one is booked
      */
     public boolean book(UUID carrier, String plate, String driver, String phone, String waybill, UUID by,
                         Instant at) {
-        Objects.requireNonNull(carrier, "the carrier the vehicle is booked with");
-        if (status != LoadStatus.PLANNED && status != LoadStatus.VEHICLE_BOOKED) {
-            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION,
-                    "Load %s is %s; a vehicle is booked before loading starts".formatted(code, status));
-        }
+        return book(carrier, plate, driver, phone, waybill, by, at, null);
+    }
+
+    /**
+     * {@link #book(UUID, String, String, String, String, UUID, Instant)} with what the booking cost (VC-11): booked again
+     * before loading, the price is replaced with the new booking's - a booking with the same details at another price
+     * is a change.
+     */
+    public boolean book(UUID carrier, String plate, String driver, String phone, String waybill, UUID by,
+                        Instant at, BookedPrice price) {
+        requireBookable(carrier);
         String number = waybill == null ? (carrier.equals(carrierId) ? waybillNo : null) : waybill(waybill);
         if (status == LoadStatus.VEHICLE_BOOKED && carrier.equals(carrierId)
                 && Objects.equals(trimmed(plate), vehiclePlate) && Objects.equals(trimmed(driver), driverName)
-                && Objects.equals(trimmed(phone), driverPhone) && Objects.equals(number, waybillNo)) {
+                && Objects.equals(trimmed(phone), driverPhone) && Objects.equals(number, waybillNo)
+                && samePrice(price, bookedPrice)) {
             return false;
         }
         carrierId = carrier;
+        bookedPrice = price;
         vehiclePlate = trimmed(plate);
         driverName = trimmed(driver);
         driverPhone = trimmed(phone);
@@ -433,43 +550,27 @@ public final class DispatchLoad {
     }
 
     /**
-     * A driver took the carrier's order (an API carrier's webhook, kltn-docs 09 §4.5 "tài xế nhận đơn"): the driver's
-     * name and phone go on the load while its vehicle is booked or loading. The plate is not touched: the carrier sends
-     * none, and it is given at the handover.
+     * The driver's name (and phone) typed on a booked or loading vehicle, when the carrier names the driver only after
+     * the booking; the handover is refused without one ({@code LOAD_DRIVER_MISSING}). It is the driver alone: the
+     * waybill number is not touched. A phone left null keeps the one recorded. The same values again change nothing.
      *
-     * @return whether it changed anything
-     * @throws BusinessException {@code INVALID_LOAD_TRANSITION} with no vehicle booked, or once the vehicle left with
-     *         another driver on its signed manifest
+     * @return whether it changed the load
+     * @throws BusinessException {@code VALIDATION_FAILED} for a blank name; {@code INVALID_LOAD_TRANSITION} with no
+     *         vehicle booked, or once the vehicle left (the driver is on its signed manifest)
      */
-    public boolean carrierAssignedDriver(String driver, String phone) {
+    public boolean recordDriver(String driver, String phone) {
         String name = trimmed(driver);
-        String number = trimmed(phone);
-        if (status == LoadStatus.DISPATCHED && Objects.equals(name, driverName) && Objects.equals(number, driverPhone)) {
-            return false;
+        if (name == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The driver's name is required",
+                    List.of(com.stockflow.common.api.FieldError.of("driverName", "must not be blank")));
         }
-        requireVehicleExpected("a driver taking the order");
-        if (Objects.equals(name, driverName) && Objects.equals(number, driverPhone)) {
+        requireVehicleExpected("a driver being recorded");
+        String number = trimmed(phone) != null ? trimmed(phone) : driverPhone;
+        if (name.equals(driverName) && Objects.equals(number, driverPhone)) {
             return false;
         }
         driverName = name;
         driverPhone = number;
-        return true;
-    }
-
-    /**
-     * The driver gave the carrier's order back and the carrier looks for another (09 §4.5 "tài xế huỷ sau khi nhận"):
-     * the driver comes off the load, the event log keeping who it was.
-     *
-     * @return whether there was a driver to take off
-     * @throws BusinessException {@code INVALID_LOAD_TRANSITION} once the vehicle left, or with no vehicle booked
-     */
-    public boolean carrierReleasedDriver() {
-        requireVehicleExpected("a driver giving the order back");
-        if (driverName == null && driverPhone == null) {
-            return false;
-        }
-        driverName = null;
-        driverPhone = null;
         return true;
     }
 
@@ -493,6 +594,43 @@ public final class DispatchLoad {
         }
     }
 
+    /**
+     * The load can be booked with {@code carrier} now: before loading, nothing left to scan off, and the same carrier as
+     * a booking it holds (BR-16). What {@link #book} refuses first.
+     *
+     * @throws BusinessException {@code INVALID_LOAD_TRANSITION}, {@code LOAD_UNLOAD_PENDING},
+     *         {@code LOAD_CARRIER_CHANGE_NEEDS_CANCEL}
+     */
+    public void requireBookable(UUID carrier) {
+        Objects.requireNonNull(carrier, "the carrier the vehicle is booked with");
+        if (status != LoadStatus.PLANNED && status != LoadStatus.VEHICLE_BOOKED) {
+            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION,
+                    "Load %s is %s; a vehicle is booked before loading starts".formatted(code, status));
+        }
+        requireNothingToUnload("be booked again");
+        if (status == LoadStatus.VEHICLE_BOOKED && !carrier.equals(carrierId)) {
+            // BR-16: the carrier is changed only by cancelling the booking, with its reason, and booking again.
+            throw new BusinessException(ErrorCode.LOAD_CARRIER_CHANGE_NEEDS_CANCEL, ("Load %s is booked with another "
+                    + "carrier: cancel that booking, saying why, then book the new one (09 BR-16)").formatted(code));
+        }
+    }
+
+    /**
+     * The same price - the time it was recorded aside, which a booking made again moves. Amounts
+     * by value, never by {@code equals}: a price read back from NUMERIC(19,4) has four decimals, the one just worked
+     * out none, and {@code equals} would call the same booking a change (review fix 2026-12-01).
+     */
+    static boolean samePrice(BookedPrice a, BookedPrice b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return sameAmount(a.price(), b.price());
+    }
+
+    private static boolean sameAmount(java.math.BigDecimal a, java.math.BigDecimal b) {
+        return a == null || b == null ? a == b : a.compareTo(b) == 0;
+    }
+
     /** {@code raw}, trimmed, when it is a waybill number; otherwise {@code VALIDATION_FAILED}. */
     private static String waybill(String raw) {
         String number = trimmed(raw);
@@ -506,8 +644,9 @@ public final class DispatchLoad {
 
     /**
      * The booking fell through before loading started (the carrier cancelled, another vehicle is booked instead):
-     * VEHICLE_BOOKED → PLANNED, the carrier, vehicle and waybill number cleared (the waybill history keeps them, 09
-     * §4.2 step 6), the reason kept. PLANNED already: nothing changes.
+     * VEHICLE_BOOKED → PLANNED, the carrier, vehicle and waybill number cleared - kept as a {@link CancelledBooking}
+     * for the store to write into the load's booking history (09 §4.2 step 6) - the reason kept. PLANNED already:
+     * nothing changes.
      *
      * @throws BusinessException {@code INVALID_LOAD_TRANSITION} once loading started; {@code VALIDATION_FAILED} without a
      *         reason
@@ -524,6 +663,10 @@ public final class DispatchLoad {
         if (why == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Cancelling a booking says why");
         }
+        cancelledBookings.add(new CancelledBooking(carrierId, waybillNo, vehiclePlate, driverName, driverPhone,
+                bookedAt, bookedBy, at, by, why, bookedPrice));
+        // VC-11: the price is the booking's and leaves with it (ck_dispatch_load_price_planned: none while PLANNED).
+        bookedPrice = null;
         carrierId = null;
         vehiclePlate = null;
         driverName = null;
@@ -538,7 +681,32 @@ public final class DispatchLoad {
         return true;
     }
 
-    /** The booked vehicle arrived and loading starts (BR-14: its plan is locked from now on). LOADING already: no-op. */
+    /**
+     * Parcels still to come off the vehicle (a cancelled order's, a vehicle called off under control) are scanned off
+     * back to the dispatch area first ({@code LOAD_UNLOAD_PENDING}).
+     */
+    private void requireNothingToUnload(String what) {
+        if (status.isOpen() && !pendingUnloads().isEmpty()) {
+            throw new BusinessException(ErrorCode.LOAD_UNLOAD_PENDING, ("Load %s still has %d parcel(s) to scan off "
+                    + "the vehicle before it can %s").formatted(code, pendingUnloads().size(), what));
+        }
+    }
+
+    /**
+     * The bookings cancelled since this load was read, handed over once: the store writes each into the load's booking
+     * history as it saves the load.
+     */
+    public List<CancelledBooking> takeCancelledBookings() {
+        List<CancelledBooking> out = List.copyOf(cancelledBookings);
+        cancelledBookings.clear();
+        return out;
+    }
+
+    /**
+     * The booked vehicle arrived and loading starts (BR-14: its plan is locked from now on). LOADING already: no-op.
+     * Since 04/12/2026 the dispatcher no longer starts loading: the handover does it as its first step, in the same
+     * transaction (so {@code loading_started_at} still marks the plan locked); this stays for the loads in flight.
+     */
     public boolean startLoading(UUID by, Instant at) {
         if (status == LoadStatus.LOADING) {
             return false;
@@ -570,24 +738,32 @@ public final class DispatchLoad {
         requireLoading("scan parcels onto it");
         Loaded here = loaded.get(parcel.packageId());
         if (here != null && here.active()) {
+            // LC-REPRINT-XE: the label was printed again after the carton was loaded; the new one scanned says so.
+            Integer seen = parcel.scannedLabelVersion();
+            if (seen != null && (here.scannedLabelVersion() == null || seen > here.scannedLabelVersion())) {
+                loaded.put(parcel.packageId(), new Loaded(here.packageId(), here.shipmentId(), here.scanId(),
+                        here.loadedAt(), here.loadedBy(), true, null, null, seen));
+                return true;
+            }
             return false;
         }
         ShipmentFacts shipment = parcel.shipment();
         if (!parcel.status().ships() || shipment == null) {
             throw new BusinessException(ErrorCode.PACKAGE_NOT_READY, "Package %s is %s%s; it is not ready to hand over"
-                    .formatted(parcel.labelCode(), parcel.status(), shipment == null ? " and in no shipment" : ""));
+                    .formatted(parcel.labelCode(), parcel.status(), shipment == null ? " and in no shipment" : ""),
+                    List.of(), scanDetails(parcel));
         }
         if (shipment.status() != ShipmentStatus.READY_TO_DISPATCH) {
             throw new BusinessException(ErrorCode.PACKAGE_NOT_READY, "Package %s belongs to shipment %s, which is %s"
-                    .formatted(parcel.labelCode(), shipment.code(), shipment.status()));
+                    .formatted(parcel.labelCode(), shipment.code(), shipment.status()), List.of(), scanDetails(parcel));
         }
         if (parcel.otherLoadCode() != null) {
             throw new BusinessException(ErrorCode.PACKAGE_ALREADY_LOADED, "Package %s is already on load %s"
-                    .formatted(parcel.labelCode(), parcel.otherLoadCode()));
+                    .formatted(parcel.labelCode(), parcel.otherLoadCode()), List.of(), scanDetails(parcel));
         }
         if (!warehouseId.equals(shipment.warehouseId())) {
             throw new BusinessException(ErrorCode.PACKAGE_NOT_IN_LOAD, "Package %s leaves from another warehouse"
-                    .formatted(parcel.labelCode()));
+                    .formatted(parcel.labelCode()), List.of(), scanDetails(parcel));
         }
         requirePlacedHere(parcel);
         Member member = members.get(shipment.shipmentId());
@@ -596,10 +772,10 @@ public final class DispatchLoad {
                     ? "Package %s belongs to shipment %s, which is on load %s".formatted(parcel.labelCode(),
                     shipment.code(), shipment.otherLoadCode())
                     : "Package %s belongs to shipment %s, which is not on this manifest: put the shipment on it first"
-                    .formatted(parcel.labelCode(), shipment.code())));
+                    .formatted(parcel.labelCode(), shipment.code())), List.of(), scanDetails(parcel));
         }
         loaded.put(parcel.packageId(), new Loaded(parcel.packageId(), shipment.shipmentId(), scanId, at,
-                Objects.requireNonNull(by), true, null, null));
+                Objects.requireNonNull(by), true, null, null, parcel.scannedLabelVersion()));
         return true;
     }
 
@@ -628,7 +804,28 @@ public final class DispatchLoad {
                 where.add(com.stockflow.common.api.FieldError.of("loadCode", placed.loadCode()));
             }
         }
-        throw new BusinessException(ErrorCode.PACKAGE_NOT_IN_LOAD, message, where);
+        throw new BusinessException(ErrorCode.PACKAGE_NOT_IN_LOAD, message, where, scanDetails(parcel));
+    }
+
+    private static Map<String, Object> scanDetails(ParcelFacts parcel) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("packageStatus", parcel.status().name());
+        if (parcel.shipment() != null) {
+            details.put("shipmentCode", parcel.shipment().code());
+            details.put("shipmentStatus", parcel.shipment().status().name());
+        }
+        if (parcel.placement() != null) {
+            Placement placed = parcel.placement();
+            if (placed.planCode() != null) details.put("planCode", placed.planCode());
+            if (placed.vehicleSeq() != null) details.put("vehicleSeq", placed.vehicleSeq());
+            if (placed.loadCode() != null) details.put("loadCode", placed.loadCode());
+        }
+        if (parcel.otherLoadCode() != null) {
+            details.put("loadCode", parcel.otherLoadCode());
+        } else if (parcel.shipment() != null && parcel.shipment().otherLoadCode() != null) {
+            details.put("loadCode", parcel.shipment().otherLoadCode());
+        }
+        return details;
     }
 
     /** Takes a scanned parcel off the vehicle again before the handover. Not loaded here: nothing changes. */
@@ -643,20 +840,35 @@ public final class DispatchLoad {
     }
 
     /**
-     * Both sides sign the manifest (09 §4.2 step 5): DISPATCHED. Every shipment on it leaves with all its parcels
-     * ({@code parcelsByShipment}: the sealed parcels each one has) - one with a parcel not scanned is refused,
-     * naming the parcels ({@code LOAD_NOT_FULLY_LOADED}): the plan placed them on this vehicle. The driver's name and
-     * the vehicle plate are on the manifest, and the carrier's waybill number is required ({@code LOAD_WAYBILL_MISSING};
-     * 09 BR-23). Already dispatched: nothing changes.
-     *
-     * @return the shipments to hand over, in the order they were put on; empty when it was dispatched before
+     * The facts a vehicle needs before its documents are printed and before it leaves (09 §4.2 step 8, BR-23, BR-18):
+     * the carrier's waybill number ({@code LOAD_WAYBILL_MISSING}), the driver's name ({@code LOAD_DRIVER_MISSING},
+     * owner decision WF4-DRIVER 12/11), the vehicle plate ({@code LOAD_PLATE_MISSING}) and something on the manifest
+     * ({@code LOAD_EMPTY}). They are on the load - typed with the booking, or recorded by {@link #recordWaybill} and
+     * {@link #recordDriver} - and the paper the driver signs prints them.
      */
-    public List<UUID> handOver(Handover handover, Map<UUID, Set<UUID>> parcelsByShipment,
-                               Map<UUID, String> labels, UUID by, Instant at) {
-        if (status == LoadStatus.DISPATCHED) {
-            return List.of();
+    public void requireHandoverFacts() {
+        if (waybillNo == null) {
+            throw new BusinessException(ErrorCode.LOAD_WAYBILL_MISSING, ("Load %s has no waybill number: record the "
+                    + "carrier's number before the documents are printed").formatted(code));
         }
-        requireLoading("be handed over");
+        if (driverName == null) {
+            throw new BusinessException(ErrorCode.LOAD_DRIVER_MISSING, ("Load %s has no driver name: record the "
+                    + "driver before the documents are printed").formatted(code));
+        }
+        if (vehiclePlate == null) {
+            throw new BusinessException(ErrorCode.LOAD_PLATE_MISSING, ("Load %s has no vehicle plate: record it "
+                    + "before the documents are printed").formatted(code));
+        }
+        if (members.values().stream().noneMatch(Member::active)) {
+            throw new BusinessException(ErrorCode.LOAD_EMPTY, "Load %s has no shipment on its manifest".formatted(code));
+        }
+    }
+
+    /**
+     * What the handover asks of the vehicle before anything else (09 §4.2 step 8): no parcel of a vehicle that was
+     * scanned before 04/12/2026 still to scan off ({@code LOAD_UNLOAD_PENDING}), then {@link #requireHandoverFacts}.
+     */
+    public void requireReadyToHandOver() {
         List<Unload> pending = pendingUnloads();
         if (!pending.isEmpty()) {
             throw new BusinessException(ErrorCode.LOAD_UNLOAD_PENDING, ("Load %s still carries %d parcel(s) of a "
@@ -664,51 +876,45 @@ public final class DispatchLoad {
                     pending.stream().map(u -> com.stockflow.common.api.FieldError.of("packageId",
                             u.packageId().toString())).toList());
         }
-        if (!handover.signed()) {
-            throw new BusinessException(ErrorCode.HANDOVER_NOT_SIGNED,
-                    "Both sides sign the manifest of load %s before it leaves".formatted(code));
+        requireHandoverFacts();
+    }
+
+    /**
+     * The vehicle leaves (09 §4.2 step 8, decision XUAT4-TICK 04/12/2026): the warehouse printed the document pack,
+     * ticked every document and confirms - nobody scanned a parcel onto the vehicle, so the parcels it carries are the
+     * ones its plan placed on it ({@code parcelsByShipment}: the sealed parcels placed on this vehicle for each
+     * shipment). A shipment with none is refused ({@code PACKAGE_NOT_READY}). A load of a vehicle that arrived before
+     * this change may still be LOADING and is handed over the same way. Already dispatched: nothing changes.
+     *
+     * <p>The caller has taken the vehicle through {@link #startLoading} (which sets {@code loading_started_at}, so the
+     * plan stays locked from this first handover on, BR-14), checked the printed documents and the ticks, and the
+     * refusals that need other modules. Refused here, writing nothing: a parcel to scan off still pending
+     * ({@code LOAD_UNLOAD_PENDING}, a load of before the change only) and the facts of {@link #requireHandoverFacts}.
+     * {@code package_count} becomes the parcels placed on the vehicle, never the scans.</p>
+     *
+     * @return the shipments to hand over, in the order they were put on; empty when it was dispatched before
+     */
+    public List<UUID> handOver(Handover handover, Map<UUID, Set<UUID>> parcelsByShipment, UUID by, Instant at) {
+        if (status == LoadStatus.DISPATCHED) {
+            return List.of();
         }
-        if (waybillNo == null) {
-            throw new BusinessException(ErrorCode.LOAD_WAYBILL_MISSING, ("Load %s has no waybill number: record the "
-                    + "carrier's number before the driver signs").formatted(code));
-        }
-        String representative = trimmed(handover.carrierRepresentative());
-        String plate = trimmed(handover.vehiclePlate()) != null ? trimmed(handover.vehiclePlate()) : vehiclePlate;
-        if (representative == null || plate == null) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "The manifest names who signed for the carrier and the vehicle plate");
-        }
+        requireLoading("be handed over");
+        requireReadyToHandOver();
         List<UUID> leaving = members.values().stream().filter(Member::active).map(Member::shipmentId).toList();
-        if (leaving.isEmpty()) {
-            throw new BusinessException(ErrorCode.LOAD_EMPTY, "Load %s has no shipment on its manifest".formatted(code));
-        }
-        List<String> missing = new ArrayList<>();
+        int parcels = 0;
         for (UUID shipmentId : leaving) {
-            for (UUID packageId : parcelsByShipment.getOrDefault(shipmentId, Set.of())) {
-                Loaded parcel = loaded.get(packageId);
-                if (parcel == null || !parcel.active()) {
-                    missing.add(labels.getOrDefault(packageId, packageId.toString()));
-                }
-            }
-            if (parcelsByShipment.getOrDefault(shipmentId, Set.of()).isEmpty()) {
+            int placed = parcelsByShipment.getOrDefault(shipmentId, Set.of()).size();
+            if (placed == 0) {
                 throw new BusinessException(ErrorCode.PACKAGE_NOT_READY,
-                        "A shipment on load %s has no sealed parcel".formatted(code));
+                        "A shipment on load %s has no sealed parcel placed on its vehicle".formatted(code));
             }
-        }
-        if (!missing.isEmpty()) {
-            throw new BusinessException(ErrorCode.LOAD_NOT_FULLY_LOADED, "Not scanned onto the vehicle yet: %s. Scan "
-                    .formatted(String.join(", ", missing.stream().sorted().toList()))
-                    + "them: the plan placed them on this vehicle");
+            parcels += placed;
         }
         status = LoadStatus.DISPATCHED;
-        carrierRepresentative = representative;
-        vehiclePlate = plate;
-        driverName = driverName == null ? representative : driverName;
-        driverPhone = trimmed(handover.driverPhone()) != null ? trimmed(handover.driverPhone()) : driverPhone;
-        signatureRef = trimmed(handover.signatureRef());
         handoverNote = trimmed(handover.note());
         dispatchedAt = at;
         dispatchedBy = Objects.requireNonNull(by);
+        parcelCount = parcels;
         return leaving;
     }
 
@@ -862,7 +1068,7 @@ public final class DispatchLoad {
                 carrierRepresentative, signatureRef, handoverNote, cancelledAt, cancelledBy, cancelReason,
                 version, List.copyOf(members.values()), List.copyOf(loaded.values()), bookedAt, bookedBy,
                 bookingCancelledAt, bookingCancelledBy, bookingCancelReason, List.copyOf(unloads.values()),
-                cancelReasonCode, waybillNo);
+                cancelReasonCode, waybillNo, bookedPrice, parcelCount);
     }
 
     private void requireOpen(String what) {
@@ -895,6 +1101,8 @@ public final class DispatchLoad {
     public UUID carrierId() { return carrierId; }
     public String waybillNo() { return waybillNo; }
     public Instant bookedAt() { return bookedAt; }
+    /** VC-11: what the booking cost, or null. */
+    public BookedPrice bookedPrice() { return bookedPrice; }
     /** The load-plan vehicle this load is (SCRUM-287 PR D); null only for a load of the parcel shipping removed. */
     public UUID loadPlanVehicleId() { return loadPlanVehicleId; }
     public LoadStatus status() { return status; }

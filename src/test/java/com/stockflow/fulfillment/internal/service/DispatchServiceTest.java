@@ -37,6 +37,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+import com.stockflow.fulfillment.internal.domain.PackageStatus;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.ZoneOffset;
@@ -84,9 +86,12 @@ class DispatchServiceTest {
     private final LeftBehindParcels leftBehind = mock(LeftBehindParcels.class);
     private final com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository waybillChanges =
             mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class);
+    private final com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository milestones =
+            mock(com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository.class);
     private final DispatchService service = new DispatchService(loads, members, loaded, store, numbers, shipments, locks,
             packages, packageLines, picks, carriers, timeline, context, orders, warehouses, identities, planVehicles,
-            leftBehind, new Waybills(loads, waybillChanges, mock(jakarta.persistence.EntityManager.class, org.mockito.Mockito.RETURNS_DEEP_STUBS)), waybillChanges, mock(com.stockflow.fulfillment.internal.repository.CarrierBookingJpaRepository.class),
+            leftBehind, new Waybills(loads, waybillChanges, mock(jakarta.persistence.EntityManager.class, org.mockito.Mockito.RETURNS_DEEP_STUBS)), waybillChanges, milestones,
+            mock(VehicleRelayout.class), org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
             Clock.fixed(NOW, ZoneOffset.UTC));
 
     private final CurrentUser actor = FulfillmentFixtures.user();
@@ -213,6 +218,26 @@ class DispatchServiceTest {
             assertThat(detail.expectedPackageCount()).isEqualTo(1);
             assertThat(detail.carrierName()).isEqualTo("GHN Express");
         }
+
+        @Test
+        @DisplayName("each parcel of the detail carries its LPN (the label barcode), null when the row has none")
+        void detailCarriesTheLpn() throws Exception {
+            ShipmentJpaEntity row = shipmentRow();
+            PackageJpaEntity withLpn = parcelOf(row, 1);
+            PackageJpaEntity withoutLpn = parcelOf(row, 2);
+            var field = PackageJpaEntity.class.getDeclaredField("lpn");
+            field.setAccessible(true);
+            field.set(withLpn, "LPN-20261117-000008");
+            onManifest(row);
+            when(packages.findByShipmentIdIn(any())).thenReturn(List.of(withLpn, withoutLpn));
+
+            var parcels = service.get(load.id()).shipments().getFirst().packages();
+
+            assertThat(parcels).extracting(Dispatching.LoadParcel::labelCode, Dispatching.LoadParcel::lpn)
+                    .containsExactlyInAnyOrder(
+                            org.assertj.core.groups.Tuple.tuple("PKG-1", "LPN-20261117-000008"),
+                    org.assertj.core.groups.Tuple.tuple("PKG-2", null));
+        }
     }
 
     @Nested
@@ -241,6 +266,17 @@ class DispatchServiceTest {
             assertThat(detail.loadedPackageCount()).isEqualTo(1);
             assertThat(load.activeParcels()).extracting(DispatchLoad.Loaded::packageId).containsExactly(parcel.getId());
             verify(store).save(load, header);
+            // Scanning no longer locks the order (decision 04/12/2026): it locks when the first vehicle carrying it
+            // is handed over.
+            verify(orders, never()).recordLoadingStarted(any());
+        }
+
+        @Test
+        @DisplayName("a refused scan does not lock the order: it is told nothing")
+        void refusedScanLocksNothing() {
+            when(packages.findByLabelCode(any())).thenReturn(Optional.empty());
+            refusal(() -> service.scan(load.id(), UUID.randomUUID(), "PKG-9", actor));
+            verify(orders, never()).recordLoadingStarted(any());
         }
 
         @Test
@@ -261,6 +297,33 @@ class DispatchServiceTest {
         }
 
         @Test
+        @DisplayName("an LPN of a carton still at Carton Check reports its real status")
+        void unlabeledLpn() {
+            PackageJpaEntity carton = PackageJpaEntity.carton(UUID.randomUUID(), UUID.randomUUID(), 1,
+                    "SO-1-C1", UUID.randomUUID(), "LPN-1");
+            when(packages.findUnlabeledByLpn("LPN-1")).thenReturn(List.of(carton));
+
+            var thrown = refusal(() -> service.scan(load.id(), UUID.randomUUID(), "LPN-1", actor));
+
+            assertThat(thrown.errorCode()).isEqualTo(ErrorCode.PACKAGE_NOT_READY);
+            assertThat(thrown.details()).containsEntry("packageStatus", "TO_CHECK");
+        }
+
+        @Test
+        @DisplayName("an LPN of an unlabeled carton in another warehouse stays unknown")
+        void unlabeledLpnOutsideScope() {
+            PackageJpaEntity carton = PackageJpaEntity.carton(UUID.randomUUID(), UUID.randomUUID(), 1,
+                    "SO-1-C1", UUID.randomUUID(), "LPN-1");
+            when(packages.findUnlabeledByLpn("LPN-1")).thenReturn(List.of(carton));
+            when(picks.warehouseOfPack(carton.getPackId())).thenReturn(Optional.of(OTHER_WAREHOUSE));
+
+            WithCurrentUser.run(FulfillmentFixtures.userOf(WAREHOUSE), DataScope.WAREHOUSE, () -> {
+                var thrown = refusal(() -> service.scan(load.id(), UUID.randomUUID(), "LPN-1", actor));
+                assertThat(thrown.errorCode()).isEqualTo(ErrorCode.PACKAGE_NOT_FOUND);
+            });
+        }
+
+        @Test
         @DisplayName("a parcel already loaded on another load is PACKAGE_ALREADY_LOADED, naming it")
         void alreadyOnAnotherLoad() {
             UUID otherId = UUID.randomUUID();
@@ -275,6 +338,9 @@ class DispatchServiceTest {
 
             assertThat(thrown.errorCode()).isEqualTo(ErrorCode.PACKAGE_ALREADY_LOADED);
             assertThat(thrown.getMessage()).contains("LD-OTHER");
+            assertThat(thrown.details()).containsEntry("loadCode", "LD-OTHER")
+                    .containsEntry("shipmentCode", row.getCode())
+                    .containsEntry("shipmentStatus", "READY_TO_DISPATCH");
         }
 
         @Test
@@ -301,6 +367,52 @@ class DispatchServiceTest {
             org.mockito.Mockito.clearInvocations(store);
             service.unscan(load.id(), parcel.getId(), actor);
             verify(store, never()).save(any(), any());
+        }
+
+        private PackageJpaEntity carton(int version, boolean legacy, PackageStatus status) {
+            UUID staff = UUID.randomUUID();
+            PackageJpaEntity carton = PackageJpaEntity.carton(UUID.randomUUID(), UUID.randomUUID(), 1, "SO-1-C1",
+                    UUID.randomUUID(), "LPN-1");
+            carton.applyCarton(status, null, null, version > 0 ? Instant.now() : null, version > 0 ? staff : null,
+                    version, new BigDecimal("5"), new BigDecimal("40"), new BigDecimal("30"), new BigDecimal("25"),
+                    null, true, row.getId(), null, null, null, null, null, null, null, legacy);
+            return carton;
+        }
+
+        private void cartonFound(PackageJpaEntity carton) {
+            when(packages.findByLabelCode("SO-1-C1")).thenReturn(Optional.of(carton));
+            when(packages.findLabeledByLpn("LPN-1")).thenReturn(List.of(carton));
+        }
+
+        @Test
+        @DisplayName("loading takes the label's code: the latest version, or the code without a version (LC-Q5), loads the carton")
+        void loadsByLabelCode() {
+            PackageJpaEntity carton = carton(2, false, PackageStatus.LABELED);
+            cartonFound(carton);
+            when(shipments.findById(row.getId())).thenReturn(Optional.of(row));
+            assertThat(service.scan(load.id(), UUID.randomUUID(), "SO-1-C1-V2", actor).loadedPackageCount()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("the LPN is refused (LOAD_SCAN_NEEDS_SHIPPING_LABEL), an old version is LABEL_VOIDED naming the current "
+                + "one, a removed carton's label LABEL_CARTON_REMOVED, an old-style carton LABEL_REPRINT_NEEDED")
+        void labelRules() {
+            cartonFound(carton(2, false, PackageStatus.LABELED));
+            assertThat(refusal(() -> service.scan(load.id(), UUID.randomUUID(), "LPN-1", actor)).errorCode())
+                    .isEqualTo(ErrorCode.LOAD_SCAN_NEEDS_SHIPPING_LABEL);
+            var voided = refusal(() -> service.scan(load.id(), UUID.randomUUID(), "SO-1-C1-V1", actor));
+            assertThat(voided.errorCode()).isEqualTo(ErrorCode.LABEL_VOIDED);
+            assertThat(voided.details()).containsEntry("currentVersion", 2);
+
+            cartonFound(carton(1, false, PackageStatus.REMOVED));
+            assertThat(refusal(() -> service.scan(load.id(), UUID.randomUUID(), "SO-1-C1-V1", actor)).errorCode())
+                    .isEqualTo(ErrorCode.LABEL_CARTON_REMOVED);
+
+            cartonFound(carton(1, true, PackageStatus.LABELED));
+            assertThat(refusal(() -> service.scan(load.id(), UUID.randomUUID(), "LPN-1", actor)).errorCode())
+                    .isEqualTo(ErrorCode.LABEL_REPRINT_NEEDED);
+            assertThat(refusal(() -> service.scan(load.id(), UUID.randomUUID(), "SO-1-C1-V1", actor)).errorCode())
+                    .isEqualTo(ErrorCode.LABEL_REPRINT_NEEDED);
         }
     }
 
@@ -332,7 +444,7 @@ class DispatchServiceTest {
         void neverHandedOverAgain() {
             DispatchLoad dispatched = history(LoadStatus.DISPATCHED);
             DispatchLoad cancelled = history(LoadStatus.CANCELLED);
-            Dispatching.Handover signed = new Dispatching.Handover(3L, "Mr Hung", null, null, "sig-1", true, null);
+            Dispatching.Handover signed = new Dispatching.Handover(3L, UUID.randomUUID(), List.of(), null);
 
             assertThat(service.handOver(dispatched.id(), signed, actor).status()).isEqualTo("DISPATCHED");
             assertThat(refusal(() -> service.handOver(cancelled.id(), signed, actor)).errorCode())
@@ -403,11 +515,31 @@ class DispatchServiceTest {
             confirmedPlan();
             when(shipments.findByIdIn(any())).thenReturn(List.of());
 
-            var detail = service.book(vehicle.id(), new Dispatching.Booking(ghn.getId(), "51C-9", "An", "0900"), actor);
+            var price = new DispatchLoad.BookedPrice(new BigDecimal("1500000.0000"), NOW);
+
+            var detail = service.book(vehicle.id(), new Dispatching.Booking(ghn.getId(), "51C-9", "An", "0900", null,
+                    new BigDecimal("1500000")), actor);
 
             assertThat(vehicle.status()).isEqualTo(LoadStatus.VEHICLE_BOOKED);
+            assertThat(vehicle.bookedPrice()).isEqualTo(price);
             assertThat(detail.carrierName()).isEqualTo("GHN Express");
+            assertThat(detail.bookedPrice().price()).isEqualByComparingTo("1500000");
             verify(store).save(vehicle, vehicleHeader);
+        }
+
+        @Test
+        @DisplayName("VC-11, O-8: a carrier booked by hand is booked at the price agreed with it, whole VND, or not at all")
+        void bookingByHandNeedsTheAgreedPrice() {
+            confirmedPlan();
+            for (BigDecimal agreed : java.util.Arrays.asList(null, new BigDecimal("-1"), new BigDecimal("1500000.5"))) {
+                var refused = refusal(() -> service.book(vehicle.id(), new Dispatching.Booking(ghn.getId(), "51C-9",
+                        "An", "0900", null, agreed), actor));
+                assertThat(refused.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+                assertThat(refused.fieldErrors()).extracting(com.stockflow.common.api.FieldError::field)
+                        .containsExactly("agreedPrice");
+            }
+            assertThat(vehicle.status()).isEqualTo(LoadStatus.PLANNED);
+            verify(store, never()).save(any(), any());
         }
 
         @Test

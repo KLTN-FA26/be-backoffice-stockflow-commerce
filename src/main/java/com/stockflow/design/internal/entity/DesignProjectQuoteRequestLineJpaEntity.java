@@ -1,5 +1,8 @@
 package com.stockflow.design.internal.entity;
 
+import com.stockflow.design.internal.domain.MergeAsk;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -61,6 +64,11 @@ public class DesignProjectQuoteRequestLineJpaEntity implements Persistable<Desig
     @Column(name = "cartons", nullable = false, updatable = false)
     private int cartons;
 
+    /** On a merge ask's line: what to do with a design already on the quote (flow audit 2026-12-03 §4.1); else null. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "on_existing", length = 8, updatable = false)
+    private MergeAsk.OnExisting onExisting;
+
     @Transient
     private boolean fresh;
 
@@ -72,6 +80,13 @@ public class DesignProjectQuoteRequestLineJpaEntity implements Persistable<Desig
         this.draftId = draftId;
         this.cartons = cartons;
         this.fresh = true;
+    }
+
+    /** A merge ask's line; {@code onExisting} null for a design not on the quote yet. */
+    public DesignProjectQuoteRequestLineJpaEntity(UUID requestId, UUID draftId, int cartons,
+                                                  MergeAsk.OnExisting onExisting) {
+        this(requestId, draftId, cartons);
+        this.onExisting = onExisting;
     }
 
     @PostLoad
@@ -89,4 +104,5 @@ public class DesignProjectQuoteRequestLineJpaEntity implements Persistable<Desig
     public UUID getRequestId() { return requestId; }
     public UUID getDraftId() { return draftId; }
     public int getCartons() { return cartons; }
+    public MergeAsk.OnExisting getOnExisting() { return onExisting; }
 }

@@ -78,7 +78,7 @@ class CategoryTreeIntegrationTest {
         CategoryView d = create("D", null);
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand", null);
         var product = products.create(new com.stockflow.product.api.CreateProductCommand("FX-" + suffix, "Fixture",
-                "Fixture", brand.id(), c.id(), null, null, null, com.stockflow.product.api.TaxClass.STANDARD, null));
+                brand.id(), c.id(), null, null, com.stockflow.product.api.TaxClass.STANDARD, null));
 
         CategoryView moved = taxonomy.moveCategory(b.id(), d.id());
 
@@ -190,10 +190,10 @@ class CategoryTreeIntegrationTest {
         mvc.perform(get("/api/v1/catalog/categories"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[?(@.id == '" + a.id() + "')].children[0].slug").value(b.slug()));
-        mvc.perform(get("/api/v1/catalog/products").param("category", "no-such-category"))
+        mvc.perform(get("/api/v1/catalog/variants").param("category", "no-such-category"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("CATEGORY_NOT_FOUND"));
-        mvc.perform(get("/api/v1/catalog/products").param("category", b.slug()))
+        mvc.perform(get("/api/v1/catalog/variants").param("category", b.slug()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items.length()").value(0));
 

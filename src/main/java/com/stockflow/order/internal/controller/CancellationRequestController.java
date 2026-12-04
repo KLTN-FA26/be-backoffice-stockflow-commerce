@@ -42,25 +42,48 @@ import java.util.UUID;
 class CancellationRequestController {
 
     private final CancellationRequestService requests;
+    private final com.stockflow.order.internal.service.CancellationQueue queue;
+    private final com.stockflow.identity.api.IdentityService identities;
+    /** 17 BR-32: decisions on requests, recorded as done on the owner's behalf when someone else makes them. */
+    private final com.stockflow.order.internal.service.OrderOperations operations;
+    /** Role screens Q-5: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
 
-    CancellationRequestController(CancellationRequestService requests) {
+    CancellationRequestController(CancellationRequestService requests,
+                                  com.stockflow.order.internal.service.CancellationQueue queue,
+                                  com.stockflow.identity.api.IdentityService identities,
+                                  com.stockflow.order.internal.service.OrderOperations operations,
+                                  com.stockflow.customer.api.SalesReach reach) {
+        this.operations = operations;
+        this.reach = reach;
         this.requests = requests;
+        this.queue = queue;
+        this.identities = identities;
     }
 
     @GetMapping("/cancellation-requests")
-    @Operation(summary = "Cancellation requests, newest first; status=PENDING is the queue to decide")
+    @Operation(summary = "Cancellation requests, changed last first; status=PENDING is the queue to decide. customerId: the "
+            + "requests on that customer's orders; responsibleToMe=true: on the orders of the customers the caller owns "
+            + "or covers today (empty for a caller who owns or covers none)")
     @RequiresPermission(resource = OrderResources.ORDER_CANCELLATIONS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<CancellationRequestResponse>> list(
             @RequestParam(required = false) CancellationRequestStatus status,
             @RequestParam(required = false) UUID orderId,
+            @RequestParam(required = false) UUID customerId,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
             @RequestParam(required = false) String sort,
             @AuthenticatedUser CurrentUser user) {
         // Every customer's requests: the back office's, whatever a portal account was granted.
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(requests.list(status, orderId, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort)
-                .map(CancellationRequestController::toResponse));
+        // Role screens Q-5, QUYET-DINH B4: "mine" is whom the caller answers for today, worked out per request.
+        var found = requests.list(status, orderId, customerId,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, page,
+                size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
+        var facts = queue.of(found.items());
+        var names = namesOf(found.items());
+        return ApiResponse.ok(found.map(r -> toResponse(r, facts.get(r.orderId()), names)));
     }
 
     @PostMapping("/{orderId}/cancellation-requests/{requestId}/approval")
@@ -69,9 +92,11 @@ class CancellationRequestController {
     public ApiResponse<OrderResponse> approve(@PathVariable UUID orderId, @PathVariable UUID requestId,
                                               @Valid @RequestBody(required = false) ApproveCancellationRequest request,
                                               @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(OrderWebMapper.toResponse(requests.approve(orderId, requestId,
+        return ApiResponse.ok(OrderWebMapper.toResponse(operations.approveCancellationRequest(orderId, requestId,
                 request == null ? null : request.retainedPercent(),
-                request == null ? null : OrderWebMapper.toFee(request.agreedFee()),
+                request == null ? null : OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(),
+                        OrderWebMapper.keepsShare(request.retainedPercent())),
+                request == null ? null : request.feeBearer(),
                 request == null ? null : request.note(), user.userId())));
     }
 
@@ -81,12 +106,36 @@ class CancellationRequestController {
     public ApiResponse<CancellationRequestResponse> reject(@PathVariable UUID orderId, @PathVariable UUID requestId,
                                                            @Valid @RequestBody RejectCancellationRequest request,
                                                            @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(toResponse(requests.reject(orderId, requestId, request.note(), user.userId())));
+        CancellationRequest rejected = operations.rejectCancellationRequest(orderId, requestId, request.note(),
+                user.userId());
+        return ApiResponse.ok(toResponse(rejected, null, namesOf(java.util.List.of(rejected))));
+    }
+
+    /** The display names of everyone who asked or decided among {@code found}, in one lookup. */
+    private java.util.Map<UUID, String> namesOf(java.util.Collection<CancellationRequest> found) {
+        return identities.displayNames(found.stream()
+                .flatMap(r -> java.util.stream.Stream.of(r.requestedBy(), r.decidedBy()))
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()));
     }
 
     static CancellationRequestResponse toResponse(CancellationRequest r) {
+        return toResponse(r, null, java.util.Map.of());
+    }
+
+    /**
+     * With what Sales decide it on (R5-6); {@code facts} null leaves those fields out. {@code names}: display names by
+     * user id, for who asked and who decided.
+     */
+    static CancellationRequestResponse toResponse(CancellationRequest r,
+                                                  com.stockflow.order.internal.service.CancellationQueue.Facts facts,
+                                                  java.util.Map<UUID, String> names) {
         return new CancellationRequestResponse(r.id(), r.orderId(), r.requestedBy(), r.reasonCode().name(), r.note(),
                 r.requestedAt(), r.status().name(), r.decidedBy(), r.decidedAt(), r.decisionNote(),
-                r.retainedPercent(), r.version());
+                r.retainedPercent(), r.version(), facts == null ? null : facts.orderNumber(),
+                facts == null ? null : facts.customerName(), facts == null ? null : facts.orderTotal(),
+                facts == null ? null : facts.paidTotal(), facts == null ? null : facts.orderStatus(),
+                facts == null ? null : facts.printingStarted(),
+                r.requestedBy() == null ? null : names.get(r.requestedBy()),
+                r.decidedBy() == null ? null : names.get(r.decidedBy()));
     }
 }

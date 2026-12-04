@@ -16,5 +16,8 @@ public interface LoadPlanPackageJpaRepository extends BaseJpaRepository<LoadPlan
 
     List<LoadPlanPackageJpaEntity> findByShipmentIdAndActiveTrue(UUID shipmentId);
 
+    /** The live parcels of these shipments, to name the plan each one is in. */
+    List<LoadPlanPackageJpaEntity> findByShipmentIdInAndActiveTrue(Collection<UUID> shipmentIds);
+
     boolean existsByPackageIdAndActiveTrue(UUID packageId);
 }

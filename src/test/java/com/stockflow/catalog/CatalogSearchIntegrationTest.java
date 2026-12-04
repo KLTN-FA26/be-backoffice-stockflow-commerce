@@ -12,11 +12,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.catalog.internal.service.CatalogProjectionService;
 import com.stockflow.common.security.Role;
-import com.stockflow.inventory.api.InventoryService;
 import com.stockflow.support.SecuredIntegrationTest;
 import com.stockflow.support.SecuredMvc;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,15 +43,14 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 @SecuredIntegrationTest
 class CatalogSearchIntegrationTest {
-    private static final String LIST = "/api/v1/catalog/products";
-    private static final String SUGGEST = "/api/v1/catalog/search/suggestions";
+    // The storefront searches its variants (kltn-docs 13 chốt lại 2026-12-02): a card is one variant on the storefront.
+    private static final String LIST = "/api/v1/catalog/variants";
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired CatalogProjectionService projection;
-    @Autowired InventoryService inventory;
     @Autowired ObjectMapper json;
 
     private final List<UUID> created = new ArrayList<>();
@@ -72,13 +71,15 @@ class CatalogSearchIntegrationTest {
         created.add(id);
         tx.executeWithoutResult(s -> {
             jdbc.update("""
-                    insert into product.products(id,code,name,slug,status,description)
-                    values (?,?,?,?,'DRAFT',?)
-                    """, id, "SRCH-" + id.toString().toUpperCase(Locale.ROOT), name, "srch-" + id, description);
+                    insert into product.products(id,code,name,status,description)
+                    values (?,?,?,'DRAFT',?)
+                    """, id, "SRCH-" + id.toString().toUpperCase(Locale.ROOT), name, description);
             jdbc.update("insert into product.product_categories(id,product_id,category_id,is_primary)"
-                    + " values (?,?,md5('demo:cat:SOFA')::uuid,true)", UUID.randomUUID(), id);
-            jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature)"
-                    + " values (?,?,?,'Search fixture','ACTIVE','')", variant, id, sku);
+                    + " values (?,?,md5('demo:wf02:category:LY_GIAY')::uuid,true)", UUID.randomUUID(), id);
+            // Marked for the storefront (kltn-docs 13 BR-19): an unmarked variant is not shown with its product.
+            // Named as its product, so its card's title is the product's name (CatalogProjectionService.variantTitle).
+            jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,published_at,"
+                    + "published_by) values (?,?,?,?,'ACTIVE','',now(),'qa')", variant, id, sku, name);
             jdbc.update("""
                     insert into product.media(id,variant_id,url,is_published,published_at,published_by,created_by)
                     values (?,?,'https://example.test/search.jpg',true,now(),
@@ -87,7 +88,7 @@ class CatalogSearchIntegrationTest {
             jdbc.update("""
                     update product.products set status='PUBLISHED',submitted_by=md5('demo:user:editor')::uuid,
                     submitted_at=now(),approved_by=md5('demo:user:approver')::uuid,approved_at=now(),
-                    published_at=now(),seo_title='SEO',seo_description='SEO description'
+                    published_at=now()
                     where id=?
                     """, id);
         });
@@ -117,7 +118,6 @@ class CatalogSearchIntegrationTest {
                 jdbc.update("delete from catalog.catalog_entry where product_id=?", id);
                 jdbc.update("delete from catalog.product_listing where product_id=?", id);
                 jdbc.update("delete from product.media where variant_id in (select id from product.variants where product_id=?)", id);
-                jdbc.update("delete from inventory.inventory_items where sku in (select sku from product.variants where product_id=?)", id);
                 jdbc.update("delete from product.variants where product_id=?", id);
                 jdbc.update("delete from product.product_categories where product_id=?", id);
                 jdbc.update("update product.products set status='DRAFT' where id=?", id);
@@ -174,31 +174,21 @@ class CatalogSearchIntegrationTest {
     }
 
     @Test
-    @org.junit.jupiter.api.DisplayName("SCRUM-190: the card and the product page say whether the product is printed to a "
-            + "design (CUSTOMIZABLE: quoted, not added to a basket) or standard")
-    void cardsAndDetailCarryTheProductKind() throws Exception {
+    @DisplayName("a variant's page carries its product's kind: every product is CUSTOMIZABLE (ck_products_kind)")
+    void aVariantsPageCarriesTheProductKind() throws Exception {
         String m = marker();
-        UUID standard = publish("Hộp tiêu chuẩn " + m, null, sku(m, 1));
-        UUID printed = publish("Hộp in logo " + m, null, sku(m, 2));
-        tx.executeWithoutResult(s -> jdbc.update("update product.products set kind='CUSTOMIZABLE' where id=?", printed));
-
-        JsonNode items = body(asCustomer(LIST, "q", m).andExpect(status().isOk())).at("/data/items");
-        assertThat(items.size()).isEqualTo(2);
-        for (JsonNode card : items) {
-            boolean isPrinted = card.get("productId").asText().equals(printed.toString());
-            assertThat(card.get("kind").asText()).isEqualTo("CUSTOMIZABLE");
-            JsonNode detail = body(asCustomer(LIST + "/" + card.get("slug").asText()).andExpect(status().isOk()))
-                    .at("/data");
-            assertThat(detail.get("productId").asText()).isEqualTo(card.get("productId").asText());
-            assertThat(detail.get("kind").asText()).isEqualTo("CUSTOMIZABLE");
-        }
-        assertThat(standard).isNotEqualTo(printed);
+        publish("Hộp in logo " + m, null, sku(m, 1));
+        JsonNode card = body(asCustomer(LIST, "q", m).andExpect(status().isOk())).at("/data/items/0");
+        JsonNode detail = body(asCustomer(LIST + "/" + card.get("slug").asText()).andExpect(status().isOk())).at("/data");
+        assertThat(detail.get("productId").asText()).isEqualTo(card.get("productId").asText());
+        assertThat(detail.get("kind").asText()).isEqualTo("CUSTOMIZABLE");
     }
 
     @Test
-    void theDemoCatalogueAnswersBanGo() throws Exception {
-        assertThat(titles(asCustomer(LIST, "q", "ban go"))).contains("Bàn ăn gỗ sồi");
-        assertThat(titles(asCustomer(LIST, "q", "bàn gỗ"))).contains("Bàn ăn gỗ sồi");
+    void theDemoCatalogueAnswersHopGiay() throws Exception {
+        // The demo product's variants are on the storefront under its name.
+        assertThat(titles(asCustomer(LIST, "q", "hop giay"))).anyMatch(t -> t.startsWith("Hộp giấy in logo"));
+        assertThat(titles(asCustomer(LIST, "q", "hộp giấy"))).anyMatch(t -> t.startsWith("Hộp giấy in logo"));
     }
 
     @Test
@@ -279,19 +269,6 @@ class CatalogSearchIntegrationTest {
     }
 
     @Test
-    void inStockOutranksOutOfStockWhenTextScoresAreEqual() throws Exception {
-        var demo = jdbc.queryForMap("select id, name, description from product.products where code='TABLE-OAK'");
-        long stock = inventory.availableQuantities(java.util.Set.of("TABLE-OAK-160")).getOrDefault("TABLE-OAK-160", 0L);
-        org.junit.jupiter.api.Assumptions.assumeTrue(stock > 0, "demo stock for TABLE-OAK-160 is needed");
-        // Same title and description as the demo table, no stock: scores tie on text, so stock decides.
-        UUID clone = publish((String) demo.get("name"), (String) demo.get("description"), ("CLONE-" + UUID.randomUUID()).toUpperCase(Locale.ROOT));
-        var out = body(asCustomer(LIST, "q", "ban an go soi").andExpect(status().isOk()));
-        var ids = new ArrayList<String>();
-        out.at("/data/items").forEach(n -> ids.add(n.get("productId").asText()));
-        assertThat(ids).containsSubsequence(demo.get("id").toString(), clone.toString());
-    }
-
-    @Test
     void newestAndTitleSortApplyToSearchResults() throws Exception {
         String m = marker();
         publish("Cốc " + m, null, sku(m, 1));
@@ -333,12 +310,12 @@ class CatalogSearchIntegrationTest {
         created.add(draftId);
         created.add(approvedId);
         tx.executeWithoutResult(s -> {
-            jdbc.update("insert into product.products(id,code,name,slug,status) values (?,?,?,?,'DRAFT')",
-                    draftId, "SRCH-" + draftId.toString().toUpperCase(Locale.ROOT), "Nháp " + other, "srch-" + draftId);
+            jdbc.update("insert into product.products(id,code,name,status) values (?,?,?,'DRAFT')",
+                    draftId, "SRCH-" + draftId.toString().toUpperCase(Locale.ROOT), "Nháp " + other);
             jdbc.update("""
-                    insert into product.products(id,code,name,slug,status,submitted_by,submitted_at,approved_by,approved_at)
-                    values (?,?,?,?,'APPROVED',md5('demo:user:editor')::uuid,now(),md5('demo:user:approver')::uuid,now())
-                    """, approvedId, "SRCH-" + approvedId.toString().toUpperCase(Locale.ROOT), "Duyệt " + other, "srch-" + approvedId);
+                    insert into product.products(id,code,name,status,submitted_by,submitted_at,approved_by,approved_at)
+                    values (?,?,?,'APPROVED',md5('demo:user:editor')::uuid,now(),md5('demo:user:approver')::uuid,now())
+                    """, approvedId, "SRCH-" + approvedId.toString().toUpperCase(Locale.ROOT), "Duyệt " + other);
         });
         assertThat(titles(asCustomer(LIST, "q", m))).containsExactly("Hiện " + m);
         assertThat(titles(asCustomer(LIST, "q", "nhap " + other))).isEmpty();
@@ -357,7 +334,6 @@ class CatalogSearchIntegrationTest {
                     Boolean.class, id)).isTrue();
             assertThat(titles(asCustomer(LIST, "q", m))).as("stale snapshot, status " + status).isEmpty();
             assertThat(titles(asCustomer(LIST, "q", sku(m, 1)))).as("by sku, status " + status).isEmpty();
-            assertThat(body(asCustomer(SUGGEST, "q", m)).at("/data").size()).as("suggest, status " + status).isZero();
         }
     }
 
@@ -427,8 +403,6 @@ class CatalogSearchIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("q"));
         asCustomer(LIST, "q", "a".repeat(100)).andExpect(status().isOk());
-        asCustomer(SUGGEST, "q", "a".repeat(101)).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
     }
 
     @Test
@@ -445,73 +419,12 @@ class CatalogSearchIntegrationTest {
         assertThat(page.at("/data/hasNext").asBoolean()).isFalse();
     }
 
-    // ---- suggestions ----------------------------------------------------------------------
-
-    @Test
-    void suggestionsNeedTwoCharactersAndAtMostTenResults() throws Exception {
-        String m = marker();
-        for (int i = 1; i <= 12; i++) publish("Sug " + m + " " + (char) ('a' + i), null, sku(m, i));
-        asCustomer(SUGGEST, "q", "l").andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("q"));
-        asCustomer(SUGGEST).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
-        asCustomer(SUGGEST, "q", "!!").andExpect(status().isBadRequest());
-        asCustomer(SUGGEST, "q", "su", "limit", "11").andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errorCode").value("UNSUPPORTED_PARAMETER"));
-        asCustomer(SUGGEST, "q", "su", "limit", "0").andExpect(status().isBadRequest());
-
-        assertThat(body(asCustomer(SUGGEST, "q", m)).at("/data").size()).isEqualTo(5); // default
-        assertThat(body(asCustomer(SUGGEST, "q", m, "limit", "10")).at("/data").size()).isEqualTo(10);
-        assertThat(body(asCustomer(SUGGEST, "q", m, "limit", "3")).at("/data").size()).isEqualTo(3);
-    }
-
-    @Test
-    void aSuggestionHasTitleSlugAndSkuOnly() throws Exception {
-        String m = marker();
-        UUID id = publish("Bàn gỗ " + m, null, sku(m, 1));
-        var data = body(asCustomer(SUGGEST, "q", "ban go " + m).andExpect(status().isOk())).at("/data");
-        assertThat(data.size()).isEqualTo(1);
-        var first = data.get(0);
-        assertThat(first.fieldNames()).toIterable().containsExactlyInAnyOrder("title", "slug", "sku");
-        assertThat(first.get("title").asText()).isEqualTo("Bàn gỗ " + m);
-        assertThat(first.get("slug").asText()).isEqualTo("srch-" + id);
-        assertThat(first.get("sku").asText()).isEqualTo(sku(m, 1));
-        // matched by SKU prefix: that SKU is the one reported
-        assertThat(body(asCustomer(SUGGEST, "q", sku(m, 1).substring(0, 5))).at("/data/0/sku").asText())
-                .isEqualTo(sku(m, 1));
-    }
-
-    @Test
-    void suggestionsAreRateLimitedPerUser() throws Exception {
-        UUID busy = UUID.randomUUID();
-        int ok = 0;
-        boolean limited = false;
-        for (int i = 0; i < 120 && !limited; i++) {
-            var result = http().asCustomer(busy, request(SUGGEST, "q", "ly")).andReturn().getResponse();
-            if (result.getStatus() == 200) {
-                ok++;
-            } else {
-                assertThat(result.getStatus()).isEqualTo(429);
-                assertThat(json.readTree(result.getContentAsString()).get("errorCode").asText()).isEqualTo("RATE_LIMITED");
-                limited = true;
-            }
-        }
-        // 30 per 10 s is a token bucket: a slow machine may refill a few tokens while the calls run.
-        assertThat(limited).as("a 429 within 120 rapid calls").isTrue();
-        assertThat(ok).isBetween(30, 60);
-        // the list endpoint has no such budget here, and another user is untouched
-        http().asCustomer(busy, request(LIST, "q", "ly")).andExpect(status().isOk());
-        asCustomer(SUGGEST, "q", "ly").andExpect(status().isOk());
-    }
-
     // ---- who may call it ------------------------------------------------------------------
 
     @Test
     void anonymousCallersGetNothing() throws Exception {
         mvc.perform(get(LIST)).andExpect(status().isUnauthorized());
         mvc.perform(get(LIST).param("q", "ly nhua")).andExpect(status().isUnauthorized());
-        mvc.perform(get(SUGGEST).param("q", "ly")).andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -519,25 +432,22 @@ class CatalogSearchIntegrationTest {
         String m = marker();
         publish("Mở " + m, null, sku(m, 1));
         asCustomer(LIST, "q", m).andExpect(status().isOk()).andExpect(jsonPath("$.data.items.length()").value(1));
-        asCustomer(SUGGEST, "q", m).andExpect(status().isOk());
         asStaff(LIST, "q", m).andExpect(status().isOk()).andExpect(jsonPath("$.data.items.length()").value(1));
-        asStaff(SUGGEST, "q", m).andExpect(status().isOk());
         for (Role role : Role.values()) {
             http().asRole(role, UUID.randomUUID(), request(LIST, "q", m)).andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.items.length()").value(1));
-            http().asRole(role, UUID.randomUUID(), request(SUGGEST, "q", m)).andExpect(status().isOk());
         }
     }
 
     @Test
-    void bothEndpointsAreNoStoreAndCarryNoPriceOrStock() throws Exception {
+    void theSearchIsNoStoreAndCarriesNoPriceOrStock() throws Exception {
         String m = marker();
         publish("Kín " + m, "mô tả", sku(m, 1));
         asCustomer(LIST, "q", m).andExpect(header().string("Cache-Control", "no-store"));
-        asCustomer(SUGGEST, "q", m).andExpect(header().string("Cache-Control", "no-store"));
         asCustomer(LIST, "q", "!!").andExpect(header().string("Cache-Control", "no-store"));
         var card = body(asCustomer(LIST, "q", m)).at("/data/items/0");
-        assertThat(card.fieldNames()).toIterable().containsExactlyInAnyOrder("productId", "slug", "title", "seoTitle", "primaryImageUrl", "skus", "kind");
+        assertThat(card.fieldNames()).toIterable()
+                .containsExactlyInAnyOrder("variantId", "productId", "sku", "slug", "title", "primaryImageUrl");
         assertThat(body(asCustomer(LIST, "q", m)).toString()).doesNotContain("price", "stock", "atp", "quantity");
     }
 
@@ -547,7 +457,7 @@ class CatalogSearchIntegrationTest {
     void theSearchDocumentIsGeneratedAndAccentFolded() {
         String m = marker();
         UUID id = publish("Bàn gỗ " + m, "Chất liệu đặc biệt", sku(m, 1));
-        String doc = jdbc.queryForObject("select search_document::text from catalog.product_listing where product_id=?",
+        String doc = jdbc.queryForObject("select search_document::text from catalog.catalog_entry where product_id=?",
                 String.class, id);
         assertThat(doc).contains("'ban':", "'go':", "'dac':", "'biet':").doesNotContain("bàn", "gỗ");
         assertThat(jdbc.queryForObject("select catalog.immutable_unaccent('Ly nhựa')", String.class)).isEqualTo("Ly nhua");
@@ -558,10 +468,10 @@ class CatalogSearchIntegrationTest {
         String plan = tx.execute(s -> {
             jdbc.execute("set local enable_seqscan = off");
             return String.join("\n", jdbc.queryForList("""
-                    explain select product_id from catalog.product_listing
+                    explain select product_id from catalog.catalog_entry
                     where search_document @@ to_tsquery('simple', 'ban:*')""", String.class));
         });
-        assertThat(plan).contains("ix_product_listing_search_document");
+        assertThat(plan).contains("ix_catalog_entry_search_document");
         String skuPlan = tx.execute(s -> {
             jdbc.execute("set local enable_seqscan = off");
             return String.join("\n", jdbc.queryForList("""
@@ -571,79 +481,65 @@ class CatalogSearchIntegrationTest {
         String titlePlan = tx.execute(s -> {
             jdbc.execute("set local enable_seqscan = off");
             return String.join("\n", jdbc.queryForList("""
-                    explain select product_id from catalog.product_listing
-                    where catalog.immutable_unaccent(lower(published_title)) operator(public.%) 'ban go'""", String.class));
+                    explain select product_id from catalog.catalog_entry
+                    where catalog.immutable_unaccent(lower(title)) operator(public.%) 'ban go'""", String.class));
         });
-        assertThat(titlePlan).contains("ix_product_listing_title_trgm");
+        assertThat(titlePlan).contains("ix_catalog_entry_title_trgm");
     }
 
-    // ---- card fields (primaryImageUrl, skus) ----------------------------------------------
+    // ---- card fields: one card per variant, its own lead image (kltn-docs 13 chốt lại 2026-12-02) ---------
 
     private JsonNode row(JsonNode page, UUID productId) {
         for (JsonNode n : page.at("/data/items")) if (n.get("productId").asText().equals(productId.toString())) return n;
         throw new AssertionError("no row for " + productId);
     }
 
-    /** A second ACTIVE variant of a published product with one published image. */
+    private JsonNode rowOfSku(JsonNode page, String sku) {
+        for (JsonNode n : page.at("/data/items")) if (n.get("sku").asText().equals(sku)) return n;
+        throw new AssertionError("no row for " + sku);
+    }
+
+    /** A second ACTIVE variant, marked for the storefront, of a published product with one published image. */
     private void addVariant(UUID product, String sku, String name, int position, String url, boolean primary, int sort) {
         UUID variant = UUID.randomUUID();
         tx.executeWithoutResult(s -> {
-            jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,position)"
-                    + " values (?,?,?,?,'ACTIVE',?,?)", variant, product, sku, name, "sig-" + sku, position);
+            jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,position,"
+                    + "published_at,published_by) values (?,?,?,?,'ACTIVE',?,?,now(),'qa')",
+                    variant, product, sku, name, "sig-" + sku, position);
             jdbc.update("""
                     insert into product.media(id,variant_id,url,is_published,published_at,published_by,created_by,is_primary,sort_order)
                     values (?,?,?,true,now(),md5('demo:user:approver')::uuid,md5('demo:user:editor')::uuid::text,?,?)
                     """, UUID.randomUUID(), variant, url, primary, sort);
         });
+        projection.project(product);
     }
 
     @Test
-    void aCardCarriesThePrimaryImageAndTheVariantsButNoPriceOrStock() throws Exception {
+    void eachVariantIsACardWithItsOwnImageAndNoPriceOrStock() throws Exception {
         String m = marker();
-        UUID id = publish("Cốc " + m, null, sku(m, 1));
+        publish("Cốc " + m, null, sku(m, 1));
+        UUID id = jdbc.queryForObject("select product_id from catalog.catalog_entry where sku=?", UUID.class, sku(m, 1));
         addVariant(id, sku(m, 2), "Cốc lớn", 1, "https://example.test/primary.jpg", true, 5);
         var out = body(asCustomer(LIST, "q", m).andExpect(status().isOk()));
-        var card = row(out, id);
-        assertThat(card.get("primaryImageUrl").asText()).isEqualTo("https://example.test/primary.jpg");
-        var skus = new ArrayList<String>();
-        card.get("skus").forEach(n -> skus.add(n.get("sku").asText() + "|" + n.get("name").asText()));
-        assertThat(skus).containsExactlyInAnyOrder(sku(m, 1) + "|Search fixture", sku(m, 2) + "|Cốc lớn");
-        assertThat(card.get("skus").get(0).fieldNames()).toIterable().containsExactlyInAnyOrder("sku", "name");
-        assertThat(card.fieldNames()).toIterable()
-                .containsExactlyInAnyOrder("productId", "slug", "title", "seoTitle", "primaryImageUrl", "skus", "kind");
+        assertThat(out.at("/data/items")).hasSize(2);
+        assertThat(rowOfSku(out, sku(m, 1)).get("primaryImageUrl").asText()).isEqualTo("https://example.test/search.jpg");
+        var big = rowOfSku(out, sku(m, 2));
+        assertThat(big.get("primaryImageUrl").asText()).isEqualTo("https://example.test/primary.jpg");
+        assertThat(big.get("title").asText()).isEqualTo("Cốc " + m + " · Cốc lớn");
+        assertThat(big.fieldNames()).toIterable()
+                .containsExactlyInAnyOrder("variantId", "productId", "sku", "slug", "title", "primaryImageUrl");
     }
 
     @Test
-    void theCardImageIsTheOneTheGalleryEndpointMarksPrimary() throws Exception {
+    void theCardImageIsTheOneTheVariantGalleryMarksPrimary() throws Exception {
         String m = marker();
         UUID id = publish("Hộp " + m, null, sku(m, 1));
         addVariant(id, sku(m, 2), "Hộp B", 1, "https://example.test/b-primary.jpg", true, 3);
-        String slug = jdbc.queryForObject("select slug from catalog.product_listing where product_id=?", String.class, id);
-        var gallery = body(asCustomer("/api/v1/catalog/products/" + slug + "/gallery").andExpect(status().isOk()));
+        var card = rowOfSku(body(asCustomer(LIST, "q", m).andExpect(status().isOk())), sku(m, 2));
+        var gallery = body(asCustomer(LIST + "/" + card.get("slug").asText() + "/gallery").andExpect(status().isOk()));
         String galleryPrimary = null;
         for (JsonNode image : gallery.at("/data/images")) if (image.get("primary").asBoolean()) galleryPrimary = image.get("url").asText();
-        var card = row(body(asCustomer(LIST, "q", m).andExpect(status().isOk())), id);
         assertThat(card.get("primaryImageUrl").asText()).isEqualTo(galleryPrimary).isEqualTo("https://example.test/b-primary.jpg");
-    }
-
-    @Test
-    void severalPrimariesAcrossVariantsLeadByPrimaryThenSortOrderNotByVariantPosition() throws Exception {
-        String m = marker();
-        UUID id = publish("Cốc đôi " + m, null, sku(m, 1));
-        // The primary flag is unique per variant, so each variant may have one: A (position 0) with sort order 5,
-        // B (position 1) with sort order 1. The product page leads with B; the card must too.
-        tx.executeWithoutResult(s -> jdbc.update("update product.media set is_primary=true, sort_order=5"
-                + " where variant_id in (select id from product.variants where product_id=?)", id));
-        addVariant(id, sku(m, 2), "Cốc B", 1, "https://example.test/b-first.jpg", true, 1);
-        String slug = jdbc.queryForObject("select slug from catalog.product_listing where product_id=?", String.class, id);
-        var gallery = body(asCustomer("/api/v1/catalog/products/" + slug + "/gallery").andExpect(status().isOk()));
-        var primaries = new ArrayList<JsonNode>();
-        for (JsonNode image : gallery.at("/data/images")) if (image.get("primary").asBoolean()) primaries.add(image);
-        assertThat(primaries).hasSize(2);
-        String pageLead = primaries.stream().min(java.util.Comparator.comparingInt(n -> n.get("sortOrder").asInt()))
-                .orElseThrow().get("url").asText();
-        var card = row(body(asCustomer(LIST, "q", m).andExpect(status().isOk())), id);
-        assertThat(card.get("primaryImageUrl").asText()).isEqualTo(pageLead).isEqualTo("https://example.test/b-first.jpg");
     }
 
     @Test
@@ -655,20 +551,23 @@ class CatalogSearchIntegrationTest {
     }
 
     @Test
-    void aProductWithNoApprovedImageHasNoPrimaryImageUrlAndOnlyActiveVariantsAreListed() throws Exception {
+    void aVariantWithNoPublishedImageHasNoImageAndAnObsoleteOneHasNoCard() throws Exception {
         String m = marker();
         UUID id = publish("Nắp " + m, null, sku(m, 1));
-        addVariant(id, sku(m, 2), "Nắp cũ", 1, "https://example.test/old.jpg", false, 0);
+        // The product keeps a published image (13 BR-19), on another variant than the one checked.
+        addVariant(id, sku(m, 2), "Nắp mới", 1, "https://example.test/new.jpg", true, 0);
+        addVariant(id, sku(m, 3), "Nắp cũ", 2, "https://example.test/old.jpg", false, 0);
         tx.executeWithoutResult(s -> {
-            // self-approved image (creator = approver) never reaches the storefront; an OBSOLETE variant is not sold
-            jdbc.update("update product.media set created_by = published_by::text where variant_id in"
-                    + " (select id from product.variants where product_id=?)", id);
-            jdbc.update("update product.variants set status='OBSOLETE', obsoleted_at=now() where sku=?", sku(m, 2));
+            // an image taken off the storefront is not shown; an OBSOLETE variant is not on the storefront
+            jdbc.update("update product.media set is_published = false where variant_id in"
+                    + " (select id from product.variants where product_id=? and sku=?)", id, sku(m, 1));
+            jdbc.update("update product.variants set status='OBSOLETE', obsoleted_at=now(), published_at=null, published_by=null where sku=?", sku(m, 3));
         });
-        var card = row(body(asCustomer(LIST, "q", m).andExpect(status().isOk())), id);
-        assertThat(card.has("primaryImageUrl")).isFalse();
-        assertThat(card.get("skus")).hasSize(1);
-        assertThat(card.get("skus").get(0).get("sku").asText()).isEqualTo(sku(m, 1));
+        projection.project(id);
+        var out = body(asCustomer(LIST, "q", m).andExpect(status().isOk()));
+        assertThat(out.at("/data/items")).extracting(n -> n.get("sku").asText())
+                .containsExactlyInAnyOrder(sku(m, 1), sku(m, 2));
+        assertThat(rowOfSku(out, sku(m, 1)).has("primaryImageUrl")).isFalse();
     }
 
     @Test
@@ -691,9 +590,7 @@ class CatalogSearchIntegrationTest {
         try {
             String secret = "bi-mat-0901234567";
             asCustomer(LIST, "q", secret).andExpect(status().isOk());
-            asCustomer(SUGGEST, "q", secret).andExpect(status().isOk());
             asCustomer(LIST, "q", secret + "x".repeat(200)).andExpect(status().isBadRequest());
-            asCustomer(SUGGEST, "q", "x", "limit", "3").andExpect(status().isBadRequest());
             assertThat(appender.list).isNotEmpty();
             assertThat(appender.list).allSatisfy(e -> {
                 assertThat(e.getFormattedMessage()).doesNotContain("0901234567").doesNotContain("bi-mat").doesNotContain("bi%20mat");

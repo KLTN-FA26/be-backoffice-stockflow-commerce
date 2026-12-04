@@ -13,7 +13,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigDecimal;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -26,8 +25,10 @@ import java.util.List;
  * reprint goes up a version and voids the one before (08 BR-08).
  *
  * <p>Drawn with the primitives of {@link CodeLabelSheet} ({@link LabelDrawing}, {@link LabelFonts}): the same vector
- * barcodes and the same embedded fonts that draw Vietnamese names and addresses. Captions are English, as everything
- * the code writes; names and addresses are printed as the order has them. Knows nothing about persistence: callers
+ * barcodes and the same embedded fonts that draw Vietnamese names and addresses. Captions are bilingual, Vietnamese
+ * first (owner decision RTM-LABELLANG, 2026-11-19: bilingual Vietnamese - English): the warehouse and the carrier's crew read
+ * Vietnamese, the English half keeps the usual parcel wording. Each half comes from its message bundle
+ * ({@code label.shipping.*}), so no Vietnamese lives in this class. Names and addresses are printed as the order has them. Knows nothing about persistence: callers
  * render after the read-only transaction that chose the cartons has ended.</p>
  */
 public final class ShippingLabelSheet {
@@ -40,13 +41,31 @@ public final class ShippingLabelSheet {
     private static final double RULE_MM = 0.3;
     private static final float LINE_SPACING = 1.3f;
 
+    // Captions, Vietnamese / English (RTM-LABELLANG), from the message bundles: label.shipping.*, printed "<vi> / <en>".
+    static final String ORDER = caption("order");
+    static final String LABEL_VERSION = "%s  ·  " + caption("version") + " v%d";
+    static final String SHIP_TO = caption("ship-to");
+    static final String FROM = caption("from");
+    static final String SKU = caption("sku") + "  ";
+    static final String QUANTITY = caption("quantity") + "  %d";
+    static final String WEIGHT = caption("weight") + "  %s kg";
+    static final String DIM_WEIGHT = caption("dim-weight") + "  %s kg";
+    static final String SIZE = caption("size") + "  %s x %s x %s cm";
+    static final String DO_NOT_ROTATE = caption("do-not-rotate");
+    /** The LPN, as a small line of text only; "LPN" is the same word in both languages. */
+    static final String LPN_LINE = "LPN: %s";
+
     /**
      * One carton's label. {@code lpn} is [A-Z0-9-], what both symbols carry; every other text is free and made drawable
      * here. Measures are in cm and kg as the carton row stores them.
      *
+     * @param labelBarcode  {@code <labelCode>-V<labelVersion>}: what the QR code and the Code 128 barcode carry, and the
+     *                      big text under the barcode - the code loading and the handover scan (owner decision LC-MA)
+     * @param lpn           printed small, as text only, with no barcode of its own: the label is scanned, not the LPN
      * @param labelVersion 1 for the first print, up by one per reprint
      */
-    public record ShippingLabel(String orderNumber, String lpn, String labelCode, int labelVersion, String sku,
+    public record ShippingLabel(String orderNumber, String lpn, String labelCode, String labelBarcode, int labelVersion,
+                                String sku,
                                 int quantity, BigDecimal weightKg, BigDecimal dimWeightKg, BigDecimal lengthCm,
                                 BigDecimal widthCm, BigDecimal heightCm, boolean rotatable, String recipientName,
                                 String recipientPhone, String deliveryAddress, String senderName,
@@ -54,6 +73,10 @@ public final class ShippingLabelSheet {
     }
 
     private ShippingLabelSheet() {
+    }
+
+    private static String caption(String key) {
+        return LabelCaptions.bilingual("label.shipping." + key);
     }
 
     /**
@@ -105,41 +128,46 @@ public final class ShippingLabelSheet {
         void draw(ShippingLabel label) throws IOException {
             // The order and which print this is, beside the QR code of the LPN.
             double textWidth = width - QR_SIDE_MM - 2;
-            LabelDrawing.qr(out, cell, label.lpn(), left + width - QR_SIDE_MM, y, QR_SIDE_MM);
-            line(regular, 7, "ORDER", textWidth);
+            LabelDrawing.qr(out, cell, label.labelBarcode(), left + width - QR_SIDE_MM, y, QR_SIDE_MM);
+            line(regular, 7, ORDER, textWidth);
             fitted(bold, 15, 9, label.orderNumber(), textWidth);
-            line(regular, 7, "%s  ·  label v%d".formatted(label.labelCode(), label.labelVersion()), textWidth);
+            line(regular, 7, LABEL_VERSION.formatted(label.labelCode(), label.labelVersion()), textWidth);
             y = Math.max(y, PADDING_MM + QR_SIDE_MM) + 1.5;
             rule();
 
-            line(bold, 8, "SHIP TO", width);
+            line(bold, 8, SHIP_TO, width);
             line(bold, 11, label.recipientName(), width);
             line(regular, 9, label.recipientPhone(), width);
             wrapped(regular, 9, label.deliveryAddress(), width, 4);
             rule();
 
-            line(bold, 7, "FROM / RETURN TO", width);
+            line(bold, 7, FROM, width);
             line(regular, 8, label.senderName(), width);
             wrapped(regular, 8, label.senderAddress(), width, 2);
             rule();
 
-            line(bold, 11, "SKU  " + nullToEmpty(label.sku()), width);
-            line(regular, 9, "QTY  %d".formatted(label.quantity()), width);
-            line(regular, 9, "WEIGHT  %s kg    DIM. WEIGHT  %s kg".formatted(plain(label.weightKg()),
-                    plain(label.dimWeightKg())), width);
-            line(regular, 9, "SIZE  %s x %s x %s cm".formatted(plain(label.lengthCm()), plain(label.widthCm()),
+            line(bold, 11, SKU + nullToEmpty(label.sku()), width);
+            line(regular, 9, QUANTITY.formatted(label.quantity()), width);
+            line(regular, 9, WEIGHT.formatted(plain(label.weightKg())), width);
+            line(regular, 9, DIM_WEIGHT.formatted(plain(label.dimWeightKg())), width);
+            line(regular, 9, SIZE.formatted(plain(label.lengthCm()), plain(label.widthCm()),
                     plain(label.heightCm())), width);
             if (!label.rotatable()) {
                 y += 1.5;
-                box("DO NOT ROTATE");
+                box(DO_NOT_ROTATE);
             }
 
-            // The LPN across the bottom: what every later scan reads.
+            // The LPN, small, with no barcode: it is only for the eye (owner decision LC-MA).
+            y += 1;
+            line(regular, 7, LPN_LINE.formatted(label.lpn()), width);
+
+            // The label's code across the bottom: what loading and the handover scan, and the full code in big letters
+            // under it, for the person who must type it when the barcode is damaged.
             double barTop = PAGE_HEIGHT_MM - PADDING_MM - BARCODE_HEIGHT_MM - 6;
-            LabelDrawing.barcode(out, cell, label.lpn(), left, barTop, width, BARCODE_HEIGHT_MM);
-            float size = LabelDrawing.fittingSize(bold, label.lpn(), width, 12, 7, 0.5f);
-            double textWidth2 = LabelDrawing.widthMm(bold, label.lpn(), size);
-            LabelDrawing.text(out, cell, bold, size, label.lpn(), left + (width - textWidth2) / 2,
+            LabelDrawing.barcode(out, cell, label.labelBarcode(), left, barTop, width, BARCODE_HEIGHT_MM);
+            float size = LabelDrawing.fittingSize(bold, label.labelBarcode(), width, 14, 7, 0.5f);
+            double textWidth2 = LabelDrawing.widthMm(bold, label.labelBarcode(), size);
+            LabelDrawing.text(out, cell, bold, size, label.labelBarcode(), left + (width - textWidth2) / 2,
                     PAGE_HEIGHT_MM - PADDING_MM - 1);
         }
 
@@ -157,34 +185,8 @@ public final class ShippingLabelSheet {
 
         /** Greedy word wrap into at most {@code lines} lines; what does not fit is cut with an ellipsis. */
         private void wrapped(PDFont font, float size, String text, double maxWidth, int lines) throws IOException {
-            String drawable = fonts.drawable(nullToEmpty(text)).trim();
-            if (drawable.isEmpty()) {
-                return;
-            }
-            List<String> rows = new ArrayList<>();
-            StringBuilder current = new StringBuilder();
-            for (String word : drawable.split("\\s+")) {
-                String candidate = current.isEmpty() ? word : current + " " + word;
-                if (current.isEmpty() || LabelDrawing.widthMm(font, candidate, size) <= maxWidth) {
-                    current.setLength(0);
-                    current.append(candidate);
-                } else {
-                    rows.add(current.toString());
-                    current.setLength(0);
-                    current.append(word);
-                }
-            }
-            if (!current.isEmpty()) {
-                rows.add(current.toString());
-            }
-            if (rows.size() > lines) {
-                // The rest goes on the last line, cut with an ellipsis.
-                String last = String.join(" ", rows.subList(lines - 1, rows.size()));
-                rows = new ArrayList<>(rows.subList(0, lines - 1));
-                rows.add(last);
-            }
-            for (String row : rows) {
-                write(font, size, LabelDrawing.cut(font, row, maxWidth * LabelDrawing.CONTEXT_POINTS / size));
+            for (String row : LabelDrawing.wrap(font, fonts.drawable(nullToEmpty(text)), maxWidth, size, lines)) {
+                write(font, size, row);
             }
         }
 
@@ -203,7 +205,7 @@ public final class ShippingLabelSheet {
 
         private void box(String text) throws IOException {
             float size = 12;
-            double textWidth = LabelDrawing.widthMm(bold, text, size);
+            double textWidth = LabelDrawing.widthMm(bold, fonts.drawable(text), size);
             double height = LabelDrawing.millimetres(size * LINE_SPACING) + 2;
             double boxWidth = textWidth + 6;
             cell.rect(out, left, y, boxWidth, RULE_MM * 2);
@@ -211,7 +213,8 @@ public final class ShippingLabelSheet {
             cell.rect(out, left, y, RULE_MM * 2, height);
             cell.rect(out, left + boxWidth, y, RULE_MM * 2, height + RULE_MM * 2);
             out.fill();
-            LabelDrawing.text(out, cell, bold, size, text, left + 3, y + 1 + LabelDrawing.ascentMm(bold, size));
+            LabelDrawing.text(out, cell, bold, size, fonts.drawable(text), left + 3,
+                    y + 1 + LabelDrawing.ascentMm(bold, size));
             y += height + 2;
         }
 

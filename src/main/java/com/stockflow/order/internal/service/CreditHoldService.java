@@ -30,7 +30,8 @@ import java.util.UUID;
  * §4.3, BR-10, BR-11; 18 BR-02).
  *
  * <p>Accounting confirms a held order, or refuses it: the order is then cancelled ({@code CREDIT_REJECTED}). Either way
- * the decision is recorded with who made it and why ({@code order_credit_check}). Until 4B-10 a refusal could also
+ * the decision is recorded with who made it and why ({@code order_credit_check}), and the order's salesperson is told
+ * the outcome in the in-app inbox (WF-02 FLOW-1b, {@link SalesFollowUpService#creditDecided}). Until 4B-10 a refusal could also
  * switch a checkout order to prepaid or deposit terms; orders have no payment terms of their own any more.</p>
  */
 @Service
@@ -55,13 +56,19 @@ public class CreditHoldService {
     private final com.stockflow.payment.api.PaymentService paymentService;
     private final Clock clock;
     private final com.stockflow.order.internal.domain.SalesContractRepository contracts;
+    private final SalesFollowUpService followUps;
+    /** The credit of a page of customers in one read (audit bo-29: the customer list's credit columns). */
+    private final com.stockflow.customer.api.CustomerCredits credits;
 
     CreditHoldService(OrderRepository repository, OrderServiceImpl orders, OrderService orderService,
                       OrderEventPublisher events, CreditChecks creditChecks, OrderHoldJpaRepository holds,
                       CustomerService customers, com.stockflow.order.internal.repository.CreditHoldSearch search,
                       com.stockflow.payment.api.PaymentService paymentService, Clock clock,
-                      com.stockflow.order.internal.domain.SalesContractRepository contracts) {
+                      com.stockflow.order.internal.domain.SalesContractRepository contracts,
+                      SalesFollowUpService followUps, com.stockflow.customer.api.CustomerCredits credits) {
+        this.credits = credits;
         this.contracts = contracts;
+        this.followUps = followUps;
         this.repository = repository;
         this.orders = orders;
         this.orderService = orderService;
@@ -81,8 +88,34 @@ public class CreditHoldService {
      */
     @Transactional(readOnly = true)
     public CreditPosition position(UUID customerId) {
-        CreditTerms terms = customers.creditTerms(customerId);
-        var owed = paymentService.creditPosition(customerId);
+        return position(customers.creditTerms(customerId), paymentService.creditPosition(customerId));
+    }
+
+    /**
+     * {@link #position} of many customers, for a list that shows each row's credit (audit bo-29: the back office
+     * customer list): two reads whatever the number - the customers' credit terms, then what they owe - not two per
+     * customer. The customer module cannot ask payment itself (payment depends on customer), so the two meet here, where
+     * the single position already joins them.
+     *
+     * @return one position per distinct customer that exists, in the order given; an unknown id is left out rather than
+     *         refused, as a page of the list may race a customer's removal
+     */
+    @Transactional(readOnly = true)
+    public java.util.List<CreditPosition> positions(java.util.Collection<UUID> customerIds) {
+        java.util.List<UUID> ids = customerIds == null ? java.util.List.of()
+                : customerIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return java.util.List.of();
+        }
+        var terms = credits.creditTermsOf(ids);
+        var owed = paymentService.creditPositions(terms.keySet());
+        return ids.stream().filter(terms::containsKey)
+                .map(id -> position(terms.get(id), owed.get(id)))
+                .toList();
+    }
+
+    /** The one rule both reads share: what is left is the limit less the exposure, never below zero. */
+    private static CreditPosition position(CreditTerms terms, com.stockflow.payment.api.CreditPosition owed) {
         BigDecimal exposure = owed.outstandingReceivables();
         BigDecimal available = terms.creditLimit() == null ? null
                 : terms.creditLimit().subtract(exposure).max(BigDecimal.ZERO);
@@ -102,11 +135,13 @@ public class CreditHoldService {
         Order order = lockHeld(orderId);
         // 14 §5.3: an order held when its contract was signed still waits for the installment on signing - unless the
         // customer paid it while the order was held (4B-6: the installments say).
-        order.approveCredit(by, clock.instant(), signedContract(order).isPresent()
+        var contract = signedContract(order);
+        order.approveCredit(by, clock.instant(), contract.isPresent()
                 && !paymentService.installmentStanding(orderId).onSigningPaid());
         decide(order, CreditChecks.Outcome.APPROVED, note, by);
         repository.save(order);
         events.publishEventsOf(order);
+        followUps.creditDecided(orderId, order.orderNumber().value(), order.customerId(), true);
         log.info("Credit approved for order {} by {}", order.orderNumber(), by);
         return orderService.findById(orderId).orElseThrow();
     }
@@ -121,6 +156,8 @@ public class CreditHoldService {
         Order order = lockHeld(orderId);
         decide(order, CreditChecks.Outcome.REJECTED, note, by);
         orders.cancelLoaded(order, new CancelOrderCommand(CancellationReasonCode.CREDIT_REJECTED, note, null, by));
+        // 15 BR-22: whoever looks after the order's customer hears of it, not who sent the contract.
+        followUps.creditDecided(orderId, order.orderNumber().value(), order.customerId(), false);
         log.info("Credit refused for order {} by {}", order.orderNumber(), by);
         return orderService.findById(orderId).orElseThrow();
     }
@@ -139,10 +176,11 @@ public class CreditHoldService {
     /** Records the decision against the check that put the order on hold, and closes the hold. */
     private void decide(Order order, CreditChecks.Outcome outcome, String note, UUID by) {
         UUID orderId = order.id().value();
-        var hold = holds.findFirstByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(orderId)
+        var hold = holds.findFirstByOrderIdAndResolvedAtIsNullAndSuspendedAtIsNullOrderByRaisedAtDesc(orderId)
                 .filter(h -> OrderServiceImpl.CREDIT_HOLD.equals(h.getReason()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_ON_CREDIT_HOLD,
-                        "Order %s is not waiting for a credit decision".formatted(order.orderNumber())));
+                        "Order %s is not waiting for a credit decision".formatted(order.orderNumber()))
+                        .localized("refusal.credit.notHeld", order.orderNumber().value()));
         CreditChecks.Check held = creditChecks.latest(orderId).orElseThrow();
         Instant now = clock.instant();
         creditChecks.record(new CreditChecks.Check(orderId, now, held.creditLimit(), held.exposure(), held.orderAmount(),
@@ -153,7 +191,8 @@ public class CreditHoldService {
 
     private static void requireNote(String note) {
         if (note == null || note.isBlank()) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A credit decision must say why");
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A credit decision must say why")
+                    .localized("refusal.credit.noteRequired");
         }
     }
 }

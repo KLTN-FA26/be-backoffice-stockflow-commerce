@@ -33,19 +33,45 @@ public interface CustomerOrders {
     enum StatusGroup {
         /** 4B-5 (17 §5.2 "Chờ ký hợp đồng"): the contract was sent and waits to be signed. */
         AWAITING_CONTRACT,
+        /**
+         * Audit C1 ("Hợp đồng đang được cập nhật"): the contract the customer was sent is being redrawn - they asked for
+         * changes, or a supplementary quote was applied - so the order is a DRAFT again until the next revision is sent.
+         */
+        CONTRACT_UPDATING,
         AWAITING_PAYMENT, UNDER_REVIEW, CONFIRMED,
         /** 4A-6 (17 §5.2 "Đang chờ hàng"): AWAITING_STOCK - its goods are being produced to be received into stock. */
         AWAITING_STOCK,
         /** Legacy: an order released with lines printed in house; no order enters IN_PRODUCTION any more. */
         IN_PRODUCTION,
-        PREPARING, SHIPPING, DELIVERED, CANCELLED, RETURNED
+        PREPARING, SHIPPING, DELIVERED,
+        /**
+         * RETURN_REQUESTED ("Đang yêu cầu trả hàng"): a return of the delivered goods is being decided. Apart from
+         * RETURNED so the customer is not told goods came back that are still with them.
+         */
+        RETURN_REQUESTED,
+        CANCELLED,
+        /**
+         * The order ended in a return (RETURNED, REFUNDED, PARTIALLY_REFUNDED, or CLOSED without completing) and nothing
+         * of it stayed with the customer: no shipment delivered, or every delivered unit received back.
+         */
+        RETURNED,
+        /**
+         * BE-35 (contract F-2): the order ended in a return as {@link #RETURNED} does, but the customer kept goods - a
+         * delivered shipment while the carrier brought another back, or a return of part of what was delivered. Apart
+         * from RETURNED so the customer is not told goods came back that are still with them.
+         */
+        PARTIALLY_RETURNED
     }
 
     /**
      * Where the parcels are, as far as staff have recorded it. With several shipments (G4-Q3) it sums them up
-     * (kltn-docs 09 BR-05): PARTIALLY_DELIVERED once one arrived while another has not.
+     * (kltn-docs 09 BR-05): PARTIALLY_DELIVERED once one arrived while another has not. {@code PARTIALLY_RETURNED}
+     * (BE-35): the order ended in a return and the customer kept goods, as {@link StatusGroup#PARTIALLY_RETURNED} -
+     * RETURNED would say the goods they hold came back.
      */
-    enum DeliveryState { NOT_SHIPPED, IN_TRANSIT, PARTIALLY_DELIVERED, DELIVERY_FAILED, DELIVERED, RETURNED }
+    enum DeliveryState {
+        NOT_SHIPPED, IN_TRANSIT, PARTIALLY_DELIVERED, DELIVERY_FAILED, DELIVERED, RETURNED, PARTIALLY_RETURNED
+    }
 
     /**
      * What the customer may do with the order now, so the portal does not keep its own copy of the rules (G3-2):
@@ -73,10 +99,21 @@ public interface CustomerOrders {
     /**
      * @param cancellationRequestStatus the status of the customer's latest cancellation request (PENDING, APPROVED
      *                                  or REJECTED); null when they never asked
+     * @param firstItemName             what the first line is, as a quote row names its first item: the design the
+     *                                  line's SKU was made to, else "product (variant)" (G3), else the SKU; null
+     *                                  for an order with no line. A card
+     *                                  with only a line count told the customer's orders apart by number alone
      */
     record Card(UUID orderId, String orderNumber, OrderStatus status, StatusGroup statusGroup, BigDecimal total,
                 String currency, Instant placedAt, int lineCount, DeliveryState deliveryState,
-                String cancellationRequestStatus) {
+                String cancellationRequestStatus, String firstItemName) {
+
+        public Card(UUID orderId, String orderNumber, OrderStatus status, StatusGroup statusGroup, BigDecimal total,
+                    String currency, Instant placedAt, int lineCount, DeliveryState deliveryState,
+                    String cancellationRequestStatus) {
+            this(orderId, orderNumber, status, statusGroup, total, currency, placedAt, lineCount, deliveryState,
+                    cancellationRequestStatus, null);
+        }
     }
 
     /**
@@ -92,10 +129,22 @@ public interface CustomerOrders {
     record Production(ProductionState state, int goodQuantity) {
     }
 
-    /** @param taxRate the line's VAT rate (4B-3); null, with {@code taxAmount}, on a line placed without VAT */
+    /**
+     * @param taxRate     the line's VAT rate (4B-3); null, with {@code taxAmount}, on a line placed without VAT
+     * @param productName the name of the product the SKU belongs to; null for a SKU the product module does not know
+     * @param variantName the SKU's own (variant) name; null for an unknown SKU
+     */
     record Line(UUID lineId, String sku, int quantity, BigDecimal unitPrice, BigDecimal lineTotal,
                 UUID designSnapshotId, Production production, Integer cartons, Integer unitsPerCarton,
-                BigDecimal taxRate, BigDecimal taxAmount) {
+                BigDecimal taxRate, BigDecimal taxAmount, String productName, String variantName) {
+
+        /** Without the SKU's names. */
+        public Line(UUID lineId, String sku, int quantity, BigDecimal unitPrice, BigDecimal lineTotal,
+                    UUID designSnapshotId, Production production, Integer cartons, Integer unitsPerCarton,
+                    BigDecimal taxRate, BigDecimal taxAmount) {
+            this(lineId, sku, quantity, unitPrice, lineTotal, designSnapshotId, production, cartons, unitsPerCarton,
+                    taxRate, taxAmount, null, null);
+        }
     }
 
     /**
@@ -110,7 +159,12 @@ public interface CustomerOrders {
     }
 
     /** A plate fee (with the SKU it is for) or the shipping fee, with its VAT. */
-    record Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount) {
+    record Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount,
+               BigDecimal cartonSurchargePerCarton, String cartonSurchargeReason, Integer cartons) {
+
+        Fee(String kind, String sku, BigDecimal amount, BigDecimal taxRate, BigDecimal taxAmount) {
+            this(kind, sku, amount, taxRate, taxAmount, null, null, null);
+        }
     }
 
     /**
@@ -125,19 +179,43 @@ public interface CustomerOrders {
      * One shipment of the order as the customer reads it (G4-2a, kltn-docs 09 BR-05): from its handover to the carrier
      * on. Who handed it over or recorded its outcome, the note on a failure, the money it carries: none of it is here.
      *
+     * @param shipmentId    the shipment a return is opened against (WF-05 TH-1): an order delivered in several needs it
+     *                      named ({@code RETURN_SHIPMENT_REQUIRED}), and this is where the customer reads it. Null for
+     *                      the one shipment made up from the order's milestones, which a return needs no id for
      * @param shipmentCode  null for a shipment recorded before G4-2a (as are packageCount 0 and the carrier)
      * @param failureReason set once a delivery failed (kept after a retry delivered it, as the history does)
+     * @param lines         what the shipment carried, line by line, and what of it a return may still claim
      */
-    record Shipment(String shipmentCode, com.stockflow.order.api.OrderShipmentStatus status, int packageCount,
+    record Shipment(UUID shipmentId, String shipmentCode, com.stockflow.order.api.OrderShipmentStatus status,
+                    int packageCount,
                     String carrierName, Instant handedOverAt, Instant outcomeAt,
-                    com.stockflow.order.api.DeliveryFailureReason failureReason) {
+                    com.stockflow.order.api.DeliveryFailureReason failureReason, List<ShipmentLine> lines) {
+
+        public Shipment {
+            lines = lines == null ? List.of() : List.copyOf(lines);
+        }
     }
 
     /**
-     * @param holdReasonPublic null unless the order is ON_HOLD: {@code AWAITING_CREDIT_APPROVAL} or
+     * One order line of one shipment (WF-05 TH-1): the units the shipment carried, and how many of them a return the
+     * customer opens on the portal now against that shipment may claim - from the rule opening the return applies
+     * ({@code ReturnRequest.claimable}), so the portal bounds its form by it instead of keeping a copy.
+     *
+     * @param returnableQuantity 0 when none can be claimed now: not delivered, the window closed, a return of the line
+     *                           already open on the shipment, or every unit claimed by other returns
+     */
+    record ShipmentLine(UUID orderLineId, String sku, int quantity, int returnableQuantity) {
+    }
+
+    /**
+     * @param holdReasonPublic null unless the order is ON_HOLD: {@code AWAITING_CREDIT_APPROVAL},
+     *                         {@code AWAITING_DELIVERY_DECISION} (goods of a failed delivery wait for the customer's
+     *                         choice, redelivery spec §5.5) or
      *                         {@code UNDER_REVIEW}, never the internal reason
      * @param timeline         oldest first
      * @param shipments        handed over to a carrier, oldest first; empty before the first handover
+     * @param shippingAddressChangedAt HOP-DONG-API-2 AC: when the delivery address last changed after the contract was
+     *                         signed - the change the contract's appendix states; null when it never did
      *
      * <p>No payment block since 4B-10: the order has no payment terms or money of its own - the customer reads its
      * contract's installments ({@code GET /api/v1/installments/me/orders/{orderId}}).</p>
@@ -146,10 +224,59 @@ public interface CustomerOrders {
                   String holdReasonPublic, BigDecimal total, String currency,
                   Instant placedAt, OrderSummary.AddressSummary shippingAddress, List<Line> lines,
                   List<TimelineEntry> timeline, DeliveryState deliveryState, AllowedActions allowedActions,
-                  CancellationRequestView cancellationRequest, List<Shipment> shipments, Charges charges) {
+                  CancellationRequestView cancellationRequest, List<Shipment> shipments, Charges charges,
+                  Instant shippingAddressChangedAt, List<DeliveryFailure> deliveryFailures) {
 
         public Detail {
             shipments = shipments == null ? List.of() : List.copyOf(shipments);
+            deliveryFailures = deliveryFailures == null ? List.of() : List.copyOf(deliveryFailures);
+        }
+
+        /** Without delivery failures. */
+        public Detail(UUID orderId, String orderNumber, OrderStatus status, StatusGroup statusGroup,
+                      String holdReasonPublic, BigDecimal total, String currency,
+                      Instant placedAt, OrderSummary.AddressSummary shippingAddress, List<Line> lines,
+                      List<TimelineEntry> timeline, DeliveryState deliveryState, AllowedActions allowedActions,
+                      CancellationRequestView cancellationRequest, List<Shipment> shipments, Charges charges,
+                      Instant shippingAddressChangedAt) {
+            this(orderId, orderNumber, status, statusGroup, holdReasonPublic, total, currency, placedAt,
+                    shippingAddress, lines, timeline, deliveryState, allowedActions, cancellationRequest, shipments,
+                    charges, shippingAddressChangedAt, null);
+        }
+
+        /** Without an address change after signing. */
+        public Detail(UUID orderId, String orderNumber, OrderStatus status, StatusGroup statusGroup,
+                      String holdReasonPublic, BigDecimal total, String currency,
+                      Instant placedAt, OrderSummary.AddressSummary shippingAddress, List<Line> lines,
+                      List<TimelineEntry> timeline, DeliveryState deliveryState, AllowedActions allowedActions,
+                      CancellationRequestView cancellationRequest, List<Shipment> shipments, Charges charges) {
+            this(orderId, orderNumber, status, statusGroup, holdReasonPublic, total, currency, placedAt,
+                    shippingAddress, lines, timeline, deliveryState, allowedActions, cancellationRequest, shipments,
+                    charges, null, null);
+        }
+    }
+
+    /**
+     * A shipment of the order that came back, as the customer reads it (WF-05 redelivery spec §5.5): what it waits for
+     * and until when - never the internal note, the staff, or the cause Sales recorded.
+     *
+     * @param state         {@code AWAITING_DECISION} (the customer is asked to choose before {@code decisionDueAt}),
+     *                      {@code REDELIVERY_SCHEDULED}, {@code REDELIVERED}, {@code CANCELLED} (terminated) or
+     *                      {@code RETURNED} (settled as the carrier's at the receipt; review A5)
+     * @param decisionDueAt when the customer's answer period ends; null unless {@code AWAITING_DECISION}
+     * @param redeliveryMode {@code OWN_TRIP} or {@code WITH_NEXT_BATCH} once Sales decided to deliver again; else null
+     * @param travelsWithBatchSeq the batch the goods ride with ({@code WITH_NEXT_BATCH}); null otherwise
+     * @param redeliveryFeeNet the redelivery fee agreed, before VAT; null without a redelivery decision
+     * @param redeliveryFeeTax its VAT, at the rate fixed at the decision
+     * @param redeliveryShipmentId the shipment that carried the goods again, once handed over
+     */
+    record DeliveryFailure(UUID shipmentId, String state, Instant decisionDueAt, String redeliveryMode,
+                           Integer travelsWithBatchSeq, java.math.BigDecimal redeliveryFeeNet,
+                           java.math.BigDecimal redeliveryFeeTax, UUID redeliveryShipmentId) {
+
+        /** Before a redelivery is decided. */
+        DeliveryFailure(UUID shipmentId, String state, Instant decisionDueAt) {
+            this(shipmentId, state, decisionDueAt, null, null, null, null, null);
         }
     }
 

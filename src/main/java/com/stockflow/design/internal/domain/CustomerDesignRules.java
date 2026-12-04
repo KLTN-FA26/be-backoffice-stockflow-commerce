@@ -29,13 +29,14 @@ public final class CustomerDesignRules {
     /**
      * Who reads a design (BR-03, B38, plan D7): its owner, while it is not archived; someone who may review designs,
      * while a customer's design waits for review; and someone who reads quote requests, while a customer's design waits
-     * for review or is approved and a quote request on it is open - the sales staff answering it (kltn-docs 16 §4.2).
+     * for review or is approved and its project's open quote request names it - the sales staff answering it (kltn-docs
+     * 16 §4.2).
      * A returned design is a draft again, its owner's alone, even with its request still open (B40). Anyone else is
      * answered as if it did not exist.
      *
      * @param customerDesign   whether the design was started by a customer on a template
      * @param rights           what the reader holds beyond ownership
-     * @param quoteRequestOpen whether a quote request on the design is open; asked only when that decides
+     * @param quoteRequestOpen whether the design is on its project's open quote request; asked only when that decides
      */
     public static void requireReader(UUID actor, UUID owner, DesignStatus status, boolean customerDesign,
                                      DesignReadRights rights, BooleanSupplier quoteRequestOpen) {
@@ -56,7 +57,7 @@ public final class CustomerDesignRules {
     public static void requireDraft(DesignStatus status) {
         if (status != DesignStatus.DRAFT) {
             throw new BusinessException(ErrorCode.DESIGN_NOT_DRAFT,
-                    "This design is " + status + "; only a draft can be changed");
+                    "This design is " + status + "; only a draft can be changed").localized("refusal.design.notDraft", status);
         }
     }
 
@@ -64,7 +65,7 @@ public final class CustomerDesignRules {
     public static void requireRoomForDraft(long drafts) {
         if (drafts >= MAX_DRAFTS) {
             throw new BusinessException(ErrorCode.DESIGN_DRAFT_LIMIT_REACHED,
-                    "A customer holds at most " + MAX_DRAFTS + " drafts; delete one first");
+                    "A customer holds at most " + MAX_DRAFTS + " drafts; delete one first").localized("refusal.design.draftLimit", MAX_DRAFTS);
         }
     }
 }

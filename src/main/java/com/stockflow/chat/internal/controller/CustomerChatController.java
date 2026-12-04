@@ -66,26 +66,33 @@ class CustomerChatController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Open a conversation from the page the customer is on (optionally about a document of theirs: "
-            + "contextKind + contextId), or reuse their open one about the same document; optionally with a first "
-            + "message. 404 CHAT_CONTEXT_NOT_FOUND for a document that is not theirs (16 BR-02)")
+    @Operation(summary = "The conversation the customer writes from the page they are on (design 7.0: one per design "
+            + "project, one general): about a document of a project (contextKind + contextId) its project's, about "
+            + "nothing or a document of no project the general one. The open one is reused (`reused`, the document "
+            + "attached); one is opened only when none is open. fresh is ignored: a customer opens no second "
+            + "conversation. Optionally with a first message. 404 CHAT_CONTEXT_NOT_FOUND for a document that is not "
+            + "theirs (16 BR-02)")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.CREATE, scope = DataScope.OWN)
     @RateLimit(limit = 30, perSeconds = 3600, key = RateLimit.Key.USER, bucket = "chat-open")
     public ApiResponse<ChatConversationView> open(@AuthenticatedUser CurrentUser user,
                                                   @RequestBody ChatRequests.OpenConversation request) {
         return ApiResponse.ok(chat.open(user, new CustomerChatService.Open(request.subject(),
                 CustomerChatService.ref(request.contextKind(), request.contextId()), request.text(),
-                request.clientMessageId())));
+                request.clientMessageId(), Boolean.TRUE.equals(request.fresh()))));
     }
 
     @GetMapping
-    @Operation(summary = "The signed-in customer's conversations, closed ones included, the most recently active first; "
-            + "with contextKind + contextId, only those about that document (an order's, quote's or contract's page)")
+    @Operation(summary = "The signed-in customer's conversations, closed ones included: the open general conversation "
+            + "first, then the rest by their latest activity (design 7.0). Each carries project {id, name} (null: "
+            + "general), latestStatus (the newest card still waiting) and unread. With contextKind + contextId, only "
+            + "those about that document; with projectId, only that project's")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<PageResponse<ChatConversationView>> mine(@AuthenticatedUser CurrentUser user,
             @RequestParam(required = false) ContextKind contextKind, @RequestParam(required = false) UUID contextId,
+            @RequestParam(required = false) UUID projectId,
             @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(chat.mine(user, CustomerChatService.ref(contextKind, contextId), page, size));
+        return ApiResponse.ok(chat.mine(user, CustomerChatService.ref(contextKind, contextId), projectId, page,
+                size));
     }
 
     @GetMapping("/{conversationId}")

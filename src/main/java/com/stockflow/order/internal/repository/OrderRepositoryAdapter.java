@@ -8,6 +8,7 @@ import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.persistence.IdLists;
 import com.stockflow.common.persistence.Specs;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderStatusChange;
@@ -71,8 +72,63 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
     }
 
     @Override
+    public java.util.List<UUID> releaseCandidates(java.util.Collection<UUID> warehouseIds, int limit) {
+        if (warehouseIds != null && warehouseIds.isEmpty()) {
+            return java.util.List.of();
+        }
+        var query = entityManager.createNativeQuery("""
+                        SELECT id FROM ordering.customer_order
+                         WHERE status IN ('CONFIRMED', 'AWAITING_STOCK', 'PARTIALLY_FULFILLED')
+                           AND shipping_warehouse_id IS NOT NULL
+                           AND (CAST(:anyWarehouse AS boolean) OR shipping_warehouse_id IN (:warehouses))
+                         ORDER BY contract_signed_at NULLS LAST, id
+                         LIMIT :limit""")
+                .setParameter("anyWarehouse", warehouseIds == null)
+                .setParameter("warehouses", warehouseIds == null ? java.util.List.of(new UUID(0, 0))
+                        : java.util.List.copyOf(warehouseIds))
+                .setParameter("limit", limit);
+        @SuppressWarnings("unchecked")
+        java.util.List<UUID> ids = query.getResultList();
+        return ids;
+    }
+
+    @Override
     public Optional<Order> findById(OrderId id) {
         return jpa.findByIdWithLines(id.value()).map(this::toDomain);
+    }
+
+    /**
+     * Four statements per {@value IdLists#CHUNK} orders, not per order (review T-2): the lines with their holds first,
+     * so the line's EAGER set of reservation ids is filled by that statement and not by one more per line when the
+     * orders' lines are read; then the orders with those lines, their fee lines (a second bag, so a second fetch), and
+     * their shipments with their quantities. Each order is then mapped exactly as {@link #findById} maps it. Chunked,
+     * as JPQL binds one parameter per id and the driver takes 65,535 at most (review N-4).
+     */
+    @Override
+    public List<Order> findAllForReading(Collection<UUID> ids) {
+        List<Order> found = new java.util.ArrayList<>();
+        for (List<UUID> chunk : IdLists.chunks(new java.util.LinkedHashSet<>(ids))) {
+            found.addAll(readAll(chunk));
+        }
+        return found;
+    }
+
+    private List<Order> readAll(List<UUID> asked) {
+        entityManager.createQuery("""
+                        select distinct l from OrderLineJpaEntity l left join fetch l.reservationIds
+                         where l.order.id in :ids""", com.stockflow.order.internal.entity.OrderLineJpaEntity.class)
+                .setParameter("ids", asked).getResultList();
+        List<OrderJpaEntity> entities = jpa.findAllByIdWithLines(asked);
+        jpa.fetchFees(asked);
+        Map<UUID, List<OrderShipmentJpaEntity>> shipmentsOf = new HashMap<>();
+        shipments.findWithQuantitiesByOrderIdIn(asked).forEach(s ->
+                shipmentsOf.computeIfAbsent(s.getOrderId(), k -> new java.util.ArrayList<>()).add(s));
+        java.util.Comparator<OrderShipmentJpaEntity> asFindById = java.util.Comparator
+                .comparing(OrderShipmentJpaEntity::getHandedOverAt,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                .thenComparing(OrderShipmentJpaEntity::getId);
+        return entities.stream().map(entity -> OrderPersistenceMapper.toDomain(entity,
+                shipmentsOf.getOrDefault(entity.getId(), List.of()).stream().sorted(asFindById).toList())).toList();
     }
 
     /** The order with its shipments (G3-2): a second, small query; most orders have none or one. */
@@ -129,6 +185,20 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
     }
 
     @Override
+    public boolean hasReturnAgainst(UUID orderId, UUID shipmentId) {
+        // Listed by what does not count rather than what does: a status added later counts until somebody decides
+        // otherwise, which is the safe way round for a check that keeps a delivery from being undone.
+        Object found = entityManager.createNativeQuery("""
+                        SELECT EXISTS (SELECT 1 FROM ordering.return_request
+                                        WHERE order_id = :order AND shipment_id = :shipment
+                                          AND status NOT IN ('REJECTED', 'CANCELLED', 'EXPIRED'))""")
+                .setParameter("order", orderId)
+                .setParameter("shipment", shipmentId)
+                .getSingleResult();
+        return Boolean.TRUE.equals(found);
+    }
+
+    @Override
     public List<com.stockflow.order.api.OrderHoldState> holdStates(java.util.Collection<UUID> ids) {
         return ids.isEmpty() ? List.of() : jpa.holdStates(ids);
     }
@@ -145,6 +215,13 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
         return OrderNumber.of(date, sequence.nextFor(date));
     }
 
+    /** The reason a shipment of the order failed or came back for; OTHER when none was recorded. */
+    private static com.stockflow.order.api.DeliveryFailureReason failureReasonOf(Order order) {
+        return order.shipments().stream().map(com.stockflow.order.internal.domain.OrderShipment::failureReason)
+                .filter(java.util.Objects::nonNull).findFirst()
+                .orElse(com.stockflow.order.api.DeliveryFailureReason.OTHER);
+    }
+
     @Override
     public Order save(Order order) {
         Optional<OrderJpaEntity> existing = jpa.findByIdWithLines(order.id().value());
@@ -153,6 +230,9 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
             OrderJpaEntity managed = existing.get();
             OrderStatus previous = managed.getStatus();
             OrderPersistenceMapper.applyToEntity(order, managed);
+            // Saved means changed, even when only a shipment or a line below the row did: the back-office list shows
+            // the orders touched last first, and auditing stamps the row only when one of its own columns moved.
+            managed.touchedAt(clock.instant());
             boolean stepwise = !steps.isEmpty() && steps.getFirst().from() == previous
                     && steps.getLast().to() == order.status();
             if (stepwise) {
@@ -165,14 +245,21 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
                 var finalHoldReason = managed.getHoldReason();
                 var finalStatusBeforeHold = managed.getStatusBeforeHold();
                 var finalHoldNote = managed.getHoldNote();
+                // The same for the failed delivery's reason: a step through DELIVERY_FAILED carries one, every other
+                // step none (ck_order_delivery_failure) - an order held at its failure passes DELIVERY_FAILED on its way
+                // to ON_HOLD, which carries none (WF-05 redelivery, 2026-12-02).
+                var finalFailureReason = managed.getDeliveryFailureReason();
                 for (int i = 0; i < steps.size() - 1; i++) {
                     OrderStatus step = steps.get(i).to();
                     managed.moveTo(step);
                     if (step != OrderStatus.ON_HOLD) {
                         managed.holdColumns(null, null, null);
                     }
+                    managed.deliveryFailureColumn(step != OrderStatus.DELIVERY_FAILED ? null
+                            : finalFailureReason != null ? finalFailureReason : failureReasonOf(order));
                     jpa.saveAndFlush(managed);
                 }
+                managed.deliveryFailureColumn(finalFailureReason);
                 managed.holdColumns(finalHoldReason, finalStatusBeforeHold, finalHoldNote);
                 managed.moveTo(order.status());
                 steps.forEach(step -> recordTransition(order, step));
@@ -221,6 +308,9 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
                     .withDeliveryBatch(shipment.deliveryBatchId()));
             row.apply(shipment.status(), shipment.outcomeAt(), shipment.outcomeBy(), shipment.failureReason(),
                     shipment.failureNote());
+            row.applyUnitsClosed(shipment.unitsClosedAt(), shipment.closedGoodsValue(), shipment.shippingFeeWaived());
+            row.applyDecisionFacts(shipment.pathFixedAt(), shipment.owedAgainEndedAt());
+            row.applyRedelivered(shipment.redeliveredAt());
             shipments.save(row);
         }
         shipments.flush();
@@ -248,11 +338,49 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
     public Page<OrderSummary> search(Criteria criteria, Pageable pageable) {
         Specification<OrderJpaEntity> spec = Specification.<OrderJpaEntity>where(
                         Specs.eq("customerId", criteria.customerId()))
-                .and(statusIn(criteria.statuses()))
+                .and(criteria.reopenedDrafts() ? statusInOrReopenedDraft(criteria.statuses())
+                        : statusIn(criteria.statuses()))
                 .and(placedBetween(criteria.placedFrom(), criteria.placedBefore()))
                 .and(matches(criteria.search()))
-                .and(inWarehouses(criteria.warehouseIds()));
+                .and(inWarehouses(criteria.warehouseIds()))
+                .and(feeBorneBy(criteria.feeBearer()))
+                .and(ofCustomers(criteria.customerIds()))
+                .and(criteria.awaitingShippingWarehouse() ? awaitingShippingWarehouse() : null);
         return jpa.findAll(spec, pageable).map(OrderPersistenceMapper::toListSummary);
+    }
+
+    /** Flow audit L4, "responsibleToMe": only these customers' orders; null no limit, empty none. */
+    private static Specification<OrderJpaEntity> ofCustomers(java.util.Set<UUID> ids) {
+        if (ids == null) {
+            return null;
+        }
+        return (root, query, cb) -> ids.isEmpty() ? cb.disjunction() : root.get("customerId").in(ids);
+    }
+
+    /**
+     * Flow audit L4: confirmed by its contract with no shipping warehouse chosen - the orders the hourly follow-up
+     * reminds Sales of ({@code SalesFollowUpsAdapter.confirmedWithoutWarehouse}), so the row and the notice agree.
+     */
+    private static Specification<OrderJpaEntity> awaitingShippingWarehouse() {
+        return (root, query, cb) -> cb.and(cb.equal(root.get("status"), com.stockflow.order.api.OrderStatus.CONFIRMED),
+                cb.isNotNull(root.get("contractSignedAt")), cb.isNull(root.get("shippingWarehouseId")));
+    }
+
+    /**
+     * D50: orders with a fee borne by {@code bearer} - kept with their cancellation (the order's own column) or with a
+     * closure of the rest (a row of its history); null: no limit. Both are backed by partial indexes for COMPANY.
+     */
+    private static Specification<OrderJpaEntity> feeBorneBy(com.stockflow.order.api.CancellationFeeBearer bearer) {
+        if (bearer == null) {
+            return null;
+        }
+        return (root, query, cb) -> {
+            var closures = query.subquery(Integer.class);
+            var closure = closures.from(com.stockflow.order.internal.entity.OrderRemainderClosureJpaEntity.class);
+            closures.select(cb.literal(1)).where(cb.equal(closure.get("orderId"), root.get("id")),
+                    cb.equal(closure.get("feeBearer"), bearer));
+            return cb.or(cb.equal(root.get("cancellationFeeBearer"), bearer), cb.exists(closures));
+        };
     }
 
     /**
@@ -277,6 +405,12 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
     }
 
     @Override
+    public java.util.Optional<java.time.Instant> confirmedAt(UUID orderId) {
+        return history.findFirstByOrderIdAndToStatusOrderByOccurredAtAscCreatedAtAsc(orderId,
+                com.stockflow.order.api.OrderStatus.CONFIRMED.name()).map(OrderStatusHistoryJpaEntity::getOccurredAt);
+    }
+
+    @Override
     public List<OrderStatusChange> history(UUID orderId) {
         return history.findByOrderIdOrderByOccurredAtAscCreatedAtAsc(orderId).stream()
                 .map(row -> new OrderStatusChange(
@@ -288,16 +422,29 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
     /**
      * The warehouse scope is applied here, by the order's warehouse ({@code WarehouseScope.warehousesIn}): the order
      * row has no warehouse attribute for the generic data-scope filter, since an order has no warehouse until it is
-     * released, and every candidate is released.
+     * released, and every released candidate is. The orders awaiting stock among them ({@code prePickable}) were chosen
+     * by their shipping warehouse, in scope, by {@link #awaitingStockWithoutTask}.
      */
     @Override
-    public Page<com.stockflow.order.api.FulfillmentCandidate> awaitingTask(UUID warehouseId, Pageable pageable) {
-        // createTask's rule (review of #150): READY_TO_FULFILL, and no task yet.
-        Specification<OrderJpaEntity> openable = (root, query, cb) -> cb.and(
-                cb.isNull(root.get("fulfilmentStartedAt")), cb.equal(root.get("status"), OrderStatus.READY_TO_FULFILL));
-        Specification<OrderJpaEntity> spec = Specification.<OrderJpaEntity>where(openable)
+    public Page<com.stockflow.order.api.FulfillmentCandidate> awaitingTask(UUID warehouseId,
+                                                                           Collection<UUID> awaitingBatchOrders,
+                                                                           Collection<UUID> prePickable,
+                                                                           Pageable pageable) {
+        // createTask's rule (review of #150): READY_TO_FULFILL, and no task yet; or, 07 BR-07, a PARTIALLY_FULFILLED
+        // order whose latest released delivery batch has no task (the caller, fulfillment, names those orders).
+        Specification<OrderJpaEntity> openable = (root, query, cb) -> {
+            var firstTask = cb.and(cb.isNull(root.get("fulfilmentStartedAt")),
+                    cb.equal(root.get("status"), OrderStatus.READY_TO_FULFILL));
+            return awaitingBatchOrders.isEmpty() ? firstTask
+                    : cb.or(firstTask, cb.and(root.get("id").in(awaitingBatchOrders),
+                            cb.equal(root.get("status"), OrderStatus.PARTIALLY_FULFILLED)));
+        };
+        Specification<OrderJpaEntity> released = Specification.<OrderJpaEntity>where(openable)
                 .and(Specs.eq("warehouseId", warehouseId))
                 .and(com.stockflow.common.security.WarehouseScope.warehousesIn("warehouseId"));
+        // 07 §4.1 step 1: an order awaiting stock with cartons held for its next batch, no task yet.
+        Specification<OrderJpaEntity> spec = prePickable.isEmpty() ? released
+                : released.or((root, query, cb) -> root.get("id").in(prePickable));
         Page<OrderJpaEntity> orders = jpa.findAll(spec, pageable);
         Map<UUID, List<com.stockflow.order.api.FulfillmentCandidate.Line>> lines = new HashMap<>();
         List<UUID> ids = orders.getContent().stream().map(OrderJpaEntity::getId).toList();
@@ -309,8 +456,20 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
             }
         }
         return orders.map(order -> new com.stockflow.order.api.FulfillmentCandidate(order.getId(),
-                order.getOrderNumber(), order.getCustomerId(), null, order.getWarehouseId(), order.getPlacedAt(),
-                order.getReleasedAt(), lines.getOrDefault(order.getId(), List.of())));
+                order.getOrderNumber(), order.getCustomerId(), null,
+                order.getWarehouseId() != null ? order.getWarehouseId() : order.getShippingWarehouseId(),
+                order.getPlacedAt(), order.getReleasedAt(), lines.getOrDefault(order.getId(), List.of()),
+                order.getStatus(), order.isAllowPartialShipment()));
+    }
+
+    @Override
+    public List<UUID> awaitingStockWithoutTask(UUID warehouseId) {
+        Specification<OrderJpaEntity> spec = Specification.<OrderJpaEntity>where((root, query, cb) -> cb.and(
+                        cb.equal(root.get("status"), OrderStatus.AWAITING_STOCK),
+                        cb.isNull(root.get("fulfilmentStartedAt")), cb.isNull(root.get("releasedAt"))))
+                .and(Specs.eq("shippingWarehouseId", warehouseId))
+                .and(com.stockflow.common.security.WarehouseScope.warehousesIn("shippingWarehouseId"));
+        return jpa.findAll(spec).stream().map(OrderJpaEntity::getId).toList();
     }
 
     @Override
@@ -323,6 +482,42 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
             counts.put((UUID) row[0], ((Number) row[1]).intValue());
         }
         return counts;
+    }
+
+    @Override
+    public Map<UUID, String> firstLineSkus(Collection<UUID> orderIds) {
+        if (orderIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT DISTINCT ON (order_id) order_id, sku FROM ordering.order_line
+                         WHERE order_id IN (:orders)
+                         ORDER BY order_id, id""")
+                .setParameter("orders", List.copyOf(new java.util.HashSet<>(orderIds)))
+                .getResultList();
+        Map<UUID, String> skus = new HashMap<>();
+        rows.forEach(r -> skus.put((UUID) r[0], (String) r[1]));
+        return skus;
+    }
+
+    @Override
+    public java.util.Set<UUID> withFeeBorneByCompany(Collection<UUID> orderIds) {
+        if (orderIds.isEmpty()) {
+            return java.util.Set.of();
+        }
+        Specification<OrderJpaEntity> spec = Specification.<OrderJpaEntity>where(
+                (root, query, cb) -> root.get("id").in(orderIds)).and(feeBorneBy(
+                com.stockflow.order.api.CancellationFeeBearer.COMPANY));
+        return jpa.findAll(spec).stream().map(OrderJpaEntity::getId).collect(java.util.stream.Collectors.toSet());
+    }
+
+    @Override
+    public java.util.Set<UUID> withShipments(Collection<UUID> orderIds) {
+        if (orderIds.isEmpty()) {
+            return java.util.Set.of();
+        }
+        return new java.util.HashSet<>(shipments.findOrderIdsWithShipments(orderIds));
     }
 
     /**
@@ -344,6 +539,23 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
         } catch (IllegalArgumentException unknown) {
             return null;
         }
+    }
+
+    /**
+     * Audit C1: one of {@code statuses} (none: no other status), or a DRAFT whose live contract is a draft at revision 2
+     * or later - sent to the customer once, and reopened by their change request or by a supplement applied (§6.4) -
+     * which the customer keeps seeing while Sales redraw it, as the portal's contract does.
+     */
+    private static Specification<OrderJpaEntity> statusInOrReopenedDraft(List<OrderStatus> statuses) {
+        return (root, query, cb) -> {
+            var contracts = query.subquery(Integer.class);
+            var contract = contracts.from(com.stockflow.order.internal.entity.SalesContractJpaEntity.class);
+            contracts.select(cb.literal(1)).where(cb.equal(contract.get("orderId"), root.get("id")),
+                    cb.equal(contract.get("status"), com.stockflow.order.internal.domain.SalesContractStatus.DRAFT),
+                    cb.greaterThan(contract.<Integer>get("revision"), 1));
+            var reopened = cb.and(cb.equal(root.get("status"), OrderStatus.DRAFT), cb.exists(contracts));
+            return statuses == null || statuses.isEmpty() ? reopened : cb.or(root.get("status").in(statuses), reopened);
+        };
     }
 
     private static Specification<OrderJpaEntity> statusIn(List<OrderStatus> statuses) {

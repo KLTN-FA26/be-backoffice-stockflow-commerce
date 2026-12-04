@@ -5,9 +5,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.chat.internal.domain.Audience;
 import com.stockflow.chat.internal.domain.CardKind;
+import com.stockflow.chat.internal.domain.CardState;
 import com.stockflow.chat.internal.domain.ChatMessage;
 import com.stockflow.chat.internal.domain.ChatMessageRepository;
 import com.stockflow.chat.internal.domain.ContextRef;
+import com.stockflow.chat.internal.domain.ReadScope;
 import com.stockflow.chat.internal.domain.Slice;
 import com.stockflow.chat.internal.entity.MessageAttachmentJpaEntity;
 import com.stockflow.chat.internal.entity.MessageJpaEntity;
@@ -128,6 +130,53 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
     }
 
     @Override
+    public Map<UUID, ChatMessage> latestOpenCardOf(Collection<UUID> conversationIds) {
+        if (conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<UUID> ids = entityManager.createNativeQuery("""
+                        select distinct on (m.conversation_id) m.id from chat.message m
+                         where m.conversation_id in (:conversations) and m.card_state = 'OPEN'
+                           and m.card_kind <> 'CSAT_SURVEY' and m.deleted_at is null
+                         order by m.conversation_id, m.seq desc""")
+                .setParameter("conversations", conversationIds).getResultList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return toDomain(messages.findAllById(ids)).stream()
+                .collect(Collectors.toMap(ChatMessage::conversationId, m -> m));
+    }
+
+    @Override
+    public Map<UUID, CardLocation> cardsNaming(UUID customerId, CardKind kind, String field,
+                                               Collection<UUID> documentIds) {
+        if (documentIds.isEmpty()) {
+            return Map.of();
+        }
+        @SuppressWarnings("unchecked")
+        // The key is named once, in the inner select: each bind of :field is its own parameter to Postgres, which then
+        // cannot see that DISTINCT ON and ORDER BY name the same expression and refuses the statement.
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        select distinct on (k.document) k.document, k.conversation_id, k.id, k.seq
+                          from (select m.card_payload ->> :field as document, m.conversation_id, m.id, m.seq,
+                                       m.sent_at
+                                  from chat.message m join chat.conversation c on c.id = m.conversation_id
+                                 where c.customer_id = :customer and m.card_kind = :kind
+                                   and m.card_state <> 'SUPERSEDED') k
+                         where k.document in (:ids)
+                         order by k.document, k.sent_at desc, k.id desc""")
+                .setParameter("field", field).setParameter("customer", customerId).setParameter("kind", kind.name())
+                .setParameter("ids", documentIds.stream().map(UUID::toString).toList()).getResultList();
+        Map<UUID, CardLocation> found = new java.util.HashMap<>();
+        for (Object[] row : rows) {
+            found.put(UUID.fromString((String) row[0]), new CardLocation((UUID) row[1], (UUID) row[2],
+                    ((Number) row[3]).longValue()));
+        }
+        return found;
+    }
+
+    @Override
     public Map<UUID, Long> unread(Collection<UUID> conversationIds, UUID readerId, Audience audience) {
         if (conversationIds.isEmpty()) {
             return Map.of();
@@ -148,20 +197,28 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
         return counts;
     }
 
+    /** The staff's badge counts what {@code ConversationRepositoryAdapter}'s unread filter shows: the same predicate. */
     @Override
-    public UnreadTotal unreadTotal(UUID readerId, Audience audience, UUID customerId, UUID assignedTo) {
-        String whose = customerId != null ? "c.customer_id = :whose" : "c.assigned_agent_id = :whose";
-        Object[] row = (Object[]) entityManager.createNativeQuery("""
+    public UnreadTotal unreadTotal(UUID readerId, Audience audience, UUID customerId, UUID assignedTo,
+                                   ReadScope scope) {
+        StringBuilder where = new StringBuilder(customerId != null ? "c.customer_id = :whose"
+                : "c.assigned_agent_id = :whose");
+        Map<String, Object> params = new HashMap<>();
+        params.put("whose", customerId != null ? customerId : assignedTo);
+        params.put("reader", readerId);
+        params.put("visible", names(audience));
+        ReadScopeSql.append(where, params, scope);
+        jakarta.persistence.Query query = entityManager.createNativeQuery("""
                         select count(distinct m.conversation_id), count(*) from chat.message m
                           join chat.conversation c on c.id = m.conversation_id
                           left join chat.participant_read r on r.conversation_id = m.conversation_id
                                                            and r.user_id = :reader
-                         where\s""" + whose + """
+                         where\s""" + where + """
                             and m.visibility in (:visible) and m.deleted_at is null
                            and m.seq > coalesce(r.last_read_seq, 0)
-                           and (m.sender_id is null or m.sender_id <> :reader)""")
-                .setParameter("whose", customerId != null ? customerId : assignedTo)
-                .setParameter("reader", readerId).setParameter("visible", names(audience)).getSingleResult();
+                           and (m.sender_id is null or m.sender_id <> :reader)""");
+        params.forEach(query::setParameter);
+        Object[] row = (Object[]) query.getSingleResult();
         return new UnreadTotal(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
     }
 
@@ -173,7 +230,7 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
                         select m.id from chat.message m
                           join chat.conversation_context x on x.id = m.context_id
                          where m.card_kind = :kind and x.kind = :aboutKind
-                           and coalesce(x.product_id, x.variant_id, x.design_id, x.design_project_id, x.quote_id,
+                           and coalesce(x.product_id, x.customer_sku_id, x.design_id, x.design_project_id, x.quote_id,
                                         x.order_id, x.contract_id, x.production_order_id, x.einvoice_id) = :aboutId
                          order by m.sent_at desc, m.id desc""")
                 .setParameter("kind", kind.name()).setParameter("aboutKind", about.kind().name())
@@ -182,18 +239,26 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
     }
 
     @Override
-    public List<ChatMessage> openCardsOf(UUID customerId, Collection<CardKind> kinds) {
-        if (kinds.isEmpty()) {
+    public List<ChatMessage> cardsOf(UUID customerId, Collection<CardKind> kinds, Collection<CardState> states) {
+        if (kinds.isEmpty() || states.isEmpty()) {
             return List.of();
         }
         @SuppressWarnings("unchecked")
         List<UUID> ids = entityManager.createNativeQuery("""
                         select m.id from chat.message m join chat.conversation c on c.id = m.conversation_id
-                         where c.customer_id = :customer and m.card_state = 'OPEN' and m.card_kind in (:kinds)
+                         where c.customer_id = :customer and m.card_state in (:states) and m.card_kind in (:kinds)
                          order by m.sent_at desc, m.id desc""")
                 .setParameter("customer", customerId)
-                .setParameter("kinds", kinds.stream().map(Enum::name).toList()).getResultList();
+                .setParameter("kinds", kinds.stream().map(Enum::name).toList())
+                .setParameter("states", states.stream().map(Enum::name).toList()).getResultList();
         return ordered(ids);
+    }
+
+    /** {@code pg_advisory_xact_lock} returns void, hence the outer select; released at commit or rollback. */
+    @Override
+    public void lockCard(CardKind kind, UUID documentId) {
+        entityManager.createNativeQuery("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(:key, 0)))"
+                + " AS locked").setParameter("key", "chat-card:" + kind.name() + ":" + documentId).getSingleResult();
     }
 
     @Override
@@ -215,7 +280,7 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
      */
     @Override
     public Slice<ChatMessage> search(String query, Audience audience, UUID customerId, UUID conversationId,
-                                     int page, int size) {
+                                     ReadScope scope, int page, int size) {
         StringBuilder where = new StringBuilder(" ").append("""
                 where m.deleted_at is null and m.body is not null and m.visibility in (:visible)
                    and (to_tsvector('simple', public.unaccent(m.body)) @@ plainto_tsquery('simple', public.unaccent(:q))
@@ -232,6 +297,7 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
             where.append(" and m.conversation_id = :conversation");
             params.put("conversation", conversationId);
         }
+        ReadScopeSql.append(where, params, scope);
         String from = " from chat.message m join chat.conversation c on c.id = m.conversation_id";
         jakarta.persistence.Query select = entityManager.createNativeQuery("select m.id" + from + where
                 + " order by m.sent_at desc, m.id desc limit :size offset :offset");

@@ -11,6 +11,7 @@ import com.stockflow.inventory.internal.controller.dto.PutawayTripRequests;
 import com.stockflow.inventory.internal.controller.dto.PutawayTripResponse;
 import com.stockflow.inventory.internal.service.PutawayTripService;
 import com.stockflow.inventory.internal.service.PutawayTripService.TripView;
+import com.stockflow.warehouse.api.WarehouseView;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -22,7 +23,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * Putaway trips (kltn-docs 05 §4.5; Jira SCRUM-531): a clerk's cart of cartons, put away along one route. Served
@@ -46,9 +49,11 @@ import java.util.UUID;
 class PutawayTripController {
 
     private final PutawayTripService trips;
+    private final ResponseLabels labels;
 
-    PutawayTripController(PutawayTripService trips) {
+    PutawayTripController(PutawayTripService trips, ResponseLabels labels) {
         this.trips = trips;
+        this.labels = labels;
     }
 
     @PostMapping
@@ -65,7 +70,7 @@ class PutawayTripController {
     @Operation(summary = "The caller's open putaway trip", description = "data is null when the caller has none.")
     @RequiresPermission(resource = InventoryResources.PUTAWAY_TRIPS, action = Action.READ, scope = DataScope.WAREHOUSE)
     public ApiResponse<PutawayTripResponse> current(@AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(trips.current(actor.userId()).map(PutawayTripController::toResponse).orElse(null));
+        return ApiResponse.ok(trips.current(actor.userId()).map(this::toResponse).orElse(null));
     }
 
     @GetMapping("/{tripId}")
@@ -128,6 +133,33 @@ class PutawayTripController {
         return ApiResponse.ok(toResponse(trips.reassign(tripId, lpn, actor.userId())));
     }
 
+    @GetMapping("/{tripId}/bin-options")
+    @Operation(summary = "The bins each carton still on the cart may be put into, with what is free in each for it",
+            description = """
+                    For a trip on its way. Per carton: the bin the trip assigned (`assignedLocationCode`), what the \
+                    carton takes (`cartonVolumeM3`, m³) and up to 20 bins that take it now, best first, each with \
+                    `freeVolumeM3` (m³) and `freeWeightKg` once the space held for every other carton - this trip's \
+                    included - is counted as taken. Advisory: the putaway judges the bin again under its lock.""")
+    @RequiresPermission(resource = InventoryResources.PUTAWAY_TRIPS, action = Action.READ, scope = DataScope.WAREHOUSE)
+    public ApiResponse<java.util.List<PutawayTripService.CartonBinOptions>> binOptions(@PathVariable UUID tripId) {
+        return ApiResponse.ok(trips.binOptions(tripId));
+    }
+
+    @org.springframework.web.bind.annotation.PutMapping("/{tripId}/cartons/{lpn}/assignment")
+    @Operation(summary = "Choose the bin a carton on its way goes to",
+            description = """
+                    Takes {locationCode}: one of the bins /bin-options offers the carton now, or the OVERFLOW area \
+                    when no bin takes it. Its hold moves there and the stops are ordered again. Refused: 409 \
+                    LOCATION_CAPACITY_EXCEEDED (no room left once the space held for other cartons is counted), 409 \
+                    LOCATION_NOT_USABLE (not a place for it), 409 PUTAWAY_TRIP_INVALID_STATE before the cart left, \
+                    409 PUTAWAY_CARTON_NOT_ON_TRIP.""")
+    @RequiresPermission(resource = InventoryResources.PUTAWAY_TRIPS, action = Action.UPDATE, scope = DataScope.WAREHOUSE)
+    public ApiResponse<PutawayTripResponse> assignBin(@PathVariable UUID tripId, @PathVariable String lpn,
+                                                      @Valid @RequestBody PutawayTripRequests.Assignment request,
+                                                      @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(toResponse(trips.assignBin(tripId, lpn, request.locationCode(), actor.userId())));
+    }
+
     @PostMapping("/{tripId}/closure")
     @Operation(summary = "End your own trip with cartons still on the cart",
             description = "The cartons go back to their source area with their tasks pending; the holds are released.")
@@ -144,14 +176,22 @@ class PutawayTripController {
         return ApiResponse.ok(toResponse(trips.close(tripId, actor.userId(), true)));
     }
 
-    private static PutawayTripResponse toResponse(TripView trip) {
+    /** The trip with the names of its operator and closer and its warehouse, each looked up once. */
+    private PutawayTripResponse toResponse(TripView trip) {
+        Map<UUID, String> names = labels.names(Stream.of(trip.operatorId(), trip.closedBy()));
+        Map<UUID, WarehouseView> warehouses = labels.warehouses(Stream.of(trip.warehouseId()));
         return new PutawayTripResponse(trip.id(), trip.warehouseId(), trip.operatorId(), trip.status(),
-                trip.startLocationCode(), trip.startX(), trip.startY(), trip.startedAt(), trip.lastActivityAt(),
+                trip.startLocationCode(), trip.startX(), trip.startY(), trip.originLocationCode(), trip.originX(),
+                trip.originY(), trip.startedAt(), trip.lastActivityAt(),
                 trip.closedAt(), trip.closedBy(),
                 trip.cartons().stream().map(c -> new PutawayTripResponse.Carton(c.putawayTaskId(), c.lpn(), c.sku(),
                         c.lotNumber(), c.status(), c.assignedLocationCode(), c.stopSequence(), c.holding(),
                         c.loadedAt(), c.placedAt())).toList(),
                 trip.stops().stream().map(s -> new PutawayTripResponse.Stop(s.sequence(), s.locationCode(), s.x(),
-                        s.y(), s.lpns())).toList());
+                        s.y(), s.lpns(), s.path() == null ? null : s.path().stream()
+                        .map(p -> new PutawayTripResponse.MapPoint(p.x(), p.y())).toList())).toList(),
+                ResponseLabels.name(names, trip.operatorId()), ResponseLabels.name(names, trip.closedBy()),
+                ResponseLabels.code(warehouses, trip.warehouseId()),
+                ResponseLabels.warehouseName(warehouses, trip.warehouseId()));
     }
 }

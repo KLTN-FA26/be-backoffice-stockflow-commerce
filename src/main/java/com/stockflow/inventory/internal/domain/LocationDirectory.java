@@ -50,4 +50,41 @@ public interface LocationDirectory {
 
     /** Whether the location is a bin on a shelf, as opposed to a floor area: where goods are stored for picking. */
     boolean isBin(LocationId location);
+
+    /**
+     * Whether the location is an OVERFLOW area: where a carton no bin takes is put away instead, counting as put away
+     * - AVAILABLE, promised and held at once (kltn-docs 05 BR-13). False unless an adapter says otherwise.
+     */
+    default boolean isOverflowArea(LocationId location) {
+        return false;
+    }
+
+    /**
+     * Whether the location is a DISPATCH area: where picked cartons are checked, labelled and loaded, and - since WF-05
+     * redelivery (2026-12-02) - where a carrier's return for a reason Sales decide comes back to. Never pickable, so
+     * stock there is in no promise and no allocation. False unless an adapter says otherwise.
+     */
+    default boolean isDispatchArea(LocationId location) {
+        return false;
+    }
+
+    /**
+     * Where a person stands on the warehouse map to reach each location, for the choice between cartons of one receipt
+     * day (nearest first); a location the map cannot place is absent.
+     */
+    java.util.Map<String, StockAllocator.Point> standPoints(java.util.Collection<String> locations);
+
+    /**
+     * The usable dispatch area of the warehouse of {@code warehouseCode} (its prefix), the first by code when it has
+     * several: where an order's cartons go, so where the walk to them starts. Empty when it has none.
+     */
+    java.util.Optional<String> dispatchArea(String warehouseCode);
+
+    /**
+     * The usable QUARANTINE area of the warehouse of {@code warehouseCode} (its prefix), the first by code when it has
+     * several: where goods nobody delivers again go (WF-05, team decision 2026-12-03). Empty when it has none.
+     */
+    default java.util.Optional<String> quarantineArea(String warehouseCode) {
+        return java.util.Optional.empty();
+    }
 }

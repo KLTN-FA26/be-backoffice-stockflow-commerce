@@ -6,6 +6,7 @@ import com.stockflow.common.security.ScopedJpaRepository;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.QueryHint;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.QueryHints;
 import org.springframework.data.repository.query.Param;
@@ -50,6 +51,17 @@ interface OrderJpaRepository extends ScopedJpaRepository<OrderJpaEntity> {
             """)
     Optional<OrderJpaEntity> findByIdWithLines(@Param("id") UUID id);
 
+    @Query("""
+            select distinct o from OrderJpaEntity o
+            left join fetch o.lines
+            where o.id in :ids
+            """)
+    List<OrderJpaEntity> findAllByIdWithLines(@Param("ids") Collection<UUID> ids);
+
+    /** Fills the fee lines of the orders already read: a second fetch, as lines and fees are two bags. */
+    @Query("select distinct o from OrderJpaEntity o left join fetch o.fees where o.id in :ids")
+    List<OrderJpaEntity> fetchFees(@Param("ids") Collection<UUID> ids);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000"))
     @Query("select o from OrderJpaEntity o where o.id = :id")
@@ -69,6 +81,20 @@ interface OrderJpaRepository extends ScopedJpaRepository<OrderJpaEntity> {
             order by o.placedAt desc
             """)
     List<OrderJpaEntity> findByCustomerIdWithLines(@Param("customerId") UUID customerId);
+
+    /**
+     * Stamps these orders as changed at {@code at}, for news that is not in the order row (a payment, a shipment, a
+     * return): auditing only stamps a row Hibernate finds dirty. A bulk statement, so it neither reads the order nor
+     * moves its optimistic-lock version - a user saving the order meanwhile is not turned away by it - and it never
+     * moves the stamp back. A copy of the order already in the persistence context keeps its old stamp until it is read
+     * again.
+     */
+    @Modifying
+    @Query("""
+            update OrderJpaEntity o set o.lastModifiedAt = :at
+            where o.id in :ids and (o.lastModifiedAt is null or o.lastModifiedAt < :at)
+            """)
+    int touch(@Param("ids") Collection<UUID> ids, @Param("at") java.time.Instant at);
 
     @Query("select new com.stockflow.order.api.OrderHoldState(o.id, o.status, o.holdReason, o.allowPartialShipment) "
             + "from OrderJpaEntity o where o.id in :ids")

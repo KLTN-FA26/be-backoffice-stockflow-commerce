@@ -16,7 +16,8 @@ class CatalogCustomizationWebMapper {
 
     CatalogCustomizationResponse toResponse(CatalogCustomizationService.Customization customization) {
         return new CatalogCustomizationResponse(customization.productId(), customization.kind().name(),
-                customization.templates().stream().map(CatalogCustomizationWebMapper::toTemplate).toList());
+                customization.templates().stream().map(CatalogCustomizationWebMapper::toTemplate).toList(),
+                customization.productTitle());
     }
 
     private static CatalogCustomizationResponse.Template toTemplate(CatalogCustomizationService.Template template) {
@@ -26,8 +27,8 @@ class CatalogCustomizationWebMapper {
                         .map(s -> new CatalogCustomizationResponse.Surface(s.printAreaCode(), s.meshName()))
                         .toList());
         return new CatalogCustomizationResponse.Template(config.templateId(), config.code(), config.name(),
-                config.sku(), config.minDpi(), config.colorMode(), config.allowedFileFormats(), config.maxFileSizeMb(),
-                config.maxColors(), config.allowedFontCodes(), toModel(config.model()),
+                config.sku(), config.minDpi(), config.printColor(), config.allowedFileFormats(), config.maxFileSizeMb(),
+                config.allowedFontCodes(), toModel(config.model()),
                 config.printAreas().stream().map(CatalogCustomizationWebMapper::toArea).toList(),
                 template.hasCartonSpec(), model3d);
     }
@@ -35,21 +36,21 @@ class CatalogCustomizationWebMapper {
     private static CatalogCustomizationResponse.Model toModel(ProductModel model) {
         return switch (model) {
             case CupModel cup -> new CatalogCustomizationResponse.Model(cup.kind(), cup.topDiameterMm(),
-                    cup.bottomDiameterMm(), cup.heightMm(), cup.rimMm(), cup.seamMm(), cup.bandTopOffsetMm(),
+                    cup.bottomDiameterMm(), cup.heightMm(), cup.rimMm(), cup.bandTopOffsetMm(),
                     cup.bandBottomOffsetMm(), null, null, null, null, cup.material());
             case BagModel bag -> new CatalogCustomizationResponse.Model(bag.kind(), null, null, bag.heightMm(), null,
-                    null, null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.handle(), bag.material());
+                    null, null, bag.widthMm(), bag.gussetMm(), bag.topFoldMm(), bag.bottomMarginMm(), bag.material());
         };
     }
 
     private static CatalogCustomizationResponse.Area toArea(PrintArea area) {
         CatalogCustomizationResponse.Shape shape = switch (area.shape()) {
-            case PrintAreaShape.Rect rect -> new CatalogCustomizationResponse.Shape(rect.type(), null, null, null, null);
+            case PrintAreaShape.Rect rect -> new CatalogCustomizationResponse.Shape(rect.type(), null, null, null);
             case PrintAreaShape.AnnularSector s -> new CatalogCustomizationResponse.Shape(s.type(), s.innerRadiusMm(),
-                    s.outerRadiusMm(), s.sweepRad(), s.seamMm());
+                    s.outerRadiusMm(), s.sweepRad());
         };
         return new CatalogCustomizationResponse.Area(area.code(), area.name(), area.xMm(), area.yMm(), area.widthMm(),
-                area.heightMm(), area.safeMarginMm(), area.bleedMm(), shape,
+                area.heightMm(), shape,
                 new CatalogCustomizationResponse.UvMapping(area.meshPart()));
     }
 }

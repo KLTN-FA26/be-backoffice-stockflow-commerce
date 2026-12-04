@@ -20,6 +20,10 @@ public final class PutawayTripRequests {
     public record Carton(@NotBlank @Size(max = 30) String lpn) {
     }
 
+    /** The bin chosen for a carton on its way (the web screen's per-carton choice, WF-05 redelivery). */
+    public record Assignment(@NotBlank @Size(max = 64) String locationCode) {
+    }
+
     /** At a stop: the bin scanned, then the carton put into it. */
     public record Placement(@NotBlank @Size(max = 64) String locationCode,
                             @NotBlank @Size(max = 30) String lpn) {

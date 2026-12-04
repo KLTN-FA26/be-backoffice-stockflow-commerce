@@ -50,6 +50,7 @@ public class CannedResponses {
     }
 
     private final ChatCallers callers;
+    private final ChatAccess access;
     private final CannedResponseRepository responses;
     private final ConversationRepository conversations;
     private final ContextResolver contexts;
@@ -57,10 +58,11 @@ public class CannedResponses {
     private final CustomerService customers;
     private final Clock clock;
 
-    public CannedResponses(ChatCallers callers, CannedResponseRepository responses,
+    public CannedResponses(ChatCallers callers, ChatAccess access, CannedResponseRepository responses,
                            ConversationRepository conversations, ContextResolver contexts, AgentDirectory agents,
                            CustomerService customers, Clock clock) {
         this.callers = callers;
+        this.access = access;
         this.responses = responses;
         this.conversations = conversations;
         this.contexts = contexts;
@@ -80,7 +82,7 @@ public class CannedResponses {
         Actor staff = callers.staff(user);
         boolean shared = Boolean.TRUE.equals(draft.shared());
         if (shared && !staff.supervisor()) {
-            throw new BusinessException(ErrorCode.FORBIDDEN, "A shared reply is the chat supervisor's to write");
+            throw new BusinessException(ErrorCode.FORBIDDEN, "A shared reply is the chat supervisor's to write").localized("refusal.chat.sharedReplySupervisor");
         }
         return View.of(responses.save(new CannedResponse(Identifiers.newId(), shared ? null : staff.userId(),
                 draft.title(), draft.body(), draft.shortcut(), draft.category(), null, 0)));
@@ -93,7 +95,7 @@ public class CannedResponses {
         found.requireChangeableBy(staff);
         if (draft.version() != null && draft.version() != found.version()) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "The saved reply changed since version "
-                    + draft.version());
+                    + draft.version()).localized("refusal.chat.savedReplyChanged");
         }
         return View.of(responses.save(found.revise(draft.title(), draft.body(), draft.shortcut(), draft.category())));
     }
@@ -106,12 +108,15 @@ public class CannedResponses {
         responses.save(found.archive(clock.instant()));
     }
 
-    /** What the saved reply would say in that conversation, for the agent to read before sending. */
+    /**
+     * What the saved reply would say in that conversation, for the agent to read before sending: the customer's name
+     * and documents filled in, so only for a conversation the caller reads ({@link ChatAccess}; 404 otherwise, as for
+     * none).
+     */
     @Transactional(readOnly = true)
     public Rendered preview(CurrentUser user, UUID id, UUID conversationId) {
         Actor staff = callers.staff(user);
-        Conversation c = conversations.findById(conversationId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.CHAT_CONVERSATION_NOT_FOUND));
+        Conversation c = access.requireReadable(user, conversationId);
         return new Rendered(id, c.id(), render(staff, id, c));
     }
 

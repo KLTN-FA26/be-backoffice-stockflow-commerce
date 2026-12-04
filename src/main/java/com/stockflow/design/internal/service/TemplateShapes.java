@@ -15,7 +15,7 @@ import java.util.function.Function;
 
 /**
  * A customization template in the shape of one template of the storefront's P2
- * ({@code GET /catalog/products/{slug}/customization}), plus {@code active}: what the studio reads to draw a design.
+ * ({@code GET /catalog/variants/{slug}/customization}), plus {@code active}: what the studio reads to draw a design.
  * One shape for the template as it is now and for the template frozen in an approved design's snapshot - the same JSON,
  * though the snapshot's column stores it in its own key order and spacing, and no checksum covers it - so an approved
  * design reopens exactly as it was approved (kltn-docs 12 B39, BR-08).
@@ -38,12 +38,9 @@ final class TemplateShapes {
         shape.put("name", config.name());
         shape.put("sku", config.sku());
         shape.put("minDpi", config.minDpi());
-        shape.put("colorMode", config.colorMode());
+        shape.put("printColor", config.printColor());
         shape.put("allowedFileFormats", config.allowedFileFormats());
         shape.put("maxFileSizeMb", config.maxFileSizeMb());
-        if (config.maxColors() != null) {
-            shape.put("maxColors", config.maxColors());
-        }
         if (config.allowedFontCodes() != null) {
             shape.put("allowedFontCodes", config.allowedFontCodes());
         }
@@ -87,6 +84,22 @@ final class TemplateShapes {
         return CanonicalJson.canonical(shape);
     }
 
+    /**
+     * {@code read} - what {@link #forReader} answered - with {@code designable} and {@code hasCartonSpec} added. Added
+     * on the way out, never by {@link #json}: they describe the variant now, so a snapshot freezing them would answer a
+     * question about the past.
+     */
+    @SuppressWarnings("unchecked")
+    static String withAvailability(String read, TemplateAvailability.Availability available) {
+        if (!(CanonicalJson.parse(read) instanceof Map<?, ?> parsed)) {
+            return read;
+        }
+        Map<String, Object> shape = new LinkedHashMap<>((Map<String, Object>) parsed);
+        shape.put("designable", available.designable());
+        shape.put("hasCartonSpec", available.hasCartonSpec());
+        return CanonicalJson.canonical(shape);
+    }
+
     private static Map<String, Object> surface(TemplateModel3d.Surface surface) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("printAreaCode", surface.printAreaCode());
@@ -103,7 +116,6 @@ final class TemplateShapes {
                 model.put("bottomDiameterMm", cup.bottomDiameterMm());
                 model.put("heightMm", cup.heightMm());
                 model.put("rimMm", cup.rimMm());
-                model.put("seamMm", cup.seamMm());
                 model.put("bandTopOffsetMm", cup.bandTopOffsetMm());
                 model.put("bandBottomOffsetMm", cup.bandBottomOffsetMm());
                 model.put("material", cup.material());
@@ -114,7 +126,7 @@ final class TemplateShapes {
                 model.put("gussetMm", bag.gussetMm());
                 model.put("heightMm", bag.heightMm());
                 model.put("topFoldMm", bag.topFoldMm());
-                model.put("handle", bag.handle());
+                model.put("bottomMarginMm", bag.bottomMarginMm());
                 model.put("material", bag.material());
             }
         }
@@ -130,7 +142,6 @@ final class TemplateShapes {
                 shape.put("innerRadiusMm", sector.innerRadiusMm());
                 shape.put("outerRadiusMm", sector.outerRadiusMm());
                 shape.put("sweepRad", sector.sweepRad());
-                shape.put("seamMm", sector.seamMm());
             }
         }
         Map<String, Object> map = new LinkedHashMap<>();
@@ -140,8 +151,6 @@ final class TemplateShapes {
         map.put("yMm", area.yMm());
         map.put("widthMm", area.widthMm());
         map.put("heightMm", area.heightMm());
-        map.put("safeMarginMm", area.safeMarginMm());
-        map.put("bleedMm", area.bleedMm());
         map.put("shape", shape);
         map.put("uvMapping", Map.of("meshPart", area.meshPart()));
         return map;

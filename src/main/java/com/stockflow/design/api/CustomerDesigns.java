@@ -15,6 +15,18 @@ public interface CustomerDesigns {
 
     Optional<CustomerDesign> project(UUID projectId);
 
+    /**
+     * Each of {@code projectIds}' projects, by id, in one statement: a page of quotes names its projects without a read
+     * per row (flow audit 2026-12-03 §2.3). An unknown id is not a key.
+     */
+    java.util.Map<UUID, CustomerDesign> projects(java.util.Collection<UUID> projectIds);
+
     /** The customer's designs, the most recently changed first, at most {@code limit}. */
     List<CustomerDesign> recentDesigns(UUID customerId, int limit);
+
+    /**
+     * The customer's design projects whose name contains {@code q} (case ignored; all for a blank one), the most
+     * recently changed first, at most {@code limit}: the chat's "attach a document" picker (CHAT-HOP-DONG D12.6).
+     */
+    List<CustomerDesign> recentProjects(UUID customerId, String q, int limit);
 }

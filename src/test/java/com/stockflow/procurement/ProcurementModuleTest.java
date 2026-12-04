@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Boots <b>only</b> the procurement module and the modules it declares in {@code package-info.java} (product, inventory, warehouse, notification, identity; order for receiving against production orders, 4A-5; fulfillment and order for return receipts, 4D-2).
+ * Boots <b>only</b> the procurement module and the modules it declares in {@code package-info.java} (product, inventory, warehouse, notification, identity; order for receiving against production orders, 4A-5; fulfillment and order for return receipts, 4D-2; customer for the return voucher's customer name).
  *
  * <p>The point is the boundary: if procurement gains a dependency its {@code package-info.java} does not declare, this
  * context cannot start and the build says so, instead of an import nobody noticed in review. Fix the declaration
@@ -33,6 +33,9 @@ class ProcurementModuleTest {
     // notification (booted here) asks the order module for production orders; order is not booted.
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.ProductionOrderDirectory productionOrderDirectoryMock;
+    /** Implemented by order (sales-owner plan): who on Sales' side hears about a customer. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.notification.api.SalesAudiences salesAudiencesMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
@@ -55,18 +58,36 @@ class ProcurementModuleTest {
     com.stockflow.notification.api.CustomerDirectory customerDirectory;
     // Order is booted for its production orders (4A-5); what order itself depends on is not: explicit ports only, the
     // slice must not boot more.
-    @org.springframework.test.context.bean.override.mockito.MockitoBean
-    com.stockflow.customer.api.CustomerService customerServiceMock;
-    @org.springframework.test.context.bean.override.mockito.MockitoBean
-    com.stockflow.customer.api.CustomerLegalProfiles customerLegalProfilesMock;
-    @org.springframework.test.context.bean.override.mockito.MockitoBean
-    com.stockflow.customer.api.CustomerPaymentSchedules customerPaymentSchedulesMock;
+    // customer is booted (the return voucher names the customer, business documents): its api is the real one.
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.catalog.api.CatalogService catalogServiceMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.design.api.DesignService designServiceMock;
+    // order draws quotes from design quote requests (FE request, decision 2); design is not booted here.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean com.stockflow.design.api.QuoteRequests quoteRequestsMock;
+    // QuoteService reads the designs of a quote's project (flow audit 2026-12-03 §2); design is not booted here.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.design.api.CustomerDesigns customerDesignsMock;
+    // R5-3: order names each line's design through design :: api, and reads a contract's installment due days
+    // through payment :: api; neither module is booted here.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.design.api.SkuDesigns skuDesignsMock;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.CustomerInstallments customerInstallmentsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.PaymentService paymentServiceMock;
+    // Redelivery spec PR 2: order opens the redelivery fee item through payment :: api (OrderServiceImpl setter).
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.RedeliveryFees redeliveryFeesMock;
+    /** The contract liquidation reads payment's books for the order's papers (business documents). */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.ContractLedger contractLedgerMock;
+    /** Role screens wave 2 (BS1): order's delivery schedule asks payment which installments hold a batch back. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.HandoverBlocks handoverBlocksMock;
+    /** Role screens wave 2 (AC3): an address change after signing opens its surcharge's fee item in payment. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.AddressChangeFees addressChangeFeesMock;
     /** Order's port for the customer's word in their conversation (a delivery window moved on it), chat's to answer. */
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.order.api.ConsentMessages consentMessagesMock;

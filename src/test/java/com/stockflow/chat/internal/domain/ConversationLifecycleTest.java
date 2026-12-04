@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The conversation's lifecycle, kltn-docs 16 §5, without a container: the move table (every one of the 121 pairs),
  * each allowed move reached through the aggregate's own methods by the side that makes it, and the refusals - wrong
  * move, wrong person, the reopen window, internal notes. {@code tools/db/qa/97_chat.sql} sweeps the same 110 moves
- * against the database's trigger.
+ * against the database's trigger, unflagged; {@code 99_chat_sales_owner.sql} the six flagged moves back to the queue.
  */
 class ConversationLifecycleTest {
 
@@ -37,25 +37,32 @@ class ConversationLifecycleTest {
     private static final Actor OTHER_AGENT = Actor.agent(Identifiers.newId(), false);
     private static final Actor SUPERVISOR = Actor.agent(Identifiers.newId(), true);
 
-    /** 16 §5, written out once more by hand: the test must not read the table it checks. */
+    /**
+     * 16 §5, written out once more by hand: the test must not read the table it checks. Since 2026-11-28 (sales-owner
+     * plan BR-S08, 16 BR-14) every open state with an agent goes back to QUEUED when the agent's account stops working.
+     */
     private static final Map<ConversationStatus, Set<ConversationStatus>> ALLOWED = Map.ofEntries(
             Map.entry(ConversationStatus.NEW, EnumSet.of(ConversationStatus.QUEUED, ConversationStatus.ASSIGNED)),
             Map.entry(ConversationStatus.QUEUED, EnumSet.of(ConversationStatus.ASSIGNED)),
-            Map.entry(ConversationStatus.ASSIGNED, EnumSet.of(ConversationStatus.ACTIVE)),
+            Map.entry(ConversationStatus.ASSIGNED, EnumSet.of(ConversationStatus.ACTIVE, ConversationStatus.QUEUED)),
             Map.entry(ConversationStatus.ACTIVE, EnumSet.of(ConversationStatus.WAITING_ON_CUSTOMER,
-                    ConversationStatus.WAITING_ON_INTERNAL, ConversationStatus.ESCALATED, ConversationStatus.RESOLVED)),
+                    ConversationStatus.WAITING_ON_INTERNAL, ConversationStatus.ESCALATED, ConversationStatus.RESOLVED,
+                    ConversationStatus.QUEUED)),
             Map.entry(ConversationStatus.WAITING_ON_CUSTOMER, EnumSet.of(ConversationStatus.ACTIVE,
-                    ConversationStatus.AUTO_CLOSED)),
-            Map.entry(ConversationStatus.WAITING_ON_INTERNAL, EnumSet.of(ConversationStatus.ACTIVE)),
-            Map.entry(ConversationStatus.ESCALATED, EnumSet.of(ConversationStatus.ACTIVE, ConversationStatus.RESOLVED)),
+                    ConversationStatus.AUTO_CLOSED, ConversationStatus.QUEUED)),
+            Map.entry(ConversationStatus.WAITING_ON_INTERNAL, EnumSet.of(ConversationStatus.ACTIVE,
+                    ConversationStatus.QUEUED)),
+            Map.entry(ConversationStatus.ESCALATED, EnumSet.of(ConversationStatus.ACTIVE, ConversationStatus.RESOLVED,
+                    ConversationStatus.QUEUED)),
             Map.entry(ConversationStatus.RESOLVED, EnumSet.of(ConversationStatus.REOPENED, ConversationStatus.CLOSED)),
-            Map.entry(ConversationStatus.REOPENED, EnumSet.of(ConversationStatus.ACTIVE)),
+            Map.entry(ConversationStatus.REOPENED, EnumSet.of(ConversationStatus.ACTIVE, ConversationStatus.QUEUED)),
             Map.entry(ConversationStatus.AUTO_CLOSED, EnumSet.of(ConversationStatus.REOPENED,
                     ConversationStatus.CLOSED)),
             Map.entry(ConversationStatus.CLOSED, EnumSet.noneOf(ConversationStatus.class)));
 
     @Test
-    @DisplayName("the move table is 16 §5: 18 moves allowed, the other 103 pairs (the 11 stays included) refused")
+    @DisplayName("the move table is 16 §5: 24 moves allowed (BR-S08's six back to the queue included), the other 97 "
+            + "pairs (the 11 stays included) refused")
     void theMoveTableIsTheSpecification() {
         int allowed = 0;
         List<String> wrong = new ArrayList<>();
@@ -70,7 +77,7 @@ class ConversationLifecycleTest {
             assertThat(from.next()).as(from + " next()").isEqualTo(ALLOWED.get(from));
         }
         assertThat(wrong).isEmpty();
-        assertThat(allowed).isEqualTo(18);
+        assertThat(allowed).isEqualTo(24);
         assertThat(ConversationStatus.values()).hasSize(11);
     }
 
@@ -91,13 +98,14 @@ class ConversationLifecycleTest {
         c.changeStatus(AGENT, ConversationStatus.WAITING_ON_CUSTOMER, null, T0, WINDOW);
         c.acceptCustomerMessage(PORTAL, T0);
         assertThat(c.status()).isEqualTo(ConversationStatus.ACTIVE);
-        // ACTIVE -> WAITING_ON_INTERNAL -> ACTIVE
-        c.changeStatus(AGENT, ConversationStatus.WAITING_ON_INTERNAL, "Hoi ke toan", T0, WINDOW);
+        // ACTIVE -> WAITING_ON_INTERNAL (an internal question is open, CHAT-HOP-DONG D4) -> ACTIVE
+        c.changeStatus(AGENT, ConversationStatus.WAITING_ON_INTERNAL, "Hoi ke toan", null, T0, WINDOW, true);
         c.changeStatus(AGENT, ConversationStatus.ACTIVE, null, T0, WINDOW);
-        // ACTIVE -> ESCALATED -> ACTIVE (supervisor) -> ESCALATED -> RESOLVED (supervisor)
-        c.changeStatus(AGENT, ConversationStatus.ESCALATED, "Giam gia vuot han muc", T0, WINDOW);
+        // ACTIVE -> ESCALATED (to a named supervisor, D6) -> ACTIVE (supervisor) -> ESCALATED -> RESOLVED (supervisor)
+        c.changeStatus(AGENT, ConversationStatus.ESCALATED, "Giam gia vuot han muc", SUPERVISOR.userId(), T0, WINDOW,
+                false);
         c.changeStatus(SUPERVISOR, ConversationStatus.ACTIVE, null, T0, WINDOW);
-        c.changeStatus(AGENT, ConversationStatus.ESCALATED, "Boi thuong", T0, WINDOW);
+        c.changeStatus(AGENT, ConversationStatus.ESCALATED, "Boi thuong", SUPERVISOR.userId(), T0, WINDOW, false);
         c.changeStatus(SUPERVISOR, ConversationStatus.RESOLVED, null, T0, WINDOW);
         assertThat(c.status()).isEqualTo(ConversationStatus.RESOLVED);
         assertThat(c.reopenUntil()).isEqualTo(T0.plus(WINDOW));
@@ -148,7 +156,7 @@ class ConversationLifecycleTest {
         assertThatThrownBy(() -> queued.changeStatus(SUPERVISOR, ConversationStatus.RESOLVED, null, T0, WINDOW))
                 .extracting("errorCode").isEqualTo(ErrorCode.CHAT_TRANSITION_NOT_ALLOWED);
         Conversation waiting = active();
-        waiting.changeStatus(AGENT, ConversationStatus.WAITING_ON_INTERNAL, null, T0, WINDOW);
+        waiting.changeStatus(AGENT, ConversationStatus.WAITING_ON_INTERNAL, null, null, T0, WINDOW, true);
         assertThatThrownBy(() -> waiting.changeStatus(AGENT, ConversationStatus.RESOLVED, null, T0, WINDOW))
                 .extracting("errorCode").isEqualTo(ErrorCode.CHAT_TRANSITION_NOT_ALLOWED);
         assertThatThrownBy(() -> waiting.autoClose(T0, WINDOW))
@@ -161,18 +169,24 @@ class ConversationLifecycleTest {
     }
 
     @Test
-    @DisplayName("only the agent in charge (or a supervisor) answers and moves it; only a supervisor takes an escalation on")
+    @DisplayName("only the agent in charge answers (a supervisor elsewhere takes it over first, D6.3); the agent or a "
+            + "supervisor moves it; only a supervisor takes an escalation on")
     void whoMayAct() {
         Conversation c = active();
         assertThatThrownBy(() -> c.acceptAgentMessage(OTHER_AGENT, T0)).extracting("errorCode")
                 .isEqualTo(ErrorCode.CHAT_NOT_ASSIGNEE);
         assertThatThrownBy(() -> c.changeStatus(OTHER_AGENT, ConversationStatus.RESOLVED, null, T0, WINDOW))
                 .extracting("errorCode").isEqualTo(ErrorCode.CHAT_NOT_ASSIGNEE);
-        assertThat(c.acceptAgentMessage(SUPERVISOR, T0)).isPositive();
+        // 16 BR-12 (O5): a supervisor on someone else's conversation, not escalated to them, takes it over first.
+        assertThatThrownBy(() -> c.acceptAgentMessage(SUPERVISOR, T0)).extracting("errorCode", "messageKey")
+                .containsExactly(ErrorCode.CHAT_NOT_ASSIGNEE, "refusal.chat.supervisorTakeOver");
         assertThat(c.acceptInternalNote(OTHER_AGENT, T0)).as("any staff member writes a note").isPositive();
-        assertThatThrownBy(() -> c.changeStatus(AGENT, ConversationStatus.ESCALATED, " ", T0, WINDOW))
-                .as("an escalation says why").extracting("errorCode").isEqualTo(ErrorCode.VALIDATION_FAILED);
-        c.changeStatus(AGENT, ConversationStatus.ESCALATED, "Ngoai tham quyen", T0, WINDOW);
+        assertThatThrownBy(() -> c.changeStatus(AGENT, ConversationStatus.ESCALATED, " ", SUPERVISOR.userId(), T0,
+                WINDOW, false)).as("an escalation says why").extracting("errorCode")
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        c.changeStatus(AGENT, ConversationStatus.ESCALATED, "Ngoai tham quyen", SUPERVISOR.userId(), T0, WINDOW,
+                false);
+        assertThat(c.acceptAgentMessage(SUPERVISOR, T0)).as("the supervisor it was escalated to answers").isPositive();
         assertThatThrownBy(() -> c.changeStatus(AGENT, ConversationStatus.ACTIVE, null, T0, WINDOW))
                 .extracting("errorCode").isEqualTo(ErrorCode.CHAT_NOT_ASSIGNEE);
         assertThatThrownBy(() -> c.claim(OTHER_AGENT, T0)).extracting("errorCode")
@@ -250,6 +264,64 @@ class ConversationLifecycleTest {
         assertThat(text.body()).isEqualTo("Xin chao");
         assertThat(text.sameText("Xin chao ")).isTrue();
         assertThat(text.visibleTo(Audience.CUSTOMER)).isTrue();
+    }
+
+    @ParameterizedTest(name = "a {0} conversation closes by a merge")
+    @EnumSource(ConversationStatus.class)
+    @DisplayName("CHAT-HOP-DONG D7: the merge closes every state that has not ended, never an ended one; it stays out "
+            + "of the table the database also states (check_conversation_lifecycle)")
+    void theMergeMove(ConversationStatus state) {
+        assertThat(state.closesByMerge()).isEqualTo(!state.isEnded());
+        assertThat(state.next()).as("the merge is a move of its own, like the requeue").doesNotContain(
+                state.isEnded() ? ConversationStatus.NEW : ConversationStatus.CLOSED);
+        Conversation target = active();
+        Conversation source = in(state);
+        if (state.closesByMerge()) {
+            source.mergeInto(SUPERVISOR, target, "{}", T0);
+            assertThat(source.status()).isEqualTo(ConversationStatus.CLOSED);
+            assertThat(source.mergedIntoId()).isEqualTo(target.id());
+        } else {
+            assertThatThrownBy(() -> source.mergeInto(SUPERVISOR, target, "{}", T0)).extracting("errorCode")
+                    .isEqualTo(ErrorCode.CHAT_MERGE_NOT_ALLOWED);
+        }
+    }
+
+    /** A conversation of {@link #CUSTOMER} in {@code state}, reached by the aggregate's own moves. */
+    private static Conversation in(ConversationStatus state) {
+        Conversation c = opened();
+        switch (state) {
+            case NEW -> { }
+            case QUEUED -> c.route(null, T0);
+            case ASSIGNED -> c.route(AGENT.userId(), T0);
+            default -> {
+                c.route(AGENT.userId(), T0);
+                c.acceptAgentMessage(AGENT, T0);
+                switch (state) {
+                    case WAITING_ON_CUSTOMER, WAITING_ON_INTERNAL ->
+                            c.changeStatus(AGENT, state, null, null, T0, WINDOW, true);
+                    case ESCALATED -> c.changeStatus(AGENT, state, "Vuot han muc", SUPERVISOR.userId(), T0, WINDOW,
+                            false);
+                    case RESOLVED, REOPENED, AUTO_CLOSED, CLOSED -> {
+                        c.changeStatus(AGENT, ConversationStatus.RESOLVED, null, T0, WINDOW);
+                        if (state == ConversationStatus.REOPENED) {
+                            c.acceptCustomerMessage(PORTAL, T0.plusSeconds(1));
+                        } else if (state == ConversationStatus.CLOSED) {
+                            c.close(T0.plus(WINDOW).plusSeconds(1));
+                        } else if (state == ConversationStatus.AUTO_CLOSED) {
+                            Conversation waiting = opened();
+                            waiting.route(AGENT.userId(), T0);
+                            waiting.acceptAgentMessage(AGENT, T0);
+                            waiting.changeStatus(AGENT, ConversationStatus.WAITING_ON_CUSTOMER, null, T0, WINDOW);
+                            waiting.autoClose(T0, WINDOW);
+                            return waiting;
+                        }
+                    }
+                    default -> { }
+                }
+            }
+        }
+        assertThat(c.status()).isEqualTo(state);
+        return c;
     }
 
     private static Conversation opened() {

@@ -22,16 +22,65 @@ public interface ConversationRepository extends AggregateRepository<Conversation
 
     /**
      * The customer's newest conversation about {@code ref} that has not ended (16 §4.1: reuse an open one); with a null
-     * {@code ref}, the newest open one about nothing in particular.
+     * {@code ref}, the newest open <i>general</i> one (CHAT-HOP-DONG D3: opened about no document, whatever was
+     * attached to it since - F2).
      */
     Optional<Conversation> findOpenAbout(UUID customerId, ContextRef ref);
 
-    /** The customer's conversations, any status, the most recently active first; only those about {@code about}. */
-    Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, int page, int size);
+    /**
+     * The customer's one conversation of {@code projectId} that has not ended, or with null their general one (design
+     * §7.0; {@code uk_conversation_open_project}, {@code uk_conversation_open_general} keep it one). Looked up under
+     * {@link #lockOpening}, so two writers that find none do not both open one.
+     */
+    Optional<Conversation> findOpenOfProject(UUID customerId, UUID projectId);
 
     /**
-     * The staff's queue: the overdue first (a late first answer or a late resolution, BR-09), then the most recently
-     * active.
+     * Serialises opening a conversation of {@code customerId} until this transaction ends (CHAT-HOP-DONG D2): a
+     * transaction-scoped advisory lock {@code chat-open:<customerId>}, taken before the open ones are looked up and
+     * counted, so two opens at once neither both pass the cap nor both open a general conversation. Taken before any
+     * conversation row lock ({@code chat/package-info.java}).
+     */
+    void lockOpening(UUID customerId);
+
+    /**
+     * The scope tabs' counts of {@code reader}'s inbox (D12.7), in the read scope, as each tab's list counts them -
+     * open conversations, the reader's snoozed ones left out but in {@code snoozed}: one statement.
+     */
+    InboxCounts inboxCounts(ReadScope scope, UUID reader, Instant now);
+
+    /** {@link #inboxCounts}. */
+    record InboxCounts(long mine, long mineWaitingOnSales, long queue, long overdue, long mentions, long snoozed,
+                       long escalatedToMe) {
+    }
+
+    /** The conversations merged into {@code targetId} (D7), the oldest merge first. */
+    List<Conversation> mergedInto(UUID targetId);
+
+    /** Conversations whose agent's reminder is due by {@code now} (D8), at most {@code limit}. */
+    List<UUID> snoozeDue(Instant now, int limit);
+
+    /**
+     * The customer's conversations, any status, the most recently active first; only those about {@code about}, and
+     * only those {@code scope} lets the reader see (the customer's own side reads its own with {@link ReadScope#all}:
+     * the customer id is its scope).
+     */
+    Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, ReadScope scope, int page, int size);
+
+    /**
+     * {@link #ofCustomer(UUID, ContextRef, ReadScope, int, int)}, only the conversations of {@code projectId} when it
+     * is given, and with {@code generalFirst} the open general conversation ahead of the rest (the customer's list,
+     * design §7.0: "Trao đổi chung" always on top, then the projects by their latest activity).
+     */
+    Slice<Conversation> ofCustomer(UUID customerId, ContextRef about, UUID projectId, ReadScope scope,
+                                   boolean generalFirst, int page, int size);
+
+    /** The conversations of {@code ids} that exist, in no particular order; one statement however many. */
+    List<Conversation> findAllById(Collection<UUID> ids);
+
+    /**
+     * The staff's queue: first those put back because their agent's account stopped working (BR-S08), then the overdue
+     * (a late first answer or a late resolution, BR-09), then the most recently active; only what the filter's read
+     * scope lets the reader see.
      */
     Slice<Conversation> inbox(InboxFilter filter, Instant now, int page, int size);
 
@@ -56,11 +105,29 @@ public interface ConversationRepository extends AggregateRepository<Conversation
     /** The customer's most recently active conversation that has not ended, about anything. */
     Optional<Conversation> newestOpenOf(UUID customerId);
 
+    /** The customer's conversations that have not ended, in id order (the order they are locked in). */
+    List<UUID> openOf(UUID customerId);
+
+    /** The conversations that have not ended and are {@code agentId}'s, in id order (the order they are locked in). */
+    List<UUID> openAssignedTo(UUID agentId);
+
     /**
-     * The agents who looked after the customer, the most recent first, at most {@code limit}, leaving out
-     * {@code except} (16 §4.1 step 2.2: "Sale đã chăm sóc khách gần nhất").
+     * Per agent with a conversation that has not ended: how many, and how many of them are overdue (BR-09, the queue's
+     * own predicate). One grouped statement.
      */
-    List<UUID> recentAgentsOf(UUID customerId, UUID except, int limit);
+    List<AgentLoad> openLoad(Instant now);
+
+    /** One agent's open conversations (the managers' assignment board, sales-owner plan §10.4). */
+    record AgentLoad(UUID agentId, long open, long overdue) {
+    }
+
+    /**
+     * Records that the chat applied the owner change of {@code customerId} made at {@code changedAt} (BR-S06), unless
+     * it did already.
+     *
+     * @return true the first time; false when that change was applied before (a redelivered event)
+     */
+    boolean recordOwnerChangeApplied(UUID customerId, Instant changedAt, UUID toUserId, Instant now);
 
     /** Conversations whose first answer is late and whose supervisors were not told yet (BR-09), at most {@code limit}. */
     List<UUID> firstResponseOverdueUnalerted(Instant now, int limit);
@@ -79,7 +146,8 @@ public interface ConversationRepository extends AggregateRepository<Conversation
 
     /**
      * The facts the supervisor's report counts (BR-09: first response, resolution, CSAT), of the conversations opened
-     * in {@code [from, to)}, of one agent or all, at most {@code limit}.
+     * in {@code [from, to)}, of one agent or all, at most {@code limit}. A merged conversation is left out (D7): its
+     * customer's question lives on in the one it went into, and counting the duplicate would show it never answered.
      */
     List<ConversationFacts> openedBetween(Instant from, Instant to, UUID agentId, int limit);
 

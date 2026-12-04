@@ -23,9 +23,12 @@ import java.util.stream.Collectors;
 
 /**
  * The staff's search over what was said (kltn-docs 16 §4.6 step 19: the history is the record - "đã hứa giảm giá qua
- * chat" is settled by reading it): every message the staff may see, internal notes included, deleted ones never.
- * Full-text with accents ignored ({@code unaccent}), so "bao gia" finds "báo giá", plus a substring match for a word
- * typed in part. A customer has no search: they scroll their own conversations.
+ * chat" is settled by reading it): every message the staff may see, internal notes included, deleted ones never, in the
+ * conversations the caller may read ({@link ChatAccess#scopeOf}, role screens §C-C) - a search is a read, and would
+ * otherwise find another salesperson's notes by their words. Full-text with accents ignored ({@code unaccent}), so
+ * "bao gia" finds "báo giá", plus a substring match for a word typed in part. A customer has no search: they scroll
+ * their own conversations. A page is a fixed number of statements: the messages, their conversations in one read,
+ * the customers' names in one call.
  */
 @Service
 @Transactional(readOnly = true)
@@ -40,15 +43,18 @@ public class ChatSearch {
     }
 
     private final ChatCallers callers;
+    private final ChatAccess access;
     private final ChatMessageRepository messages;
     private final ConversationRepository conversations;
     private final ChatViews views;
     private final CustomerService customers;
     private final ChatProperties properties;
 
-    public ChatSearch(ChatCallers callers, ChatMessageRepository messages, ConversationRepository conversations,
-                      ChatViews views, CustomerService customers, ChatProperties properties) {
+    public ChatSearch(ChatCallers callers, ChatAccess access, ChatMessageRepository messages,
+                      ConversationRepository conversations, ChatViews views, CustomerService customers,
+                      ChatProperties properties) {
         this.callers = callers;
+        this.access = access;
         this.messages = messages;
         this.conversations = conversations;
         this.views = views;
@@ -61,13 +67,14 @@ public class ChatSearch {
         callers.staff(user);
         String q = query == null ? "" : query.strip();
         if (q.length() < MIN_QUERY || q.length() > 200) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Search for 2 to 200 characters");
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Search for 2 to 200 characters").localized("refusal.chat.searchLength");
         }
         int pageSize = properties.pageSize(size, 20);
         int index = Math.max(0, page);
-        Slice<ChatMessage> found = messages.search(q, Audience.STAFF, customerId, conversationId, index, pageSize);
+        Slice<ChatMessage> found = messages.search(q, Audience.STAFF, customerId, conversationId,
+                access.scopeOf(user), index, pageSize);
         List<UUID> ids = found.items().stream().map(ChatMessage::conversationId).distinct().toList();
-        Map<UUID, Conversation> byId = ids.stream().map(conversations::findById).flatMap(java.util.Optional::stream)
+        Map<UUID, Conversation> byId = conversations.findAllById(ids).stream()
                 .collect(Collectors.toMap(Conversation::id, Function.identity()));
         Map<UUID, String> names = customers.fullNames(byId.values().stream().map(Conversation::customerId)
                 .collect(Collectors.toSet()));

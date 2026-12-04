@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -34,6 +35,12 @@ public interface DeliveryBatchRecords {
 
     List<Hold> holdsOf(UUID orderId);
 
+    /**
+     * {@link #holdsOf} of several orders in one statement, by order; an order without a hold is absent. For a read of
+     * many orders' schedules (role screens G-1, review T-2), whose cost must not grow with the orders.
+     */
+    Map<UUID, List<Hold>> holdsOfOrders(Collection<UUID> orderIds);
+
     /** The holds were taken for {@code batchId}'s cartons of {@code orderLineId}. */
     void recordHolds(UUID orderId, UUID batchId, UUID orderLineId, Collection<UUID> reservationIds);
 
@@ -43,16 +50,41 @@ public interface DeliveryBatchRecords {
      */
     void carry(UUID replaced, Collection<UUID> replacements);
 
+    /**
+     * The hold no longer stands for its batch: its carton was removed from the order at the check station (08 §4.2
+     * step 4), so the batch lacks it again.
+     *
+     * @return whether the hold stood for a batch of the order
+     */
+    boolean forget(UUID orderId, UUID reservationId);
+
     /** In schedule order. */
     List<Release> releasesOf(UUID orderId);
 
+    /** {@link #releasesOf} of several orders in one statement, by order, each in schedule order. */
+    Map<UUID, List<Release>> releasesOfOrders(Collection<UUID> orderIds);
+
     void recordRelease(UUID orderId, Release release);
+
+    /**
+     * The batch each PARTIALLY_FULFILLED order of {@code warehouseId} (any when null) was last released for - the
+     * batch its next pick task is opened for, if it has none yet (07 BR-07). One row per order; a released batch
+     * is picked once its task exists, which only fulfillment knows.
+     */
+    List<com.stockflow.order.api.ReleasedBatchOfOrder> lastReleasePerPartiallyFulfilled(UUID warehouseId);
 
     /** Oldest first. */
     List<WindowChange> windowChangesOf(UUID orderId);
 
+    /** {@link #windowChangesOf} of several orders in one statement, by order, each oldest first. */
+    Map<UUID, List<WindowChange>> windowChangesOfOrders(Collection<UUID> orderIds);
+
     /** A delivery window: its first and last day. */
     record Window(LocalDate start, LocalDate end) {
+    }
+
+    /** A delivery batch's number in its order's schedule and its window in force, as a list shows them beside it. */
+    record BatchWindow(int seq, LocalDate windowStart, LocalDate windowEnd) {
     }
 
     /**
@@ -61,8 +93,13 @@ public interface DeliveryBatchRecords {
      * (BR-26), the coverage shown to Sales.
      */
     default Window windowInForce(UUID orderId, DeliveryBatch batch) {
+        return windowInForce(windowChangesOf(orderId), batch);
+    }
+
+    /** {@link #windowInForce(UUID, DeliveryBatch)} from the order's window changes already read, oldest first. */
+    static Window windowInForce(List<WindowChange> changesOfOrder, DeliveryBatch batch) {
         WindowChange latest = null;
-        for (WindowChange change : windowChangesOf(orderId)) {
+        for (WindowChange change : changesOfOrder) {
             if (change.batchId().equals(batch.id())) {
                 latest = change;
             }

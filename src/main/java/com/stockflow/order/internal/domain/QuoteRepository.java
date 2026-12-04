@@ -19,6 +19,9 @@ public interface QuoteRepository {
 
     Optional<Quote> findByRequestId(UUID requestId);
 
+    /** The quotes of {@code ids} with their lines and fee lines, in a fixed number of statements; unknown ids absent. */
+    List<Quote> findAllById(java.util.Collection<UUID> ids);
+
     /**
      * Serialises creators of the same request id for the rest of the transaction, so a retried
      * "create" finds the first one's quote instead of racing it into the unique index.
@@ -40,4 +43,13 @@ public interface QuoteRepository {
 
     /** {@code QT-yyyyMMdd-nnnn} from {@code platform.document_sequence}, in the caller's transaction. */
     String nextNumber(LocalDate day);
+
+    /**
+     * Flow audit 2026-12-03 §6.5: the supplementary quote of the order still open (DRAFT, SENT, CHANGES_REQUESTED, or
+     * ACCEPTED inside the transaction applying it), if any; {@code uk_quote_supplement_live} keeps it to one.
+     */
+    Optional<UUID> liveSupplementOf(UUID orderId);
+
+    /** §6.3: n of the next {@code -BSn} of the base quote. Read under the order's lock, which every opening takes. */
+    int nextSupplementNumber(UUID baseQuoteId);
 }

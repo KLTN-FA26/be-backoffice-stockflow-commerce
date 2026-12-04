@@ -5,11 +5,7 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.SortWhitelist;
-import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.common.storage.FileTransfers;
-import com.stockflow.order.internal.domain.Order;
-import com.stockflow.order.internal.domain.OrderId;
-import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.order.internal.domain.ReturnEvidence;
 import com.stockflow.order.internal.domain.ReturnReason;
 import com.stockflow.order.internal.domain.ReturnRequest;
@@ -18,7 +14,6 @@ import com.stockflow.order.internal.domain.ReturnResolution;
 import com.stockflow.order.internal.domain.ReturnStatus;
 import com.stockflow.order.internal.domain.ReturnTransition;
 import com.stockflow.order.internal.repository.ReturnRequestSearch;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,7 +32,7 @@ import java.util.UUID;
 public class ReturnRequestQueries {
 
     private static final SortWhitelist SORT = SortWhitelist.of("requestedAt", "status", "rmaNumber", "returnDeadline",
-            "closedAt").withDefault("requestedAt", Sort.Direction.DESC);
+            "closedAt").withDefaultUpdated();
 
     /** A photo link lives minutes, not days: anyone holding it can fetch the file until it expires. */
     private static final Duration LINK_LIFETIME = Duration.ofMinutes(5);
@@ -47,31 +42,64 @@ public class ReturnRequestQueries {
                        ReturnStatus status, ReturnReason reason, ReturnResolution requestedResolution, String channel,
                        Instant requestedAt, Instant returnDeadline, BigDecimal settlementAmount,
                        BigDecimal refundedAmount, BigDecimal offsetAmount, String currency,
-                       boolean vatAdjustmentRequired, Instant closedAt, long version) {
+                       boolean vatAdjustmentRequired, Instant closedAt, long version, UUID shipmentId,
+                       com.stockflow.order.internal.domain.ReturnRefusalReason refusalReason,
+                       boolean receiptOpenable, boolean receiptDraftOpen) {
+
+        /**
+         * How it ended (WF-05 Q-4), as {@link com.stockflow.order.internal.domain.ReturnRequest#outcome} says it: a
+         * list does not read the lines, and {@code vatAdjustmentRequired} is exactly "units were refunded" (BE-44).
+         */
+        public com.stockflow.order.internal.domain.ReturnRequest.Outcome outcome() {
+            return com.stockflow.order.internal.domain.ReturnRequest.outcomeOf(status, vatAdjustmentRequired,
+                    refusalReason);
+        }
     }
 
-    /** One return with its status history, oldest first. */
-    public record Detail(ReturnRequest request, List<ReturnTransition> history) {
+    /**
+     * One return with its status history, oldest first, and - for the back office - its cartons held for the customer
+     * (WF-05 Q-4), which a custody choice is about; empty for the customer's own view.
+     */
+    public record Detail(ReturnRequest request, List<ReturnTransition> history,
+                         List<com.stockflow.inventory.api.HeldCarton> custodyCartons) {
     }
 
     private final ReturnRequestRepository returns;
     private final ReturnRequestSearch search;
     private final FileTransfers files;
-    private final OrderRepository orders;
+    private final ReturnWarehouseScope warehouseScope;
+    private final com.stockflow.inventory.api.CartonReturns cartonReturns;
+    private com.stockflow.order.internal.domain.OrderRepository orders;
+    private com.stockflow.warehouse.api.WarehouseService warehouses;
 
     ReturnRequestQueries(ReturnRequestRepository returns, ReturnRequestSearch search, FileTransfers files,
-                         OrderRepository orders) {
+                         ReturnWarehouseScope warehouseScope, com.stockflow.inventory.api.CartonReturns cartonReturns) {
+        this.cartonReturns = cartonReturns;
         this.returns = returns;
         this.search = search;
         this.files = files;
-        this.orders = orders;
+        this.warehouseScope = warehouseScope;
     }
 
     /** Every customer's returns, for the back office; every filter null means any. */
     public PageResponse<Item> list(List<ReturnStatus> statuses, UUID customerId, UUID orderId, String text,
                                    Boolean vatAdjustment, int page, int size, String sort) {
+        return list(statuses, customerId, null, orderId, text, vatAdjustment, page, size, sort);
+    }
+
+    /**
+     * The same, of the customers {@code customerIds} only when it is not null (role screens Q-8: the customers the
+     * caller owns or covers today). Empty answers an empty page without a read: a caller who answers for no customer is
+     * never shown every return.
+     */
+    public PageResponse<Item> list(List<ReturnStatus> statuses, UUID customerId, java.util.Set<UUID> customerIds,
+                                   UUID orderId, String text, Boolean vatAdjustment, int page, int size, String sort) {
+        var pageable = Pages.of(page, size, SORT.parse(sort));
+        if (customerIds != null && customerIds.isEmpty()) {
+            return PageResponse.empty(page, size);
+        }
         return Pages.toResponse(search.search(new ReturnRequestSearch.Criteria(statuses, customerId, orderId, text,
-                vatAdjustment), Pages.of(page, size, SORT.parse(sort))).map(ReturnRequestQueries::toItem));
+                vatAdjustment, customerIds), pageable).map(ReturnRequestQueries::toItem));
     }
 
     /** One customer's own returns, newest first: the customer is the caller's profile, never a parameter. */
@@ -90,7 +118,33 @@ public class ReturnRequestQueries {
                 .filter(found -> ownCustomerId == null || found.belongsTo(ownCustomerId))
                 .orElseThrow(() -> notFound(returnId));
         requireStaffWarehouse(request, ownCustomerId);
-        return new Detail(request, returns.history(returnId));
+        return new Detail(request, returns.history(returnId),
+                ownCustomerId == null ? cartonReturns.heldFor(returnId) : List.of());
+    }
+
+    /**
+     * The warehouse the return's goods are sent back to (audit D2): its order's warehouse, where the return receipt is
+     * opened ({@code ReturnReceiptService}); empty when the order has none.
+     */
+    public java.util.Optional<com.stockflow.warehouse.api.WarehouseView> returnWarehouse(ReturnRequest request) {
+        if (orders == null || warehouses == null) {
+            return java.util.Optional.empty();
+        }
+        return orders.findById(new com.stockflow.order.internal.domain.OrderId(request.orderId()))
+                .map(com.stockflow.order.internal.domain.Order::warehouseId)
+                .flatMap(warehouses::findWarehouse);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void returnWarehouses(com.stockflow.order.internal.domain.OrderRepository orders,
+                          com.stockflow.warehouse.api.WarehouseService warehouses) {
+        this.orders = orders;
+        this.warehouses = warehouses;
+    }
+
+    /** The cartons of the return held for the customer or whose custody ended (WF-05 Q-4), by LPN. */
+    public List<com.stockflow.inventory.api.HeldCarton> custodyCartons(UUID returnId) {
+        return cartonReturns.heldFor(returnId);
     }
 
     /**
@@ -132,22 +186,17 @@ public class ReturnRequestQueries {
         return photo;
     }
 
-    /**
-     * BR-SEC-002 (review of #195, N10): staff limited to warehouses read the returns of orders their warehouses ship;
-     * the list filters the same way. A customer reads their own, which the filter above already settled.
-     */
+    /** BR-SEC-002: the one guard every staff path to a return asks ({@link ReturnWarehouseScope}, audit r3 RAD-2). */
     private void requireStaffWarehouse(ReturnRequest request, UUID ownCustomerId) {
-        if (ownCustomerId == null && WarehouseScope.restriction().isPresent()) {
-            WarehouseScope.requireWarehouse(orders.findById(new OrderId(request.orderId())).map(Order::warehouseId)
-                    .orElse(null));
-        }
+        warehouseScope.require(request.orderId(), ownCustomerId);
     }
 
     private static Item toItem(ReturnRequestSearch.ReturnRequestRow row) {
         return new Item(row.id(), row.rmaNumber(), row.orderId(), row.orderNumber(), row.customerId(), row.status(),
                 row.reason(), row.requestedResolution(), row.channel(), row.requestedAt(), row.returnDeadline(),
                 row.settlementAmount(), row.refundedAmount(), row.offsetAmount(), row.currency(),
-                row.vatAdjustmentRequired(), row.closedAt(), row.version());
+                row.vatAdjustmentRequired(), row.closedAt(), row.version(), row.shipmentId(), row.refusalReason(),
+                row.receiptOpenable(), row.receiptDraftOpen());
     }
 
     private static BusinessException notFound(UUID returnId) {

@@ -23,7 +23,12 @@ public record ManifestResponse(String loadCode, String status, String warehouseN
                            String deliveryAddress, int packageCount, BigDecimal weightKg, List<Parcel> packages) {
     }
 
+    /**
+     * @param loaded       scanned onto the vehicle: always false for a load handed over by documents (nobody scans)
+     * @param labelBarcode the code its label carries, {@code <label code>-V<version>}; null while it has no label
+     * @param sku          what the carton holds; null for a parcel that records no contents
+     */
     public record Parcel(String labelCode, BigDecimal weightKg, BigDecimal lengthCm, BigDecimal widthCm,
-                         BigDecimal heightCm, boolean loaded) {
+                         BigDecimal heightCm, boolean loaded, String labelBarcode, String lpn, String sku, int units) {
     }
 }

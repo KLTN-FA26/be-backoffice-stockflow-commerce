@@ -24,8 +24,18 @@ public interface LotTraces {
      * @param warehouse only lots that were in this warehouse, with their balances there
      * @param from      first business day (Asia/Ho_Chi_Minh) a lot must have moved on, inclusive; null for no limit
      * @param to        last business day, inclusive
+     * @param orderId   only lots an order was served from or held on: an allocation of its on a carton of the lot,
+     *                  or a ledger line naming it (a pick, a put-back) - inside the caller's warehouses; null for any.
+     *                  Read from this module's own rows: inventory may not ask the order module (role screens L-1)
      */
-    record Query(String sku, String lotNumber, UUID warehouse, LocalDate from, LocalDate to, int page, int size) { }
+    record Query(String sku, String lotNumber, UUID warehouse, LocalDate from, LocalDate to, UUID orderId, int page,
+                 int size) {
+
+        /** Without an order: the lots of every order. */
+        public Query(String sku, String lotNumber, UUID warehouse, LocalDate from, LocalDate to, int page, int size) {
+            this(sku, lotNumber, warehouse, from, to, null, page, size);
+        }
+    }
 
     /**
      * Lots matching the query, most recently received first.

@@ -17,7 +17,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
-/** The customer hears of the Sales Manager's decision on their design, in the app, once per decision. */
+/** The customer hears of the coordinator's decision on their design, in the app, once per decision. */
 class DesignDecisionNotificationListenerTest {
 
     private final Inbox inbox = mock(Inbox.class);
@@ -27,7 +27,7 @@ class DesignDecisionNotificationListenerTest {
     void theOwnerIsToldOfAnApprovalWithItsOwnSku() {
         UUID owner = UUID.randomUUID();
         var event = new DesignReviewed(UUID.randomUUID(), owner, "APPROVED", "CUP12-0312345678-01",
-                Instant.parse("2026-11-08T03:00:00Z"), null);
+                Instant.parse("2026-11-08T03:00:00Z"));
 
         listener.on(event);
 
@@ -35,6 +35,8 @@ class DesignDecisionNotificationListenerTest {
         verify(inbox).post(eq(List.of(owner)), message.capture());
         assertThat(message.getValue().title()).contains("CUP12-0312345678-01");
         assertThat(message.getValue().severity()).isEqualTo(InboxSeverity.INFO);
+        // the storefront's design page is /design/{id}; /designs/{id} has no route there (BE-R5-1)
+        assertThat(message.getValue().link()).isEqualTo("/design/" + event.designId());
         assertThat(message.getValue().dedupeKey())
                 .isEqualTo("design-decision:" + event.designId() + ":" + event.decidedAt().toEpochMilli());
     }
@@ -42,11 +44,11 @@ class DesignDecisionNotificationListenerTest {
     @Test
     void aReturnIsAWarningAndADesignWithoutOwnerTellsNobody() {
         var returned = DesignDecisionNotificationListener.message(new DesignReviewed(UUID.randomUUID(),
-                UUID.randomUUID(), "RETURNED", "CUP-12", Instant.now(), null));
+                UUID.randomUUID(), "RETURNED", "CUP-12", Instant.now()));
         assertThat(returned.severity()).isEqualTo(InboxSeverity.WARN);
         assertThat(returned.body()).contains("CUP-12");
 
-        listener.on(new DesignReviewed(UUID.randomUUID(), null, "RETURNED", "CUP-12", Instant.now(), null));
+        listener.on(new DesignReviewed(UUID.randomUUID(), null, "RETURNED", "CUP-12", Instant.now()));
         verify(inbox, never()).post(any(), any());
     }
 }

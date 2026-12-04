@@ -56,13 +56,27 @@ public interface OrderService {
     OrderSummary startPicking(UUID orderId, UUID by);
 
     /**
-     * Everything still to ship is packed: READY_TO_FULFILL (printed goods only), PICKING or PARTIALLY_FULFILLED →
-     * PACKED (kltn-docs 08, 17 §5). Also records that a package was completed (the cancellation rules read it).
+     * Everything still to ship is packed: READY_TO_FULFILL (printed goods only), PICKING or PARTIALLY_FULFILLED with
+     * nothing handed over yet → PACKED (kltn-docs 08, 17 §5). Once a part of the order was handed over - an earlier
+     * delivery batch, or the part a partial completion shipped - it stays PARTIALLY_FULFILLED until its last handover
+     * (17 §4.5; owner decision WF4-PF-NEXT, 2026-11-13). Also records that a package was completed (the cancellation
+     * rules read it).
      *
      * @throws com.stockflow.common.error.BusinessException {@code ORDER_CANCELLED}; {@code ORDER_INVALID_TRANSITION},
      *         also while the order is ON_HOLD
      */
     OrderSummary markPacked(UUID orderId, UUID by);
+
+    /**
+     * Part of what the order wants now is packed - the check station completed in part, the order allowing it (kltn-docs
+     * 08 §4.4 step 8; owner decision WF4-PF-STATUS, 2026-11-12): READY_TO_FULFILL / PICKING → PARTIALLY_FULFILLED at
+     * once; an order already PARTIALLY_FULFILLED stays so. Also records that a package was completed (the cancellation
+     * rules read it). Joins the caller's transaction and takes the order's row lock. Idempotent.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code ORDER_CANCELLED}; {@code ORDER_INVALID_TRANSITION},
+     *         also while the order is ON_HOLD
+     */
+    OrderSummary markPartlyPacked(UUID orderId, UUID by);
 
     /**
      * Everything handed to the carrier at once, no shipment recorded on the order: PACKED → SHIPPED (09 BR-03).
@@ -98,8 +112,9 @@ public interface OrderService {
     void recordGoodsLeft(UUID orderId, java.time.Instant at, java.util.List<ShipmentHandover.Line> inPlan);
 
     /**
-     * The partial-shipment check of {@link #recordGoodsLeft} alone, when a vehicle of a load plan starts loading: a
-     * plan that would leave part of an order that may not ship in parts is refused before anything is on board.
+     * The partial-shipment check of {@link #recordGoodsLeft} alone, when a vehicle of a load plan is handed over (before
+     * 04/12/2026: when it started loading): a plan that would leave part of an order that may not ship in parts is
+     * refused before anything leaves, and when shipments are taken off a booked vehicle.
      *
      * @throws com.stockflow.common.error.BusinessException {@code ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED},
      *         {@code ORDER_CANCELLED}, {@code NOT_FOUND}
@@ -124,8 +139,7 @@ public interface OrderService {
 
     /**
      * As {@link #recordShipmentDelivered(UUID, UUID, UUID)}, at the time the carrier gives (09 §4.5, E25: the delivery's
-     * own time, which an after-delivery instalment counts from). {@code by} is null when the carrier's webhook reported
-     * it.
+     * own time, which an after-delivery instalment counts from), as the warehouse manager typed it.
      */
     OrderSummary recordShipmentDelivered(UUID orderId, UUID shipmentId, java.time.Instant at, UUID by);
 
@@ -137,11 +151,23 @@ public interface OrderService {
     OrderSummary recordShipmentReturned(UUID orderId, UUID shipmentId, java.time.Instant at, UUID by);
 
     /**
+     * The real reason a shipment's delivery failed, corrected by the warehouse manager (kltn-docs 09 edge "hoàn hàng
+     * khi còn Handed Over ... Quản lý kho sửa lý do thất bại nếu biết lý do thật"): the shipment failed or came back,
+     * and its returned goods were not received yet - a delivery failure case keeps the reason it was opened with.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code SHIPMENT_FAILURE_REASON_LOCKED} once the case is
+     *         opened; {@code ORDER_SHIPMENT_INVALID_TRANSITION}; {@code VALIDATION_FAILED} (OTHER without a note)
+     */
+    OrderSummary correctShipmentFailureReason(UUID orderId, UUID shipmentId, DeliveryFailureReason reason,
+                                              String note);
+
+    /**
      * A delivery the carrier reported wrongly, corrected to a failure by the warehouse manager (09 §4.3 step 5, E17):
-     * the order follows, while it is not completed and the delivery billed nothing.
+     * the order follows, while it is not completed and the delivery billed nothing, and while no return request
+     * against the shipment is open or resolved.
      *
      * @throws com.stockflow.common.error.BusinessException {@code ORDER_DELIVERY_NOT_CORRECTABLE};
-     *         {@code ORDER_SHIPMENT_INVALID_TRANSITION}
+     *         {@code ORDER_DELIVERY_HAS_RETURN}; {@code ORDER_SHIPMENT_INVALID_TRANSITION}
      */
     OrderSummary correctShipmentToFailed(UUID orderId, UUID shipmentId, DeliveryFailureReason reason, String note,
                                          java.time.Instant at, UUID by);
@@ -164,7 +190,7 @@ public interface OrderService {
     /** The whole order came back (RTO through the returns receipt): DELIVERY_FAILED → RETURNED; without shipments. */
     OrderSummary recordReturnedToOrigin(UUID orderId, UUID by);
 
-    /** As {@link #recordDelivery(UUID, UUID)}, at the time the carrier gives ({@code by} null: its webhook, E25). */
+    /** As {@link #recordDelivery(UUID, UUID)}, at the time the carrier gave, as the warehouse manager typed it (E25). */
     OrderSummary recordDelivery(UUID orderId, java.time.Instant at, UUID by);
 
     /** As {@link #recordDeliveryFailure(UUID, DeliveryFailureReason, String, UUID)}, at {@code at}. */
@@ -194,7 +220,11 @@ public interface OrderService {
     /**
      * Close what is left of a partly fulfilled order (17 edge "short pick"): its units not shipped will not be
      * delivered; their stock holds are released, payment refunds money received above what the order is now worth
-     * ({@code OrderRemainderClosed}). Only from PARTIALLY_FULFILLED.
+     * ({@code OrderRemainderClosed}). Only from PARTIALLY_FULFILLED. Cartons checked and labelled for it and not handed
+     * over yet stay on the order and are delivered: only the units neither handed over nor labelled are closed, and only
+     * they come off the installments (owner decision WF4-CLOSE-REST, 2026-11-13; 17 §4.8 step 33). The order stays
+     * PARTIALLY_FULFILLED until the last of those cartons is handed over, then SHIPPED. Refused when nothing is left to
+     * close, and when nothing was handed over and nothing labelled waits.
      */
     default OrderSummary closeRemainder(UUID orderId, CancellationReasonCode reasonCode, String note, UUID by) {
         return closeRemainder(orderId, reasonCode, note, null, by);
@@ -232,11 +262,28 @@ public interface OrderService {
     void recordFirstLabel(UUID orderId);
 
     /**
+     * The first carton of the order was scanned onto a truck (LC-HUY / LC-SAUXEP): from now the order is not cancelled and
+     * its delivery address does not change. In the caller's transaction, under the order's row lock; idempotent. Not
+     * called any more (decision 04/12/2026): nobody scans a carton onto a truck, and the order locks when the first
+     * vehicle carrying it is handed over ({@link #recordGoodsLeft}). Kept until the scanning endpoints go.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code ORDER_CANCELLED}, {@code NOT_FOUND}
+     */
+    void recordLoadingStarted(UUID orderId);
+
+    /**
      * The order's status read under its row lock, in the caller's transaction: what fulfillment checks before it
      * carries on work for the order, so a cancellation cannot slip in between the check and the work (audit of #109).
      * Empty for an unknown order.
      */
     Optional<OrderStatus> lockedStatus(UUID orderId);
+
+    /**
+     * The warehouse the order ships from: the one it was released to, else the one Sales chose while it is CONFIRMED
+     * (kltn-docs 17 §4.2). Empty for an unknown order, or one whose shipping warehouse is not chosen yet - which a load
+     * estimate refuses (09 §4.0 step 1).
+     */
+    Optional<UUID> shippingWarehouseId(UUID orderId);
 
     /**
      * SCRUM-245/WBS 3.17.7. One customer's own order history, newest first, paginated. {@code
@@ -249,10 +296,23 @@ public interface OrderService {
     PageResponse<OrderSummary> list(ListOrdersQuery query);
 
     /**
+     * D50: which of these orders had a fee kept with their cancellation or a closure of the rest that the company
+     * bears ({@link CancellationFeeBearer#COMPANY}) - the accountant's "Phí do công ty chịu" badge on the list, read for
+     * a whole page in one query. Empty input gives an empty set.
+     */
+    java.util.Set<UUID> ordersWithFeeBorneByCompany(java.util.Collection<UUID> orderIds);
+
+    /**
      * Status history, oldest first. Orders placed before history was recorded start at the first
      * transition after that; an order with no recorded change returns an empty list.
      */
     java.util.List<OrderStatusChange> history(UUID orderId);
+
+    /**
+     * Every closure of the rest of the order, oldest first (WF4-CLOSE-HIST-SCHEMA): entries of the order's history that
+     * are not status changes - a closure that leaves the order's status where it was is one too.
+     */
+    java.util.List<RemainderClosure> remainderClosures(UUID orderId);
 
     /**
      * 4B-8 (kltn-docs 09 BR-18, 15 BR-08, 17 BR-29): the orders among {@code orderIds} whose goods may not leave at
@@ -285,8 +345,9 @@ public interface OrderService {
 
     /**
      * 4B-8 (kltn-docs 08 §4.4 step 8.3): the units of each order line a delivery batch carries - its cartons in pieces,
-     * as the signed schedule fixes them: what the carton check of that batch's task expects. Empty for a batch not of
-     * the order's contract.
+     * as the signed schedule fixes them: what the carton check of that batch's task expects. Once the rest of a line was
+     * closed (WF4-CLOSE-REST), no more than the line still has open beyond the other batches' shipments. Empty for a
+     * batch not of the order's contract.
      */
     java.util.Map<UUID, Integer> batchUnits(UUID orderId, UUID deliveryBatchId);
 
@@ -299,4 +360,22 @@ public interface OrderService {
      * start and at handover. Orders not found are left out.
      */
     java.util.Map<UUID, Integer> unitsDueTogether(java.util.Collection<UUID> orderIds);
+
+    /**
+     * WF-05 redelivery review M4 / round 2 N2 (owner decision 4; 17 §4.15 step 64 "phải lên cùng một xe"): of these
+     * orders, those whose returned goods ride with the batch in flight (WITH_NEXT_BATCH) - they leave with that batch,
+     * on a vehicle carrying it, never on a trip of their own. Read without locks, by dispatch and the load planner.
+     */
+    java.util.Set<UUID> leavingOnOneVehicle(java.util.Collection<UUID> orderIds);
+
+    /**
+     * WF-05 redelivery review round 3 R3-4, round 5 R5-1: the load plan carrying the order's batch finished (DISPATCHED,
+     * whatever took it there) without the returned goods riding with it, except the cases {@code stillRiding} (placed on
+     * a vehicle of it that left). Every other case released to ride with a batch and not handed over has its decision
+     * withdrawn: OPEN again, nothing charged, the goods held for it again; Sales decide again. Nothing happens while the
+     * batch is not handed over in full. Under the order's lock, in the caller's transaction.
+     *
+     * @param by who finished the plan; null when the system did
+     */
+    void withdrawMissedRides(UUID orderId, java.util.Set<UUID> stillRiding, UUID by, java.time.Instant at);
 }

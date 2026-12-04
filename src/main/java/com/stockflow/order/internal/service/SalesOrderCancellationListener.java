@@ -2,6 +2,11 @@ package com.stockflow.order.internal.service;
 
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.contracts.OrderCancelled;
+import com.stockflow.identity.api.IdentityService;
+import com.stockflow.identity.api.StaffContact;
+import com.stockflow.notification.api.Inbox;
+import com.stockflow.notification.api.InboxMessage;
+import com.stockflow.notification.api.InboxSeverity;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.order.internal.domain.ProductionOrder;
@@ -16,13 +21,17 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.List;
+import java.util.Locale;
+import java.util.ResourceBundle;
 import java.util.UUID;
 
 /**
  * A cancelled sales order stops its production orders (4A-6; kltn-docs 17 §4.8 steps 30 and 32, §5.3, BR-06, BR-09):
- * those not mass printing yet (DRAFT, PENDING_APPROVAL, SENT, ACCEPTED, SAMPLE_PENDING) are cancelled; those printing
+ * those not mass printing yet (DRAFT, SENT, ACCEPTED, SAMPLE_PENDING) are cancelled; those printing
  * (IN_PRODUCTION) or partly received are closed - what the producer already made and still delivers is received as the
  * customer's surplus (BR-07). Each with the order's cancellation as its reason and who cancelled the order as its actor.
+ * The rest of a sales order closed stops them the same way (17 §4.8 step 33, WF4-CLOSE-REST 2026-11-13).
  * A production order already sent tells its producer to stop through {@code ProductionOrderService.cancel} and
  * {@code close} (4A-3).
  *
@@ -49,13 +58,21 @@ class SalesOrderCancellationListener {
     /** 4A-5's refusal while a goods receipt against the production order is a draft; by name, as it is 4A-5's code. */
     static final String DRAFT_RECEIPTS = "PRODUCTION_ORDER_HAS_DRAFT_RECEIPTS";
 
+    /** Who writes to the producers (the production coordinator): holders are told, not a role name. */
+    static final String TELLS_PRODUCERS = "production-orders:UPDATE";
+
     private final ProductionOrderService service;
     private final ProductionOrderRepository productionOrders;
     private final OrderRepository orders;
     private final TransactionTemplate eachProductionOrder;
+    private final IdentityService identities;
+    private final Inbox inbox;
 
     SalesOrderCancellationListener(ProductionOrderService service, ProductionOrderRepository productionOrders,
-                                   OrderRepository orders, PlatformTransactionManager transactions) {
+                                   OrderRepository orders, PlatformTransactionManager transactions,
+                                   IdentityService identities, Inbox inbox) {
+        this.identities = identities;
+        this.inbox = inbox;
         this.service = service;
         this.productionOrders = productionOrders;
         this.orders = orders;
@@ -78,15 +95,42 @@ class SalesOrderCancellationListener {
                     event.orderNumber(), open.size());
             return;
         }
-        String reason = reasonOf(event);
+        stopAll(open, event.orderId(), event.orderNumber(), event.cancelledBy(), reasonOf(event), "was cancelled", true);
+    }
+
+    /**
+     * The rest of the sales order was closed (kltn-docs 17 §4.8 step 33; owner decision WF4-CLOSE-REST, 2026-11-13):
+     * whatever it still wants is labelled at dispatch already, so its production orders are stopped as a cancellation
+     * stops them - not mass printing yet: cancelled; printing or partly received: closed. Each with the closure as its
+     * reason and who closed the rest as its actor; the same transactions and redelivery as {@link #on(OrderCancelled)}.
+     */
+    @Async
+    @TransactionalEventListener
+    public void on(com.stockflow.contracts.OrderRemainderClosed event) {
+        var open = productionOrders.ofSalesOrder(event.orderId()).stream()
+                .filter(production -> production.status().open()).toList();
+        if (open.isEmpty()) {
+            return;
+        }
+        if (event.closedBy() == null) {
+            log.warn("The rest of order {} was closed by no one: its {} open production order(s) are left to the "
+                    + "coordinator", event.orderNumber(), open.size());
+            return;
+        }
+        stopAll(open, event.orderId(), event.orderNumber(), event.closedBy(), reasonOf(event), "had its rest closed", false);
+    }
+
+    private void stopAll(java.util.List<ProductionOrder> open, UUID orderId, String orderNumber, UUID by, String reason,
+                         String what, boolean tellCoordinators) {
         RuntimeException failure = null;
         for (ProductionOrder production : open) {
             try {
-                eachProductionOrder.executeWithoutResult(status -> stop(production.id(), event, reason));
+                eachProductionOrder.executeWithoutResult(status -> stop(production.id(), orderId, orderNumber, by,
+                        reason, tellCoordinators));
             } catch (BusinessException e) {
                 if (DRAFT_RECEIPTS.equals(e.errorCode().name())) {
-                    log.info("Order {} was cancelled; production order {} has a goods receipt in progress and is "
-                            + "stopped once it is settled", event.orderNumber(), production.code());
+                    log.info("Order {} {}; production order {} has a goods receipt in progress and is stopped once it "
+                            + "is settled", orderNumber, what, production.code());
                 } else {
                     failure = keep(failure, e);
                 }
@@ -100,23 +144,58 @@ class SalesOrderCancellationListener {
     }
 
     /** One production order, in its own transaction: the sales order locked first, then it. */
-    private void stop(UUID productionOrderId, OrderCancelled event, String reason) {
-        orders.findByIdForUpdate(new OrderId(event.orderId())).orElseThrow();
+    private void stop(UUID productionOrderId, UUID orderId, String orderNumber, UUID by, String reason,
+                      boolean tellCoordinators) {
+        orders.findByIdForUpdate(new OrderId(orderId)).orElseThrow();
         ProductionOrder production = productionOrders.findByIdForUpdate(productionOrderId).orElseThrow();
         if (production.status().cancellable()) {
-            service.cancel(productionOrderId, production.version(), reason, event.cancelledBy());
-            log.info("Production order {} cancelled with its sales order {}", production.code(), event.orderNumber());
+            service.cancel(productionOrderId, production.version(), reason, by);
+            log.info("Production order {} cancelled with its sales order {}", production.code(), orderNumber);
         } else if (production.status().canTransitionTo(ProductionOrderStatus.CLOSED)) {
-            service.close(productionOrderId, production.version(), reason, event.cancelledBy());
+            service.close(productionOrderId, production.version(), reason, by);
             log.info("Production order {} closed with its sales order {}: mass printing had started",
-                    production.code(), event.orderNumber());
+                    production.code(), orderNumber);
+            if (tellCoordinators) {
+                tellCoordinators(production, orderNumber);
+            }
         }
+    }
+
+    /**
+     * WF4-F4 (kltn-docs 17 §4.8): a production order closed because its sales order was cancelled is a production
+     * already printing, so the coordinator - who writes to the producers - is told in the app to make the producer
+     * stop. In the production order's own transaction, so the notice exists exactly when the closing does; once per
+     * production order per recipient.
+     */
+    private void tellCoordinators(ProductionOrder production, String orderNumber) {
+        List<UUID> coordinators = identities.notificationRecipientsHolding(TELLS_PRODUCERS, null).stream()
+                .map(StaffContact::userId).distinct().toList();
+        if (coordinators.isEmpty()) {
+            log.warn("Production order {} was closed by the cancellation of order {} and nobody holds {}",
+                    production.code(), orderNumber, TELLS_PRODUCERS);
+            return;
+        }
+        ResourceBundle texts = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
+        inbox.post(coordinators, new InboxMessage("PRODUCTION_ORDER", InboxSeverity.WARN,
+                texts.getString("inbox.productionOrder.closedByCancellation.title").formatted(production.code()),
+                texts.getString("inbox.productionOrder.closedByCancellation.body").formatted(production.code(),
+                        orderNumber),
+                "/production/orders/" + production.id(), "PRODUCTION_ORDER", production.id().toString(),
+                "production-order-closed-by-cancellation:" + production.id()));
     }
 
     /** "Sales order SO-… was cancelled: CODE - note", within what a production order keeps of a reason. */
     static String reasonOf(OrderCancelled event) {
-        String reason = "Sales order %s was cancelled: %s".formatted(event.orderNumber(), event.reasonCode())
-                + (event.note() == null || event.note().isBlank() ? "" : " - " + event.note().strip());
+        return fitted("Sales order %s was cancelled: %s".formatted(event.orderNumber(), event.reasonCode())
+                + (event.note() == null || event.note().isBlank() ? "" : " - " + event.note().strip()));
+    }
+
+    /** "Sales order SO-… had its rest closed: CODE", within what a production order keeps of a reason. */
+    static String reasonOf(com.stockflow.contracts.OrderRemainderClosed event) {
+        return fitted("Sales order %s had its rest closed: %s".formatted(event.orderNumber(), event.reasonCode()));
+    }
+
+    private static String fitted(String reason) {
         if (reason.length() <= ProductionOrder.TEXT_MAX) {
             return reason;
         }

@@ -4,11 +4,15 @@ import com.stockflow.common.persistence.BaseJpaRepository;
 import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import jakarta.persistence.LockModeType;
+import jakarta.persistence.criteria.Predicate;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -24,32 +28,61 @@ public interface DesignDraftJpaRepository extends BaseJpaRepository<DesignDraftJ
     Optional<DesignDraftJpaEntity> lockById(@Param("id") UUID id);
 
     /**
-     * Whether a quote request on the design is open: what lets the sales staff read it (plan D7). Asked by a read only
-     * when that decides - a reader holding the right to read quote requests, of a design that is neither theirs nor
-     * waiting for them as a reviewer.
+     * Whether the design is a line of its project's open quote request: what lets the sales staff read it (plan D7,
+     * BR-03; 12 BR-25, where a project request names a design returned for changes too). A quote is asked only over a
+     * project since 2026-12-01. Asked by a read only when that decides - a reader holding the right to read quote
+     * requests, of a design that is neither theirs nor waiting for them as a reviewer.
      */
-    @Query("select count(r) > 0 from DesignQuoteRequestJpaEntity r where r.draftId = :id "
-            + "and r.status = com.stockflow.design.internal.domain.QuoteRequestStatus.OPEN")
+    @Query(value = "SELECT EXISTS (SELECT 1 FROM design.design_project_quote_request_line l "
+            + "JOIN design.design_project_quote_request p ON p.id = l.request_id WHERE l.draft_id = :id "
+            + "AND p.status = 'OPEN')", nativeQuery = true)
     boolean hasOpenQuoteRequest(@Param("id") UUID id);
 
-    /** A user's own designs in the given statuses (BR-03: a design is its owner's alone). */
-    @Query("select d from DesignDraftJpaEntity d where d.status in :statuses and d.ownerUserId = :userId")
-    Page<DesignDraftJpaEntity> findOwnedBy(@Param("userId") UUID userId,
-            @Param("statuses") Collection<DesignStatus> statuses, Pageable pageable);
+    /**
+     * A user's own designs in the given statuses (BR-03: a design is its owner's alone), in a design project
+     * ({@code inProject} true), in none (false) or either (null). A specification so that an absent filter binds no
+     * parameter: the storefront asks for the designs a project may still take, and a page filtered after it was cut
+     * would come back short with a total that counted the rest.
+     */
+    static Specification<DesignDraftJpaEntity> ownedBy(UUID userId, Collection<DesignStatus> statuses,
+                                                       Boolean inProject) {
+        return (root, query, cb) -> {
+            List<Predicate> where = new ArrayList<>();
+            where.add(cb.equal(root.get("ownerUserId"), userId));
+            where.add(root.get("status").in(statuses));
+            if (inProject != null) {
+                where.add(inProject ? cb.isNotNull(root.get("projectId")) : cb.isNull(root.get("projectId")));
+            }
+            return cb.and(where.toArray(Predicate[]::new));
+        };
+    }
 
     /**
-     * The Sales Manager's queue (kltn-docs 12 §4.4): customers' designs submitted on their own and waiting for review,
-     * the longest waiting first. A design waiting in a project's review round is that round's, one item of the queue
+     * The coordinator's queue (kltn-docs 12 §4.4): customers' designs submitted on their own and waiting for review,
+     * the one touched last first (SORT-COL-0303: the longest waiting is no longer first). A design waiting in a project's review round is that round's, one item of the queue
      * of rounds (§4.10).
      */
     @Query(value = "select d from DesignDraftJpaEntity d where d.templateId is not null and "
             + "d.status = com.stockflow.design.internal.domain.DesignStatus.PENDING_REVIEW and not exists ("
             + "select 1 from DesignReviewRoundDesignJpaEntity m where m.draftId = d.id and m.outcome is null) "
-            + "order by d.reviewRequestedAt asc, d.id asc",
+            + "order by coalesce(d.lastModifiedAt, d.createdAt) desc, d.id desc",
             countQuery = "select count(d) from DesignDraftJpaEntity d where d.templateId is not null and "
             + "d.status = com.stockflow.design.internal.domain.DesignStatus.PENDING_REVIEW and not exists ("
             + "select 1 from DesignReviewRoundDesignJpaEntity m where m.draftId = d.id and m.outcome is null)")
     Page<DesignDraftJpaEntity> reviewQueue(Pageable pageable);
+
+    /** How many designs wait for review on a template. */
+    interface PendingOn {
+        UUID getTemplateId();
+
+        long getPending();
+    }
+
+    /** The designs waiting for review on each of {@code templateIds}, in one grouped count; none, no row. */
+    @Query("select d.templateId as templateId, count(d) as pending from DesignDraftJpaEntity d "
+            + "where d.templateId in :templateIds "
+            + "and d.status = com.stockflow.design.internal.domain.DesignStatus.PENDING_REVIEW group by d.templateId")
+    java.util.List<PendingOn> pendingReviewsOn(@Param("templateIds") Collection<UUID> templateIds);
 
     /** A project's designs, archived ones aside, the oldest first: the project's view, side by side (§4.9 step 30). */
     @Query("select d from DesignDraftJpaEntity d where d.projectId = :projectId "
@@ -75,13 +108,28 @@ public interface DesignDraftJpaRepository extends BaseJpaRepository<DesignDraftJ
         UUID getProjectId();
 
         long getDesigns();
+
+        /** Of those, the approved ones: the project picker's "x approved" (flow audit 2026-12-03 §3.4). */
+        long getApproved();
     }
 
     /** {@link #countInProject} of each of {@code projectIds}, for a page of projects; a project with none is absent. */
-    @Query("select d.projectId as projectId, count(d) as designs from DesignDraftJpaEntity d "
+    @Query("select d.projectId as projectId, count(d) as designs, "
+            + "sum(case when d.status = com.stockflow.design.internal.domain.DesignStatus.APPROVED then 1L else 0L end) "
+            + "as approved from DesignDraftJpaEntity d "
             + "where d.projectId in :projectIds "
             + "and d.status <> com.stockflow.design.internal.domain.DesignStatus.ARCHIVED group by d.projectId")
     java.util.List<ProjectCount> countInProjects(@Param("projectIds") Collection<UUID> projectIds);
+
+    /** A project's approved designs, by name: what its customer may ask a quote for now (flow audit 2026-12-03 §3.4). */
+    @Query("select d from DesignDraftJpaEntity d where d.projectId = :projectId "
+            + "and d.status = com.stockflow.design.internal.domain.DesignStatus.APPROVED order by d.name, d.id")
+    java.util.List<DesignDraftJpaEntity> approvedInProject(@Param("projectId") UUID projectId);
+
+    /** {@link #approvedInProject} for several projects at once, by name within each. */
+    @Query("select d from DesignDraftJpaEntity d where d.projectId in :projectIds "
+            + "and d.status = com.stockflow.design.internal.domain.DesignStatus.APPROVED order by d.name, d.id")
+    java.util.List<DesignDraftJpaEntity> approvedInProjects(@Param("projectIds") Collection<UUID> projectIds);
 
     /** The project a design is in now, read from the table rather than from what this transaction loaded. */
     @Query("select d.projectId from DesignDraftJpaEntity d where d.id = :id")

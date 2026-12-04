@@ -14,9 +14,42 @@ import org.springframework.stereotype.Repository;
 class LocationDirectoryAdapter implements LocationDirectory {
 
     private final WarehouseService warehouses;
+    private final com.stockflow.warehouse.api.WalkingRoutes walkingRoutes;
 
-    LocationDirectoryAdapter(WarehouseService warehouses) {
+    LocationDirectoryAdapter(WarehouseService warehouses, com.stockflow.warehouse.api.WalkingRoutes walkingRoutes) {
         this.warehouses = warehouses;
+        this.walkingRoutes = walkingRoutes;
+    }
+
+    @Override
+    public java.util.Optional<String> dispatchArea(String warehouseCode) {
+        return warehouses.activeWarehouses().stream().filter(w -> w.prefix().equalsIgnoreCase(warehouseCode))
+                .findFirst()
+                .flatMap(w -> warehouses.areasOf(w.id(), com.stockflow.warehouse.api.StorageLocationView.AreaType.DISPATCH)
+                        .stream().filter(com.stockflow.warehouse.api.StorageLocationView::usable)
+                        .map(com.stockflow.warehouse.api.StorageLocationView::locationCode)
+                        .min(java.util.Comparator.naturalOrder()));
+    }
+
+    @Override
+    public java.util.Optional<String> quarantineArea(String warehouseCode) {
+        return warehouses.activeWarehouses().stream().filter(w -> w.prefix().equalsIgnoreCase(warehouseCode))
+                .findFirst()
+                .flatMap(w -> warehouses.areasOf(w.id(),
+                                com.stockflow.warehouse.api.StorageLocationView.AreaType.QUARANTINE)
+                        .stream().filter(com.stockflow.warehouse.api.StorageLocationView::usable)
+                        .map(com.stockflow.warehouse.api.StorageLocationView::locationCode)
+                        .min(java.util.Comparator.naturalOrder()));
+    }
+
+    @Override
+    public java.util.Map<String, com.stockflow.inventory.internal.domain.StockAllocator.Point> standPoints(
+            java.util.Collection<String> locations) {
+        java.util.Map<String, com.stockflow.inventory.internal.domain.StockAllocator.Point> points =
+                new java.util.HashMap<>();
+        walkingRoutes.standPoints(locations).forEach((code, point) -> points.put(code,
+                new com.stockflow.inventory.internal.domain.StockAllocator.Point(point.x(), point.y())));
+        return points;
     }
 
     @Override
@@ -52,6 +85,20 @@ class LocationDirectoryAdapter implements LocationDirectory {
     public boolean isQuarantineArea(LocationId location) {
         return warehouses.findLocation(location.code())
                 .map(view -> view.areaType() == com.stockflow.warehouse.api.StorageLocationView.AreaType.QUARANTINE)
+                .orElse(false);
+    }
+
+    @Override
+    public boolean isOverflowArea(LocationId location) {
+        return warehouses.findLocation(location.code())
+                .map(view -> view.areaType() == com.stockflow.warehouse.api.StorageLocationView.AreaType.OVERFLOW)
+                .orElse(false);
+    }
+
+    @Override
+    public boolean isDispatchArea(LocationId location) {
+        return warehouses.findLocation(location.code())
+                .map(view -> view.areaType() == com.stockflow.warehouse.api.StorageLocationView.AreaType.DISPATCH)
                 .orElse(false);
     }
 

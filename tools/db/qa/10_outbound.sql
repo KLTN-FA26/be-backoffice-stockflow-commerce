@@ -11,28 +11,26 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
--- V20261111000110 (team plan 4C-1) put the demo stock into cartons. The checks of loose stock below - loose stock goes
--- with 4C-3 - use the demo sofa rows as they were before it. The sofas' cartons stay beside them, so the books hold
--- the demo sofas twice for the length of this script; no check here reads a SKU's total.
--- Since 5-5 enforce_sku_policy refuses live stock with no lot and a layer raised in place, for every SKU: the demo
--- rows are lot-less zero rows that 4C-1 emptied, so this fixture - and only this statement pair - writes them back by
--- hand under a lot of their own, with the trigger off. Everything checked after it runs with the trigger on.
--- Since the whole-carton rule (ck_stock_item_whole_cartons, V20261117000100) a row with units must sit in a carton, so
--- the two demo rows are filled the only way the table allows: each in a carton of its own size (25 and 8 sofas).
-ALTER TABLE inventory.stock_item DISABLE TRIGGER trg_stock_sku_policy;
-INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor)
-VALUES (md5('qa10x:demo:u25')::uuid, md5('demo:item:SOFA-3S-GREY')::uuid, 'QA_DEMO25', 25),
-       (md5('qa10x:demo:u8')::uuid, md5('demo:item:SOFA-3S-GREY')::uuid, 'QA_DEMO8', 8);
-INSERT INTO inventory.stock_package (id, lpn, inventory_item_id, uom_conversion_id, nominal_qty, received_qty, location_code, status)
-VALUES (md5('qa10x:demo:p25')::uuid, 'QA-DEMO-25', md5('demo:item:SOFA-3S-GREY')::uuid, md5('qa10x:demo:u25')::uuid, 25, 25, 'HCM-A01-2-B', 'IN_STOCK'),
-       (md5('qa10x:demo:p8')::uuid, 'QA-DEMO-8', md5('demo:item:SOFA-3S-GREY')::uuid, md5('qa10x:demo:u8')::uuid, 8, 8, 'HCM-A02-1-A', 'IN_STOCK');
-UPDATE inventory.stock_item SET on_hand = 25, lot_number = 'QA-LOT', lot_id = NULL, stock_package_id = md5('qa10x:demo:p25')::uuid
- WHERE id = '11111111-1111-4111-8111-111111111111';
-UPDATE inventory.stock_item SET on_hand = 8, lot_number = 'QA-LOT', lot_id = NULL, stock_package_id = md5('qa10x:demo:p8')::uuid
- WHERE id = '22222222-2222-4222-8222-222222222222';
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-ALTER TABLE inventory.stock_item ENABLE TRIGGER trg_stock_sku_policy;
+-- The moves below use two cartons of the demo cup LY-GIAY-DEMO-12OZ-XANH made here, of 25 and of 8 cups, in a lot of
+-- their own. The carton is the stock (ADR-0011, V20261231000600): each is one row of inventory.stock_package with its
+-- stock status, lot and receipt date. The cups' demo cartons stay beside them; no check here reads a SKU's total.
+INSERT INTO inventory.stock_lot (id, sku, lot_number, received_at, origin_type, created_at)
+VALUES (md5('qa10x:demo:lot')::uuid, 'LY-GIAY-DEMO-12OZ-XANH', 'QA-LOT', NULL, 'UNTRACED', NOW()),
+       (md5('qa10:lot')::uuid, 'LY-GIAY-DEMO-12OZ-XANH', 'UNTRACED', NOW() - interval '1 day', 'UNTRACED', NOW());
+-- An item has ONE active carton (01 BR-03): the demo seed's is retired, then each carton is made in its unit while
+-- that unit is the active one, which is retired before the next is declared.
+UPDATE inventory.uom_conversions SET active = FALSE
+ WHERE active AND variant_id = (SELECT variant_id FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH');
+INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor)
+VALUES (md5('qa10x:demo:u25')::uuid, (SELECT variant_id FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH'), 'QA_DEMO25', 25);
+INSERT INTO inventory.stock_package (id, lpn, inventory_item_id, uom_conversion_id, nominal_qty, counted_at, location_code, status, stock_status, lot_id)
+VALUES (md5('qa10x:demo:p25')::uuid, 'QA-DEMO-25', (SELECT id FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH'), md5('qa10x:demo:u25')::uuid, 25, NOW(), 'HCM-A01-2-B', 'IN_STOCK', 'AVAILABLE', md5('qa10x:demo:lot')::uuid);
+UPDATE inventory.uom_conversions SET active = FALSE
+ WHERE active AND variant_id = (SELECT variant_id FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH');
+INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor)
+VALUES (md5('qa10x:demo:u8')::uuid, (SELECT variant_id FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH'), 'QA_DEMO8', 8);
+INSERT INTO inventory.stock_package (id, lpn, inventory_item_id, uom_conversion_id, nominal_qty, counted_at, location_code, status, stock_status, lot_id)
+VALUES (md5('qa10x:demo:p8')::uuid, 'QA-DEMO-8', (SELECT id FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH'), md5('qa10x:demo:u8')::uuid, 8, NOW(), 'HCM-A02-1-A', 'IN_STOCK', 'AVAILABLE', md5('qa10x:demo:lot')::uuid);
 
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
@@ -75,22 +73,24 @@ EXCEPTION WHEN OTHERS THEN
 END $$;
 
 -- Since V20261113000400 (team plan 4C-4) a pick line is one carton, named by its LPN, and a put-back returns it whole:
--- the lines below are on demo cartons of one sofa (n = 1 to 4) and on a carton of three of their own, QA10-LPN-3.
+-- the lines below are on whole demo cartons of 1,000 cups (n = 1 to 4, units = 1,000) and on a carton of three of
+-- their own, QA10-LPN-3.
 CREATE TEMP TABLE qa10_carton AS
-SELECT row_number() OVER (ORDER BY p.lpn) AS n, s.id AS row_id, p.id AS package_id, p.lpn
-  FROM inventory.stock_item s JOIN inventory.stock_package p ON p.id = s.stock_package_id
- WHERE s.sku = 'SOFA-3S-GREY' AND s.location_code = 'HCM-A01-2-B' AND p.status = 'IN_STOCK' AND s.on_hand = 1
+SELECT row_number() OVER (ORDER BY p.lpn) AS n, p.id AS package_id, p.lpn, p.nominal_qty AS units
+  FROM inventory.stock_package p JOIN inventory.inventory_items i ON i.id = p.inventory_item_id
+ WHERE i.sku = 'LY-GIAY-DEMO-12OZ-XANH' AND p.location_code = 'HCM-A01-2-B' AND p.stock_status = 'AVAILABLE'
+   AND p.nominal_qty = 1000
+   AND NOT EXISTS (SELECT 1 FROM inventory.stock_reservation a WHERE a.stock_package_id = p.id AND a.status = 'HELD')
  ORDER BY p.lpn LIMIT 4;
-INSERT INTO inventory.uom_conversions (id, inventory_item_id, unit_of_measure, factor)
-VALUES (md5('qa10:unit')::uuid, md5('demo:item:SOFA-3S-GREY')::uuid, 'QA10_CTN', 3);
-INSERT INTO inventory.stock_package (id, lpn, inventory_item_id, uom_conversion_id, nominal_qty, received_qty,
-                                     location_code, status)
-VALUES (md5('qa10:pk3')::uuid, 'QA10-LPN-3', md5('demo:item:SOFA-3S-GREY')::uuid, md5('qa10:unit')::uuid, 3, 3,
-        'HCM-A01-2-B', 'IN_STOCK');
-INSERT INTO inventory.stock_item (id, sku, location_code, lot_number, on_hand, reserved, status, created_at,
-                                  received_at, stock_package_id)
-VALUES (md5('qa10:pk3:row')::uuid, 'SOFA-3S-GREY', 'HCM-A01-2-B', 'UNTRACED', 3, 0, 'AVAILABLE', NOW(),
-        NOW() - interval '1 day', md5('qa10:pk3')::uuid);
+-- One active carton per item (01 BR-03): the one before is retired.
+UPDATE inventory.uom_conversions SET active = FALSE
+ WHERE active AND variant_id = (SELECT variant_id FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH');
+INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor)
+VALUES (md5('qa10:unit')::uuid, (SELECT variant_id FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH'), 'QA10_CTN', 3);
+INSERT INTO inventory.stock_package (id, lpn, inventory_item_id, uom_conversion_id, nominal_qty, counted_at,
+                                     location_code, status, stock_status, lot_id, received_at)
+VALUES (md5('qa10:pk3')::uuid, 'QA10-LPN-3', (SELECT id FROM inventory.inventory_items WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH'), md5('qa10:unit')::uuid, 3, NOW(),
+        'HCM-A01-2-B', 'IN_STOCK', 'AVAILABLE', md5('qa10:lot')::uuid, NOW() - interval '1 day');
 
 INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount, currency, placed_at,
                                      created_at, warehouse_id)
@@ -113,30 +113,30 @@ SELECT pg_temp.expect_ok('F4 a pick with both', $q$
 
 \echo '--- pick lines: picked means deducted, one live line per hold, put back in full (fulfillment.pick_line)'
 INSERT INTO ordering.order_line (id, order_id, sku, quantity, unit_price, currency)
-VALUES (md5('qa:ol:f5')::uuid, md5('qa:order:f1')::uuid, 'SOFA-3S-GREY', 1, 12000000, 'VND');
-INSERT INTO inventory.stock_reservation (id, stock_item_id, order_id, root_request_id, request_id, quantity, reserved_at,
-                                         expires_at, status, closed_at)
-SELECT md5('qa:res:f5')::uuid, c.row_id, md5('qa:order:f1')::uuid, gen_random_uuid(),
-        gen_random_uuid(), 1, NOW(), NULL, 'CONSUMED', NOW() FROM qa10_carton c WHERE c.n = 1;
+VALUES (md5('qa:ol:f5')::uuid, md5('qa:order:f1')::uuid, 'LY-GIAY-DEMO-12OZ-XANH', 2000, 6000, 'VND');
+INSERT INTO inventory.stock_reservation (id, stock_package_id, order_id, root_request_id, request_id, cartons, units_per_carton,
+                                         reserved_at, status, closed_at)
+SELECT md5('qa:res:f5')::uuid, c.package_id, md5('qa:order:f1')::uuid, gen_random_uuid(),
+        gen_random_uuid(), 1, c.units, NOW(), 'CONSUMED', NOW() FROM qa10_carton c WHERE c.n = 1;
 INSERT INTO fulfillment.pick_line (id, pick_id, order_line_id, reservation_id, sku, location_code, sequence_no, allocated_qty,
                                    lpn, whole_carton)
-SELECT md5('qa:pl:f5')::uuid, md5('qa:pick:f1')::uuid, md5('qa:ol:f5')::uuid, md5('qa:res:f5')::uuid, 'SOFA-3S-GREY',
-        'HCM-A01-2-B', 1, 1, c.lpn, TRUE FROM qa10_carton c WHERE c.n = 1;
+SELECT md5('qa:pl:f5')::uuid, md5('qa:pick:f1')::uuid, md5('qa:ol:f5')::uuid, md5('qa:res:f5')::uuid, 'LY-GIAY-DEMO-12OZ-XANH',
+        'HCM-A01-2-B', 1, c.units, c.lpn, TRUE FROM qa10_carton c WHERE c.n = 1;
 
 SELECT pg_temp.expect_fail('F5 a line PICKED against a hold that was never deducted (consumed_at NULL)', $q$
-    UPDATE fulfillment.pick_line SET status = 'PICKED', picked_qty = 1, picked_by = md5('demo:user:editor')::uuid,
+    UPDATE fulfillment.pick_line SET status = 'PICKED', picked_qty = allocated_qty, picked_by = md5('demo:user:editor')::uuid,
            picked_at = NOW() WHERE id = md5('qa:pl:f5')::uuid $q$);
 SELECT pg_temp.expect_fail_by('F6 a second live line for the same hold', 'uk_pick_line_reservation_live', $q$
     INSERT INTO fulfillment.pick_line (id, pick_id, order_line_id, reservation_id, sku, location_code, allocated_qty, lpn)
-    SELECT gen_random_uuid(), md5('qa:pick:f1')::uuid, md5('qa:ol:f5')::uuid, md5('qa:res:f5')::uuid, 'SOFA-3S-GREY',
-           'HCM-A01-2-B', 1, c.lpn FROM qa10_carton c WHERE c.n = 1 $q$);
+    SELECT gen_random_uuid(), md5('qa:pick:f1')::uuid, md5('qa:ol:f5')::uuid, md5('qa:res:f5')::uuid, 'LY-GIAY-DEMO-12OZ-XANH',
+           'HCM-A01-2-B', c.units, c.lpn FROM qa10_carton c WHERE c.n = 1 $q$);
 SELECT pg_temp.expect_ok('F7 a line picked in full and deducted', $q$
-    UPDATE fulfillment.pick_line SET status = 'PICKED', picked_qty = 1, picked_by = md5('demo:user:editor')::uuid,
+    UPDATE fulfillment.pick_line SET status = 'PICKED', picked_qty = allocated_qty, picked_by = md5('demo:user:editor')::uuid,
            picked_at = NOW(), consumed_at = NOW(), scanned_location_code = 'HCM-A01-2-B',
            scanned_code = (SELECT lpn FROM qa10_carton WHERE n = 1)
      WHERE id = md5('qa:pl:f5')::uuid $q$);
 SELECT pg_temp.expect_fail('F8 PUT_BACK without the bin it went back onto', $q$
-    UPDATE fulfillment.pick_line SET status = 'PUT_BACK', put_back_qty = 1, put_back_by = md5('demo:user:editor')::uuid,
+    UPDATE fulfillment.pick_line SET status = 'PUT_BACK', put_back_qty = picked_qty, put_back_by = md5('demo:user:editor')::uuid,
            put_back_at = NOW() WHERE id = md5('qa:pl:f5')::uuid $q$);
 SELECT pg_temp.expect_fail('F9 PUT_BACK of less than was picked', $q$
     UPDATE fulfillment.pick_line SET status = 'PUT_BACK', put_back_qty = 0, put_back_by = md5('demo:user:editor')::uuid,
@@ -144,72 +144,76 @@ SELECT pg_temp.expect_fail('F9 PUT_BACK of less than was picked', $q$
 SELECT pg_temp.expect_fail('F10 a put-back time on a line that was not put back', $q$
     UPDATE fulfillment.pick_line SET put_back_at = NOW() WHERE id = md5('qa:pl:f5')::uuid $q$);
 SELECT pg_temp.expect_fail('F11 PUT_BACK onto a location that does not exist', $q$
-    UPDATE fulfillment.pick_line SET status = 'PUT_BACK', put_back_qty = 1, put_back_by = md5('demo:user:editor')::uuid,
+    UPDATE fulfillment.pick_line SET status = 'PUT_BACK', put_back_qty = picked_qty, put_back_by = md5('demo:user:editor')::uuid,
            put_back_location_code = 'HCM-ZZ9-9-Z', put_back_at = NOW() WHERE id = md5('qa:pl:f5')::uuid $q$);
 
 \echo '--- the ledger: a pick line deducts once and is put back once (inventory.stock_movement)'
 SELECT pg_temp.expect_ok('F12 the deduction of a pick line', $q$
-    INSERT INTO inventory.stock_movement (id, movement_type, sku, from_location_code, quantity, from_status, reference_type,
-                                          reference_id, occurred_at)
-    VALUES (gen_random_uuid(), 'PICK', 'SOFA-3S-GREY', 'HCM-A01-2-B', 1, 'AVAILABLE', 'PICK_LINE', md5('qa:pl:f5')::uuid,
-            NOW()) $q$);
-SELECT pg_temp.expect_fail('F13 a second deduction of the same pick line', $q$
-    INSERT INTO inventory.stock_movement (id, movement_type, sku, from_location_code, quantity, from_status, reference_type,
-                                          reference_id, occurred_at)
-    VALUES (gen_random_uuid(), 'PICK', 'SOFA-3S-GREY', 'HCM-A02-1-A', 1, 'AVAILABLE', 'PICK_LINE', md5('qa:pl:f5')::uuid,
-            NOW()) $q$);
-SELECT pg_temp.expect_fail('F14 a put-back from nowhere that no pick line caused', $q$
-    INSERT INTO inventory.stock_movement (id, movement_type, sku, to_location_code, quantity, to_status, reference_type,
-                                          reference_id, occurred_at)
-    VALUES (gen_random_uuid(), 'PUT_BACK', 'SOFA-3S-GREY', 'HCM-A01-2-B', 1, 'AVAILABLE', 'MOVE_TASK', gen_random_uuid(),
-            NOW()) $q$);
-SELECT pg_temp.expect_fail('F15 a put-back with no bin to go to', $q$
-    INSERT INTO inventory.stock_movement (id, movement_type, sku, quantity, reference_type, reference_id, occurred_at)
-    VALUES (gen_random_uuid(), 'PUT_BACK', 'SOFA-3S-GREY', 1, 'PICK_LINE', md5('qa:pl:f5')::uuid, NOW()) $q$);
+    INSERT INTO inventory.stock_movement (id, movement_type, sku, from_location_code, from_status, reference_type,
+                                          reference_id, occurred_at, stock_package_id)
+    VALUES (gen_random_uuid(), 'PICK', 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-A01-2-B', 'AVAILABLE', 'PICK_LINE', md5('qa:pl:f5')::uuid,
+            NOW(), (SELECT package_id FROM qa10_carton WHERE n = 1)) $q$);
+-- Each line names a carton standing at its place (V20261231000200), so the rule its label names is the one that answers.
+SELECT pg_temp.expect_fail_by('F13 a second deduction of the same pick line', 'uk_stock_movement_pick_line', $q$
+    INSERT INTO inventory.stock_movement (id, movement_type, sku, from_location_code, from_status, reference_type,
+                                          reference_id, occurred_at, stock_package_id)
+    VALUES (gen_random_uuid(), 'PICK', 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-A02-1-A', 'AVAILABLE', 'PICK_LINE', md5('qa:pl:f5')::uuid,
+            NOW(), md5('qa10x:demo:p8')::uuid) $q$);
+SELECT pg_temp.expect_fail_by('F14 a put-back from nowhere that no pick line caused', 'ck_stock_movement_shape', $q$
+    INSERT INTO inventory.stock_movement (id, movement_type, sku, to_location_code, to_status, reference_type,
+                                          reference_id, occurred_at, stock_package_id)
+    VALUES (gen_random_uuid(), 'PUT_BACK', 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-A01-2-B', 'AVAILABLE', 'MOVE_TASK', gen_random_uuid(),
+            NOW(), (SELECT package_id FROM qa10_carton WHERE n = 1)) $q$);
+-- A carton stands somewhere, so a line with no place names one that does not exist: the shape answers before the key.
+SELECT pg_temp.expect_fail_by('F15 a put-back with no bin to go to', 'ck_stock_movement_shape', $q$
+    INSERT INTO inventory.stock_movement (id, movement_type, sku, reference_type, reference_id, occurred_at,
+                                          stock_package_id)
+    VALUES (gen_random_uuid(), 'PUT_BACK', 'LY-GIAY-DEMO-12OZ-XANH', 'PICK_LINE', md5('qa:pl:f5')::uuid, NOW(),
+            gen_random_uuid()) $q$);
 SELECT pg_temp.expect_ok('F16 the order is cancelled: the line goes back onto its bin, one PUT_BACK row from nowhere', $q$
-    UPDATE fulfillment.pick SET status = 'CANCELLED', needs_put_back = TRUE WHERE id = md5('qa:pick:f1')::uuid;
-    UPDATE fulfillment.pick_line SET status = 'PUT_BACK', put_back_qty = 1, put_back_by = md5('demo:user:editor')::uuid,
+    UPDATE fulfillment.pick SET status = 'CANCELLED', needs_put_back = TRUE, cancelled_at = NOW() WHERE id = md5('qa:pick:f1')::uuid;
+    UPDATE fulfillment.pick_line SET status = 'PUT_BACK', put_back_qty = picked_qty, put_back_by = md5('demo:user:editor')::uuid,
            put_back_location_code = 'HCM-A01-2-B', put_back_at = NOW() WHERE id = md5('qa:pl:f5')::uuid;
-    INSERT INTO inventory.stock_movement (id, movement_type, sku, to_location_code, quantity, to_status, reference_type,
-                                          reference_id, occurred_at, to_stock_package_id)
-    SELECT gen_random_uuid(), 'PUT_BACK', 'SOFA-3S-GREY', 'HCM-A01-2-B', 1, 'AVAILABLE', 'PICK_LINE',
+    INSERT INTO inventory.stock_movement (id, movement_type, sku, to_location_code, to_status, reference_type,
+                                          reference_id, occurred_at, stock_package_id)
+    SELECT gen_random_uuid(), 'PUT_BACK', 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-A01-2-B', 'AVAILABLE', 'PICK_LINE',
            md5('qa:pl:f5')::uuid, NOW(), c.package_id FROM qa10_carton c WHERE c.n = 1 $q$);
 SELECT pg_temp.expect_fail_by('F17 a second put-back of the same pick line', 'uk_stock_movement', $q$
-    INSERT INTO inventory.stock_movement (id, movement_type, sku, to_location_code, quantity, to_status, reference_type,
-                                          reference_id, occurred_at, to_stock_package_id)
-    SELECT gen_random_uuid(), 'PUT_BACK', 'SOFA-3S-GREY', 'HCM-A01-2-B', 1, 'AVAILABLE', 'PICK_LINE',
+    INSERT INTO inventory.stock_movement (id, movement_type, sku, to_location_code, to_status, reference_type,
+                                          reference_id, occurred_at, stock_package_id)
+    SELECT gen_random_uuid(), 'PUT_BACK', 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-A01-2-B', 'AVAILABLE', 'PICK_LINE',
            md5('qa:pl:f5')::uuid, NOW(), c.package_id FROM qa10_carton c WHERE c.n = 1 $q$);
 SELECT pg_temp.expect_ok('F18 a put-back moved back from a staging location still has both ends (unchanged shape)', $q$
-    INSERT INTO inventory.stock_movement (id, movement_type, sku, from_location_code, to_location_code, quantity,
-                                          from_status, to_status, reference_type, reference_id, occurred_at)
-    VALUES (gen_random_uuid(), 'PUT_BACK', 'SOFA-3S-GREY', 'HCM-PACK01', 'HCM-A01-2-B', 1, 'AVAILABLE', 'AVAILABLE',
-            'MOVE_TASK', gen_random_uuid(), NOW()) $q$);
+    INSERT INTO inventory.stock_movement (id, movement_type, sku, from_location_code, to_location_code,
+                                          from_status, to_status, reference_type, reference_id, occurred_at,
+                                          stock_package_id)
+    VALUES (gen_random_uuid(), 'PUT_BACK', 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-PACK01', 'HCM-A01-2-B', 'AVAILABLE', 'AVAILABLE',
+            'MOVE_TASK', gen_random_uuid(), NOW(), (SELECT package_id FROM qa10_carton WHERE n = 1)) $q$);
 SELECT pg_temp.expect_ok('F19 a cancelled line frees its hold for a new live line', $q$
     INSERT INTO ordering.order_line (id, order_id, sku, quantity, unit_price, currency)
-    VALUES (md5('qa:ol:f19')::uuid, md5('qa:order:f1')::uuid, 'SOFA-3S-GREY', 1, 12000000, 'VND');
-    INSERT INTO inventory.stock_reservation (id, stock_item_id, order_id, root_request_id, request_id, quantity,
-                                             reserved_at, expires_at, status)
-    SELECT md5('qa:res:f19')::uuid, c.row_id, md5('qa:order:f1')::uuid,
-           gen_random_uuid(), gen_random_uuid(), 1, NOW(), NULL, 'HELD' FROM qa10_carton c WHERE c.n = 2;
-    UPDATE inventory.stock_item SET reserved = reserved + 1 WHERE id = (SELECT row_id FROM qa10_carton WHERE n = 2);
+    VALUES (md5('qa:ol:f19')::uuid, md5('qa:order:f1')::uuid, 'LY-GIAY-DEMO-12OZ-XANH', 1000, 6000, 'VND');
+    INSERT INTO inventory.stock_reservation (id, stock_package_id, order_id, root_request_id, request_id, cartons, units_per_carton,
+                                             reserved_at, status)
+    SELECT md5('qa:res:f19')::uuid, c.package_id, md5('qa:order:f1')::uuid,
+           gen_random_uuid(), gen_random_uuid(), 1, c.units, NOW(), 'HELD' FROM qa10_carton c WHERE c.n = 2;
     INSERT INTO fulfillment.pick_line (id, pick_id, order_line_id, reservation_id, sku, location_code, allocated_qty, status,
                                        lpn, whole_carton)
     SELECT gen_random_uuid(), md5('qa:pick:f1')::uuid, md5('qa:ol:f19')::uuid, md5('qa:res:f19')::uuid,
-           'SOFA-3S-GREY', 'HCM-A01-2-B', 1, v.status, c.lpn, TRUE
+           'LY-GIAY-DEMO-12OZ-XANH', 'HCM-A01-2-B', c.units, v.status, c.lpn, TRUE
       FROM qa10_carton c CROSS JOIN (VALUES ('CANCELLED'), ('OPEN')) v(status) WHERE c.n = 2 $q$);
 
 \echo '--- the check station: shipping cartons, shipments (V20261021000300, 4C-7, 4C-6; docs 08 BR-01/03/04, 09 §5)'
 INSERT INTO fulfillment.pack (id, pick_id, status, created_at)
 VALUES (md5('qa:pack:f1')::uuid, md5('qa:pick:f1')::uuid, 'PENDING', NOW());
 -- One more picked, deducted carton on the pick (carton 4): the shipping carton row below is its.
-INSERT INTO inventory.stock_reservation (id, stock_item_id, order_id, root_request_id, request_id, quantity, reserved_at,
-                                         expires_at, status, closed_at)
-SELECT md5('qa:res:f20')::uuid, c.row_id, md5('qa:order:f1')::uuid, gen_random_uuid(), gen_random_uuid(), 1, NOW(), NULL,
+INSERT INTO inventory.stock_reservation (id, stock_package_id, order_id, root_request_id, request_id, cartons, units_per_carton,
+                                         reserved_at, status, closed_at)
+SELECT md5('qa:res:f20')::uuid, c.package_id, md5('qa:order:f1')::uuid, gen_random_uuid(), gen_random_uuid(), 1, c.units, NOW(),
        'CONSUMED', NOW() FROM qa10_carton c WHERE c.n = 4;
 INSERT INTO fulfillment.pick_line (id, pick_id, order_line_id, reservation_id, sku, location_code, sequence_no, allocated_qty,
                                    picked_qty, status, picked_by, picked_at, consumed_at, lpn, whole_carton)
-SELECT md5('qa:pl:f20')::uuid, md5('qa:pick:f1')::uuid, md5('qa:ol:f5')::uuid, md5('qa:res:f20')::uuid, 'SOFA-3S-GREY',
-       'HCM-A01-2-B', 5, 1, 1, 'PICKED', md5('demo:user:editor')::uuid, NOW(), NOW(), c.lpn, TRUE
+SELECT md5('qa:pl:f20')::uuid, md5('qa:pick:f1')::uuid, md5('qa:ol:f5')::uuid, md5('qa:res:f20')::uuid, 'LY-GIAY-DEMO-12OZ-XANH',
+       'HCM-A01-2-B', 5, c.units, c.units, 'PICKED', md5('demo:user:editor')::uuid, NOW(), NOW(), c.lpn, TRUE
   FROM qa10_carton c WHERE c.n = 4;
 SELECT pg_temp.expect_fail_by('F20 a new row that names no pick line: parcels are no longer packed (4C-7)',
     'parcels are no longer packed', $q$
@@ -227,8 +231,8 @@ SELECT pg_temp.expect_fail('F23 a carton labelled without its height (BR-03)', $
     UPDATE fulfillment.package SET status = 'CHECKED', checked_at = NOW(), checked_by = md5('demo:user:editor')::uuid
      WHERE id = md5('qa:pkg:f20')::uuid;
     UPDATE fulfillment.package SET status = 'LABELED',
-           labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid, label_version = 1, weight_kg = 12, length_cm = 60,
-           width_cm = 40, dim_weight_kg = 16 WHERE id = md5('qa:pkg:f20')::uuid $q$);
+           labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid, label_version = 1, weight_kg = 8.6, length_cm = 60,
+           width_cm = 40, dim_weight_kg = 24 WHERE id = md5('qa:pkg:f20')::uuid $q$);
 SELECT pg_temp.expect_fail('F24 a shipment in the old PENDING status', $q$
     INSERT INTO fulfillment.shipment (id, pack_id, order_id, status, code, warehouse_id, ready_at, created_at)
     VALUES (gen_random_uuid(), md5('qa:pack:f1')::uuid, md5('qa:order:f1')::uuid, 'PENDING', 'SO-QA-F1-S9',
@@ -242,8 +246,8 @@ SELECT pg_temp.expect_ok('F26 a labelled carton in a shipment ready to dispatch'
     UPDATE fulfillment.package SET status = 'CHECKED', checked_at = NOW(), checked_by = md5('demo:user:editor')::uuid
      WHERE id = md5('qa:pkg:f20')::uuid;
     UPDATE fulfillment.package SET status = 'LABELED',
-           labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid, label_version = 1, weight_kg = 12, length_cm = 60,
-           width_cm = 40, height_cm = 40, dim_weight_kg = 16 WHERE id = md5('qa:pkg:f20')::uuid;
+           labeled_at = NOW(), labeled_by = md5('demo:user:editor')::uuid, label_version = 1, weight_kg = 8.6, length_cm = 60,
+           width_cm = 40, height_cm = 50, dim_weight_kg = 24 WHERE id = md5('qa:pkg:f20')::uuid;
     INSERT INTO fulfillment.shipment (id, pack_id, order_id, status, code, warehouse_id, ready_at, ready_by, created_at)
     VALUES (md5('qa:ship:f26')::uuid, md5('qa:pack:f1')::uuid, md5('qa:order:f1')::uuid, 'READY_TO_DISPATCH',
             'SO-QA-F1-S1', md5('demo:wh:HCM')::uuid, NOW(), md5('demo:user:editor')::uuid, NOW());
@@ -263,9 +267,9 @@ SELECT pg_temp.expect_fail('F33 an open load that is no load plan''s vehicle (pa
     INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, status)
     VALUES (gen_random_uuid(), 'LD-QA-F33', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'PLANNED') $q$);
 INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, status, calculated_at, confirmed_at,
-                                   confirmed_by)
+                                   confirmed_by, consolidation_allowed)
 VALUES (md5('qa:plan:f34')::uuid, 'LP-QA-F34', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'CONFIRMED', NOW(), NOW(),
-        md5('demo:user:editor')::uuid);
+        md5('demo:user:editor')::uuid, TRUE);
 INSERT INTO fulfillment.load_plan_vehicle (id, load_plan_id, seq, vehicle_type_id, vehicle_code, vehicle_kind,
                                            inner_length_mm, inner_width_mm, inner_height_mm, max_payload_kg)
 SELECT md5('qa:veh:f34')::uuid, md5('qa:plan:f34')::uuid, 1, t.id, t.code, t.kind, t.inner_length_mm, t.inner_width_mm,
@@ -303,9 +307,9 @@ SELECT pg_temp.expect_ok('F38 the shipment on the manifest, its sealed parcel sc
             gen_random_uuid(), NOW(), md5('demo:user:editor')::uuid) $q$);
 SELECT pg_temp.expect_fail('F39 one shipment on the vehicles of two plans at once', $q$
     INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, status, calculated_at, confirmed_at,
-                                       confirmed_by)
+                                       confirmed_by, consolidation_allowed)
     VALUES (md5('qa:plan:f39')::uuid, 'LP-QA-F39', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'CONFIRMED', NOW(),
-            NOW(), md5('demo:user:editor')::uuid);
+            NOW(), md5('demo:user:editor')::uuid, TRUE);
     INSERT INTO fulfillment.load_plan_vehicle (id, load_plan_id, seq, vehicle_type_id, vehicle_code, vehicle_kind,
                                                inner_length_mm, inner_width_mm, inner_height_mm, max_payload_kg)
     SELECT md5('qa:veh:f39')::uuid, md5('qa:plan:f39')::uuid, 1, t.id, t.code, t.kind, t.inner_length_mm,
@@ -317,7 +321,7 @@ SELECT pg_temp.expect_fail('F39 one shipment on the vehicles of two plans at onc
     INSERT INTO fulfillment.dispatch_load_shipment (id, load_id, shipment_id, added_at, added_by)
     VALUES (gen_random_uuid(), md5('qa:load:f39')::uuid, md5('qa:ship:f26')::uuid, NOW(),
             md5('demo:user:editor')::uuid) $q$);
-SELECT pg_temp.expect_fail('F40 dispatched without who signed for the carrier and the plate', $q$
+SELECT pg_temp.expect_fail('F40 dispatched without the plate (nobody signs for the carrier any more: V20270222000200)', $q$
     UPDATE fulfillment.dispatch_load SET status = 'DISPATCHED', dispatched_at = NOW(),
            dispatched_by = md5('demo:user:editor')::uuid, shipment_count = 1, package_count = 1
      WHERE id = md5('qa:load:f35')::uuid $q$);
@@ -343,45 +347,16 @@ SELECT pg_temp.expect_fail('F45 a parcel loaded once its load left', $q$
     UPDATE fulfillment.dispatch_load_package SET active = TRUE, removed_at = NULL WHERE id = md5('qa:lp:f38')::uuid $q$);
 
 \echo '--- the per-unit damage reports are gone (V20261114000400, 5-6); the ledger keeps what they wrote'
-SELECT pg_temp.expect_fail('F63 a ledger line of goods that went back to the supplier into a location (they left to nowhere; the ledger keeps its history rule)', $q$
-    INSERT INTO inventory.stock_movement (id, movement_type, sku, from_location_code, to_location_code, quantity,
-                                          from_status, reference_type, reference_id, occurred_at)
-    VALUES (gen_random_uuid(), 'SUPPLIER_RETURN', 'SOFA-3S-GREY', 'HCM-QC01', 'HCM-A01-2-B', 1, 'DAMAGED',
-            'DAMAGE_REPORT', gen_random_uuid(), NOW()) $q$);
+SELECT pg_temp.expect_fail_by('F63 a ledger line of goods that went back to the supplier into a location (they left to nowhere; the ledger keeps its history rule)', 'ck_stock_movement_shape', $q$
+    INSERT INTO inventory.stock_movement (id, movement_type, sku, from_location_code, to_location_code,
+                                          from_status, reference_type, reference_id, occurred_at, stock_package_id)
+    VALUES (gen_random_uuid(), 'SUPPLIER_RETURN', 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-QC01', 'HCM-A01-2-B', 'DAMAGED',
+            'DAMAGE_REPORT', gen_random_uuid(), NOW(), (SELECT package_id FROM qa10_carton WHERE n = 1)) $q$);
 
--- 3-1: what each kind of carrier connection needs (V20261108001300).
+-- 3-1: a carrier is a catalogue entry declared by hand (V20270206000120: the connection types, webhook and API columns
+-- and the service codes went; the column-absent checks are in 99_manual_shipping).
 INSERT INTO fulfillment.carrier (id, code, name, status) VALUES (md5('qa:carrier:f64')::uuid, 'QA-AHA', 'QA Ahamove',
                                                                   'ACTIVE');
-SELECT pg_temp.expect_fail('F64 a manual carrier with webhooks enabled', $q$
-    UPDATE fulfillment.carrier SET webhook_enabled = TRUE WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_fail('F65 a signing carrier without its secret', $q$
-    UPDATE fulfillment.carrier SET connection_type = 'WEBHOOK_LOAD' WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_fail('F66 a secret stored in clear', $q$
-    UPDATE fulfillment.carrier SET connection_type = 'WEBHOOK_LOAD', webhook_secret_sealed = 'my-signing-secret'
-    WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_fail('F67 a carrier booked through its API without the webhook header credential', $q$
-    UPDATE fulfillment.carrier SET connection_type = 'API_BOOKING', api_environment = 'STAGING',
-           api_account = '84908000000', api_key_sealed = 'v1:AAAAAAAAAAAAAAAAAAAAAAAA'
-    WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_ok('F68 a carrier booked through its API with everything it needs', $q$
-    UPDATE fulfillment.carrier SET connection_type = 'API_BOOKING', webhook_enabled = TRUE, api_environment = 'STAGING',
-           api_account = '84908000000', api_key_sealed = 'v1:AAAAAAAAAAAAAAAAAAAAAAAA', webhook_auth_header = 'apikey',
-           webhook_auth_value_sealed = 'v1:BBBBBBBBBBBBBBBBBBBBBBBB',
-           failure_reason_map = '{"Khách không nghe máy": "CUSTOMER_ABSENT"}'
-    WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_fail('F69 a failure reason mapped to no internal reason', $q$
-    UPDATE fulfillment.carrier SET failure_reason_map = '{"Xe hỏng": "BROKEN_TRUCK"}'
-    WHERE id = md5('qa:carrier:f64')::uuid $q$);
-SELECT pg_temp.expect_ok('F70 a service code for a truck size in a city', $q$
-    INSERT INTO fulfillment.carrier_service_code (id, carrier_id, vehicle_type_id, province_code, carrier_city_code,
-                                                  service_code)
-    VALUES (md5('qa:svc:f70')::uuid, md5('qa:carrier:f64')::uuid,
-            (SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-1T25'), '79', 'SGN', 'SGN-TRUCK-1000') $q$);
-SELECT pg_temp.expect_fail('F71 a second service code for the same truck size in the same city', $q$
-    INSERT INTO fulfillment.carrier_service_code (id, carrier_id, vehicle_type_id, province_code, carrier_city_code,
-                                                  service_code)
-    VALUES (gen_random_uuid(), md5('qa:carrier:f64')::uuid,
-            (SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-1T25'), '79', 'SGN', 'SGN-TRUCK-OTHER') $q$);
 
 -- 3-2: the waybill number on a load, its history (V20261108001400).
 INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, carrier_id, vehicle_plate, status,
@@ -457,84 +432,43 @@ SELECT pg_temp.expect_fail('F85 the same file kept twice with one load', $q$
     VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'waybill-imports/2026/11/09/qa-f78.csv', 'van-don.csv', 'text/csv',
             10, md5('demo:user:approver')::uuid, NOW()) $q$);
 
--- 3-4: booking through a carrier's API - pickup points, orders at the carrier, the call log (V20261108001600).
-SELECT pg_temp.expect_ok('F86 a pickup point of the carrier at a warehouse', $q$
-    INSERT INTO fulfillment.carrier_pickup_point (id, carrier_id, warehouse_id, province_code, address)
-    VALUES (gen_random_uuid(), md5('qa:carrier:f64')::uuid, md5('demo:wh:HCM')::uuid, '79',
-            '1 Lê Lợi, Bến Nghé, Quận 1, Hồ Chí Minh') $q$);
-SELECT pg_temp.expect_fail('F87 a second pickup point of the carrier at that warehouse', $q$
-    INSERT INTO fulfillment.carrier_pickup_point (id, carrier_id, warehouse_id, province_code, address)
-    VALUES (gen_random_uuid(), md5('qa:carrier:f64')::uuid, md5('demo:wh:HCM')::uuid, '79', '2 Lê Lợi') $q$);
-SELECT pg_temp.expect_ok('F88 an order claimed at the carrier for a load', $q$
-    INSERT INTO fulfillment.carrier_booking (id, load_id, carrier_id, service_code, stops, status, requested_by,
-                                             requested_at)
-    VALUES (md5('qa:cb:f88')::uuid, md5('qa:load:f72')::uuid, md5('qa:carrier:f64')::uuid, 'SGN-TRUCK-1000',
-            '[{"seq":1,"shipmentCode":"SO-QA-1"}]', 'REQUESTED', md5('demo:user:approver')::uuid, NOW()) $q$);
-SELECT pg_temp.expect_fail('F89 a second order in flight for the same load', $q$
-    INSERT INTO fulfillment.carrier_booking (id, load_id, carrier_id, service_code, stops, status, requested_by,
-                                             requested_at)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, md5('qa:carrier:f64')::uuid, 'SGN-TRUCK-1000',
-            '[{"seq":1,"shipmentCode":"SO-QA-1"}]', 'REQUESTED', md5('demo:user:approver')::uuid, NOW()) $q$);
-SELECT pg_temp.expect_fail('F90 an order booked without the carrier''s id', $q$
-    UPDATE fulfillment.carrier_booking SET status = 'BOOKED', booked_at = NOW() WHERE id = md5('qa:cb:f88')::uuid $q$);
-SELECT pg_temp.expect_fail('F91 a token call logged with its key', $q$
-    INSERT INTO fulfillment.carrier_api_call (id, carrier_id, operation, outcome, http_status, request_body,
-                                              duration_ms, called_at)
-    VALUES (gen_random_uuid(), md5('qa:carrier:f64')::uuid, 'TOKEN', 'OK', 200, '{"api_key":"k"}', 10, NOW()) $q$);
-SELECT pg_temp.expect_ok('F92 a booking call that got no answer', $q$
-    INSERT INTO fulfillment.carrier_api_call (id, carrier_id, booking_id, operation, outcome, request_body, error,
-                                              duration_ms, called_at)
-    VALUES (md5('qa:cac:f92')::uuid, md5('qa:carrier:f64')::uuid, md5('qa:cb:f88')::uuid, 'BOOK', 'NO_ANSWER', '{}',
-            'SocketTimeoutException', 10000, NOW()) $q$);
-SELECT pg_temp.expect_fail('F93 the call log rewritten (append-only)', $q$
-    UPDATE fulfillment.carrier_api_call SET error = NULL WHERE id = md5('qa:cac:f92')::uuid $q$);
-SELECT pg_temp.expect_ok('F94 a claim the carrier never confirmed, with why', $q$
-    UPDATE fulfillment.carrier_booking SET status = 'UNCONFIRMED', last_error = 'no answer'
-     WHERE id = md5('qa:cb:f88')::uuid $q$);
-SELECT pg_temp.expect_fail('F95 a new claim while an unconfirmed one holds the load', $q$
-    INSERT INTO fulfillment.carrier_booking (id, load_id, carrier_id, service_code, stops, status, requested_by,
-                                             requested_at)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, md5('qa:carrier:f64')::uuid, 'SGN-TRUCK-1000',
-            '[{"seq":1,"shipmentCode":"SO-QA-1"}]', 'REQUESTED', md5('demo:user:approver')::uuid, NOW()) $q$);
+-- 3-4: the waybill history keeps a row the system wrote itself (source API, nobody named); the pickup points, carrier
+-- orders and the call log went with the carrier integration (V20270206000120).
 SELECT pg_temp.expect_ok('F96 the system dropping a carrier order names nobody', $q$
     INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by,
                                             changed_at, reason)
     VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'WB-QA-F72', NULL, 'API', NULL, NOW(),
             'A shipment was taken off') $q$);
 
--- 3-5: what carriers report through their webhooks, and the journey (V20261108001700).
-SELECT pg_temp.expect_ok('F97 a webhook call kept as received', $q$
-    INSERT INTO fulfillment.carrier_event (id, carrier_id, carrier_code, received_at, payload, signature_valid, result)
-    VALUES (md5('qa:ce:f97')::uuid, md5('qa:carrier:f64')::uuid, 'QA-F64', NOW(), '{"loadCode":"LD-QA-F72"}', true,
-            'RECEIVED') $q$);
-SELECT pg_temp.expect_ok('F98 the call decided for review, matched to its load', $q$
-    UPDATE fulfillment.carrier_event SET result = 'NEEDS_REVIEW', result_note = 'before the vehicle left',
-           decided_at = NOW(), load_id = md5('qa:load:f72')::uuid, warehouse_id = md5('demo:wh:HCM')::uuid
-     WHERE id = md5('qa:ce:f97')::uuid $q$);
-SELECT pg_temp.expect_fail('F99 a decided call applied again', $q$
-    UPDATE fulfillment.carrier_event SET result = 'APPLIED' WHERE id = md5('qa:ce:f97')::uuid $q$);
-SELECT pg_temp.expect_fail('F100 a call with a bad credential matched to a load', $q$
-    INSERT INTO fulfillment.carrier_event (id, carrier_id, carrier_code, received_at, payload, signature_valid, result,
-                                           result_note, decided_at, load_id, warehouse_id)
-    VALUES (gen_random_uuid(), md5('qa:carrier:f64')::uuid, 'QA-F64', NOW(), '{}', false, 'INVALID_SIGNATURE', 'x',
-            NOW(), md5('qa:load:f72')::uuid, md5('demo:wh:HCM')::uuid) $q$);
-SELECT pg_temp.expect_ok('F101 a vehicle picked up, as the carrier reported', $q$
-    INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, source, carrier_event_id,
-                                                recorded_at)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'PICKED_UP', NOW(), 'CARRIER_WEBHOOK',
-            md5('qa:ce:f97')::uuid, NOW()) $q$);
-SELECT pg_temp.expect_fail('F102 the same milestone twice for one load', $q$
-    INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, source, carrier_event_id,
-                                                recorded_at)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'PICKED_UP', NOW(), 'CARRIER_WEBHOOK',
-            md5('qa:ce:f97')::uuid, NOW()) $q$);
+-- 3-5: the journey milestones are typed by the warehouse manager (V20270206000120); their checks are in 99_manual_shipping.
 
 -- 3-6: a delivery corrected by hand, a proof of delivery (V20261108001800).
-SELECT pg_temp.expect_ok('F103 a delivery corrected to a failure, with its reason and why', $q$
+-- Decision 2026-12-04 (V20270311000100): a correction comes with its evidence, written in the same transaction.
+SELECT pg_temp.expect_ok('F103 a delivery corrected to a failure, with its reason, why and its evidence', $q$
+    WITH c AS (
+        INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
+                                                             reason, corrected_by, corrected_at, undone_delivered_at)
+        SELECT md5('qa:doc:f103')::uuid, id, 'DELIVERED', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT',
+               'the customer says nothing arrived', md5('demo:user:approver')::uuid, NOW(), NOW() - INTERVAL '1 day'
+          FROM fulfillment.shipment LIMIT 1
+        RETURNING id)
+    INSERT INTO fulfillment.delivery_outcome_correction_file (id, correction_id, storage_key, file_name, content_type,
+                                                              size_bytes, uploaded_by, uploaded_at)
+    SELECT md5('qa:doc:f103:file')::uuid, c.id, 'documents/2026/12/04/qa-f103.jpg', 'khach-bao.jpg', 'image/jpeg',
+           10, md5('demo:user:approver')::uuid, NOW()
+      FROM c $q$);
+-- Audit r3 EINV-1 (V20261224000200): a correction of a delivery keeps the delivery it undid, never a later one.
+SELECT pg_temp.expect_fail('F103a a delivery corrected to a failure without the delivery it undid', $q$
     INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
                                                          reason, corrected_by, corrected_at)
-    SELECT md5('qa:doc:f103')::uuid, id, 'DELIVERED', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT',
-           'the customer says nothing arrived', md5('demo:user:approver')::uuid, NOW()
+    SELECT gen_random_uuid(), id, 'DELIVERED', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT', 'x',
+           md5('demo:user:approver')::uuid, NOW()
+      FROM fulfillment.shipment LIMIT 1 $q$);
+SELECT pg_temp.expect_fail('F103b a correction back to delivered naming an undone delivery', $q$
+    INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, reason,
+                                                         corrected_by, corrected_at, undone_delivered_at)
+    SELECT gen_random_uuid(), id, 'DELIVERY_FAILED', 'DELIVERED', 'x', md5('demo:user:approver')::uuid, NOW(),
+           NOW() - INTERVAL '1 day'
       FROM fulfillment.shipment LIMIT 1 $q$);
 SELECT pg_temp.expect_fail('F104 a correction to a failure without its reason', $q$
     INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, reason, corrected_by,
@@ -549,5 +483,27 @@ SELECT pg_temp.expect_fail('F106 a proof of delivery outside the documents', $q$
     SELECT gen_random_uuid(), id, 'images/2026/11/09/qa-pod.jpg', 'pod.jpg', 'image/jpeg', 10,
            md5('demo:user:approver')::uuid, NOW()
       FROM fulfillment.shipment LIMIT 1 $q$);
+-- Decision 2026-12-04 (V20270311000100): every outcome set by hand has its evidence when the transaction commits.
+SELECT pg_temp.expect_fail_by('F107 a correction to a failure without its evidence', 'has no evidence', $q$
+    INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
+                                                         reason, corrected_by, corrected_at, undone_delivered_at)
+    SELECT gen_random_uuid(), id, 'DELIVERED', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT', 'x',
+           md5('demo:user:approver')::uuid, NOW(), NOW() - INTERVAL '1 day'
+      FROM fulfillment.shipment LIMIT 1 $q$);
+SELECT pg_temp.expect_fail_by('F108 a correction to delivered without a proof of delivery naming it',
+                              'has no proof of delivery', $q$
+    INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, reason,
+                                                         corrected_by, corrected_at)
+    SELECT gen_random_uuid(), id, 'DELIVERY_FAILED', 'DELIVERED', 'x', md5('demo:user:approver')::uuid, NOW()
+      FROM fulfillment.shipment LIMIT 1 $q$);
+SELECT pg_temp.expect_fail('F109 the evidence of a correction rewritten (append-only)', $q$
+    UPDATE fulfillment.delivery_outcome_correction_file SET file_name = 'later.jpg'
+     WHERE id = md5('qa:doc:f103:file')::uuid $q$);
+SELECT pg_temp.expect_fail('F110 a Word file as the evidence of a correction', $q$
+    INSERT INTO fulfillment.delivery_outcome_correction_file (id, correction_id, storage_key, file_name, content_type,
+                                                              size_bytes, uploaded_by, uploaded_at)
+    VALUES (gen_random_uuid(), md5('qa:doc:f103')::uuid, 'documents/2026/12/04/qa-f111.docx', 'x.docx',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 10,
+            md5('demo:user:approver')::uuid, NOW()) $q$);
 ROLLBACK;
 \echo 'PASS 09_outbound'

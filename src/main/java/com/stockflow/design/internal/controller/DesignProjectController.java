@@ -1,5 +1,9 @@
 package com.stockflow.design.internal.controller;
 
+import com.stockflow.common.api.FieldError;
+import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.design.internal.service.QuoteRequestMergeService;
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.persistence.Pages;
@@ -7,6 +11,7 @@ import com.stockflow.common.ratelimit.RateLimit;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.AuthenticatedUser;
 import com.stockflow.common.security.CurrentUser;
+import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.storage.FileUpload;
 import com.stockflow.common.storage.StorageException;
@@ -18,13 +23,18 @@ import com.stockflow.design.internal.controller.dto.DesignProjectQuoteRequestRes
 import com.stockflow.design.internal.controller.dto.DesignProjectResponse;
 import com.stockflow.design.internal.controller.dto.DesignProjectSummaryResponse;
 import com.stockflow.design.internal.controller.dto.DesignProjectTextResponse;
+import com.stockflow.design.internal.controller.dto.DesignQuoteOptionsResponse;
+import com.stockflow.design.internal.domain.DesignProjectRules;
 import com.stockflow.design.internal.domain.QuoteRequestRules;
+import com.stockflow.design.internal.domain.QuoteRequestStatus;
 import com.stockflow.design.internal.domain.TextStyle;
+import com.stockflow.design.internal.domain.WhenAsked;
 import com.stockflow.design.internal.service.DesignBatchSubmissionService;
 import com.stockflow.design.internal.service.DesignProjectAssetService;
 import com.stockflow.design.internal.service.DesignProjectQuoteRequestService;
 import com.stockflow.design.internal.service.DesignProjectService;
 import com.stockflow.design.internal.service.DesignProjectTextService;
+import com.stockflow.design.internal.service.RequestOutcomes;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -63,13 +73,18 @@ import org.springframework.web.multipart.MultipartFile;
 
 /**
  * A customer's design projects (kltn-docs 12 §4.9-§4.11): the project and its designs, its library, a batch submitted
- * for review, a quote asked over its approved designs - and the sales staff's list of project quote requests. Handlers
- * are public so the permission proxy advises them; the resources are declared on {@code DesignController} and
- * {@code DesignQuoteRequestController}.
+ * for review, a quote asked over its designs - and the sales staff's list of project quote requests. Handlers are
+ * public so the permission proxy advises them. {@code design-designs} is declared on {@code DesignController}; the
+ * quote requests' resource is declared here, as a quote is asked only over a project since the request on a single
+ * design was removed (owner decision 2026-12-01). Its code stays {@code design-quote-requests} so that the grants
+ * already given (V20270130000100) still hold.
  */
 @RestController
 @RequestMapping("/api/v1")
 @Tag(name = "Design projects", description = "A customer's designs gathered in a project, its library and batches")
+@PermissionResource(code = DesignResources.QUOTE_REQUESTS, group = "Design", label = "Design quote requests",
+        route = "/design-project-quote-requests", apiPath = "/api/v1/design-project-quote-requests",
+        actions = {Action.VIEW_PAGE, Action.READ, Action.CREATE, Action.UPDATE})
 class DesignProjectController {
 
     private final DesignProjectService projects;
@@ -78,10 +93,19 @@ class DesignProjectController {
     private final DesignProjectQuoteRequestService quotes;
     private final DesignProjectTextService texts;
     private final DesignWorkflowWebMapper drafts;
+    private final RequestOutcomes outcomes;
+    private final QuoteRequestMergeService merges;
+    /** Role screens Q-4: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
+    private final com.stockflow.customer.api.SalesReach reach;
 
     DesignProjectController(DesignProjectService projects, DesignProjectAssetService library,
                             DesignBatchSubmissionService batches, DesignProjectQuoteRequestService quotes,
-                            DesignProjectTextService texts, DesignWorkflowWebMapper drafts) {
+                            DesignProjectTextService texts, DesignWorkflowWebMapper drafts,
+                            RequestOutcomes outcomes, com.stockflow.customer.api.SalesReach reach,
+                            QuoteRequestMergeService merges) {
+        this.merges = merges;
+        this.outcomes = outcomes;
+        this.reach = reach;
         this.projects = projects;
         this.library = library;
         this.batches = batches;
@@ -109,11 +133,36 @@ class DesignProjectController {
     record DesignAtVersion(@NotNull UUID id, @PositiveOrZero long version) {
     }
 
-    /** At most a project's designs (B42), so a request names nothing a project cannot hold. */
-    record BatchRequest(@NotNull @Size(min = 2, max = 20) List<@Valid @NotNull DesignAtVersion> designs) {
+    /**
+     * At most a project's designs (B42), so a request names nothing a project cannot hold; {@code quoteRequest}, a quote
+     * asked over some of them with the submission (12 BR-25.1).
+     */
+    record BatchRequest(
+            @NotNull @Size(min = DesignProjectRules.MIN_BATCH, max = 20) List<@Valid @NotNull DesignAtVersion> designs,
+            @Valid BatchQuoteRequest quoteRequest) {
     }
 
-    record QuoteLine(@NotNull UUID designId, @Min(1) @Max(QuoteRequestRules.MAX_CARTONS) int cartons) {
+    /**
+     * A quote asked with a batch. Its lines carry no constraint of their own: the service checks them against the
+     * batch and names every fault at once, as {@code quoteRequest.lines[i].designId} or {@code .cartons}.
+     */
+    record BatchQuoteRequest(@Size(max = 20) List<BatchQuoteLine> lines, LocalDate desiredDeliveryDate,
+                             UUID deliveryAddressId) {
+    }
+
+    record BatchQuoteLine(UUID designId, Integer cartons, WhenAsked whenAlreadyAsked) {
+    }
+
+    /**
+     * {@code whenAlreadyAsked}: what the customer wants for a design already asked or quoted (flow audit 2026-12-03
+     * §3.2) - REPLACE, ADD or SEPARATE; absent until a 409 {@code QUOTE_REQUEST_DESIGN_ALREADY_ASKED} asks them.
+     */
+    record QuoteLine(@NotNull UUID designId, @Min(1) @Max(QuoteRequestRules.MAX_CARTONS) int cartons,
+                     WhenAsked whenAlreadyAsked) {
+
+        DesignProjectQuoteRequestService.LineInput toInput() {
+            return new DesignProjectQuoteRequestService.LineInput(designId, cartons, whenAlreadyAsked);
+        }
     }
 
     /** An image of one of the project's designs, to save into the library. */
@@ -155,8 +204,44 @@ class DesignProjectController {
     record PreflightFailureRequest(@NotNull @Size(min = 1, max = 20) List<@Valid @NotNull FailedDesign> items) {
     }
 
-    record ProjectQuoteRequest(@NotNull @Size(min = 1, max = 20) List<@Valid @NotNull QuoteLine> lines,
-                               LocalDate desiredDeliveryDate) {
+    /**
+     * What a project's request asks now, every line of it (12 BR-25.4): an empty list closes the open request.
+     * {@code requestId}, the request being changed, as the customer read it: changed only while it is open;
+     * {@code version}, its version as read: optional, sent with {@code requestId}; a request changed since is a 409
+     * {@code CONFLICT}.
+     */
+    record ProjectQuoteRequest(@NotNull @Size(max = 20) List<@Valid @NotNull QuoteLine> lines,
+                               LocalDate desiredDeliveryDate, UUID requestId, @PositiveOrZero Long version,
+                               UUID deliveryAddressId) {
+    }
+
+    /**
+     * Designs added to the project's open quote request, or asked in a new one (owner decision 2026-12-01): at least
+     * one, at most a project's designs (B42); the date, when given, replaces the one the request asks.
+     */
+    record QuoteRequestLines(@NotNull @Size(min = 1, max = 20) List<@Valid @NotNull QuoteLine> lines,
+                             LocalDate desiredDeliveryDate, UUID deliveryAddressId, @Valid Destination destination,
+                             UUID conversationId) {
+    }
+
+    /**
+     * Where the lines go (flow audit 2026-12-03 §4.3): {@code REQUEST} (or none) - the project's request of the
+     * address; {@code MERGE} - the live quote {@code quoteId} at the {@code quoteVersion} read from
+     * {@code quote-options}.
+     */
+    record Destination(@NotNull String kind, UUID quoteId, Long quoteVersion) {
+
+        boolean merge() {
+            return "MERGE".equals(kind);
+        }
+    }
+
+    /** How the customer takes a merge ask back (§4.5): CLOSE it, or keep it as a request of its own (SEPARATE). */
+    record MergeWithdrawal(@NotNull com.stockflow.design.internal.domain.MergeAsk.Withdrawal mode) {
+    }
+
+    /** Why a salesperson closes a project request without a quote (12 BR-25.3). */
+    record CloseRequest(@NotBlank @Size(max = DesignProjectQuoteRequestService.MAX_CLOSE_REASON) String reason) {
     }
 
     @PostMapping("/design-projects")
@@ -169,14 +254,15 @@ class DesignProjectController {
     }
 
     @GetMapping("/design-projects")
-    @Operation(summary = "The caller's design projects, the newest first; status ACTIVE or ARCHIVED")
+    @Operation(summary = "The caller's design projects, changed last first; status ACTIVE or ARCHIVED")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.READ)
     public ApiResponse<PageResponse<DesignProjectSummaryResponse>> list(@AuthenticatedUser CurrentUser user,
             @RequestParam(required = false) String status, @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size) {
         return ApiResponse.ok(Pages.toResponse(projects.list(actor(user), status, pageOf(page, size))
                 .map(p -> new DesignProjectSummaryResponse(p.id(), p.name(), p.description(), p.status().name(),
-                        p.version(), p.designCount(), p.createdAt(), p.archivedAt()))));
+                        p.version(), p.designCount(), p.createdAt(), p.archivedAt(), p.isDefault(),
+                        p.approvedCount()))));
     }
 
     @GetMapping("/design-projects/{id}")
@@ -204,19 +290,12 @@ class DesignProjectController {
     }
 
     @PostMapping("/design-projects/{id}/designs")
-    @Operation(summary = "Add one of the caller's designs to the project")
+    @Operation(summary = "Add one of the caller's designs to the project, from no project or moved from another of "
+            + "the caller's open projects; never one waiting for review or named by an open quote request")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
     public ApiResponse<DesignProjectResponse> addDesign(@PathVariable UUID id, @Valid @RequestBody DesignRef request,
                                                         @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(toResponse(projects.addDesign(id, actor(user), request.designId())));
-    }
-
-    @DeleteMapping("/design-projects/{id}/designs/{designId}")
-    @Operation(summary = "Remove a design from the project; never one waiting for review")
-    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
-    public ApiResponse<DesignProjectResponse> removeDesign(@PathVariable UUID id, @PathVariable UUID designId,
-                                                           @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(toResponse(projects.removeDesign(id, actor(user), designId)));
     }
 
     @GetMapping("/design-projects/{id}/history")
@@ -225,8 +304,7 @@ class DesignProjectController {
     public ApiResponse<PageResponse<DesignProjectEventResponse>> history(@PathVariable UUID id,
             @AuthenticatedUser CurrentUser user, @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(Pages.toResponse(projects.history(id, actor(user), pageOf(page, size))
-                .map(e -> new DesignProjectEventResponse(e.actorId(), e.event(), e.notes(), e.createdAt()))));
+        return ApiResponse.ok(Pages.toResponse(drafts.events(projects.history(id, actor(user), pageOf(page, size)))));
     }
 
     /** As a design's own images: spooled, scanned, measured and stored; the same hourly allowance. */
@@ -299,8 +377,7 @@ class DesignProjectController {
                 .addAll(item.issues().stream().map(i -> new DesignProjectService.ReportedIssue(i.rule().strip(),
                         blankToNull(i.surfaceCode()), blankToNull(i.elementId()))).toList()));
         var event = projects.recordPreflightFailure(id, actor(user), issues);
-        return ApiResponse.ok(new DesignProjectEventResponse(event.actorId(), event.event(), event.notes(),
-                event.createdAt()));
+        return ApiResponse.ok(drafts.toResponse(event));
     }
 
     @GetMapping("/design-projects/{id}/assets")
@@ -332,44 +409,151 @@ class DesignProjectController {
     }
 
     /**
-     * Submits two or more drafts of the project together (kltn-docs 12 §4.10): all or none. 422
-     * {@code DESIGN_BATCH_PREFLIGHT_FAILED} with {@code details.designs} when any does not pass.
+     * Submits one or more drafts of the project together (kltn-docs 12 §4.10, BR-19): all or none - the only way a design
+     * is submitted for review (owner decision 2026-12-01). 422
+     * {@code DESIGN_BATCH_PREFLIGHT_FAILED} with {@code details.designs} when any does not pass. With
+     * {@code quoteRequest}, asks a quote over some of them in the same step (BR-25.1); 400 {@code VALIDATION_FAILED}
+     * with {@code fieldErrors} on {@code quoteRequest.lines[i].designId}, {@code .cartons} or
+     * {@code quoteRequest.desiredDeliveryDate} before anything is submitted.
      */
     @PostMapping("/design-projects/{id}/review-rounds")
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Submit drafts of the project together for review: all of them or none")
+    @Operation(summary = "Submit one or more drafts of the project for review: all of them or none")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
     public ApiResponse<DesignBatchSubmittedResponse> submitBatch(@PathVariable UUID id,
             @Valid @RequestBody BatchRequest request, @AuthenticatedUser CurrentUser user) {
-        UUID round = batches.submit(id, actor(user), request.designs().stream()
-                .map(d -> new DesignBatchSubmissionService.DesignAtVersion(d.id(), d.version())).toList());
-        return ApiResponse.ok(new DesignBatchSubmittedResponse(round, toResponse(projects.get(id, actor(user)))));
+        BatchQuoteRequest asked = request.quoteRequest();
+        DesignBatchSubmissionService.Submitted submitted = batches.submit(id, actor(user), request.designs().stream()
+                .map(d -> new DesignBatchSubmissionService.DesignAtVersion(d.id(), d.version())).toList(),
+                asked == null ? null : new DesignBatchSubmissionService.QuoteAsk(asked.lines() == null ? List.of()
+                        : asked.lines().stream().map(l -> l == null ? null : new DesignProjectQuoteRequestService
+                        .LineInput(l.designId(), l.cartons() == null ? 0 : l.cartons(), l.whenAlreadyAsked())).toList(),
+                        asked.desiredDeliveryDate(), asked.deliveryAddressId()));
+        DesignProjectQuoteRequestResponse quoteRequest = submitted.quoteRequestId() == null ? null
+                : quotes.find(submitted.quoteRequestId()).map(r -> quoteRequestResponses(List.of(r), user).get(0))
+                .orElse(null);
+        return ApiResponse.ok(new DesignBatchSubmittedResponse(submitted.roundId(),
+                toResponse(projects.get(id, actor(user))), quoteRequest));
     }
 
     /**
-     * 201 with a new request; 200 when the project's open request answers - the same ask again changes nothing and
-     * tells nobody, a different one changes what it asks.
+     * Replaces every line of the project's request - the customer's edit: dropping a line, changing cartons or the
+     * date. 201 with a new request; 200 when the project's open request answers - the same ask again changes nothing
+     * and tells nobody, a different one changes what it asks (a line left out is dropped), an empty one closes it (12
+     * BR-25.4). To add designs, {@code POST /design-projects/{id}/quote-request-lines}. A line names a design waiting
+     * for review, returned for changes or approved; 409 {@code DESIGN_NOT_APPROVED} with {@code details.designIds}
+     * otherwise, {@code QUOTE_REQUEST_ALREADY_QUOTED} for a {@code requestId} a quote answered, {@code CONFLICT} for a
+     * {@code version} the request no longer has, {@code DESIGN_PROJECT_ARCHIVED} with {@code details.designIds} for a
+     * closed project and a design not approved.
      */
     @PostMapping("/design-projects/{id}/quote-requests")
-    @Operation(summary = "Ask one quote over approved designs of the project; while one is open, asking again answers "
-            + "with it (the same ask) or changes it (another)")
+    @Operation(summary = "Replace every line of the project's quote request (waiting for review, returned or approved "
+            + "designs; approved only in a closed project); while one is open, asking again answers with it (the same "
+            + "ask), changes it (another) or closes it (none). version, when given, must be the request's")
     @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.CREATE)
     public ResponseEntity<ApiResponse<DesignProjectQuoteRequestResponse>> requestQuote(@PathVariable UUID id,
             @Valid @RequestBody ProjectQuoteRequest request, @AuthenticatedUser CurrentUser user) {
         DesignProjectQuoteRequestService.Asked asked = quotes.request(id, actor(user), request.lines().stream()
-                .map(l -> new DesignProjectQuoteRequestService.LineInput(l.designId(), l.cartons())).toList(),
-                request.desiredDeliveryDate());
+                .map(QuoteLine::toInput).toList(), request.desiredDeliveryDate(), request.requestId(),
+                request.version(), request.deliveryAddressId());
         return ResponseEntity.status(asked.created() ? HttpStatus.CREATED : HttpStatus.OK)
-                .body(ApiResponse.ok(toResponse(asked.request())));
+                .body(ApiResponse.ok(quoteRequestResponses(List.of(asked.request()), user).get(0)));
     }
 
-    /** A salesperson closes a project request they have answered; the project asks again, for its next order, anew. */
+    /**
+     * Adds designs to the project's open quote request, or opens one over them (owner decision 2026-12-01): the button
+     * on the project and the one on a design. A design already on it takes the cartons asked now; every other line
+     * stays; the date, when given, replaces the request's. 201 with a new request; 200 when added to the open one, or
+     * when it already asks exactly that (nothing written, nobody told). The request is the open one of
+     * {@code deliveryAddressId} - absent: the customer's default SHIPPING address - one per project and address (flow
+     * audit 2026-12-03 §3); 400 {@code QUOTE_REQUEST_ADDRESS_INVALID} for an address not one of theirs. A design
+     * already on it at other cartons, or on a quote of the project in progress, is a 409
+     * {@code QUOTE_REQUEST_DESIGN_ALREADY_ASKED} with {@code details.conflicts} until {@code lines[i].whenAlreadyAsked}
+     * says what to do. 409 {@code DESIGN_NOT_APPROVED} with
+     * {@code details.designIds} for a draft never reviewed, {@code DESIGN_PROJECT_ARCHIVED} with
+     * {@code details.designIds} for a closed project and a design not approved, {@code CUSTOMER_NOT_ACTIVE}.
+     */
+    @PostMapping("/design-projects/{id}/quote-request-lines")
+    @Operation(summary = "Add designs to the project's open quote request, or open one over them; a design already on "
+            + "it takes the cartons asked now, the other lines stay")
+    @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.CREATE)
+    public ResponseEntity<ApiResponse<DesignProjectQuoteRequestResponse>> addQuoteRequestLines(@PathVariable UUID id,
+            @Valid @RequestBody QuoteRequestLines request, @AuthenticatedUser CurrentUser user) {
+        List<DesignProjectQuoteRequestService.LineInput> lines = request.lines().stream().map(QuoteLine::toInput)
+                .toList();
+        DesignProjectQuoteRequestService.Asked asked;
+        if (request.destination() != null && request.destination().merge()) {
+            if (request.destination().quoteId() == null || request.destination().quoteVersion() == null) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A merge names the quote and its version",
+                        List.of(FieldError.localized("destination.quoteId", "the quote and its version", "NotNull",
+                                "refusal.quote.mergeTargetRequired")), java.util.Map.of(),
+                        "refusal.quote.mergeTargetRequired");
+            }
+            asked = merges.askMerge(id, actor(user), lines, request.desiredDeliveryDate(), request.deliveryAddressId(),
+                    new QuoteRequestMergeService.Destination(request.destination().quoteId(),
+                            request.destination().quoteVersion()), request.conversationId());
+        } else {
+            asked = quotes.addLines(id, actor(user), lines, request.desiredDeliveryDate(), request.deliveryAddressId());
+        }
+        return ResponseEntity.status(asked.created() ? HttpStatus.CREATED : HttpStatus.OK)
+                .body(ApiResponse.ok(quoteRequestResponses(List.of(asked.request()), user).get(0)));
+    }
+
+    /**
+     * The customer takes back a merge ask still waiting for Sales (flow audit 2026-12-03 §4.5): CLOSE closes it,
+     * SEPARATE keeps it as the request of its address - 409 {@code QUOTE_REQUEST_DESIGN_ALREADY_ASKED}
+     * ({@code details.reason = SAME_ADDRESS_HAS_ONE_REQUEST}) when that address has one open. 409
+     * {@code QUOTE_MERGE_ASK_NOT_PENDING} once Sales decided it: the customer then asks for changes on the quote. A
+     * quote the system asked to change for the customer stays so; Sales reopen it.
+     */
+    @PostMapping("/design-project-quote-requests/{requestId}/merge-withdrawal")
+    @Operation(summary = "Take back a merge ask still waiting: close it, or keep it as a request of its own")
+    @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.CREATE)
+    public ApiResponse<DesignProjectQuoteRequestResponse> withdrawMerge(@PathVariable UUID requestId,
+            @Valid @RequestBody MergeWithdrawal request, @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(quoteRequestResponses(List.of(merges.withdraw(requestId, actor(user), request.mode())),
+                user).get(0));
+    }
+
+    /**
+     * A salesperson closes a project request without a quote, and says why (12 BR-25.3): one hung on a design returned
+     * and never fixed, or settled otherwise. A request answered by a quote closes when the quote is drawn.
+     */
     @PostMapping("/design-project-quote-requests/{requestId}/closure")
-    @Operation(summary = "Close a project quote request once answered")
+    @Operation(summary = "Close a project quote request without a quote, with the reason the customer reads")
     @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.UPDATE)
     public ApiResponse<DesignProjectQuoteRequestResponse> closeQuoteRequest(@PathVariable UUID requestId,
-                                                                            @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(toResponse(quotes.close(requestId, actor(user))));
+            @Valid @RequestBody CloseRequest request, @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(quoteRequestResponses(List.of(quotes.closeByStaff(requestId, actor(user),
+                request.reason())), user).get(0));
+    }
+
+    /**
+     * What the customer may ask a quote for now, and where (flow audit 2026-12-03 §3.4), read: the address asked about
+     * ({@code deliveryAddressId}, absent: the default SHIPPING one), its open request, the project's deals in progress
+     * and its approved designs with where each is already asked or quoted. 400 {@code QUOTE_REQUEST_ADDRESS_INVALID};
+     * 404 for anyone but the project's owner.
+     */
+    @GetMapping("/design-projects/{id}/quote-options")
+    @Operation(summary = "What the customer may ask a quote for now: the address, its open request, the project's deals "
+            + "in progress and its approved designs with where each is already asked or quoted")
+    @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.CREATE)
+    public ApiResponse<DesignQuoteOptionsResponse> quoteOptions(@PathVariable UUID id,
+            @RequestParam(required = false) UUID deliveryAddressId, @AuthenticatedUser CurrentUser user) {
+        DesignProjectQuoteRequestService.QuoteOptions options = quotes.options(id, actor(user), deliveryAddressId);
+        return ApiResponse.ok(new DesignQuoteOptionsResponse(
+                new DesignQuoteOptionsResponse.Project(options.project().id(), options.project().name(),
+                        options.project().status()),
+                new DesignQuoteOptionsResponse.Address(options.deliveryAddress().id(),
+                        options.deliveryAddress().label()),
+                options.openRequest() == null ? null
+                        : quoteRequestResponses(List.of(options.openRequest()), user).get(0),
+                options.deals().stream().map(d -> new DesignQuoteOptionsResponse.Deal(d.kind(), d.quoteId(),
+                        d.quoteNumber(), d.quoteVersion(), d.status(), d.orderNumber(), d.contractStatus(),
+                        d.deliveryAddressId(), d.deliveryAddressLabel(), d.mergeable(), d.notMergeableReason(),
+                        d.pendingMergeAsk(), d.baseQuoteId(), d.supplementNumber())).toList(),
+                options.designs().stream().map(d -> new DesignQuoteOptionsResponse.Design(d.designId(), d.name(),
+                        d.customerSku(), d.status().name(), alreadyOn(d.alreadyOn()))).toList()));
     }
 
     @GetMapping("/design-projects/{id}/quote-requests")
@@ -377,23 +561,51 @@ class DesignProjectController {
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.READ)
     public ApiResponse<List<DesignProjectQuoteRequestResponse>> quoteRequests(@PathVariable UUID id,
                                                                              @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(quotes.ofProject(id, actor(user)).stream().map(DesignProjectController::toResponse)
-                .toList());
+        return ApiResponse.ok(quoteRequestResponses(quotes.ofProject(id, actor(user)), user));
     }
 
     @GetMapping("/design-project-quote-requests")
-    @Operation(summary = "Customers' project quote requests, the newest first")
+    @Operation(summary = "Customers' project quote requests, changed last first. ready=true: every design of the request "
+            + "is APPROVED (approvedCount == lineCount), false: one is not yet; responsibleToMe=true: the customers the "
+            + "caller owns or covers today (none for a caller who owns or covers no customer)")
     @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.READ)
     public ApiResponse<PageResponse<DesignProjectQuoteRequestResponse>> salesList(
-            @RequestParam(required = false) UUID customerId, @RequestParam(defaultValue = "0") int page,
-            @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(Pages.toResponse(quotes.list(customerId, pageOf(page, size))
-                .map(DesignProjectController::toResponse)));
+            @RequestParam(required = false) UUID customerId, @RequestParam(required = false) QuoteRequestStatus status,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) Boolean ready,
+            @RequestParam(defaultValue = "false") boolean responsibleToMe,
+            @RequestParam(required = false) UUID projectId,
+            @AuthenticatedUser CurrentUser user) {
+        var pageable = pageOf(page, size);
+        // Role screens Q-4, QUYET-DINH B4: "mine" is whom the caller answers for today, worked out per request.
+        var found = quotes.list(customerId, status,
+                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, ready, projectId,
+                pageable);
+        var answered = requestOutcomes(found.getContent(), user);
+        return ApiResponse.ok(Pages.toResponse(found.map(r -> toResponse(r,
+                answered.getOrDefault(r.id(), RequestOutcomes.Outcome.NONE)))));
+    }
+
+    /** The responses of {@code requests}, their outcomes read for all of them at once (R5-5). */
+    private List<DesignProjectQuoteRequestResponse> quoteRequestResponses(
+            List<DesignProjectQuoteRequestService.ProjectQuoteRequestView> requests, CurrentUser user) {
+        var answered = requestOutcomes(requests, user);
+        boolean forCustomer = !com.stockflow.common.security.ScopeGuards.isBackOffice(user);
+        return requests.stream().map(r -> toResponse(r, answered.getOrDefault(r.id(), RequestOutcomes.Outcome.NONE),
+                forCustomer)).toList();
+    }
+
+    private java.util.Map<UUID, RequestOutcomes.Outcome> requestOutcomes(
+            List<DesignProjectQuoteRequestService.ProjectQuoteRequestView> requests, CurrentUser user) {
+        return outcomes.ofProjectRequests(requests.stream().map(r -> new RequestOutcomes.Closed(r.id(), r.status(),
+                r.closedBy(), r.merge() == null ? null : r.merge().mergedIntoQuoteId())).toList(),
+                !com.stockflow.common.security.ScopeGuards.isBackOffice(user));
     }
 
     private DesignProjectResponse toResponse(DesignProjectService.ProjectView p) {
         return new DesignProjectResponse(p.id(), p.name(), p.description(), p.status().name(), p.version(),
-                p.createdAt(), p.archivedAt(), p.designs().stream().map(drafts::toResponse).toList(), p.assetCount());
+                p.createdAt(), p.archivedAt(), p.designs().stream().map(drafts::toResponse).toList(), p.assetCount(),
+                p.isDefault());
     }
 
     private static DesignProjectAssetResponse toResponse(DesignProjectAssetService.LibraryAssetView a) {
@@ -410,12 +622,33 @@ class DesignProjectController {
     }
 
     private static DesignProjectQuoteRequestResponse toResponse(
-            DesignProjectQuoteRequestService.ProjectQuoteRequestView r) {
+            DesignProjectQuoteRequestService.ProjectQuoteRequestView r, RequestOutcomes.Outcome outcome) {
+        return toResponse(r, outcome, false);
+    }
+
+    private static DesignProjectQuoteRequestResponse toResponse(
+            DesignProjectQuoteRequestService.ProjectQuoteRequestView r, RequestOutcomes.Outcome outcome,
+            boolean forCustomer) {
+        DesignProjectQuoteRequestService.MergeView m = r.merge();
+        DesignProjectQuoteRequestResponse.Merge merge = m == null ? null : new DesignProjectQuoteRequestResponse.Merge(
+                m.quoteId(), forCustomer && !m.quoteSent() ? null : m.quoteNumber(), m.state(), m.mergedIntoQuoteId(),
+                forCustomer && !m.mergedIntoSent() ? null : m.mergedIntoQuoteNumber(), m.declineReason(),
+                m.decidedAt(), m.onExisting());
         return new DesignProjectQuoteRequestResponse(r.id(), r.projectId(), r.projectName(), r.customerId(),
                 r.customerName(), r.desiredDeliveryDate(), r.requestedBy(), r.requestedAt(), r.status().name(),
                 r.closedAt(), r.closedBy(), r.lines().stream()
                 .map(l -> new DesignProjectQuoteRequestResponse.Line(l.designId(), l.designName(),
-                        l.designStatus().name(), l.customerSku(), l.cartons())).toList());
+                        l.designStatus().name(), l.customerSku(), l.cartons(), l.returnReason(),
+                        alreadyOn(l.alreadyOn()))).toList(),
+                outcome.closedOutcome(), outcome.quoteId(), outcome.quoteNumber(), r.closeReason(),
+                r.approvedCount(), r.lines().size(), r.version(), r.deliveryAddressId(), r.deliveryAddressLabel(),
+                merge);
+    }
+
+    private static List<DesignProjectQuoteRequestResponse.AlreadyOn> alreadyOn(
+            List<DesignProjectQuoteRequestService.AlreadyOn> where) {
+        return where.stream().map(a -> new DesignProjectQuoteRequestResponse.AlreadyOn(a.where(), a.requestId(),
+                a.quoteId(), a.number(), a.cartons(), a.baseQuoteId())).toList();
     }
 
     private static org.springframework.data.domain.Pageable pageOf(int page, Integer size) {

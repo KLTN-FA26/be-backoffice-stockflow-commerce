@@ -33,12 +33,13 @@ class ProductModuleTest {
     @MockitoBean com.stockflow.warehouse.api.WarehouseService warehouseServiceMock;
     @MockitoBean com.stockflow.warehouse.api.PutawayTasks putawayTasksMock;
     @MockitoBean com.stockflow.warehouse.api.PutawayTrips putawayTripsMock;
+    @MockitoBean com.stockflow.warehouse.api.WalkingRoutes walkingRoutesMock;
 
     @Test
     @DisplayName("product starts and answers through its api with the other modules absent")
     void bootsInIsolation() {
-        assertThat(product.containsSku(DemoData.PRODUCT_SOFA, "SOFA-3S-GREY")).isTrue();
-        assertThat(product.containsSku(DemoData.PRODUCT_SOFA, "NO-SUCH-SKU")).isFalse();
+        assertThat(product.containsSku(DemoData.PRODUCT_CUP, DemoData.SKU_STOCKED)).isTrue();
+        assertThat(product.containsSku(DemoData.PRODUCT_CUP, "NO-SUCH-SKU")).isFalse();
     }
 
     /** The negative half: a module product has no business with is genuinely not in this context. */

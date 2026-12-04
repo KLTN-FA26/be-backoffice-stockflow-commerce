@@ -21,13 +21,36 @@ class IssuedEInvoicesAdapter implements IssuedEInvoices {
 
     @Override
     @Transactional(readOnly = true)
+    public java.util.List<IssuedEInvoice> recentEInvoices(UUID customerId, String q, int limit) {
+        if (customerId == null) {
+            return java.util.List.of();
+        }
+        String needle = q == null || q.isBlank() ? null : "%" + q.strip().toLowerCase(java.util.Locale.ROOT) + "%";
+        Map<String, Object> params = new java.util.HashMap<>();
+        params.put("customer", customerId);
+        params.put("limit", Math.max(1, Math.min(limit, 50)));
+        if (needle != null) {
+            params.put("q", needle);
+        }
+        return jdbc.query("""
+                SELECT e.id, e.customer_id, e.code, e.status FROM invoicing.einvoice e
+                 WHERE e.customer_id = :customer AND e.status IN ('ISSUED', 'REPLACED') AND """
+                + EInvoiceQueriesAdapter.signatureHolds("e") + (needle == null ? "" : " AND lower(e.code) LIKE :q")
+                + " ORDER BY e.created_at DESC, e.id DESC LIMIT :limit", params,
+                (rs, n) -> new IssuedEInvoice(rs.getObject("id", UUID.class), rs.getObject("customer_id", UUID.class),
+                        rs.getString("code"), rs.getString("status")));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public Optional<IssuedEInvoice> find(UUID einvoiceId) {
         if (einvoiceId == null) {
             return Optional.empty();
         }
         return jdbc.query("""
                 SELECT e.id, e.customer_id, e.code, e.status FROM invoicing.einvoice e
-                 WHERE e.id = :id AND e.status IN ('ISSUED', 'REPLACED')""", Map.of("id", einvoiceId),
+                 WHERE e.id = :id AND e.status IN ('ISSUED', 'REPLACED') AND """
+                + EInvoiceQueriesAdapter.signatureHolds("e"), Map.of("id", einvoiceId),
                 (rs, n) -> new IssuedEInvoice(rs.getObject("id", UUID.class), rs.getObject("customer_id", UUID.class),
                         rs.getString("code"), rs.getString("status"))).stream().findFirst();
     }
@@ -43,7 +66,8 @@ class IssuedEInvoicesAdapter implements IssuedEInvoices {
                        e.invoice_number, e.issue_date, e.currency, e.subtotal, e.tax_total, e.grand_total,
                        e.xml_file_key IS NOT NULL AS has_xml, e.pdf_file_key IS NOT NULL AS has_pdf
                   FROM invoicing.einvoice e
-                 WHERE e.id = :id AND e.status IN ('ISSUED', 'REPLACED')""", Map.of("id", einvoiceId),
+                 WHERE e.id = :id AND e.status IN ('ISSUED', 'REPLACED') AND """
+                + EInvoiceQueriesAdapter.signatureHolds("e"), Map.of("id", einvoiceId),
                 (rs, n) -> new Card(rs.getObject("id", UUID.class), rs.getObject("customer_id", UUID.class),
                         rs.getString("code"), rs.getString("status"), rs.getObject("order_id", UUID.class),
                         rs.getString("order_number"), rs.getString("template_code"), rs.getString("symbol"),

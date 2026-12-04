@@ -11,7 +11,8 @@ import org.hibernate.type.SqlTypes;
 import java.util.UUID;
 
 /**
- * An advisory load estimate (table {@code fulfillment.load_estimate}; SCRUM-287 PR EST, LP2-1). Written once and then
+ * An advisory load estimate (table {@code fulfillment.load_estimate}; SCRUM-287 PR EST, LP2-1), of a whole order or of
+ * one of its delivery batches (HOP-DONG-API-2 LE: one CURRENT per order and batch, {@code uk_load_estimate_current}). Written once and then
  * only superseded: what was estimated - lines, layout, warnings, the lines left out - never changes, so a superseded estimate still shows
  * what the warehouse manager saw. The JSON columns hold the API's own shapes; the service reads and writes them.
  */
@@ -43,14 +44,30 @@ public class LoadEstimateJpaEntity extends BaseEntity {
     @Column(name = "missing", nullable = false, updatable = false, columnDefinition = "jsonb")
     private JsonNode missing;
     @Column(name = "incomplete", nullable = false, updatable = false) private boolean incomplete;
+    /** The delivery batch estimated (HOP-DONG-API-2 LE), null for the whole order; with its place in the schedule. */
+    @Column(name = "delivery_batch_id", updatable = false) private UUID deliveryBatchId;
+    @Column(name = "delivery_batch_seq", updatable = false) private Short deliveryBatchSeq;
 
     protected LoadEstimateJpaEntity() {
     }
 
+    /** An estimate of the whole order. */
     public LoadEstimateJpaEntity(UUID id, String sourceType, UUID sourceId, UUID warehouseId, JsonNode vehicleTypeIds,
                                  String mode, JsonNode lines, JsonNode layout, JsonNode warnings,
                                  JsonNode missing) {
+        this(id, sourceType, sourceId, null, null, warehouseId, vehicleTypeIds, mode, lines, layout, warnings, missing);
+    }
+
+    /** An estimate of delivery batch {@code deliveryBatchId} (number {@code deliveryBatchSeq}), or of the whole order. */
+    public LoadEstimateJpaEntity(UUID id, String sourceType, UUID sourceId, UUID deliveryBatchId,
+                                 Integer deliveryBatchSeq, UUID warehouseId, JsonNode vehicleTypeIds, String mode,
+                                 JsonNode lines, JsonNode layout, JsonNode warnings, JsonNode missing) {
         super(id);
+        if ((deliveryBatchId == null) != (deliveryBatchSeq == null)) {
+            throw new IllegalArgumentException("A batch estimate names its batch and its place (ck_load_estimate_batch)");
+        }
+        this.deliveryBatchId = deliveryBatchId;
+        this.deliveryBatchSeq = deliveryBatchSeq == null ? null : deliveryBatchSeq.shortValue();
         this.sourceType = sourceType;
         this.sourceId = sourceId;
         this.warehouseId = warehouseId;
@@ -80,4 +97,6 @@ public class LoadEstimateJpaEntity extends BaseEntity {
     public JsonNode getWarnings() { return warnings; }
     public JsonNode getMissing() { return missing; }
     public boolean isIncomplete() { return incomplete; }
+    public UUID getDeliveryBatchId() { return deliveryBatchId; }
+    public Integer getDeliveryBatchSeq() { return deliveryBatchSeq == null ? null : deliveryBatchSeq.intValue(); }
 }

@@ -63,12 +63,13 @@ CREATE FUNCTION pg_temp.grants(role_code TEXT, permission_code TEXT) RETURNS BOO
 $$;
 SELECT pg_temp.expect_true('PR8 the Production Coordinator role, every warehouse, a system role',
     (SELECT data_scope = 'ALL' AND is_system FROM identity.app_role WHERE code = 'PRODUCTION_COORDINATOR'));
-SELECT pg_temp.expect_true('PR9 the coordinator keeps the catalogue; the Sales Manager, Sales and the warehouse read it',
+-- Sales no longer read it (V20270130000100, role screens B6): it would name the producer production-dispatch hides.
+SELECT pg_temp.expect_true('PR9 the coordinator keeps the catalogue; the Sales Manager and the warehouse read it, not Sales',
     pg_temp.grants('PRODUCTION_COORDINATOR', 'sales-producers:CREATE')
     AND pg_temp.grants('PRODUCTION_COORDINATOR', 'sales-producers:UPDATE')
     AND pg_temp.grants('SALES_MANAGER', 'sales-producers:READ')
     AND NOT pg_temp.grants('SALES_MANAGER', 'sales-producers:UPDATE')
-    AND pg_temp.grants('SALES_STAFF', 'sales-producers:READ')
+    AND NOT pg_temp.grants('SALES_STAFF', 'sales-producers:READ')
     AND pg_temp.grants('WAREHOUSE_MANAGER', 'sales-producers:READ')
     AND NOT pg_temp.grants('CUSTOMER', 'sales-producers:READ'));
 

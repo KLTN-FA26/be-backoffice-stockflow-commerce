@@ -4,6 +4,10 @@ import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.security.Action;
+import com.stockflow.common.security.AuthenticatedUser;
+import com.stockflow.common.security.CurrentUser;
+import com.stockflow.common.security.PermissionCode;
+import com.stockflow.common.security.PermissionDeniedException;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.inventory.api.PackagingSpec;
@@ -23,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -34,9 +39,14 @@ import java.util.UUID;
  * stock first in, first out (kltn-docs 01 BR-17), so {@code PUT /{id}/policy} and the policy filter of the list went
  * with the columns that held a choice nobody may make.</p>
  *
+ * <p>The list carries each item's stock (#555) only for a caller who may also read stock
+ * ({@code inventory-stock-items:READ}, the guard of {@code /stock-levels}, whose figures these are): reading items
+ * must not become a second way to read stock. Without it the stock is null, and asking to filter or sort by stock is
+ * 403, since the rows chosen would tell the figures all the same.</p>
+ *
  * <p>The resource declares only the actions an endpoint here checks. V20260928006000 also seeded CREATE and EXPORT
- * for it, but items are created by the variant trigger and nothing exports them, so the role matrix would offer
- * grants that guard nothing. Undeclared grants are left alone by the matrix rather than shown or removed.</p>
+ * for it, but an item is opened by placing an order (owner decision Q5, {@code InventoryService.openItems}), never
+ * here, and nothing exports them, so the role matrix would offer grants that guard nothing. Undeclared grants are left alone by the matrix rather than shown or removed.</p>
  */
 @RestController
 @RequestMapping("/api/v1/inventory/items")
@@ -61,15 +71,33 @@ class InventoryItemController {
     }
 
     @GetMapping
-    @Operation(summary = "List inventory items in SKU order; sku is exact, q matches SKU or barcode")
+    @Operation(summary = "List inventory items with their stock; sku is exact, q matches SKU or barcode",
+            description = "Stock figures are the SKU's levels (GET /inventory/stock-levels) summed over the warehouses "
+                    + "shown: the caller's, or only `warehouse`. They are null for a caller without "
+                    + "inventory-stock-items:READ, who may then neither filter by stock nor sort but by sku. sort is "
+                    + "`property,direction` over sku, onHand, available, lastMovementAt, oldestLotReceivedAt.")
     @RequiresPermission(resource = InventoryResources.INVENTORY_ITEMS, action = Action.READ)
     public ApiResponse<PageResponse<InventoryItemSummaryResponse>> list(
             @RequestParam(required = false) String sku,
             @RequestParam(required = false) String q,
+            @RequestParam(required = false) String warehouse,
+            @RequestParam(required = false) Boolean inStock,
+            @RequestParam(required = false) Boolean hasHeld,
+            @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "" + Pages.DEFAULT_PAGE_SIZE) int size) {
+            @RequestParam(defaultValue = "" + Pages.DEFAULT_PAGE_SIZE) int size,
+            @AuthenticatedUser Optional<CurrentUser> user) {
+        // Fail closed like BookVisibility: no caller (security off) sees no stock.
+        boolean seesStock = user.map(u -> u.can(InventoryResources.STOCK_ITEMS, Action.READ)).orElse(false);
+        boolean asksStock = (warehouse != null && !warehouse.isBlank()) || inStock != null || hasHeld != null
+                || (sort != null && java.util.Arrays.stream(sort.split(";"))
+                        .map(order -> order.split(",")[0].trim())
+                        .anyMatch(property -> !property.isEmpty() && !property.equals("sku")));
+        if (asksStock && !seesStock) {
+            throw new PermissionDeniedException(PermissionCode.of(InventoryResources.STOCK_ITEMS, Action.READ));
+        }
         return ApiResponse.ok(items.search(
-                new InventoryItems.ItemQuery(sku, q, page, size))
+                new InventoryItems.ItemQuery(sku, q, warehouse, inStock, hasHeld, sort, page, size, seesStock))
                 .map(mapper::toSummary));
     }
 
@@ -83,8 +111,8 @@ class InventoryItemController {
     @GetMapping("/{id}/packaging-preview")
     @Operation(summary = "How a quantity of this item would be packed for load planning (advisory)",
             description = "quantity is in base units. Returns the carton, the full cartons and the remainder, the "
-                    + "rule level used and any warnings; status MISSING (still 200) when not even the item's own "
-                    + "unit has a size and weight. Read-only: nothing is stored.")
+                    + "rule level used and any warnings; status MISSING (still 200) when the item has no carton unit "
+                    + "with a full size and weight. Read-only: nothing is stored.")
     @RequiresPermission(resource = InventoryResources.INVENTORY_ITEMS, action = Action.READ)
     public ApiResponse<PackagingSpec> packagingPreview(@PathVariable UUID id, @RequestParam int quantity) {
         return ApiResponse.ok(packaging.resolve(id, quantity));

@@ -17,7 +17,6 @@ import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.repository.CancellationRequestSearch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,27 +36,45 @@ public class CancellationRequestService {
     private static final Logger log = LoggerFactory.getLogger(CancellationRequestService.class);
 
     private static final SortWhitelist SORT = SortWhitelist.of("requestedAt", "status")
-            .withDefault("requestedAt", Sort.Direction.DESC);
+            .withDefaultUpdated();
 
     private final CancellationRequestRepository requests;
     private final CancellationRequestSearch search;
     private final OrderServiceImpl orders;
     private final OrderService orderService;
     private final Clock clock;
+    private final com.stockflow.order.internal.repository.OrderTouch orderTouch;
 
     CancellationRequestService(CancellationRequestRepository requests, CancellationRequestSearch search,
-                               OrderServiceImpl orders, OrderService orderService, Clock clock) {
+                               OrderServiceImpl orders, OrderService orderService, Clock clock,
+                               com.stockflow.order.internal.repository.OrderTouch orderTouch) {
         this.requests = requests;
         this.search = search;
         this.orders = orders;
         this.orderService = orderService;
         this.clock = clock;
+        this.orderTouch = orderTouch;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<CancellationRequest> list(CancellationRequestStatus status, UUID orderId, int page, int size,
                                                   String sort) {
-        return Pages.toResponse(search.search(status, orderId, Pages.of(page, size, SORT.parse(sort))));
+        return list(status, orderId, null, null, page, size, sort);
+    }
+
+    /**
+     * The same, of the orders of {@code customerId} (null: any) and of one of {@code customerIds} (role screens Q-5:
+     * the customers the caller owns or covers today; null: any). Empty answers an empty page without a read: a caller
+     * who answers for no customer is never shown every request.
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<CancellationRequest> list(CancellationRequestStatus status, UUID orderId, UUID customerId,
+                                                  java.util.Set<UUID> customerIds, int page, int size, String sort) {
+        var pageable = Pages.of(page, size, SORT.parse(sort));
+        if (customerIds != null && customerIds.isEmpty()) {
+            return PageResponse.empty(page, size);
+        }
+        return Pages.toResponse(search.search(status, orderId, customerId, customerIds, pageable));
     }
 
     /**
@@ -73,6 +90,17 @@ public class CancellationRequestService {
     @Auditable(action = AuditAction.APPROVE, resourceType = "order-cancellation-request", resourceId = "#requestId")
     public OrderSummary approve(UUID orderId, UUID requestId, BigDecimal retainedPercent,
                                 com.stockflow.order.api.CancellationFee agreedFee, String note, UUID by) {
+        return approve(orderId, requestId, retainedPercent, agreedFee, null, note, by);
+    }
+
+    /**
+     * The same, with who bears the fee (D46, D50): required whenever the approval keeps something; an agreed fee names
+     * its own, {@code feeBearer} is for a percentage.
+     */
+    @Auditable(action = AuditAction.APPROVE, resourceType = "order-cancellation-request", resourceId = "#requestId")
+    public OrderSummary approve(UUID orderId, UUID requestId, BigDecimal retainedPercent,
+                                com.stockflow.order.api.CancellationFee agreedFee,
+                                com.stockflow.order.api.CancellationFeeBearer feeBearer, String note, UUID by) {
         CancellationRequest request = load(orderId, requestId);
         request.approve(by, retainedPercent, note, clock.instant());
         Order order = orders.loadForUpdate(orderId);
@@ -80,7 +108,9 @@ public class CancellationRequestService {
         // decided. A refusal below rolls both back.
         requests.save(request);
         orders.cancelLoaded(order, new CancelOrderCommand(request.reasonCode(), request.note(), retainedPercent, by,
-                agreedFee));
+                agreedFee, feeBearer));
+        // CHAT-HOP-DONG D11.1 (F13): whoever follows the request - the chat's card - learns it was approved.
+        orders.cancellationDecided(request, order);
         log.info("Cancellation request {} approved; order {} cancelled", requestId, order.orderNumber());
         return orderService.findById(orderId).orElseThrow();
     }
@@ -90,7 +120,11 @@ public class CancellationRequestService {
         CancellationRequest request = load(orderId, requestId);
         request.reject(by, note, clock.instant());
         log.info("Cancellation request {} rejected", requestId);
-        return requests.save(request);
+        // The order is not changed by a refusal, but what the coordinator reads on it is: the request is answered.
+        orderTouch.touch(java.util.List.of(orderId));
+        CancellationRequest saved = requests.save(request);
+        orders.cancellationDecided(saved);
+        return saved;
     }
 
     private CancellationRequest load(UUID orderId, UUID requestId) {

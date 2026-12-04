@@ -13,13 +13,17 @@ import java.util.UUID;
 /**
  * One installment of a signed contract's payment plan (kltn-docs 15 §4.1, §5.1): made when the contract is signed, as
  * the plan row says - amount, milestone, days to pay, the delivery batch it is tied to - and never changed after. Its
- * milestone comes once ({@link #reach}); receipts pay it ({@link #pay}), a voided receipt takes that back
+ * milestone comes once ({@link #reach}) - unless it is paid after delivery and the delivery it counted from is
+ * corrected to a failure, which takes the milestone back ({@link #withdrawMilestone}) until the goods are delivered
+ * again, or the order comes to count as delivered in full from another day, which moves it ({@link #redate}); receipts
+ * pay it ({@link #pay}), a voided receipt takes that back
  * ({@link #unpay}); the unpaid installments of a cancelled order are {@link #cancel cancelled}, and a closure of the
  * rest of the order takes off what the goods closed were worth ({@link #reduce}, 4B-9).
  *
  * <p>A cancellation fee the money collected did not cover is an installment too ({@link #openFee}, milestone
  * {@link InstallmentMilestone#CANCELLATION_FEE}): 15 §5.1 gives it the same lifecycle starting from DUE, so receipts,
- * the nightly overdue sweep and the credit check (BR-10) take it as they take any installment. It names no plan row.</p>
+ * the nightly overdue sweep and the credit check (BR-10) take it as they take any installment. It names no plan row.
+ * So does the surcharge of an address change after signing ({@link #openAddressChangeFee}).</p>
  *
  * <p>The status always says what the money and the milestone say ({@code ck_installment_status_facts}). Being overdue
  * is not a status but a flag worked out from the due day ({@link #overdue}; WF-05 fix plan, section 8): what the next
@@ -140,14 +144,51 @@ public final class Installment {
     }
 
     /**
-     * The fee item of a failed trip (WF-05 fix plan, section 2): what the customer pays for a delivery they refused or
-     * misaddressed, once Sales decide to deliver again. As the cancellation fee item: due at once, numbered after the
-     * plan, never lowered by a closure and never cancelled - the trip failed whatever becomes of the order. Due at once
-     * is deliberate and an open question for the owner (see {@code InstallmentService.chargeFailedDelivery}).
+     * The address change surcharge's fee item (HOP-DONG-API-2 §C3.1): the surcharge agreed when the delivery address of
+     * the signed contract's order changed, with its VAT ({@code owed}), due at once by the day it is opened - as a
+     * cancellation fee item is, and numbered among the contract's fee items. Unlike one, a whole cancellation of the
+     * order cancels it while unpaid ({@link #cancel}).
+     *
+     * @param seq the contract's next free fee item number, {@link #FIRST_FEE_SEQ} to {@link #LAST_FEE_SEQ}
      */
-    public static Installment openDeliveryFailureFee(Installment ofContract, int seq, String name, BigDecimal owed,
-                                                     Instant at, LocalDate day) {
+    public static Installment openAddressChangeFee(Installment ofContract, int seq, String name, BigDecimal owed,
+                                                   Instant at, LocalDate day) {
+        return openFee(InstallmentMilestone.ADDRESS_CHANGE_FEE, ofContract, seq, name, owed, at, day);
+    }
+
+    /**
+     * The redelivery fee's item (WF-05 redelivery spec PR 2, 15 §4.10): the fee of a delivery failure case with the VAT
+     * fixed at Sales' decision ({@code owed}), due at once from the outcome of the trip that delivered again
+     * (delivered, or failed through the customer). A fee item like a cancellation fee's: never lowered by a closure
+     * ({@code ck_installment_fee_item}); cancelled, paid or not, when the facts of its trip no longer make it due
+     * ({@link #cancelFailedTripFee}; round 3).
+     *
+     * @param seq the contract's next free fee item number, {@link #FIRST_FEE_SEQ} to {@link #LAST_FEE_SEQ}
+     */
+    public static Installment openFailedTripFee(Installment ofContract, int seq, String name, BigDecimal owed,
+                                                Instant at, LocalDate day) {
         return openFee(InstallmentMilestone.FAILED_TRIP_FEE, ofContract, seq, name, owed, at, day);
+    }
+
+    /**
+     * The number the contract's next fee item takes: after its last fee item, {@link #FIRST_FEE_SEQ} for the first -
+     * whichever kind the earlier ones are, since they share the range ({@code uk_installment_seq}).
+     *
+     * @param ofContract the contract's installments, fee items included
+     * @throws com.stockflow.common.error.BusinessException {@code CONTRACT_FEE_ITEMS_EXHAUSTED} past
+     *         {@link #LAST_FEE_SEQ}: the contract has no room for another fee item - a 409 the caller's action answers,
+     *         never a 500 (round 6 m6-2)
+     */
+    public static int nextFeeSeq(java.util.List<Installment> ofContract) {
+        int seq = ofContract.stream().filter(Installment::isFeeItem).mapToInt(Installment::seq)
+                .max().orElse(FIRST_FEE_SEQ - 1) + 1;
+        if (seq > LAST_FEE_SEQ) {
+            throw new com.stockflow.common.error.BusinessException(
+                    com.stockflow.common.error.ErrorCode.CONTRACT_FEE_ITEMS_EXHAUSTED,
+                    "Contract %s has no room for another fee item".formatted(
+                            ofContract.isEmpty() ? "?" : ofContract.getFirst().contractNumber()));
+        }
+        return seq;
     }
 
     private static Installment openFee(InstallmentMilestone kind, Installment ofContract, int seq, String name,
@@ -168,7 +209,9 @@ public final class Installment {
     /**
      * Its milestone came on {@code day} (15 §4.1 step 2): due from then on, and by {@code day} plus its days to pay
      * unless it is paid before delivery, which has no due day. Paid early, it keeps PARTIALLY_PAID or PAID and from now
-     * on has a due day (step 3). A milestone comes once; a cancelled installment stays cancelled.
+     * on has a due day (step 3). A milestone comes once - unless a delivery it counted from is corrected to a failure
+     * ({@link #withdrawMilestone}), after which the next delivery reaches it again; a cancelled installment stays
+     * cancelled.
      *
      * @return whether anything changed
      */
@@ -187,6 +230,60 @@ public final class Installment {
     }
 
     /**
+     * WF-05 BE-04 (decision Q-3): the order counts as delivered in full from another moment than the one it was reached
+     * from - a delivery recorded after a later one, a return or a loss closed after the last delivery (the later of the
+     * two is the day, Q-3), a delivery corrected and made again. Reached once and never moved, the customer was due -
+     * and overdue - from a stale day: up to fifteen days early, the credit hold and the return window following it
+     * (audit M-3). Only after delivery, reached and still owing, as {@link #withdrawMilestone}; status unchanged - DUE
+     * stays DUE, PARTIALLY_PAID keeps what was paid. {@code ck_installment_status_facts} and
+     * {@code check_installment_transition} allow exactly this move.
+     *
+     * @return whether anything changed (false: not such an installment, or already from {@code at})
+     */
+    public boolean redate(Instant at, LocalDate day) {
+        Objects.requireNonNull(at, "at");
+        Objects.requireNonNull(day, "day");
+        if (milestone != InstallmentMilestone.AFTER_DELIVERY || reachedAt == null
+                || status == InstallmentStatus.PAID || status == InstallmentStatus.CANCELLED) {
+            return false;
+        }
+        LocalDate due = day.plusDays(dueDays);
+        if (at.equals(reachedAt) && due.equals(dueDate)) {
+            return false;
+        }
+        this.reachedAt = at;
+        this.dueDate = due;
+        return true;
+    }
+
+    /**
+     * The delivery its milestone counted from did not happen after all: the carrier reported it delivered and the
+     * warehouse manager corrected that to a failure (kltn-docs 09 §4.3 step 5; E17: the milestone of an installment
+     * paid after delivery "tính lại theo kết quả mới"; WF-05 GH-3). Only after delivery - the one milestone a
+     * correction undoes. It has no due day any more: DUE goes back to NOT_DUE, and PARTIALLY_PAID keeps what was paid,
+     * as an installment paid early does (15 §4.1 step 3). Overdue, the receivable or committed figure of
+     * {@code ReceivablesAdapter} and the credit check ({@code InstallmentBook.overdue}) are all read from the due day,
+     * none from a stored flag, so the customer is no longer overdue for goods they never received. The next delivery
+     * {@link #reach reaches} it again, from that delivery's own day.
+     *
+     * <p>A paid one keeps what it has: it owes nothing, so its due day decides nothing. A cancelled one is final.</p>
+     *
+     * @return whether anything changed
+     */
+    public boolean withdrawMilestone() {
+        if (milestone != InstallmentMilestone.AFTER_DELIVERY || reachedAt == null
+                || status == InstallmentStatus.PAID || status == InstallmentStatus.CANCELLED) {
+            return false;
+        }
+        this.reachedAt = null;
+        this.dueDate = null;
+        if (status == InstallmentStatus.DUE) {
+            this.status = InstallmentStatus.NOT_DUE;
+        }
+        return true;
+    }
+
+    /**
      * A receipt line pays {@code money} of it (15 §4.2 step 6-7): never more than it still owes (BR-05: nothing is left
      * over), never once it is paid in full or cancelled. Paid in full it is PAID; short of that it is PARTIALLY_PAID -
      * past its due day too: it is then {@link #overdue} for what is left, which the status no longer hides.
@@ -199,13 +296,14 @@ public final class Installment {
             throw new IllegalArgumentException("A receipt line pays money");
         }
         if (!status.takesMoney()) {
-            throw new BusinessException(ErrorCode.INSTALLMENT_NOT_PAYABLE, "Installment %d of contract %s is %s"
-                    .formatted(seq, contractNumber, status));
+            throw notPayable();
         }
         if (money.compareTo(outstanding()) > 0) {
             throw new BusinessException(ErrorCode.PAYMENT_RECEIPT_EXCEEDS_OUTSTANDING,
                     "Installment %d of contract %s still owes %s %s, not %s".formatted(seq, contractNumber,
-                            outstanding().toPlainString(), currency, money.toPlainString()));
+                            outstanding().toPlainString(), currency, money.toPlainString()), java.util.List.of(),
+                    java.util.Map.of("installmentId", id, "outstanding", outstanding(), "currency", currency),
+                    "refusal.payment.exceedsOutstanding", seq, contractNumber, outstanding(), money);
         }
         this.paidAmount = paidAmount.add(money);
         if (paidAmount.add(reducedAmount).compareTo(amount) == 0) {
@@ -241,14 +339,53 @@ public final class Installment {
     }
 
     /**
+     * {@code INSTALLMENT_NOT_PAYABLE}: it is paid or cancelled. A fee item is named by its kind ("the cancellation fee"),
+     * not by its number: its seq starts at {@link #FIRST_FEE_SEQ}, and "installment 21" means nothing to the customer
+     * reading it (WF-02 r6, owner question 12). The status and the kind go in as enums, read as their labels.
+     */
+    public BusinessException notPayable() {
+        if (isFeeItem()) {
+            return new BusinessException(ErrorCode.INSTALLMENT_NOT_PAYABLE, "The %s of contract %s is %s"
+                    .formatted(milestone, contractNumber, status))
+                    .localized("refusal.payment.feeNotPayable", milestone, contractNumber, status);
+        }
+        return new BusinessException(ErrorCode.INSTALLMENT_NOT_PAYABLE, "Installment %d of contract %s is %s"
+                .formatted(seq, contractNumber, status))
+                .localized("refusal.payment.notPayable", seq, contractNumber, status);
+    }
+
+    /**
      * Its order was cancelled (15 §4.6 step 18, BR-15): not paid in full, it is no longer owed. What it was paid stays
      * on it: the cancellation's settlement counts it as collected ({@link OrderSettlement#cancel}). A paid one stays
-     * PAID. A fee item is never cancelled: its order is cancelled or closed already, and the fee is what is still owed.
+     * PAID. A cancellation fee item (or a failed trip's) is never cancelled: its order is cancelled or closed already,
+     * and the fee is what is still owed. The address change surcharge is, as a row of the plan is
+     * ({@link InstallmentMilestone#followsCancellation}): a cancellation always precedes the first label, so no trip to
+     * the new address was made, and the surcharge follows the shipping fee line the cancellation stops collecting
+     * (HOP-DONG-API-2 §C3.1).
      *
      * @return whether it was cancelled now
      */
+    /**
+     * WF-05 redelivery review round 3: a redelivery fee item the facts of its trip no longer make due is cancelled,
+     * paid or not - the one way a {@code FAILED_TRIP_FEE} item stops being owed. What was paid stays recorded on it
+     * ({@link #paidAmount}); the delivery failure case owes it back.
+     *
+     * @return whether it was cancelled now; false when cancelled already or not that kind of item
+     */
+    public boolean cancelFailedTripFee(Instant at) {
+        if (milestone != InstallmentMilestone.FAILED_TRIP_FEE || status == InstallmentStatus.CANCELLED) {
+            return false;
+        }
+        // Round 4 R4-2: one paid in full too - "paid" is no longer its status (ck_installment_status_facts).
+        this.paidAt = null;
+        this.status = InstallmentStatus.CANCELLED;
+        this.cancelledAt = Objects.requireNonNull(at, "at");
+        return true;
+    }
+
     public boolean cancel(Instant at) {
-        if (status == InstallmentStatus.PAID || status == InstallmentStatus.CANCELLED || isFeeItem()) {
+        if (status == InstallmentStatus.PAID || status == InstallmentStatus.CANCELLED
+                || !milestone.followsCancellation()) {
             return false;
         }
         this.status = InstallmentStatus.CANCELLED;
@@ -295,6 +432,11 @@ public final class Installment {
         return dueDate != null && dueDate.isBefore(today) && status.takesMoney();
     }
 
+    /** How many days past its due day it is still owing on {@code today}; 0 when it is not {@link #overdue}. */
+    public int daysOverdue(LocalDate today) {
+        return overdue(today) ? (int) java.time.temporal.ChronoUnit.DAYS.between(dueDate, today) : 0;
+    }
+
     /** What it still owes: its amount less what was paid and taken off; zero once paid or cancelled. */
     public BigDecimal outstanding() {
         return status == InstallmentStatus.CANCELLED ? BigDecimal.ZERO
@@ -307,8 +449,11 @@ public final class Installment {
     }
 
     /**
-     * A fee item rather than a row of the contract's plan: a cancellation fee (15 §4.6 step 18) or the fee of a failed
-     * trip. Its money is the fee's alone - no settlement counts it as collected for goods, and it is never refunded.
+     * A fee item rather than a row of the contract's plan: a cancellation fee (15 §4.6 step 18), the address change
+     * surcharge (HOP-DONG-API-2 §C3.1), or - on rows written before WF-05 decision Q-19 removed it - the fee of a failed
+     * trip. Its money is the fee's alone - no settlement counts it as collected for goods, and it is never refunded -
+     * except the surcharge's on a whole cancellation, which counts it as collected
+     * ({@link InstallmentMilestone#followsCancellation}).
      */
     public boolean isFeeItem() {
         return milestone.feeItem();
@@ -348,6 +493,11 @@ public final class Installment {
      * the plan, and must not read as one of its installments.
      */
     public String transferReference() {
-        return isFeeItem() ? contractNumber + " FEE" + (seq - FIRST_FEE_SEQ + 1) : contractNumber + " DOT" + seq;
+        return transferReference(contractNumber, seq, isFeeItem());
+    }
+
+    /** {@link #transferReference()} of an installment read as a row, without restoring it. */
+    public static String transferReference(String contractNumber, int seq, boolean feeItem) {
+        return feeItem ? contractNumber + " FEE" + (seq - FIRST_FEE_SEQ + 1) : contractNumber + " DOT" + seq;
     }
 }

@@ -9,4 +9,6 @@ import java.util.UUID;
 interface ProductionOrderJpaRepository extends BaseJpaRepository<ProductionOrderJpaEntity> {
 
     List<ProductionOrderJpaEntity> findBySalesOrderIdOrderByCreatedAtAscIdAsc(UUID salesOrderId);
+
+    List<ProductionOrderJpaEntity> findBySalesOrderIdInOrderByCreatedAtAscIdAsc(java.util.Collection<UUID> salesOrderIds);
 }

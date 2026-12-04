@@ -42,10 +42,30 @@ public interface ChatMessageRepository {
     Map<UUID, Long> unread(Collection<UUID> conversationIds, UUID readerId, Audience audience);
 
     /**
-     * The badge of a reader: in how many conversations, and how many messages, they have not read. For a customer
-     * ({@code customerId} set), their conversations; for the staff ({@code assignedTo} set), those in their charge.
+     * Per conversation, its newest card still OPEN - the one thing it waits on now, a quote to accept, a contract to
+     * sign - but a rating survey, which waits on nobody's work (design §7.0: the list's {@code latestStatus}). One
+     * statement for a whole page; a conversation with none is left out.
      */
-    UnreadTotal unreadTotal(UUID readerId, Audience audience, UUID customerId, UUID assignedTo);
+    Map<UUID, ChatMessage> latestOpenCardOf(Collection<UUID> conversationIds);
+
+    /** Where a card is: its conversation, its message and its place in it. */
+    record CardLocation(UUID conversationId, UUID messageId, long seq) {
+    }
+
+    /**
+     * Per document id, the newest card of {@code kind} in {@code customerId}'s conversations whose payload names it in
+     * {@code field} - not a copy a merge moved elsewhere (SUPERSEDED, D7): the project dossier's "jump to the card"
+     * (design §7.4). One statement for all of them.
+     */
+    Map<UUID, CardLocation> cardsNaming(UUID customerId, CardKind kind, String field, Collection<UUID> documentIds);
+
+    /**
+     * The badge of a reader: in how many conversations, and how many messages, they have not read. For a customer
+     * ({@code customerId} set), their conversations; for the staff ({@code assignedTo} set), those in their charge that
+     * they may still read ({@code scope}): an ended conversation of a customer who moved to another salesperson stays
+     * assigned to the old one, who no longer reads it and must not be told it has news.
+     */
+    UnreadTotal unreadTotal(UUID readerId, Audience audience, UUID customerId, UUID assignedTo, ReadScope scope);
 
     /** A badge: conversations with something unread, and the messages unread in them. */
     record UnreadTotal(long conversations, long messages) {
@@ -54,8 +74,17 @@ public interface ChatMessageRepository {
     /** The cards of {@code kind} about a document, in any conversation, the newest first. */
     List<ChatMessage> cardsAbout(ContextRef about, CardKind kind);
 
-    /** The cards of {@code kinds} still OPEN in the customer's conversations, the newest first. */
-    List<ChatMessage> openCardsOf(UUID customerId, Collection<CardKind> kinds);
+    /** The cards of {@code kinds} in one of {@code states}, in the customer's conversations, the newest first. */
+    List<ChatMessage> cardsOf(UUID customerId, Collection<CardKind> kinds, Collection<CardState> states);
+
+    /**
+     * Serialises posting or updating the card of {@code kind} about one document until this transaction ends
+     * (CHAT-HOP-DONG D11, the review of 2026-12-03): a transaction-scoped advisory lock
+     * {@code chat-card:<kind>:<documentId>}, taken before the card is looked up, so two events about the same document
+     * at once - two listeners, each in its own transaction - post one card, and open at most one conversation for it.
+     * Taken before any conversation row lock ({@code chat/package-info.java}).
+     */
+    void lockCard(CardKind kind, UUID documentId);
 
     /** The cards of {@code kind} still OPEN in one conversation. */
     List<ChatMessage> openCardsIn(UUID conversationId, CardKind kind);
@@ -66,7 +95,8 @@ public interface ChatMessageRepository {
      *
      * @param customerId     only this customer's conversations; null for every customer
      * @param conversationId only this conversation; null for any
+     * @param scope          only the conversations the reader may read (role screens §C-C)
      */
-    Slice<ChatMessage> search(String query, Audience audience, UUID customerId, UUID conversationId, int page,
-                              int size);
+    Slice<ChatMessage> search(String query, Audience audience, UUID customerId, UUID conversationId, ReadScope scope,
+                              int page, int size);
 }

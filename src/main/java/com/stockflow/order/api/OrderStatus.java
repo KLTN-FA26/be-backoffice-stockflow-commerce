@@ -22,19 +22,36 @@ import java.util.stream.Collectors;
  *
  *   READY_TO_FULFILL ─▶ PICKING ─▶ PACKED ─handover─▶ SHIPPED ─▶ DELIVERED ─▶ COMPLETED ─▶ CLOSED
  *                                                                   └─▶ DELIVERY_FAILED ─▶ DELIVERED / RETURNED
- *                     PICKING / PACKED ─part handed over─▶ PARTIALLY_FULFILLED ─rest packed─▶ PACKED
+ *                     PICKING ─completed in part─▶ PARTIALLY_FULFILLED ─rest packed, nothing left yet─▶ PACKED
+ *                     PACKED ─part handed over─▶ PARTIALLY_FULFILLED ─rest handed over─▶ SHIPPED
+ *                     (a part handed over: the rest - of the batch, or a later batch - is packed while it stays
+ *                      PARTIALLY_FULFILLED, WF4-PF-NEXT)
  *   DELIVERED ─▶ RETURN_REQUESTED ─▶ RETURNED ─▶ REFUNDED / PARTIALLY_REFUNDED ─▶ CLOSED
+ *                                       ▲                 │
+ *                                       └─refund voided───┘
  * </pre>
+ *
+ * <p><b>Closing waits for the refund</b> (TT-4). COMPLETED, REFUNDED and PARTIALLY_REFUNDED close a configured number
+ * of days later only once nothing is owed either way: neither by the customer on the installments nor by the seller as
+ * a refund still to make. A refund record voided after the order moved on to REFUNDED / PARTIALLY_REFUNDED takes it
+ * back to RETURNED, waiting for its refund again; recorded again, it moves forward as before. CLOSED is never
+ * reopened: a void after closing shows only on the accountant's list of refunds still to make.</p>
  *
  * <p><b>No way round the contract</b> (14 §5.3). A draft leaves only for PENDING_CONTRACT or CANCELLED: the old
  * checkout's DRAFT → PENDING_PAYMENT / CONFIRMED / ON_HOLD went with checkout (4B-10, removed from the table in
  * V20261124000200), so an order is confirmed, held for credit or waits for money only once its contract is signed.</p>
  *
  * <p><b>Split shipments</b> (decision G4-Q3, 2026-10-19). {@code PARTIALLY_FULFILLED} is kltn-docs 17's "Partially
- * Fulfilled — giao một phần, phần còn lại backorder" and 09's "đơn ở trạng thái giao một phần": some of the order's goods
- * went to the carrier and some did not reach the customer — never shipped yet, or came back. It is left when the rest is
- * packed ({@code PACKED}), handed over ({@code SHIPPED}), or closed by staff, after which the order shows what its
- * shipments say ({@code SHIPPED}, {@code DELIVERY_FAILED}, {@code DELIVERED}, {@code RETURNED}). An order with every
+ * Fulfilled" and 09's "đơn ở trạng thái giao một phần": the order goes out in parts. It is entered when the check station
+ * completes part of what the order wants now (08 §4.4 step 8 - the owner's decision WF4-PF-STATUS of 2026-11-12: at
+ * once, not when that part is handed over), when part of it is handed over with the rest still to go (a later delivery
+ * batch, 17 §4.5), and when a shipment comes back while others arrived. It is left for {@code PACKED} only when the
+ * rest is packed before anything was handed over: once a part left, later delivery batches and the rest of a batch are
+ * picked, checked and handed over while it stays PARTIALLY_FULFILLED (17 §4.5; owner decision WF4-PF-NEXT,
+ * 2026-11-13). It is left when the rest is handed over ({@code SHIPPED}), or closed by staff, after which the order
+ * shows what its shipments say; cartons labelled for it and not handed over when the rest is closed stay on it and are
+ * delivered, the order PARTIALLY_FULFILLED until their handover (WF4-CLOSE-REST, 2026-11-13). The order shows
+ * what its shipments say ({@code SHIPPED}, {@code DELIVERY_FAILED}, {@code DELIVERED}, {@code RETURNED}). An order with every
  * unit in a shipment follows its shipments: in transit while one is, {@code DELIVERY_FAILED} once all have an outcome and
  * one failed, {@code DELIVERED} when all arrived; a shipment that comes back while others arrived makes the order
  * partial again.</p>
@@ -53,12 +70,12 @@ import java.util.stream.Collectors;
  * {@code PARTIALLY_FULFILLED}) and left back to the status it was entered from, or to {@code CANCELLED}; a credit hold
  * (an order placed over its limit) is decided through credit approval instead.</p>
  *
- * <p><b>A shipment that comes back</b> (WF-05 fix plan, sections 2-3; 09 §4.3 step 3). The order no longer follows a
- * returned shipment to {@code RETURNED} or {@code PARTIALLY_FULFILLED} by itself: it goes {@code ON_HOLD} for
- * {@code DELIVERY_FAILED} - from {@code SHIPPED} and {@code DELIVERY_FAILED} too - and waits there for Sales to decide
- * its delivery failure case. Decided, it is {@code PARTIALLY_FULFILLED} (the goods are owed a delivery again, or are
- * closed with the rest); {@code RETURNED} is reached only when Sales cancelled everything that was not delivered and
- * nothing of the order was.</p>
+ * <p><b>A shipment that comes back</b> (RTM-RETURNED, owner 18-19/11; kltn-docs 09 §4.3 step 4, 17 §5.1). Its units are
+ * closed - the goods are sent again only on a new order - and their money settled on the installments. The order
+ * follows its shipments: {@code RETURNED} when nothing of it was delivered, {@code PARTIALLY_FULFILLED} while other
+ * shipments arrived, and from there {@code REFUNDED} / {@code PARTIALLY_REFUNDED} once the refund is recorded -
+ * {@code PARTIALLY_FULFILLED} straight to {@code PARTIALLY_REFUNDED}, never through {@code RETURNED} (docs PR #42). The
+ * WF-05 hold for Sales to deliver again is gone.</p>
  *
  * <p><b>Cancellation</b> stops at the first completed package (decision 2026-10-17, BR-ORD-004): {@code PACKED} and
  * later go through a return. There is no {@code PAYMENT_FAILED}: a B2B bank transfer has no failure to report (G3-Q2).</p>
@@ -113,8 +130,9 @@ public enum OrderStatus {
     PICKING,
 
     /**
-     * Part of it went to the carrier and part did not reach the customer: not shipped yet, or came back (split
-     * shipment, decision G4-Q3).
+     * Going out in parts (split shipment, decision G4-Q3): packed in part at the check station (08 §4.4, WF4-PF-STATUS
+     * 2026-11-12), or part of it handed over while the rest - of this delivery batch or of a later one - is still to
+     * go, or came back.
      */
     PARTIALLY_FULFILLED,
 
@@ -137,16 +155,20 @@ public enum OrderStatus {
     RETURN_REQUESTED,
 
     /**
-     * The goods came back to the warehouse through an RMA, or - after a failed delivery - Sales cancelled everything
-     * that was not delivered and nothing of the order was. A shipment coming back no longer moves the order here by
-     * itself: it holds it ({@code HoldReason.DELIVERY_FAILED}).
+     * The goods of a claim came back to the warehouse (RMA), or nothing of the order was delivered: every shipment
+     * came back from the carrier or was closed as lost (RTM-RETURNED; WF-05 Q-7, Q-12). The carrier's report moves the
+     * order here; the units and the money wait for the return receipt to be confirmed. Back to the delivery path when
+     * its claims end without money (X-8, {@code Order.returnsEndedWithoutRefund}).
      */
     RETURNED,
 
-    /** Refunded in full (or the receivable reduced in full, kltn-docs 15 §4.4). */
+    /**
+     * Refunded in full (or the receivable reduced in full, kltn-docs 15 §4.4). Back to {@link #RETURNED} when a refund
+     * record of it is voided (TT-4).
+     */
     REFUNDED,
 
-    /** Refunded in part. */
+    /** Refunded in part. Back to {@link #RETURNED} when a refund record of it is voided (TT-4). */
     PARTIALLY_REFUNDED,
 
     /** Closed successfully: delivered, paid, and the return window has passed. */
@@ -154,7 +176,11 @@ public enum OrderStatus {
 
     CANCELLED,
 
-    /** Closed for good (BR-05: immutable); reached a configured number of days after COMPLETED / REFUNDED. */
+    /**
+     * Closed for good (BR-05: immutable); reached a configured number of days after COMPLETED / REFUNDED /
+     * PARTIALLY_REFUNDED, and only once neither the customer nor the seller owes anything on it (TT-4: no refund still
+     * to make). Never reopened: a refund voided afterwards is the accountant's to follow, not the order's.
+     */
     CLOSED;
 
     public boolean isTerminal() {
@@ -230,21 +256,28 @@ public enum OrderStatus {
             // PARTIALLY_FULFILLED: PACK-EARLY - its stock, packed while it was printed, handed over before the prints.
             case READY_TO_FULFILL -> target == PICKING || target == PACKED || target == PARTIALLY_FULFILLED
                     || target == ON_HOLD || target == CANCELLED;
+            // PARTIALLY_FULFILLED: completed in part at the check station (08 §4.4, WF4-PF-STATUS 2026-11-12).
             case PICKING -> target == PACKED || target == PARTIALLY_FULFILLED || target == ON_HOLD
                     || target == CANCELLED;
-            // PACKED: the rest packed (17 §5). SHIPPED: the rest handed over. SHIPPED / DELIVERY_FAILED / DELIVERED /
+            // PACKED: the rest packed while nothing was handed over yet (17 §5; WF4-PF-NEXT). SHIPPED: the rest handed
+            // over. SHIPPED / DELIVERY_FAILED / DELIVERED /
             // RETURNED: the rest closed by staff, the order then shows its shipments.
+            // PARTIALLY_REFUNDED: a shipment came back while the others arrived and its part is refunded
+            // (RTM-RETURNED-PARTIAL, owner 19/11; 17 §5.1 edge, docs PR #42). CLOSED: the same with nothing made
+            // refundable - nothing was refunded, so not "partly refunded" (WF-05 BE-45, Order.closeWithoutRefund).
             case PARTIALLY_FULFILLED -> target == PACKED || target == SHIPPED || target == DELIVERY_FAILED
-                    || target == DELIVERED || target == RETURNED || target == ON_HOLD;
-            // Not CANCELLED: a completed package goes through a return (decision 2026-10-17). PARTIALLY_FULFILLED: only
-            // part of it was handed over.
-            case PACKED -> target == SHIPPED || target == PARTIALLY_FULFILLED || target == ON_HOLD;
+                    || target == DELIVERED || target == RETURNED || target == ON_HOLD || target == PARTIALLY_REFUNDED
+                    || target == CLOSED;
+            // CANCELLED: until the first vehicle carrying the order is handed over (LC-HUY, 2026-12-02, moved 04/12/2026; Order.requireNotPacked).
+            // PARTIALLY_FULFILLED: only part of it was handed over.
+            case PACKED -> target == SHIPPED || target == PARTIALLY_FULFILLED || target == ON_HOLD || target == CANCELLED;
             // Back to where it was held from; CONFIRMED / PENDING_PAYMENT also as a credit decision (15 §4.3).
             case ON_HOLD -> target == CONFIRMED || target == PENDING_PAYMENT || target == AWAITING_STOCK
                     || target == IN_PRODUCTION || target == READY_TO_FULFILL || target == PICKING
                     || target == PARTIALLY_FULFILLED || target == PACKED || target == CANCELLED;
             // PARTIALLY_FULFILLED: before WF-05's fix, a shipment that came back while the others arrived; kept for the
-            // history. ON_HOLD: a shipment came back - the order waits for Sales' decision (hold DELIVERY_FAILED).
+            // history. ON_HOLD: kept for orders held before RTM-RETURNED (hold DELIVERY_FAILED); a shipment coming back
+            // no longer holds the order.
             case SHIPPED -> target == DELIVERED || target == DELIVERY_FAILED || target == PARTIALLY_FULFILLED
                     || target == ON_HOLD;
             case DELIVERY_FAILED -> target == DELIVERED || target == RETURNED || target == PARTIALLY_FULFILLED
@@ -254,11 +287,27 @@ public enum OrderStatus {
             case DELIVERED -> target == COMPLETED || target == RETURN_REQUESTED || target == DELIVERY_FAILED;
             // DELIVERED: the request was refused - back to waiting for the return window and the money, as any
             // delivered order (lead's decision 2026-10-21; 17 §5 wrote COMPLETED, which would skip both checks).
-            case RETURN_REQUESTED -> target == RETURNED || target == DELIVERED;
-            case RETURNED -> target == REFUNDED || target == PARTIALLY_REFUNDED;
+            // WF-05 BE-40: back to whatever the claim was opened from - COMPLETED (not completed again), REFUNDED,
+            // PARTIALLY_REFUNDED - and DELIVERY_FAILED / PARTIALLY_FULFILLED when a delivery was corrected to a
+            // failure while the claim was open (BE-46): the order goes where its shipments say.
+            case RETURN_REQUESTED -> target == RETURNED || target == DELIVERED || target == COMPLETED
+                    || target == REFUNDED || target == PARTIALLY_REFUNDED || target == DELIVERY_FAILED
+                    || target == PARTIALLY_FULFILLED;
+            // X-8 (WF-05 BE-45): its claims ended and none settled anything - back to the delivery path, COMPLETED when
+            // it had completed before the claim; DELIVERY_FAILED / PARTIALLY_FULFILLED as above (BE-46).
+            // CLOSED: the carrier brought every shipment back or lost it, and nothing was made refundable (WF-05 BE-45,
+            // Order.closeWithoutRefund) - never an order a customer's return made RETURNED.
+            case RETURNED -> target == REFUNDED || target == PARTIALLY_REFUNDED || target == DELIVERED
+                    || target == COMPLETED || target == DELIVERY_FAILED || target == PARTIALLY_FULFILLED
+                    || target == CLOSED;
             // RETURN_REQUESTED: a further claim after a return gave money back (Sales open it, 03 §12), or a late claim
             // Sales accepted after the order completed - until the order closes for good (BR-05), it hears its returns.
-            case REFUNDED, PARTIALLY_REFUNDED, COMPLETED -> target == CLOSED || target == RETURN_REQUESTED;
+            // RETURNED (TT-4): a refund record of a refunded order was voided - it waits for its refund again.
+            case REFUNDED -> target == CLOSED || target == RETURN_REQUESTED || target == RETURNED;
+            // PARTIALLY_FULFILLED: the voided refund was of a part that came back, the rest delivered (RTM-RETURNED-PARTIAL).
+            case PARTIALLY_REFUNDED -> target == CLOSED || target == RETURN_REQUESTED || target == RETURNED
+                    || target == PARTIALLY_FULFILLED;
+            case COMPLETED -> target == CLOSED || target == RETURN_REQUESTED;
             case CANCELLED, CLOSED -> false;
         };
     }

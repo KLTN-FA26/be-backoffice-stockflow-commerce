@@ -6,6 +6,7 @@ import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadPackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadUnloadJpaEntity;
+import com.stockflow.fulfillment.internal.entity.LoadBookingCancellationJpaEntity;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -30,13 +31,16 @@ public class DispatchLoadStore {
     private final DispatchLoadShipmentJpaRepository members;
     private final DispatchLoadPackageJpaRepository parcels;
     private final DispatchLoadUnloadJpaRepository unloads;
+    private final LoadBookingCancellationJpaRepository bookingCancellations;
 
     DispatchLoadStore(DispatchLoadJpaRepository loads, DispatchLoadShipmentJpaRepository members,
-                      DispatchLoadPackageJpaRepository parcels, DispatchLoadUnloadJpaRepository unloads) {
+                      DispatchLoadPackageJpaRepository parcels, DispatchLoadUnloadJpaRepository unloads,
+                      LoadBookingCancellationJpaRepository bookingCancellations) {
         this.loads = loads;
         this.members = members;
         this.parcels = parcels;
         this.unloads = unloads;
+        this.bookingCancellations = bookingCancellations;
     }
 
     public DispatchLoad load(DispatchLoadJpaEntity header) {
@@ -46,7 +50,7 @@ public class DispatchLoadStore {
                 .toList();
         List<DispatchLoad.Loaded> onVehicle = parcels.findByLoadIdOrderByLoadedAtAscIdAsc(header.getId()).stream()
                 .map(r -> new DispatchLoad.Loaded(r.getPackageId(), r.getShipmentId(), r.getScanId(), r.getLoadedAt(),
-                        r.getLoadedBy(), r.isActive(), r.getRemovedAt(), r.getRemovedBy()))
+                        r.getLoadedBy(), r.isActive(), r.getRemovedAt(), r.getRemovedBy(), r.getScannedLabelVersion()))
                 .toList();
         List<DispatchLoad.Unload> toUnload = unloads.findByLoadIdOrderByRequestedAtAscIdAsc(header.getId()).stream()
                 .map(r -> new DispatchLoad.Unload(r.getPackageId(), r.getShipmentId(), r.getReason(), r.getRequestedAt(),
@@ -61,7 +65,12 @@ public class DispatchLoadStore {
                 header.getHandoverNote(), header.getCancelledAt(), header.getCancelledBy(),
                 header.getCancelReason(), header.getVersion(), onManifest, onVehicle, header.getBookedAt(),
                 header.getBookedBy(), header.getBookingCancelledAt(), header.getBookingCancelledBy(),
-                header.getBookingCancelReason(), toUnload, header.getCancelReasonCode(), header.getWaybillNo()));
+                header.getBookingCancelReason(), toUnload, header.getCancelReasonCode(), header.getWaybillNo(),
+                header.bookedPrice(),
+                // Once handed over the count is the parcels placed on the vehicle (ck_dispatch_load_dispatched needs it
+                // above zero on a load nobody scanned): a later save - a waybill corrected - must keep it.
+                header.getStatus() == com.stockflow.fulfillment.internal.domain.LoadStatus.DISPATCHED
+                        ? header.getPackageCount() : null));
     }
 
     /** Inserts a new load (header first: the manifest rows reference it). */
@@ -77,8 +86,18 @@ public class DispatchLoadStore {
     public DispatchLoadJpaEntity save(DispatchLoad load, DispatchLoadJpaEntity header) {
         DispatchLoad.Snapshot s = load.snapshot();
         writeRows(s);
+        writeCancelledBookings(load);
         header.apply(s);
         return loads.saveAndFlush(header);
+    }
+
+    /** 09 §4.2 step 6: each booking taken off the load since it was read, into its booking history. */
+    private void writeCancelledBookings(DispatchLoad load) {
+        List<LoadBookingCancellationJpaEntity> rows = load.takeCancelledBookings().stream()
+                .map(b -> new LoadBookingCancellationJpaEntity(Identifiers.newId(), load.id(), b)).toList();
+        if (!rows.isEmpty()) {
+            bookingCancellations.saveAllAndFlush(rows);
+        }
     }
 
     private void writeRows(DispatchLoad.Snapshot s) {
@@ -90,13 +109,15 @@ public class DispatchLoadStore {
         List<DispatchLoadPackageJpaEntity> parcelsOn = new ArrayList<>();
         for (DispatchLoad.Loaded l : s.loaded()) {
             DispatchLoadPackageJpaEntity row = vehicle.get(l.packageId());
-            if (row != null && row.isActive() == l.active() && row.getScanId().equals(l.scanId())) {
+            if (row != null && row.isActive() == l.active() && row.getScanId().equals(l.scanId())
+                    && java.util.Objects.equals(row.getScannedLabelVersion(), l.scannedLabelVersion())) {
                 continue;
             }
             if (row == null) {
                 row = new DispatchLoadPackageJpaEntity(Identifiers.newId(), s.id(), l.packageId(), l.shipmentId());
             }
             row.apply(l.scanId(), l.loadedAt(), l.loadedBy(), l.active(), l.removedAt(), l.removedBy());
+            row.scannedLabelVersion(l.scannedLabelVersion());
             (l.active() ? parcelsOn : parcelsOff).add(row);
         }
         List<DispatchLoadShipmentJpaEntity> shipmentsOff = new ArrayList<>();

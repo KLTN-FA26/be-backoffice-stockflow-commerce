@@ -10,7 +10,7 @@ import com.stockflow.inventory.internal.domain.StockPackageId;
 import com.stockflow.inventory.internal.domain.StockPackageRepository;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery.CartonLoad;
-import com.stockflow.inventory.internal.service.PutawayService.Reserved;
+import com.stockflow.inventory.internal.service.BinSuggestionInputs.Reserved;
 import com.stockflow.warehouse.api.PutawayTaskView;
 import com.stockflow.warehouse.api.PutawayTasks;
 import com.stockflow.warehouse.api.PutawayTripView;
@@ -49,7 +49,7 @@ import java.util.stream.Collectors;
  * rules whether it is the one assigned or not (BR-07, BR-09), and a hold is not a lock (BR-16). The trip is told by
  * the putaway itself, so a carton of a cart put away from the single-task screen leaves its cart all the same.</p>
  *
- * <p>Lock order: the trip row first, then whatever a putaway locks (task row, bin, SKU, carton, stock rows).</p>
+ * <p>Lock order: the trip row first, then whatever a putaway locks (task row, bin, SKU, carton).</p>
  *
  * <p>A trip is worked by its own clerk; a warehouse manager may close one left behind (05 §4.5 step 17), which the
  * controller lets through under its own permission.</p>
@@ -63,10 +63,12 @@ public class PutawayTripService {
     private final WarehouseService warehouses;
     private final StockPackageRepository stockPackages;
     private final BinOccupancyQuery occupancy;
+    private final BinSuggestionInputs inputs;
 
     public PutawayTripService(PutawayTrips trips, PutawayTasks tasks, PutawayService putaway,
                               WarehouseService warehouses, StockPackageRepository stockPackages,
-                              BinOccupancyQuery occupancy) {
+                              BinOccupancyQuery occupancy, BinSuggestionInputs inputs) {
+        this.inputs = inputs;
         this.trips = trips;
         this.tasks = tasks;
         this.putaway = putaway;
@@ -76,12 +78,15 @@ public class PutawayTripService {
     }
 
     /**
-     * @param startLocationCode the source area the route starts from; null until the trip set off
-     * @param stops             the places still to visit, in order; empty unless the trip is on its way
+     * @param startLocationCode  the source area the route starts from; null until the trip set off
+     * @param originLocationCode where the stops still to visit were ordered from - the last carton's bin, else the
+     *                           start area - with its point; the first stop's path starts there (issue #410)
+     * @param stops              the places still to visit, in order; empty unless the trip is on its way
      */
     public record TripView(UUID id, UUID warehouseId, UUID operatorId, String status, String startLocationCode,
-                           BigDecimal startX, BigDecimal startY, Instant startedAt, Instant lastActivityAt,
-                           Instant closedAt, UUID closedBy, List<CartonView> cartons, List<StopView> stops) {
+                           BigDecimal startX, BigDecimal startY, String originLocationCode, BigDecimal originX,
+                           BigDecimal originY, Instant startedAt, Instant lastActivityAt, Instant closedAt,
+                           UUID closedBy, List<CartonView> cartons, List<StopView> stops) {
     }
 
     /**
@@ -94,8 +99,13 @@ public class PutawayTripService {
                              Instant placedAt) {
     }
 
-    /** A stop of the route: where to stand, and the cartons to put there. */
-    public record StopView(int sequence, String locationCode, BigDecimal x, BigDecimal y, List<String> lpns) {
+    /**
+     * A stop of the route: where to stand, the cartons to put there, and the line to walk to it.
+     *
+     * @param path round shelves, walls and closed doors, both ends included; null when none can be drawn
+     */
+    public record StopView(int sequence, String locationCode, BigDecimal x, BigDecimal y, List<String> lpns,
+                           List<PutawayTripView.MapPoint> path) {
     }
 
     /**
@@ -141,6 +151,12 @@ public class PutawayTripService {
         StockPackage carton = carton(lpn);
         PutawayTaskView task = tasks.openTaskOf(carton.id().value()).orElseThrow(() -> new BusinessException(
                 ErrorCode.PUTAWAY_TASK_NOT_FOUND, "Carton %s has no putaway task waiting".formatted(carton.lpn())));
+        if (carton.isHeld()) {
+            // WF-05 redelivery (2026-12-02): allocated to its order's redelivery, it is picked where it stands.
+            throw new BusinessException(ErrorCode.STOCK_PACKAGE_HELD, ("Carton %s is allocated to its order's "
+                    + "redelivery and is picked from where it stands; it is not put away").formatted(carton.lpn()),
+                    List.of(), Map.of("lpn", carton.lpn()));
+        }
         StorageLocationView stands = warehouses.findLocation(carton.location().code()).orElseThrow(() ->
                 new BusinessException(ErrorCode.LOCATION_NOT_FOUND, "No location " + carton.location().code()));
         if (!trip.warehouseId().equals(stands.warehouseId())) {
@@ -201,7 +217,7 @@ public class PutawayTripService {
                     .add(task);
         }
         // Every hold in the warehouse is another trip's: this one is still LOADING and holds nothing yet.
-        List<Reserved> reserved = new ArrayList<>(putaway.heldByTrips(warehouseId, null));
+        List<Reserved> reserved = new ArrayList<>(inputs.heldByTrips(warehouseId, null));
         Map<String, UUID> binIds = warehouses.putawayCandidates(warehouseId).stream()
                 .collect(Collectors.toMap(c -> c.locationCode(), c -> c.locationId(), (a, b) -> a));
         UUID overflow = overflowArea(warehouseId);
@@ -270,7 +286,7 @@ public class PutawayTripService {
         Map<String, UUID> binIds = warehouses.putawayCandidates(trip.warehouseId()).stream()
                 .collect(Collectors.toMap(c -> c.locationCode(), c -> c.locationId(), (a, b) -> a));
         UUID next = putaway.suggest(trip.warehouseId(), task, putaway.lotOfTask(task),
-                        putaway.heldByTrips(trip.warehouseId(), task.id())).stream()
+                        inputs.heldByTrips(trip.warehouseId(), task.id())).stream()
                 .map(PutawayRanker.Suggestion::locationCode)
                 .filter(code -> !code.equals(currentCode))
                 .findFirst().map(binIds::get)
@@ -293,6 +309,123 @@ public class PutawayTripService {
         return view(trips.close(tripId, actorId));
     }
 
+    // ------------------------------------------------------------------ choosing the bin per carton
+
+    /**
+     * The bins a carton of the cart may be put into, with what is free in each for it (05 §4.4, 06 §4.4): the putaway
+     * ranking, the space other cartons hold - this trip's others included - counted as taken, so cartons of one trip are
+     * never offered the same free space twice. Volume is in m³ (06 BR-01), weight in kg.
+     *
+     * @param assignedLocationCode the bin (or OVERFLOW area) the trip gave the carton - the default choice
+     * @param cartonVolumeM3       what the carton itself takes
+     * @param options              best first; the assigned one is among them while it still takes the carton
+     */
+    public record CartonBinOptions(UUID putawayTaskId, String lpn, String assignedLocationCode,
+                                   BigDecimal cartonVolumeM3, List<BinOption> options) {
+    }
+
+    /** A bin offered for a carton, and what is free in it for that carton. Null free figures: an area, unmeasured. */
+    public record BinOption(String locationCode, String reason, BigDecimal freeVolumeM3, BigDecimal freeWeightKg,
+                            boolean assigned) {
+    }
+
+    /** At most this many bins are offered per carton, the assigned one aside. */
+    static final int MAX_BIN_OPTIONS = 20;
+
+    /**
+     * The choices of bin for every carton still on the cart of a trip on its way (05 §4.5 step 15; the web screen picks
+     * a bin per carton instead of scanning one). Read only: the choice is {@link #assignBin}, the putaway
+     * {@link #place}, where the bin is judged again under its lock - the backend is the judge of capacity.
+     *
+     * @throws BusinessException {@code PUTAWAY_TRIP_NOT_FOUND}; 403 for a trip of another warehouse
+     */
+    @Transactional(readOnly = true)
+    public List<CartonBinOptions> binOptions(UUID tripId) {
+        PutawayTripView trip = trips.find(tripId).orElseThrow(() -> new BusinessException(
+                ErrorCode.PUTAWAY_TRIP_NOT_FOUND, "Putaway trip " + tripId + " not found"));
+        WarehouseScope.requireWarehouse(trip.warehouseId());
+        List<PutawayTripView.Carton> onCart = trip.cartons().stream().filter(c -> "ON_CART".equals(c.status()))
+                .toList();
+        if (onCart.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, PutawayTaskView> taskOf = new LinkedHashMap<>();
+        onCart.forEach(c -> tasks.find(c.putawayTaskId()).ifPresent(task -> taskOf.put(task.id(), task)));
+        Map<UUID, StockPackage> cartonOf = cartonsOf(taskOf.values());
+        Map<UUID, CartonLoad> loads = occupancy.loadsOf(cartonOf.keySet());
+        List<CartonBinOptions> result = new ArrayList<>();
+        for (PutawayTripView.Carton c : onCart) {
+            PutawayTaskView task = taskOf.get(c.putawayTaskId());
+            if (task == null) {
+                continue;
+            }
+            StockPackage carton = cartonOf.get(task.stockPackageId());
+            String assigned = c.assignedLocationId() == null ? null
+                    : warehouses.findLocation(c.assignedLocationId()).map(StorageLocationView::locationCode)
+                    .orElse(null);
+            List<PutawayRanker.Suggestion> ranked = putaway.suggest(trip.warehouseId(), task,
+                    putaway.lotOfTask(task), inputs.heldByTrips(trip.warehouseId(), task.id()));
+            List<BinOption> options = new ArrayList<>();
+            ranked.stream().limit(MAX_BIN_OPTIONS).forEach(s -> options.add(new BinOption(s.locationCode(),
+                    s.reason().name(), s.freeVolumeM3(), s.freeWeightKg(), s.locationCode().equals(assigned))));
+            if (assigned != null && options.stream().noneMatch(BinOption::assigned)) {
+                ranked.stream().filter(s -> s.locationCode().equals(assigned)).findFirst().ifPresentOrElse(
+                        s -> options.addFirst(new BinOption(s.locationCode(), s.reason().name(), s.freeVolumeM3(),
+                                s.freeWeightKg(), true)),
+                        () -> {
+                            // Not a bin that takes it now: the OVERFLOW area it was given when no bin did, or a bin
+                            // filled since - offered as given, for the scan to judge.
+                            if (ranked.isEmpty()) {
+                                options.add(new BinOption(assigned, "OVERFLOW", null, null, true));
+                            }
+                        });
+            }
+            CartonLoad load = carton == null ? null : loads.get(carton.id().value());
+            result.add(new CartonBinOptions(task.id(), carton == null ? null : carton.lpn(), assigned,
+                    load == null ? null : load.volumeM3(), options));
+        }
+        return result;
+    }
+
+    /**
+     * Gives a carton on the cart the bin the warehouse manager chose (the web screen's per-carton choice): its hold moves
+     * there and the stops are ordered again. Only a bin the ranking offers it now - fitting it, with room for it once
+     * the space held for every other carton is counted - or the OVERFLOW area when no bin takes it; the same rules
+     * {@link #place} applies again at the putaway, under the bin's lock.
+     *
+     * @throws BusinessException {@code PUTAWAY_TRIP_NOT_YOURS}; {@code PUTAWAY_TRIP_INVALID_STATE} before the cart left;
+     *         {@code PUTAWAY_CARTON_NOT_ON_TRIP}; {@code LOCATION_NOT_FOUND}; {@code LOCATION_CAPACITY_EXCEEDED} for a
+     *         bin that no longer has room for it; {@code LOCATION_NOT_USABLE} for any other place
+     */
+    @Transactional
+    public TripView assignBin(UUID tripId, String lpn, String locationCode, UUID actorId) {
+        PutawayTripView trip = own(trips.lockForUpdate(tripId), actorId);
+        if (!"IN_PROGRESS".equals(trip.status())) {
+            throw new BusinessException(ErrorCode.PUTAWAY_TRIP_INVALID_STATE,
+                    "Putaway trip %s is %s; bins are chosen once it set off".formatted(tripId, trip.status()));
+        }
+        PutawayTaskView task = taskOnCart(tripId, lpn);
+        String code = locationCode == null ? "" : locationCode.strip();
+        StorageLocationView target = warehouses.findLocation(code).orElseThrow(() ->
+                new BusinessException(ErrorCode.LOCATION_NOT_FOUND, "No location " + code));
+        List<PutawayRanker.Suggestion> ranked = putaway.suggest(trip.warehouseId(), task, putaway.lotOfTask(task),
+                inputs.heldByTrips(trip.warehouseId(), task.id()));
+        boolean offered = ranked.stream().anyMatch(s -> s.locationCode().equals(target.locationCode()));
+        boolean overflow = target.kind() == StorageLocationView.Kind.AREA
+                && target.areaType() == StorageLocationView.AreaType.OVERFLOW && ranked.isEmpty()
+                && trip.warehouseId().equals(target.warehouseId()) && target.usable();
+        if (!offered && !overflow) {
+            boolean aBin = target.kind() == StorageLocationView.Kind.BIN
+                    && trip.warehouseId().equals(target.warehouseId())
+                    && warehouses.putawayCandidate(trip.warehouseId(), target.locationCode()).isPresent();
+            throw aBin ? new BusinessException(ErrorCode.LOCATION_CAPACITY_EXCEEDED, ("%s has no room left for %s once "
+                    + "the space held for other cartons is counted").formatted(target.locationCode(), lpn))
+                    : new BusinessException(ErrorCode.LOCATION_NOT_USABLE,
+                    "%s does not take %s".formatted(target.locationCode(), lpn));
+        }
+        return view(trips.reassign(tripId, task.id(), target.id()));
+    }
+
     /** The trip, for its own clerk still assigned to its warehouse; anybody else is refused. */
     private static PutawayTripView own(PutawayTripView trip, UUID actorId) {
         WarehouseScope.requireWarehouse(trip.warehouseId());
@@ -303,9 +436,17 @@ public class PutawayTripService {
         return trip;
     }
 
+    /**
+     * The scanned carton. One standing in a warehouse the caller is not assigned to is answered as not found (BR-SEC-002,
+     * as {@code CycleCountCountingService.addLine} does): what comes next - whether it waits for putaway, whether it is
+     * on a cart - is not the caller's to learn of another warehouse's carton.
+     */
     private StockPackage carton(String lpn) {
         String normal = StockPackageView.normalLpn(lpn);
         return (normal == null ? Optional.<StockPackage>empty() : stockPackages.findByLpn(normal))
+                .filter(found -> WarehouseScope.restriction()
+                        .map(allowed -> allowed.prefixes().contains(WarehouseScope.prefixOf(found.location().code())))
+                        .orElse(true))
                 .orElseThrow(() -> new BusinessException(ErrorCode.STOCK_PACKAGE_NOT_FOUND, "No carton " + lpn));
     }
 
@@ -345,9 +486,10 @@ public class PutawayTripService {
         List<StopView> stops = trip.stops().stream().map(stop -> new StopView(stop.sequence(), stop.locationCode(),
                 stop.x(), stop.y(), cartons.stream()
                 .filter(c -> "ON_CART".equals(c.status()) && stop.locationCode().equals(c.assignedLocationCode()))
-                .map(CartonView::lpn).toList())).toList();
+                .map(CartonView::lpn).toList(), stop.path())).toList();
         return new TripView(trip.id(), trip.warehouseId(), trip.operatorId(), trip.status(),
-                code.apply(trip.startLocationId()), trip.startX(), trip.startY(), trip.startedAt(),
+                code.apply(trip.startLocationId()), trip.startX(), trip.startY(),
+                code.apply(trip.originLocationId()), trip.originX(), trip.originY(), trip.startedAt(),
                 trip.lastActivityAt(), trip.closedAt(), trip.closedBy(), cartons, stops);
     }
 }

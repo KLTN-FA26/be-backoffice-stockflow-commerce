@@ -1,5 +1,6 @@
 package com.stockflow.design.internal.entity;
 
+import com.stockflow.design.internal.domain.MergeAsk;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.persistence.BaseEntity;
 import com.stockflow.design.internal.domain.QuoteRequestStatus;
@@ -16,10 +17,14 @@ import java.util.UUID;
  * {@code design.design_project_quote_request}: one quote a customer asks over approved designs of a project, with one
  * delivery date (kltn-docs 12 §4.11, BR-21); its lines are {@link DesignProjectQuoteRequestLineJpaEntity}.
  *
- * <p>One is open per project at a time ({@code uk_design_project_quote_request_open}), as one is per design: while it
- * is open, asking again changes what it asks - the customer's latest wish is what the sales staff answer - and asking
- * the same again changes nothing. The sales staff close it once answered; then nothing changes and the project asks
+ * <p>One is open per project and delivery address at a time ({@code uk_design_project_quote_request_open_address},
+ * flow audit 2026-12-03 §3): while it is open, asking again for that address changes what it asks - the customer's
+ * latest wish is what the sales staff answer - and asking the same again changes nothing. The sales staff close it once answered; then nothing changes and the project asks
  * anew. {@code ck_design_project_quote_request_closed} states the closing in the database too.</p>
+ *
+ * <p>Closed by nobody when the customer emptied it or its designs were all deleted (BR-25.4, BR-25.5); by a salesperson
+ * when a quote answered it, or when they closed it with a reason because it hung - a returned design never fixed
+ * (BR-25.3, {@code ck_design_project_quote_request_close_reason}).</p>
  */
 @Entity
 @Table(name = "design_project_quote_request", schema = "design")
@@ -38,16 +43,125 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
     private Instant closedAt;
     @Column(name = "closed_by")
     private UUID closedBy;
+    @Column(name = "close_reason", length = 1000)
+    private String closeReason;
+    /**
+     * Written once: the database sets it to NULL when the customer deletes the address from the book (ON DELETE SET
+     * NULL), and an update writing back the id this copy holds would undo that - and meet the foreign key.
+     */
+    @Column(name = "delivery_address_id", updatable = false)
+    private UUID deliveryAddressId;
+    @Column(name = "address_key", nullable = false, updatable = false)
+    private UUID addressKey;
+    /** Flow audit 2026-12-03 §4: the quote a merge ask names; null on an ordinary request. Never changes. */
+    @Column(name = "merge_quote_id", updatable = false)
+    private UUID mergeQuoteId;
+    @Column(name = "merged_into_quote_id")
+    private UUID mergedIntoQuoteId;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "merge_outcome", length = 12)
+    private MergeAsk.Outcome mergeOutcome;
+    @Column(name = "merge_decided_at")
+    private Instant mergeDecidedAt;
+    @Column(name = "merge_decided_by")
+    private UUID mergeDecidedBy;
+    @Column(name = "merge_decline_reason", length = MergeAsk.MAX_DECLINE_REASON)
+    private String mergeDeclineReason;
 
     protected DesignProjectQuoteRequestJpaEntity() {
     }
 
+    /** The key of a request asked with no delivery address: the customer had none ({@code address_key}). */
+    public static final UUID NO_ADDRESS = new UUID(0L, 0L);
+
     public DesignProjectQuoteRequestJpaEntity(UUID projectId, UUID requestedBy, LocalDate desiredDeliveryDate) {
+        this(projectId, requestedBy, desiredDeliveryDate, null);
+    }
+
+    /**
+     * @param deliveryAddressId a SHIPPING address of the project's customer
+     *                          ({@code tg_design_project_quote_request_address}), or null when the customer has none:
+     *                          the request is then the project's one without an address
+     */
+    public DesignProjectQuoteRequestJpaEntity(UUID projectId, UUID requestedBy, LocalDate desiredDeliveryDate,
+                                              UUID deliveryAddressId) {
         super(Identifiers.newId());
         this.projectId = projectId;
         this.requestedBy = requestedBy;
         this.desiredDeliveryDate = desiredDeliveryDate;
         this.status = QuoteRequestStatus.OPEN;
+        this.deliveryAddressId = deliveryAddressId;
+        this.addressKey = keyOf(deliveryAddressId);
+    }
+
+    /**
+     * A merge ask (flow audit 2026-12-03 §4.3): the customer asks to merge designs into {@code mergeQuoteId}, a quote of
+     * the project ({@code tg_dpqr_merge_target}); waiting for Sales until decided.
+     */
+    public static DesignProjectQuoteRequestJpaEntity mergeAsk(UUID projectId, UUID requestedBy,
+                                                              LocalDate desiredDeliveryDate, UUID deliveryAddressId,
+                                                              UUID mergeQuoteId) {
+        DesignProjectQuoteRequestJpaEntity ask = new DesignProjectQuoteRequestJpaEntity(projectId, requestedBy,
+                desiredDeliveryDate, deliveryAddressId);
+        ask.mergeQuoteId = java.util.Objects.requireNonNull(mergeQuoteId, "mergeQuoteId");
+        return ask;
+    }
+
+    /** Where the merge ask stands; {@link MergeAsk.State#NONE} for an ordinary request. */
+    public MergeAsk.State mergeState() {
+        return MergeAsk.stateOf(status == QuoteRequestStatus.OPEN, mergeQuoteId, mergeOutcome);
+    }
+
+    /**
+     * Sales merged the lines into {@code intoQuoteId} (§4.4 step 8): the ask is answered, so it closes.
+     *
+     * @throws IllegalStateException unless it is waiting
+     */
+    public void absorbInto(UUID intoQuoteId, Instant at, UUID by) {
+        MergeAsk.requirePending(mergeState(), getId());
+        mergeOutcome = MergeAsk.Outcome.ABSORBED;
+        mergedIntoQuoteId = java.util.Objects.requireNonNull(intoQuoteId, "intoQuoteId");
+        mergeDecidedAt = at;
+        mergeDecidedBy = by;
+        close(at, by);
+    }
+
+    /**
+     * Declined by Sales ({@code by}), or by the system (null) when the quote was cancelled or expired (§4.4, §4.6):
+     * the ask becomes an ordinary request of its project and address, or closes when {@code reopen} is false - the
+     * address already has an ordinary request open (Q12).
+     *
+     * @throws IllegalStateException unless it is waiting
+     */
+    public void declineMerge(String reason, boolean reopen, Instant at, UUID by) {
+        MergeAsk.requirePending(mergeState(), getId());
+        mergeOutcome = MergeAsk.Outcome.DECLINED;
+        mergeDeclineReason = MergeAsk.requireReason(reason);
+        mergeDecidedAt = at;
+        mergeDecidedBy = by;
+        if (!reopen) {
+            close(at, by);
+        }
+    }
+
+    /**
+     * The customer took the ask back (§4.5): closed, or an ordinary request of its address ({@code reopen}).
+     *
+     * @throws IllegalStateException unless it is waiting
+     */
+    public void withdrawMerge(boolean reopen, Instant at, UUID by) {
+        MergeAsk.requirePending(mergeState(), getId());
+        mergeOutcome = MergeAsk.Outcome.WITHDRAWN;
+        mergeDecidedAt = at;
+        mergeDecidedBy = by;
+        if (!reopen) {
+            close(at, null);
+        }
+    }
+
+    /** The unique key of a request asked for {@code deliveryAddressId}: the address, or {@link #NO_ADDRESS}. */
+    public static UUID keyOf(UUID deliveryAddressId) {
+        return deliveryAddressId == null ? NO_ADDRESS : deliveryAddressId;
     }
 
     /**
@@ -62,12 +176,23 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
         desiredDeliveryDate = nextDesiredDeliveryDate;
     }
 
-    /** Closed by {@code by}, the salesperson who answered it. Closing a closed request changes nothing. */
+    /**
+     * Closed by {@code by}, the salesperson whose quote answered it, or by nobody (null): emptied by the customer, or
+     * every design of it deleted. Closing a closed request changes nothing.
+     */
     public void close(Instant at, UUID by) {
         if (status == QuoteRequestStatus.OPEN) {
             status = QuoteRequestStatus.CLOSED;
             closedAt = at;
             closedBy = by;
+        }
+    }
+
+    /** Closed without a quote by the salesperson {@code by}, who says why (BR-25.3). Closing a closed one changes nothing. */
+    public void closeByStaff(Instant at, UUID by, String reason) {
+        if (status == QuoteRequestStatus.OPEN) {
+            close(at, by);
+            closeReason = reason;
         }
     }
 
@@ -77,4 +202,14 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
     public QuoteRequestStatus getStatus() { return status; }
     public Instant getClosedAt() { return closedAt; }
     public UUID getClosedBy() { return closedBy; }
+    public String getCloseReason() { return closeReason; }
+    /** The address asked for; null when there was none, or once the customer deleted it from the book. */
+    public UUID getDeliveryAddressId() { return deliveryAddressId; }
+    public UUID getAddressKey() { return addressKey; }
+    public UUID getMergeQuoteId() { return mergeQuoteId; }
+    public UUID getMergedIntoQuoteId() { return mergedIntoQuoteId; }
+    public MergeAsk.Outcome getMergeOutcome() { return mergeOutcome; }
+    public Instant getMergeDecidedAt() { return mergeDecidedAt; }
+    public UUID getMergeDecidedBy() { return mergeDecidedBy; }
+    public String getMergeDeclineReason() { return mergeDeclineReason; }
 }

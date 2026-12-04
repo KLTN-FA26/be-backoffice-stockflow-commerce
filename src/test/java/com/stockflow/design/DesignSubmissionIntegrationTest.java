@@ -7,7 +7,7 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.CurrentUserProvider;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.storage.UploadInspection;
-import com.stockflow.contracts.DesignSubmittedForReview;
+import com.stockflow.contracts.DesignBatchSubmittedForReview;
 import com.stockflow.design.internal.domain.PrintSurface;
 import com.stockflow.inventory.api.UomConversionDraft;
 import com.stockflow.inventory.api.UomConversionService;
@@ -20,6 +20,7 @@ import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RecordedEvents;
 import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.TemplateModelFiles;
 import jakarta.persistence.EntityManager;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -52,9 +53,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * A customer submits their design (kltn-docs 12 §4.3), over HTTP: the server's preflight refuses with each finding
+ * A customer submits their design (kltn-docs 12 §4.3), over HTTP - through its project, the only way a design is
+ * submitted, here one design alone (BR-19, owner decision 2026-12-01): the server's preflight refuses with each finding
  * located and records the failure without moving the version; the three files must be rendered from the layout as it
- * is; passing, the design is locked, waits in the Sales Manager's queue, and the reviewers are told.
+ * is; passing, the design is locked, waits in the coordinator's queue, and the reviewers are told.
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RecordedEvents.class})
@@ -78,6 +80,7 @@ class DesignSubmissionIntegrationTest {
     private UUID owner;
     private String sku;
     private String design;
+    private String project;
     private String templateId;
     private PrintSurface surface;
 
@@ -86,23 +89,25 @@ class DesignSubmissionIntegrationTest {
         staff = tx.execute(s -> ReferenceRows.user(entityManager));
         as(staff);
         String code = "SUB-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID productId = products.create(new CreateProductCommand(code, "Ly giấy 12oz", "Paper cup 12oz", null, null,
-                "Ly", null, null, TaxClass.STANDARD, List.of())).productId();
+        UUID productId = products.create(new CreateProductCommand(code, "Ly giấy 12oz", null, null,
+                "Ly", null, TaxClass.STANDARD, List.of())).productId();
         tx.executeWithoutResult(s -> {
             jdbc.update("UPDATE product.products SET status = 'APPROVED', submitted_by = ?, submitted_at = NOW(), "
                     + "approved_by = ?, approved_at = NOW() WHERE id = ?", ReferenceRows.user(entityManager),
                     ReferenceRows.user(entityManager), productId);
-            jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE product_id = ?", productId);
+            // Marked for the storefront: a design starts only on such a variant (kltn-docs 12 BR-02, 13 BR-19).
+            jdbc.update("UPDATE product.variants SET status = 'ACTIVE', published_at = NOW(), published_by = 'qa' "
+                    + "WHERE product_id = ?", productId);
         });
         var variant = variants.list(productId, 0, 1).items().getFirst();
         sku = variant.sku();
         String base = "/api/v1/products/" + productId + "/variants/" + variant.id() + "/customization-templates";
-        JsonNode template = data(mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON).content(
+        JsonNode template = data(mvc.perform(TemplateModelFiles.create(base,
                 "{\"code\":\"CUP12-BODY\",\"name\":\"Ly 12oz\",\"allowedFileFormats\":[\"image/png\"],"
                         + "\"maxFileSizeMb\":20,\"model\":{\"kind\":\"parametric-cup\",\"topDiameterMm\":90,"
-                        + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"seamMm\":8,\"bandTopOffsetMm\":6,"
+                        + "\"bottomDiameterMm\":60,\"heightMm\":110,\"rimMm\":3,\"bandTopOffsetMm\":6,"
                         + "\"bandBottomOffsetMm\":8,\"material\":\"paper-white\"},\"printAreas\":[{\"code\":\"BODY\","
-                        + "\"name\":\"Thân ly\",\"safeMarginMm\":3,\"bleedMm\":2}]}")).andExpect(status().isCreated()));
+                        + "\"name\":\"Thân ly\"}]}")).andExpect(status().isCreated()));
         templateId = template.get("templateId").asText();
         mvc.perform(post(base + "/" + templateId + "/activation").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + template.get("version") + "}")).andExpect(status().isOk());
@@ -110,7 +115,7 @@ class DesignSubmissionIntegrationTest {
         surface = PrintSurface.of(config.model(), config.printAreas().get(0));
         // The carton a customer orders in (B25): without it the design cannot be submitted.
         units.add(new Sku(sku), new UomConversionDraft("CARTON", 50, new BigDecimal("4.2"), new BigDecimal("60"),
-                new BigDecimal("40"), new BigDecimal("35"), false, true, true));
+                new BigDecimal("40"), new BigDecimal("35"), true));
         owner = tx.execute(s -> {
             UUID user = ReferenceRows.user(entityManager);
             UUID customer = ReferenceRows.customer(entityManager);
@@ -118,9 +123,13 @@ class DesignSubmissionIntegrationTest {
             return user;
         });
         as(owner);
+        // Every design is started in one of its customer's projects (BR-23.2).
+        project = data(mvc.perform(post("/api/v1/design-projects").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Quán A\"}")).andExpect(status().isCreated())).get("id").asText();
         design = data(mvc.perform(post("/api/v1/designs/mine").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"productId\":\"" + productId + "\",\"sku\":\"" + sku
-                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\"}"))
+                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\",\"projectId\":\"" + project
+                        + "\"}"))
                 .andExpect(status().isCreated())).get("id").asText();
     }
 
@@ -189,9 +198,11 @@ class DesignSubmissionIntegrationTest {
         uploadFile("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
     }
 
+    /** The design alone, through its project: a review round of one design (BR-19). */
     private ResultActions submit(long version) throws Exception {
-        return mvc.perform(post("/api/v1/designs/" + design + "/technical-review-requests")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version + "}"));
+        return mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version + "}]}"));
     }
 
     private List<String> decisions() {
@@ -204,18 +215,19 @@ class DesignSubmissionIntegrationTest {
         long before = version();
         submit(before)
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.errorCode").value("DESIGN_PREFLIGHT_FAILED"))
-                .andExpect(jsonPath("$.details.issues[0].rule").value("EMPTY_DESIGN"));
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_BATCH_PREFLIGHT_FAILED"))
+                .andExpect(jsonPath("$.details.designs[0].designId").value(design))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("EMPTY_DESIGN"));
 
         // 100 px over 30 mm is 85 DPI: under the template's 300.
         saveLogoLayout(uploadLogo(100));
         submit(version())
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.details.issues[0].rule").value("DPI_BELOW_MIN"))
-                .andExpect(jsonPath("$.details.issues[0].surfaceCode").value("BODY"))
-                .andExpect(jsonPath("$.details.issues[0].elementId").value("logo"))
-                .andExpect(jsonPath("$.details.issues[0].values.dpi").value(85))
-                .andExpect(jsonPath("$.details.issues[0].values.minDpi").value(300));
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("DPI_BELOW_MIN"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].surfaceCode").value("BODY"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].elementId").value("logo"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.dpi").value(85))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.minDpi").value(300));
 
         assertThat(decisions()).containsSubsequence("CREATED", "PREFLIGHT_FAILED", "PREFLIGHT_FAILED");
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("DRAFT"));
@@ -228,17 +240,17 @@ class DesignSubmissionIntegrationTest {
     void theFilesMustBeRenderedFromTheLayoutAsItIs() throws Exception {
         String checksum = saveLogoLayout(uploadLogo(1200));
         submit(version())
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("DESIGN_FILES_OUTDATED"))
-                .andExpect(jsonPath("$.details.roles.length()").value(3));
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_BATCH_PREFLIGHT_FAILED"))
+                .andExpect(jsonPath("$.details.designs[0].roles.length()").value(3));
 
         uploadFiles(checksum);
         // The customer moves something after rendering: the files no longer show the layout.
         String moved = saveLogoLayout(uploadLogo(1300));
         assertThat(moved).isNotEqualTo(checksum);
         submit(version())
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.details.roles[0]").value("CUSTOMER_PREVIEW"));
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.details.designs[0].roles[0]").value("CUSTOMER_PREVIEW"));
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("DRAFT"));
     }
 
@@ -248,14 +260,16 @@ class DesignSubmissionIntegrationTest {
         long version = version();
         submit(version - 1).andExpect(status().isConflict());
 
-        JsonNode submitted = data(submit(version)
-                .andExpect(status().isOk())
+        String round = data(submit(version).andExpect(status().isCreated())).get("roundId").asText();
+        JsonNode submitted = data(mvc.perform(get("/api/v1/designs/" + design))
                 .andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"))
                 .andExpect(jsonPath("$.data.reviewRequestedAt").exists()));
         assertThat(submitted.get("version").asLong()).isGreaterThan(version);
         assertThat(decisions()).last().isEqualTo("SUBMITTED_FOR_REVIEW");
-        assertThat(recorded.matching(DesignSubmittedForReview.class, e -> e.designId().toString().equals(design)))
-                .singleElement().satisfies(event -> assertThat(event.sku()).isEqualTo(sku));
+        assertThat(recorded.matching(DesignBatchSubmittedForReview.class,
+                e -> e.roundId().toString().equals(round)))
+                .singleElement().satisfies(event -> assertThat(event.designIds()).extracting(UUID::toString)
+                        .containsExactly(design));
 
         // Locked while it waits (BR-07).
         mvc.perform(put("/api/v1/designs/" + design + "/name").contentType(MediaType.APPLICATION_JSON)
@@ -267,25 +281,32 @@ class DesignSubmissionIntegrationTest {
         submit(submitted.get("version").asLong()).andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_DRAFT"));
 
         as(staff);
-        JsonNode queue = data(mvc.perform(get("/api/v1/designs/review-queue")).andExpect(status().isOk()));
-        assertThat(queue.get("items").findValuesAsText("id")).contains(design);
+        JsonNode rounds = data(mvc.perform(get("/api/v1/design-review-rounds")).andExpect(status().isOk()));
+        assertThat(rounds.get("items").findValuesAsText("id")).contains(round);
     }
 
     @Test
     void aVariantNoLongerOnSaleOrWithoutACartonCannotBeSubmitted() throws Exception {
         uploadFiles(saveLogoLayout(uploadLogo(1200)));
+        // BE-11: the template endpoint answers the submission's own two questions, before and after they change.
+        mvc.perform(get("/api/v1/designs/" + design + "/template")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.designable").value(true))
+                .andExpect(jsonPath("$.data.hasCartonSpec").value(true));
         tx.executeWithoutResult(s -> {
             jdbc.update("UPDATE product.variants SET status = 'BLOCKED' WHERE sku = ?", sku);
-            jdbc.update("UPDATE inventory.uom_conversions SET active = FALSE, default_shipping = FALSE WHERE NOT is_base "
-                    + "AND inventory_item_id = "
-                    + "(SELECT id FROM inventory.inventory_items WHERE sku = ?)", sku);
+            // The variant has no inventory item (V20270105000100): its cartons are found by its own id.
+            jdbc.update("UPDATE inventory.uom_conversions SET active = FALSE WHERE variant_id = "
+                    + "(SELECT id FROM product.variants WHERE sku = ?)", sku);
         });
 
         JsonNode issues = json.readTree(submit(version())
                 .andExpect(status().isUnprocessableEntity())
-                .andReturn().getResponse().getContentAsString()).get("details").get("issues");
+                .andReturn().getResponse().getContentAsString()).get("details").get("designs").get(0).get("issues");
         assertThat(issues.findValuesAsText("rule")).containsExactly("VARIANT_UNAVAILABLE", "CARTON_SPEC_MISSING");
         assertThat(issues.get(0).has("surfaceCode")).isFalse();
+        mvc.perform(get("/api/v1/designs/" + design + "/template")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.designable").value(false))
+                .andExpect(jsonPath("$.data.hasCartonSpec").value(false));
     }
 
     @Test
@@ -295,23 +316,24 @@ class DesignSubmissionIntegrationTest {
         as(stranger);
         submit(version).andExpect(status().isNotFound());
         as(owner);
-        assertThat(decisions()).containsExactly("CREATED");
+        // Nothing past what starting it in its project wrote (BR-23.2).
+        assertThat(decisions()).containsExactly("ADDED_TO_PROJECT", "CREATED");
     }
 
     /** Review of 2F-5: a template edited in place after the files were drawn on it leaves them outdated. */
     @Test
     void filesDrawnOnATemplateSinceEditedAreOutdated() throws Exception {
         uploadFiles(saveLogoLayout(uploadLogo(1200)));
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.customization_templates SET version = version + 1 "
-                + "WHERE id = ?::uuid", templateId));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.customization_templates SET print_version = "
+                + "print_version + 1 WHERE id = ?::uuid", templateId));
 
         submit(version())
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("DESIGN_FILES_OUTDATED"))
-                .andExpect(jsonPath("$.details.roles.length()").value(3));
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_BATCH_PREFLIGHT_FAILED"))
+                .andExpect(jsonPath("$.details.designs[0].roles.length()").value(3));
     }
 
-    /** Review of 2F-5: the print file is checked before the design reaches the Sales Manager. */
+    /** Review of 2F-5: the print file is checked before the design reaches the coordinator. */
     @Test
     void aPrintFileThePressCannotUseIsRefused() throws Exception {
         String checksum = saveLogoLayout(uploadLogo(1200));
@@ -321,14 +343,14 @@ class DesignSubmissionIntegrationTest {
         uploadFile("PRINT_READY", "print.png", "image/png", png(8, 8), checksum);
         submit(version())
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.details.issues[0].rule").value("PRINT_FILE_INVALID"));
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("PRINT_FILE_INVALID"));
 
         // A PDF, but of A4 pages rather than the cup's unrolled wall.
         uploadFile("PRINT_READY", "print.pdf", "application/pdf", pdf(210, 297), checksum);
         submit(version())
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.details.issues[0].rule").value("PRINT_FILE_INVALID"))
-                .andExpect(jsonPath("$.details.issues[0].message").value(org.hamcrest.Matchers.containsString("size")));
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("PRINT_FILE_INVALID"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].message").value(org.hamcrest.Matchers.containsString("size")));
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("DRAFT"));
         assertThat(decisions()).last().isEqualTo("PREFLIGHT_FAILED");
     }

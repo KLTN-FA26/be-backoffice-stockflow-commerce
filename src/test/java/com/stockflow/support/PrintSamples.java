@@ -62,7 +62,7 @@ public final class PrintSamples {
                                                ProductionSampleService samples, ProductionOrder sent,
                                                UUID coordinator, UUID customerUser) {
         ProductionOrder accepted = productionOrders.accept(sent.id(), sent.version(),
-                LocalDate.now().plusDays(10), coordinator);
+                LocalDate.now().plusDays(10), null, coordinator);
         return started(productionOrders, samples, accepted, coordinator, customerUser);
     }
 
@@ -77,7 +77,9 @@ public final class PrintSamples {
         if (!accepted.sampleApprovalRequired()) {
             return productionOrders.startProduction(accepted.id(), accepted.version(), null, coordinator);
         }
-        var opened = samples.open(accepted.id(), null, null, photos(1), coordinator);
+        // D137: a photo of each SKU, so every SKU can be approved.
+        List<UUID> lines = accepted.lines().stream().map(ProductionOrder.Line::id).toList();
+        var opened = samples.open(accepted.id(), null, null, photos(lines.size()), lines, coordinator);
         UUID round = opened.rounds().waiting().map(SampleRound::id).orElseThrow();
         return samples.answer(accepted.customerId(), customerUser, round, SampleRound.Result.APPROVED, null).order();
     }

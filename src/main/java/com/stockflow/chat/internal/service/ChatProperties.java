@@ -28,11 +28,20 @@ import java.util.Set;
  *                             it is closed for good (16 §5)
  * @param editWindow           how long its author may still edit or delete a message
  * @param customerNoticePeriod one notice to an offline customer per conversation per period, however many replies
- * @param draftQuoteValidity   how long a quote drawn up from a quote request card is valid, until Sales change it
  * @param slaJobBatch          conversations one run of an SLA job handles at most
  * @param typingInterval       at most one typing signal per person per conversation in this time; the rest are dropped
  * @param presenceTimeout      a staff socket silent this long (no heartbeat, no frame) shows the agent as away
  * @param maxPageSize          the most messages or conversations one request returns
+ * @param claimMakesOwner      whether a salesperson who claims a conversation of a customer with no active Sales owner
+ *                             becomes the customer's owner (sales-owner plan BR-S05, 16 BR-13: on by default). Off,
+ *                             only a Sales Manager assigns owners and a claim takes the conversation alone
+ * @param maxOpenGeneralPerCustomer how many open general conversations a customer may have at once (CHAT-HOP-DONG D2
+ *                             [OWNER] O1: 3); a "new conversation" past it is refused with the open ones named. 0: no cap
+ * @param staffNoticePeriod    one "the customer wrote" bell to an away agent per conversation per period (D10 B2)
+ * @param staffNoticeWhenOnline whether that bell goes to an agent who is online too (D10 [OWNER] O8: no, the live
+ *                             badge tells them)
+ * @param snoozeMin            the earliest an agent's reminder may be set for, from now (D8)
+ * @param snoozeMax            the latest (D8: 30 days)
  */
 @ConfigurationProperties(prefix = "stockflow.chat")
 public record ChatProperties(
@@ -46,11 +55,16 @@ public record ChatProperties(
         @DefaultValue("P14D") Duration reopenWindow,
         @DefaultValue("PT5M") Duration editWindow,
         @DefaultValue("PT1H") Duration customerNoticePeriod,
-        @DefaultValue("P14D") Duration draftQuoteValidity,
         @DefaultValue("100") int slaJobBatch,
         @DefaultValue("PT2S") Duration typingInterval,
         @DefaultValue("PT90S") Duration presenceTimeout,
-        @DefaultValue("100") int maxPageSize) {
+        @DefaultValue("100") int maxPageSize,
+        @DefaultValue("true") boolean claimMakesOwner,
+        @DefaultValue("3") int maxOpenGeneralPerCustomer,
+        @DefaultValue("PT15M") Duration staffNoticePeriod,
+        @DefaultValue("false") boolean staffNoticeWhenOnline,
+        @DefaultValue("PT5M") Duration snoozeMin,
+        @DefaultValue("P30D") Duration snoozeMax) {
 
     public ChatProperties {
         requirePositive(firstResponseTarget, "first-response-target");
@@ -62,9 +76,15 @@ public record ChatProperties(
         requirePositive(reopenWindow, "reopen-window");
         requirePositive(editWindow, "edit-window");
         requirePositive(customerNoticePeriod, "customer-notice-period");
-        requirePositive(draftQuoteValidity, "draft-quote-validity");
         requirePositive(typingInterval, "typing-interval");
         requirePositive(presenceTimeout, "presence-timeout");
+        requirePositive(staffNoticePeriod, "staff-notice-period");
+        requirePositive(snoozeMin, "snooze-min");
+        requirePositive(snoozeMax, "snooze-max");
+        if (maxOpenGeneralPerCustomer < 0 || snoozeMax.compareTo(snoozeMin) < 0) {
+            throw new IllegalArgumentException("stockflow.chat.max-open-general-per-customer is 0 or more, and "
+                    + "snooze-max is not shorter than snooze-min");
+        }
         if (maxPageSize < 1 || slaJobBatch < 1) {
             throw new IllegalArgumentException("stockflow.chat.max-page-size and sla-job-batch must be at least 1");
         }

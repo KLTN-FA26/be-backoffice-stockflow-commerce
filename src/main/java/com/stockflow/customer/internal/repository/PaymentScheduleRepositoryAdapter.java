@@ -1,13 +1,21 @@
 package com.stockflow.customer.internal.repository;
 
+import com.stockflow.common.api.PageResponse;
+import com.stockflow.common.persistence.Pages;
+import com.stockflow.customer.api.PaymentMilestone;
 import com.stockflow.customer.internal.domain.PaymentSchedule;
 import com.stockflow.customer.internal.domain.PaymentScheduleRepository;
 import com.stockflow.customer.internal.entity.PaymentScheduleJpaEntity;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Repository;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
@@ -37,6 +45,27 @@ class PaymentScheduleRepositoryAdapter implements PaymentScheduleRepository {
         entity.apply(rows, schedule.setBy(), schedule.setAt(), schedule.approvedBy(), schedule.approvedAt(),
                 schedule.note());
         return toDomain(jpa.saveAndFlush(entity));
+    }
+
+    @Override
+    public PageResponse<PaymentSchedule> queue(boolean awaitingApproval, Set<UUID> customerIds, int page, int size) {
+        if (customerIds != null && customerIds.isEmpty()) {
+            // An empty IN list is not portable JPQL, and a scope naming nobody must never read as "no filter".
+            return PageResponse.empty(page, size);
+        }
+        Pageable pageable = Pages.of(page, size);
+        Page<UUID> ids = customerIds == null
+                ? awaitingApproval ? jpa.findAwaitingIds(PaymentMilestone.AFTER_DELIVERY, pageable)
+                        : jpa.findSettledIds(PaymentMilestone.AFTER_DELIVERY, pageable)
+                : awaitingApproval ? jpa.findAwaitingIdsOf(PaymentMilestone.AFTER_DELIVERY, customerIds, pageable)
+                        : jpa.findSettledIdsOf(PaymentMilestone.AFTER_DELIVERY, customerIds, pageable);
+        if (ids.isEmpty()) {
+            return PageResponse.of(List.of(), page, size, ids.getTotalElements());
+        }
+        Map<UUID, PaymentSchedule> loaded = new HashMap<>();
+        jpa.findAllWithInstallments(ids.getContent()).forEach(e -> loaded.put(e.getId(), toDomain(e)));
+        return PageResponse.of(ids.getContent().stream().map(loaded::get).filter(java.util.Objects::nonNull).toList(),
+                page, size, ids.getTotalElements());
     }
 
     private static PaymentSchedule toDomain(PaymentScheduleJpaEntity e) {

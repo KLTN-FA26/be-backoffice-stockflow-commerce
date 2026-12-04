@@ -12,6 +12,13 @@ import java.util.UUID;
  * @param status    {@code DRAFT}, {@code PENDING_REVIEW}, {@code APPROVED} or {@code ARCHIVED} for a design;
  *                  {@code ACTIVE} or {@code ARCHIVED} for a project
  * @param changedAt when it last changed (or was created, when it never did)
+ * @param projectId the design project it belongs to (a project's own id for a project): the chat keeps one
+ *                  conversation per project (design §7.0); null for a design outside any project
  */
-public record CustomerDesign(UUID id, UUID customerId, String name, String status, Instant changedAt) {
+public record CustomerDesign(UUID id, UUID customerId, String name, String status, Instant changedAt, UUID projectId) {
+
+    /** One of no known project. */
+    public CustomerDesign(UUID id, UUID customerId, String name, String status, Instant changedAt) {
+        this(id, customerId, name, status, changedAt, null);
+    }
 }
