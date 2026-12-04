@@ -1179,6 +1179,10 @@ public enum ErrorCode {
     PLACEMENT_RULE_VIOLATION("A placement breaks a loading rule", 422),
     /** Docs 09 edge "bỏ kiện & tính lại": parcels were taken out of a vehicle; recalculate it before confirming. */
     LOAD_PLAN_NEEDS_RECALCULATION("A vehicle of this load plan lost parcels and must be recalculated first", 409),
+    /** XEP-THU: a calculation preview that no longer exists - expired, discarded, saved already, or not the caller's. */
+    LOAD_PLAN_PREVIEW_NOT_FOUND("No such calculation preview: it expired, was discarded or saved", 404),
+    /** XEP-THU: the load plan is no longer the one the preview was calculated for, so saving it would be wrong. */
+    LOAD_PLAN_PREVIEW_STALE("The load plan changed since this preview was calculated", 409),
     /** Docs 09 BR-09: a parcel in a load plan is not voided, re-opened or re-measured. */
     PACKAGE_IN_LOAD_PLAN("This package is in a load plan; take it out of the plan first", 409),
     /** Docs 09 edge: a parcel of another shipment, warehouse or load scanned by mistake; the message names where it belongs. */
