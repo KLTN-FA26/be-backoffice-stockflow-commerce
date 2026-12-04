@@ -1,6 +1,6 @@
 -- =============================================================================
 -- Adversarial checks + happy paths: the delivery dates a customer suggests for several deliveries (plan 2 of
--- 2026-12-04, section C; V20270313000100) - ck_dpqr_desired_dates on design.design_project_quote_request and
+-- 2026-12-04, section C; V20270314000100) - ck_dpqr_desired_dates on design.design_project_quote_request and
 -- ck_quote_suggested_delivery_dates on ordering.quote. Each refusal names the rule. Needs the demo seed: a customer, a
 -- user and a quote. Rolled back at the end.
 -- =============================================================================
