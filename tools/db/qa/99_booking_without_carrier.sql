@@ -1,6 +1,6 @@
 -- =============================================================================
 -- Adversarial checks of booking a vehicle without a carrier (owner decisions NC-1 ... NC-6, 04/12/2026;
--- V20270311000200): the carrier catalogue, every carrier column and the carrier permissions are gone; the waybill
+-- V20270312000200): the carrier catalogue, every carrier column and the carrier permissions are gone; the waybill
 -- number is one live load's across the whole system (uk_dispatch_load_waybill); the waybill history table is gone;
 -- the warehouse's daily counter is one row per warehouse and day, never
 -- below 1; a booking carries an optional note, none while the load is PLANNED (ck_dispatch_load_booking_note);

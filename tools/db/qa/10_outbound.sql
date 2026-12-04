@@ -361,7 +361,7 @@ SELECT pg_temp.expect_fail('F72 a load leaving without a waybill number', $q$
     VALUES (gen_random_uuid(), 'LD-QA-F72B', gen_random_uuid(), md5('demo:wh:HCM')::uuid,
             '51C-2', 'DISPATCHED', NOW(), NOW(), md5('demo:user:approver')::uuid,
             'Tai', 1, 1) $q$);
-SELECT pg_temp.expect_fail('F73 the same waybill number on two live loads (system-wide since V20270311000200)', $q$
+SELECT pg_temp.expect_fail('F73 the same waybill number on two live loads (system-wide since V20270312000200)', $q$
     INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, vehicle_plate, status,
                                            loading_started_at, dispatched_at, dispatched_by, carrier_representative,
                                            shipment_count, package_count, waybill_no)
@@ -373,7 +373,7 @@ SELECT pg_temp.expect_ok('F74 a cancelled load may hold the same number', $q$
                                            cancel_reason, waybill_no)
     VALUES (gen_random_uuid(), 'LD-QA-F74', gen_random_uuid(), md5('demo:wh:HCM')::uuid,
             'CANCELLED', NOW(), 'xe không tới', 'WB-QA-F72') $q$);
-SELECT pg_temp.expect_fail('F75 the waybill history is gone (RP-VANDON, V20270311000200)', $q$
+SELECT pg_temp.expect_fail('F75 the waybill history is gone (RP-VANDON, V20270312000200)', $q$
     SELECT 1 FROM fulfillment.waybill_change $q$);
 
 -- 3-3: an import of waybill numbers and its lines (V20261108001500).

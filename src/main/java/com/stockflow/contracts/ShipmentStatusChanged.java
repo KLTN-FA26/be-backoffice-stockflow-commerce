@@ -30,7 +30,7 @@ import java.util.UUID;
  * Modulith's event publication registry. See {@code package-info.java} for the rules on changing this contract: its
  * {@code deliveryMode} went with parcel shipping (every order ships as a full truckload, 09 BR-08), and
  * V20261108000400 took the field out of the publications still waiting, so none of them carries a field this record
- * no longer has; V20270311000200 did the same for {@code carrierName} (no carrier is named any more).
+ * no longer has; V20270312000200 did the same for {@code carrierName} (no carrier is named any more).
  */
 public record ShipmentStatusChanged(
         UUID eventId,

@@ -415,7 +415,7 @@ that order); parcel carriers, delivery-mode choice and COD are gone. **The syste
 2026-12-02, `V20270206000120`): the warehouse books a vehicle outside the system and records it on the load
 (`POST /fulfillment/loads/{id}/booking`: plate, driver's name and phone and the agreed price excluding VAT, all required,
 and an optional note - **no carrier is named**: the catalogue, `carrier_id` and the carrier permissions went with
-`V20270311000200`, decisions NC-1 ... NC-6, 04/12/2026). The booking answers with the plan vehicle's type, cargo box
+`V20270312000200`, decisions NC-1 ... NC-6, 04/12/2026). The booking answers with the plan vehicle's type, cargo box
 (mm) and payload (`vehicle`, read-only: changed by "Đổi loại xe" in the plan). **The waybill number is the system's**
 (09 BR-23): `Waybills.issue` makes it at the booking, once - `<company>-<warehouse prefix>-<YYMMDD>-<3-digit sequence of
 that warehouse that day>-<Luhn digit of the date and sequence>`, e.g. `SFC-HAN-261204-007-7` (`WaybillNumber`; company =
