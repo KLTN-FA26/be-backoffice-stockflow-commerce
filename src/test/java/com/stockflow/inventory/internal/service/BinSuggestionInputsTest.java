@@ -36,7 +36,8 @@ class BinSuggestionInputsTest {
 
     private final BinOccupancyQuery query = mock(BinOccupancyQuery.class);
     private final BinSuggestionInputs inputs =
-            new BinSuggestionInputs(mock(WarehouseService.class), mock(PutawayTrips.class), query);
+            new BinSuggestionInputs(mock(WarehouseService.class), mock(PutawayTrips.class), query,
+                    new com.stockflow.inventory.internal.domain.BinPacker(10));
 
     private static BinContents contents(int units, String volumeM3, String weightKg, Set<String> skus,
                                         Set<SkuLot> lots) {
@@ -45,7 +46,7 @@ class BinSuggestionInputsTest {
 
     private static Reserved reserved(String bin, String sku, String lot, int units, String volumeM3,
                                      String weightKg) {
-        return new Reserved(bin, sku, lot, units, new BigDecimal(volumeM3), new BigDecimal(weightKg));
+        return new Reserved(bin, sku, lot, units, new BigDecimal(volumeM3), new BigDecimal(weightKg), null, null);
     }
 
     private Map<String, Occupancy> occupancy(Set<SkuLot> group, Map<String, BinContents> standing,

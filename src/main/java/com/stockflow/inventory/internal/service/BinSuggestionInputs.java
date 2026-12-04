@@ -1,5 +1,7 @@
 package com.stockflow.inventory.internal.service;
 
+import com.stockflow.inventory.internal.domain.BinPacker;
+import com.stockflow.inventory.internal.domain.CartonFit;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Bin;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Need;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Occupancy;
@@ -38,11 +40,19 @@ class BinSuggestionInputs {
     private final WarehouseService warehouses;
     private final PutawayTrips trips;
     private final BinOccupancyQuery occupancy;
+    private final BinPacker packer;
 
-    BinSuggestionInputs(WarehouseService warehouses, PutawayTrips trips, BinOccupancyQuery occupancy) {
+    BinSuggestionInputs(WarehouseService warehouses, PutawayTrips trips, BinOccupancyQuery occupancy,
+                        BinPacker packer) {
         this.warehouses = warehouses;
         this.trips = trips;
         this.occupancy = occupancy;
+        this.packer = packer;
+    }
+
+    /** The one trial packer every room check of a bin judges with. */
+    BinPacker packer() {
+        return packer;
     }
 
     /**
@@ -50,7 +60,13 @@ class BinSuggestionInputs {
      * for a carton on its cart, or the cart being planned has already given it to an earlier carton.
      */
     record Reserved(String locationCode, String sku, String lotNumber, int units, BigDecimal volumeM3,
-                    BigDecimal weightKg) {
+                    BigDecimal weightKg, String lpn, CartonFit.Carton carton) {
+
+        /** The place {@code load}'s carton takes in {@code locationCode}, counted in its lot {@code lotNumber}. */
+        static Reserved of(String locationCode, BinOccupancyQuery.CartonLoad load, String lotNumber) {
+            return new Reserved(locationCode, load.sku(), lotNumber, load.units(), load.volumeM3(), load.weightKg(),
+                    load.lpn(), load.carton());
+        }
     }
 
     /** The putaway targets of the warehouse, as the ranker reads them. */
@@ -84,8 +100,7 @@ class BinSuggestionInputs {
             StorageLocationView location = locations.computeIfAbsent(hold.locationId(), warehouses::findLocation)
                     .orElse(null);
             if (load != null && location != null && location.kind() == StorageLocationView.Kind.BIN) {
-                reserved.add(new Reserved(location.locationCode(), load.sku(), load.lotNumber(), load.units(),
-                        load.volumeM3(), load.weightKg()));
+                reserved.add(Reserved.of(location.locationCode(), load, load.lotNumber()));
             }
         }
         return reserved;
@@ -96,10 +111,27 @@ class BinSuggestionInputs {
      * counted, plus the space {@code reserved} - a reserved carton counts as standing there, its SKU and lot included
      * when they are the group's. Then reduced for the group ({@link BinContents#toOccupancy}): the same SKU / lot only
      * when the bin holds all of the group. A bin holding nothing and reserved for nothing is absent.
+     *
+     * <p>Each bin also lists its cartons, standing ones then reserved ones, for the trial packing (owner decision
+     * 2026-12-04): one more statement for every bin at once ({@link BinOccupancyQuery#cartonsIn}).</p>
      */
     Map<String, Occupancy> occupancy(Collection<String> locationCodes, Set<SkuLot> group, Collection<UUID> leaveOut,
                                      List<Reserved> reserved) {
         Map<String, BinContents> contents = new HashMap<>(occupancy.contentsOf(locationCodes, group, leaveOut));
+        Map<String, List<BinPacker.Item>> items = new HashMap<>();
+        Set<UUID> left = new HashSet<>(leaveOut);
+        for (BinOccupancyQuery.CartonIn carton : occupancy.cartonsIn(locationCodes)) {
+            if (!left.contains(carton.cartonId())) {
+                items.computeIfAbsent(carton.locationCode(), code -> new ArrayList<>())
+                        .add(new BinPacker.Item(carton.lpn(), carton.carton()));
+            }
+        }
+        for (Reserved r : reserved) {
+            if (r.carton() != null) {
+                items.computeIfAbsent(r.locationCode(), code -> new ArrayList<>())
+                        .add(new BinPacker.Item(r.lpn(), r.carton()));
+            }
+        }
         Set<String> groupSkus = new HashSet<>();
         group.forEach(pair -> groupSkus.add(pair.sku()));
         for (Reserved r : reserved) {
@@ -118,7 +150,8 @@ class BinSuggestionInputs {
                     standing.weightKg().add(r.weightKg() == null ? BigDecimal.ZERO : r.weightKg()), skus, lots));
         }
         Map<String, Occupancy> out = new HashMap<>();
-        contents.forEach((code, c) -> out.put(code, c.toOccupancy(group)));
+        contents.forEach((code, c) -> out.put(code,
+                c.withCartons(items.getOrDefault(code, List.of())).toOccupancy(group)));
         return out;
     }
 

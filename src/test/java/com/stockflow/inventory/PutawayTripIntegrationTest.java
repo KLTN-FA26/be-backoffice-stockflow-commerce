@@ -170,14 +170,14 @@ class PutawayTripIntegrationTest {
         return code;
     }
 
-    /** Exactly one carton: 0.4 m x 0.5 m x 0.3 m. */
+    /** Exactly one carton with the packing's 10 mm all round: 0.42 m x 0.52 m x 0.3 m. */
     private String oneCartonBin(String name) {
-        return bin(name, "0.4", "0.5");
+        return bin(name, "0.42", "0.52");
     }
 
-    /** Three cartons side by side: 1.2 m x 0.5 m x 0.3 m. */
+    /** Three cartons side by side, 10 mm apart and from the walls: 1.24 m x 0.52 m x 0.3 m. */
     private String threeCartonBin(String name) {
-        return bin(name, "1.2", "0.5");
+        return bin(name, "1.24", "0.52");
     }
 
     /** The warehouse's OVERFLOW area, next to RECEIVING and pickable like every real one. */
@@ -259,7 +259,7 @@ class PutawayTripIntegrationTest {
         // Nearest first from RECEIVING; OVERFLOW last although it is the nearest of all (BR-17).
         assertThat(trip.stops()).extracting(StopView::locationCode).containsExactly(a01, a02, overflow);
         assertThat(trip.stops()).extracting(StopView::sequence).containsExactly(1, 2, 3);
-        assertThat(trip.stops().get(0).x()).isEqualByComparingTo("5.2");
+        assertThat(trip.stops().get(0).x()).isEqualByComparingTo("5.21");
         assertThat(trip.stops().get(0).y()).isEqualByComparingTo("31.2");
         assertThat(trip.stops().get(2).x()).isEqualByComparingTo("9.5");
         // Issue #410: the straight leg from RECEIVING (3.5, 3.5) to A01's face (5.2, 31.2) would cross A01 itself,
@@ -267,11 +267,11 @@ class PutawayTripIntegrationTest {
         assertThat(trip.originLocationCode()).isEqualTo(receiving);
         assertThat(trip.stops().get(0).path()).hasSizeGreaterThan(2).satisfies(path -> {
             assertPoint(path.get(0), "3.5", "3.5");
-            assertPoint(path.get(path.size() - 1), "5.2", "31.2");
+            assertPoint(path.get(path.size() - 1), "5.21", "31.2");
             assertThat(path).anySatisfy(corner -> assertThat(corner.x()).isLessThan(new BigDecimal("5")));
         });
         assertThat(trip.stops()).allSatisfy(stop -> assertThat(stop.path()).isNotNull());
-        assertPoint(trip.stops().get(1).path().get(0), "5.2", "31.2");
+        assertPoint(trip.stops().get(1).path().get(0), "5.21", "31.2");
         String first = lpnAssigned(trip, a01);
         String second = lpnAssigned(trip, a02);
         String last = lpnAssigned(trip, overflow);
@@ -284,8 +284,8 @@ class PutawayTripIntegrationTest {
         assertThat(carton(afterFirst, first).holding()).isFalse();
         assertThat(afterFirst.stops()).extracting(StopView::locationCode).containsExactly(a02, overflow);
         assertThat(afterFirst.originLocationCode()).as("ordered from where the clerk now stands").isEqualTo(a01);
-        assertPoint(afterFirst.stops().get(0).path().get(0), "5.2", "31.2");
-        assertThat(afterFirst.originX()).isEqualByComparingTo("5.2");
+        assertPoint(afterFirst.stops().get(0).path().get(0), "5.21", "31.2");
+        assertThat(afterFirst.originX()).isEqualByComparingTo("5.21");
         assertThat(afterFirst.originY()).isEqualByComparingTo("31.2");
         assertThat(taskStatus(first)).isEqualTo("DONE");
 
@@ -330,9 +330,9 @@ class PutawayTripIntegrationTest {
             + "each stop, and a code the map cannot place listed last with no point")
     void theWalkingRouteByCode() {
         // The same bins as the trip below: from RECEIVING A, B, C; from A, B before C.
-        String a = binAt("A01", "0.4", "0.5", 5, 10);
-        String b = binAt("B01", "0.4", "0.5", 5, 20);
-        String c = binAt("C01", "0.4", "0.5", 17, 5);
+        String a = binAt("A01", "0.42", "0.52", 5, 10);
+        String b = binAt("B01", "0.42", "0.52", 5, 20);
+        String c = binAt("C01", "0.42", "0.52", 17, 5);
         String nowhere = prefix + "-NOWHERE";
 
         List<com.stockflow.warehouse.api.WalkingRoutes.Stop> fromDock =
@@ -342,7 +342,7 @@ class PutawayTripIntegrationTest {
         assertThat(fromDock).extracting(com.stockflow.warehouse.api.WalkingRoutes.Stop::sequence)
                 .containsExactly(1, 2, 3, 4);
         assertPoint(fromDock.get(0).path().get(0), "3.5", "3.5");
-        assertThat(fromDock.get(0).x()).isEqualByComparingTo("5.2");
+        assertThat(fromDock.get(0).x()).isEqualByComparingTo("5.21");
         assertThat(fromDock.get(3).x()).isNull();
         assertThat(fromDock.get(3).path()).isNull();
 
@@ -358,9 +358,9 @@ class PutawayTripIntegrationTest {
         // Stand points: A (5.2, 11.2), B (5.2, 21.2), C (17.2, 6.2); the cart leaves from (3.5, 3.5).
         // From the start: A 9.4, C 16.4, B 19.4. From A: B 10, C 17. So A, B, C - and after A still B before C,
         // although C is the nearer of the two to the start.
-        String a = binAt("A01", "0.4", "0.5", 5, 10);
-        String b = binAt("B01", "0.4", "0.5", 5, 20);
-        String c = binAt("C01", "0.4", "0.5", 17, 5);
+        String a = binAt("A01", "0.42", "0.52", 5, 10);
+        String b = binAt("B01", "0.42", "0.52", 5, 20);
+        String c = binAt("C01", "0.42", "0.52", 17, 5);
 
         TripView trip = onItsWay(clerk, lpn1, lpn2, lpn3);
         assertThat(trip.stops()).extracting(StopView::locationCode).containsExactly(a, b, c);
@@ -369,8 +369,8 @@ class PutawayTripIntegrationTest {
 
         assertThat(afterA.stops()).extracting(StopView::locationCode).containsExactly(b, c);
         // Issue #410: the first leg drawn starts where the order was measured from - A's face, not the start area.
-        assertPoint(afterA.stops().get(0).path().get(0), "5.2", "11.2");
-        assertPoint(afterA.stops().get(0).path().get(afterA.stops().get(0).path().size() - 1), "5.2", "21.2");
+        assertPoint(afterA.stops().get(0).path().get(0), "5.21", "11.2");
+        assertPoint(afterA.stops().get(0).path().get(afterA.stops().get(0).path().size() - 1), "5.21", "21.2");
         assertThat(carton(afterA, lpnAssigned(trip, b)).stopSequence()).isEqualTo(1);
         assertThat(carton(afterA, lpnAssigned(trip, c)).stopSequence()).isEqualTo(2);
         assertThat(afterA.startLocationCode()).as("where the trip set off from does not move").isEqualTo(receiving);
@@ -590,7 +590,7 @@ class PutawayTripIntegrationTest {
             + "once the door is closed, none past a shelf standing in the doorway even when the shelf is INACTIVE")
     void thePathFollowsTheMap() {
         // A wall right across the warehouse at y = 12 with a door at x 30..34; the bin's face is at (20.2, 21.2).
-        String a01 = binAt("A01", "0.4", "0.5", 20, 20);
+        String a01 = binAt("A01", "0.42", "0.52", 20, 20);
         UUID door = Identifiers.newId();
         tx.executeWithoutResult(s -> {
             jdbc.update("INSERT INTO warehouse.boundary (id, warehouse_id, type, start_x, start_y, end_x, end_y,"
@@ -606,7 +606,7 @@ class PutawayTripIntegrationTest {
         StopView stop = trip.stops().stream().filter(s -> a01.equals(s.locationCode())).findFirst().orElseThrow();
         assertThat(stop.path()).hasSizeGreaterThan(2);
         assertPoint(stop.path().get(0), "3.5", "3.5");
-        assertPoint(stop.path().get(stop.path().size() - 1), "20.2", "21.2");
+        assertPoint(stop.path().get(stop.path().size() - 1), "20.21", "21.2");
         assertThat(crossingOfY(stop.path(), 12)).as("where the path crosses the wall").isStrictlyBetween(30.0, 34.0);
 
         UUID shelf = Identifiers.newId();

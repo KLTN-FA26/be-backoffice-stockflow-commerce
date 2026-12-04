@@ -25,11 +25,16 @@ public interface BinOccupants {
     List<Stranded> strandedBy(Map<String, BinSize> newSizes);
 
     /**
-     * @param lpn null for a bin whose volume would be short ({@link Why#OVER_VOLUME}): no single carton is to blame
+     * @param lpn null for a bin whose cartons would no longer pack together ({@link Why#OVER_VOLUME}): no single
+     *            carton is to blame
      */
     record Stranded(String locationCode, String lpn, Why why) {
     }
 
+    /**
+     * {@code OVER_VOLUME} keeps the name of the rule it replaced: since 2026-12-04 it means the cartons no longer pack
+     * together in the bin (trial packing), not that their summed volume is above the bin's.
+     */
     enum Why { DOES_NOT_FIT, OVER_VOLUME }
 
     /**
