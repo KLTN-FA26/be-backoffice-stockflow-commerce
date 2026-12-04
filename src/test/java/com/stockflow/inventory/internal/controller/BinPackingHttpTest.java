@@ -126,6 +126,7 @@ class BinPackingHttpTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.fits").value(false))
                 .andExpect(jsonPath("$.data.refusal").isNotEmpty())
+                .andExpect(jsonPath("$.data.refusalCause").value("SIZE"))
                 .andExpect(jsonPath("$.data.left[?(@.kind == 'INCOMING')].reason").value(Matchers.contains("NO_SPACE")));
     }
 
@@ -157,5 +158,69 @@ class BinPackingHttpTest {
         mvc.asRole(Role.WAREHOUSE_STAFF, stranger,
                         get(TASKS + "/" + task + "/suggestions/" + suggested + "/packing"))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("2026-12-04: the view carries the warehouse's clearance and fill limit")
+    void theWarehousesSettings() throws Exception {
+        settings("0.7", 20);
+        try {
+            mvc.asRole(Role.WAREHOUSE_STAFF, clerk, get(BIN_PACKING).param("locationCode", suggested))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.clearanceMm").value(20))
+                    .andExpect(jsonPath("$.data.fillLimitPercent").value(70.0))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                            .string(Matchers.containsString("\"fillLimitPercent\":70.00")))
+                    .andExpect(jsonPath("$.data.refusalCause").doesNotExist());
+        } finally {
+            settings("1", 10);
+        }
+    }
+
+    @Test
+    @DisplayName("2026-12-04: a bin the carton packs into but fills past the warehouse's limit names FILL_LIMIT")
+    void fillLimitIsNamed() throws Exception {
+        String body = mvc.asRole(Role.WAREHOUSE_STAFF, clerk,
+                        get(TASKS + "/" + task + "/suggestions/" + suggested + "/packing"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        int width = incoming(body, "widthMm");
+        int length = incoming(body, "lengthMm");
+        java.util.Map<String, Object> before = jdbc.queryForMap("""
+                SELECT b.id, b.width, b.length, b.level_id, l.usable_height FROM warehouse.bin b
+                  JOIN warehouse.shelf_level l ON l.id = b.level_id
+                  JOIN warehouse.storage_location s ON s.id = b.location_id WHERE s.location_code = ?""", suggested);
+        // The bin shrunk round the carton: 10 mm each side, so it packs, but the carton is far more than 70% of it.
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE warehouse.bin SET width = ?, length = ? WHERE id = ?",
+                java.math.BigDecimal.valueOf(width + 20, 3), java.math.BigDecimal.valueOf(length + 20, 3),
+                before.get("id")));
+        settings("0.7", 10);
+        try {
+            int height = incoming(body, "heightMm");
+            tx.executeWithoutResult(s -> jdbc.update("UPDATE warehouse.shelf_level SET usable_height = ? WHERE id = ?",
+                    java.math.BigDecimal.valueOf(height, 3), before.get("level_id")));
+            mvc.asRole(Role.WAREHOUSE_STAFF, clerk, get(TASKS + "/" + task + "/suggestions/" + suggested + "/packing"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.fits").value(true))
+                    .andExpect(jsonPath("$.data.refusal").value("NO_ROOM"))
+                    .andExpect(jsonPath("$.data.refusalCause").value("FILL_LIMIT"));
+        } finally {
+            settings("1", 10);
+            tx.executeWithoutResult(s -> {
+                jdbc.update("UPDATE warehouse.bin SET width = ?, length = ? WHERE id = ?", before.get("width"),
+                        before.get("length"), before.get("id"));
+                jdbc.update("UPDATE warehouse.shelf_level SET usable_height = ? WHERE id = ?",
+                        before.get("usable_height"), before.get("level_id"));
+            });
+        }
+    }
+
+    /** A measure of the task's carton as the packing placed it. */
+    private static int incoming(String body, String field) {
+        return JsonPath.<java.util.List<Integer>>read(body, "$.data.placed[?(@.kind == 'INCOMING')]." + field).get(0);
+    }
+
+    private void settings(String factor, int clearanceMm) {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE warehouse.warehouse SET utilization_factor = ?::numeric, "
+                + "bin_clearance_mm = ? WHERE id = ?", factor, clearanceMm, WAREHOUSE_HCM));
     }
 }

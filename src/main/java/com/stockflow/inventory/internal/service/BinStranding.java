@@ -4,6 +4,7 @@ import com.stockflow.inventory.internal.domain.BinPacker;
 import com.stockflow.inventory.internal.domain.CartonFit;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery.CartonIn;
+import com.stockflow.warehouse.api.BinPackingSettings;
 import com.stockflow.warehouse.api.BinSize;
 import com.stockflow.warehouse.api.StorageLocationView;
 import com.stockflow.warehouse.api.WarehouseService;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,8 +32,8 @@ import java.util.stream.Collectors;
  * </ul>
  *
  * <p>The judgement is the one every move makes ({@link CartonFit}) plus the trial packing putaway judges room by
- * ({@link BinPacker}, owner decision 2026-12-04 - it replaced the bin's volume against the cartons' volumes): the
- * cartons that each fit must still pack together, or the map could approve a size that leaves a bin in the very state
+ * ({@link BinPacker}, owner decision 2026-12-04 - it replaced the bin's volume against the cartons' volumes), with the
+ * clearance of the bin's warehouse: the cartons that each fit must still pack together, or the map could approve a size that leaves a bin in the very state
  * putaway refuses. What is not measured is not judged: a carton without a full size, a bin without a clear height has
  * no height limit. Areas are not
  * judged: an area has no capacity (decided 2026-11-13, SCRUM-666) - receiving, dispatch, staging and quarantine are
@@ -45,12 +47,10 @@ class BinStranding implements BinOccupants {
 
     private final BinOccupancyQuery space;
     private final WarehouseService warehouses;
-    private final BinPacker packer;
 
-    BinStranding(BinOccupancyQuery space, WarehouseService warehouses, BinPacker packer) {
+    BinStranding(BinOccupancyQuery space, WarehouseService warehouses) {
         this.space = space;
         this.warehouses = warehouses;
-        this.packer = packer;
     }
 
     @Override
@@ -59,10 +59,11 @@ class BinStranding implements BinOccupants {
             return List.of();
         }
         List<CartonIn> cartons = space.cartonsIn(newSizes.keySet());
-        Map<String, BinSize> before = warehouses.findLocations(newSizes.keySet()).stream()
-                .filter(location -> location.kind() == StorageLocationView.Kind.BIN && location.binSize() != null)
+        List<StorageLocationView> bins = warehouses.findLocations(newSizes.keySet()).stream()
+                .filter(location -> location.kind() == StorageLocationView.Kind.BIN).toList();
+        Map<String, BinSize> before = bins.stream().filter(location -> location.binSize() != null)
                 .collect(Collectors.toMap(StorageLocationView::locationCode, StorageLocationView::binSize));
-        return judge(cartons, newSizes::get, cartons, before::get);
+        return judge(cartons, newSizes::get, cartons, before::get, packers(bins));
     }
 
     /**
@@ -76,14 +77,16 @@ class BinStranding implements BinOccupants {
         if (codes.isEmpty()) {
             return;
         }
-        Map<String, BinSize> bins = warehouses.findLocations(codes).stream()
+        List<StorageLocationView> located = warehouses.findLocations(codes).stream()
                 .filter(location -> location.kind() == StorageLocationView.Kind.BIN && location.binSize() != null)
+                .toList();
+        Map<String, BinSize> bins = located.stream()
                 .collect(Collectors.toMap(StorageLocationView::locationCode, StorageLocationView::binSize));
         List<CartonIn> resized = space.cartonsIn(bins.keySet()).stream()
                 .map(c -> c.unitId().equals(unitId) ? new CartonIn(c.locationCode(), c.cartonId(), c.unitId(), c.lpn(),
                         new CartonFit.Carton(lengthCm, widthCm, heightCm, c.carton().rotatable())) : c)
                 .toList();
-        BinOccupants.refuse(judge(resized, bins::get, space.cartonsIn(bins.keySet()), bins::get),
+        BinOccupants.refuse(judge(resized, bins::get, space.cartonsIn(bins.keySet()), bins::get, packers(located)),
                 "the carton unit's new measures");
     }
 
@@ -94,7 +97,7 @@ class BinStranding implements BinOccupants {
      *                     unrelated level's height, a carton unit made smaller - is not refused for it
      */
     private List<Stranded> judge(List<CartonIn> cartons, Function<String, BinSize> sizeOf, List<CartonIn> before,
-                                 Function<String, BinSize> sizeBefore) {
+                                 Function<String, BinSize> sizeBefore, Function<String, BinPacker> packerOf) {
         Map<String, List<CartonIn>> beforeByBin = before.stream()
                 .collect(Collectors.groupingBy(CartonIn::locationCode));
         Map<String, List<CartonIn>> byBin = cartons.stream()
@@ -112,16 +115,36 @@ class BinStranding implements BinOccupants {
             // not the carton's fault, so the bin is named and no carton (OVER_VOLUME keeps its historical name).
             List<BinPacker.Item> fitting = inBin.stream().filter(c -> CartonFit.fits(c.carton(), bin))
                     .map(c -> new BinPacker.Item(c.lpn(), c.carton())).toList();
+            BinPacker packer = packerOf.apply(code);
             if (!packer.fits(bin, fitting)
-                    && packs(sizeBefore.apply(code), beforeByBin.getOrDefault(code, List.of()))) {
+                    && packs(packer, sizeBefore.apply(code), beforeByBin.getOrDefault(code, List.of()))) {
                 out.add(new Stranded(code, null, Why.OVER_VOLUME));
             }
         });
         return out;
     }
 
+    /**
+     * The packer of each bin's warehouse, with its clearance (2026-12-04); the default for a code no warehouse knows.
+     * Its fill limit plays no part here: the factor is how full the warehouse wants a bin, not whether the goods
+     * still stand in it.
+     */
+    private Function<String, BinPacker> packers(List<StorageLocationView> bins) {
+        Map<UUID, BinPacker> byWarehouse = new HashMap<>();
+        Map<String, BinPacker> byCode = new HashMap<>();
+        for (StorageLocationView bin : bins) {
+            if (bin.warehouseId() != null) {
+                byCode.put(bin.locationCode(), byWarehouse.computeIfAbsent(bin.warehouseId(),
+                        id -> BinSuggestionInputs.ruleOf(warehouses.binPackingSettings(id)
+                                .orElse(BinPackingSettings.DEFAULT)).packer()));
+            }
+        }
+        BinPacker fallback = BinSuggestionInputs.ruleOf(BinPackingSettings.DEFAULT).packer();
+        return code -> byCode.getOrDefault(code, fallback);
+    }
+
     /** Whether the cartons that fit {@code size} pack together in it; an unknown size packs anything. */
-    private boolean packs(BinSize size, List<CartonIn> cartons) {
+    private static boolean packs(BinPacker packer, BinSize size, List<CartonIn> cartons) {
         if (size == null) {
             return true;
         }

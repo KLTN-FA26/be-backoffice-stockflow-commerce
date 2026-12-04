@@ -97,8 +97,7 @@ class PutawayServiceConfirmTest {
     private final PutawayTrips trips = mock(PutawayTrips.class);
     private final PutawayService service = new PutawayService(tasks, warehouses, stockPackages, ledger, occupancy,
             operations, events, trips,
-            new BinSuggestionInputs(warehouses, trips, occupancy,
-                    new BinPacker(10)));
+            new BinSuggestionInputs(warehouses, trips, occupancy));
 
     private final UUID binId = UUID.randomUUID();
     private final StockPackageId carton = new StockPackageId(UUID.randomUUID());

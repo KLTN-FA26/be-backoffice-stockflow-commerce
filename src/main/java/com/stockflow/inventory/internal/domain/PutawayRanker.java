@@ -18,9 +18,11 @@ import java.util.Map;
  * on the horizontal if its item allows ({@link CartonFit}); a trial packing ({@link BinPacker}) places every carton -
  * those in the bin, those a trip holds a place for, and the new ones - with the clearance and full support the owner
  * decided on 2026-12-04, which replaced "the free volume takes the carton's": summed volume says ten 0.1 m³ cartons fit
- * a 1 m³ bin holding six even when none can be stood in it; and the load stays within the bin's weight limit, every
- * carton weighed full (05 BR-03, decided 2026-11-05). Room is never a count of units. Free volume is still worked out,
- * but only to order the bins and to show them.</p>
+ * a 1 m³ bin holding six even when none can be stood in it; the cartons' summed volume stays within the warehouse's
+ * utilization factor of the bin's computed volume (its fill limit, 2026-12-04, C43 re-decided; a bin without a volume
+ * is not limited); and the load stays within the bin's weight limit, every carton weighed full (05 BR-03, decided
+ * 2026-11-05). The clearance and the factor are the warehouse's own ({@link Rule}); {@link #cause} names the step.
+ * Room is never a count of units. Free volume is what the fill limit leaves; it orders the bins and is shown.</p>
  *
  * <p>The order is the one decided on 2026-11-08 (05 §4.2 step 4, 06 §4.4 step 3), which replaced the 2026-10-28
  * order "same lot, same SKU, empty, any bin, most room first":</p>
@@ -52,6 +54,38 @@ public final class PutawayRanker {
 
     /** Why a bin is not a place for the carton; what {@link #refusal} answers. */
     public enum Refusal { DOES_NOT_FIT, NO_ROOM }
+
+    /**
+     * Which step of the hard rule refused the bin, in the order they are checked; every one but {@code SIZE} answers
+     * {@link Refusal#NO_ROOM}. The 3D view names it, so a clerk tells "no place for it" from "over the warehouse's
+     * limit" (2026-12-04).
+     */
+    public enum Cause { SIZE, PACKING, FILL_LIMIT, WEIGHT }
+
+    /**
+     * How a warehouse judges room (owner decision 2026-12-04): the trial packing with its clearance, and the share of
+     * a bin's computed volume its cartons may take.
+     *
+     * @param utilizationFactor (0, 1]; a warehouse keeps it in [0.7, 1]
+     */
+    public record Rule(BinPacker packer, BigDecimal utilizationFactor) {
+        public Rule {
+            java.util.Objects.requireNonNull(packer, "packer");
+            if (utilizationFactor == null || utilizationFactor.signum() <= 0
+                    || utilizationFactor.compareTo(BigDecimal.ONE) > 0) {
+                throw new IllegalArgumentException("utilizationFactor is in (0, 1]: " + utilizationFactor);
+            }
+        }
+
+        public static Rule of(int clearanceMm, BigDecimal utilizationFactor) {
+            return new Rule(new BinPacker(clearanceMm), utilizationFactor);
+        }
+
+        /** What the warehouse lets its cartons take of a bin of {@code capacityM3}; null for a bin without one. */
+        public BigDecimal limitOf(BigDecimal capacityM3) {
+            return capacityM3 == null ? null : capacityM3.multiply(utilizationFactor);
+        }
+    }
 
     /**
      * @param size        the bin's inside, the carton must fit within it
@@ -127,9 +161,9 @@ public final class PutawayRanker {
     }
 
     /** {@link #rank(Need, Lot, List, Map)} for a carton whose lot has no other carton to put away. */
-    public static List<Suggestion> rank(BinPacker packer, Need need, List<Bin> bins,
+    public static List<Suggestion> rank(Rule rule, Need need, List<Bin> bins,
                                         Map<String, Occupancy> occupancy) {
-        return rank(packer, need, Lot.of(need), bins, occupancy);
+        return rank(rule, need, Lot.of(need), bins, occupancy);
     }
 
     /**
@@ -138,9 +172,9 @@ public final class PutawayRanker {
      *
      * @param restOfLot what the empty bins are ranked by: the volume and weight of the lot still to put away
      */
-    public static List<Suggestion> rank(BinPacker packer, Need need, Lot restOfLot, List<Bin> bins,
+    public static List<Suggestion> rank(Rule rule, Need need, Lot restOfLot, List<Bin> bins,
                                         Map<String, Occupancy> occupancy) {
-        return rank(packer, List.of(need), restOfLot, bins, occupancy);
+        return rank(rule, List.of(need), restOfLot, bins, occupancy);
     }
 
     /**
@@ -148,13 +182,13 @@ public final class PutawayRanker {
      *
      * @throws IllegalArgumentException for an empty group, which every bin would take
      */
-    public static List<Suggestion> rank(BinPacker packer, List<Need> needs, Lot restOfLot, List<Bin> bins,
+    public static List<Suggestion> rank(Rule rule, List<Need> needs, Lot restOfLot, List<Bin> bins,
                                         Map<String, Occupancy> occupancy) {
         requireCartons(needs);
         return bins.stream()
-                .filter(bin -> refusal(packer, needs, bin, occupancy.getOrDefault(bin.locationCode(), Occupancy.EMPTY)) == null)
+                .filter(bin -> refusal(rule, needs, bin, occupancy.getOrDefault(bin.locationCode(), Occupancy.EMPTY)) == null)
                 .map(bin -> {
-                    Suggestion s = suggest(bin, occupancy.getOrDefault(bin.locationCode(), Occupancy.EMPTY));
+                    Suggestion s = suggest(rule, bin, occupancy.getOrDefault(bin.locationCode(), Occupancy.EMPTY));
                     return new Ranked(s, bin.capacityM3() != null, takesTheLot(s, restOfLot));
                 })
                 .sorted(ORDER)
@@ -191,14 +225,14 @@ public final class PutawayRanker {
         return volume && weight;
     }
 
-    /** The hard rule alone, for a bin the clerk chose (spec §6 step 4). */
-    public static boolean fits(BinPacker packer, Need need, Bin bin, Occupancy occupancy) {
-        return refusal(packer, need, bin, occupancy) == null;
+    /** The hard rule alone, for a bin the clerk chose (spec §6 step 4), by the warehouse's {@link Rule}. */
+    public static boolean fits(Rule rule, Need need, Bin bin, Occupancy occupancy) {
+        return refusal(rule, need, bin, occupancy) == null;
     }
 
     /** Why the bin does not take the carton, size first; null when it does. */
-    public static Refusal refusal(BinPacker packer, Need need, Bin bin, Occupancy occupancy) {
-        return refusal(packer, List.of(need), bin, occupancy);
+    public static Refusal refusal(Rule rule, Need need, Bin bin, Occupancy occupancy) {
+        return refusal(rule, List.of(need), bin, occupancy);
     }
 
     /**
@@ -209,20 +243,40 @@ public final class PutawayRanker {
      *
      * @throws IllegalArgumentException for an empty group, which every bin would take
      */
-    public static Refusal refusal(BinPacker packer, List<Need> needs, Bin bin, Occupancy occupancy) {
+    public static Refusal refusal(Rule rule, List<Need> needs, Bin bin, Occupancy occupancy) {
+        return refusalOf(cause(rule, needs, bin, occupancy));
+    }
+
+    /** What a {@link Cause} answers: SIZE does not fit, every other step leaves no room; null stays null. */
+    public static Refusal refusalOf(Cause cause) {
+        return cause == null ? null : cause == Cause.SIZE ? Refusal.DOES_NOT_FIT : Refusal.NO_ROOM;
+    }
+
+    /**
+     * Which step refuses the bin, in order: size, the trial packing with the warehouse's clearance, the fill limit
+     * (what stands and is held there plus the group, against the factor's share of the bin's volume; skipped for a
+     * bin without one), weight. Null when the bin takes the group.
+     *
+     * @throws IllegalArgumentException for an empty group, which every bin would take
+     */
+    public static Cause cause(Rule rule, List<Need> needs, Bin bin, Occupancy occupancy) {
         requireCartons(needs);
         for (Need need : needs) {
             if (!CartonFit.fits(need.carton(), bin.size())) {
-                return Refusal.DOES_NOT_FIT;
+                return Cause.SIZE;
             }
         }
-        if (!packer.fits(bin.size(), withIncoming(occupancy.cartons(), needs))) {
-            return Refusal.NO_ROOM;
+        if (!rule.packer().fits(bin.size(), withIncoming(occupancy.cartons(), needs))) {
+            return Cause.PACKING;
         }
         Lot total = Lot.of(needs);
+        BigDecimal limit = rule.limitOf(bin.capacityM3());
+        if (limit != null && occupancy.volumeM3().add(total.volumeM3()).compareTo(limit) > 0) {
+            return Cause.FILL_LIMIT;
+        }
         if (bin.maxWeightKg() != null && total.weightKg() != null
                 && occupancy.weightKg().add(total.weightKg()).compareTo(bin.maxWeightKg()) > 0) {
-            return Refusal.NO_ROOM;
+            return Cause.WEIGHT;
         }
         return null;
     }
@@ -246,12 +300,13 @@ public final class PutawayRanker {
         }
     }
 
-    private static Suggestion suggest(Bin bin, Occupancy occupancy) {
+    private static Suggestion suggest(Rule rule, Bin bin, Occupancy occupancy) {
         Reason reason = occupancy.holdsLot() ? Reason.SAME_LOT
                 : occupancy.holdsSku() ? Reason.SAME_SKU
                 : occupancy.units() == 0 ? Reason.EMPTY
                 : Reason.OTHER_SKU;
-        BigDecimal freeVolume = bin.capacityM3() == null ? null : bin.capacityM3().subtract(occupancy.volumeM3());
+        BigDecimal limit = rule.limitOf(bin.capacityM3());
+        BigDecimal freeVolume = limit == null ? null : limit.subtract(occupancy.volumeM3()).max(BigDecimal.ZERO);
         BigDecimal freeWeight = bin.maxWeightKg() == null ? null : bin.maxWeightKg().subtract(occupancy.weightKg());
         return new Suggestion(bin.locationCode(), reason, freeVolume, freeWeight);
     }

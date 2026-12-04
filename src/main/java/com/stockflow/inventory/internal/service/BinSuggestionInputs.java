@@ -5,9 +5,11 @@ import com.stockflow.inventory.internal.domain.CartonFit;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Bin;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Need;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Occupancy;
+import com.stockflow.inventory.internal.domain.PutawayRanker.Rule;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery.BinContents;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery.SkuLot;
+import com.stockflow.warehouse.api.BinPackingSettings;
 import com.stockflow.warehouse.api.PutawayCandidate;
 import com.stockflow.warehouse.api.PutawayHold;
 import com.stockflow.warehouse.api.PutawayTrips;
@@ -40,19 +42,23 @@ class BinSuggestionInputs {
     private final WarehouseService warehouses;
     private final PutawayTrips trips;
     private final BinOccupancyQuery occupancy;
-    private final BinPacker packer;
 
-    BinSuggestionInputs(WarehouseService warehouses, PutawayTrips trips, BinOccupancyQuery occupancy,
-                        BinPacker packer) {
+    BinSuggestionInputs(WarehouseService warehouses, PutawayTrips trips, BinOccupancyQuery occupancy) {
         this.warehouses = warehouses;
         this.trips = trips;
         this.occupancy = occupancy;
-        this.packer = packer;
     }
 
-    /** The one trial packer every room check of a bin judges with. */
-    BinPacker packer() {
-        return packer;
+    /**
+     * How the warehouse judges room in its bins (owner decision 2026-12-04): its clearance and fill limit, or
+     * {@link BinPackingSettings#DEFAULT} when it names none. Read once per call by whoever ranks or judges its bins.
+     */
+    Rule ruleOf(UUID warehouseId) {
+        return ruleOf(warehouses.binPackingSettings(warehouseId).orElse(BinPackingSettings.DEFAULT));
+    }
+
+    static Rule ruleOf(BinPackingSettings settings) {
+        return Rule.of(settings.clearanceMm(), settings.utilizationFactor());
     }
 
     /**

@@ -125,8 +125,8 @@ public class MoveSuggestionService {
                 .filter(bin -> !standing.contains(bin.locationCode())).toList();
         Map<String, Occupancy> occupancy = inputs.occupancy(bins.stream().map(Bin::locationCode).toList(), group, ids,
                 inputs.heldByTrips(warehouseId, null));
-        List<PutawayRanker.Suggestion> ranked = PutawayRanker.rank(inputs.packer(), needs, PutawayRanker.Lot.of(needs), bins,
-                occupancy);
+        List<PutawayRanker.Suggestion> ranked = PutawayRanker.rank(inputs.ruleOf(warehouseId), needs,
+                PutawayRanker.Lot.of(needs), bins, occupancy);
         List<String> overflow = ranked.isEmpty()
                 ? inputs.overflowAreas(warehouseId).stream().filter(code -> !standing.contains(code)).toList()
                 : List.of();

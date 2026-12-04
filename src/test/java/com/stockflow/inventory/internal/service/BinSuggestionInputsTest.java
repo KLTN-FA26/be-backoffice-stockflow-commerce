@@ -35,9 +35,9 @@ class BinSuggestionInputsTest {
     private static final List<UUID> LEAVE_OUT = List.of(UUID.randomUUID());
 
     private final BinOccupancyQuery query = mock(BinOccupancyQuery.class);
+    private final WarehouseService warehouses = mock(WarehouseService.class);
     private final BinSuggestionInputs inputs =
-            new BinSuggestionInputs(mock(WarehouseService.class), mock(PutawayTrips.class), query,
-                    new com.stockflow.inventory.internal.domain.BinPacker(10));
+            new BinSuggestionInputs(warehouses, mock(PutawayTrips.class), query);
 
     private static BinContents contents(int units, String volumeM3, String weightKg, Set<String> skus,
                                         Set<SkuLot> lots) {
@@ -128,5 +128,20 @@ class BinSuggestionInputsTest {
 
         assertThat(out).containsOnlyKeys("E");
         assertThat(out.get("E")).isEqualTo(new Occupancy(2, new BigDecimal("0.06"), new BigDecimal("5"), true, true));
+    }
+
+    @Test
+    @DisplayName("2026-12-04: the rule is the warehouse's settings, the defaults when it says nothing")
+    void ruleOfDefaultsWhenTheWarehouseSaysNothing() {
+        UUID known = UUID.randomUUID();
+        when(warehouses.binPackingSettings(known)).thenReturn(java.util.Optional.of(
+                new com.stockflow.warehouse.api.BinPackingSettings(new BigDecimal("0.85"), 20)));
+
+        var rule = inputs.ruleOf(known);
+        assertThat(rule.packer().clearanceMm()).isEqualTo(20);
+        assertThat(rule.utilizationFactor()).isEqualByComparingTo("0.85");
+        var fallback = inputs.ruleOf(UUID.randomUUID());
+        assertThat(fallback.packer().clearanceMm()).isEqualTo(10);
+        assertThat(fallback.utilizationFactor()).isEqualByComparingTo("1");
     }
 }

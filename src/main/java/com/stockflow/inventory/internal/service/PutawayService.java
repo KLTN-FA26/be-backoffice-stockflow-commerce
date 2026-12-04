@@ -190,7 +190,8 @@ public class PutawayService {
         Map<String, Occupancy> occupied = inputs.occupancy(bins.stream().map(Bin::locationCode).toList(),
                 Set.of(new BinOccupancyQuery.SkuLot(task.sku(), lot)), List.of(task.stockPackageId()), reserved);
         Need need = needOf(task);
-        return PutawayRanker.rank(inputs.packer(), need, restOfLot(warehouseId, task, lot, need), bins, occupied);
+        return PutawayRanker.rank(inputs.ruleOf(warehouseId), need, restOfLot(warehouseId, task, lot, need), bins,
+                occupied);
     }
 
     /**
@@ -369,12 +370,16 @@ public class PutawayService {
         Occupancy occupied = inputs.occupancy(List.of(target.locationCode()),
                         Set.of(new BinOccupancyQuery.SkuLot(task.sku(), lot)), List.of(task.stockPackageId()), List.of())
                 .getOrDefault(target.locationCode(), Occupancy.EMPTY);
-        PutawayRanker.Refusal refusal = PutawayRanker.refusal(inputs.packer(), need,
+        PutawayRanker.Cause cause = PutawayRanker.cause(inputs.ruleOf(target.warehouseId()), List.of(need),
                 BinSuggestionInputs.binOf(candidate), occupied);
-        if (refusal == PutawayRanker.Refusal.DOES_NOT_FIT) {
+        if (cause == PutawayRanker.Cause.SIZE) {
             throw CartonPlacement.doesNotFit(source.lpn(), target.locationCode());
         }
-        if (refusal == PutawayRanker.Refusal.NO_ROOM) {
+        if (cause == PutawayRanker.Cause.FILL_LIMIT) {
+            throw new BusinessException(ErrorCode.LOCATION_CAPACITY_EXCEEDED,
+                    "%s is filled to the warehouse's limit".formatted(target.locationCode()));
+        }
+        if (cause != null) {
             throw new BusinessException(ErrorCode.LOCATION_CAPACITY_EXCEEDED,
                     "Carton %s does not fit in what is left of %s".formatted(source.lpn(), target.locationCode()));
         }

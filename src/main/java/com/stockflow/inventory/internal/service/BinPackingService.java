@@ -30,7 +30,8 @@ import java.util.UUID;
  *
  * <p>For a task the inputs are the ones the suggestions are ranked with (the task's carton left out of what stands,
  * every other trip's holds, the carton named {@link PutawayRanker#INCOMING_REF} as the ranker names it), and
- * {@code refusal} is {@link PutawayRanker#refusal} on them: the picture and the suggestion are one judgement.</p>
+ * {@code refusal} and {@code refusalCause} are {@link PutawayRanker#cause} on them, by the warehouse's own clearance
+ * and fill limit (2026-12-04): the picture and the suggestion are one judgement.</p>
  */
 @Service
 public class BinPackingService {
@@ -50,10 +51,16 @@ public class BinPackingService {
      * @param fillPercent the placed cartons' volume of the bin's; null without a clear height
      * @param refusal     for a task: why the bin does not take its carton (size, room or weight), null when it does;
      *                    always null for a bin read alone
+     * @param clearanceMm      the warehouse's packing gap the arrangement was found with (2026-12-04)
+     * @param fillLimitPercent the warehouse's factor as a percentage, the most of the bin's volume its cartons may
+     *                         take; null without a clear height, where no limit applies
+     * @param refusalCause     which step refused the bin ({@link PutawayRanker.Cause}), so the view tells "no place
+     *                         for it" from "over the warehouse's limit"; null with {@code refusal}
      */
     public record BinPackingView(String locationCode, BigDecimal widthM, BigDecimal lengthM, BigDecimal heightM,
                                  boolean drawable, boolean fits, BigDecimal fillPercent,
-                                 PutawayRanker.Refusal refusal, List<PlacedCarton> placed, List<LeftCarton> left) {
+                                 PutawayRanker.Refusal refusal, List<PlacedCarton> placed, List<LeftCarton> left,
+                                 int clearanceMm, BigDecimal fillLimitPercent, PutawayRanker.Cause refusalCause) {
     }
 
     private final WarehouseService warehouses;
@@ -78,7 +85,7 @@ public class BinPackingService {
         WarehouseScope.requireLocation(bin.locationCode());
         List<Drawn> cartons = new ArrayList<>(standing(bin.locationCode(), null));
         cartons.addAll(reserved(bin, null));
-        return view(bin, cartons, null);
+        return view(bin, inputs.ruleOf(bin.warehouseId()), cartons, null);
     }
 
     /**
@@ -95,12 +102,12 @@ public class BinPackingService {
         String incoming = PutawayRanker.INCOMING_REF + 0;
         cartons.add(new Drawn(incoming, task.lpn(), task.sku(), Kind.INCOMING, task.need().carton()));
 
-        PutawayRanker.Refusal refusal = refusalOf(task, held);
-        return view(bin, cartons, refusal);
+        PutawayRanker.Rule rule = inputs.ruleOf(task.warehouseId());
+        return view(bin, rule, cartons, causeOf(task, rule, held));
     }
 
     /** The ranker's own verdict on the same reads the suggestions use. */
-    private PutawayRanker.Refusal refusalOf(PutawayService.ForPacking task, List<Reserved> held) {
+    private PutawayRanker.Cause causeOf(PutawayService.ForPacking task, PutawayRanker.Rule rule, List<Reserved> held) {
         StorageLocationView bin = task.bin();
         // A bin that is not a putaway target (not flagged, not usable) is judged by size and room all the same; its
         // load limit is known only for a target.
@@ -112,7 +119,7 @@ public class BinPackingService {
                         Set.of(new BinOccupancyQuery.SkuLot(task.sku(), task.lotNumber())),
                         List.of(task.stockPackageId()), held)
                 .getOrDefault(bin.locationCode(), PutawayRanker.Occupancy.EMPTY);
-        return PutawayRanker.refusal(inputs.packer(), task.need(), judged, occupied);
+        return PutawayRanker.cause(rule, List.of(task.need()), judged, occupied);
     }
 
     private List<Drawn> standing(String locationCode, UUID leaveOut) {
@@ -142,11 +149,12 @@ public class BinPackingService {
                 .toList();
     }
 
-    private BinPackingView view(StorageLocationView bin, List<Drawn> cartons, PutawayRanker.Refusal refusal) {
+    private BinPackingView view(StorageLocationView bin, PutawayRanker.Rule rule, List<Drawn> cartons,
+                                PutawayRanker.Cause cause) {
         var size = bin.binSize();
         Map<String, Drawn> byRef = new HashMap<>();
         cartons.forEach(c -> byRef.put(c.ref(), c));
-        BinPacker.Packing packing = inputs.packer().pack(CartonPlacement.spaceOf(size),
+        BinPacker.Packing packing = rule.packer().pack(CartonPlacement.spaceOf(size),
                 cartons.stream().map(c -> new BinPacker.Item(c.ref(), c.carton())).toList());
 
         List<PlacedCarton> placed = packing.placed().stream().map(p -> {
@@ -163,8 +171,12 @@ public class BinPackingService {
         }
         return new BinPackingView(bin.locationCode(), size == null ? null : size.width(),
                 size == null ? null : size.length(), size == null ? null : size.usableHeight(), packing.drawable(),
-                packing.fits(), fillPercent(size == null ? null : size.volumeM3(), placed), refusal, placed,
-                List.copyOf(left));
+                packing.fits(), fillPercent(size == null ? null : size.volumeM3(), placed),
+                PutawayRanker.refusalOf(cause), placed, List.copyOf(left), rule.packer().clearanceMm(),
+                size == null || size.volumeM3() == null ? null
+                        // Two decimals, exact for a four-decimal factor; never 7E+1 on the wire.
+                        : rule.utilizationFactor().multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
+                cause);
     }
 
     private static BigDecimal fillPercent(BigDecimal binVolumeM3, List<PlacedCarton> placed) {
