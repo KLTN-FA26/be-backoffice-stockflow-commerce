@@ -4835,6 +4835,19 @@ Table fulfillment.pack [headercolor: #2C7873] {
 }
 
 Table fulfillment.package [headercolor: #2C7873] {
+Table fulfillment.pack_print_set [headercolor: #2C7873] {
+  id               uuid [pk]
+  pack_id          uuid [not null]
+  printed_at       timestamptz [not null]
+  printed_by       uuid [not null]
+  carton_count     int [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+}
+
   id                     uuid [pk]
   pack_id                uuid [not null]
   shipment_id            uuid
@@ -4874,6 +4887,9 @@ Table fulfillment.package [headercolor: #2C7873] {
   label_verified_by      uuid
   legacy_label           boolean [not null, default: false]
   indexes {
+  label_printed_version  int
+  label_printed_at       timestamptz
+  label_printed_by       uuid
     (pack_id, package_no) [unique]
   }
 }
@@ -6312,7 +6328,10 @@ Ref: fulfillment.pack.pick_id > fulfillment.pick.id
 Ref: fulfillment.pack.started_by > identity.app_user.id
 Ref: fulfillment.package.checked_by > identity.app_user.id
 Ref: fulfillment.package.label_verified_by > identity.app_user.id
+Ref: fulfillment.pack_print_set.pack_id > fulfillment.pack.id [delete: restrict]
+Ref: fulfillment.pack_print_set.printed_by > identity.app_user.id
 Ref: fulfillment.package.labeled_by > identity.app_user.id
+Ref: fulfillment.package.label_printed_by > identity.app_user.id
 Ref: fulfillment.package.lpn > inventory.stock_package.lpn
 Ref: fulfillment.package.pack_id > fulfillment.pack.id [delete: restrict]
 Ref: fulfillment.package.pick_line_id > fulfillment.pick_line.id [delete: restrict]
@@ -6665,6 +6684,7 @@ TableGroup fulfillment_group [color: #2C7873] {
   fulfillment.pack
   fulfillment.package
   fulfillment.package_label_print
+  fulfillment.pack_print_set
   fulfillment.pick
   fulfillment.pick_line
   fulfillment.shipment

@@ -389,9 +389,16 @@ implementation; nothing in the repo calls it — picking never goes over HTTP.
 The LPN carton is the shipping carton (08 BR-02): nothing is packed again, and the design is not checked (printed goods
 arrive carrying it). `CartonCheckService` works a task's `fulfillment.pack` row as the check session (`PENDING →
 IN_PROGRESS → COMPLETED`, `CANCELLED`) and one `fulfillment.package` row per PICKED pick line as its carton (`TO_CHECK →
-CHECKED → LABELED`, or `REMOVED`); the rules are on the pure `CartonCheck`. Labelling takes the SKU's carton spec
-(`InventoryControlService.cartonSpec`) and volumetric weight; the first label calls `OrderService.recordFirstLabel`,
-which locks cancellation and the delivery address. Completion makes the LABELED cartons one shipment. A carton removed
+LABELED`, or `REMOVED`; `CHECKED` only for a carton scanned by the mobile app of before); the rules are on the pure
+`CartonCheck`. Labelling takes the SKU's carton spec (`InventoryControlService.cartonSpec`) and volumetric weight; no
+label locks the order any more (LC-KHOA2-0212). **Nobody scans a carton to check it** (XUAT3-KT, 04/12/2026): starting
+issues the labels, `POST /tasks/{id}/print-set` prints them as ONE PDF (every label + the "In toàn bộ" sheet) and
+records it (`fulfillment.pack_print_set`, and `label_printed_version/at/by` on each carton), and "Đã kiểm thùng"
+(`packing-completion`) is refused until the set was printed once (`PACK_PRINT_SET_NOT_PRINTED`) and the current version of
+every unshipped carton's label was (`LABEL_REPRINT_NEEDED`; a reprint or an address change raises the version past what
+was printed). Completion then makes the cartons LABELED - `checked_at/by` set by it - and one shipment. "Thử quét"
+(`GET /tasks/{id}/scan-preview`, `ScanPreviews`) says what a code is and writes nothing. The scan endpoints
+(`carton-checks`, `carton-label-scans`) stay only until the mobile app stops calling them. A carton removed
 as damaged goes whole into a QUARANTINE area (`PickConsumption.putBackToQuarantine`). The repack station (parcels, kits,
 `package_line`) went with 4C-7. The warehouse manager may cancel a READY_TO_DISPATCH shipment out of any plan or load
 (`POST /fulfillment/shipments/{id}/cancellation`, RTM-RTDCANCEL): its cartons are REMOVED (DAMAGED to quarantine,

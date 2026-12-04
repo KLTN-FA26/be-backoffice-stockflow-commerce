@@ -47,6 +47,7 @@ import static com.stockflow.fulfillment.internal.service.FulfillmentFixtures.ref
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -102,10 +103,11 @@ class CartonCheckServiceTest {
     private final PaymentDueReports paymentDueReports = mock(PaymentDueReports.class);
     private final com.stockflow.order.api.CartonRemovals cartonRemovals =
             mock(com.stockflow.order.api.CartonRemovals.class);
+    private final CartonPrintSetPdf printSetPdf = mock(CartonPrintSetPdf.class);
     private final CartonCheckService service = new CartonCheckService(picks, packs, mock(PackageJpaRepository.class),
             shipments, store, orders, measures, payments, identities, mock(WarehouseService.class), timeline,
             Clock.fixed(NOW, ZoneOffset.UTC), loadPlans, planVehicles, labelledCartons, pickLines, orderReservations,
-            pickLists, foreignCartons, paymentDueReports, cartonRemovals);
+            pickLists, foreignCartons, paymentDueReports, cartonRemovals, printSetPdf);
 
     private final UUID worker = UUID.randomUUID();
     private final UUID otherWorker = UUID.randomUUID();
@@ -132,6 +134,8 @@ class CartonCheckServiceTest {
         var session = service.label(pick.getId(), lpns, actor);
         session.cartons().stream().filter(c -> "CHECKED".equals(c.status()) && c.labelBarcode() != null)
                 .forEach(c -> service.scanLabel(pick.getId(), c.lpn(), c.labelBarcode(), actor));
+        // XUAT3-KT: the set is printed, which is what "Đã kiểm thùng" asks of a carton.
+        service.printSet(pick.getId(), actor);
     }
 
     private static CurrentUser user(UUID id, Set<PermissionCode> permissions) {
@@ -405,6 +409,158 @@ class CartonCheckServiceTest {
             verify(orders, never()).markPacked(any(), any());
             verify(orders, never()).recordPacked(any());
             assertThat(check.status()).isEqualTo(PackStatus.IN_PROGRESS);
+        }
+    }
+
+    @Nested
+    @DisplayName("printing the set, and completing without a scan (XUAT3-KT)")
+    class PrintingTheSet {
+
+        private final byte[] pdf = {37, 80, 68, 70};
+
+        @BeforeEach
+        void theRendererDraws() {
+            when(printSetPdf.render(any(), any())).thenReturn(pdf);
+        }
+
+        @Test
+        @DisplayName("printing issues the labels of cartons that have none, records the set and the version printed on "
+                + "each carton, and answers the PDF for the order")
+        void printsAndRecords() {
+            service.start(pick.getId(), actor);
+
+            var printed = service.printSet(pick.getId(), actor);
+
+            assertThat(printed.orderNumber()).isEqualTo("SO-0001");
+            assertThat(printed.pdf()).isEqualTo(pdf);
+            assertThat(check.lastPrintSet()).isNotNull();
+            assertThat(check.lastPrintSet().cartonCount()).isEqualTo(2);
+            assertThat(check.lastPrintSet().printedBy()).isEqualTo(worker);
+            assertThat(check.cartons()).allSatisfy(c -> {
+                assertThat(c.labelPrinted()).isTrue();
+                assertThat(c.status()).as("printing checks nothing").isEqualTo(PackageStatus.TO_CHECK);
+            });
+            verify(printSetPdf).render(argThat(labels -> labels.size() == 2
+                    && labels.get(0).labelBarcode().endsWith("-V1")), argThat(sheet -> sheet.rows().size() == 2
+                    && "SO-0001".equals(sheet.orderNumber())));
+        }
+
+        @Test
+        @DisplayName("an order on hold prints nothing: PACK_ORDER_ON_HOLD, no label issued, no print recorded")
+        void heldOrderPrintsNothing() {
+            service.start(pick.getId(), actor);
+            orderIs(order(OrderStatus.ON_HOLD, BigDecimal.ZERO, com.stockflow.order.api.HoldReason.ADDRESS));
+
+            assertThat(refusal(() -> service.printSet(pick.getId(), actor)).errorCode())
+                    .isEqualTo(ErrorCode.PACK_ORDER_ON_HOLD);
+
+            assertThat(check.lastPrintSet()).isNull();
+            verify(printSetPdf, never()).render(any(), any());
+        }
+
+        @Test
+        @DisplayName("a session not started prints nothing: PACK_STATE_CONFLICT")
+        void notStarted() {
+            assertThat(refusal(() -> service.printSet(pick.getId(), actor)).errorCode())
+                    .isEqualTo(ErrorCode.PACK_STATE_CONFLICT);
+            assertThat(check.lastPrintSet()).isNull();
+        }
+
+        @Test
+        @DisplayName("anyone who works at the station may print it, not only who started the session")
+        void noOwnerCheck() {
+            service.start(pick.getId(), actor);
+
+            assertThat(service.printSet(pick.getId(), colleague).pdf()).isEqualTo(pdf);
+            assertThat(check.lastPrintSet().printedBy()).isEqualTo(otherWorker);
+        }
+
+        @Test
+        @DisplayName("a drawing that fails fails the call, whatever it recorded first: the exception reaches the "
+                + "transaction, which rolls back the print (the class is @Transactional)")
+        void drawingFails() {
+            service.start(pick.getId(), actor);
+            when(printSetPdf.render(any(), any())).thenThrow(new IllegalStateException("font"));
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.printSet(pick.getId(), actor))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(CartonCheckService.class.isAnnotationPresent(
+                    org.springframework.transaction.annotation.Transactional.class)).isTrue();
+        }
+
+        @Test
+        @DisplayName("completing before the set was printed: PACK_PRINT_SET_NOT_PRINTED, nothing changes")
+        void completingNeedsTheSet() {
+            service.start(pick.getId(), actor);
+
+            assertThat(refusal(() -> service.complete(pick.getId(), PackingCompletion.whole(), actor)).errorCode())
+                    .isEqualTo(ErrorCode.PACK_PRINT_SET_NOT_PRINTED);
+
+            verify(shipments, never()).saveAndFlush(any());
+            verify(orders, never()).markPacked(any(), any());
+            assertThat(check.status()).isEqualTo(PackStatus.IN_PROGRESS);
+        }
+
+        @Test
+        @DisplayName("printed, with no scan at all, the check completes: the cartons ship LABELED")
+        void completesWithoutAScan() {
+            service.start(pick.getId(), actor);
+            service.printSet(pick.getId(), actor);
+
+            var done = service.complete(pick.getId(), PackingCompletion.whole(), actor);
+
+            assertThat(check.status()).isEqualTo(PackStatus.COMPLETED);
+            assertThat(check.cartons()).allSatisfy(c -> {
+                assertThat(c.status()).isEqualTo(PackageStatus.LABELED);
+                assertThat(c.checkedBy()).isEqualTo(worker);
+                assertThat(c.shipmentId()).isEqualTo(done.shipmentId());
+            });
+            verify(orders).markPacked(orderId, worker);
+        }
+
+        @Test
+        @DisplayName("the label download records its print on the cartons; the check is refused for one printed again "
+                + "until that print")
+        void labelsRecordThePrint() {
+            service.start(pick.getId(), actor);
+            service.printSet(pick.getId(), actor);
+            service.reprint(pick.getId(), "LPN-1", null, null, actor);
+            assertThat(service.session(pick.getId(), actor).cartons()).filteredOn(c -> c.lpn().equals("LPN-1"))
+                    .singleElement().satisfies(c -> {
+                        assertThat(c.needsReprint()).isTrue();
+                        assertThat(c.labelVersion()).isEqualTo(2);
+                    });
+            assertThat(refusal(() -> service.complete(pick.getId(), PackingCompletion.whole(), actor)).errorCode())
+                    .isEqualTo(ErrorCode.LABEL_REPRINT_NEEDED);
+
+            var labels = service.labels(pick.getId(), List.of("LPN-1"), colleague);
+
+            assertThat(labels).singleElement().satisfies(l -> assertThat(l.labelVersion()).isEqualTo(2));
+            var carton = check.carton("LPN-1").orElseThrow();
+            assertThat(carton.labelPrintedVersion()).isEqualTo(2);
+            assertThat(carton.labelPrintedBy()).isEqualTo(otherWorker);
+            assertThat(service.complete(pick.getId(), PackingCompletion.whole(), actor).shipmentId()).isNotNull();
+        }
+
+        @Test
+        @DisplayName("the session says when the set was printed, by whom, how many labels; the carton when its label was")
+        void theSessionShowsThePrint() {
+            when(identities.displayNames(any())).thenReturn(java.util.Map.of(worker, "Nguyen Van A"));
+            var started = service.start(pick.getId(), actor);
+            assertThat(started.printSet()).isNull();
+            assertThat(started.cartons()).allSatisfy(c -> {
+                assertThat(c.labelPrintedAt()).isNull();
+                assertThat(c.needsReprint()).as("labelled, never printed").isTrue();
+            });
+
+            service.printSet(pick.getId(), actor);
+            var session = service.session(pick.getId(), actor);
+
+            assertThat(session.printSet()).isEqualTo(new CartonChecks.PrintSet(NOW, "Nguyen Van A", 2));
+            assertThat(session.cartons()).allSatisfy(c -> {
+                assertThat(c.labelPrintedAt()).isEqualTo(NOW);
+                assertThat(c.needsReprint()).isFalse();
+            });
         }
     }
 
@@ -785,11 +941,8 @@ class CartonCheckServiceTest {
         @Test
         @DisplayName("a COMPLETED session answers as it is: starting issues nothing")
         void completedSessionIssuesNothing() {
-            var started = service.start(pick.getId(), actor);
-            for (var carton : started.cartons()) {
-                service.check(pick.getId(), carton.lpn(), actor);
-                service.scanLabel(pick.getId(), carton.lpn(), carton.labelBarcode(), actor);
-            }
+            service.start(pick.getId(), actor);
+            service.printSet(pick.getId(), actor);
             service.complete(pick.getId(), PackingCompletion.whole(), actor);
 
             var session = service.start(pick.getId(), actor);
