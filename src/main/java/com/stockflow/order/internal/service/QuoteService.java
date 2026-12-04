@@ -2093,7 +2093,8 @@ class QuoteService implements Quotes {
                 ask.deliveryAddressLabel(), ask.desiredDeliveryDate(), ask.lines().stream()
                 .map(line -> new PendingMergeLine(line.designId(), line.designName(), line.customerSku(),
                         line.cartons(), line.onExisting(), line.customerSku() == null ? null
-                        : onQuote.get(new Sku(line.customerSku()).code()))).toList())).toList();
+                        : onQuote.get(new Sku(line.customerSku()).code()))).toList(), ask.desiredDeliveryDates()))
+                .toList();
     }
 
     /**
@@ -2141,7 +2142,8 @@ class QuoteService implements Quotes {
                 ask.requestedAt(), ask.deliveryAddressId(), ask.deliveryAddressLabel(), ask.desiredDeliveryDate(),
                 ask.lines().stream().map(line -> new PendingMergeLine(line.designId(), line.designName(),
                         line.customerSku(), line.cartons(), line.onExisting(), line.customerSku() == null ? null
-                        : onQuote.get(new Sku(line.customerSku()).code()))).toList())).toList();
+                        : onQuote.get(new Sku(line.customerSku()).code()))).toList(), ask.desiredDeliveryDates()))
+                .toList();
     }
 
     /**

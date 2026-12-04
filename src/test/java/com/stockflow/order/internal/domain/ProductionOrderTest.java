@@ -50,6 +50,16 @@ class ProductionOrderTest {
     }
 
     @Test
+    @DisplayName("plan 2 section B: needed by N days before the window, never before today")
+    void neededByLeadDaysBeforeTheWindow() {
+        LocalDate today = LocalDate.of(2026, 12, 4);
+        assertThat(ProductionOrder.needByFor(LocalDate.of(2026, 12, 20), 3, today)).isEqualTo(LocalDate.of(2026, 12, 17));
+        assertThat(ProductionOrder.needByFor(LocalDate.of(2026, 12, 20), 0, today)).isEqualTo(LocalDate.of(2026, 12, 20));
+        assertThat(ProductionOrder.needByFor(LocalDate.of(2026, 12, 6), 3, today)).as("clamped to today")
+                .isEqualTo(today);
+    }
+
+    @Test
     @DisplayName("17 §5.3: the edges, and nothing more")
     void edges() {
         assertThat(ProductionOrderStatus.DRAFT.next()).containsExactlyInAnyOrder(ProductionOrderStatus.SENT,

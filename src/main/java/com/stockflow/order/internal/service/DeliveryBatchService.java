@@ -189,13 +189,16 @@ public class DeliveryBatchService {
     private final TransactionTemplate tx;
     private final Clock clock;
 
+    private final ProductionNeedBy needBy;
+
     DeliveryBatchService(OrderRepository orders, SalesContractRepository contracts, DeliveryBatchRecords records,
                          ShippingWarehouseService shippingWarehouses, FileTransfers files, StagedUploads staged,
                          TransactionTemplate tx, Clock clock,
                          com.stockflow.order.internal.domain.ProductionOrderRepository productionOrders,
                          ConsentMessages consentMessages,
                          com.stockflow.identity.api.IdentityService identities,
-                         com.stockflow.payment.api.HandoverBlocks handoverBlocks) {
+                         com.stockflow.payment.api.HandoverBlocks handoverBlocks, ProductionNeedBy needBy) {
+        this.needBy = needBy;
         this.identities = identities;
         this.handoverBlocks = handoverBlocks;
         this.consentMessages = consentMessages;
@@ -763,13 +766,15 @@ public class DeliveryBatchService {
                 clock.instant()));
         log.info("Order {}: delivery batch {} moved from {}..{} to {}..{} ({})", order.orderNumber(), batch.seq(),
                 oldStart, oldEnd, change.windowStart(), change.windowEnd(), change.reason());
-        // 17 §4.5: a draft production order of the batch takes the new default needed-by date (BR-26); one already
-        // sent keeps its date - the production coordinator tells the producer.
+        // 17 §4.5: a draft production order of the batch takes the new default needed-by date (BR-26: some days before
+        // the new window, plan 2 of 2026-12-04, section B); one already sent keeps its date - the production
+        // coordinator tells the producer.
+        java.time.LocalDate neededBy = needBy.of(change.windowStart());
         for (com.stockflow.order.internal.domain.ProductionOrder draft : productionOrders.ofSalesOrder(orderId)) {
-            if (batch.id().equals(draft.deliveryBatchId()) && draft.followWindow(change.windowStart())) {
+            if (batch.id().equals(draft.deliveryBatchId()) && draft.followWindow(neededBy)) {
                 productionOrders.save(draft);
                 log.info("Production order {} of order {} is needed by {} now", draft.code(), order.orderNumber(),
-                        change.windowStart());
+                        neededBy);
             }
         }
         return scheduleOf(order, true);
