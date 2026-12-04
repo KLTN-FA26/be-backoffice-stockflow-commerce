@@ -2,7 +2,6 @@ package com.stockflow.fulfillment.internal.service;
 
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
-import com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -26,7 +25,7 @@ class WaybillsTest {
     private Waybills waybills(String company, Number... sequences) {
         EntityManager em = sequences.length == 0 ? mock(EntityManager.class)
                 : com.stockflow.support.Bookings.counterOf(sequences);
-        return new Waybills(mock(WaybillChangeJpaRepository.class), em, company);
+        return new Waybills(em, company);
     }
 
     @Test

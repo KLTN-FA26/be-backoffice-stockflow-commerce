@@ -82,9 +82,10 @@ class NoCarrierBookingMigrationUpgradeTest {
                         load(6))).as("a cancelled load keeps what it had").isEqualTo("XT-1");
                 assertThat(RawSql.text(db, "SELECT last_seq::text FROM fulfillment.waybill_counter WHERE day = ?::date",
                         day.toString())).isEqualTo("2");
-                assertThat(RawSql.texts(db, "SELECT source || ' ' || coalesce(changed_by::text, 'nobody') FROM "
-                        + "fulfillment.waybill_change WHERE new_waybill_no LIKE 'SFC-%' ORDER BY new_waybill_no"))
-                        .containsExactly("SYSTEM nobody", "SYSTEM nobody");
+                assertThat(RawSql.texts(db, "SELECT waybill_no FROM fulfillment.dispatch_load WHERE waybill_no LIKE "
+                        + "'SFC-%' ORDER BY waybill_no")).hasSize(2);
+                assertThat(RawSql.text(db, "SELECT to_regclass('fulfillment.waybill_change')::text"))
+                        .as("the waybill history is gone").isNull();
 
                 // One number is one live load's across the system; a cancelled load may hold it.
                 RawSql.refusedBy(db, "uk_dispatch_load_waybill", "the number of a live load on another live load",

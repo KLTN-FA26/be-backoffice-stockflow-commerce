@@ -107,7 +107,6 @@ class DispatchService implements Dispatching {
     private final PlanVehicles planVehicles;
     private final LeftBehindParcels leftBehind;
     private final Waybills waybills;
-    private final com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository waybillChanges;
     private final com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository milestones;
     private final VehicleRelayout relayouts;
     private final TransactionOperations tx;
@@ -123,7 +122,6 @@ class DispatchService implements Dispatching {
                     WarehouseService warehouses,
                     IdentityService identities, PlanVehicles planVehicles, LeftBehindParcels leftBehind,
                     Waybills waybills,
-                    com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository waybillChanges,
                     com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository milestones,
                     VehicleRelayout relayouts, TransactionOperations tx, Clock clock) {
         this.loads = loads;
@@ -145,7 +143,6 @@ class DispatchService implements Dispatching {
         this.planVehicles = planVehicles;
         this.leftBehind = leftBehind;
         this.waybills = waybills;
-        this.waybillChanges = waybillChanges;
         this.milestones = milestones;
         this.relayouts = relayouts;
         this.tx = tx;
@@ -531,7 +528,6 @@ class DispatchService implements Dispatching {
         }
         DispatchLoadJpaEntity header = locked.header();
         UUID warehouseId = header.getWarehouseId();
-        String before = load.waybillNo();
         Instant now = clock.instant();
         load.requireBookable();
         requireBookingDetails(booking);
@@ -543,8 +539,6 @@ class DispatchService implements Dispatching {
         if (changed) {
             DispatchLoadJpaEntity current = header;
             header = waybills.saving(() -> store.save(load, current));
-            waybills.record(load.id(), before, load.waybillNo(), WaybillSource.SYSTEM, actor.userId(), now,
-                    "Made by the system when the vehicle was booked");
             log.info("Load {} booked (plate {}, waybill {})", load.code(), load.snapshot().vehiclePlate(),
                     load.waybillNo());
         }
@@ -595,12 +589,9 @@ class DispatchService implements Dispatching {
         Locked locked = lockForChange(loadId);
         DispatchLoad load = locked.load();
         DispatchLoadJpaEntity header = locked.header();
-        String before = load.waybillNo();
         Instant now = clock.instant();
         if (load.cancelBooking(reason, actor.userId(), now)) {
             header = store.save(load, header);
-            waybills.record(load.id(), before, null, WaybillSource.MANUAL, actor.userId(), now,
-                    "Booking cancelled: " + reason.strip());
             log.info("Load {}: booking cancelled ({})", load.code(), reason.trim());
         }
         return detail(header, load);
@@ -635,21 +626,6 @@ class DispatchService implements Dispatching {
                 Identifiers.newId(), loadId, milestone, entry.reportedAt(), actor.userId(), now));
         log.info("Load {}: milestone {} recorded by hand", load.code(), milestone);
         return detail(header, load);
-    }
-
-    @Override
-    @Transactional(readOnly = true)
-    public List<WaybillChange> waybillHistory(UUID loadId) {
-        DispatchLoadJpaEntity header = loads.findById(loadId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.LOAD_NOT_FOUND));
-        WarehouseScope.requireWarehouse(header.getWarehouseId());
-        var rows = waybillChanges.findByLoadIdOrderByChangedAtAscIdAsc(loadId);
-        Set<UUID> people = rows.stream().map(r -> r.getChangedBy()).filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        Map<UUID, String> names = people.isEmpty() ? Map.of() : identities.displayNames(people);
-        return rows.stream().map(r -> new WaybillChange(r.getOldWaybillNo(), r.getNewWaybillNo(), r.getSource(),
-                r.getChangedBy(), r.getChangedBy() == null ? null : names.get(r.getChangedBy()), r.getChangedAt(),
-                r.getReason())).toList();
     }
 
     @Override

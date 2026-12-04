@@ -286,7 +286,6 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/scan-preview", "fulfillment-shipments:READ"),
             // 3-2 (V20261108001400): the waybill files are loading work; the number itself is the system's (04/12/2026,
             // V20270311000200: no call sets or corrects it).
-            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/waybill-history", "fulfillment-shipments:READ"),
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/waybill-files", "fulfillment-dispatch:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/waybill-files/uploads", "fulfillment-dispatch:UPDATE"),
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/waybill-files", "fulfillment-shipments:READ"),

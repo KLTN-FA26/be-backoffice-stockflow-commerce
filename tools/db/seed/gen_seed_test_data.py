@@ -1420,9 +1420,6 @@ class Trip:
         upd("fulfillment.dispatch_load", self.load, status="VEHICLE_BOOKED", booked_at=when, booked_by=self.manager,
             vehicle_plate=plate, driver_name=driver, driver_phone=phone, booked_price=VEHICLE_PRICE[self.vehicle_code],
             booked_price_at=when, waybill_no=self.waybill)
-        ins("fulfillment.waybill_change", when, id=uid(f"waybill:{self.key}"), load_id=self.load,
-            old_waybill_no=None, new_waybill_no=self.waybill, source="SYSTEM", changed_by=self.manager,
-            changed_at=when + timedelta(seconds=2), reason="Made by the system when the vehicle was booked")
         self.status = "VEHICLE_BOOKED"
         commit()
 

@@ -237,16 +237,6 @@ public interface Dispatching {
     record DriverEntry(String driverName, String driverPhone) { }
 
     /**
-     * One change of a load's waybill number (09 §4.4, BR-24).
-     *
-     * @param newWaybillNo  null when the booking was cancelled and the number went with it
-     * @param source        MANUAL, FILE, WEBHOOK or API
-     * @param changedByName null for a webhook
-     */
-    record WaybillChange(String oldWaybillNo, String newWaybillNo, String source, UUID changedBy,
-                         String changedByName, Instant changedAt, String reason) { }
-
-    /**
      * The warehouse confirms the handover of a vehicle (09 §4.2 step 8, decision XUAT4-TICK 04/12/2026).
      *
      * @param version            the load's version as the dispatcher saw it
@@ -330,15 +320,12 @@ public interface Dispatching {
 
     /**
      * The booking fell through before loading: back to PLANNED with the reason, the vehicle, price, note and waybill
-     * number cleared (the waybill history keeps the number); {@code INVALID_LOAD_TRANSITION} once loading. The vehicle
+     * number cleared (the cancelled booking keeps the number, in load_booking_cancellation); {@code INVALID_LOAD_TRANSITION} once loading. The vehicle
      * booked outside the system is cancelled there by the warehouse.
      */
     LoadDetail cancelBooking(UUID loadId, String reason, CurrentUser actor);
 
     // ---- the waybill number (3-2; 09 §4.4, BR-23, BR-24) --------------------------------------------------------------
-
-    /** Every change of the load's waybill number, oldest first. */
-    List<WaybillChange> waybillHistory(UUID loadId);
 
     /**
      * Records the driver's name (and phone) on a booked or loading load, when the driver is named after the

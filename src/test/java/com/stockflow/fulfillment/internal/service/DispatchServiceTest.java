@@ -84,14 +84,11 @@ class DispatchServiceTest {
     private final IdentityService identities = mock(IdentityService.class);
     private final PlanVehicles planVehicles = mock(PlanVehicles.class);
     private final LeftBehindParcels leftBehind = mock(LeftBehindParcels.class);
-    private final com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository waybillChanges =
-            mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class);
     private final com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository milestones =
             mock(com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository.class);
     private final DispatchService service = new DispatchService(loads, members, loaded, store, numbers, shipments, locks,
             packages, packageLines, picks, vehicleTypes, timeline, context, orders, warehouses, identities, planVehicles,
-            leftBehind, new Waybills(waybillChanges,
-                    com.stockflow.support.Bookings.counterOf(1), "SFC"), waybillChanges, milestones,
+            leftBehind, new Waybills(com.stockflow.support.Bookings.counterOf(1), "SFC"), milestones,
             mock(VehicleRelayout.class), org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
             Clock.fixed(NOW, ZoneOffset.UTC));
 

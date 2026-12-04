@@ -2,10 +2,7 @@ package com.stockflow.fulfillment.internal.service;
 
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
-import com.stockflow.common.id.Identifiers;
 import com.stockflow.fulfillment.internal.domain.WaybillNumber;
-import com.stockflow.fulfillment.internal.entity.WaybillChangeJpaEntity;
-import com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
@@ -14,12 +11,11 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * Where a load's waybill number comes from and how its history is kept (kltn-docs 09 §4.4, BR-23, BR-24; owner decisions
+ * Where a load's waybill number comes from  (kltn-docs 09 §4.4, BR-23, BR-24; owner decisions
  * NC-2, NC-2b, NC-2c, 04/12/2026). The number is the system's, made when the vehicle is booked:
  * {@code <company>-<warehouse prefix>-<YYMMDD>-<3-digit sequence>-<check digit>}, see {@link WaybillNumber}. Nobody
  * types it, so there is nothing to check for a duplicate by hand: the sequence is one counter row per warehouse and
@@ -37,13 +33,11 @@ class Waybills {
 
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
-    private final WaybillChangeJpaRepository changes;
     private final jakarta.persistence.EntityManager entityManager;
     private final String companyCode;
 
-    Waybills(WaybillChangeJpaRepository changes, jakarta.persistence.EntityManager entityManager,
+    Waybills(jakarta.persistence.EntityManager entityManager,
              @Value("${stockflow.fulfillment.waybill.company-code:SFC}") String companyCode) {
-        this.changes = changes;
         this.entityManager = entityManager;
         if (companyCode == null || !companyCode.strip().matches("[A-Za-z0-9]{1,10}")) {
             throw new IllegalArgumentException(
@@ -101,16 +95,5 @@ class Waybills {
                             .formatted(typed.strip()),
                     List.of(com.stockflow.common.api.FieldError.of("waybillNo", "its check digit does not match")));
         }
-    }
-
-    /** Writes the change to the history when the number changed; the same number again writes nothing. */
-    void record(UUID loadId, String before, String after, WaybillSource source, UUID by, Instant at, String reason) {
-        if (Objects.equals(before, after)) {
-            return;
-        }
-        String why = reason == null || reason.isBlank() ? null : reason.strip();
-        changes.saveAndFlush(new WaybillChangeJpaEntity(Identifiers.newId(), loadId, before, after, source.name(),
-                Objects.requireNonNull(by, "who changed it"), at,
-                why == null ? null : why.length() <= 500 ? why : why.substring(0, 497) + "..."));
     }
 }

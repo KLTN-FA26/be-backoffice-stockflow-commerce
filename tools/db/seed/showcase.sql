@@ -1860,13 +1860,6 @@ UPDATE fulfillment.dispatch_load l
        last_modified_at = pg_temp.at(o.d + 1, '15:00'), last_modified_by = pg_temp.staff(o.mgr)::text
   FROM h_shipped o WHERE l.id = pg_temp.sid('load:' || o.key);
 
-INSERT INTO fulfillment.waybill_change (id, load_id, new_waybill_no, source, changed_by, changed_at, version,
-                                        created_at, created_by)
-SELECT pg_temp.sid('waybill:' || o.key), pg_temp.sid('load:' || o.key),
-       pg_temp.waybill_no(o.wh, pg_temp.day(o.d + 1), o.seq), 'SYSTEM', pg_temp.staff(o.mgr),
-       pg_temp.at(o.d + 1, '15:00'), 0, pg_temp.at(o.d + 1, '15:00'), pg_temp.staff(o.mgr)::text
-  FROM h_shipped o;
-
 UPDATE fulfillment.dispatch_load l
    SET status = 'LOADING', loading_started_at = pg_temp.at(o.d, '07:00'), loading_started_by = pg_temp.staff(o.kho),
        version = 2, last_modified_at = pg_temp.at(o.d, '07:00'), last_modified_by = pg_temp.staff(o.kho)::text
@@ -4303,24 +4296,11 @@ SELECT pg_temp.sid('ful:booking-cancel:xt:' || x.key), x.load_id, x.xt_waybill, 
        pg_temp.staff(x.mgr), x.xt_reason, 0, pg_temp.at(x.d + 1, '16:00'), pg_temp.staff(x.mgr)::text, x.xt_price
   FROM x_ful_dl x WHERE x.role = 'AHA';
 
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:xt-off:' || x.key), x.load_id, x.xt_waybill, NULL, 'MANUAL', pg_temp.staff(x.mgr),
-       pg_temp.at(x.d + 1, '16:00'), 'Booking cancelled: ' || x.xt_reason, 0, pg_temp.at(x.d + 1, '16:00'),
-       pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x WHERE x.role = 'AHA';
-
 -- (the application commits here: the deferred checks run on what this step leaves)
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 -- The other truck booked by hand: the system made its waybill number.
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:aha-on:' || x.key), x.load_id, NULL, x.aha, 'SYSTEM', pg_temp.staff(x.mgr),
-       x.t_claim, NULL, 0, x.t_claim, pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x;
-
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
@@ -4333,14 +4313,6 @@ SELECT pg_temp.sid('ful:booking-cancel:aha:' || x.key), x.load_id, x.aha, NULL, 
        NULL, x.t_claim, pg_temp.staff(x.mgr), pg_temp.at(x.d + 1, '13:30'),
        pg_temp.staff(x.mgr), 'Sau 2 giờ chưa có tài xế xe tải nhận đơn; chuyển sang xe của ' || x.xt_name, 0,
        pg_temp.at(x.d + 1, '13:30'), pg_temp.staff(x.mgr)::text, x.aha_price
-  FROM x_ful_dl x WHERE x.role = 'CANCEL';
-
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:aha-off:' || x.key), x.load_id, x.aha, NULL, 'MANUAL', pg_temp.staff(x.mgr),
-       pg_temp.at(x.d + 1, '13:30'),
-       'Booking cancelled: Sau 2 giờ chưa có tài xế xe tải nhận đơn; chuyển sang xe của ' || x.xt_name, 0,
-       pg_temp.at(x.d + 1, '13:30'), pg_temp.staff(x.mgr)::text
   FROM x_ful_dl x WHERE x.role = 'CANCEL';
 
 -- The booking cancelled stays on the load as its last cancellation (DispatchLoad.book does not clear it).
@@ -4464,13 +4436,6 @@ UPDATE fulfillment.dispatch_load l
        last_modified_at = o.t0 + interval '90 min', last_modified_by = pg_temp.staff(o.mgr)::text
   FROM x_ful_pk o WHERE l.id = o.load_id AND o.role = 'UNLOAD';
 
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:' || o.key), o.load_id, NULL, pg_temp.waybill_no(o.wh, pg_temp.day(1), 400 + o.seq),
-       'SYSTEM', pg_temp.staff(o.mgr), o.t0 + interval '90 min', 'Made by the system when the vehicle was booked', 0,
-       o.t0 + interval '90 min', pg_temp.staff(o.mgr)::text
-  FROM x_ful_pk o WHERE o.role = 'UNLOAD';
-
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
@@ -4566,12 +4531,6 @@ UPDATE fulfillment.dispatch_load l
        last_modified_at = pg_temp.at(1, '16:30'), last_modified_by = pg_temp.staff(o.mgr)::text
   FROM x_ful_pk o WHERE l.id = o.load_id AND o.role = 'LIVE';
 
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:aha-on:' || o.key), o.load_id, NULL, pg_temp.waybill_no(o.wh, pg_temp.day(1), 500 + o.seq),
-       'SYSTEM', pg_temp.staff(o.mgr), pg_temp.at(1, '16:30'), 0, pg_temp.at(1, '16:30'), pg_temp.staff(o.mgr)::text
-  FROM x_ful_pk o WHERE o.role = 'LIVE';
-
 -- (the application commits here: the deferred checks run on what this step leaves)
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
@@ -4599,12 +4558,6 @@ UPDATE fulfillment.dispatch_load l
        booked_price = 1800000 + i.seq % 8 * 50000, booked_price_at = pg_temp.at(1, '18:30'), version = 2,
        last_modified_at = pg_temp.at(1, '18:30'), last_modified_by = pg_temp.staff(i.mgr)::text
   FROM x_ful_imp i WHERE l.id = i.load_id;
-
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:file:' || i.seq), i.load_id, NULL, i.waybill, 'SYSTEM', pg_temp.staff(i.mgr),
-       pg_temp.at(1, '18:30'), 'Booked by file ' || i.file_name || ', line 2', 0, pg_temp.at(1, '18:30'), pg_temp.staff(i.mgr)::text
-  FROM x_ful_imp i;
 
 INSERT INTO fulfillment.waybill_import (id, file_name, storage_key, uploaded_by, uploaded_at, rows_total, rows_applied,
                                         rows_rejected, version, created_at, created_by, warehouse_id)
@@ -8304,8 +8257,6 @@ INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq)
 SELECT w.id, to_date(m[2], 'YYMMDD'), max(m[3]::integer)
   FROM (SELECT regexp_match(n, '^SFC-([A-Z0-9]+)-([0-9]{6})-([0-9]{3,})-[0-9]$') AS m
           FROM (SELECT waybill_no AS n FROM fulfillment.dispatch_load
-                UNION SELECT new_waybill_no FROM fulfillment.waybill_change
-                UNION SELECT old_waybill_no FROM fulfillment.waybill_change
                 UNION SELECT waybill_no FROM fulfillment.load_booking_cancellation) x WHERE n IS NOT NULL) y
   JOIN warehouse.warehouse w ON w.prefix = m[1]
  WHERE m IS NOT NULL

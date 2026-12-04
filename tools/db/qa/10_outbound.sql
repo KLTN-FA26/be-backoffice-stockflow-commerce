@@ -373,18 +373,8 @@ SELECT pg_temp.expect_ok('F74 a cancelled load may hold the same number', $q$
                                            cancel_reason, waybill_no)
     VALUES (gen_random_uuid(), 'LD-QA-F74', gen_random_uuid(), md5('demo:wh:HCM')::uuid,
             'CANCELLED', NOW(), 'xe không tới', 'WB-QA-F72') $q$);
-SELECT pg_temp.expect_ok('F75 a waybill change recorded', $q$
-    INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by,
-                                            changed_at, reason)
-    VALUES (md5('qa:wbc:f75')::uuid, md5('qa:load:f72')::uuid, NULL, 'WB-QA-F72', 'MANUAL',
-            md5('demo:user:approver')::uuid, NOW(), NULL) $q$);
-SELECT pg_temp.expect_fail('F76 a waybill change rewritten (append-only)', $q$
-    UPDATE fulfillment.waybill_change SET reason = 'later' WHERE id = md5('qa:wbc:f75')::uuid $q$);
-SELECT pg_temp.expect_fail('F77 a webhook change signed by someone', $q$
-    INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by,
-                                            changed_at)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'WB-QA-F72', 'WB-QA-F77', 'WEBHOOK',
-            md5('demo:user:approver')::uuid, NOW()) $q$);
+SELECT pg_temp.expect_fail('F75 the waybill history is gone (RP-VANDON, V20270311000200)', $q$
+    SELECT 1 FROM fulfillment.waybill_change $q$);
 
 -- 3-3: an import of waybill numbers and its lines (V20261108001500).
 SELECT pg_temp.expect_ok('F78 an import of four lines, one applied', $q$
@@ -421,13 +411,7 @@ SELECT pg_temp.expect_fail('F85 the same file kept twice with one load', $q$
     VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'waybill-imports/2026/11/09/qa-f78.csv', 'van-don.csv', 'text/csv',
             10, md5('demo:user:approver')::uuid, NOW()) $q$);
 
--- 3-4: the waybill history keeps a row the system wrote itself (source API, nobody named); the pickup points, carrier
--- orders and the call log went with the carrier integration (V20270206000120).
-SELECT pg_temp.expect_ok('F96 the system dropping a carrier order names nobody', $q$
-    INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by,
-                                            changed_at, reason)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'WB-QA-F72', NULL, 'API', NULL, NOW(),
-            'A shipment was taken off') $q$);
+-- 3-4: the pickup points, carrier orders and the call log went with the carrier integration (V20270206000120).
 
 -- 3-5: the journey milestones are typed by the warehouse manager (V20270206000120); their checks are in 99_manual_shipping.
 

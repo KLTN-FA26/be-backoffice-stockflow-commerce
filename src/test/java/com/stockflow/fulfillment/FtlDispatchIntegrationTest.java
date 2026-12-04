@@ -582,12 +582,8 @@ class FtlDispatchIntegrationTest {
         dispatch(get(LOADS + "?warehouseId=" + HCM + "&search=" + wrong)).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("WAYBILL_CHECK_DIGIT_INVALID"));
 
-        JsonNode history = data(dispatch(get(LOADS + "/" + loadId + "/waybill-history")).andExpect(status().isOk()));
-        assertThat(history).singleElement().satisfies(h -> {
-            assertThat(h.path("source").asText()).isEqualTo("SYSTEM");
-            assertThat(h.path("newWaybillNo").asText()).isEqualTo(number);
-            assertThat(h.path("changedBy").asText()).isEqualTo(dispatcher.toString());
-        });
+        // There is no history of changes to read: the number never changes (RP-VANDON).
+        dispatch(get(LOADS + "/" + loadId + "/waybill-history")).andExpect(status().is4xxClientError());
 
         // A vehicle booked before the system made numbers: no number, so it does not leave (BR-23).
         String old = loadOf(confirmed(List.of(packed(ftlOrder(1), false)[0]), truck5t), 1);
@@ -613,11 +609,10 @@ class FtlDispatchIntegrationTest {
         assertThat(number).matches(WAYBILL_SHAPE);
         dispatch(body(post(LOADS + "/" + loadId + "/booking-cancellation"), "{\"reason\":\"xe không tới\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.waybillNo").doesNotExist());
-        JsonNode history = data(dispatch(get(LOADS + "/" + loadId + "/waybill-history")).andExpect(status().isOk()));
-        assertThat(history).hasSize(2);
-        assertThat(history.get(1).path("oldWaybillNo").asText()).isEqualTo(number);
-        assertThat(history.get(1).hasNonNull("newWaybillNo")).isFalse();
-        assertThat(history.get(1).path("reason").asText()).contains("xe không tới");
+        // The number went with the booking, and the cancelled booking keeps it (never reused).
+        assertThat(jdbc.queryForList("SELECT waybill_no || ' ' || reason FROM fulfillment.load_booking_cancellation "
+                + "WHERE load_id = ?::uuid", String.class, loadId)).singleElement().asString()
+                .isEqualTo(number + " xe không tới");
         // Booked again: a new number, one more in the sequence; booked a third time with other details: the same.
         String next = book(loadId, "51C-888.88").path("waybillNo").asText();
         assertThat(next).matches(WAYBILL_SHAPE).isNotEqualTo(number);
@@ -768,9 +763,6 @@ class FtlDispatchIntegrationTest {
         assertThat(now.path("driverName").asText()).isEqualTo("Tài");
         assertThat(now.path("bookedPrice").asLong()).isEqualTo(1_500_000L);
         assertThat(load(second.path("loadId").asText()).path("status").asText()).isEqualTo("PLANNED");
-        JsonNode history = data(dispatch(get(LOADS + "/" + first.path("loadId").asText() + "/waybill-history"))
-                .andExpect(status().isOk()));
-        assertThat(history).singleElement().satisfies(h -> assertThat(h.path("source").asText()).isEqualTo("SYSTEM"));
         assertThat(data(dispatch(get(LOADS + "/" + first.path("loadId").asText() + "/waybill-files"))
                 .andExpect(status().isOk()))).singleElement()
                 .satisfies(f -> assertThat(f.path("contentType").asText()).isEqualTo("text/csv"));
@@ -1379,6 +1371,7 @@ class FtlDispatchIntegrationTest {
         // A vehicle booked before the booking asked for the driver (a booking asks for one now): its number and plate
         // but no driver, loaded and every parcel scanned.
         book(loadId, "51C-DR.01");
+        String numberBefore = waybillOf(loadId);
         tx.executeWithoutResult(s -> jdbc.update(
                 "UPDATE fulfillment.dispatch_load SET driver_name = NULL, driver_phone = NULL WHERE id = ?::uuid",
                 loadId));
@@ -1405,8 +1398,7 @@ class FtlDispatchIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM platform.audit_log WHERE resource_type = 'dispatch-load' "
                 + "AND resource_id = ? AND outcome = 'SUCCESS' AND action = 'UPDATE' AND actor_id = ? "
                 + "AND details LIKE '%Hoang Van Tai%'", Long.class, loadId, dispatcher)).isPositive();
-        assertThat(data(dispatch(get(LOADS + "/" + loadId + "/waybill-history")).andExpect(status().isOk())))
-                .as("the driver is not a waybill change").hasSize(1);
+        assertThat(waybillOf(loadId)).as("the driver is not a waybill change").isEqualTo(numberBefore);
 
         sign(loadId, "51C-DR.01").andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"))
                 .andExpect(jsonPath("$.data.driverName").value("Hoang Van Tai"))

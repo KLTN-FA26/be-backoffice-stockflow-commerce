@@ -978,8 +978,8 @@ class DispatchHandoverIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.waybillNo").doesNotExist());
         String next = data(dispatch(body(post(booking), valid)).andExpect(status().isOk())).path("waybillNo").asText();
         assertThat(next).isNotEqualTo(number);
-        assertThat(jdbc.queryForList("SELECT new_waybill_no FROM fulfillment.waybill_change WHERE load_id = ?::uuid "
-                + "AND source = 'SYSTEM' ORDER BY changed_at, id", String.class, loadId)).containsExactly(number, next);
+        assertThat(jdbc.queryForList("SELECT waybill_no FROM fulfillment.load_booking_cancellation WHERE load_id = "
+                + "?::uuid", String.class, loadId)).containsExactly(number);
         // Another warehouse's staff cannot book it.
         UUID fresh = ship(pickedTask(order(Plan.PAID_ON_SIGNING, 2, 1_000_000)), false, 2);
         String freshLoad = plannedVehicle(fresh);

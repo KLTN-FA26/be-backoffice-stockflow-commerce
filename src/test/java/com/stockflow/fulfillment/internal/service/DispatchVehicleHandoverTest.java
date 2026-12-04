@@ -84,9 +84,7 @@ class DispatchVehicleHandoverTest {
             mock(DispatchLoadPackageJpaRepository.class), store, mock(LoadNumbers.class), shipments, locks, packages,
             packageLines, mock(PickJpaRepository.class), mock(VehicleTypeJpaRepository.class), timeline, mock(ShipmentContext.class), orders,
             warehouses, mock(IdentityService.class), planVehicles, leftBehind,
-            new Waybills(mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class),
-                    com.stockflow.support.Bookings.counterOf(1), "SFC"),
-            mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class),
+            new Waybills(com.stockflow.support.Bookings.counterOf(1), "SFC"),
             mock(com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository.class),
             mock(VehicleRelayout.class), org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
             Clock.fixed(NOW, ZoneOffset.UTC));

@@ -422,7 +422,7 @@ that warehouse that day>-<Luhn digit of the date and sequence>`, e.g. `SFC-HAN-2
 `stockflow.fulfillment.waybill.company-code`, default `SFC`) - from one counter row per (warehouse, Vietnam day) that the
 booking's `INSERT ... ON CONFLICT DO UPDATE ... RETURNING` locks until it ends (never `max() + 1`), with
 `uk_dispatch_load_waybill` (system-wide, live loads) as the last word. A booking made again keeps the number; a cancelled
-booking voids it (kept in `waybill_change`, source `SYSTEM`) and the next booking has a new one; a load booked before the
+booking voids it (the cancelled booking keeps it in `load_booking_cancellation`; the counter never goes back, so it is never reused) and the next booking has a new one; there is no history of waybill changes (the `waybill_change` table is dropped, RP-VANDON); a load booked before the
 rule has none and gets one when booked again (the migration gave the live ones theirs). Nothing types or corrects it
 (no `PUT .../waybill`, no `fulfillment-waybill-corrections`); a number in this layout typed in the loads' search or read
 by "Thử quét" must carry the right check digit (400 `WAYBILL_CHECK_DIGIT_INVALID`). The template file import
@@ -433,7 +433,7 @@ the customer sees the plate and the waybill number only. After the vehicle left,
 `IN_TRANSIT`, once each, append-only, `fulfillment-tracking-milestones:UPDATE`) and records each shipment's outcome by
 hand. There is no carrier API, webhook, carrier event list, delivery outcome file, trip budget or overrun approval;
 old rows the integration wrote keep their historical values (`shipment_event.source` CARRIER_WEBHOOK,
-`waybill_change.source` WEBHOOK/API, POD files and milestones with no recorder).
+POD files and milestones with no recorder).
 
 **Calculating a plan that has vehicles is shown first (XEP-THU, 2026-12-04).** `POST /fulfillment/load-plans/{id}/previews`
 (and `.../vehicles/{seq}/previews`) run the planner and keep its answer in `fulfillment.load_plan_preview` without

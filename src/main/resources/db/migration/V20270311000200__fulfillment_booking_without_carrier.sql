@@ -18,7 +18,7 @@
 --     ck_shipment_handed_over_load is stated again without carrier_id.
 --  3. fulfillment.carrier is dropped.
 --  4. The waybill number: one counter row per (warehouse, day), locked by the booking's transaction; a unique index
---     on the number; 'SYSTEM' as a source of the waybill history; booked loads that never had a number get one.
+--     on the number; the waybill history table is dropped; booked loads that never had a number get one.
 --  5. waybill_import_row keeps the agreed price of a line as written, and two new refusals.
 --  6. The permissions fulfillment-carriers:* and fulfillment-waybill-corrections:* go, and the roles that held them
 --     move their version.
@@ -93,16 +93,9 @@ CREATE TABLE fulfillment.waybill_counter (
 CREATE UNIQUE INDEX uk_dispatch_load_waybill ON fulfillment.dispatch_load (waybill_no)
     WHERE waybill_no IS NOT NULL AND status <> 'CANCELLED';
 
--- The history says where a number came from: the system makes it now (source SYSTEM, by whoever booked; no one when
--- this migration made it).
-ALTER TABLE fulfillment.waybill_change DROP CONSTRAINT ck_waybill_change_source;
-ALTER TABLE fulfillment.waybill_change ADD CONSTRAINT ck_waybill_change_source
-    CHECK (source IN ('MANUAL', 'FILE', 'WEBHOOK', 'API', 'SYSTEM'));
-ALTER TABLE fulfillment.waybill_change DROP CONSTRAINT ck_waybill_change_who;
-ALTER TABLE fulfillment.waybill_change ADD CONSTRAINT ck_waybill_change_who CHECK (
-    (source = 'WEBHOOK' AND changed_by IS NULL)
-    OR (source IN ('MANUAL', 'FILE') AND changed_by IS NOT NULL)
-    OR source IN ('API', 'SYSTEM'));
+-- The waybill history goes (decision RP-VANDON, 04/12/2026): the number is the system's and never changes, so there is
+-- nothing to keep a history of. A cancelled booking still keeps the number it had, in load_booking_cancellation.
+DROP TABLE fulfillment.waybill_change;
 
 -- A vehicle booked or loading with no number yet (the number was typed or imported before; required before the
 -- handover, now always there) is given one, in the order it was booked, by the day it was booked in Vietnam.
@@ -149,10 +142,6 @@ BEGIN
         UPDATE fulfillment.dispatch_load
            SET waybill_no = number, version = version + 1, last_modified_at = now(), last_modified_by = 'flyway'
          WHERE id = ld.id;
-        INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by,
-                                                changed_at, reason, version, created_at, created_by)
-        VALUES (gen_random_uuid(), ld.id, NULL, number, 'SYSTEM', NULL, now(),
-                'Made by the system when booking stopped naming a carrier', 0, now(), 'flyway');
     END LOOP;
 END $$;
 

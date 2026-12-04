@@ -1,8 +1,8 @@
 -- =============================================================================
 -- Adversarial checks of booking a vehicle without a carrier (owner decisions NC-1 ... NC-6, 04/12/2026;
 -- V20270311000200): the carrier catalogue, every carrier column and the carrier permissions are gone; the waybill
--- number is one live load's across the whole system (uk_dispatch_load_waybill); its history can say the system made it
--- (source SYSTEM, nobody or the booker named); the warehouse's daily counter is one row per warehouse and day, never
+-- number is one live load's across the whole system (uk_dispatch_load_waybill); the waybill history table is gone;
+-- the warehouse's daily counter is one row per warehouse and day, never
 -- below 1; a booking carries an optional note, none while the load is PLANNED (ck_dispatch_load_booking_note);
 -- a shipment is handed over on a load, with no carrier on it (ck_shipment_handed_over_load); the bulk import's rows keep
 -- the price as written and the new refusals. Needs the demo seed's editor and warehouse HCM. Rolled back at the end.
@@ -95,20 +95,9 @@ SELECT pg_temp.expect_fail_by('N7 a dispatched load without its number', 'ck_dis
     VALUES (gen_random_uuid(), 'LD-QA-NC-E', gen_random_uuid(), md5('demo:wh:HCM')::uuid, '51C-3', 'DISPATCHED',
             NOW(), NOW(), md5('demo:user:editor')::uuid, 1, 1) $q$);
 
-\echo '--- the history: the system made the number'
-SELECT pg_temp.expect_ok('N8 made by the system, for whoever booked', $q$
-    INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at)
-    VALUES (gen_random_uuid(), md5('qa99nc:a')::uuid, NULL, 'SFC-HCM-261204-002-8', 'SYSTEM',
-            md5('demo:user:editor')::uuid, NOW()) $q$);
-SELECT pg_temp.expect_ok('N9 made by the system with nobody named (a number a migration made)', $q$
-    INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at)
-    VALUES (gen_random_uuid(), md5('qa99nc:c')::uuid, NULL, 'SFC-HCM-261204-001-0', 'SYSTEM', NULL, NOW()) $q$);
-SELECT pg_temp.expect_fail_by('N10 an unknown source', 'ck_waybill_change_source', $q$
-    INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at)
-    VALUES (gen_random_uuid(), md5('qa99nc:a')::uuid, NULL, 'X', 'TYPED', NULL, NOW()) $q$);
-SELECT pg_temp.expect_fail_by('N11 a typed number (MANUAL) with nobody named', 'ck_waybill_change_who', $q$
-    INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at)
-    VALUES (gen_random_uuid(), md5('qa99nc:a')::uuid, NULL, 'Y', 'MANUAL', NULL, NOW()) $q$);
+\echo '--- the history is gone'
+SELECT pg_temp.expect_true('N8 the waybill history table no longer exists',
+    to_regclass('fulfillment.waybill_change') IS NULL);
 
 \echo '--- the daily counter of a warehouse'
 SELECT pg_temp.expect_ok('N12 a counter row of a warehouse and day', $q$

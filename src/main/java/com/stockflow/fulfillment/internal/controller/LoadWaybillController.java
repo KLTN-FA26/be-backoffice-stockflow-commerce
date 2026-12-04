@@ -10,7 +10,6 @@ import com.stockflow.common.storage.IncomingFiles;
 import com.stockflow.common.storage.StorageException;
 import com.stockflow.common.storage.UploadSlot;
 import com.stockflow.common.storage.UploadSlotRequest;
-import com.stockflow.fulfillment.internal.controller.dto.WaybillChangeResponse;
 import com.stockflow.fulfillment.internal.controller.dto.WaybillFileResponse;
 import com.stockflow.fulfillment.internal.service.Dispatching;
 import com.stockflow.fulfillment.internal.service.LoadWaybillFiles;
@@ -37,8 +36,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * A load's waybill history and its waybill files (kltn-docs 09 §4.4, BR-24, BR-28). The number itself is the system's,
- * made when the vehicle is booked (decisions NC-2, NC-2b): there is no call that sets or corrects it. Attaching a file is
+ * A load's waybill files (the attachments of its trip) (kltn-docs 09 §4.4, BR-24, BR-28). The number itself is the system's,
+ * made when the vehicle is booked (decisions NC-2, NC-2b): there is no call that sets or corrects it, and no history of
+ * changes (RP-VANDON). Attaching a file is
  * the dispatcher's loading work ({@code fulfillment-dispatch:UPDATE}); reading is {@code fulfillment-shipments:READ}, as
  * the load is. Customers never see the files.
  */
@@ -55,15 +55,6 @@ class LoadWaybillController {
         this.dispatching = dispatching;
         this.files = files;
         this.mapper = mapper;
-    }
-
-    @GetMapping("/waybill-history")
-    @Operation(summary = "Every change of the load's waybill number, oldest first")
-    @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
-    public ApiResponse<List<WaybillChangeResponse>> waybillHistory(@PathVariable UUID loadId) {
-        return ApiResponse.ok(dispatching.waybillHistory(loadId).stream().map(c -> new WaybillChangeResponse(
-                c.oldWaybillNo(), c.newWaybillNo(), c.source(), c.changedBy(), c.changedByName(), c.changedAt(),
-                c.reason())).toList());
     }
 
     @PostMapping(path = "/waybill-files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
