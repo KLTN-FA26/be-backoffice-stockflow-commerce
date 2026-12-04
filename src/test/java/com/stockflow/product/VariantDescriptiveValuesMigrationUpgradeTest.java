@@ -18,14 +18,14 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270222000100 on the real upgrade path: a descriptive attribute's value moves from the product to each of its
+ * V20270222000400 on the real upgrade path: a descriptive attribute's value moves from the product to each of its
  * variants (kltn-docs 13 chốt lại 2026-12-04). A product's value is copied to every variant of it, another product's
  * variant gets none, and the product-level table is gone. Rows are written with triggers off, as the other upgrade
  * tests do; that the new table refuses what it should is {@code tools/db/qa/01_warehouse_pim.sql}'s.
  */
 class VariantDescriptiveValuesMigrationUpgradeTest {
 
-    private static final String MIGRATION = "20270222000100";
+    private static final String MIGRATION = "20270222000400";
 
     @Test
     void eachVariantGetsItsProductsValuesAndTheProductTableIsDropped() throws Exception {
