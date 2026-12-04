@@ -114,21 +114,24 @@ jobs:
           retention-days: 30
 
   # -------------------------------------------------------------------------
-  # The suite, split over three runners at once (support/TestShardFilter). In one JVM it had grown
+  # The suite, split over six runners at once (support/TestShardFilter). In one JVM it had grown
   # to 37 minutes (7,866 tests on 28/11) against a 45-minute limit; Surefire's forkCount would not
   # help, because forks get classes one at a time and every fork would start most of the ~90 Spring
   # contexts again. A shard keeps every class of a context together, so each context still starts
-  # once. Integration tests start Postgres through Testcontainers, which needs the ubuntu runner's
-  # Docker socket.
+  # once. Every shard runs a disjoint part and together they run every test class exactly once.
+  # Three shards took about 17 minutes each (run 47233788777, 04/12). Split six ways the same
+  # classes come to 7 to 13 minutes a shard (the weights are rough, so the split is not even), and
+  # the limit below still leaves room for a slow runner. Integration tests start Postgres through
+  # Testcontainers, which needs the ubuntu runner's Docker socket.
   # -------------------------------------------------------------------------
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       # Every shard runs to the end: a red build is when all the failures are wanted at once.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
 
@@ -139,10 +142,10 @@ jobs:
           java-version: '21'
           cache: maven
 
-      - name: Unit and integration tests (shard ${{ matrix.shard }} of 3)
+      - name: Unit and integration tests (shard ${{ matrix.shard }} of 6)
         run: >-
           mvn -B -ntp verify
-          -Dstockflow.test.shard=${{ matrix.shard }}/3
+          -Dstockflow.test.shard=${{ matrix.shard }}/6
           -Dgit.commit=${{ github.sha }}
           -Dgit.branch=${{ github.ref_name }}
 
@@ -191,7 +194,7 @@ jobs:
           pattern: test-shard-*
           path: target/shards
 
-      # The classes for the coverage report, the three shards' coverage merged into target/jacoco.exec
+      # The classes for the coverage report, the six shards' coverage merged into target/jacoco.exec
       # (pom.xml, execution merge-shards), and their test reports side by side as one run's.
       - name: Merge coverage and test reports
         run: |

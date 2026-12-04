@@ -8,6 +8,11 @@ dumps the database to `backups/pre-deploy-*.dump`.
 Changes to the deployment itself (this directory, the workflow) go through a pull request into
 `develop` like any other change; the pull request runs the build but never deploys.
 
+For an emergency the owner has ordered, `.github/workflows/hotfix-deploy.yml` (started by hand) deploys develop's
+head with the same image build, secrets and `deploy.sh`, without waiting for the test shards. It refuses unless the
+commit is develop's head, every commit since the last successful deployment came through a merged pull request whose
+own `build` check passed, and a reason is given. The workflow's header says when and how to use it.
+
 ```
 browser ─┬─ api ────────────── DNS-only, straight to the VPS ───────────┐
          └─ jaeger, logs ───── Cloudflare Free ("Full (strict)") ──────┤ 443, Let's Encrypt wildcard;
