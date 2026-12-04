@@ -703,7 +703,7 @@ public class DeliveryBatchService {
 
     /**
      * The messages the order's customer sent that Sales may cite as consent to move {@code batchId}'s window (17 BR-28):
-     * in the customer's own conversations about this order or about none, newest first, at most
+     * in any of the customer's own conversations, newest first, at most
      * {@link #CONSENT_MESSAGES_LIMIT}. The same reach as {@link #changeWindow} accepts. A read, as
      * {@link #beginEvidenceUpload}: the order as the caller's data scope sees it; and the messages only of conversations
      * {@code user} may read on the staff chat screen ({@link ConsentMessages#customerMessages}) - a salesperson who may
@@ -715,7 +715,7 @@ public class DeliveryBatchService {
         Order order = orders.findByIdInScopeForReading(new OrderId(orderId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + orderId));
         batchOf(order, batchId);
-        return consentMessages.customerMessages(order.customerId(), order.id().value(), CONSENT_MESSAGES_LIMIT, user)
+        return consentMessages.customerMessages(order.customerId(), CONSENT_MESSAGES_LIMIT, user)
                 .stream()
                 .map(m -> new ConsentMessageView(m.messageId(), m.kind(), m.text(), m.subject(), m.sentAt())).toList();
     }
@@ -811,11 +811,11 @@ public class DeliveryBatchService {
                     + "handed over; its window no longer moves").formatted(batch.seq(), order.orderNumber()));
         }
         if (change.evidenceMessageId() != null) {
-            // BR-28: the customer's consent - a message the customer sent, in their own conversation (about this order,
-            // or about none). The database checks the same (ordering.check_delivery_batch_of_order).
+            // BR-28: the customer's consent - a message the order's customer sent, not taken back, in any of their own
+            // conversations (ConsentMessages.Message#isConsentOf). The database checks the same
+            // (ordering.check_delivery_batch_of_order).
             boolean theirs = consentMessages.find(change.evidenceMessageId())
-                    .filter(m -> m.fromCustomer() && order.customerId().equals(m.customerId())
-                            && (m.orderId() == null || m.orderId().equals(order.id().value())))
+                    .filter(m -> m.isConsentOf(order.customerId()))
                     .isPresent();
             if (!theirs) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("The consent is a chat message the customer "

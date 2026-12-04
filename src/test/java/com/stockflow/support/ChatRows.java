@@ -60,7 +60,8 @@ public final class ChatRows {
      * Opens {@code conversation}, a new general conversation of the customer about {@code orderId} (or about none),
      * with no message yet. A customer has one open general conversation since V20270301000800, so the one it has open
      * is closed first, as rows (the lifecycle trigger is not what is under test): a fixture's message stays in a
-     * conversation of its own order, as the consent rules read it (kltn-docs 17 BR-28). The chat's own listeners may
+     * conversation of its own. The consent rules (kltn-docs 17 BR-28) take a message of any of the customer's
+     * conversations, whatever order it was opened about. The chat's own listeners may
      * open one at the same moment (a card of a document of no design project goes to the general conversation), so a
      * clash with one is closed and the conversation written again. The listeners still at work on events naming the
      * customer are let finish first (for a while, no longer), so none of their cards lands in this conversation.

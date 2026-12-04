@@ -214,8 +214,9 @@ public final class Conversation extends AggregateRoot {
      *
      * @param continuedFromId the ended conversation this one continues (the customer wrote after its reopen window);
      *                        null for a fresh one
-     * @param orderId         the order it is about, when opened from an order (the legacy column the consent check
-     *                        reads); null otherwise
+     * @param orderId         the order it was opened about, when opened from an order (a legacy column; no rule reads
+     *                        it since a conversation lives long - the consent check takes any of the customer's
+     *                        conversations, 17 BR-28); null otherwise
      */
     public static Conversation open(UUID id, UUID customerId, String subject, UUID orderId, Actor opener,
                                     UUID continuedFromId, Instant now, Duration firstResponseTarget) {

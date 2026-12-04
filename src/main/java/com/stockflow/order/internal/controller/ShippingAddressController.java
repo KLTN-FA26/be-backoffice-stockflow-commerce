@@ -94,7 +94,7 @@ class ShippingAddressController {
 
     @GetMapping("/{orderId}/shipping-address/evidence/messages")
     @Operation(summary = "The customer's chat messages Sales may cite as consent to an address change after signing: "
-            + "the customer's own words in their conversations about this order or about none, newest first - to be "
+            + "the customer's own words in any of their conversations, newest first - to be "
             + "sent back as evidenceMessageId. Only messages of conversations the caller may read on the chat screen "
             + "(chat supervisor, who may act for the customer, the open conversation's agent); anyone else gets an "
             + "empty list and cites an uploaded file. 404 NOT_FOUND")
