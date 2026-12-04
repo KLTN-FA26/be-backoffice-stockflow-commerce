@@ -15,6 +15,7 @@ import com.stockflow.customer.api.CustomerAddressSummary;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.CustomerSummary;
 import com.stockflow.design.internal.domain.DesignDecisionType;
+import com.stockflow.design.internal.domain.DesiredDelivery;
 import com.stockflow.design.internal.domain.DesignProjectRules;
 import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.domain.ProjectEventType;
@@ -225,7 +226,23 @@ public class DesignProjectQuoteRequestService {
                                           String customerName, LocalDate desiredDeliveryDate, UUID requestedBy,
                                           Instant requestedAt, QuoteRequestStatus status, Instant closedAt,
                                           UUID closedBy, String closeReason, List<LineView> lines, long version,
-                                          UUID deliveryAddressId, String deliveryAddressLabel, MergeView merge) {
+                                          UUID deliveryAddressId, String deliveryAddressLabel, MergeView merge,
+                                          List<LocalDate> desiredDeliveryDates) {
+
+        public ProjectQuoteRequestView {
+            desiredDeliveryDates = desiredDeliveryDates == null ? List.of() : List.copyOf(desiredDeliveryDates);
+        }
+
+        /** With no delivery dates suggested (plan 2 of 2026-12-04, section C). */
+        public ProjectQuoteRequestView(UUID id, UUID projectId, String projectName, UUID customerId,
+                                       String customerName, LocalDate desiredDeliveryDate, UUID requestedBy,
+                                       Instant requestedAt, QuoteRequestStatus status, Instant closedAt,
+                                       UUID closedBy, String closeReason, List<LineView> lines, long version,
+                                       UUID deliveryAddressId, String deliveryAddressLabel, MergeView merge) {
+            this(id, projectId, projectName, customerId, customerName, desiredDeliveryDate, requestedBy, requestedAt,
+                    status, closedAt, closedBy, closeReason, lines, version, deliveryAddressId, deliveryAddressLabel,
+                    merge, List.of());
+        }
 
         /** An ordinary request (no merge ask). */
         public ProjectQuoteRequestView(UUID id, UUID projectId, String projectName, UUID customerId,
@@ -329,6 +346,21 @@ public class DesignProjectQuoteRequestService {
     @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
     public Asked request(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
                          UUID requestId, Long version, UUID deliveryAddressId) {
+        return request(projectId, actor, asked, desiredDeliveryDate, null, requestId, version, deliveryAddressId);
+    }
+
+    /**
+     * {@link #request(UUID, UUID, List, LocalDate, UUID, Long, UUID)} with the delivery dates the customer suggests
+     * when they want several deliveries (plan 2 of 2026-12-04, section C): checked and ordered by
+     * {@link QuoteRequestRules#desiredDates}, the first of them the request's date. A suggestion for Sales only.
+     *
+     * @throws BusinessException as above; 400 on {@code desiredDeliveryDates[i]} for a date missing, past or twice, on
+     *         {@code desiredDeliveryDates} for more than {@value QuoteRequestRules#MAX_DESIRED_DATES}
+     */
+    @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
+    public Asked request(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
+                         List<LocalDate> desiredDeliveryDates, UUID requestId, Long version,
+                         UUID deliveryAddressId) {
         List<LineInput> wanted = asked == null ? List.of() : asked;
         if (version != null && requestId == null) {
             String message = "version names the version of a request: send the requestId it was read from";
@@ -336,6 +368,7 @@ public class DesignProjectQuoteRequestService {
                     List.of(new FieldError("requestId", message, "NotNull")));
         }
         Set<UUID> named = requireValidAsk(wanted, desiredDeliveryDate);
+        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, "");
         // Open or closed: what a closed project's request may name is checked once its designs are read under lock.
         DesignProjectJpaEntity project = projectService.lock(projectId, actor);
         DeliveryAddress address;
@@ -373,7 +406,7 @@ public class DesignProjectQuoteRequestService {
         if (open.isPresent()) {
             request = open.get();
             List<DesignProjectQuoteRequestLineJpaEntity> before = lines.findByRequestIdIn(List.of(request.getId()));
-            if (sameAsk(request, before, cartons, desiredDeliveryDate)) {
+            if (sameAsk(request, before, cartons, wish)) {
                 // A second click on the same ask: the request it made, told to nobody again.
                 return new Asked(views(List.of(request)).getFirst(), false);
             }
@@ -381,25 +414,24 @@ public class DesignProjectQuoteRequestService {
             // Deleted and flushed before the new lines go in: Hibernate would otherwise insert first and meet the key.
             lines.deleteAll(before);
             lines.flush();
-            request.askAgain(desiredDeliveryDate);
+            request.askAgain(wish);
             request = requests.saveAndFlush(request);
             history = "Request " + request.getId() + " asked again: ";
         } else {
-            request = requests.saveAndFlush(new DesignProjectQuoteRequestJpaEntity(projectId, actor,
-                    desiredDeliveryDate, address.id()));
+            request = requests.saveAndFlush(new DesignProjectQuoteRequestJpaEntity(projectId, actor, wish,
+                    address.id()));
             history = "Request " + request.getId() + ": ";
         }
         List<DesignProjectQuoteRequested.Line> facts = writeLines(request, cartons, designs, skus, actor,
-                desiredDeliveryDate, designs.keySet());
+                wish.date(), designs.keySet());
         if (open.isPresent()) {
             linesChanged(request);
         }
         projectService.record(project, actor, ProjectEventType.PROJECT_QUOTE_REQUESTED, history
                 + wanted.stream().map(l -> l.designId() + " x" + l.cartons()).collect(Collectors.joining(", "))
-                + (desiredDeliveryDate == null ? "" : "; delivery by " + desiredDeliveryDate));
+                + deliveryHistory(wish));
         Instant now = clock.instant();
-        events.publishEvent(new DesignProjectQuoteRequested(request.getId(), projectId, project.getCustomerId(), facts,
-                desiredDeliveryDate, now));
+        events.publishEvent(requested(request.getId(), projectId, project.getCustomerId(), facts, wish, now));
         if (open.isPresent() && !wasReady) {
             // The customer dropped the last line still waiting: Sales can quote the rest now (BR-25.4).
             publishIfReady(request, project.getCustomerId(), now);
@@ -434,12 +466,23 @@ public class DesignProjectQuoteRequestService {
     @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
     public Asked addLines(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
                           UUID deliveryAddressId) {
+        return addLines(projectId, actor, asked, desiredDeliveryDate, null, deliveryAddressId);
+    }
+
+    /**
+     * {@link #addLines(UUID, UUID, List, LocalDate, UUID)} with the delivery dates the customer suggests (plan 2 of
+     * 2026-12-04, section C): given, they replace the request's date and dates, as a date given does.
+     */
+    @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
+    public Asked addLines(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
+                          List<LocalDate> desiredDeliveryDates, UUID deliveryAddressId) {
         List<LineInput> wanted = asked == null ? List.of() : asked;
         if (wanted.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Add at least one design to the quote request")
                     .localized("refusal.design.projectNoLine");
         }
         Set<UUID> named = requireValidAsk(wanted, desiredDeliveryDate);
+        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, "");
         DesignProjectJpaEntity project = projectService.lock(projectId, actor);
         requireActiveCustomer(actor, project);
         DeliveryAddress address = addressOf(project.getCustomerId(), deliveryAddressId, "deliveryAddressId");
@@ -449,7 +492,7 @@ public class DesignProjectQuoteRequestService {
                 .map(found -> lines.findByRequestIdIn(List.of(found.getId())).stream()
                         .map(DesignProjectQuoteRequestLineJpaEntity::getDraftId).toList()).orElse(List.of());
         Map<UUID, DesignDraftJpaEntity> designs = lockDesigns(projectId, named, kept);
-        Merged merged = mergeLines(project, actor, wanted, desiredDeliveryDate, designs, true, address, "lines[");
+        Merged merged = mergeLines(project, actor, wanted, wish, designs, true, address, "lines[");
         return new Asked(views(List.of(merged.request())).getFirst(), merged.created());
     }
 
@@ -462,7 +505,8 @@ public class DesignProjectQuoteRequestService {
      *         {@code quoteRequest.lines[i].designId}, {@code quoteRequest.lines[i].cartons},
      *         {@code quoteRequest.desiredDeliveryDate}
      */
-    public void requireValidBatchAsk(List<LineInput> asked, LocalDate desiredDeliveryDate, Collection<UUID> batch) {
+    public void requireValidBatchAsk(List<LineInput> asked, LocalDate desiredDeliveryDate,
+                                     List<LocalDate> desiredDeliveryDates, Collection<UUID> batch) {
         LocalDate today = BusinessCalendar.date(clock.instant());
         List<FieldError> faults = new ArrayList<>();
         if (asked == null || asked.isEmpty()) {
@@ -489,6 +533,8 @@ public class DesignProjectQuoteRequestService {
             }
         }
         collect(faults, () -> QuoteRequestRules.requireValid(1, desiredDeliveryDate, today, "quoteRequest."));
+        collect(faults, () -> QuoteRequestRules.desiredDates(desiredDeliveryDate, desiredDeliveryDates, today,
+                "quoteRequest."));
         if (!faults.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, faults.size()
                     + " fault(s) in the quote request; nothing was submitted", faults);
@@ -514,11 +560,12 @@ public class DesignProjectQuoteRequestService {
      * @return the request asked
      */
     UUID openFromBatch(DesignProjectJpaEntity project, UUID actor, List<LineInput> asked,
-                       LocalDate desiredDeliveryDate, Map<UUID, DesignDraftJpaEntity> designs,
-                       UUID deliveryAddressId) {
+                       LocalDate desiredDeliveryDate, List<LocalDate> desiredDeliveryDates,
+                       Map<UUID, DesignDraftJpaEntity> designs, UUID deliveryAddressId) {
         DeliveryAddress address = addressOf(project.getCustomerId(), deliveryAddressId,
                 "quoteRequest.deliveryAddressId");
-        return mergeLines(project, actor, asked, desiredDeliveryDate, designs, false, address, "quoteRequest.lines[")
+        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, "quoteRequest.");
+        return mergeLines(project, actor, asked, wish, designs, false, address, "quoteRequest.lines[")
                 .request().getId();
     }
 
@@ -567,7 +614,7 @@ public class DesignProjectQuoteRequestService {
      *                      refusal names the line as the client sent it
      */
     private Merged mergeLines(DesignProjectJpaEntity project, UUID actor, List<LineInput> asked,
-                              LocalDate desiredDeliveryDate, Map<UUID, DesignDraftJpaEntity> designs,
+                              DesiredDelivery desired, Map<UUID, DesignDraftJpaEntity> designs,
                               boolean quietWhenSame, DeliveryAddress address, String field) {
         Map<UUID, DesignDraftJpaEntity> onRequest = new HashMap<>(designs);
         requests.findOpen(project.getId(), address.key()).ifPresent(found -> lines.findByRequestIdIn(
@@ -589,39 +636,39 @@ public class DesignProjectQuoteRequestService {
         onRequest.forEach((id, design) -> names.put(id, design.getName()));
         cartons.putAll(resolveAsked(project.getId(), open.map(DesignProjectQuoteRequestJpaEntity::getId).orElse(null),
                 Map.copyOf(cartons), asked, names, field));
-        LocalDate date = desiredDeliveryDate != null || open.isEmpty() ? desiredDeliveryDate
-                : open.get().getDesiredDeliveryDate();
+        // The date, or the dates, when given replace what the request asked; else it keeps them (plan 2, section C).
+        DesiredDelivery wish = desired.given() || open.isEmpty() ? desired : open.get().desiredDelivery();
         requireQuotable(project, cartons.keySet().stream().map(onRequest::get).toList());
         DesignProjectQuoteRequestJpaEntity request;
         String history;
         if (open.isPresent()) {
             request = open.get();
-            if (quietWhenSame && sameAsk(request, before, cartons, date)) {
+            if (quietWhenSame && sameAsk(request, before, cartons, wish)) {
                 return new Merged(request, false);
             }
             // Deleted and flushed before the new lines go in: Hibernate would otherwise insert first and meet the key.
             lines.deleteAll(before);
             lines.flush();
-            request.askAgain(date);
+            request.askAgain(wish);
             request = requests.saveAndFlush(request);
             history = "Request " + request.getId()
                     + (quietWhenSame ? " lines added: " : " asked again with a submission: ");
         } else {
-            request = requests.saveAndFlush(new DesignProjectQuoteRequestJpaEntity(project.getId(), actor, date,
+            request = requests.saveAndFlush(new DesignProjectQuoteRequestJpaEntity(project.getId(), actor, wish,
                     address.id()));
             history = "Request " + request.getId() + (quietWhenSame ? ": " : " asked with a submission: ");
         }
         List<DesignProjectQuoteRequested.Line> facts = writeLines(request, cartons, onRequest,
-                customerSkusOf(onRequest.values()), actor, date,
+                customerSkusOf(onRequest.values()), actor, wish.date(),
                 asked.stream().map(LineInput::designId).collect(Collectors.toSet()));
         if (open.isPresent()) {
             linesChanged(request);
         }
         projectService.record(project, actor, ProjectEventType.PROJECT_QUOTE_REQUESTED, history
                 + asked.stream().map(l -> l.designId() + " x" + l.cartons()).collect(Collectors.joining(", "))
-                + (date == null ? "" : "; delivery by " + date));
-        events.publishEvent(new DesignProjectQuoteRequested(request.getId(), project.getId(), project.getCustomerId(),
-                facts, date, clock.instant()));
+                + deliveryHistory(wish));
+        events.publishEvent(requested(request.getId(), project.getId(), project.getCustomerId(), facts, wish,
+                clock.instant()));
         return new Merged(request, open.isEmpty());
     }
 
@@ -675,7 +722,8 @@ public class DesignProjectQuoteRequestService {
                 .map(DesignProjectQuoteRequestLineJpaEntity::getDraftId).toList()));
         events.publishEvent(new DesignProjectQuoteRequested(request.getId(), request.getProjectId(), customerId,
                 left.stream().map(l -> new DesignProjectQuoteRequested.Line(l.getDraftId(), skus.get(l.getDraftId()),
-                        l.getCartons())).toList(), request.getDesiredDeliveryDate(), at));
+                        l.getCartons())).toList(), request.getDesiredDeliveryDate(), at, null, null, null, null, null,
+                request.getDesiredDeliveryDates()));
         if (!wasReady) {
             publishIfReady(request, customerId, at);
         }
@@ -923,10 +971,38 @@ public class DesignProjectQuoteRequestService {
     /** Whether {@code asked} on {@code date} is what the open request already asks: the same designs, cartons, day. */
     private static boolean sameAsk(DesignProjectQuoteRequestJpaEntity request,
                                    List<DesignProjectQuoteRequestLineJpaEntity> before, Map<UUID, Integer> asked,
-                                   LocalDate date) {
+                                   DesiredDelivery wish) {
         Map<UUID, Integer> was = before.stream().collect(Collectors.toMap(
                 DesignProjectQuoteRequestLineJpaEntity::getDraftId, DesignProjectQuoteRequestLineJpaEntity::getCartons));
-        return was.equals(asked) && Objects.equals(request.getDesiredDeliveryDate(), date);
+        return was.equals(asked) && request.desiredDelivery().equals(wish);
+    }
+
+    /**
+     * When the customer would like the goods, checked (plan 2 of 2026-12-04, section C): the date, and the dates when
+     * they suggest several deliveries, ordered, the first of them the date.
+     *
+     * @param field where the request sits in the body ({@code ""} or {@code "quoteRequest."})
+     */
+    DesiredDelivery wish(LocalDate desiredDeliveryDate, List<LocalDate> desiredDeliveryDates, String field) {
+        return DesiredDelivery.asked(desiredDeliveryDate, desiredDeliveryDates, BusinessCalendar.date(clock.instant()),
+                field);
+    }
+
+    /** The delivery asked, as the project's history records it. */
+    static String deliveryHistory(DesiredDelivery wish) {
+        if (!wish.dates().isEmpty()) {
+            return "; deliveries by " + wish.dates().stream().map(LocalDate::toString)
+                    .collect(Collectors.joining(", "));
+        }
+        return wish.date() == null ? "" : "; delivery by " + wish.date();
+    }
+
+    /** What the sales staff are told of an ordinary request asked or changed. */
+    private static DesignProjectQuoteRequested requested(UUID requestId, UUID projectId, UUID customerId,
+                                                         List<DesignProjectQuoteRequested.Line> facts,
+                                                         DesiredDelivery wish, Instant at) {
+        return new DesignProjectQuoteRequested(requestId, projectId, customerId, facts, wish.date(), at, null, null,
+                null, null, null, wish.dates());
     }
 
     /** The customer emptied the request (BR-25.4): it closes, by nobody, with no reason. */
@@ -1127,7 +1203,8 @@ public class DesignProjectQuoteRequestService {
                     request.getRequestedBy(), request.getCreatedAt(), request.getStatus(), request.getClosedAt(),
                     request.getClosedBy(), request.getCloseReason(), inRequest, request.getVersion(), address,
                     address == null ? null : addresses.get(address),
-                    mergeView(request, linesOf.getOrDefault(request.getId(), List.of()), mergeQuotes));
+                    mergeView(request, linesOf.getOrDefault(request.getId(), List.of()), mergeQuotes),
+                    request.getDesiredDeliveryDates());
         }).toList();
     }
 

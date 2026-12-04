@@ -257,8 +257,9 @@ public final class ProductionOrder {
     }
 
     /**
-     * A DRAFT for what a delivery batch lacks (17 §4.3 step 6): the need-by date is the batch's window start (BR-26); a
-     * sample is required by default when one of its SKUs was never produced before (BR-24).
+     * A DRAFT for what a delivery batch lacks (17 §4.3 step 6): the need-by date is the caller's, by default
+     * {@link #needByFor} the batch's window (BR-26); a sample is required by default when one of its SKUs was never
+     * produced before (BR-24).
      *
      * @throws BusinessException {@code VALIDATION_FAILED} with no line
      */
@@ -387,17 +388,27 @@ public final class ProductionOrder {
 
     /**
      * 4B-8 (kltn-docs 17 §4.5 "Dời cửa sổ giao", BR-26): the window of its delivery batch moved, so a draft takes the
-     * default needed-by date again - the first day of the window in force. One already sent keeps its date: the
-     * production coordinator tells the producer if it must change.
+     * default needed-by date again - {@link #needByFor} of the window in force, which the caller works out. One already
+     * sent keeps its date: the production coordinator tells the producer if it must change.
      *
      * @return whether the date changed
      */
-    public boolean followWindow(LocalDate windowStart) {
-        if (status != ProductionOrderStatus.DRAFT || windowStart == null || windowStart.equals(needByDate)) {
+    public boolean followWindow(LocalDate needBy) {
+        if (status != ProductionOrderStatus.DRAFT || needBy == null || needBy.equals(needByDate)) {
             return false;
         }
-        this.needByDate = windowStart;
+        this.needByDate = needBy;
         return true;
+    }
+
+    /**
+     * The default needed-by date of a production order for a batch whose window starts on {@code windowStart} (BR-26;
+     * plan 2 of 2026-12-04, section B): {@code leadDays} before it, for the warehouse to receive, pick and load the goods
+     * before the batch is due - a batch agreed as "deliver by X" starts on X - and never before {@code today}.
+     */
+    public static LocalDate needByFor(LocalDate windowStart, int leadDays, LocalDate today) {
+        LocalDate needBy = Objects.requireNonNull(windowStart, "windowStart").minusDays(leadDays);
+        return needBy.isBefore(today) ? today : needBy;
     }
 
     /**

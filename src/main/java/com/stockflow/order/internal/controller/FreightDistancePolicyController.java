@@ -119,7 +119,8 @@ class FreightDistancePolicyController {
     }
 
     @GetMapping(ORIGINS + "/changes")
-    @Operation(summary = "The log of departure point changes, newest first (pricing round 2 item 9): at most 200")
+    @Operation(summary = "The log of departure points set, newest first (pricing round 2 item 9): at most 200. A point "
+            + "is set once, so an entry has no point before, except those from before the lock")
     @RequiresPermission(resource = OrderResources.FREIGHT_BUDGET_SETTINGS, action = Action.READ)
     public ApiResponse<List<FreightDistancePolicyResponses.OriginChange>> originChanges(
             @AuthenticatedUser CurrentUser user) {
@@ -131,8 +132,10 @@ class FreightDistancePolicyController {
     }
 
     @PutMapping(ORIGINS + "/{warehouseId}")
-    @Operation(summary = "Set where a warehouse's trucks leave from, as a Goong suggestion gave it (plan 2.2). 404 "
-            + "WAREHOUSE_NOT_FOUND, 400 VALIDATION_FAILED, 409 OPTIMISTIC_LOCK")
+    @Operation(summary = "Set, once, where a warehouse's trucks leave from: a Goong suggestion (GOONG) or the map pin "
+            + "dragged (PIN) (plan 2.2; set once, owner decision 2026-12-04). Send version null. 404 "
+            + "WAREHOUSE_NOT_FOUND, 400 VALIDATION_FAILED, 409 FREIGHT_ORIGIN_LOCKED when the warehouse has a point "
+            + "already (it is never changed), 409 OPTIMISTIC_LOCK when a version was sent for a point no longer there")
     @RequiresPermission(resource = OrderResources.FREIGHT_BUDGET_SETTINGS, action = Action.UPDATE)
     public ApiResponse<FreightDistancePolicyResponses.Origin> setOrigin(
             @PathVariable UUID warehouseId, @Valid @RequestBody FreightDistancePolicyRequests.Origin request,

@@ -11,7 +11,10 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-/** The log of departure point changes (pricing round 2 item 9): appended to, read newest first. */
+/**
+ * The log of departure points set (pricing round 2 item 9; set once since V20270315000100): appended to, read newest
+ * first.
+ */
 public interface FreightOriginChangeJpaRepository extends JpaRepository<FreightOriginChangeJpaEntity, UUID> {
 
     @Modifying

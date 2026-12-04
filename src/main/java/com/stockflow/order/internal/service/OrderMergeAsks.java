@@ -63,13 +63,18 @@ class OrderMergeAsks {
      *         {@code details.quoteNumber}
      */
     void requireNoneWaiting(UUID orderId, String orderNumber, boolean customer) {
-        waitingOn(orderId).ifPresent(waiting -> {
-            throw new BusinessException(ErrorCode.CONTRACT_MERGE_ASK_PENDING, ("Order %s: %d merge ask(s) of the customer "
-                    + "wait on quote %s; add the goods or decline the ask before the contract is sent or signed")
-                    .formatted(orderNumber, waiting.count(), waiting.quoteNumber()), List.of(),
-                    Map.of("count", waiting.count(), "quoteNumber", String.valueOf(waiting.quoteNumber())),
-                    customer ? "refusal.contract.mergeAskPendingCustomer" : "refusal.contract.mergeAskPending",
-                    waiting.quoteNumber());
+        refusal(orderId, orderNumber, customer).ifPresent(refusal -> {
+            throw refusal;
         });
+    }
+
+    /** What {@link #requireNoneWaiting} throws, not thrown: the contract's send readiness lists it (plan 2, A). */
+    Optional<BusinessException> refusal(UUID orderId, String orderNumber, boolean customer) {
+        return waitingOn(orderId).map(waiting -> new BusinessException(ErrorCode.CONTRACT_MERGE_ASK_PENDING, ("Order "
+                + "%s: %d merge ask(s) of the customer wait on quote %s; add the goods or decline the ask before the "
+                + "contract is sent or signed").formatted(orderNumber, waiting.count(), waiting.quoteNumber()),
+                List.of(), Map.of("count", waiting.count(), "quoteNumber", String.valueOf(waiting.quoteNumber())),
+                customer ? "refusal.contract.mergeAskPendingCustomer" : "refusal.contract.mergeAskPending",
+                waiting.quoteNumber()));
     }
 }

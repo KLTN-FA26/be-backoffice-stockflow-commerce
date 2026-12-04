@@ -151,6 +151,12 @@ public interface QuoteSearch {
     java.util.Optional<Integer> plannedDeliveryBatchesOf(UUID orderId);
 
     /**
+     * Plan 2 of 2026-12-04, section C: the delivery dates the customer suggested on the requests the quote an order was
+     * converted from answers, ascending; empty for an order no quote became, or none suggested.
+     */
+    List<java.time.LocalDate> suggestedDeliveryDatesOf(UUID orderId);
+
+    /**
      * A quote by the request id it was created under; {@code sentAt} is when it was first sent, null before;
      * {@code status} its {@code QuoteStatus} name.
      */

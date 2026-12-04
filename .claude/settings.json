@@ -68,6 +68,15 @@
     ],
     "SessionStart": [
       {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/git-identity.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "startup|resume",
         "hooks": [
           {

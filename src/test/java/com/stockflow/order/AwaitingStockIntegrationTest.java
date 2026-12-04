@@ -333,23 +333,24 @@ class AwaitingStockIntegrationTest {
         choose(orderId);
         ProductionOrder sentFirst = sent(drawUp(orderId, 1));
         ProductionOrder draftSecond = drawUp(orderId, 2);
-        assertThat(sentFirst.needByDate()).isEqualTo(today.plusDays(21));
-        assertThat(draftSecond.needByDate()).isEqualTo(today.plusDays(35));
+        // Plan 2 of 2026-12-04, section B: needed by 3 days (need-by-lead-days) before the window.
+        assertThat(sentFirst.needByDate()).isEqualTo(today.plusDays(18));
+        assertThat(draftSecond.needByDate()).isEqualTo(today.plusDays(32));
 
         UUID consent = com.stockflow.support.ChatRows.message(jdbc, tx, customerId, orderId, "CUSTOMER");
         moveWindow(orderId, 1, today.plusDays(24), consent);
         moveWindow(orderId, 2, today.plusDays(42), consent);
 
         assertThat(productionOrders.detail(sentFirst.id()).order().needByDate())
-                .as("sent: the coordinator tells the producer, the date stays").isEqualTo(today.plusDays(21));
+                .as("sent: the coordinator tells the producer, the date stays").isEqualTo(today.plusDays(18));
         ProductionOrder followed = productionOrders.detail(draftSecond.id()).order();
-        assertThat(followed.needByDate()).as("a draft follows the window in force").isEqualTo(today.plusDays(42));
+        assertThat(followed.needByDate()).as("a draft follows the window in force").isEqualTo(today.plusDays(39));
         assertThat(shippingWarehouses.coverage(orderId).batches()).extracting(BatchCoverage::windowStart)
                 .as("coverage reads the window in force").containsExactly(today.plusDays(24), today.plusDays(42));
 
         productionOrders.cancel(followed.id(), followed.version(), "drawn up again", coordinator);
-        assertThat(drawUp(orderId, 2).needByDate()).as("drawn up after the move: the new window's first day")
-                .isEqualTo(today.plusDays(42));
+        assertThat(drawUp(orderId, 2).needByDate()).as("drawn up after the move: 3 days before the new window")
+                .isEqualTo(today.plusDays(39));
     }
 
     /** Sales moves batch {@code seq}'s window to start on {@code start}, with the customer's consent in chat (BR-28). */

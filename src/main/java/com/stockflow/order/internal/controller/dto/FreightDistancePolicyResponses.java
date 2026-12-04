@@ -57,7 +57,10 @@ public final class FreightDistancePolicyResponses {
                          @Schema(nullable = true) String updatedByName) {
     }
 
-    /** Pricing round 2 item 9: one change of a warehouse's departure point, before (null for the first) and after. */
+    /**
+     * Pricing round 2 item 9: a warehouse's departure point set, before (null for a first set, the only kind now) and
+     * after.
+     */
     public record OriginChange(UUID warehouseId, @Schema(nullable = true) String addressBefore,
                                @Schema(nullable = true) BigDecimal latitudeBefore,
                                @Schema(nullable = true) BigDecimal longitudeBefore,

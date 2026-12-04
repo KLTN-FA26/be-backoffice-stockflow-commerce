@@ -18,6 +18,9 @@ import java.util.UUID;
  *
  * <p>Flow audit 2026-12-03 §3: one request is open per project and delivery address. {@code deliveryAddressId} and
  * its one-line {@code deliveryAddressLabel}, read from the book now: null when none was asked for, or deleted since.</p>
+ *
+ * <p>Plan 2 of 2026-12-04, section C: {@code desiredDeliveryDates}, every delivery date the customer suggested when they
+ * want several deliveries, ascending, the first being {@code desiredDeliveryDate}; left out when they did not.</p>
  */
 public record DesignProjectQuoteRequestResponse(UUID id, UUID projectId, String projectName, UUID customerId,
                                                 String customerName, LocalDate desiredDeliveryDate, UUID requestedBy,
@@ -25,7 +28,8 @@ public record DesignProjectQuoteRequestResponse(UUID id, UUID projectId, String 
                                                 List<Line> lines, String closedOutcome, UUID quoteId,
                                                 String quoteNumber, String closeReason, int approvedCount,
                                                 int lineCount, long version, UUID deliveryAddressId,
-                                                String deliveryAddressLabel, Merge merge) {
+                                                String deliveryAddressLabel, Merge merge,
+                                                List<LocalDate> desiredDeliveryDates) {
 
     /**
      * Flow audit 2026-12-03 §4: the merge ask this request is - null on an ordinary request. {@code state} PENDING,

@@ -162,6 +162,18 @@ public final class ContractTerms {
      * @throws BusinessException {@code DELIVERY_SCHEDULE_INVALID}
      */
     public static void requireWindows(List<DeliveryBatch> batches, LocalDate today) {
+        List<FieldError> errors = windowErrors(batches, today);
+        if (!errors.isEmpty()) {
+            throw invalidSchedule(errors);
+        }
+    }
+
+    /**
+     * What {@link #requireWindows} refuses, one field error per batch: a window missing, or one starting before
+     * {@code today}. Read alone by the contract's send readiness (plan 2 of 2026-12-04, section A), so that what is shown
+     * before sending and what sending refuses are the same rule.
+     */
+    public static List<FieldError> windowErrors(List<DeliveryBatch> batches, LocalDate today) {
         List<FieldError> errors = new ArrayList<>();
         for (DeliveryBatch batch : batches) {
             String field = "deliverySchedule[" + (batch.seq() - 1) + "]";
@@ -173,9 +185,7 @@ public final class ContractTerms {
                         "BR-23", "refusal.contract.schedule.windowPast", batch.seq()));
             }
         }
-        if (!errors.isEmpty()) {
-            throw invalidSchedule(errors);
-        }
+        return errors;
     }
 
     /**
@@ -412,7 +422,8 @@ public final class ContractTerms {
         return List.copyOf(suggested);
     }
 
-    private static BusinessException invalidSchedule(List<FieldError> errors) {
+    /** The refusal of a schedule breaking {@code errors}: {@code DELIVERY_SCHEDULE_INVALID}, naming every field. */
+    static BusinessException invalidSchedule(List<FieldError> errors) {
         return new BusinessException(ErrorCode.DELIVERY_SCHEDULE_INVALID,
                 "The delivery schedule breaks " + errors.size() + " rule(s) (14 BR-23)", errors, Map.of(),
                 "refusal.contract.scheduleInvalid", errors.size());
