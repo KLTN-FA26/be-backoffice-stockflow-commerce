@@ -82,6 +82,7 @@ class ProductServiceImplTest {
     private final SkuReferenceProbe purchasing = mock(SkuReferenceProbe.class);
     private final SkuReferenceProbe selling = mock(SkuReferenceProbe.class);
     private ProductServiceImpl service;
+    private ProductPublishing publishing;
 
     @BeforeEach
     void setUp() {
@@ -91,6 +92,7 @@ class ProductServiceImplTest {
         service = new ProductServiceImpl(products, search, variants, media, attributes, events, history, commerce,
                 inventory, identity, List.of(purchasing, selling),
                 new RichTextPolicy(new ProductMediaProperties("https://cdn.example.test")), Clock.fixed(NOW, ZoneOffset.UTC));
+        publishing = new ProductPublishing(products, variants, events, history, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private static Product productIn(ProductStatus status, long version) {
@@ -272,7 +274,7 @@ class ProductServiceImplTest {
         UUID left = UUID.randomUUID();
         when(variants.republishWithProduct(product.id().value(), "publisher")).thenReturn(List.of(left));
 
-        assertThat(service.publish(product.id().value(), "publisher")).containsExactly(left);
+        assertThat(publishing.publish(product.id().value(), "publisher")).containsExactly(left);
 
         assertThat(product.status()).isEqualTo(ProductStatus.PUBLISHED);
         assertThat(product.unpublishReason()).isNull();
@@ -288,9 +290,9 @@ class ProductServiceImplTest {
     @DisplayName("publish: a published product again writes nothing; a discontinued one is refused before any variant moves")
     void publishEdges() {
         Product published = locked(ProductStatus.PUBLISHED, 2, ProductStatus.PUBLISHED);
-        assertThat(service.publish(published.id().value(), "publisher")).isEmpty();
+        assertThat(publishing.publish(published.id().value(), "publisher")).isEmpty();
         Product gone = locked(ProductStatus.DISCONTINUED, 2, ProductStatus.DISCONTINUED);
-        assertThat(refusal(catchThrowable(() -> service.publish(gone.id().value(), "publisher"))).errorCode())
+        assertThat(refusal(catchThrowable(() -> publishing.publish(gone.id().value(), "publisher"))).errorCode())
                 .isEqualTo(ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION);
 
         verifyNoInteractions(variants, events, history);
@@ -302,7 +304,7 @@ class ProductServiceImplTest {
     void unpublish() {
         Product product = locked(ProductStatus.PUBLISHED, 2, ProductStatus.UNPUBLISHED);
 
-        service.unpublish(product.id().value(), " recall ");
+        publishing.unpublish(product.id().value(), " recall ");
 
         assertThat(product.status()).isEqualTo(ProductStatus.UNPUBLISHED);
         assertThat(product.unpublishedAt()).isEqualTo(NOW);
@@ -318,10 +320,10 @@ class ProductServiceImplTest {
     @DisplayName("unpublish: a blank reason or a product not published is refused before any variant moves")
     void unpublishRefusals() {
         Product product = locked(ProductStatus.PUBLISHED, 2, ProductStatus.PUBLISHED);
-        assertThat(refusal(catchThrowable(() -> service.unpublish(product.id().value(), " "))).errorCode())
+        assertThat(refusal(catchThrowable(() -> publishing.unpublish(product.id().value(), " "))).errorCode())
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
         Product draft = locked(ProductStatus.DRAFT, 2, ProductStatus.DRAFT);
-        assertThat(refusal(catchThrowable(() -> service.unpublish(draft.id().value(), "recall"))).errorCode())
+        assertThat(refusal(catchThrowable(() -> publishing.unpublish(draft.id().value(), "recall"))).errorCode())
                 .isEqualTo(ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION);
 
         verifyNoInteractions(variants, events, history);

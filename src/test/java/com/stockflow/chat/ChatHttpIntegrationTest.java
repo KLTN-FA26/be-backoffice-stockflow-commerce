@@ -196,14 +196,16 @@ class ChatHttpIntegrationTest {
 
         // Taken off the storefront: no new conversation about it.
         tx.executeWithoutResult(s -> jdbc.update(
-                "UPDATE product.variants SET published_at = NULL, published_by = NULL WHERE id = ?", variant));
+                "UPDATE product.variants SET status = 'UNPUBLISHED', unpublished_cause = 'OWN', published_at = NULL,"
+                        + " published_by = NULL WHERE id = ?", variant));
         try {
             http.asCustomer(bob.account(), post(MINE).contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isNotFound())
                     .andExpect(jsonPath("$.errorCode").value("CHAT_CONTEXT_NOT_FOUND"));
         } finally {
             tx.executeWithoutResult(s -> jdbc.update(
-                    "UPDATE product.variants SET published_at = NOW(), published_by = 'qa' WHERE id = ?", variant));
+                    "UPDATE product.variants SET status = 'PUBLISHED', unpublished_cause = NULL, published_at = NOW(),"
+                            + " published_by = 'qa' WHERE id = ?", variant));
         }
     }
 

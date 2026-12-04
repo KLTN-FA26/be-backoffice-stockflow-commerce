@@ -34,7 +34,7 @@ class ProductPublicationAdapter implements ProductPublication {
     private final ProductImageService productImageFiles;
     private final ProductAttributeService attributes;
     private final ProductVariantService variants;
-    private final ProductServiceImpl lifecycle;
+    private final ProductPublishing lifecycle;
 
     ProductPublicationAdapter(
             ProductCommerceRepository products,
@@ -44,7 +44,7 @@ class ProductPublicationAdapter implements ProductPublication {
             ProductImageService productImageFiles,
             ProductAttributeService attributes,
             ProductVariantService variants,
-            ProductServiceImpl lifecycle) {
+            ProductPublishing lifecycle) {
         this.lifecycle = lifecycle;
         this.attributes = attributes;
         this.variants = variants;
@@ -189,7 +189,7 @@ class ProductPublicationAdapter implements ProductPublication {
 
     /**
      * kltn-docs 01 §4.5 step 1, §4.9 step 2 (chốt lại 2026-12-04, vòng đời mới): the product's own move and its
-     * variants' are {@link ProductServiceImpl#publish}'s. Its own image has no approval of its own: it goes public with
+     * variants' are {@link ProductPublishing#publish}'s. Its own image has no approval of its own: it goes public with
      * the product (ADR-0012). No gallery is asked for: a product may go up before any variant does (13 Q13), and
      * every variant that comes back with it has an image of its own.
      */
