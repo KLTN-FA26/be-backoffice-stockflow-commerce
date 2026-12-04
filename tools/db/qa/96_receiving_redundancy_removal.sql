@@ -199,7 +199,7 @@ VALUES (md5('qa96:a4:product')::uuid, 'QA96A4', 'QA a4', 'DRAFT', 'CUSTOMIZABLE'
 -- it, and the item.
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
-VALUES (md5('qa96:a4:variant')::uuid, md5('qa96:a4:product')::uuid, 'QA96-A4-BLANK', 'QA a4', 'ACTIVE', TRUE,
+VALUES (md5('qa96:a4:variant')::uuid, md5('qa96:a4:product')::uuid, 'QA96-A4-BLANK', 'QA a4', 'DRAFT', TRUE,
         'DEFAULT', 0, 0, NOW());
 INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
 SELECT md5('qa96:a4:draft')::uuid, c.id, md5('qa96:a4:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(c.id)

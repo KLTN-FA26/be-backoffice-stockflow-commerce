@@ -47,14 +47,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
- * Review of PR #109, item 6 (BR-PRD-005 for sales, decision of 2026-10-16): a SKU that is INACTIVE or
- * DISCONTINUED goes on no new quote, no sending or revision of one, no acceptance - an old quote included - no
+ * Review of PR #109, item 6 (BR-PRD-005 for sales, decision of 2026-10-16; the product's statuses of kltn-docs 01
+ * §5, chốt lại 2026-12-04, vòng đời mới): a SKU whose product is UNPUBLISHED or DISCONTINUED goes on no new quote, no sending or revision of one, no acceptance - an old quote included - no
  * conversion into a new order. The refusal names the SKU and the line; nothing is substituted.
- * Work already running carries on, and a product resumed is accepted again: the status is asked at every step.
+ * Work already running carries on, and a product published again is accepted again: the status is asked at every step.
  *
- * <p>The product is this test's own, made by the product module as it makes every product, so suspending it
+ * <p>The product is this test's own, made by the product module as it makes every product, so unpublishing it
  * touches no other test. The race - the status changes while a step is under way - is run for real: the step
- * holds the product row FOR SHARE until it commits, and the suspension waits for it.</p>
+ * holds the product row FOR SHARE until it commits, and the unpublication waits for it.</p>
  */
 @IntegrationTest
 @Import(PostgresContainer.class)
@@ -70,6 +70,7 @@ class InactiveSkuQuoteIntegrationTest {
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired CustomerService customers;
     @Autowired ProductService products;
+    @Autowired com.stockflow.product.api.ProductPublication publication;
     @Autowired ProductTaxonomyService taxonomy;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
@@ -91,13 +92,12 @@ class InactiveSkuQuoteIntegrationTest {
                 Set.of(), Set.of());
         customerId = customerWithPortal(portalUser);
         String suffix = UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
-        UUID editor = tx.execute(s -> ReferenceRows.user(entityManager));
-        UUID approver = tx.execute(s -> ReferenceRows.user(entityManager));
-        productId = ProductFixtures.approved(products, ProductFixtures.taxonomy(taxonomy, suffix), suffix, editor,
-                approver).productId();
+        UUID poster = tx.execute(s -> ReferenceRows.user(entityManager));
+        productId = ProductFixtures.published(products, publication, jdbc, tx, ProductFixtures.taxonomy(taxonomy, suffix),
+                suffix, poster).productId();
         UUID variant = jdbc.queryForObject("SELECT id FROM product.variants WHERE sku = ?", UUID.class, "FX-" + suffix);
         tx.executeWithoutResult(s -> ReferenceRows.standardPriceOfOne(entityManager, "FX-" + suffix));
-        // 4B-2: what is quoted is the customer's own SKU, drawn on this product - suspending the product stops it too.
+        // 4B-2: what is quoted is the customer's own SKU, drawn on this product - unpublishing the product stops it too.
         sku = CustomerSkuRows.issueOn(jdbc, tx, customerId, new ReferenceRows.ProductRow(productId, variant,
                 "FX-" + suffix), 10).sku();
         CustomerSkuRows.stock(jdbc, tx, sku, 100);
@@ -151,8 +151,14 @@ class InactiveSkuQuoteIntegrationTest {
         return products.findById(productId).orElseThrow().version();
     }
 
-    private void suspend() {
-        products.suspend(productId, "Supplier recall", productVersion());
+    /** Takes the product off sale (kltn-docs 01 §4.9, chốt lại 2026-12-04, vòng đời mới). */
+    private void unpublish() {
+        publication.unpublish(productId, "Supplier recall");
+    }
+
+    /** Puts it back on sale: the variant taken off with it comes back too, its own image still published. */
+    private void republish() {
+        assertThat(publication.publish(productId)).as("no variant left unpublished").isEmpty();
     }
 
     private QuoteStatus status(UUID quoteId) {
@@ -177,22 +183,22 @@ class InactiveSkuQuoteIntegrationTest {
     // ------------------------------------------------------------------------------------- tests
 
     @Test
-    @DisplayName("a suspended SKU goes on no new quote, no sending and no revision; resumed, the quote is sent")
+    @DisplayName("an unpublished SKU goes on no new quote, no sending and no revision; republished, the quote is sent")
     void draftingSendingAndRevisingAskTheStatusEveryTime() {
         Quotes.QuoteView created = drafted();
-        suspend();
+        unpublish();
 
         Throwable send = catchThrowable(() -> sendable().send(sales, created.id(), created.version()));
-        assertRefusedFor(send, "PRODUCT_INACTIVE");
+        assertRefusedFor(send, "PRODUCT_NOT_PUBLISHED");
         assertThat(((BusinessException) send).getMessage()).contains("line 1");
         assertThat(((BusinessException) send).fieldErrors()).extracting(f -> f.field())
                 .containsExactly("lines[0].sku");
         assertRefusedFor(catchThrowable(() -> quotes.edit(sales, created.id(), created.version(), draft())),
-                "PRODUCT_INACTIVE");
-        assertRefusedFor(catchThrowable(this::drafted), "PRODUCT_INACTIVE");
+                "PRODUCT_NOT_PUBLISHED");
+        assertRefusedFor(catchThrowable(this::drafted), "PRODUCT_NOT_PUBLISHED");
         assertThat(status(created.id())).isEqualTo(QuoteStatus.DRAFT);
 
-        products.resume(productId, productVersion());
+        republish();
         assertThat(sendable().send(sales, created.id(), created.version()).status()).isEqualTo(QuoteStatus.SENT);
     }
 
@@ -213,27 +219,27 @@ class InactiveSkuQuoteIntegrationTest {
     }
 
     @Test
-    @DisplayName("an accepted quote is not converted while its SKU is suspended; nothing is placed; resumed, it converts")
+    @DisplayName("an accepted quote is not converted while its SKU is unpublished; nothing is placed; republished, it converts")
     void conversionAsksTheStatusAgain() {
         Quotes.QuoteView accepted = accepted();
         int before = ordersOfCustomer();
-        suspend();
+        unpublish();
 
         assertRefusedFor(catchThrowable(() -> quotes.convert(sales, accepted.id(),
-                new Quotes.Conversion(accepted.version(), null, null))), "PRODUCT_INACTIVE");
+                new Quotes.Conversion(accepted.version(), null, null))), "PRODUCT_NOT_PUBLISHED");
         assertThat(status(accepted.id())).isEqualTo(QuoteStatus.ACCEPTED);
         assertThat(ordersOfCustomer()).as("no order placed").isEqualTo(before);
 
-        products.resume(productId, productVersion());
+        republish();
         Quotes.QuoteView converted = quotes.convert(sales, accepted.id(),
                 new Quotes.Conversion(accepted.version(), null, null));
         assertThat(converted.status()).isEqualTo(QuoteStatus.CONVERTED);
         assertThat(ordersOfCustomer()).isEqualTo(before + 1);
 
-        // The order placed before the next suspension carries on: nothing about it changes.
+        // The order placed before the next unpublication carries on: nothing about it changes.
         String orderStatus = jdbc.queryForObject("SELECT status FROM ordering.customer_order WHERE id = ?",
                 String.class, converted.convertedOrder().orderId());
-        suspend();
+        unpublish();
         assertThat(jdbc.queryForObject("SELECT status FROM ordering.customer_order WHERE id = ?", String.class,
                 converted.convertedOrder().orderId())).isEqualTo(orderStatus);
     }
@@ -245,10 +251,10 @@ class InactiveSkuQuoteIntegrationTest {
         Quotes.QuoteView accepted = accepted();
         assertThat(code(catchThrowable(() -> quotes.cancel(sales, accepted.id(), accepted.version(), "Changed my mind"))))
                 .as("every SKU active: convert it").isEqualTo(ErrorCode.INVALID_QUOTE_TRANSITION);
-        suspend();
+        unpublish();
         Throwable convert = catchThrowable(() -> quotes.convert(sales, accepted.id(),
                 new Quotes.Conversion(accepted.version(), null, null)));
-        assertRefusedFor(convert, "PRODUCT_INACTIVE");
+        assertRefusedFor(convert, "PRODUCT_NOT_PUBLISHED");
         assertThat(convert.getMessage()).contains("cancel the quote");
         assertThat(code(catchThrowable(() -> quotes.cancel(sales, accepted.id(), accepted.version(), " "))))
                 .as("a reason is required").isEqualTo(ErrorCode.VALIDATION_FAILED);
@@ -294,7 +300,7 @@ class InactiveSkuQuoteIntegrationTest {
     }
 
     @Test
-    @DisplayName("race: a suspension during an acceptance waits for it; the conversion after it is refused")
+    @DisplayName("race: an unpublication during an acceptance waits for it; the conversion after it is refused")
     void aSuspensionDuringAnAcceptanceWaitsForIt() throws Exception {
         Quotes.QuoteView sent = sent();
         CountDownLatch acceptedNotCommitted = new CountDownLatch(1);
@@ -310,24 +316,23 @@ class InactiveSkuQuoteIntegrationTest {
             return view;
         }));
         assertThat(acceptedNotCommitted.await(30, TimeUnit.SECONDS)).isTrue();
-        long version = productVersion();
-        CompletableFuture<Void> suspension = CompletableFuture.runAsync(
-                () -> products.suspend(productId, "Supplier recall", version));
+        CompletableFuture<Void> unpublication = CompletableFuture.runAsync(
+                () -> publication.unpublish(productId, "Supplier recall"));
         try {
-            Await.until("the suspension waits on the product row the acceptance holds", ASYNC, () -> jdbc.queryForObject("""
+            Await.until("the unpublication waits on the product row the acceptance holds", ASYNC, () -> jdbc.queryForObject("""
                     SELECT count(*) FROM pg_stat_activity
                      WHERE datname = current_database() AND wait_event_type = 'Lock'""", Integer.class) > 0);
-            assertThat(suspension).as("not before the acceptance commits").isNotDone();
+            assertThat(unpublication).as("not before the acceptance commits").isNotDone();
         } finally {
             commit.countDown();
         }
         Quotes.QuoteView accepted = acceptance.get(30, TimeUnit.SECONDS);
-        suspension.get(30, TimeUnit.SECONDS);
+        unpublication.get(30, TimeUnit.SECONDS);
 
         assertThat(status(sent.id())).as("the acceptance came first, and stands").isEqualTo(QuoteStatus.ACCEPTED);
-        assertThat(products.findById(productId).orElseThrow().status()).isEqualTo(ProductStatus.INACTIVE);
+        assertThat(products.findById(productId).orElseThrow().status()).isEqualTo(ProductStatus.UNPUBLISHED);
         assertRefusedFor(catchThrowable(() -> quotes.convert(sales, sent.id(),
-                new Quotes.Conversion(quotes.get(sales, sent.id()).version(), null, null))), "PRODUCT_INACTIVE");
+                new Quotes.Conversion(quotes.get(sales, sent.id()).version(), null, null))), "PRODUCT_NOT_PUBLISHED");
         assertThat(accepted.status()).isEqualTo(QuoteStatus.ACCEPTED);
     }
 

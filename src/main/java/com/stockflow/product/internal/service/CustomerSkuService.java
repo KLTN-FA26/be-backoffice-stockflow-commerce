@@ -106,8 +106,9 @@ public class CustomerSkuService implements CustomerSkus {
             throw new BusinessException(ErrorCode.PRODUCT_NOT_CUSTOMIZABLE,
                     "Product %s is not customizable".formatted(product.getCode()));
         }
-        if ((product.getStatus() != ProductStatus.APPROVED && product.getStatus() != ProductStatus.PUBLISHED)
-                || source.getStatus() != VariantStatus.ACTIVE) {
+        // kltn-docs 12 BR-02 / 01 §5 (chốt lại 2026-12-04): a customer SKU is drawn only from a PUBLISHED
+        // variant of a PUBLISHED product.
+        if (product.getStatus() != ProductStatus.PUBLISHED || source.getStatus() != VariantStatus.PUBLISHED) {
             throw new BusinessException(ErrorCode.CUSTOMER_SKU_SOURCE_UNAVAILABLE,
                     "Variant %s of product %s cannot have customer SKUs now".formatted(source.getSku(),
                             product.getCode()));

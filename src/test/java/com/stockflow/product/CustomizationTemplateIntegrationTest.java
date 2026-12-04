@@ -542,7 +542,7 @@ class CustomizationTemplateIntegrationTest {
                     + "VALUES (?, ?, md5('demo:wf02:category:LY_GIAY')::uuid, TRUE) ON CONFLICT DO NOTHING",
                     UUID.randomUUID(), product);
             // Marked for the storefront too (kltn-docs 13 BR-19): only a marked variant is shown.
-            jdbc.update("UPDATE product.variants SET status = 'ACTIVE', published_at = NOW(), published_by = 'qa'"
+            jdbc.update("UPDATE product.variants SET status = 'PUBLISHED', published_at = NOW(), published_by = 'qa'"
                     + " WHERE product_id = ?", product);
             jdbc.update("""
                     INSERT INTO product.media (id, variant_id, url, is_published, published_at, published_by, created_by)
@@ -550,9 +550,7 @@ class CustomizationTemplateIntegrationTest {
                            md5('demo:user:editor')::uuid::text
                     FROM product.variants v WHERE v.sku = ?""", UUID.randomUUID(), variantSku);
             jdbc.update("""
-                    UPDATE product.products SET status = 'PUBLISHED', submitted_by = md5('demo:user:editor')::uuid,
-                           submitted_at = NOW(), approved_by = md5('demo:user:approver')::uuid, approved_at = NOW(),
-                           published_at = NOW()
+                    UPDATE product.products SET status = 'PUBLISHED', published_at = NOW()
                     WHERE id = ?""", product);
         });
         projection.project(product);

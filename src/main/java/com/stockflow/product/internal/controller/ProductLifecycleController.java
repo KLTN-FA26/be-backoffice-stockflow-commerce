@@ -2,14 +2,10 @@ package com.stockflow.product.internal.controller;
 
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.security.Action;
-import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.internal.controller.dto.DiscontinueProductRequest;
 import com.stockflow.product.internal.controller.dto.ProductDiscontinuationResponse;
-import com.stockflow.product.internal.controller.dto.ProductResponse;
-import com.stockflow.product.internal.controller.dto.ResumeProductRequest;
-import com.stockflow.product.internal.controller.dto.SuspendProductRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -22,26 +18,18 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
 
 /**
- * A product's end of life (SCRUM-461): suspend (→ {@code INACTIVE}), resume (→ {@code APPROVED}) and discontinue
- * (→ {@code DISCONTINUED}, terminal). Same URLs as before, under {@code /api/v1/products}.
+ * A product's end of life (SCRUM-461): discontinue (→ {@code DISCONTINUED}, terminal), from DRAFT, PUBLISHED or
+ * UNPUBLISHED. Same URL as before, under {@code /api/v1/products}.
  *
- * <p><b>Who.</b> kltn-docs 01 §5.1: {@code Active → Inactive}, {@code Inactive → Active} and {@code Discontinued} are
- * the System Admin's. These handlers used {@code product-products:APPROVE}, which the Sales Manager holds to
- * approve and publish; they now have a resource of their own, {@code product-lifecycle:APPROVE}, granted to
- * SYSTEM_ADMIN only (V20261019000700). APPROVE because it is the sensitive, sign-off class of action: an
- * administrator ticks it explicitly, never through "select all". Approving, rejecting, publishing and
- * unpublishing keep {@code product-products:APPROVE}.</p>
+ * <p><b>Who.</b> kltn-docs 01 §5 (chốt lại 2026-12-04, vòng đời mới): every transition of a product - publishing,
+ * unpublishing, discontinuing - is the Sales Manager's and the System Admin's. It is {@code product-products:APPROVE},
+ * the sign-off class of action that publishing holds too; the resource {@code product-lifecycle} that kept
+ * discontinuing for the System Admin alone was retired by V20270316000100, and suspension and resumption went with
+ * the {@code INACTIVE} status (unpublishing replaces them, {@code CatalogManagementController}).</p>
  */
 @RestController
 @RequestMapping("/api/v1/products")
 @Tag(name = "Products", description = "Product master data")
-@PermissionResource(
-        code = ProductResources.LIFECYCLE,
-        group = "Product",
-        label = "Product lifecycle (suspend, resume, discontinue)",
-        route = "/admin/products",
-        apiPath = "/api/v1/products",
-        actions = {Action.APPROVE})
 class ProductLifecycleController {
 
     private final ProductService productService;
@@ -58,29 +46,12 @@ class ProductLifecycleController {
      * carries the reason (mandatory) and the version the screen read.
      */
     @PostMapping("/{productId}/discontinuation")
-    @Operation(summary = "Discontinue an approved, published or suspended product, with a reason; "
+    @Operation(summary = "Discontinue a draft, published or unpublished product, with a reason; "
             + "open production orders and orders are reported as warnings, never refused")
-    @RequiresPermission(resource = ProductResources.LIFECYCLE, action = Action.APPROVE)
+    @RequiresPermission(resource = ProductResources.PRODUCTS, action = Action.APPROVE)
     public ApiResponse<ProductDiscontinuationResponse> discontinue(@PathVariable UUID productId,
                                                                    @Valid @RequestBody DiscontinueProductRequest request) {
         return ApiResponse.ok(responses.toResponse(
                 productService.discontinue(productId, request.reason(), request.version())));
-    }
-
-    @PostMapping("/{productId}/suspension")
-    @Operation(summary = "Suspend an approved or published product (INACTIVE): hidden, no new quote or order lines")
-    @RequiresPermission(resource = ProductResources.LIFECYCLE, action = Action.APPROVE)
-    public ApiResponse<ProductResponse> suspend(@PathVariable UUID productId,
-                                                @Valid @RequestBody SuspendProductRequest request) {
-        return ApiResponse.ok(responses.toResponse(
-                productService.suspend(productId, request.reason(), request.version())));
-    }
-
-    @PostMapping("/{productId}/resumption")
-    @Operation(summary = "Resume a suspended product: back to APPROVED; publish it again to show it")
-    @RequiresPermission(resource = ProductResources.LIFECYCLE, action = Action.APPROVE)
-    public ApiResponse<ProductResponse> resume(@PathVariable UUID productId,
-                                               @Valid @RequestBody ResumeProductRequest request) {
-        return ApiResponse.ok(responses.toResponse(productService.resume(productId, request.version())));
     }
 }

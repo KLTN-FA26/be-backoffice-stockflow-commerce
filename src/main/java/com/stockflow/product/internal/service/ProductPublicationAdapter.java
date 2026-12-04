@@ -34,6 +34,7 @@ class ProductPublicationAdapter implements ProductPublication {
     private final ProductImageService productImageFiles;
     private final ProductAttributeService attributes;
     private final ProductVariantService variants;
+    private final ProductServiceImpl lifecycle;
 
     ProductPublicationAdapter(
             ProductCommerceRepository products,
@@ -42,7 +43,9 @@ class ProductPublicationAdapter implements ProductPublication {
             ProductImageRepository productImages,
             ProductImageService productImageFiles,
             ProductAttributeService attributes,
-            ProductVariantService variants) {
+            ProductVariantService variants,
+            ProductServiceImpl lifecycle) {
+        this.lifecycle = lifecycle;
         this.attributes = attributes;
         this.variants = variants;
         this.products = products;
@@ -84,7 +87,7 @@ class ProductPublicationAdapter implements ProductPublication {
     }
 
     /**
-     * One query for the published products among {@code ids}, one for their own images, one for their ACTIVE
+     * One query for the published products among {@code ids}, one for their own images, one for their PUBLISHED
      * variants and one for their approved variant images, whatever {@code ids.size()} is: a list page costs the same
      * as a single card. The card shows the product's own image (ADR-0012: the product's face in a grouping), by its
      * largest rendition. A product without one shows its variants' lead image, chosen as the product page leads its
@@ -97,7 +100,7 @@ class ProductPublicationAdapter implements ProductPublication {
         Set<UUID> published = kinds.keySet();
         if (published.isEmpty()) return Map.of();
         Map<UUID, List<PublishedProductCard.Sku>> skus = new HashMap<>();
-        products.activeVariants(published).forEach(v ->
+        products.publishedVariants(published).forEach(v ->
                 skus.computeIfAbsent(v.productId(), k -> new java.util.ArrayList<>())
                         .add(new PublishedProductCard.Sku(v.sku(), v.name())));
         Map<UUID, String> own = productImages.leadRenditionKeys(published);
@@ -160,7 +163,7 @@ class ProductPublicationAdapter implements ProductPublication {
         var described = attributes.get(id);
         Map<UUID, String> axisNames = new HashMap<>();
         described.axes().forEach(a -> axisNames.put(a.attributeId(), a.name()));
-        var active = variants.active(id);
+        var active = variants.published(id);
         // Each variant's own values, two statements for every variant (kltn-docs 13 chốt lại 2026-12-04).
         var values = attributes.variantValues(id, ProductStatus.PUBLISHED,
                 active.stream().map(v -> v.id()).toList());
@@ -184,26 +187,22 @@ class ProductPublicationAdapter implements ProductPublication {
         return !d.values().isEmpty() || d.text() != null || d.number() != null || d.bool() != null;
     }
 
-    public void publish(UUID id) {
-        var p = lock(id);
-        if (p.status() != ProductStatus.APPROVED && p.status() != ProductStatus.PUBLISHED)
-            throw new BusinessException(ErrorCode.PRODUCT_NOT_APPROVED);
-        if (p.categoryId() == null)
-            throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED);
-        // 13 Q13 (chốt lại 2026-12-04): a product may go up before any variant is marked. The gallery is the marked
-        // variants' images, each marked one has its own (publishVariant), so it is asked only once one is marked.
-        if (!p.skus().isEmpty() && approvedMedia(List.of(id)).isEmpty())
-            throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED);
-        // The product's own image has no approval of its own: it goes public with the product (ADR-0012).
+    /**
+     * kltn-docs 01 §4.5 step 1, §4.9 step 2 (chốt lại 2026-12-04, vòng đời mới): the product's own move and its
+     * variants' are {@link ProductServiceImpl#publish}'s. Its own image has no approval of its own: it goes public with
+     * the product (ADR-0012). No gallery is asked for: a product may go up before any variant does (13 Q13), and
+     * every variant that comes back with it has an image of its own.
+     */
+    @Override
+    public List<UUID> publish(UUID id) {
+        List<UUID> left = lifecycle.publish(id, actor());
         productImageFiles.publishFor(id);
-        if (p.status() != ProductStatus.PUBLISHED) products.publication(id, true, actor());
+        return left;
     }
 
-    public void unpublish(UUID id) {
-        var p = lock(id);
-        if (p.status() == ProductStatus.APPROVED) return;
-        if (p.status() != ProductStatus.PUBLISHED) throw new BusinessException(ErrorCode.CONFLICT);
-        products.publication(id, false, actor());
+    @Override
+    public void unpublish(UUID id, String reason) {
+        lifecycle.unpublish(id, reason);
     }
 
     @Override
@@ -231,19 +230,10 @@ class ProductPublicationAdapter implements ProductPublication {
                 variants.editCommerce(productId, variantId, version, slug, seoTitle, seoDescription));
     }
 
-    /** Checklist of kltn-docs 13 BR-19: the product locked first, then a published image of the variant's own. */
+    /** The checklist of kltn-docs 01 BR-05 / 13 BR-19 is {@link ProductVariantService#publishVariant}'s. */
     @Override
     public com.stockflow.product.api.VariantCommerce publishVariant(UUID productId, UUID variantId) {
         var product = lock(productId);
-        // 13 BR-19 (chốt lại 2026-12-04): the product goes up first - said before what the variant itself lacks.
-        if (product.status() != ProductStatus.PUBLISHED)
-            throw new BusinessException(ErrorCode.PRODUCT_NOT_PUBLISHED);
-        boolean ownImage = products.hasPublishedImage(variantId);
-        if (!ownImage && variants.commerceOf(productId, variantId).getStatus()
-                == com.stockflow.product.internal.domain.VariantStatus.ACTIVE) {
-            throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED,
-                    "The variant needs a published image of its own to go on the storefront");
-        }
         return commerce(product.status(), variants.publishVariant(productId, variantId, actor()));
     }
 
@@ -256,9 +246,10 @@ class ProductPublicationAdapter implements ProductPublication {
     private static com.stockflow.product.api.VariantCommerce commerce(
             ProductStatus productStatus, com.stockflow.product.internal.entity.VariantJpaEntity v) {
         return new com.stockflow.product.api.VariantCommerce(v.getProductId(), v.getId(), v.getSku(), v.getName(),
-                v.getStatus().name(), productStatus, v.getSlug(), v.getSeoTitle(), v.getSeoDescription(),
+                v.getStatus().name(), v.getUnpublishedCause() == null ? null : v.getUnpublishedCause().name(),
+                productStatus, v.getSlug(), v.getSeoTitle(), v.getSeoDescription(),
                 v.getPublishedAt(), v.getPublishedBy(),
-                // The trigger stamps first_published_at in the database; a variant just marked has not been re-read.
+                // The trigger stamps first_published_at in the database; a variant just published has not been re-read.
                 v.getFirstPublishedAt() != null ? v.getFirstPublishedAt() : v.getPublishedAt(), v.getVersion());
     }
 

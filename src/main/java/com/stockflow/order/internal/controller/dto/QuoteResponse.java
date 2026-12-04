@@ -143,8 +143,8 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
      * @param moq              where the lowest tier starts, in the line's measure
      * @param proposedUnitPrice VND per piece at the proposed cartons
      * @param purchasability   whether the SKU may go on a new quote or order now ({@code PURCHASABLE},
-     *                         {@code PRODUCT_INACTIVE}, {@code PRODUCT_DISCONTINUED}, {@code PRODUCT_NOT_APPROVED},
-     *                         {@code VARIANT_NOT_ACTIVE}): an accepted quote may be cancelled only when a line is not
+     *                         {@code PRODUCT_NOT_PUBLISHED}, {@code PRODUCT_DISCONTINUED}, {@code VARIANT_NOT_PUBLISHED},
+     *                         {@code SKU_NOT_ACTIVE}; kltn-docs 01 §5, chốt lại 2026-12-04): an accepted quote may be cancelled only when a line is not
      *                         {@code PURCHASABLE}; null on a legacy line
      * @param designName       R5-3: the name of the design the customer's SKU was made to; null when it has none
      * @param previewUrl       R5-3: a short-lived link showing the design's preview; null when there is none

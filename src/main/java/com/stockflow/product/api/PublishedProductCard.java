@@ -9,7 +9,7 @@ import java.util.List;
  * @param primaryImageUrl the product's own image (ADR-0012), else the same public URL kind the gallery
  *                        returns for its variants' lead image: the primary published one, else the first;
  *                        null when it has neither
- * @param skus            the product's ACTIVE variants, in display order (the ones the detail page sells)
+ * @param skus            the product's PUBLISHED variants, in display order (the ones the detail page sells)
  * @param kind            always CUSTOMIZABLE since 5-9 (kltn-docs 01 BR-19): printed to the customer's design
  */
 public record PublishedProductCard(String primaryImageUrl, List<Sku> skus, ProductKind kind) {

@@ -45,6 +45,8 @@ import static org.mockito.Mockito.when;
 class VariantListingIntegrationTest {
 
     @Autowired ProductService products;
+    @Autowired com.stockflow.product.api.ProductPublication publication;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
     @Autowired ProductVariantService variants;
     @Autowired ProductTaxonomyService taxonomy;
     @Autowired VariantListingService listing;
@@ -121,10 +123,12 @@ class VariantListingIntegrationTest {
         assertThat(list(new VariantSearch(null, null, null, null, cups, brand, null)))
                 .extracting(VariantRow::sku).containsExactly("LG-" + suffix, "LG-" + suffix + "-16");
 
-        UUID approver = tx.execute(s -> ReferenceRows.user(entityManager));
-        products.submit(box.productId(), users.current().orElseThrow().userId());
-        products.approve(box.productId(), approver);
-        assertThat(list(new VariantSearch(null, null, null, List.of(VariantStatus.ACTIVE), null, brand, null)))
+        // The box published and its variant with it (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới); the
+        // variant is published directly, its image beside the point here.
+        publication.publish(box.productId());
+        tx.executeWithoutResult(s -> jdbc.update("update product.variants set status = 'PUBLISHED', "
+                + "published_at = now(), published_by = 'qa' where product_id = ?", box.productId()));
+        assertThat(list(new VariantSearch(null, null, null, List.of(VariantStatus.PUBLISHED), null, brand, null)))
                 .extracting(VariantRow::sku).containsExactly("HG-" + suffix);
         assertThat(list(new VariantSearch(null, null, null, List.of(), null, brand, null))).isEmpty();
     }

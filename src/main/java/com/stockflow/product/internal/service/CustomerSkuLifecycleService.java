@@ -58,18 +58,18 @@ public class CustomerSkuLifecycleService {
         this.clock = clock;
     }
 
-    /** BLOCKED back to ACTIVE, while its product is on sale and its source variant ACTIVE. */
+    /** BLOCKED back to ACTIVE, while its product and its source variant are both PUBLISHED (kltn-docs 01 §5.2). */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "customer-sku", resourceId = "#id")
     public CustomerSku activate(UUID id) {
         CustomerSkuJpaEntity sku = lock(id);
         ProductJpaEntity product = products.findById(sku.getProductId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
-        boolean onSale = product.getStatus() == ProductStatus.APPROVED || product.getStatus() == ProductStatus.PUBLISHED;
+        boolean onSale = product.getStatus() == ProductStatus.PUBLISHED;
         boolean sourceActive = variants.findById(sku.getVariantId())
-                .map(v -> v.getStatus() == VariantStatus.ACTIVE).orElse(false);
+                .map(v -> v.getStatus() == VariantStatus.PUBLISHED).orElse(false);
         if (!onSale || !sourceActive) {
             throw new BusinessException(ErrorCode.INVALID_CUSTOMER_SKU_TRANSITION,
-                    "Customer SKU %s goes on sale only while its product is on sale and its variant is active"
+                    "Customer SKU %s goes on sale only while its product and its variant are published"
                             .formatted(sku.getSku()));
         }
         return move(sku, CustomerSkuStatus.ACTIVE);

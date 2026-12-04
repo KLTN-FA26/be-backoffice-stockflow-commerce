@@ -353,9 +353,9 @@ final class GoldenFixtures {
                             'Cốc giấy kraft hai lớp, in logo theo thiết kế của khách')""", product);
             jdbc.update("insert into product.product_categories(id,product_id,category_id,is_primary)"
                     + " values (?,?,md5('demo:wf02:category:LY_GIAY')::uuid,true)", UUID.randomUUID(), product);
-            // Marked for the storefront (kltn-docs 13 BR-19): only a marked variant is shown.
+            // PUBLISHED (kltn-docs 13 BR-19, 01 §5): only a published variant is shown; checked with its product at commit.
             jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,"
-                    + "published_at,published_by) values (?,?,'EVAL-KRAFT-12OZ','Cốc kraft 12oz','ACTIVE','',now(),'qa')",
+                    + "published_at,published_by) values (?,?,'EVAL-KRAFT-12OZ','Cốc kraft 12oz','PUBLISHED','',now(),'qa')",
                     variant, product);
             jdbc.update("""
                     insert into product.media(id,variant_id,url,is_published,published_at,published_by,created_by)
@@ -363,9 +363,7 @@ final class GoldenFixtures {
                         md5('demo:user:approver')::uuid,md5('demo:user:editor')::uuid::text)""",
                     UUID.randomUUID(), variant);
             jdbc.update("""
-                    update product.products set status='PUBLISHED',submitted_by=md5('demo:user:editor')::uuid,
-                    submitted_at=now(),approved_by=md5('demo:user:approver')::uuid,approved_at=now(),
-                    published_at=now()
+                    update product.products set status='PUBLISHED', published_at=now()
                     where id=?""", product);
         });
         context.getBean(CatalogProjectionService.class).project(product);

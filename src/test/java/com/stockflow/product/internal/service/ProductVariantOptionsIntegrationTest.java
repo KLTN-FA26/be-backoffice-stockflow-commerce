@@ -245,9 +245,8 @@ class ProductVariantOptionsIntegrationTest {
     @Test
     void aDefaultThatLeftDraftKeepsDefaultAndEveryCombinationIsARow() {
         UUID product = productWithAxes();
-        products.submit(product, user);
-        products.approve(product, ReferenceRows.user(entityManager));
-        assertThat(defaultOf(product).status()).isEqualTo(VariantStatus.ACTIVE);
+        published(product, defaultOf(product).id());
+        assertThat(defaultOf(product).status()).isEqualTo(VariantStatus.PUBLISHED);
 
         Generated generated = variants.generate(product, null);
 
@@ -348,13 +347,26 @@ class ProductVariantOptionsIntegrationTest {
         assertThat(errorOf(() -> variants.update(product, moved.id(),
                 new NewVariant(null, null, List.of(cap12, clear), null)))).isEqualTo(ErrorCode.VARIANT_SKU_ALREADY_EXISTS);
 
-        UUID approver = ReferenceRows.user(entityManager);
-        products.submit(product, user);
-        products.approve(product, approver);
-        VariantView active = variants.get(product, moved.id());
-        assertThat(active.status()).isEqualTo(VariantStatus.ACTIVE);
+        published(product, moved.id());
+        VariantView live = variants.get(product, moved.id());
+        assertThat(live.status()).isEqualTo(VariantStatus.PUBLISHED);
         assertThat(errorOf(() -> variants.update(product, moved.id(),
                 new NewVariant(null, null, List.of(cap16, clear), null)))).isEqualTo(ErrorCode.INVALID_VARIANT_TRANSITION);
+    }
+
+    /**
+     * The product and the given variants PUBLISHED, written directly: what a variant's options may still do depends on
+     * whether it ever left DRAFT (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới), not on how it was published. The
+     * test's transaction is rolled back, so the deferred {@code tg_variants_published_product} never fires either way.
+     */
+    private void published(UUID product, UUID... variantIds) {
+        entityManager.flush();
+        jdbc.update("update product.products set status = 'PUBLISHED', published_at = now() where id = ?", product);
+        for (UUID variant : variantIds) {
+            jdbc.update("update product.variants set status = 'PUBLISHED', published_at = now(), published_by = 'qa' "
+                    + "where id = ?", variant);
+        }
+        entityManager.clear();
     }
 
     @Test

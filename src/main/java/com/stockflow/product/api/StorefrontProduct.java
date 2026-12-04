@@ -13,7 +13,7 @@ import java.util.UUID;
  * @param descriptionHtml the product's description: HTML the server cleaned to its allow-list; null when none
  * @param brand           null when the product has none
  * @param category        the primary category; null when none
- * @param variants        the ACTIVE variants, in display order
+ * @param variants        the PUBLISHED variants, in display order
  */
 public record StorefrontProduct(UUID productId, String descriptionHtml, Brand brand, Category category,
                                 List<Variant> variants) {
@@ -40,7 +40,7 @@ public record StorefrontProduct(UUID productId, String descriptionHtml, Brand br
     }
 
     /**
-     * One ACTIVE variant (quy cách).
+     * One PUBLISHED variant (quy cách).
      *
      * @param descriptionHtml the variant's own description, else the product's: what the page shows for it
      * @param ownDescription  whether {@code descriptionHtml} is the variant's own

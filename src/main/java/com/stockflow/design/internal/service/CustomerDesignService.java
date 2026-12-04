@@ -282,7 +282,10 @@ public class CustomerDesignService {
      * A revision of an approved customer design (§4.7): a new draft of the same customer, product, variant and
      * template, with the approved layout and the same images (same ids, same stored files), naming the approved
      * snapshot as its source. Counted against the draft limit, and refused when the variant or its template can no
-     * longer be designed on (BR-02) - the copied layout is drawn on that template and nothing else.
+     * longer be designed on (BR-02) - the copied layout is drawn on that template and nothing else. An UNPUBLISHED
+     * product or variant does not refuse it (12 BR-02, owner 2026-12-04, {@link PrintConfigs#revisable}): the
+     * customer may revise what was approved, and only submitting the revision waits for the product to be published
+     * again.
      *
      * <p>The layout is the approved design's own: once approved it cannot change (BR-08), so it is what was approved.
      * </p>
@@ -307,10 +310,10 @@ public class CustomerDesignService {
         if (!customer.customerId().equals(source.getCustomerId())) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
-        requireDesignable(source.getProductId());
-        PrintConfig template = printConfigs.activeOfProduct(source.getProductId()).stream()
-                .filter(t -> t.templateId().equals(source.getTemplateId()))
-                .findFirst()
+        // Not requireDesignable: an UNPUBLISHED product or variant still takes a revision (12 BR-02, owner 2026-12-04);
+        // submitting it is what the unpublication stops (DesignSubmissionService, PrintConfigs.designable).
+        PrintConfig template = printConfigs.revisable(source.getTemplateId())
+                .filter(t -> t.productId().equals(source.getProductId()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND,
                         "The variant or its template can no longer be designed on; start a new design"));
         DesignProjectJpaEntity project = projects.lockForCopy(sourceId, projectId, actor, customer.customerId());
@@ -483,10 +486,14 @@ public class CustomerDesignService {
         return customer;
     }
 
-    /** An approved or published CUSTOMIZABLE product (BR-02); one in any other state does not exist to a customer. */
+    /**
+     * A PUBLISHED CUSTOMIZABLE product (BR-02; kltn-docs 01 §5, chốt lại 2026-12-04: an UNPUBLISHED product takes no new
+     * design); one in any other state does not exist to a customer. Its variant must be PUBLISHED too, which the
+     * template lookup ({@code PrintConfigs.activeOfProduct}) already asks.
+     */
     private void requireDesignable(UUID productId) {
         ProductSummary product = products.findById(productId)
-                .filter(p -> p.status() == ProductStatus.APPROVED || p.status() == ProductStatus.PUBLISHED)
+                .filter(p -> p.status() == ProductStatus.PUBLISHED)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
         if (product.kind() != ProductKind.CUSTOMIZABLE) {
             throw new BusinessException(ErrorCode.PRODUCT_NOT_CUSTOMIZABLE);

@@ -58,10 +58,8 @@ class ProductTaxClassIntegrationTest {
     @BeforeEach
     void aPublishedProductWithoutAClass() {
         user = tx.execute(s -> ReferenceRows.user(entityManager));
-        UUID approver = tx.execute(s -> ReferenceRows.user(entityManager));
         String suffix = UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
-        ProductSummary approved = ProductFixtures.approved(products, ProductFixtures.taxonomy(taxonomy, suffix),
-                suffix, user, approver);
+        ProductSummary approved = ProductFixtures.draft(products, ProductFixtures.taxonomy(taxonomy, suffix), suffix);
         // As the demo seeds LY-TRE-DEMO: published, its class never set (a row from before Q-21 required one). Written
         // with triggers off for this transaction only: tg_products_tax_class_kept refuses to clear a class, and such a
         // row is only ever inserted without one.

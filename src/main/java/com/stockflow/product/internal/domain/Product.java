@@ -5,7 +5,6 @@ import com.stockflow.common.domain.AggregateRoot;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.contracts.CatalogListingChanged;
-import com.stockflow.contracts.ProductApproved;
 import com.stockflow.contracts.ProductDiscontinued;
 import com.stockflow.product.api.ProductKind;
 import com.stockflow.product.api.ProductStatus;
@@ -21,14 +20,15 @@ import java.util.regex.Pattern;
 /**
  * <b>Aggregate root of the product module: one product master row</b> ({@code product.products}).
  *
- * <p>SCRUM-56 (WBS 3.1.1.2) landed the master-data fields; SCRUM-57 (WBS 3.1.1.3) adds the
- * approval workflow on top: {@code submit()}/{@code approve()}/{@code reject()}. SCRUM-85
- * (WBS 3.1.8.1) adds {@code discontinue()}, the terminal edge, and SCRUM-461 adds the reason it
- * needs, {@code suspend()}/{@code resume()} (kltn-docs 01 §5.1 "Inactive"), the brand a submission
- * needs, and the version check an edit quotes — all following {@link ProductStatus#canTransitionTo}'s
- * table. {@link #updateDetails} guards on {@code DRAFT}. SCRUM-87 requires the tax class of every new or
- * edited draft, and of every submission. The product is described in Vietnamese only: the English name and
- * description it once carried were dropped (owner decision 2026-11-27, V20270106000200).</p>
+ * <p>SCRUM-56 (WBS 3.1.1.2) landed the master-data fields. The lifecycle is kltn-docs 01 §5.1 as decided again on
+ * 2026-12-04 (vòng đời mới): {@link #publish} (DRAFT or UNPUBLISHED to PUBLISHED), {@link #unpublish} (PUBLISHED to
+ * UNPUBLISHED, with a reason) and {@link #discontinue} (the terminal edge, with a reason), all following
+ * {@link ProductStatus#canTransitionTo}'s table. There is no submission, approval, rejection, suspension or resumption
+ * any more, and so no four-eyes on a product: the Sales Manager or the System Admin publishes a draft directly, and
+ * what submitting used to check is checked when publishing (01 BR-05). {@link #updateDetails} guards on
+ * {@code DRAFT} (BR-13). SCRUM-87 requires the tax class of every new or edited draft. The product is described in
+ * Vietnamese only: the English name and description it once carried were dropped (owner decision 2026-11-27,
+ * V20270106000200), so 01 BR-05's "English name" has nothing left to check.</p>
  *
  * <p>What is deliberately <b>not</b> on the product (the PIM model, docs 01): logistics — weight,
  * dimensions, package — belong to the inventory item of each SKU (BR-08), and the gallery
@@ -36,14 +36,13 @@ import java.util.regex.Pattern;
  * is kept on its row by {@code ProductImageService}, outside this aggregate and its version. The product's selling SKUs are its variants, created with the
  * product: one default variant whose SKU is the product code, or, for a product created with variant
  * axes, every combination of its options, SKUs by the code rule and the first one the default.
- * Publication (status
- * {@code PUBLISHED}) is decided by the catalog through {@code ProductPublication}, never here.</p>
+ * What publishing or unpublishing does to the variants (01 §4.9: they follow the product off the storefront and come
+ * back with it) is {@code ProductVariantService}'s, in the same transaction.</p>
  *
  * <p>No Spring, no JPA, no annotations — {@code ArchitectureTest.domainDoesNotDependOnFrameworks}
  * enforces it. {@code code} is immutable once created, as the {@code tg_products_immutable} trigger
- * states again. Transition guards throw {@link InvalidProductStatusTransitionException}/
- * {@link SelfApprovalNotAllowedException} (dedicated {@code BusinessException}s), never
- * {@code IllegalStateException}.</p>
+ * states again. Transition guards throw {@link InvalidProductStatusTransitionException} (a dedicated
+ * {@code BusinessException}), never {@code IllegalStateException}.</p>
  */
 public final class Product extends AggregateRoot {
 
@@ -51,7 +50,7 @@ public final class Product extends AggregateRoot {
      *  product without axes needs, and the stem of the rule-built SKUs of one with axes. */
     public static final Pattern CODE = Pattern.compile("[A-Z0-9][A-Z0-9_-]{0,49}");
 
-    /** {@code product.products.discontinue_reason} / {@code suspend_reason}: the longest reason stored. */
+    /** {@code product.products.discontinue_reason} / {@code unpublish_reason}: the longest reason stored. */
     public static final int MAX_REASON_LENGTH = 500;
 
     private final ProductId id;
@@ -67,23 +66,16 @@ public final class Product extends AggregateRoot {
     private ProductStatus status;
     private final long version;
 
-    private UUID submittedBy;
-    private Instant submittedAt;
-    private UUID approvedBy;
-    private Instant approvedAt;
-    private boolean selfApproved;
-    private String rejectionReason;
+    private Instant publishedAt;
     private Instant discontinuedAt;
     private String discontinueReason;
-    private Instant suspendedAt;
-    private String suspendReason;
+    private Instant unpublishedAt;
+    private String unpublishReason;
 
     public Product(ProductId id, String code, String name, UUID brandId, UUID categoryId,
                    String shortDescription, String description, TaxClass taxClass,
-                   ProductKind kind, ProductStatus status, long version,
-                   UUID submittedBy, Instant submittedAt, UUID approvedBy, Instant approvedAt,
-                   boolean selfApproved, String rejectionReason, Instant discontinuedAt, String discontinueReason,
-                   Instant suspendedAt, String suspendReason) {
+                   ProductKind kind, ProductStatus status, long version, Instant publishedAt,
+                   Instant discontinuedAt, String discontinueReason, Instant unpublishedAt, String unpublishReason) {
         this.id = Objects.requireNonNull(id, "id");
         this.code = requireCode(code);
         this.name = requireNonBlank(name, "name");
@@ -95,16 +87,11 @@ public final class Product extends AggregateRoot {
         this.kind = requireCustomizable(kind);
         this.status = Objects.requireNonNull(status, "status");
         this.version = version;
-        this.submittedBy = submittedBy;
-        this.submittedAt = submittedAt;
-        this.approvedBy = approvedBy;
-        this.approvedAt = approvedAt;
-        this.selfApproved = selfApproved;
-        this.rejectionReason = rejectionReason;
+        this.publishedAt = publishedAt;
         this.discontinuedAt = discontinuedAt;
         this.discontinueReason = discontinueReason;
-        this.suspendedAt = suspendedAt;
-        this.suspendReason = suspendReason;
+        this.unpublishedAt = unpublishedAt;
+        this.unpublishReason = unpublishReason;
     }
 
     /**
@@ -117,17 +104,17 @@ public final class Product extends AggregateRoot {
         return new Product(ProductId.newId(), code, name, brandId, categoryId,
                 shortDescription, description, requireTaxClass(taxClass), ProductKind.CUSTOMIZABLE,
                 ProductStatus.DRAFT,
-                0L, null, null, null, null, false, null, null, null, null, null);
+                0L, null, null, null, null, null);
     }
 
     /**
      * Replace every editable field. {@code code} is not a parameter: it is fixed at creation. Returns the
      * names of the fields whose value changed, for the product's history.
      *
-     * <p>{@code DRAFT}-only: no business rule defines what an edit means once a product is
-     * {@code PENDING_APPROVAL} or {@code APPROVED} — refusing outright is the honest choice until
-     * product/PM decide whether an edit should reset the workflow or is allowed to pass through.
-     * The selling content (slug, SEO) is edited through the catalog and is not affected.</p>
+     * <p>{@code DRAFT}-only (kltn-docs 01 BR-13, §4.6 step 1): the name, tax class, category and brand are what
+     * quotes, invoices and the storefront already show once the product is published; a wrong one is corrected by a
+     * new product and the old one discontinued (01 edge cases). The variants' selling content (slug, SEO) is edited
+     * through the catalog and is not affected.</p>
      */
     public List<String> updateDetails(String name, UUID brandId, UUID categoryId,
                                       String shortDescription, String description, TaxClass taxClass) {
@@ -154,7 +141,7 @@ public final class Product extends AggregateRoot {
      * WF-05 D-8 (decided 24/11; Q-21, HĐ-7): the product's VAT group set or changed on its own, in any status. The
      * class is a fiscal fact about the goods, not part of what is sold: a published product whose class was never set
      * is invoiced at the highest rate and held back from the automatic issuing (TAX_CLASS_UNKNOWN), and the only edit
-     * that set a class ({@link #updateDetails}) is for a DRAFT - the accountant was told to assign a class nobody could.
+     * that sets a class ({@link #updateDetails}) is for a DRAFT - the accountant was told to assign a class nobody could.
      * So it is its own action, with its own permission and history, and it moves no workflow status. It affects what
      * is drawn up from now on (quotes, invoice drafts); a draft drawn up before is caught by the recheck before it is
      * issued. Never cleared: an unknown class is what this fixes.
@@ -187,88 +174,81 @@ public final class Product extends AggregateRoot {
     }
 
     /**
-     * Submit for approval. BR-PRD-001's fuller precondition (UoM, dimensions) is about the SKUs'
-     * inventory items now, not the product; what the product itself must have is a category and,
-     * since a product is identified by name, code, category and brand (kltn-docs 01 §3), a brand —
-     * {@code ck_products_brand_on_submit} says it again. A DRAFT may be saved without one. The product
-     * always has at least one variant — it is created with its default one.
-     *
-     * <p>The tax class (SCRUM-87) is required by {@link #draft} and {@link #updateDetails}, so only a row
-     * written some other way — the legacy bridge, carried rows — reaches this point without one; it is
-     * refused with a field error, after the category and brand refusals. The database's statement of the same rule,
-     * {@code ck_products_details_on_submit}, is requested in
-     * {@code docs/business-design/db-design/SCRUM-73-schema-change-request.md}.</p>
+     * DRAFT or UNPUBLISHED to PUBLISHED (kltn-docs 01 §4.5 step 1, §4.9 step 2, BR-05, chốt lại 2026-12-04, vòng đời
+     * mới). What submitting for approval used to require is required here, in the order the docs check it: a
+     * category, then a brand (a product is identified by name, code, category and brand, 01 §3), then a tax class
+     * (SCRUM-87; a draft always has one since then, but a row written another way may not). Each refusal names its
+     * field. No published variant is required, and none is published by this: the variants that come back are the
+     * ones the product took off with it, which {@code ProductVariantService} decides. Publishing a published product
+     * changes nothing and answers false, so a retried request does not fail.
      *
      * <p><b>The category rule is stated once, here.</b> The category lives in
      * {@code product.product_categories}, which a {@code CHECK} cannot see; the only database statement
      * would be a trigger whose body names that table and {@code is_primary} as text, so a later rename
-     * would pass its migration and then fail every submission at runtime. Only this aggregate writes
-     * the primary category, and only while DRAFT, so the trigger would guard a path nothing takes.</p>
+     * would pass its migration and then fail every publication at runtime. Only this aggregate writes
+     * the primary category, and only while DRAFT, so the trigger would guard a path nothing takes. The brand and the
+     * tax class are on the row but are not stated again as a {@code CHECK} either: a published product may have
+     * neither (the demo seed's were approved before a brand was asked for, and WF-05 D-8 met published products with
+     * no tax class), and {@code fk_products_brand} sets the brand to null when a brand row goes. They are asked only
+     * at the moment of publishing, which is what 01 BR-05 says.</p>
+     *
+     * @return whether the product moved (false when it was already PUBLISHED)
      */
-    public void submit(UUID submittedBy, Instant now) {
-        requireCanTransitionTo(ProductStatus.PENDING_APPROVAL);
+    public boolean publish(Instant now) {
+        if (status == ProductStatus.PUBLISHED) {
+            return false;
+        }
+        requireCanTransitionTo(ProductStatus.PUBLISHED);
         if (categoryId == null) {
-            throw new InvalidProductStatusTransitionException(id,
-                    "cannot be submitted for approval: a category is required (BR-PRD-001, minimal subset)");
+            String message = "A category is required before publishing";
+            throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED, message,
+                    List.of(new FieldError("categoryId", message, ErrorCode.PRODUCT_CATEGORY_REQUIRED.name())));
         }
         if (brandId == null) {
-            String message = "A brand is required before submitting for approval";
+            String message = "A brand is required before publishing";
             throw new BusinessException(ErrorCode.PRODUCT_BRAND_REQUIRED, message,
                     List.of(new FieldError("brandId", message, ErrorCode.PRODUCT_BRAND_REQUIRED.name())));
         }
-        requireDetails();
-        this.status = ProductStatus.PENDING_APPROVAL;
-        this.submittedBy = Objects.requireNonNull(submittedBy, "submittedBy");
-        this.submittedAt = Objects.requireNonNull(now, "now");
-        this.rejectionReason = null;
-    }
-
-    /**
-     * BR-PRD-003: the approver must not be the person who submitted it, unless {@code mayApproveOwn} - the
-     * approver holds {@code product-lifecycle:APPROVE}, SYSTEM_ADMIN's (owner decision of 02/11). Such an approval
-     * is flagged {@link #selfApproved()}, which is what lets {@code ck_products_approver_not_submitter} stand aside
-     * for exactly that case.
-     *
-     * <p>The tax class is checked again (SCRUM-87): a row that was already waiting for approval before
-     * {@link #submit} required it would otherwise be approved without one, until
-     * {@code ck_products_details_on_submit} is in the database. The approver rejects it back to DRAFT.</p>
-     */
-    public void approve(UUID approverId, boolean mayApproveOwn, Instant now) {
-        requireCanTransitionTo(ProductStatus.APPROVED);
-        Objects.requireNonNull(approverId, "approverId");
-        boolean own = approverId.equals(submittedBy);
-        if (own && !mayApproveOwn) {
-            throw new SelfApprovalNotAllowedException(id, approverId);
+        if (taxClass == null) {
+            String message = "A tax class is required before publishing";
+            throw new BusinessException(ErrorCode.PRODUCT_DETAILS_REQUIRED, message,
+                    List.of(new FieldError("taxClass", message, ErrorCode.PRODUCT_DETAILS_REQUIRED.name())));
         }
-        requireDetails();
-        this.status = ProductStatus.APPROVED;
-        this.approvedBy = approverId;
-        this.approvedAt = Objects.requireNonNull(now, "now");
-        this.selfApproved = own;
-        registerEvent(new ProductEvent.Approved(new ProductApproved(id.value(), approverId, submittedBy)));
-    }
-
-    /** Back to {@code DRAFT}; clears the submission so a resubmit starts clean. */
-    public void reject(UUID approverId, String reason, Instant now) {
-        requireCanTransitionTo(ProductStatus.DRAFT);
-        Objects.requireNonNull(approverId, "approverId");
-        this.status = ProductStatus.DRAFT;
-        this.rejectionReason = reason;
-        this.submittedBy = null;
-        this.submittedAt = null;
+        this.status = ProductStatus.PUBLISHED;
+        this.publishedAt = Objects.requireNonNull(now, "now");
+        this.unpublishedAt = null;
+        this.unpublishReason = null;
+        registerEvent(new ProductEvent.CatalogChanged(new CatalogListingChanged(id.value())));
+        return true;
     }
 
     /**
-     * Terminal (WBS 3.1.8.1). Valid from {@code APPROVED}, {@code PUBLISHED} or {@code INACTIVE} per
-     * {@link ProductStatus#canTransitionTo}. {@code reason} is mandatory (kltn-docs 01 §5.2) and is what
-     * {@code ck_products_discontinue_reason} requires of a discontinued row; {@code discontinuedAt} is
-     * what {@code ck_products_discontinued} requires.
+     * PUBLISHED to UNPUBLISHED, with a reason (kltn-docs 01 §4.9 step 1, BR-14, chốt lại 2026-12-04, vòng đời mới):
+     * off the storefront; no new design, design submission, customer's SKU, quote or order; orders already running go
+     * on. It replaces both the old "unpublish" (back to APPROVED) and the suspension (INACTIVE). When and why are what
+     * {@code ck_products_unpublished} requires of an UNPUBLISHED row; {@code publishedAt} stays, the last time it went
+     * up. Its PUBLISHED variants follow it, in the same transaction ({@code ProductVariantService}).
+     */
+    public void unpublish(String reason, Instant now) {
+        requireCanTransitionTo(ProductStatus.UNPUBLISHED);
+        this.unpublishReason = requireReason(reason);
+        this.status = ProductStatus.UNPUBLISHED;
+        this.unpublishedAt = Objects.requireNonNull(now, "now");
+        registerEvent(new ProductEvent.CatalogChanged(new CatalogListingChanged(id.value())));
+    }
+
+    /**
+     * Terminal (WBS 3.1.8.1). Valid from {@code DRAFT}, {@code PUBLISHED} or {@code UNPUBLISHED} per
+     * {@link ProductStatus#canTransitionTo} (kltn-docs 01 §4.9 step 3, chốt lại 2026-12-04, vòng đời mới).
+     * {@code reason} is mandatory and is what {@code ck_products_discontinue_reason} requires of a discontinued row;
+     * {@code discontinuedAt} is what {@code ck_products_discontinued} requires. An unpublished product keeps when and
+     * why it was unpublished.
      *
      * <p><b>BR-PRD-005 is a warning, not a block</b>: discontinuing leaves the remaining stock and the
-     * orders and production orders already running to be processed (kltn-docs 01 step 12, BR-14).
+     * orders and production orders already running to be processed (kltn-docs 01 §4.9 step 3, BR-14).
      * Which of them still reference the product is read by the application service
      * ({@code SkuReferenceProbe}), which needs other modules; it is shown to the person, never refused.
-     * What a discontinued product cannot do is take new quote or order lines.</p>
+     * What a discontinued product cannot do is take new quote or order lines, or new production orders.</p>
      */
     public void discontinue(String reason, Instant now) {
         requireCanTransitionTo(ProductStatus.DISCONTINUED);
@@ -278,35 +258,7 @@ public final class Product extends AggregateRoot {
         registerEvent(new ProductEvent.Discontinued(new ProductDiscontinued(id.value(), now)));
     }
 
-    /**
-     * Temporarily off sale (kltn-docs 01 §5.1): {@code APPROVED} or {@code PUBLISHED} to {@code INACTIVE}.
-     * {@code publishedAt} stays; the catalog hides a product that is not {@code PUBLISHED}, and is told to
-     * look again. When and why are what {@code ck_products_inactive} requires of an INACTIVE row.
-     */
-    public void suspend(String reason, Instant now) {
-        requireCanTransitionTo(ProductStatus.INACTIVE);
-        this.suspendReason = requireReason(reason);
-        this.status = ProductStatus.INACTIVE;
-        this.suspendedAt = Objects.requireNonNull(now, "now");
-        registerEvent(new ProductEvent.CatalogChanged(new CatalogListingChanged(id.value())));
-    }
-
-    /**
-     * Back on the books: {@code INACTIVE} to {@code APPROVED} (the docs' "Active" is APPROVED in the code).
-     * It returns to the storefront only by being published again, which re-checks the gallery and the price.
-     */
-    public void resume(Instant now) {
-        // Not requireCanTransitionTo(APPROVED): PENDING_APPROVAL and PUBLISHED may move there too (approving,
-        // unpublishing), and neither of those is a resumption.
-        requireStatus(ProductStatus.INACTIVE, "resumed");
-        Objects.requireNonNull(now, "now");
-        this.status = ProductStatus.APPROVED;
-        this.suspendedAt = null;
-        this.suspendReason = null;
-        registerEvent(new ProductEvent.CatalogChanged(new CatalogListingChanged(id.value())));
-    }
-
-    /** Only a product that was never submitted, or was sent back, is deleted (kltn-docs 01 BR-02). */
+    /** Only a product that was never published is deleted (kltn-docs 01 BR-02, §4.9 step 4). */
     public void requireDeletable() {
         if (status != ProductStatus.DRAFT) {
             throw new BusinessException(ErrorCode.PRODUCT_NOT_DELETABLE,
@@ -314,10 +266,11 @@ public final class Product extends AggregateRoot {
         }
     }
 
-    /** Whether the product's media and variants may be changed now: not while it is under review,
-     *  and never once it is discontinued. A suspended product is still maintained. */
+    /** Whether the product's media, variants, attributes and units may be changed now: in every status but
+     *  DISCONTINUED (kltn-docs 01 §4.6 step 2, chốt lại 2026-12-04, vòng đời mới). An unpublished product is still
+     *  maintained. */
     public boolean acceptsChanges() {
-        return status != ProductStatus.PENDING_APPROVAL && status != ProductStatus.DISCONTINUED;
+        return status != ProductStatus.DISCONTINUED;
     }
 
     private void requireCanTransitionTo(ProductStatus target) {
@@ -376,15 +329,6 @@ public final class Product extends AggregateRoot {
         return taxClass;
     }
 
-    /** Refused with a field error when the product still lacks its tax class. */
-    private void requireDetails() {
-        if (taxClass == null) {
-            String message = "A tax class is required before submitting for approval";
-            throw new BusinessException(ErrorCode.PRODUCT_DETAILS_REQUIRED, message,
-                    List.of(new FieldError("taxClass", message, ErrorCode.PRODUCT_DETAILS_REQUIRED.name())));
-        }
-    }
-
     public ProductId id() { return id; }
     public String code() { return code; }
     public String name() { return name; }
@@ -396,14 +340,9 @@ public final class Product extends AggregateRoot {
     public ProductKind kind() { return kind; }
     public ProductStatus status() { return status; }
     public long version() { return version; }
-    public UUID submittedBy() { return submittedBy; }
-    public Instant submittedAt() { return submittedAt; }
-    public UUID approvedBy() { return approvedBy; }
-    public Instant approvedAt() { return approvedAt; }
-    public boolean selfApproved() { return selfApproved; }
-    public String rejectionReason() { return rejectionReason; }
+    public Instant publishedAt() { return publishedAt; }
     public Instant discontinuedAt() { return discontinuedAt; }
     public String discontinueReason() { return discontinueReason; }
-    public Instant suspendedAt() { return suspendedAt; }
-    public String suspendReason() { return suspendReason; }
+    public Instant unpublishedAt() { return unpublishedAt; }
+    public String unpublishReason() { return unpublishReason; }
 }

@@ -4,16 +4,14 @@ import com.stockflow.catalog.internal.domain.Listing;
 import com.stockflow.catalog.internal.repository.ListingRepository;
 import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
-import com.stockflow.common.error.BusinessException;
-import com.stockflow.common.error.ErrorCode;
 import com.stockflow.contracts.CatalogListingChanged;
 import com.stockflow.product.api.ProductPublication;
-import com.stockflow.product.api.ProductStatus;
 
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -39,9 +37,15 @@ public class CatalogCommerceService {
         this.events = events;
     }
 
+    /**
+     * Publishes a DRAFT or UNPUBLISHED product (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới): the product
+     * module checks category, brand and tax class, and on republishing brings back the variants its unpublication took
+     * down. Answers the ids of those that stay UNPUBLISHED because they no longer have a published image of their own
+     * (open question G19), for the back office to list.
+     */
     @Auditable(action = AuditAction.APPROVE, resourceType = "catalog-listing", resourceId = "#id")
-    public void publish(UUID id) {
-        var product = products.lock(id);
+    public List<UUID> publish(UUID id) {
+        products.lock(id);
         // The product has no storefront content of its own any more (kltn-docs 13 chốt lại 2026-12-02, Q2): nobody has to
         // save one before publishing, so the listing's bookkeeping row is made here when it is missing, as the
         // projection's backfill makes it.
@@ -49,27 +53,21 @@ public class CatalogCommerceService {
             listings.save(Listing.fresh(id, products.revision(id)));
             return listings.find(id).orElseThrow();
         });
-        if (product.status() != ProductStatus.APPROVED
-                && product.status() != ProductStatus.PUBLISHED) {
-            throw new BusinessException(ErrorCode.PRODUCT_NOT_APPROVED);
-        }
-        if (product.categoryId() == null) {
-            throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED);
-        }
-        // No marked variant is asked for: publishing and marking come in either order, and the storefront shows nothing
-        // until a variant is marked (kltn-docs 13 chốt lại 2026-12-04, Q13).
+        // No published variant is asked for: the product and its variants are published in either order, and the
+        // storefront shows nothing until a variant is PUBLISHED (kltn-docs 01 §5, 13 BR-19, chốt lại 2026-12-04).
         // No price is asked for: a variant has none, so publishing has no price condition (kltn-docs 13 §4.1 step 2).
-        products.publish(
-                id); // Same transaction; product checks the category, and the gallery once a variant is marked.
+        List<UUID> leftUnpublished = products.publish(id); // Same transaction; the product module checks its details.
         if (!listing.enabled()) listings.enable(id, true);
         listings.sourceRevision(id, products.revision(id));
         events.publishEvent(new CatalogListingChanged(id));
+        return leftUnpublished;
     }
 
+    /** PUBLISHED to UNPUBLISHED with a reason; every PUBLISHED variant goes down with it (kltn-docs 01 §5). */
     @Auditable(action = AuditAction.UPDATE, resourceType = "catalog-listing", resourceId = "#id")
-    public void unpublish(UUID id) {
+    public void unpublish(UUID id, String reason) {
         products.lock(id);
-        products.unpublish(id);
+        products.unpublish(id, reason);
         if (listings.find(id).map(Listing::enabled).orElse(false)) listings.enable(id, false);
         listings.sourceRevision(id, products.revision(id));
         events.publishEvent(new CatalogListingChanged(id));

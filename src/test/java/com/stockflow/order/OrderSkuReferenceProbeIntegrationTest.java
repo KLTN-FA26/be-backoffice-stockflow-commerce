@@ -51,7 +51,7 @@ class OrderSkuReferenceProbeIntegrationTest {
 
     /** A customer's own SKU on a product of its own: what an order line names (fk_order_line_customer_sku). */
     private String customerSku() {
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
         return CustomerSkuRows.issueOn(jdbc, tx, DemoData.CUSTOMER_ID, product, 10).sku();
     }
 

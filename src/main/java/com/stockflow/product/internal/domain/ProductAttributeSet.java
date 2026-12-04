@@ -308,7 +308,7 @@ public final class ProductAttributeSet extends AggregateRoot {
     }
 
     private void requireAcceptsChanges() {
-        if (status == ProductStatus.PENDING_APPROVAL || status == ProductStatus.DISCONTINUED) {
+        if (status == ProductStatus.DISCONTINUED) { // kltn-docs 01 §4.6 step 2 (chốt lại 2026-12-04)
             throw new BusinessException(ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION,
                     "Product %s is %s and accepts no change".formatted(productId, status));
         }

@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
 class TemplateAvailability {
 
     /**
-     * @param designable    the variant is ACTIVE and an ordinary one of an approved or published CUSTOMIZABLE product;
+     * @param designable    the variant is PUBLISHED and an ordinary one of a PUBLISHED CUSTOMIZABLE product (12 BR-02);
      *                      whether the template itself is still active does not matter (a draft keeps it, B39)
      * @param hasCartonSpec the variant has an active packing unit of more than one base unit (kltn-docs 01 BR-03): what
      *                      a customer orders in, without which nothing printed could be quoted or packed

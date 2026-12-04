@@ -126,7 +126,7 @@ public class SkuUnitService {
 
     private Sku editableSku(UUID productId, UUID variantId) {
         var product = products.lock(productId);
-        if (product.status() == ProductStatus.DISCONTINUED || product.status() == ProductStatus.PENDING_APPROVAL)
+        if (product.status() == ProductStatus.DISCONTINUED)
             throw new BusinessException(ErrorCode.CONFLICT);
         var variant = variants.variantSku(productId, variantId);
         if (variant.obsolete()) {

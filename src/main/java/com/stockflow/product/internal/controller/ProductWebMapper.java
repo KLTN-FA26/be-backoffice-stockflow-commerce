@@ -42,22 +42,13 @@ interface ProductWebMapper {
 
     /** {@code status} is {@code ProductStatus} on the summary, {@code String} on the wire — MapStruct
      *  generates the {@code .name()} conversion automatically since the field name matches. The possible
-     *  duplicates are not looked for here: a list row would cost a query per product. The people's names and
-     *  {@code canApprove} are worked out by {@link ProductResponses}, once per response or page. */
+     *  duplicates are not looked for here: a list row would cost a query per product. */
     @Mapping(target = "possibleDuplicates", ignore = true)
-    @Mapping(target = "submittedByName", source = "submittedByName")
-    @Mapping(target = "approvedByName", source = "approvedByName")
-    @Mapping(target = "canApprove", source = "canApprove")
-    ProductResponse toResponse(ProductSummary summary, String submittedByName, String approvedByName,
-                               boolean canApprove);
+    ProductResponse toResponse(ProductSummary summary);
 
     /** One product as create, update and detail answer it: with the products it may duplicate (SCRUM-88). */
     @Mapping(target = "possibleDuplicates", source = "possibleDuplicates")
-    @Mapping(target = "submittedByName", source = "submittedByName")
-    @Mapping(target = "approvedByName", source = "approvedByName")
-    @Mapping(target = "canApprove", source = "canApprove")
-    ProductResponse toDetail(ProductSummary summary, List<ProductSummary> possibleDuplicates, String submittedByName,
-                             String approvedByName, boolean canApprove);
+    ProductResponse toDetail(ProductSummary summary, List<ProductSummary> possibleDuplicates);
 
     ProductMatchResponse toMatch(ProductSummary summary);
 
@@ -74,14 +65,17 @@ interface ProductWebMapper {
     default String auditActionOf(String changeType) {
         return switch (changeType) {
             case "CREATED", "VARIANT_ADDED" -> "CREATE";
+            // APPROVED, REJECTED, SUBMITTED, SUSPENDED and RESUMED are history only (kltn-docs 01 §5, chốt lại
+            // 2026-12-04): rows written before V20270316000100 keep the action they were shown with.
             case "APPROVED" -> "APPROVE";
             case "REJECTED" -> "REJECT";
-            case "SUBMITTED", "SUSPENDED", "RESUMED", "DISCONTINUED", "VARIANT_STATUS" -> "TRANSITION";
+            case "SUBMITTED", "SUSPENDED", "RESUMED", "PUBLISHED", "UNPUBLISHED", "DISCONTINUED", "VARIANT_STATUS" ->
+                    "TRANSITION";
             default -> "UPDATE";
         };
     }
 
-    /** The product comes already mapped, with its people's names, from {@link ProductResponses}. */
+    /** The product comes already mapped, from {@link ProductResponses}. */
     @Mapping(target = "product", source = "product")
     @Mapping(target = "warnings", source = "discontinuation.warnings")
     @Mapping(target = "openReferences", source = "discontinuation.references.references")

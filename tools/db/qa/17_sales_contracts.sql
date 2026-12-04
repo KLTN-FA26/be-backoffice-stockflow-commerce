@@ -58,7 +58,7 @@ INSERT INTO product.products (id, code, name, status, kind, tax_class, version, 
 VALUES (md5('qa17:product')::uuid, 'QAHD', 'QA ly hop dong', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
-VALUES (md5('qa17:blank')::uuid, md5('qa17:product')::uuid, 'QA-HD-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,
+VALUES (md5('qa17:blank')::uuid, md5('qa17:product')::uuid, 'QA-HD-BLANK', 'QA ly', 'DRAFT', TRUE, 'DEFAULT', 0, 0,
         NOW());
 INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
 SELECT md5('qa17:draft')::uuid, c.id, md5('qa17:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(c.id)

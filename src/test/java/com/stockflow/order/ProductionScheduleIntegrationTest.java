@@ -214,7 +214,7 @@ class ProductionScheduleIntegrationTest {
     }
 
     private IssuedSku issueSku() throws Exception {
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
         tx.executeWithoutResult(s -> jdbc.update(
                 "UPDATE product.products SET tax_class = 'STANDARD', kind = 'CUSTOMIZABLE' WHERE id = ?",
                 product.productId()));

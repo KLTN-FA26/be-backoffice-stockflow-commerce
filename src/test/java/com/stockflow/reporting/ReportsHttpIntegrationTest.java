@@ -75,7 +75,7 @@ class ReportsHttpIntegrationTest {
         salesStaff = staff("SALES_STAFF");
         manager = staff("WAREHOUSE_MANAGER", WAREHOUSE_HCM);
         // Stock is a customer's SKU's (V20270105000100: a catalogue variant has no inventory item).
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
         sku = CustomerSkuRows.issueOn(jdbc, tx, com.stockflow.support.DemoData.CUSTOMER_ID, product, PER_CARTON).sku();
         otherWarehouse = Identifiers.newId();
         String prefix = "R" + UUID.randomUUID().toString().substring(0, 5).toUpperCase(Locale.ROOT);

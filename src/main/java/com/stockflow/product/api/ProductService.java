@@ -69,24 +69,9 @@ public interface ProductService {
     ProductSummary update(UpdateProductCommand command);
 
     /**
-     * DRAFT → PENDING_APPROVAL. Requires a category (BR-PRD-001, minimal subset — see SCRUM-57) and a brand
-     * ({@code PRODUCT_BRAND_REQUIRED}, with {@code fieldErrors[brandId]}; kltn-docs 01 §3).
-     */
-    ProductSummary submit(UUID productId, UUID submittedBy);
-
-    /**
-     * PENDING_APPROVAL → APPROVED. BR-PRD-003: {@code approverId} must not be who submitted it, unless they hold
-     * {@code product-lifecycle:APPROVE}, SYSTEM_ADMIN's ({@code SELF_APPROVAL_NOT_ALLOWED} otherwise).
-     */
-    ProductSummary approve(UUID productId, UUID approverId);
-
-    /** PENDING_APPROVAL → DRAFT. */
-    ProductSummary reject(UUID productId, UUID approverId, String reason);
-
-    /**
-     * APPROVED, PUBLISHED or INACTIVE → DISCONTINUED. Terminal. {@code reason} is mandatory
-     * (kltn-docs 01 §5.2) and every variant not yet obsolete becomes {@code OBSOLETE} with it, the
-     * default one included.
+     * DRAFT, PUBLISHED or UNPUBLISHED → DISCONTINUED (kltn-docs 01 §4.9 step 3, chốt lại 2026-12-04, vòng đời mới).
+     * Terminal. {@code reason} is mandatory and every variant and customer's SKU not yet obsolete becomes
+     * {@code OBSOLETE} with it, the default variant included.
      *
      * <p><b>BR-PRD-005 warns, it does not block</b> (kltn-docs 01 step 12, BR-14): production order lines
      * and order lines still open are listed in the result, and carry on. What changes is that no <i>new</i>
@@ -98,18 +83,9 @@ public interface ProductService {
     ProductDiscontinuation discontinue(UUID productId, String reason, long version);
 
     /**
-     * APPROVED or PUBLISHED → INACTIVE (kltn-docs 01 §5.1): not shown, no new quote or order lines;
-     * running orders and receipts continue. The catalog hides it.
-     */
-    ProductSummary suspend(UUID productId, String reason, long version);
-
-    /** INACTIVE → APPROVED. To be on the storefront again it is published again. */
-    ProductSummary resume(UUID productId, long version);
-
-    /**
      * Deletes a DRAFT product with its variants and their images (kltn-docs 01 BR-02); the stored image files go
      * after the commit. A variant has no inventory item (V20270105000100), and a DRAFT product has no customer's SKU
-     * (one is issued only on an approved product's ACTIVE variant).
+     * (one is issued only on a PUBLISHED variant of a PUBLISHED product).
      *
      * @throws com.stockflow.common.error.BusinessException {@code PRODUCT_NOT_FOUND}, {@code OPTIMISTIC_LOCK},
      *         {@code PRODUCT_NOT_DELETABLE} (not a draft), {@code PRODUCT_IN_USE} (stock, a production order,
@@ -122,14 +98,14 @@ public interface ProductService {
 
     /**
      * Whether each SKU may go on a new quote or order line (kltn-docs 01 BR-04). Every SKU
-     * asked for is a key, upper-cased; one no variant carries is {@code VARIANT_NOT_ACTIVE}.
+     * asked for is a key, upper-cased; one no variant or customer's SKU carries is {@code SKU_NOT_ACTIVE}.
      */
     Map<String, Purchasability> purchasability(Collection<String> skus);
 
     /**
      * {@link #purchasability}, for a step that commits to the answer: a quote sent, accepted or converted, a
      * sample put into production (review of #109, item 6). The products asked about stay read-locked until the
-     * caller's transaction ends, so a suspension or a discontinuation either committed first and is seen, or
+     * caller's transaction ends, so an unpublication or a discontinuation either committed first and is seen, or
      * waits until the step has committed - a step never goes through on an answer that has just stopped being
      * true. Must run inside the caller's transaction.
      */

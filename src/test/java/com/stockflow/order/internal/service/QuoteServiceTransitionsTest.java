@@ -310,7 +310,7 @@ class QuoteServiceTransitionsTest {
                 .isEqualTo(ErrorCode.INVALID_QUOTE_TRANSITION);
         assertThat(quote.status()).isEqualTo(QuoteStatus.ACCEPTED);
 
-        when(products.lockedPurchasability(any())).thenReturn(Map.of("LY12-ACME-01", Purchasability.PRODUCT_INACTIVE));
+        when(products.lockedPurchasability(any())).thenReturn(Map.of("LY12-ACME-01", Purchasability.PRODUCT_NOT_PUBLISHED));
         service.cancel(sales, quote.id(), VERSION, "SKU stopped");
 
         assertThat(quote.status()).isEqualTo(QuoteStatus.CANCELLED);

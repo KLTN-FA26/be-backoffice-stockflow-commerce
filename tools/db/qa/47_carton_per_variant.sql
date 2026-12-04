@@ -178,8 +178,8 @@ INSERT INTO product.products (id, code, name, status, kind, version, created_at)
 VALUES (md5('qa47:product')::uuid, 'QA47', 'QA 47', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
-VALUES (md5('qa47:a')::uuid, md5('qa47:product')::uuid, 'QA47-A', 'QA 47 A', 'ACTIVE', TRUE, 'DEFAULT', 0, 0, NOW()),
-       (md5('qa47:b')::uuid, md5('qa47:product')::uuid, 'QA47-B', 'QA 47 B', 'ACTIVE', FALSE, 'QA47-B', 1, 0, NOW());
+VALUES (md5('qa47:a')::uuid, md5('qa47:product')::uuid, 'QA47-A', 'QA 47 A', 'DRAFT', TRUE, 'DEFAULT', 0, 0, NOW()),
+       (md5('qa47:b')::uuid, md5('qa47:product')::uuid, 'QA47-B', 'QA 47 B', 'DRAFT', FALSE, 'QA47-B', 1, 0, NOW());
 INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
 SELECT md5('qa47:draft')::uuid, c.id, md5('qa47:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(c.id)
   FROM customer.customer c ORDER BY c.id LIMIT 1;

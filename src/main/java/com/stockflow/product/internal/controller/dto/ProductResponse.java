@@ -38,54 +38,31 @@ public record ProductResponse(
         Instant lastModifiedAt,
         String lastModifiedBy,
 
-        @Schema(description = "Who submitted this product for approval, if it has been.")
-        UUID submittedBy,
-        Instant submittedAt,
-
-        @Schema(description = "Who approved this product, if it has been.")
-        UUID approvedBy,
-        Instant approvedAt,
-
-        @Schema(description = "Set when the last approval decision was a rejection.")
-        String rejectionReason,
-
+        @Schema(description = "When it was last published; kept while UNPUBLISHED, set again on republishing")
         Instant publishedAt,
         Instant discontinuedAt,
 
-        @Schema(description = "Send it back when editing, suspending, resuming, discontinuing or deleting; "
+        @Schema(description = "Send it back when editing, discontinuing or deleting; "
                 + "a product changed since answers 409 OPTIMISTIC_LOCK")
         long version,
 
         @Schema(description = "Why it was discontinued; set once DISCONTINUED")
         String discontinueReason,
 
-        @Schema(description = "When it was suspended; set while INACTIVE")
-        Instant suspendedAt,
+        @Schema(description = "When it was unpublished; set while UNPUBLISHED (kltn-docs 01 §5, chốt lại 2026-12-04)")
+        Instant unpublishedAt,
 
-        @Schema(description = "Why it was suspended; set while INACTIVE")
-        String suspendReason,
+        @Schema(description = "Why it was unpublished; set while UNPUBLISHED")
+        String unpublishReason,
 
         @Schema(description = "Products of the same brand and primary category whose name normalises to the same "
                 + "key: a warning, never a refusal. Filled only by create (POST), update (PUT) and detail (GET one); "
-                + "null on every other response, lists and the submit, approve, reject, suspend and resume answers "
-                + "included, and when the lookup itself failed. Ask GET /api/v1/products/duplicates to check again.")
+                + "null on every other response, lists and the publish and unpublish answers included, "
+                + "and and when the lookup itself failed. Ask GET /api/v1/products/duplicates to check again.")
         List<ProductMatchResponse> possibleDuplicates,
 
         @Schema(description = "The primary category's name, read with the row so a screen needs no category list; "
                 + "null when the product has no primary category")
-        String categoryName,
-
-        @Schema(description = "Display name (full name, else username) of submittedBy; null when nobody submitted it "
-                + "or the account is unknown")
-        String submittedByName,
-
-        @Schema(description = "Display name (full name, else username) of approvedBy; null when nobody approved it "
-                + "or the account is unknown")
-        String approvedByName,
-
-        @Schema(description = "Whether the caller may approve this product now: it is PENDING_APPROVAL, the caller "
-                + "holds product-products:APPROVE, and either did not submit it or holds product-lifecycle:APPROVE "
-                + "(BR-PRD-003). The server checks again on approval; this only spares the screen comparing ids.")
-        boolean canApprove
+        String categoryName
 ) {
 }

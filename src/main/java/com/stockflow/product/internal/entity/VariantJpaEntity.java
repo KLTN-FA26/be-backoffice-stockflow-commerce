@@ -2,6 +2,7 @@ package com.stockflow.product.internal.entity;
 
 import com.stockflow.common.persistence.BaseEntity;
 import com.stockflow.product.internal.domain.VariantStatus;
+import com.stockflow.product.internal.domain.VariantUnpublishedCause;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -18,8 +19,9 @@ import java.util.UUID;
  * <p>A variant is the catalogue's alone since V20270105000100: a customer's own SKU is a row of
  * {@code product.customer_skus} drawn on one ({@code CustomerSkuJpaEntity}), and no variant has an inventory item -
  * it carries the carton ({@code inventory.uom_conversions.variant_id}) and the standard price that its customers' SKUs
- * are packed in and priced from. The SKU may be renamed only while the variant is {@code DRAFT}
- * ({@code tg_variants_sku_frozen}), and never to a customer's SKU's code ({@code tg_variants_code_free}).
+ * are packed in and priced from. The SKU may be renamed only while the variant is {@code DRAFT}, that is until its
+ * first publication, since a variant never goes back to DRAFT (kltn-docs 01 BR-01, chốt lại 2026-12-04;
+ * {@code tg_variants_sku_frozen}), and never to a customer's SKU's code ({@code tg_variants_code_free}).
  * {@code attributeSignature} is the normalised attribute combination ({@code COLOR=GREY;SIZE=12OZ}) that
  * {@code uk_variants_combination} keeps unique per product.</p>
  */
@@ -39,6 +41,11 @@ public class VariantJpaEntity extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 16)
     private VariantStatus status;
+
+    /** Why it is UNPUBLISHED, set exactly then ({@code ck_variants_unpublished_cause}; kltn-docs 01 §5.2). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "unpublished_cause", length = 16)
+    private VariantUnpublishedCause unpublishedCause;
 
     @Column(name = "is_default", nullable = false)
     private boolean defaultVariant;
@@ -73,14 +80,17 @@ public class VariantJpaEntity extends BaseEntity {
     @Column(name = "seo_description", columnDefinition = "text")
     private String seoDescription;
 
-    /** Marked to go on the storefront (13 BR-19); shown only while its product is PUBLISHED and it is ACTIVE. */
+    /**
+     * When and by whom it was last published: set exactly while PUBLISHED ({@code ck_variants_published}). The
+     * storefront "mark" of 2026-12-02 (13 BR-19) is the status since 2026-12-04 (kltn-docs 01 §5.2, vòng đời mới).
+     */
     @Column(name = "published_at")
     private Instant publishedAt;
 
     @Column(name = "published_by", length = 100)
     private String publishedBy;
 
-    /** Stamped by {@code tg_variants_preserve_slug} on the first marking and never moved: read only here. */
+    /** Stamped by {@code tg_variants_preserve_slug} on the first publication and never moved: read only here. */
     @Column(name = "first_published_at", insertable = false, updatable = false)
     private Instant firstPublishedAt;
 
@@ -127,12 +137,13 @@ public class VariantJpaEntity extends BaseEntity {
         this.rotatable = rotatable;
     }
 
-    public void moveTo(VariantStatus target, Instant now) {
-        this.status = target;
-        this.obsoletedAt = target == VariantStatus.OBSOLETE ? now : null;
-        if (target == VariantStatus.OBSOLETE) {
-            unpublish(); // ck_variants_obsolete_unpublished: a final variant never stays marked
-        }
+    /** Terminal; a final variant is never on the storefront ({@code ck_variants_published}). */
+    public void obsolete(Instant now) {
+        this.status = VariantStatus.OBSOLETE;
+        this.obsoletedAt = now;
+        this.unpublishedCause = null;
+        this.publishedAt = null;
+        this.publishedBy = null;
     }
 
     /** Takes the slug the caller checked to be free (a SKU folding onto another's slug gets a suffix). */
@@ -147,13 +158,18 @@ public class VariantJpaEntity extends BaseEntity {
         this.seoDescription = seoDescription;
     }
 
-    /** Marks the variant to go on the storefront (13 BR-19); the checklist is the caller's. */
+    /** On the storefront (kltn-docs 01 §4.5 step 2); the checklist and the transition table are the caller's. */
     public void publish(String by, Instant now) {
+        this.status = VariantStatus.PUBLISHED;
+        this.unpublishedCause = null;
         this.publishedAt = now;
         this.publishedBy = by;
     }
 
-    public void unpublish() {
+    /** Off the storefront, saying why (01 §5.2); the transition table is the caller's. */
+    public void unpublish(VariantUnpublishedCause cause) {
+        this.status = VariantStatus.UNPUBLISHED;
+        this.unpublishedCause = java.util.Objects.requireNonNull(cause, "cause");
         this.publishedAt = null;
         this.publishedBy = null;
     }
@@ -174,5 +190,6 @@ public class VariantJpaEntity extends BaseEntity {
     public Instant getPublishedAt() { return publishedAt; }
     public String getPublishedBy() { return publishedBy; }
     public Instant getFirstPublishedAt() { return firstPublishedAt; }
-    public boolean isPublished() { return publishedAt != null; }
+    public VariantUnpublishedCause getUnpublishedCause() { return unpublishedCause; }
+    public boolean isPublished() { return status == VariantStatus.PUBLISHED; }
 }

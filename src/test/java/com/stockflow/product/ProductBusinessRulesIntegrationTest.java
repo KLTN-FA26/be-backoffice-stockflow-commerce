@@ -207,8 +207,7 @@ class ProductBusinessRulesIntegrationTest {
     @Test
     @DisplayName("another brand, or a discontinued product, is not a duplicate")
     void otherBrandOrDiscontinuedIsNotADuplicate() throws Exception {
-        UUID approverUser = tx.execute(s -> ReferenceRows.user(entityManager));
-        var old = ProductFixtures.approved(products, tax, "OLD" + suffix, editorUser, approverUser);
+        var old = ProductFixtures.draft(products, tax, "OLD" + suffix);
         products.discontinue(old.productId(), "replaced", old.version());
         ProductFixtures.Taxonomy other = ProductFixtures.taxonomy(taxonomy, suffix + "O");
         create("OB-" + suffix, "Ly nhựa", other.brandId(), other.categoryId());
