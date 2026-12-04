@@ -45,7 +45,20 @@ public class CatalogProjectionService {
                 || listing.publishedTitle() == null
                 || listing.revision() != revision
                 || listing.projectedRevision() != revision
-                || !listings.projectedEntries(id, revision).equals(signatures(entries(product)));
+                || !listings.projectedEntries(id, revision).equals(signatures(shown(product)));
+    }
+
+    /**
+     * The entries a published product shows: one per marked variant, or none while a card cannot be whole. Publishing
+     * and marking come in either order (kltn-docs 13 chốt lại 2026-12-04, Q13), so a product with nothing marked, or
+     * whose category or every variant image went away after publishing, is hidden and settled, not refused: a refusal
+     * would roll the hiding back and leave the last card listed.
+     */
+    private java.util.List<Entry> shown(com.stockflow.product.api.PublicationProduct product) {
+        if (product.skus().isEmpty() || product.categoryId() == null
+                || products.publishedImages(product.productId()).isEmpty())
+            return java.util.List.of();
+        return entries(product);
     }
 
     /**
@@ -95,28 +108,22 @@ public class CatalogProjectionService {
                 listings.enable(id, true);
                 listing = listings.find(id).orElseThrow();
             }
+            var shown = shown(product);
             // Nothing to do when the product and every marked variant's page are as projected (a variant's slug, SEO
             // or description is edited apart from its product, kltn-docs 13 BR-18, so the entries are compared).
             if (listing.publishedTitle() != null && listing.revision() == listing.projectedRevision()
-                    && listings.projectedEntries(id, revision).equals(signatures(entries(product))))
+                    && listings.projectedEntries(id, revision).equals(signatures(shown)))
                 return;
-            if (product.categoryId() == null)
-                throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED);
-            if (products.publishedImages(id).isEmpty())
-                throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED);
-        }
-        listings.hideEntries(id);
-        if (listing.enabled() && product.status() == ProductStatus.PUBLISHED) {
-            if (product.skus().isEmpty())
-                throw new BusinessException(ErrorCode.PRODUCT_SKU_REQUIRED);
+            listings.hideEntries(id);
             // No price is copied: the storefront shows none (kltn-docs 13 BR-04), so a SKU is listed without one.
-            for (var entry : entries(product)) {
+            for (var entry : shown) {
                 listings.projectSku(id, entry.variantId(), entry.sku(), entry.slug(), entry.title(),
                         entry.description(), entry.seoTitle(), entry.seoDescription(), listing.revision(),
                         clock.instant());
             }
             listings.projected(id, product.name(), product.description());
         } else {
+            listings.hideEntries(id);
             if (listing.enabled()) listings.enable(id, false);
             listings.acknowledgeHidden(id);
         }

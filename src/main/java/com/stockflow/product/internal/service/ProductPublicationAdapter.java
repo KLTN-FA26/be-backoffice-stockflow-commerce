@@ -181,9 +181,9 @@ class ProductPublicationAdapter implements ProductPublication {
             throw new BusinessException(ErrorCode.PRODUCT_NOT_APPROVED);
         if (p.categoryId() == null)
             throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED);
-        // 13 BR-19, Q13: at least one variant marked for the storefront (skus are the marked ACTIVE ones).
-        if (p.skus().isEmpty()) throw new BusinessException(ErrorCode.PRODUCT_SKU_REQUIRED);
-        if (approvedMedia(List.of(id)).isEmpty())
+        // 13 Q13 (chốt lại 2026-12-04): a product may go up before any variant is marked. The gallery is the marked
+        // variants' images, each marked one has its own (publishVariant), so it is asked only once one is marked.
+        if (!p.skus().isEmpty() && approvedMedia(List.of(id)).isEmpty())
             throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED);
         // The product's own image has no approval of its own: it goes public with the product (ADR-0012).
         productImageFiles.publishFor(id);

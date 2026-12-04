@@ -56,12 +56,11 @@ public class CatalogCommerceService {
         if (product.categoryId() == null) {
             throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED);
         }
-        if (product.skus().isEmpty()) {
-            throw new BusinessException(ErrorCode.PRODUCT_SKU_REQUIRED);
-        }
+        // No marked variant is asked for: publishing and marking come in either order, and the storefront shows nothing
+        // until a variant is marked (kltn-docs 13 chốt lại 2026-12-04, Q13).
         // No price is asked for: a variant has none, so publishing has no price condition (kltn-docs 13 §4.1 step 2).
         products.publish(
-                id); // Same transaction; product validates the approved gallery and category.
+                id); // Same transaction; product checks the category, and the gallery once a variant is marked.
         if (!listing.enabled()) listings.enable(id, true);
         listings.sourceRevision(id, products.revision(id));
         events.publishEvent(new CatalogListingChanged(id));

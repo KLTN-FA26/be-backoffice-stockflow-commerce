@@ -79,11 +79,11 @@ class InventoryCatalogIntegrationTest {
         gallery(f);
         write("update product.products set status='PUBLISHED',published_at=now() where id=?", f.product());
         write("update product.media set is_published=false where variant_id=?", f.skuId());
-        assertThatThrownBy(() -> projection.project(f.product()))
-                .isInstanceOfSatisfying(BusinessException.class,
-                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PRODUCT_GALLERY_REQUIRED));
-        assertThat(jdbc.queryForObject("select count(*) from catalog.product_listing where product_id=?",
-                Long.class, f.product())).isZero();
+        // Without a published image no card can be whole: the backfill hides it and settles, not refuses (a refusal
+        // would roll the hiding back and leave a stale card listed; 13 Q13, chốt lại 2026-12-04).
+        projection.project(f.product());
+        assertThat(listed(f)).isEmpty();
+        assertThat(projection.needsRepair(f.product())).isFalse();
     }
 
     @Test
@@ -217,19 +217,22 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
         assertThatThrownBy(() -> touch(a, 0)).isInstanceOf(BusinessException.class);
     }
 
-    /** 5-3 (kltn-docs 13 §4.1 step 2): publishing needs an approved product and gallery, never a price. */
+    /**
+     * 5-3 (kltn-docs 13 §4.1 step 2): publishing needs an approved product, never a price. A marked variant is not
+     * asked for (13 Q13, chốt lại 2026-12-04): published with none, the storefront shows nothing until one is marked.
+     */
     @Test
-    void aDraftIsPrivateAndPublicationRequiresAnApprovedGalleryButNoPrice() {
+    void aDraftIsPrivateAndPublicationNeedsApprovalButNoMarkedVariantOrPrice() {
         var f = fixture("DRAFT");
         projection.project(f.product());
         assertThat(listed(f)).isEmpty();
         assertThatThrownBy(() -> catalog.publish(f.product()))
                 .isInstanceOf(BusinessException.class);
         write("update product.products set status='APPROVED' where id=?", f.product());
-        assertThatThrownBy(() -> catalog.publish(f.product()))
-                .isInstanceOf(BusinessException.class);
-        gallery(f);
         catalog.publish(f.product());
+        projection.project(f.product());
+        assertThat(listed(f)).as("published, nothing marked: no card").isEmpty();
+        gallery(f);
         projection.project(f.product());
         assertThat(listed(f)).containsExactly(f.sku());
     }
