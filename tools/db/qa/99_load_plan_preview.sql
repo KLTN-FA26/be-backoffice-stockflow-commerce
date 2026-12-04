@@ -1,5 +1,5 @@
 -- =============================================================================
--- Adversarial checks + happy paths: fulfillment.load_plan_preview (XEP-THU, V20270222000500): a calculation shown before
+-- Adversarial checks + happy paths: fulfillment.load_plan_preview (XEP-THU, V20270222000700): a calculation shown before
 -- it is stored. The kind decides what else a row carries (a vehicle names its vehicle, inputs belong to PLAN_WITH_INPUTS
 -- only), the answer is a JSON object, the time to live runs forward, and a row cannot point at a plan or a user that does
 -- not exist; a plan that goes takes its previews with it. Needs the demo seed (its history holds a load plan and users).
