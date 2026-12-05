@@ -19,8 +19,9 @@ import java.util.ResourceBundle;
 /**
  * The copy of a signed contract made to be read and printed (owner decision of 2026-12-05, option A): the paper as it
  * was sent, with a "ĐÃ KÝ" stamp in the signature room of each party that signed electronically, then the certificate
- * page exactly as the signed file carries it. The signed file itself - PAdES-signed, the legal original that
- * verification compares against - is never touched; this copy is a new file beside it.
+ * page exactly as the signed file carries it. The signed file itself - PAdES-signed, the legal original - is never
+ * touched; this copy is a new file beside it. Since the copy carries the certificate page and its QR code, the public
+ * file check accepts the copy's SHA-256 as well, and says it is the copy ({@link ContractSigning#check}).
  *
  * <p>Who gets a stamp, from the evidence of each party ({@link Signature#method()}):</p>
  * <ul>

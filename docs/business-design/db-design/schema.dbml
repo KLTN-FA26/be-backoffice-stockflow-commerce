@@ -3645,8 +3645,9 @@ Table ordering.sales_contract_signature [headercolor: #C0392B] {
 Table ordering.sales_contract_signed_copy [headercolor: #C0392B] {
   contract_id uuid [not null]
   revision    int [not null]
-  file_key    varchar(512) [not null, unique]
+  file_key    varchar(512) [unique]
   created_at  timestamptz [not null, default: `now()`]
+  sha256      varchar(64)
   indexes {
     (contract_id, revision) [pk]
   }

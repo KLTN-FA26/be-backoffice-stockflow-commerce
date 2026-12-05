@@ -35,6 +35,17 @@ public interface ContractSigning {
                         Instant customerSignedAt, Instant companySignedAt, String documentSha256,
                         boolean testCertificate) { }
 
+    /** Which file of a signed contract a checked file is. */
+    enum SignedFile {
+        /** The signed file itself: the legal original. */
+        ORIGINAL,
+        /** The copy made to be read and printed, with the "ĐÃ KÝ" stamps: not the original, but the same contract. */
+        VIEW_COPY
+    }
+
+    /** The answer of the public file check: whether it matches, and if so which file it is (null when it does not). */
+    record FileCheck(boolean matches, SignedFile file) { }
+
     // ---- the customer ----------------------------------------------------------------------------------------------
 
     /**
@@ -113,6 +124,15 @@ public interface ContractSigning {
     /** Public: what is known of the contract behind a verification code; empty when the code is not one. */
     Optional<Verification> verification(String code);
 
-    /** Public: whether {@code file} is, byte for byte, the signed contract behind the code; empty when it is not one. */
-    Optional<Boolean> matches(String code, byte[] file);
+    /**
+     * Public: whether {@code file} is, byte for byte, the signed contract behind the code - the signed file itself, or
+     * the stamped copy to read ({@link #signedCopy}), which ends with the same certificate page and its QR code; empty
+     * when the code is not one.
+     */
+    Optional<FileCheck> check(String code, byte[] file);
+
+    /** {@link #check}, answering only whether the file is one of the two. */
+    default Optional<Boolean> matches(String code, byte[] file) {
+        return check(code, file).map(FileCheck::matches);
+    }
 }

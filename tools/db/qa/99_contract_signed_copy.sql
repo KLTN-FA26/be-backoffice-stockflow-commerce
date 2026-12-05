@@ -2,6 +2,7 @@
 -- The stamped copy of a signed contract (V20270321000100; owner decision of 2026-12-05, option A):
 --   SC  ordering.sales_contract_signed_copy: one copy per contract revision, naming a file no other copy names; the
 --       file of a copy never moves; a copy may be deleted (to be made again) and leaves with its contract
+--       (V20270321000200) a copy keeps its SHA-256; a row with neither file nor digest says the revision gets no copy
 -- Needs the migrations only (its own customer, order and contract) and one account of identity.app_user. Rolled back at
 -- the end.
 -- =============================================================================
@@ -98,31 +99,46 @@ VALUES (md5('qasc:i1')::uuid, md5('qasc:contract')::uuid, 1, 'On signing', 'ON_S
 
 \echo '--- SC: the stamped copy'
 SELECT pg_temp.expect_ok('SC1 a copy of a revision', $q$
-    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key)
-    VALUES (md5('qasc:contract')::uuid, 1, 'documents/qa/copy-1.pdf') $q$);
+    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key, sha256)
+    VALUES (md5('qasc:contract')::uuid, 1, 'documents/qa/copy-1.pdf', repeat('a', 64)) $q$);
 SELECT pg_temp.expect_fail('SC2 a second copy of the same revision', $q$
-    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key)
-    VALUES (md5('qasc:contract')::uuid, 1, 'documents/qa/copy-2.pdf') $q$);
+    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key, sha256)
+    VALUES (md5('qasc:contract')::uuid, 1, 'documents/qa/copy-2.pdf', repeat('b', 64)) $q$);
 SELECT pg_temp.expect_fail('SC3 two copies naming one file', $q$
-    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key)
-    VALUES (md5('qasc:contract')::uuid, 2, 'documents/qa/copy-1.pdf') $q$);
+    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key, sha256)
+    VALUES (md5('qasc:contract')::uuid, 2, 'documents/qa/copy-1.pdf', repeat('b', 64)) $q$);
 SELECT pg_temp.expect_fail('SC4 a revision below 1', $q$
-    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key)
-    VALUES (md5('qasc:contract')::uuid, 0, 'documents/qa/copy-0.pdf') $q$);
+    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key, sha256)
+    VALUES (md5('qasc:contract')::uuid, 0, 'documents/qa/copy-0.pdf', repeat('b', 64)) $q$);
 SELECT pg_temp.expect_fail('SC5 a blank file key', $q$
-    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key)
-    VALUES (md5('qasc:contract')::uuid, 3, '  ') $q$);
+    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key, sha256)
+    VALUES (md5('qasc:contract')::uuid, 3, '  ', repeat('b', 64)) $q$);
 SELECT pg_temp.expect_fail('SC6 a copy of no contract', $q$
-    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key)
-    VALUES (gen_random_uuid(), 1, 'documents/qa/copy-x.pdf') $q$);
+    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key, sha256)
+    VALUES (gen_random_uuid(), 1, 'documents/qa/copy-x.pdf', repeat('b', 64)) $q$);
 SELECT pg_temp.expect_fail('SC7 the file of a copy never moves', $q$
     UPDATE ordering.sales_contract_signed_copy SET file_key = 'documents/qa/other.pdf'
      WHERE contract_id = md5('qasc:contract')::uuid $q$);
 SELECT pg_temp.expect_ok('SC8 a copy may be deleted, to be made again', $q$
     DELETE FROM ordering.sales_contract_signed_copy WHERE contract_id = md5('qasc:contract')::uuid $q$);
 SELECT pg_temp.expect_ok('SC9 made again after it', $q$
+    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key, sha256)
+    VALUES (md5('qasc:contract')::uuid, 1, 'documents/qa/copy-3.pdf', repeat('b', 64)) $q$);
+SELECT pg_temp.expect_fail('SC11 a copy without its digest', $q$
     INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key)
-    VALUES (md5('qasc:contract')::uuid, 1, 'documents/qa/copy-3.pdf') $q$);
+    VALUES (md5('qasc:contract')::uuid, 4, 'documents/qa/copy-4.pdf') $q$);
+SELECT pg_temp.expect_fail('SC12 a digest without a copy', $q$
+    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, sha256)
+    VALUES (md5('qasc:contract')::uuid, 4, repeat('c', 64)) $q$);
+SELECT pg_temp.expect_fail('SC13 a digest that is not lower-case SHA-256 hex', $q$
+    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key, sha256)
+    VALUES (md5('qasc:contract')::uuid, 4, 'documents/qa/copy-4.pdf', repeat('C', 64)) $q$);
+SELECT pg_temp.expect_ok('SC14 a revision that gets no copy: neither file nor digest', $q$
+    INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision)
+    VALUES (md5('qasc:contract')::uuid, 5) $q$);
+SELECT pg_temp.expect_fail('SC15 "no copy" is not turned into a copy afterwards', $q$
+    UPDATE ordering.sales_contract_signed_copy SET file_key = 'documents/qa/copy-5.pdf', sha256 = repeat('d', 64)
+     WHERE contract_id = md5('qasc:contract')::uuid AND revision = 5 $q$);
 SELECT pg_temp.expect_true('SC10 a copy leaves with its contract',
     EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_sales_contract_signed_copy_contract'
                                           AND contype = 'f' AND confdeltype = 'c'));

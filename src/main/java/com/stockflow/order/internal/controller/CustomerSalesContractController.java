@@ -90,7 +90,7 @@ class CustomerSalesContractController {
     @Operation(summary = "A short-lived link to the contract: once signed, the copy to read and print with a \"ĐÃ KÝ\" "
             + "stamp in the signature room of each party that signed electronically (the signed file itself when no "
             + "party has one), else as sent. copy=sent asks for the PDF as sent even after signing; copy=original for "
-            + "the signed file itself - the legal original, the one the public verification compares a file against")
+            + "the signed file itself - the legal original (the public file check accepts it and the stamped copy)")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<DownloadLink> document(@PathVariable UUID orderId,
                                               @RequestParam(name = "copy", required = false) String copy,
