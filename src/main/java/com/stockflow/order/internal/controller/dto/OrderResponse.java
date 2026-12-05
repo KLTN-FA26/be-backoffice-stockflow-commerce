@@ -493,7 +493,8 @@ public record OrderResponse(
                 l.shippedQuantity(), l.deliveredQuantity(), l.cancelledQuantity(), l.requestedDeliveryDate(),
                 l.cartons(), l.unitsPerCarton(), l.taxRate(), null, l.designName(), l.previewUrl(), null)).toList();
         List<Shipment> unvalued = shipments == null ? null : shipments.stream().map(s -> new Shipment(s.shipmentId(),
-                s.status(), null, s.handedOverAt(), s.outcomeAt(), s.failureReason(), s.lines(), s.lostClosable()))
+                s.status(), null, s.handedOverAt(), s.outcomeAt(), s.failureReason(), s.lines(), s.lostClosable(),
+                s.deliveryBatchId()))
                 .toList();
         Cancellation cancelled = cancellation == null ? null : new Cancellation(cancellation.reasonCode(),
                 cancellation.reason(), null, cancellation.feeReason(), cancellation.feeDetail(), null,
@@ -683,7 +684,16 @@ public record OrderResponse(
             List<ShipmentLine> lines,
             @Schema(description = "WF-05 F-5: Sales may close it as lost now (it failed as LOST, or came back from the "
                     + "carrier with no return receipt, and its units are still on it); false once closed")
-            boolean lostClosable) {
+            boolean lostClosable,
+            @Schema(description = "The delivery batch (Dợt, GET /orders/{id}/delivery-batches batchId) this shipment "
+                    + "leaves for; null when unknown")
+            UUID deliveryBatchId) {
+
+        /** Without the delivery batch: callers written before it. */
+        public Shipment(UUID shipmentId, String status, BigDecimal amount, Instant handedOverAt, Instant outcomeAt,
+                        String failureReason, List<ShipmentLine> lines, boolean lostClosable) {
+            this(shipmentId, status, amount, handedOverAt, outcomeAt, failureReason, lines, lostClosable, null);
+        }
     }
 
     @Schema(name = "OrderShipmentLine")
