@@ -16,8 +16,11 @@ import com.stockflow.common.document.DocumentFormats;
 import com.stockflow.common.document.DocumentParts;
 import com.stockflow.common.document.Letterhead;
 import com.stockflow.common.document.SellerLetterhead;
+import com.stockflow.common.text.VietnameseAmountInWords;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,11 +42,17 @@ import java.util.ResourceBundle;
  * company may adapt the form (the circular's own note), so the shape is kept and only what a sale needs is put in it.</p>
  *
  * <p>The number is {@code <load code>/<order number>}; the receiver is the driver and the department the carrier with
- * the plate; the reason names the order, its contract and its delivery batch; one line per SKU of the order's cartons on
- * the vehicle, asked and issued being the same units - nothing was issued short, a carton that is not on the vehicle is
- * not on the voucher. The price, the amount and the total are left blank: the warehouse states quantities and the
- * accountant, who has no say in this paper, prices them elsewhere. The words are the Vietnamese bundle's, the layout the
- * kit's in black.</p>
+ * the plate, each on a line of its own; the reason names the order, its contract and its delivery batch; one line per
+ * SKU of the order's cartons on the vehicle, asked and issued being the same units - nothing was issued short, a carton
+ * that is not on the vehicle is not on the voucher.</p>
+ *
+ * <p>The price (decision of 05/12/2026, kltn-docs 09 BR-38): the "Đơn giá bán" column is the selling price per unit of
+ * the order's contract, before VAT; the amount of a line is the units issued on this voucher times it - an order split
+ * over several vehicles prices only what is on this one - and the "Cộng" row and the total in words ("... đồng chẵn")
+ * add them up. They are drawn only for a reader who holds {@code fulfillment-issue-voucher-prices:READ}: the caller
+ * passes a line's price as null otherwise (or when the order holds two prices for one SKU, which one line cannot state),
+ * and the price, the amount, the total and the words stay blank, crosses where the form has them. The words are the
+ * Vietnamese bundle's, the layout the kit's in black.</p>
  */
 @Component
 class IssueVoucherDocument {
@@ -64,8 +73,24 @@ class IssueVoucherDocument {
                  String preparedBy) {
     }
 
-    /** One line: a SKU of the order on this vehicle, its units and what carries them. */
-    record Line(String name, String code, String unit, long quantity, List<String> details) {
+    /**
+     * One line: a SKU of the order on this vehicle, its units and what carries them.
+     *
+     * @param unitPrice the contract's selling price per unit before VAT; null when the reader may not see it, or the
+     *                  order holds no single price for the SKU
+     */
+    record Line(String name, String code, String unit, long quantity, List<String> details, BigDecimal unitPrice) {
+
+        /** A line without a price. */
+        Line(String name, String code, String unit, long quantity, List<String> details) {
+            this(name, code, unit, quantity, details, null);
+        }
+
+        /** The units issued on this voucher times the unit price, whole dong; null without a price. */
+        BigDecimal amount() {
+            return unitPrice == null ? null
+                    : unitPrice.multiply(BigDecimal.valueOf(quantity)).setScale(0, RoundingMode.HALF_UP);
+        }
     }
 
     private final DocumentFonts fonts;
@@ -89,8 +114,8 @@ class IssueVoucherDocument {
         blocks.add(new Title(title, null, dated));
         blocks.add(Paragraph.of(t.getString("document.number") + " " + f.number()).align(Align.CENTRE).after(0));
         blocks.add(Paragraph.of(t.getString("issue-voucher.pdf.accounts")).align(Align.RIGHT));
-        blocks.add(point(t.getString("issue-voucher.pdf.receiver").formatted(orBlank(f.receiver(), blank),
-                orBlank(f.department(), blank))));
+        blocks.add(point(t.getString("issue-voucher.pdf.receiver").formatted(orBlank(f.receiver(), blank))));
+        blocks.add(point(t.getString("issue-voucher.pdf.address").formatted(orBlank(f.department(), blank))));
         blocks.add(point(t.getString("issue-voucher.pdf.reason").formatted(f.reason())));
         blocks.add(point(t.getString("issue-voucher.pdf.warehouse").formatted(f.warehouseName(),
                 orBlank(f.warehouseAddress(), blank))));
@@ -98,14 +123,21 @@ class IssueVoucherDocument {
         List<List<Cell>> rows = new ArrayList<>();
         rows.add(lettered("A", "B", "C", "D", "1", "2", "3", "4"));
         int no = 0;
+        BigDecimal total = BigDecimal.ZERO;
+        boolean priced = !f.lines().isEmpty();
         for (Line line : f.lines()) {
+            BigDecimal amount = line.amount();
+            priced &= amount != null;
+            total = amount == null ? total : total.add(amount);
             rows.add(List.of(Cell.of(String.valueOf(++no)), Cell.of(line.name()).details(line.details()),
                     Cell.of(line.code()), Cell.of(line.unit()), Cell.of(DocumentFormats.number(line.quantity())),
-                    Cell.of(DocumentFormats.number(line.quantity())), Cell.of(""), Cell.of("")));
+                    Cell.of(DocumentFormats.number(line.quantity())),
+                    Cell.of(line.unitPrice() == null ? "" : DocumentFormats.money(line.unitPrice())),
+                    Cell.of(amount == null ? "" : DocumentFormats.money(amount))));
         }
-        // The form's "Cộng" row: a cross where nothing is added up, the amount left for whoever prices the goods.
+        // The form's "Cộng" row: a cross where nothing is added up, the total of the amounts at the end.
         rows.add(List.of(Cell.of(""), Cell.bold(t.getString("issue-voucher.pdf.total")), cross(), cross(), cross(),
-                cross(), cross(), Cell.of("")));
+                cross(), cross(), priced ? Cell.bold(DocumentFormats.money(total)).align(Align.RIGHT) : Cell.of("")));
         blocks.add(new Table(List.of(new Column(t.getString("document.goods.no"), 26, Align.CENTRE),
                 new Column(t.getString("issue-voucher.pdf.col.name"), 160, Align.LEFT),
                 new Column(t.getString("issue-voucher.pdf.col.code"), 78, Align.LEFT),
@@ -115,7 +147,8 @@ class IssueVoucherDocument {
                 new Column(t.getString("issue-voucher.pdf.col.unitPrice"), 52, Align.RIGHT),
                 new Column(t.getString("issue-voucher.pdf.col.amount"), 68, Align.RIGHT)), rows));
 
-        blocks.add(Paragraph.numbered("-", Run.of(t.getString("issue-voucher.pdf.inWords") + " " + blank + blank))
+        String words = priced ? VietnameseAmountInWords.ofVoucher(total) + "." : blank + blank;
+        blocks.add(Paragraph.numbered("-", Run.of(t.getString("issue-voucher.pdf.inWords") + " " + words))
                 .align(Align.LEFT).after(2));
         blocks.add(point(t.getString("issue-voucher.pdf.attachments").formatted(f.attachments().isEmpty() ? blank
                 : String.join("; ", f.attachments()))));

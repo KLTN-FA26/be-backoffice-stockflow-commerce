@@ -421,6 +421,8 @@ class PermissionMatrixTest {
             // 09B G13, kltn-docs 09 §2: Sales send the customer the POD / waybill file; never the customer (BR-05).
             Map.entry("fulfillment-delivery-documents:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.SYSTEM_ADMIN)),
+            // kltn-docs 09 BR-38 (owner 05/12/2026): the price on the stock-issue voucher 02 - VT.
+            Map.entry("fulfillment-issue-voucher-prices:READ", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 4B-1, kltn-docs 18 BR-03: Sales sets the default payment schedule; an instalment after delivery is
             // accounting's. The Sales Manager reads it and no longer sets it (V20270130000100, KE-HOACH §0 Q4).
             Map.entry("customer-payment-schedules:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,

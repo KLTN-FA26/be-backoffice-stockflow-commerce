@@ -4628,6 +4628,15 @@ class FtlDispatchIntegrationTest {
                 "Thủ kho", "Kế toán trưởng", "Giám đốc");
         assertThat(text.replace(" ", "")).contains((String) carton.get("sku"));
         assertThat(text).as("only this order's goods").doesNotContain(orderB.orderNumber());
+        // 09 BR-38 (05/12/2026): the price is for fulfillment-issue-voucher-prices:READ - the warehouse manager has it, the
+        // warehouse staff member who printed the paper above has not.
+        long units = ((Number) carton.get("picked_qty")).longValue();
+        String amount = com.stockflow.common.document.DocumentFormats.money(java.math.BigDecimal.valueOf(units * 6_000_000L));
+        assertThat(text).as("no price without the permission").doesNotContain("6.000.000", "Một", "đồng chẵn");
+        String priced = pdfText(oc(get(voucherPath)).andExpect(status().isOk()).andReturn().getResponse()
+                .getContentAsByteArray());
+        assertThat(priced).containsSubsequence("Đơn giá bán (theo HĐ, chưa VAT)", "6.000.000", amount, "Cộng", amount,
+                "Tổng số tiền (viết bằng chữ):", "đồng chẵn");
         dispatch(get(LOADS + "/" + loadId + "/orders/" + UUID.randomUUID() + "/issue-voucher"))
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("NOT_FOUND"));
         dispatch(get(LOADS + "/" + UUID.randomUUID() + "/orders/" + orderA.orderId() + "/issue-voucher"))
