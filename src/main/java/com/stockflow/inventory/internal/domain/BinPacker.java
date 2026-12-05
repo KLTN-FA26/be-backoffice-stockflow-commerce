@@ -70,12 +70,20 @@ public record BinPacker(int clearanceMm) {
         public static final Packing UNDRAWABLE = new Packing(false, true, List.of(), List.of());
     }
 
-    /** {@link #pack}'s verdict alone. */
+    /**
+     * {@link #pack}'s verdict alone. It stops at the first carton it cannot place - the verdict is then known - so a
+     * question about a large lot does not pay for placing the rest of it (the ranking asks it of every empty bin).
+     */
     public boolean fits(CartonFit.Space bin, List<Item> cartons) {
-        return pack(bin, cartons).fits();
+        return pack(bin, cartons, true).fits();
     }
 
     public Packing pack(CartonFit.Space bin, List<Item> cartons) {
+        return pack(bin, cartons, false);
+    }
+
+    /** @param verdictOnly stop at the first carton with no space; the answer then lists what was placed so far */
+    private Packing pack(CartonFit.Space bin, List<Item> cartons, boolean verdictOnly) {
         if (bin == null || bin.widthM() == null || bin.lengthM() == null) {
             return Packing.UNDRAWABLE;
         }
@@ -105,6 +113,9 @@ public record BinPacker(int clearanceMm) {
             Placed spot = firstSpot(box, points, placed, width, length, height);
             if (spot == null) {
                 left.add(new Left(box.ref(), LeftReason.NO_SPACE));
+                if (verdictOnly) {
+                    break;
+                }
                 continue;
             }
             placed.add(spot);

@@ -37,7 +37,8 @@ class BinSuggestionInputsTest {
     private final BinOccupancyQuery query = mock(BinOccupancyQuery.class);
     private final BinSuggestionInputs inputs =
             new BinSuggestionInputs(mock(WarehouseService.class), mock(PutawayTrips.class), query,
-                    new com.stockflow.inventory.internal.domain.BinPacker(10));
+                    new com.stockflow.inventory.internal.domain.BinPacker(10),
+                    noMap());
 
     private static BinContents contents(int units, String volumeM3, String weightKg, Set<String> skus,
                                         Set<SkuLot> lots) {
@@ -128,5 +129,33 @@ class BinSuggestionInputsTest {
 
         assertThat(out).containsOnlyKeys("E");
         assertThat(out.get("E")).isEqualTo(new Occupancy(2, new BigDecimal("0.06"), new BigDecimal("5"), true, true));
+    }
+
+    @Test
+    @DisplayName("the walk to a bin is from the nearest place the cartons stand; no origin, every walk unknown")
+    void walkFromTheNearestOrigin() {
+        com.stockflow.warehouse.api.WalkingRoutes routes = mock(com.stockflow.warehouse.api.WalkingRoutes.class);
+        Map<String, Double> metres = Map.of("RCV1>B1", 12.0, "RCV2>B1", 4.0, "RCV1>B2", 7.0, "RCV2>B2", 9.0);
+        when(routes.distances(any(), any())).thenReturn((from, to) ->
+                metres.getOrDefault(from + ">" + to, Double.POSITIVE_INFINITY));
+        BinSuggestionInputs withMap = new BinSuggestionInputs(mock(WarehouseService.class), mock(PutawayTrips.class),
+                query, new com.stockflow.inventory.internal.domain.BinPacker(10), routes);
+        List<com.stockflow.inventory.internal.domain.PutawayRanker.Bin> bins = List.of(
+                new com.stockflow.inventory.internal.domain.PutawayRanker.Bin("B1", null, null, null),
+                new com.stockflow.inventory.internal.domain.PutawayRanker.Bin("B2", null, null, null));
+        UUID warehouse = UUID.randomUUID();
+
+        var walk = withMap.walkFrom(warehouse, List.of("RCV1", "RCV2"), bins);
+        assertThat(walk.toBin("B1")).isEqualTo(4.0);
+        assertThat(walk.toBin("B2")).isEqualTo(7.0);
+        assertThat(walk.toBin("B3")).isInfinite();
+        assertThat(withMap.walkFrom(warehouse, List.of(), bins).toBin("B1")).isInfinite();
+    }
+
+    /** A warehouse whose map places nothing: every walk is unknown, so the location code parts equal bins. */
+    private static com.stockflow.warehouse.api.WalkingRoutes noMap() {
+        com.stockflow.warehouse.api.WalkingRoutes routes = mock(com.stockflow.warehouse.api.WalkingRoutes.class);
+        when(routes.distances(any(), any())).thenReturn((from, to) -> Double.POSITIVE_INFINITY);
+        return routes;
     }
 }

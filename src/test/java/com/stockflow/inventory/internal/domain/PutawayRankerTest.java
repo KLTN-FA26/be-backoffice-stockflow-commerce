@@ -158,6 +158,53 @@ class PutawayRankerTest {
     }
 
     @Test
+    @DisplayName("05 §4.2 as judged since 2026-12-04: an empty bin takes the rest of the lot only when a trial packing places all of it")
+    void anEmptyBinTakesTheLotOnlyWhenItsCartonsPack() {
+        int holds = cubeHolds();
+        List<Need> lot = new ArrayList<>();
+        for (int i = 0; i <= holds; i++) {
+            lot.add(CARTON);
+        }
+        Lot restOfLot = Lot.of(lot);
+        // The cube's 1 m³ exceeds the lot's summed volume, yet it stands one carton fewer than the lot has.
+        assertThat(restOfLot.volumeM3()).isLessThan(BigDecimal.ONE);
+        Bin cube = bin("CUBE", "1");
+        Bin wide = new Bin("WIDE", new Space(new BigDecimal("2"), new BigDecimal("2"), BigDecimal.ONE),
+                new BigDecimal("4"), null);
+
+        // The smaller bin no longer comes first: it would split the lot; the one that takes it all does.
+        assertThat(codes(PutawayRanker.rank(PACKER, CARTON, restOfLot, List.of(cube, wide), Map.of())))
+                .containsExactly("WIDE", "CUBE");
+        // One carton fewer and the cube takes the whole lot: the smallest that takes it is first again.
+        Lot fits = Lot.of(lot.subList(0, holds));
+        assertThat(codes(PutawayRanker.rank(PACKER, CARTON, fits, List.of(cube, wide), Map.of())))
+                .containsExactly("CUBE", "WIDE");
+    }
+
+    @Test
+    @DisplayName("bins the order leaves equal are parted by the shorter walk, unknown walks last, then by code")
+    void equalBinsByTheShorterWalk() {
+        List<Bin> bins = List.of(bin("A1", "1"), bin("B1", "1"), bin("C1", "1"), bin("D1", "1"));
+        Map<String, Double> metres = Map.of("A1", 20.0, "C1", 5.0, "D1", 20.0);
+        PutawayRanker.Walk walk = code -> metres.getOrDefault(code, Double.POSITIVE_INFINITY);
+
+        assertThat(codes(PutawayRanker.rank(PACKER, CARTON, Lot.of(CARTON), bins, Map.of(), walk)))
+                .containsExactly("C1", "A1", "D1", "B1");
+        // With no map the code decides, as before.
+        assertThat(codes(PutawayRanker.rank(PACKER, CARTON, Lot.of(CARTON), bins, Map.of())))
+                .containsExactly("A1", "B1", "C1", "D1");
+    }
+
+    @Test
+    @DisplayName("the walk never overrides 05 BR-05: a far bin of the same lot still comes before a near empty bin")
+    void theWalkOnlyPartsEqualBins() {
+        List<Bin> bins = List.of(bin("NEAR", "1"), bin("FAR", "1"));
+        PutawayRanker.Walk walk = code -> code.equals("NEAR") ? 1.0 : 100.0;
+        assertThat(codes(PutawayRanker.rank(PACKER, CARTON, Lot.of(CARTON), bins, Map.of("FAR", sameLot("0.2")),
+                walk))).containsExactly("FAR", "NEAR");
+    }
+
+    @Test
     @DisplayName("an empty bin that takes the lot's volume but not its weight does not take the lot")
     void theLotsWeightCounts() {
         Bin light = new Bin("LIGHT", CUBE, new BigDecimal("0.5"), new BigDecimal("10"));
