@@ -237,14 +237,19 @@ class CartonCheckService implements CartonChecks {
             var warehouse = warehouseById.get(pick.getWarehouseId());
             List<PackageJpaEntity> cartons = cartonsByPack.getOrDefault(pack.getId(), List.of());
             return new QueueRow(pick.getId(), pick.getOrderId(), pick.getOrderNumber(), pick.getWarehouseId(),
-                    pack.getStatus().name(), pick.getPickedAt(), names.get(pick.getAssignedUserId()),
-                    pack.getStartedBy(), names.get(pack.getStartedBy()), pack.getStartedAt(), cartons.size(),
+                    pack.getStatus().name(), pick.getPickedAt(), nameIn(names, pick.getAssignedUserId()),
+                    pack.getStartedBy(), nameIn(names, pack.getStartedBy()), pack.getStartedAt(), cartons.size(),
                     (int) cartons.stream().filter(c -> c.getStatus() != PackageStatus.TO_CHECK).count(),
                     (int) cartons.stream().filter(c -> c.getStatus() == PackageStatus.LABELED).count(),
                     shipmentsByPack.getOrDefault(pack.getId(), 0L).intValue(), pick.getTaskNumber(),
                     warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
                     replacing.contains(pick.getId()) ? null : holdReasonOf(states.get(pick.getOrderId())));
         });
+    }
+
+    /** A name from {@code displayNames}, which is an immutable map when nobody was asked for: null for no one. */
+    private static String nameIn(Map<UUID, String> names, UUID userId) {
+        return userId == null ? null : names.get(userId);
     }
 
     // ------------------------------------------------------------------ the session
