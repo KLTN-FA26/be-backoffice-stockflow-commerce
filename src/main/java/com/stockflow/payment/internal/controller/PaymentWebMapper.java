@@ -131,7 +131,7 @@ final class PaymentWebMapper {
                             i == null ? null : i.milestone().name());
                 }).toList(), r.recordedBy() == null ? null : names.get(r.recordedBy()),
                 r.voidedBy() == null ? null : names.get(r.voidedBy()), voidable,
-                voidBlockedBy == null ? null : voidBlockedBy.name(), null, null, null);
+                voidBlockedBy == null ? null : voidBlockedBy.name());
     }
 
     /** The label of a customer from a batch read; null when there is no batch (a customer's own view) or no such customer. */

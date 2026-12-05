@@ -1,5 +1,12 @@
 -- Before this correction APPLIED retained a review hint (or null), rather than the successful match.
 -- Repair evidence only, from the receipt already recorded; no financial rows are changed.
+--
+-- Money coming in only: a transfer going out (V20270318004200) is APPLIED to a refund record with receipt_id NULL,
+-- and ck_bank_transaction_direction_links keeps its installment_id NULL - it must never be given a customer's
+-- installment here. The join on receipt_id already drops it; the guard says so and survives a later edit of the join.
+--
+-- The receipt -> transfer link stays bank_transaction.receipt_id alone (BankTransactionLog.transfersOfReceipts): no
+-- second provenance table, so there is one computation of "which transfer was this receipt recorded from".
 UPDATE payment.bank_transaction b
    SET customer_id = r.customer_id,
        installment_id = (SELECT CASE WHEN count(DISTINCT l.installment_id) = 1
@@ -7,15 +14,4 @@ UPDATE payment.bank_transaction b
                            FROM payment.payment_receipt_line l WHERE l.receipt_id = r.id),
        version = b.version + 1
   FROM payment.payment_receipt r
- WHERE b.status = 'APPLIED' AND b.receipt_id = r.id;
-
--- A void clears bank_transaction.receipt_id so it can be assigned again. The original receipt must still name its
--- bank evidence afterwards. Keep the append-only provenance separately from that current assignment.
-CREATE TABLE payment.bank_receipt_origin (
-    receipt_id uuid PRIMARY KEY REFERENCES payment.payment_receipt(id),
-    bank_transaction_id uuid NOT NULL REFERENCES payment.bank_transaction(id),
-    created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX ix_bank_receipt_origin_transaction ON payment.bank_receipt_origin(bank_transaction_id);
-INSERT INTO payment.bank_receipt_origin(receipt_id, bank_transaction_id)
-SELECT receipt_id, id FROM payment.bank_transaction WHERE status = 'APPLIED';
+ WHERE b.status = 'APPLIED' AND b.direction = 'IN' AND b.receipt_id IS NOT NULL AND b.receipt_id = r.id;

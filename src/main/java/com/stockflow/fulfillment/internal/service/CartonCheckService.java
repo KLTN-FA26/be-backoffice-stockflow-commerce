@@ -7,6 +7,7 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.label.ShippingLabelSheet;
 import com.stockflow.common.persistence.Pages;
+import com.stockflow.common.persistence.Specs;
 import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.CurrentUser;
@@ -171,7 +172,8 @@ class CartonCheckService implements CartonChecks {
 
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<QueueRow> queue(UUID warehouseId, String status, int page, int size, CurrentUser actor) {
+    public PageResponse<QueueRow> queue(UUID warehouseId, String status, String search, int page, int size,
+                                        CurrentUser actor) {
         if (warehouseId != null) {
             WarehouseScope.requireWarehouse(warehouseId);
         }
@@ -181,6 +183,9 @@ class CartonCheckService implements CartonChecks {
         filters.add((root, q, cb) -> cb.equal(root.get("status"), PickStatus.PICKED));
         if (warehouseId != null) {
             filters.add((root, q, cb) -> cb.equal(root.get("warehouseId"), warehouseId));
+        }
+        if (search != null && !search.isBlank()) {
+            filters.add(queueMatching(search));
         }
         filters.add((root, q, cb) -> {
             var waiting = q.subquery(UUID.class);
@@ -245,6 +250,26 @@ class CartonCheckService implements CartonChecks {
                     warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
                     replacing.contains(pick.getId()) ? null : holdReasonOf(states.get(pick.getOrderId())));
         });
+    }
+
+    /**
+     * The picks whose task number, order number, or one of whose cartons' LPN or label code holds {@code term} - the
+     * search box of the queue. A removed carton no longer names its order.
+     */
+    private static Specification<PickJpaEntity> queueMatching(String term) {
+        Specification<PackageJpaEntity> carton = Specs.<PackageJpaEntity>contains("lpn", term)
+                .or(Specs.contains("labelCode", term));
+        Specification<PickJpaEntity> byCarton = (root, q, cb) -> {
+            var named = q.subquery(UUID.class);
+            var pack = named.from(PackJpaEntity.class);
+            var one = named.from(PackageJpaEntity.class);
+            named.select(pack.get("id")).where(cb.equal(pack.get("pickId"), root.get("id")),
+                    cb.equal(one.get("packId"), pack.get("id")),
+                    cb.notEqual(one.get("status"), PackageStatus.REMOVED), carton.toPredicate(one, q, cb));
+            return cb.exists(named);
+        };
+        return Specs.<PickJpaEntity>contains("taskNumber", term).or(Specs.contains("orderNumber", term))
+                .or(byCarton);
     }
 
     /** A name from {@code displayNames}, which is an immutable map when nobody was asked for: null for no one. */

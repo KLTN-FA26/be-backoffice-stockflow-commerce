@@ -147,7 +147,8 @@ class EInvoiceController {
     @GetMapping
     @Operation(summary = "E-invoices, the one changed last first; filter by status, type, "
             + "order, customer, invoice date and deadline (dueBefore: not yet issued and due before that instant), and "
-            + "warning (invoices carrying that warning, e.g. ISSUED_LATE: issued after the day of their delivery). "
+            + "warning (invoices carrying that warning, e.g. ISSUED_LATE: issued after the day of their delivery), and "
+            + "submittedBefore (still SUBMITTING, sent before that instant: the finance overview's stuck invoices). "
             + "Without einvoices-all-customers:READ only the invoices of the customers the caller acts for (owned, "
             + "covered today, or with no working owner); responsibleToMe: only those of the customers the caller owns "
             + "or covers today, for every caller (none for a caller who owns or covers none)")
@@ -161,6 +162,8 @@ class EInvoiceController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate issuedTo,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant dueBefore,
             @RequestParam(required = false) com.stockflow.invoicing.internal.domain.EInvoice.Warning warning,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
+            Instant submittedBefore,
             @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size,
@@ -175,7 +178,7 @@ class EInvoiceController {
             return ApiResponse.ok(PageResponse.of(List.of(), page, pageSize, 0));
         }
         return ApiResponse.ok(queries.list(new EInvoiceQueries.Filter(status, type, orderId, customerId, issuedFrom,
-                        issuedTo, dueBefore, warning, customers.restriction()), page, pageSize)
+                        issuedTo, dueBefore, warning, customers.restriction(), submittedBefore), page, pageSize)
                 .map(row -> InvoicingWebMapper.toResponse(row, now)));
     }
 

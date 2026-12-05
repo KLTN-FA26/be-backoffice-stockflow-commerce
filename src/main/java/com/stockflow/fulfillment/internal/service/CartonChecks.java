@@ -32,7 +32,19 @@ public interface CartonChecks {
      *
      * @throws com.stockflow.common.error.BusinessException {@code OUT_OF_DATA_SCOPE}; {@code UNSUPPORTED_PARAMETER}
      */
-    PageResponse<QueueRow> queue(UUID warehouseId, String status, int page, int size, CurrentUser actor);
+    default PageResponse<QueueRow> queue(UUID warehouseId, String status, int page, int size, CurrentUser actor) {
+        return queue(warehouseId, status, null, page, size, actor);
+    }
+
+    /**
+     * The same, narrowed to the checks that match {@code search} - a part of the task number ({@code PK-...}), of the
+     * order number, or of the LPN or label code of one of the check's cartons, in any case; blank or null for no
+     * narrowing. The match is made in the database, before the working set is cut, so an old check is found too.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code OUT_OF_DATA_SCOPE}; {@code UNSUPPORTED_PARAMETER}
+     */
+    PageResponse<QueueRow> queue(UUID warehouseId, String status, String search, int page, int size,
+                                 CurrentUser actor);
 
     /**
      * A worker starts the order's check (08 §4.1 step 2, §5.1 Pending → In Progress): the cartons the task picked are

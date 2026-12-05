@@ -9,7 +9,6 @@ public final class BankEvidence {
     private BankEvidence() { }
     public record Match(UUID installmentId, int installmentSeq, String installmentName, String contractNumber,
                         UUID orderId, String orderNumber, UUID customerId) { }
-    public record Origin(UUID bankTransactionId, String providerTransactionId, String bankReference) { }
     public record Summary(long count, BigDecimal totalAmount, String currency) { }
     public record CustomerTransfer(UUID id, Instant transactionAt, BigDecimal amount, String content,
                                    String bankReference, String status, Integer installmentSeq,

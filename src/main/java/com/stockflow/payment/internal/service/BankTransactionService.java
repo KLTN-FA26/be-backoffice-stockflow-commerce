@@ -42,8 +42,9 @@ import java.util.function.UnaryOperator;
  * with it, then matched and applied, in short transactions none of which is open while another runs.
  *
  * <ol>
- *   <li><b>Kept</b> ({@code RECEIVED}): every incoming transfer, once - by SePay's id, and by the bank's reference
- *       ({@link BankTransfer#dedupeKey}). Money going out is no customer's payment and is not kept.</li>
+ *   <li><b>Kept</b> ({@code RECEIVED}): every transfer, once - by SePay's id, and by the bank's reference
+ *       ({@link BankTransfer#dedupeKey}). Money going out is kept too (owner decision 2026-12-05, the bank ledger): it is
+ *       no customer's payment, so it never takes the steps below, only {@linkplain #applyOutgoing its own}.</li>
  *   <li><b>Matched</b>: the transfer's content names an installment the way the transfer card writes it
  *       ({@link TransferReference}); SePay's payment code is read when the content names none.</li>
  *   <li><b>Applied</b> ({@code APPLIED}) when it names exactly one installment, which is payable and owes at least the
@@ -55,10 +56,16 @@ import java.util.function.UnaryOperator;
  *       installments ({@link #assign}, which records the receipt) or ignores it with a reason ({@link #ignore}).</li>
  * </ol>
  *
+ * <p><b>Money going out</b> is matched to the refund the Accountant recorded for it (same bank reference, same amount;
+ * {@link com.stockflow.payment.internal.domain.RefundMatch}, {@link BankRefundMatcher}): {@code APPLIED} with the refund record, or {@code NEEDS_REVIEW} with
+ * {@code NO_REFUND_MATCHED}, where the Accountant may {@code ignore} it. It never enters the incoming queue, the work
+ * cards or an installment's assignment: every reading of incoming money asks for direction IN.</p>
+ *
  * <p>A failure that is not the transfer's fault (a deadlock, a lost connection) leaves it RECEIVED: SePay sends the call
  * again when told to (503), and the nightly {@link #catchUp} handles what is still stranded. Locks: the transfer's row
- * first, then what {@link PaymentReceiptService#record} takes (orders, receipt, installments) - every bank-feed write
- * takes them in that order.</p>
+ * first, then what {@link PaymentReceiptService#record} takes (orders, receipt, installments), or - for money going out -
+ * the refund record row ({@link BankRefundMatcher}) - every bank-feed write takes them in that order, and so do the
+ * refund's own record and void ({@link RefundService}).</p>
  */
 @Service
 public class BankTransactionService {
@@ -81,7 +88,7 @@ public class BankTransactionService {
 
     /** What the webhook answers. */
     public enum WebhookAnswer {
-        /** Kept (or a repeat of one kept, or money going out): HTTP 200 {@code {"success": true}}. */
+        /** Kept (or a repeat of one kept): HTTP 200 {@code {"success": true}}. */
         TAKEN,
         /** The credential does not hold: 401. */
         UNAUTHENTICATED,
@@ -115,6 +122,7 @@ public class BankTransactionService {
     private enum Outcome { NEW, REPEAT, RETRY }
 
     private final BankTransactionLog transactions;
+    private final BankRefundMatcher refundMatcher;
     private final InstallmentBook book;
     private final PaymentReceiptService receipts;
     private final SepayTransactionsClient api;
@@ -124,10 +132,11 @@ public class BankTransactionService {
     private final Clock clock;
 
     @SuppressWarnings("java:S107")
-    BankTransactionService(BankTransactionLog transactions, InstallmentBook book, PaymentReceiptService receipts,
-                           SepayTransactionsClient api, BankFeedProperties feed, ObjectMapper json,
-                           TransactionOperations tx, Clock clock) {
+    BankTransactionService(BankTransactionLog transactions, BankRefundMatcher refundMatcher, InstallmentBook book,
+                           PaymentReceiptService receipts, SepayTransactionsClient api, BankFeedProperties feed,
+                           ObjectMapper json, TransactionOperations tx, Clock clock) {
         this.transactions = transactions;
+        this.refundMatcher = refundMatcher;
         this.book = book;
         this.receipts = receipts;
         this.api = api;
@@ -161,10 +170,9 @@ public class BankTransactionService {
                 log.warn("Bank-feed webhook unreadable: {}", unreadable.why());
                 yield WebhookAnswer.UNREADABLE;
             }
-            case SepayWebhook.Outgoing outgoing -> {
-                log.debug("Bank-feed webhook {}: money going out, not kept", outgoing.providerTransactionId());
-                yield WebhookAnswer.TAKEN;
-            }
+            case SepayWebhook.Outgoing outgoing ->
+                    handle(outgoing.transfer(), BankTransaction.Source.WEBHOOK) == Outcome.RETRY
+                            ? WebhookAnswer.RETRY : WebhookAnswer.TAKEN;
             case SepayWebhook.Incoming incoming ->
                     handle(incoming.transfer(), BankTransaction.Source.WEBHOOK) == Outcome.RETRY
                             ? WebhookAnswer.RETRY : WebhookAnswer.TAKEN;
@@ -172,46 +180,57 @@ public class BankTransactionService {
     }
 
     /**
-     * The nightly catch-up: the incoming transfers SePay's transaction API lists for the last few days, kept and applied
-     * unless they were already; then every transfer left RECEIVED by a failure, handled again. SePay not answering is
-     * logged, never thrown: the stranded ones are still handled.
+     * The nightly catch-up: the transfers SePay's transaction API lists for the last few days - money in, then money out
+     * - kept and applied unless they were already; then every transfer left RECEIVED by a failure, handled again, and
+     * every outgoing transfer still waiting for a refund tried once more against the refunds recorded since (a refund
+     * recorded in the very moment its transfer was kept can miss it). SePay not answering is logged, never thrown: the
+     * stranded ones are still handled.
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public CatchUp catchUp() {
         if (!feed.enabled()) {
             return new CatchUp(0, 0, 0, false);
         }
-        int read = 0;
-        int kept = 0;
+        int[] counts = new int[2];
         boolean listRead = false;
         if (api.configured()) {
             Instant to = clock.instant();
             Instant from = to.minus(feed.api().lookback());
-            try {
-                for (int page = 1; page <= MAX_PAGES; page++) {
-                    SepayTransactionsClient.Page found = api.incoming(from, to, page);
-                    for (BankTransfer transfer : found.transfers()) {
-                        read++;
-                        if (handle(transfer, BankTransaction.Source.CATCH_UP) == Outcome.NEW) {
-                            kept++;
-                        }
-                    }
-                    if (!found.hasMore()) {
-                        listRead = true;
-                        break;
-                    }
-                    pause();
-                }
-            } catch (SepayTransactionsClient.Unavailable unavailable) {
-                log.warn("Bank-feed catch-up: {}", unavailable.getMessage());
-            }
+            boolean incomingRead = list(BankTransfer.Direction.IN, from, to, counts);
+            boolean outgoingRead = list(BankTransfer.Direction.OUT, from, to, counts);
+            listRead = incomingRead && outgoingRead;
         }
         List<UUID> stranded = Objects.requireNonNull(tx.execute(s ->
                 transactions.stranded(clock.instant().minus(STILL_HANDLED))));
         stranded.forEach(this::apply);
-        log.info("Bank-feed catch-up: {} transfer(s) listed, {} new, {} stranded handled again{}", read, kept,
-                stranded.size(), listRead || !api.configured() ? "" : " (the list was not read to its end)");
-        return new CatchUp(read, kept, stranded.size(), listRead);
+        List<UUID> unmatchedOutgoing = Objects.requireNonNull(tx.execute(s -> transactions.unmatchedOutgoing()));
+        unmatchedOutgoing.forEach(this::applyOutgoing);
+        log.info("Bank-feed catch-up: {} transfer(s) listed, {} new, {} stranded handled again, {} outgoing tried "
+                + "against refunds again{}", counts[0], counts[1], stranded.size(), unmatchedOutgoing.size(),
+                listRead || !api.configured() ? "" : " (a list was not read to its end)");
+        return new CatchUp(counts[0], counts[1], stranded.size(), listRead);
+    }
+
+    /** One direction's list, page by page; {@code counts} gains what was read and what was new. False when not read to the end. */
+    private boolean list(BankTransfer.Direction direction, Instant from, Instant to, int[] counts) {
+        try {
+            for (int page = 1; page <= MAX_PAGES; page++) {
+                SepayTransactionsClient.Page found = api.transfers(direction, from, to, page);
+                for (BankTransfer transfer : found.transfers()) {
+                    counts[0]++;
+                    if (handle(transfer, BankTransaction.Source.CATCH_UP) == Outcome.NEW) {
+                        counts[1]++;
+                    }
+                }
+                if (!found.hasMore()) {
+                    return true;
+                }
+                pause();
+            }
+        } catch (SepayTransactionsClient.Unavailable unavailable) {
+            log.warn("Bank-feed catch-up ({}): {}", direction, unavailable.getMessage());
+        }
+        return false;
     }
 
     /** Keeps the transfer unless it was kept already, then applies it - or a repeat still RECEIVED - now. */
@@ -239,8 +258,15 @@ public class BankTransactionService {
     boolean apply(UUID id) {
         Decision decision;
         try {
-            decision = tx.execute(s -> transactions.find(id).filter(t -> t.status() == BankTransactionStatus.RECEIVED)
-                    .map(this::decide).orElse(null));
+            BankTransaction open = tx.execute(s -> transactions.find(id)
+                    .filter(t -> t.status() == BankTransactionStatus.RECEIVED).orElse(null));
+            if (open == null) {
+                return true;
+            }
+            if (open.isOutgoing()) {
+                return applyOutgoing(id);
+            }
+            decision = tx.execute(s -> decide(open));
             if (decision == null) {
                 return true;
             }
@@ -258,6 +284,35 @@ public class BankTransactionService {
             return true;
         } catch (RuntimeException failure) {
             log.error("Bank transaction {} could not be applied now; left RECEIVED", id, failure);
+            return false;
+        }
+    }
+
+    /**
+     * Money going out, kept: matched to the refund record that names it, else waiting for one (NO_REFUND_MATCHED). One
+     * short transaction under the transfer's lock; a transfer already decided is left as it is, one waiting for review is
+     * tried again (the nightly re-match). False when a passing failure left it as it was.
+     */
+    boolean applyOutgoing(UUID id) {
+        try {
+            tx.executeWithoutResult(s -> {
+                BankTransaction t = transactions.lock(id).orElseThrow();
+                if (!t.waitsForRefund()) {
+                    return;
+                }
+                if (refundMatcher.matchTransfer(t)) {
+                    return;
+                }
+                if (t.status() == BankTransactionStatus.RECEIVED) {
+                    t.needsReview(ReviewReason.NO_REFUND_MATCHED, "No refund recorded with this bank reference and "
+                            + "amount", null, null, clock.instant());
+                    transactions.save(t);
+                    log.info("Bank transaction {} going out matches no refund yet", id);
+                }
+            });
+            return true;
+        } catch (RuntimeException failure) {
+            log.error("Bank transaction {} going out could not be matched now", id, failure);
             return false;
         }
     }
@@ -357,6 +412,7 @@ public class BankTransactionService {
     @Transactional
     public View assign(UUID id, AssignCommand command, CurrentUser actor) {
         BankTransaction t = transactions.lock(id).orElseThrow(() -> notFound(id));
+        t.requireIncoming();
         t.requireReviewable();
         BigDecimal total = command.lines() == null ? BigDecimal.ZERO : command.lines().stream()
                 .filter(line -> line != null && line.amount() != null).map(PaymentReceipt.Payment::amount)
@@ -412,25 +468,38 @@ public class BankTransactionService {
         return view(transactions.find(id).orElseThrow(() -> notFound(id)));
     }
 
+    /** The transfers these receipts were recorded from, by receipt; one recorded by hand is absent. */
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, BankTransactionLog.ReceiptTransfer> transfersOfReceipts(
+            java.util.Collection<UUID> receiptIds) {
+        return transactions.transfersOfReceipts(receiptIds);
+    }
+
     /** What SePay sent for the transfer, as kept. */
     @Transactional(readOnly = true)
     public String raw(UUID id) {
         return transactions.raw(id).orElseThrow(() -> notFound(id));
     }
 
-    /** Transfers in {@code statuses} (every one when empty), newest first; {@code to} exclusive. */
+    /**
+     * Incoming transfers in {@code statuses} (every one when empty), newest first; {@code to} exclusive. Money going out
+     * is never in what the Accountant's incoming queue reads, so this is the incoming list.
+     */
     @Transactional(readOnly = true)
     public BankTransactionLog.Page list(Collection<BankTransactionStatus> statuses, Instant from, Instant to,
                                         int page, int size) {
-        return list(statuses, from, to, null, page, size);
+        return list(statuses, BankTransfer.Direction.IN, from, to, null, page, size);
     }
 
-    /** {@link #list(Collection, Instant, Instant, int, int)}, kept to the transfers of exactly {@code amount} if given. */
+    /**
+     * Transfers in {@code statuses} (every one when empty) going {@code direction} (both ways when null), newest first;
+     * kept to the transfers of exactly {@code amount} if given.
+     */
     @Transactional(readOnly = true)
-    public BankTransactionLog.Page list(Collection<BankTransactionStatus> statuses, Instant from, Instant to,
-                                        java.math.BigDecimal amount, int page, int size) {
-        return transactions.search(statuses == null ? Set.of() : new LinkedHashSet<>(statuses), from, to, amount,
-                page, size);
+    public BankTransactionLog.Page list(Collection<BankTransactionStatus> statuses, BankTransfer.Direction direction,
+                                        Instant from, Instant to, java.math.BigDecimal amount, int page, int size) {
+        return transactions.search(statuses == null ? Set.of() : new LinkedHashSet<>(statuses), direction, from, to,
+                amount, page, size);
     }
 
     View view(BankTransaction t) {

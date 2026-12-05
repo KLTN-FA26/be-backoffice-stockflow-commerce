@@ -194,12 +194,12 @@ class AccountingEvidenceIntegrationTest {
         transfer(start.minusSeconds(1), "30", signed.seq(1), customer);
         transfer(start, "40", null, null);
         transfer(start, "50", null, other);
-        var summary = evidence.summary(List.of("NEEDS_REVIEW"), start, start.plusSeconds(86400), null);
+        var summary = evidence.summary(List.of("NEEDS_REVIEW"), BankTransfer.Direction.IN, start, start.plusSeconds(86400), null);
         assertThat(summary.count()).isEqualTo(4);
         assertThat(summary.totalAmount()).isEqualByComparingTo("120");
-        var exact = evidence.summary(List.of("NEEDS_REVIEW"), start, start.plusSeconds(86400), new BigDecimal("10"));
+        var exact = evidence.summary(List.of("NEEDS_REVIEW"), BankTransfer.Direction.IN, start, start.plusSeconds(86400), new BigDecimal("10"));
         assertThat(exact.count()).isEqualTo(1);
-        assertThat(bank.search(Set.of(), start, start.plusSeconds(86400), new BigDecimal("10"), 0, 20).rows())
+        assertThat(bank.search(Set.of(), BankTransfer.Direction.IN, start, start.plusSeconds(86400), new BigDecimal("10"), 0, 20).rows())
                 .extracting(BankTransaction::id).containsExactly(mine);
         assertThat(evidence.matches(List.of(mine)).get(mine).getFirst().orderId()).isEqualTo(signed.orderId());
         // Transfers waiting for review - each hinting at this customer and installment - are shown to nobody.

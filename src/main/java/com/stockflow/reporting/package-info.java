@@ -7,7 +7,8 @@
  * name, the customer who owns it); since the management reports (2026-11-14 plan, BE2) also payment (receivables
  * aged by due date), customer (who they are, their credit), inventory (the stock ledger's totals) and warehouse (the
  * warehouses' names); since the warehouse floor dashboard also fulfillment and procurement (what waits on the floor,
- * read through their floor queries), and inventory's. No module depends on reporting, so none of these
+ * read through their floor queries), and inventory's; since the finance screens (owner decision 2026-12-05) also
+ * invoicing (the revenue and the counts of its invoices). No module depends on reporting, so none of these
  * can make a cycle. It listens to {@code OrderPlaced} and {@code OrderCancelled} from {@code contracts}. Plus
  * {@code common} and {@code contracts}, which are available to every module.</p>
  *
@@ -21,5 +22,5 @@
  */
 @org.springframework.modulith.ApplicationModule(allowedDependencies = {"order :: api", "product :: api",
         "payment :: api", "customer :: api", "inventory :: api", "warehouse :: api",
-        "fulfillment :: api", "procurement :: api", "identity :: api"})
+        "fulfillment :: api", "procurement :: api", "invoicing :: api"})
 package com.stockflow.reporting;

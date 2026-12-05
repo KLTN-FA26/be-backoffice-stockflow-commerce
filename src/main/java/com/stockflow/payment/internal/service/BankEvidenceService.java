@@ -27,9 +27,11 @@ public class BankEvidenceService {
     }
     public Map<UUID, List<BankEvidence.Match>> matches(Collection<UUID> ids) { return evidence.matches(ids); }
     public Map<UUID, String> receiptNumbers(Collection<UUID> ids) { return evidence.receiptNumbers(ids); }
-    public Map<UUID, BankEvidence.Origin> origins(Collection<UUID> ids) { return evidence.origins(ids); }
-    public BankEvidence.Summary summary(Collection<String> statuses, Instant from, Instant to, BigDecimal amount) {
-        return transfers.summary(statuses, from, to, amount);
+    /** @param direction IN, OUT, or null for both ways: the list's own filter */
+    public BankEvidence.Summary summary(Collection<String> statuses,
+                                        com.stockflow.payment.internal.domain.BankTransfer.Direction direction,
+                                        Instant from, Instant to, BigDecimal amount) {
+        return transfers.summary(statuses, direction, from, to, amount);
     }
     public PageResponse<BankEvidence.CustomerTransfer> mine(UUID customer, UUID order, UUID installment,
                                                            int page, int size) {

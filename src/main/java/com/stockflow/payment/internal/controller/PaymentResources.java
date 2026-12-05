@@ -22,6 +22,13 @@ final class PaymentResources {
     /** Part C (credit plan 2026-11-26): the transfers the bank feed reported, and the Accountant's queue of them. */
     static final String BANK_TRANSACTIONS = "payment-bank-transactions";
 
+    /**
+     * Owner decision 2026-12-05: the bank ledger, "Sổ dòng tiền" - the company account's movements, in and out, with a
+     * running balance and the checks against the bank statement. VIEW_PAGE, READ, EXPORT, and UPDATE for typing the
+     * balance at the start of a day.
+     */
+    static final String BANK_LEDGER = "payment-bank-ledger";
+
     private PaymentResources() {
     }
 }

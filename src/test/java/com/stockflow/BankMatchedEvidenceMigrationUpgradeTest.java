@@ -9,7 +9,10 @@ import java.sql.DriverManager;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Repairs bank evidence from existing demo receipts on the deployed-schema upgrade path. */
+/**
+ * Repairs bank evidence from existing demo receipts on the deployed-schema upgrade path, and leaves money going out
+ * (APPLIED to a refund record, receipt_id NULL) as it was.
+ */
 class BankMatchedEvidenceMigrationUpgradeTest {
     @Test
     void repairsSuccessfulMatchWithoutChangingMoney() throws Exception {
@@ -32,6 +35,39 @@ class BankMatchedEvidenceMigrationUpgradeTest {
                     insert.setString(3, "REF:" + id);
                     assertThat(insert.executeUpdate()).isEqualTo(1);
                 }
+                // A refund paid back through the bank, matched to its refund record: APPLIED with receipt_id NULL. The
+                // demo has no refund record, so one is written with the triggers off - only the migration is tested.
+                var outgoing = Identifiers.newId();
+                var refund = Identifiers.newId();
+                try (var raw = db.createStatement()) {
+                    raw.execute("SET session_replication_role = replica");
+                }
+                try (var insert = db.prepareStatement("""
+                        INSERT INTO payment.refund_record(id, order_id, customer_id, order_number, amount, currency,
+                            refunded_on, reference, status, recorded_by, recorded_at)
+                        SELECT ?, i.order_id, i.customer_id, i.order_number, 1000, 'VND', current_date, 'FT-OUT-1',
+                               'RECORDED', (SELECT id FROM identity.app_user ORDER BY id LIMIT 1), now()
+                          FROM payment.installment i ORDER BY i.id LIMIT 1
+                        """)) {
+                    insert.setObject(1, refund);
+                    assertThat(insert.executeUpdate()).isEqualTo(1);
+                }
+                try (var insert = db.prepareStatement("""
+                        INSERT INTO payment.bank_transaction(id, provider, provider_transaction_id, source, dedupe_key,
+                            amount, transaction_at, received_at, raw, status, refund_record_id, direction, decided_at,
+                            created_at)
+                        VALUES (?, 'SEPAY', ?, 'WEBHOOK', ?, 1000, now(), now(), '{}'::jsonb, 'APPLIED', ?, 'OUT', now(),
+                                now())
+                        """)) {
+                    insert.setObject(1, outgoing);
+                    insert.setString(2, outgoing.toString());
+                    insert.setString(3, "OUT:" + outgoing);
+                    insert.setObject(4, refund);
+                    assertThat(insert.executeUpdate()).isEqualTo(1);
+                }
+                try (var raw = db.createStatement()) {
+                    raw.execute("SET session_replication_role = origin");
+                }
                 assertThat(flyway(postgres, "20270318005200").migrate().migrations)
                         .extracting(m -> m.version).containsExactly("20270318005200");
                 try (var query = db.prepareStatement("""
@@ -50,11 +86,18 @@ class BankMatchedEvidenceMigrationUpgradeTest {
                         assertThat(result.getString(4)).isEqualTo("APPLIED");
                     }
                 }
-                try (var query = db.prepareStatement("SELECT count(*) FROM payment.bank_receipt_origin WHERE bank_transaction_id = ?")) {
-                    query.setObject(1, id);
+                // Money going out, APPLIED to a refund record with no receipt (V20270318004200): untouched.
+                try (var query = db.prepareStatement(
+                        "SELECT customer_id IS NULL, installment_id IS NULL, receipt_id IS NULL, version, status "
+                                + "FROM payment.bank_transaction WHERE id = ?")) {
+                    query.setObject(1, outgoing);
                     try (var result = query.executeQuery()) {
-                        result.next();
-                        assertThat(result.getInt(1)).isEqualTo(1);
+                        assertThat(result.next()).isTrue();
+                        assertThat(result.getBoolean(1)).isTrue();
+                        assertThat(result.getBoolean(2)).isTrue();
+                        assertThat(result.getBoolean(3)).isTrue();
+                        assertThat(result.getLong(4)).isZero();
+                        assertThat(result.getString(5)).isEqualTo("APPLIED");
                     }
                 }
             }

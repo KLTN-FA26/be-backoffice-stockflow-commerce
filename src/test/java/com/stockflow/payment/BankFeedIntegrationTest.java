@@ -229,6 +229,10 @@ class BankFeedIntegrationTest {
                 .header("X-SePay-Signature", sign(now, body)).header("X-SePay-Timestamp", String.valueOf(now)));
     }
 
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder http(String url) {
+        return org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(url);
+    }
+
     private ResultActions asAccountant(org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder
                                                request) throws Exception {
         return mvc.perform(request.header("Authorization", TestTokens.bearer(decoder, accountant, Role.ACCOUNTANT)));
@@ -281,15 +285,18 @@ class BankFeedIntegrationTest {
                 .andExpect(jsonPath("$.data.contractNumber").value(signed.contractNumber()))
                 .andExpect(jsonPath("$.data.orderId").value(signed.orderId().toString()))
                 .andExpect(jsonPath("$.data.receiptNumber").value(appliedRef));
+        // What SePay sent is in the transfer itself (raw), no separate endpoint.
         asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
-                .get("/api/v1/bank-transactions/{id}/raw", applied.get("id")))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.referenceCode").value(appliedRef));
+                .get("/api/v1/bank-transactions/{id}", applied.get("id")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.raw").value(
+                        org.hamcrest.Matchers.containsString(appliedRef)));
         asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                 .get("/api/v1/payment-receipts/{id}", applied.get("receipt_id")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.bankTransactionId").value(applied.get("id").toString()))
-                .andExpect(jsonPath("$.data.providerTransactionId").value(applied.get("provider_transaction_id")))
-                .andExpect(jsonPath("$.data.bankReference").value(appliedRef));
+                .andExpect(jsonPath("$.data.bankTransaction.id").value(applied.get("id").toString()))
+                .andExpect(jsonPath("$.data.bankTransaction.providerTransactionId")
+                        .value(applied.get("provider_transaction_id")))
+                .andExpect(jsonPath("$.data.bankTransaction.bankReference").value(appliedRef));
         var own = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                 .get("/api/v1/installments/me/bank-transactions").param("orderId", signed.orderId().toString())
                 .param("installmentId", signed.installmentIds().getFirst().toString())
@@ -309,7 +316,7 @@ class BankFeedIntegrationTest {
                 .header("Authorization", TestTokens.bearer(decoder, otherPortal, Role.CUSTOMER)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
-                .get("/api/v1/bank-transactions/{id}/raw", applied.get("id"))
+                .get("/api/v1/bank-transactions/{id}", applied.get("id"))
                 .header("Authorization", TestTokens.bearer(decoder, portal, Role.CUSTOMER)))
                 .andExpect(status().isForbidden());
     }
@@ -368,12 +375,51 @@ class BankFeedIntegrationTest {
     }
 
     @Test
-    @DisplayName("money going out is answered success and not kept")
-    void outgoingIsNotKept() throws Exception {
+    @DisplayName("owner decision 2026-12-05: a transfer's detail carries what SePay sent and its bank; the receipt "
+            + "recorded from it names the transfer, on its detail and in the list")
+    void detailAndReceiptCarrySepayData() throws Exception {
+        Signed signed = signed();
+        String ref = reference();
+        long sepayId = SEPAY_IDS.incrementAndGet();
+        webhook(body(sepayId, ACCOUNT, 660_000, signed.contractNumber() + " DOT1", ref)).andExpect(status().isOk());
+        Map<String, Object> row = transactionOf(ref);
+
+        asAccountant(http("/api/v1/bank-transactions/" + row.get("id"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.gateway").value("Vietcombank"))
+                .andExpect(jsonPath("$.data.raw").value(org.hamcrest.Matchers.containsString("\"referenceCode\"")))
+                .andExpect(jsonPath("$.data.raw").value(org.hamcrest.Matchers.containsString(ref)));
+
+        asAccountant(http("/api/v1/payment-receipts/" + row.get("receipt_id"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.bankTransaction.id").value(row.get("id").toString()))
+                .andExpect(jsonPath("$.data.bankTransaction.providerTransactionId").value(String.valueOf(sepayId)))
+                .andExpect(jsonPath("$.data.bankTransaction.bankReference").value(ref))
+                .andExpect(jsonPath("$.data.bankTransaction.gateway").value("Vietcombank"));
+        asAccountant(http("/api/v1/payment-receipts").param("customerId", customerId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].bankTransaction.bankReference").value(ref));
+    }
+
+    @Test
+    @DisplayName("bank ledger (owner decision 2026-12-05): money going out is kept as OUT, matches no refund so it waits "
+            + "for one, never enters the incoming queue and never becomes a receipt")
+    void outgoingIsKeptForTheLedgerNotForTheQueue() throws Exception {
         String ref = reference();
         webhook(body(SEPAY_IDS.incrementAndGet(), ACCOUNT, 50_000, "phi dich vu", ref).replace("\"in\"", "\"out\""))
                 .andExpect(status().isOk()).andExpect(content().json("{\"success\":true}", true));
-        assertThat(transactionsOf(ref)).isZero();
+
+        Map<String, Object> row = transactionOf(ref);
+        assertThat(row.get("direction")).isEqualTo("OUT");
+        assertThat(row.get("status")).isEqualTo("NEEDS_REVIEW");
+        assertThat(row.get("review_reason")).isEqualTo("NO_REFUND_MATCHED");
+        assertThat(row.get("receipt_id")).as("no receipt: it is no customer's payment").isNull();
+        assertThat(row.get("installment_id")).isNull();
+
+        String queue = asAccountant(http("/api/v1/bank-transactions").param("status", "NEEDS_REVIEW")
+                .param("size", "200")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat((List<String>) com.jayway.jsonpath.JsonPath.read(queue, "$.data.items[*].id"))
+                .doesNotContain(row.get("id").toString());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.payment_receipt WHERE reference = ?",
+                Long.class, ref)).isZero();
     }
 
     @Test
@@ -541,8 +587,10 @@ class BankFeedIntegrationTest {
         asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                 .get("/api/v1/payment-receipts/{id}", receiptId))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.bankTransactionId").value(row.get("id").toString()))
-                .andExpect(jsonPath("$.data.bankReference").value(ref));
+                // One link, bank_transaction.receipt_id, cleared by the void: the voided receipt names no transfer,
+                // and is still found from it by its reference, the transfer's statement reference.
+                .andExpect(jsonPath("$.data.bankTransaction").doesNotExist())
+                .andExpect(jsonPath("$.data.reference").value(ref));
     }
 
     @Test

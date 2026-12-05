@@ -43,14 +43,37 @@ public record PaymentReceiptResponse(UUID receiptId, UUID customerId,
                                                      "PAYMENT_RECEIPT_VOID_NOT_ALLOWED",
                                                      "PAYMENT_RECEIPT_VOID_AFTER_HANDOVER"})
                                      String voidBlockedBy,
-                                     UUID bankTransactionId, String providerTransactionId, String bankReference) {
+                                     @Schema(nullable = true, description = "The bank transfer (SePay) the receipt "
+                                             + "was recorded from; null for one the accountant recorded by hand")
+                                     BankTransfer bankTransaction) {
 
-    public PaymentReceiptResponse withBankOrigin(com.stockflow.payment.internal.domain.BankEvidence.Origin origin) {
-        if (origin == null) return this;
+    /** Every field but the bank transfer: a receipt read without it. */
+    public PaymentReceiptResponse(UUID receiptId, UUID customerId, String customerName, String customerCode,
+                                  String reference, LocalDate receivedOn, BigDecimal amount, String currency,
+                                  String note, String status, UUID recordedBy, Instant recordedAt, UUID voidedBy,
+                                  Instant voidedAt, String voidReason, List<Line> lines, String recordedByName,
+                                  String voidedByName, Boolean voidable, String voidBlockedBy) {
+        this(receiptId, customerId, customerName, customerCode, reference, receivedOn, amount, currency, note, status,
+                recordedBy, recordedAt, voidedBy, voidedAt, voidReason, lines, recordedByName, voidedByName, voidable,
+                voidBlockedBy, null);
+    }
+
+    /** The same receipt with the transfer it was recorded from (null: none). */
+    public PaymentReceiptResponse withBankTransaction(BankTransfer transfer) {
         return new PaymentReceiptResponse(receiptId, customerId, customerName, customerCode, reference, receivedOn,
                 amount, currency, note, status, recordedBy, recordedAt, voidedBy, voidedAt, voidReason, lines,
-                recordedByName, voidedByName, voidable, voidBlockedBy, origin.bankTransactionId(),
-                origin.providerTransactionId(), origin.bankReference());
+                recordedByName, voidedByName, voidable, voidBlockedBy, transfer);
+    }
+
+    /**
+     * The bank transfer a receipt was recorded from.
+     *
+     * @param id                    the transfer ({@code GET /api/v1/bank-transactions/{id}})
+     * @param providerTransactionId SePay's id
+     * @param gateway               the bank SePay names; null when none
+     */
+    public record BankTransfer(UUID id, String providerTransactionId, @Schema(nullable = true) String bankReference,
+                               @Schema(nullable = true) String gateway, Instant transactionAt) {
     }
 
     /** One installment the receipt pays; the installment's facts are null when it cannot be read. */

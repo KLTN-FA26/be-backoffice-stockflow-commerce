@@ -26,9 +26,16 @@ public class BankTransferReadQuery {
 
     public BankTransferReadQuery(NamedParameterJdbcTemplate jdbc) { this.jdbc = jdbc; }
 
-    public Summary summary(Collection<String> statuses, Instant from, Instant to, BigDecimal amount) {
+    /**
+     * The count and total of the list's filter, with the list's own condition. {@code direction} is the list's: IN by
+     * default at the controller, so "money in" never adds a transfer going out (matched to a refund, kltn-docs 15
+     * BR-27); null is both ways.
+     */
+    public Summary summary(Collection<String> statuses, com.stockflow.payment.internal.domain.BankTransfer.Direction direction,
+                           Instant from, Instant to, BigDecimal amount) {
         var params = new MapSqlParameterSource();
         String where = " WHERE true";
+        if (direction != null) { where += " AND direction = :direction"; params.addValue("direction", direction.name()); }
         if (!statuses.isEmpty()) { where += " AND status IN (:statuses)"; params.addValue("statuses", statuses); }
         if (from != null) { where += " AND transaction_at >= :from"; params.addValue("from", java.sql.Timestamp.from(from)); }
         if (to != null) { where += " AND transaction_at < :to"; params.addValue("to", java.sql.Timestamp.from(to)); }
@@ -40,6 +47,8 @@ public class BankTransferReadQuery {
     public PageResponse<CustomerTransfer> mine(UUID customerId, UUID orderId, UUID installmentId, int page, int size) {
         var params = new MapSqlParameterSource("customer", customerId).addValue("limit", size)
                 .addValue("offset", (long) page * size);
+        // Money coming in only: a transfer going out (a refund paid back) is APPLIED to a refund record with no
+        // receipt, and is never the customer's transfer - the join already drops it, the direction says so plainly.
         // Only money that became the customer's own receipt: an APPLIED transfer whose receipt is theirs and still
         // RECORDED. The transfer's customer_id / installment_id are hints (a code someone typed, the payer an earlier
         // receipt named) and are never what decides who may read a transfer's memo and reference: a transfer back in
@@ -48,7 +57,7 @@ public class BankTransferReadQuery {
                  FROM payment.bank_transaction b
                  JOIN payment.payment_receipt r ON r.id = b.receipt_id AND r.customer_id = :customer
                                                AND r.status = 'RECORDED'
-                WHERE b.status = 'APPLIED'
+                WHERE b.status = 'APPLIED' AND b.direction = 'IN' AND b.receipt_id IS NOT NULL
                 """;
         if (orderId != null) {
             from += " AND EXISTS (SELECT 1 FROM payment.payment_receipt_line l JOIN payment.installment x ON x.id = l.installment_id WHERE l.receipt_id = r.id AND x.order_id = :order)";

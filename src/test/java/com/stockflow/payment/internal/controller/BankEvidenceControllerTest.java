@@ -5,6 +5,7 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.identity.api.IdentityService;
+import com.stockflow.payment.internal.domain.BankTransfer;
 import com.stockflow.payment.internal.service.BankEvidenceService;
 import com.stockflow.payment.internal.service.BankTransactionService;
 import org.junit.jupiter.api.Test;
@@ -23,24 +24,35 @@ class BankEvidenceControllerTest {
     private final BankTransactionService transactions = mock(BankTransactionService.class);
     private final BankEvidenceService evidence = mock(BankEvidenceService.class);
     private final BankTransactionController controller = new BankTransactionController(transactions,
-            mock(CustomerService.class), mock(IdentityService.class), evidence);
+            mock(CustomerService.class), mock(IdentityService.class), evidence,
+            new com.fasterxml.jackson.databind.ObjectMapper());
 
     @Test
     void summaryUsesInclusiveVietnamBusinessDaysAndKeepsInstantCompatibility() {
         var staff = user(Role.ACCOUNTANT);
-        controller.summary("APPLIED", "2026-12-05", "2026-12-05", null, staff);
-        verify(evidence).summary(List.of("APPLIED"), Instant.parse("2026-12-04T17:00:00Z"),
+        controller.summary("APPLIED", "IN", "2026-12-05", "2026-12-05", null, staff);
+        verify(evidence).summary(List.of("APPLIED"), BankTransfer.Direction.IN, Instant.parse("2026-12-04T17:00:00Z"),
                 Instant.parse("2026-12-05T17:00:00Z"), null);
-        controller.summary(null, "2026-12-04T17:00:00Z", "2026-12-05T17:00:00Z", null, staff);
-        verify(evidence).summary(List.of(), Instant.parse("2026-12-04T17:00:00Z"),
+        controller.summary(null, "ALL", "2026-12-04T17:00:00Z", "2026-12-05T17:00:00Z", null, staff);
+        verify(evidence).summary(List.of(), null, Instant.parse("2026-12-04T17:00:00Z"),
                 Instant.parse("2026-12-05T17:00:00Z"), null);
     }
 
     @Test
-    void customersCannotReadRawOrStaffSummaryEvenWithSharedPermissions() {
-        assertThatThrownBy(() -> controller.raw(UUID.randomUUID(), user(Role.CUSTOMER)))
+    void theTotalOfMoneyInNeverAddsMoneyGoingOut() {
+        controller.summary(null, "IN", null, null, null, user(Role.ACCOUNTANT));
+        verify(evidence).summary(List.of(), BankTransfer.Direction.IN, null, null, null);
+        controller.summary(null, "OUT", null, null, null, user(Role.ACCOUNTANT));
+        verify(evidence).summary(List.of(), BankTransfer.Direction.OUT, null, null, null);
+        assertThatThrownBy(() -> controller.summary(null, "SIDEWAYS", null, null, null, user(Role.ACCOUNTANT)))
                 .isInstanceOf(com.stockflow.common.error.BusinessException.class);
-        assertThatThrownBy(() -> controller.summary(null, null, null, null, user(Role.CUSTOMER)))
+    }
+
+    @Test
+    void customersCannotReadOneTransferOrStaffSummaryEvenWithSharedPermissions() {
+        assertThatThrownBy(() -> controller.one(UUID.randomUUID(), user(Role.CUSTOMER)))
+                .isInstanceOf(com.stockflow.common.error.BusinessException.class);
+        assertThatThrownBy(() -> controller.summary(null, "IN", null, null, null, user(Role.CUSTOMER)))
                 .isInstanceOf(com.stockflow.common.error.BusinessException.class);
         verifyNoInteractions(transactions, evidence);
     }
