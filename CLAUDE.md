@@ -403,7 +403,7 @@ IN_PROGRESS → COMPLETED`, `CANCELLED`) and one `fulfillment.package` row per P
 LABELED`, or `REMOVED`; `CHECKED` only for a carton scanned by the mobile app of before); the rules are on the pure
 `CartonCheck`. Labelling takes the SKU's carton spec (`InventoryControlService.cartonSpec`) and volumetric weight; no
 label locks the order any more (LC-KHOA2-0212). **Nobody scans a carton to check it** (XUAT3-KT, 04/12/2026): starting
-issues the labels, `POST /tasks/{id}/print-set` prints them as ONE PDF (every label + the "In toàn bộ" sheet) and
+issues the labels, `POST /tasks/{id}/print-set` prints them as ONE PDF (the labels to stick on the cartons, nothing else; the "In toàn bộ" / "Phiếu nhãn thùng" sheet and `GET /tasks/{id}/packing-sheet` were removed 05/12/2026) and
 records it (`fulfillment.pack_print_set`, and `label_printed_version/at/by` on each carton), and "Đã kiểm thùng"
 (`packing-completion`) is refused until the set was printed once (`PACK_PRINT_SET_NOT_PRINTED`) and the current version of
 every unshipped carton's label was (`LABEL_REPRINT_NEEDED`; a reprint or an address change raises the version past what

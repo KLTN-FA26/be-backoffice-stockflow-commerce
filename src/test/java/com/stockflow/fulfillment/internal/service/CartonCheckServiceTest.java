@@ -420,7 +420,7 @@ class CartonCheckServiceTest {
 
         @BeforeEach
         void theRendererDraws() {
-            when(printSetPdf.render(any(), any())).thenReturn(pdf);
+            when(printSetPdf.render(any())).thenReturn(pdf);
         }
 
         @Test
@@ -441,8 +441,7 @@ class CartonCheckServiceTest {
                 assertThat(c.status()).as("printing checks nothing").isEqualTo(PackageStatus.TO_CHECK);
             });
             verify(printSetPdf).render(argThat(labels -> labels.size() == 2
-                    && labels.get(0).labelBarcode().endsWith("-V1")), argThat(sheet -> sheet.rows().size() == 2
-                    && "SO-0001".equals(sheet.orderNumber())));
+                    && labels.get(0).labelBarcode().endsWith("-V1")));
         }
 
         @Test
@@ -455,7 +454,7 @@ class CartonCheckServiceTest {
                     .isEqualTo(ErrorCode.PACK_ORDER_ON_HOLD);
 
             assertThat(check.lastPrintSet()).isNull();
-            verify(printSetPdf, never()).render(any(), any());
+            verify(printSetPdf, never()).render(any());
         }
 
         @Test
@@ -480,7 +479,7 @@ class CartonCheckServiceTest {
                 + "transaction, which rolls back the print (the class is @Transactional)")
         void drawingFails() {
             service.start(pick.getId(), actor);
-            when(printSetPdf.render(any(), any())).thenThrow(new IllegalStateException("font"));
+            when(printSetPdf.render(any())).thenThrow(new IllegalStateException("font"));
 
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.printSet(pick.getId(), actor))
                     .isInstanceOf(IllegalStateException.class);
@@ -561,7 +560,7 @@ class CartonCheckServiceTest {
             assertThat(check.printSets()).hasSize(2);
             assertThat(check.lastPrintSet().printedBy()).isEqualTo(otherWorker);
             assertThat(check.cartons()).allSatisfy(c -> assertThat(c.labelVersion()).as("no new version").isEqualTo(1));
-            verify(printSetPdf).render(argThat(labels -> labels.size() == 2), any());
+            verify(printSetPdf).render(argThat(labels -> labels.size() == 2));
 
             orderIs(order(OrderStatus.ON_HOLD, BigDecimal.ZERO, com.stockflow.order.api.HoldReason.ADDRESS));
             assertThat(refusal(() -> service.printSet(pick.getId(), actor)).errorCode())
@@ -743,16 +742,11 @@ class CartonCheckServiceTest {
         }
 
         @Test
-        @DisplayName("LC-INALL2: the packing sheet lists the latest label of every carton not removed, and a cancelled "
-                + "session reprints nothing")
-        void packingSheetListsLatestLabels() {
+        @DisplayName("a cancelled session reprints nothing")
+        void cancelledSessionReprintsNothing() {
             labelled();
             service.reprint(pick.getId(), "LPN-1", null, null, actor);
 
-            var sheet = service.labelSheet(pick.getId(), actor);
-
-            assertThat(sheet.rows()).hasSize(2);
-            assertThat(sheet.rows().get(0).labelBarcode()).endsWith("-V2");
             pack.cancel();
             assertThat(service.reissueLabelsForAddressChange(pick, pack)).isEmpty();
         }
