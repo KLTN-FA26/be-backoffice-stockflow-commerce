@@ -27,4 +27,9 @@ final class LabelCaptions {
     static String vietnamese(String key) {
         return VI.getString(key);
     }
+
+    /** The English half alone. */
+    static String english(String key) {
+        return EN.getString(key);
+    }
 }
