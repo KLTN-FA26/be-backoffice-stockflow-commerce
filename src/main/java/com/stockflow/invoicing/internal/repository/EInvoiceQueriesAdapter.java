@@ -72,12 +72,12 @@ class EInvoiceQueriesAdapter implements EInvoiceQueries {
         String where = where(filter, arguments);
         arguments.add(limit);
         arguments.add(offset);
-        // What still has to be issued comes first, the nearest deadline first: that is the accountant's work.
-        // The text block's common indentation is stripped, so the space before ORDER BY is spelled out.
+        // The invoice changed last first, under every filter (WF-05, owner decision SORT-COL-0303): it was "what still
+        // has to be issued, the nearest deadline first", which buried the invoice just issued or corrected. The deadline
+        // is a column of the row and a filter (dueBefore), not the order. The text block's common indentation is
+        // stripped, so the space before ORDER BY is spelled out.
         return jdbc.query("SELECT " + LIST_COLUMNS + " FROM invoicing.einvoice" + where + " " + """
-                 ORDER BY CASE WHEN status IN ('DRAFT', 'REJECTED', 'SUBMITTING') THEN 0 ELSE 1 END,
-                          CASE WHEN status IN ('DRAFT', 'REJECTED', 'SUBMITTING') THEN issue_due_at END,
-                          created_at DESC, id
+                 ORDER BY coalesce(last_modified_at, created_at) DESC, id DESC
                  LIMIT ? OFFSET ?""", LISTING, arguments.toArray());
     }
 

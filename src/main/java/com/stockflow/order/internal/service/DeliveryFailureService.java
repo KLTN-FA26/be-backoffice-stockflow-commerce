@@ -1057,7 +1057,7 @@ public class DeliveryFailureService {
     }
 
     /**
-     * The cases in {@code status} (any when null), newest first, at most {@code limit}: since WF-05 most cases are
+     * The cases in {@code status} (any when null), changed last first (WF-05, SORT-COL-0303), at most {@code limit}: since WF-05 most cases are
      * records the system closed, and the newest matter.
      */
     @Transactional(readOnly = true)

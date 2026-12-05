@@ -281,7 +281,14 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
                                AS customer_id, MAX(s.currency) AS currency, SUM(s.refundable_amount) AS refundable,
                                COALESCE((SELECT SUM(r.amount) FROM payment.refund_record r
                                           WHERE r.order_id = s.order_id AND r.status = 'RECORDED'), 0) AS refunded,
-                               MIN(s.settled_at) FILTER (WHERE s.refundable_amount > 0) AS owed_since,
+                               GREATEST(MAX(COALESCE(s.last_modified_at, s.created_at)),
+                                        (SELECT MAX(COALESCE(r.last_modified_at, r.created_at))
+                                           FROM payment.refund_record r WHERE r.order_id = s.order_id),
+                                        (SELECT MAX(COALESCE(i.last_modified_at, i.created_at))
+                                           FROM payment.installment i
+                                          WHERE i.order_id = s.order_id
+                                            AND i.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE',
+                                                                'ADDRESS_CHANGE_FEE'))) AS changed_at,
                                COALESCE((SELECT SUM(i.amount - i.reduced_amount - i.paid_amount)
                                            FROM payment.installment i
                                           WHERE i.order_id = s.order_id
@@ -304,8 +311,9 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
         List<OrderRefund> content = jdbc.query("""
                         SELECT o.order_id, o.order_number, o.customer_id, o.currency, o.refundable, o.refunded,
                                GREATEST(o.refundable - o.refunded, 0) AS remaining, o.fee_owed""" + from
-                        // TT-4: the oldest debt first - by the first settlement that made something refundable.
-                        + " ORDER BY o.owed_since, o.order_id LIMIT :limit OFFSET :offset", params,
+                        // WF-05 (owner, SORT-COL-0303): the order whose refund moved last first - a settlement, a refund
+                        // recorded or voided, a fee item of the order changed. Not the age of the debt (TT-4 had the oldest first).
+                        + " ORDER BY o.changed_at DESC, o.order_id DESC LIMIT :limit OFFSET :offset", params,
                 (rs, n) -> new OrderRefund(rs.getObject(1, UUID.class), rs.getString(2),
                         UUID.fromString(rs.getString(3)), rs.getString(4), rs.getBigDecimal(5), rs.getBigDecimal(6),
                         rs.getBigDecimal(7), rs.getBigDecimal(8)));

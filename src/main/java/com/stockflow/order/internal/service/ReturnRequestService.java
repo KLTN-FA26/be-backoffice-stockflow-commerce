@@ -745,6 +745,12 @@ public class ReturnRequestService implements ReturnReceiptTracking {
 
     /** {@inheritDoc} */
     @Override
+    public void countChanged(UUID returnRequestId) {
+        returns.touch(returnRequestId, clock.instant());
+    }
+
+    /** {@inheritDoc} */
+    @Override
     public void draftClosed(UUID returnRequestId, UUID receiptId) {
         Locked locked = lock(returnRequestId, null, null);
         if (locked.request().draftReceiptClosed(receiptId)) {
