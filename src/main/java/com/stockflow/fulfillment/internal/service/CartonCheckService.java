@@ -637,7 +637,7 @@ class CartonCheckService implements CartonChecks {
                 ctx.order().orderId(), ctx.pack().getId(), ctx.pick().getWarehouseId(), request.requestId(),
                 completion.cartons().size(), completion.partial() ? request.note().trim() : null, actor.userId(), now);
         shipments.saveAndFlush(ShipmentJpaEntity.of(shipment));
-        timeline.record(shipment, null, ctx.order(), null, null, null);
+        timeline.record(shipment, null, ctx.order(), null, null);
         check.ship(completion, shipment.id(), actor.userId(), now);
         store.save(check, ctx.pack());
         log.info("Order {}: shipment {} ready to dispatch, {} carton(s){}", ctx.pick().getOrderNumber(),
@@ -704,7 +704,7 @@ class CartonCheckService implements CartonChecks {
             shipment.cancel("The order was cancelled", null, now);
             row.apply(shipment);
             shipments.save(row);
-            timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, null, pick.getOrderNumber(), null, null);
+            timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, null, pick.getOrderNumber(), null);
         }
         CartonCheck check = store.load(pack, pick.getOrderId(), pick.getOrderNumber());
         Set<UUID> cancelled = shipments.findByPackIdOrderByReadyAtAscIdAsc(pack.getId()).stream()

@@ -49,7 +49,7 @@ final class CustomerOrderWebMapper {
                         detail.cancellationRequest().note(), detail.cancellationRequest().requestedAt(),
                         detail.cancellationRequest().decidedAt(), detail.cancellationRequest().decisionNote()),
                 detail.shipments().stream().map(s -> new CustomerOrderDetailResponse.Shipment(s.shipmentId(), s.shipmentCode(),
-                        s.status().name(), s.packageCount(), s.carrierName(), s.handedOverAt(),
+                        s.status().name(), s.packageCount(), s.handedOverAt(),
                         s.outcomeAt(), s.failureReason() == null ? null : s.failureReason().name(),
                         s.lines().stream().map(line -> {
                             CustomerOrders.Line ordered = line.orderLineId() == null ? null

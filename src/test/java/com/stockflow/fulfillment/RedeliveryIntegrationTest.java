@@ -102,8 +102,6 @@ class RedeliveryIntegrationTest {
     private UUID dispatcher;
     private UUID accountant;
     private UUID truck5t;
-    private UUID ghn;
-    private UUID ghtk;
     private ConfirmedOrders confirmedOrders;
 
     @BeforeEach
@@ -115,8 +113,6 @@ class RedeliveryIntegrationTest {
         dispatcher = staff("WAREHOUSE_STAFF", HCM);
         accountant = staff("ACCOUNTANT");
         truck5t = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-5T'", UUID.class);
-        ghn = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Nhanh"));
-        ghtk = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Tiết Kiệm"));
         confirmedOrders = new ConfirmedOrders(context);
     }
 
@@ -136,7 +132,7 @@ class RedeliveryIntegrationTest {
         List<UUID> batches = batchIds(orderId);
         OrderSummary order = confirmedOrders.release(orderId, HCM, coordinator);
         payBeforeDelivery(customer, orderId, batches.get(0));
-        UUID[] first = handedOver(order, ghn);
+        UUID[] first = handedOver(order);
         Await.until("batch 1's BEFORE_DELIVERY reached by its release", ASYNC,
                 () -> beforeDelivery(orderId, batches.get(0)).get("reached_at") != null);
         Map<String, Object> beforeBatch1 = beforeDelivery(orderId, batches.get(0));
@@ -211,7 +207,7 @@ class RedeliveryIntegrationTest {
                 .isEqualTo(beforeBatch1);
 
         // A second pick of the very cartons, the check station, a vehicle.
-        UUID[] again = handedOver(released, ghtk);
+        UUID[] again = handedOver(released);
         assertThat(again[1]).isNotEqualTo(first[1]);
         assertThat(jdbc.queryForObject("SELECT redelivery_case_id FROM fulfillment.pick WHERE id = ?", UUID.class,
                 again[1])).isEqualTo(caseId);
@@ -273,7 +269,7 @@ class RedeliveryIntegrationTest {
         List<UUID> batches = batchIds(orderId);
         OrderSummary order = confirmedOrders.release(orderId, HCM, coordinator);
         payBeforeDelivery(customer, orderId, batches.get(0));
-        UUID[] first = handedOver(order, ghn);
+        UUID[] first = handedOver(order);
         Await.until("batch 1's BEFORE_DELIVERY reached by its release", ASYNC,
                 () -> beforeDelivery(orderId, batches.get(0)).get("reached_at") != null);
         Map<String, Object> beforeBatch1 = beforeDelivery(orderId, batches.get(0));
@@ -323,7 +319,7 @@ class RedeliveryIntegrationTest {
         JsonNode plan = confirmed(List.of(returnedAgain[0], next[0]));
         for (int seq = 1; seq <= plan.path("vehicles").size(); seq++) {
             String loadId = loadOf(plan, seq);
-            loadAll(loadId, ghtk);
+            loadAll(loadId);
             handOver(loadId).andExpect(status().isOk());
         }
         assertThat(jdbc.queryForObject("SELECT delivery_batch_id FROM ordering.order_shipment WHERE id = ?", UUID.class,
@@ -362,7 +358,7 @@ class RedeliveryIntegrationTest {
         List<UUID> batches = batchIds(orderId);
         OrderSummary order = confirmedOrders.release(orderId, HCM, coordinator);
         payBeforeDelivery(customer, orderId, batches.get(0));
-        UUID[] first = handedOver(order, ghn);
+        UUID[] first = handedOver(order);
         failedAndCameBack(first[0], "WRONG_ADDRESS");
         UUID caseId = receivedBack(first[0]);
         releasedFromQuarantine(first[0]);
@@ -387,7 +383,7 @@ class RedeliveryIntegrationTest {
         JsonNode plan = confirmed(List.of(next[0]));
         for (int seq = 1; seq <= plan.path("vehicles").size(); seq++) {
             String loadId = loadOf(plan, seq);
-            loadAll(loadId, ghtk);
+            loadAll(loadId);
             handOver(loadId).andExpect(status().isOk());
         }
 
@@ -446,7 +442,7 @@ class RedeliveryIntegrationTest {
         List<UUID> batches = batchIds(orderId);
         OrderSummary order = confirmedOrders.release(orderId, HCM, coordinator);
         payBeforeDelivery(customer, orderId, batches.get(0));
-        UUID[] first = handedOver(order, ghn);
+        UUID[] first = handedOver(order);
         failedAndCameBack(first[0], "WRONG_ADDRESS");
         UUID caseId = receivedBack(first[0]);
         releasedFromQuarantine(first[0]);
@@ -495,13 +491,13 @@ class RedeliveryIntegrationTest {
         String v1 = loadOf(plan, 1);
         String v2 = loadOf(plan, 2);
 
-        loadAll(v1, ghtk);
+        loadAll(v1);
         handOver(v1).andExpect(status().isOk());
         assertThat(caseRow(caseId)).as("the rider left on vehicle 1: never a missed ride")
                 .containsEntry("status", "REDELIVERY").containsEntry("redelivery_withdrawn_reason", null);
         assertThat(orders.findById(orderId).orElseThrow().status()).isNotEqualTo(OrderStatus.ON_HOLD);
 
-        loadAll(v2, ghtk);
+        loadAll(v2);
         handOver(v2).andExpect(status().isOk());
         assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED");
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pick WHERE id = ?", String.class, rider[1]))
@@ -531,7 +527,7 @@ class RedeliveryIntegrationTest {
         List<UUID> batches = batchIds(orderId);
         OrderSummary order = confirmedOrders.release(orderId, HCM, coordinator);
         payBeforeDelivery(customer, orderId, batches.get(0));
-        UUID[] first = handedOver(order, ghn);
+        UUID[] first = handedOver(order);
         failedAndCameBack(first[0], "WRONG_ADDRESS");
         UUID caseId = receivedBack(first[0]);
         releasedFromQuarantine(first[0]);
@@ -590,7 +586,7 @@ class RedeliveryIntegrationTest {
         String v1 = loadOf(plan, 1);
         String v2 = loadOf(plan, 2);
 
-        loadAll(v1, ghtk);
+        loadAll(v1);
         handOver(v1).andExpect(status().isOk());
         assertThat(caseRow(caseId)).as("the plan has not finished: nothing decided yet")
                 .containsEntry("status", "REDELIVERY").containsEntry("redelivery_withdrawn_reason", null);
@@ -632,7 +628,7 @@ class RedeliveryIntegrationTest {
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
         UUID caseId = decidedOwnTrip(order, "300000");
-        UUID[] trip = handedOver(release(orderId), ghtk);
+        UUID[] trip = handedOver(release(orderId));
         oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
                 .andExpect(status().isOk());
         UUID item = (UUID) feeItems(orderId).get(0).get("id");
@@ -676,7 +672,7 @@ class RedeliveryIntegrationTest {
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
         UUID caseId = decidedOwnTrip(order, "300000");
-        UUID[] trip = handedOver(release(orderId), ghtk);
+        UUID[] trip = handedOver(release(orderId));
         oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
                 .andExpect(status().isOk());
         Map<String, Object> item = feeItems(orderId).get(0);
@@ -819,7 +815,7 @@ class RedeliveryIntegrationTest {
         UUID customer = invoicedCustomer();
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
-        UUID[] first = handedOver(order, ghn);
+        UUID[] first = handedOver(order);
         String dispatchArea = jdbc.queryForObject("SELECT dispatch_location_code FROM fulfillment.pick WHERE id = ?",
                 String.class, first[1]);
         failedAndCameBack(first[0], "CUSTOMER_ABSENT");
@@ -849,7 +845,7 @@ class RedeliveryIntegrationTest {
 
         UUID shipment = CartonStationSupport.ship(this::packer, jdbc, json, task, null);
         String loadId = loadOf(confirmed(List.of(shipment)), 1);
-        loadAll(loadId, ghn);
+        loadAll(loadId);
         handOver(loadId).andExpect(status().isOk());
         assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED");
         assertThat(data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0).path("straightToCheck")
@@ -1030,7 +1026,7 @@ class RedeliveryIntegrationTest {
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
         UUID caseId = decidedOwnTrip(order, "300000");
-        UUID[] trip = handedOver(release(orderId), ghtk);
+        UUID[] trip = handedOver(release(orderId));
         oc(body(post(BASE + "/shipments/" + trip[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
                 .andExpect(status().isOk());
         assertThat(feeItems(orderId)).singleElement().satisfies(fee -> assertThat(fee.get("status")).isEqualTo("DUE"));
@@ -1069,7 +1065,7 @@ class RedeliveryIntegrationTest {
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
         UUID firstCase = decidedOwnTrip(order, "400000");
-        UUID[] trip = handedOver(release(orderId), ghtk);
+        UUID[] trip = handedOver(release(orderId));
 
         failedAndCameBack(trip[0], "DAMAGED");
         confirmReceipt(trip[0]);
@@ -1094,7 +1090,7 @@ class RedeliveryIntegrationTest {
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
         UUID firstCase = decidedOwnTrip(order, "400000");
-        UUID[] trip = handedOver(release(orderId), ghtk);
+        UUID[] trip = handedOver(release(orderId));
         assertThat(caseRow(firstCase)).containsEntry("status", "REDELIVERED");
         assertThat(feeItems(orderId)).as("charged at the trip's outcome, not its handover").isEmpty();
 
@@ -1133,7 +1129,7 @@ class RedeliveryIntegrationTest {
     void aRedeliveryWaitsForTheReceiptAndRestoresTheHoldsItSuspended() throws Exception {
         OrderSummary order = ftlOrder(2, tx.execute(s -> ReferenceRows.customer(entityManager)));
         UUID orderId = order.orderId();
-        UUID[] first = handedOver(order, ghn);
+        UUID[] first = handedOver(order);
         failedAndCameBack(first[0], "CUSTOMER_ABSENT");
         UUID caseId = jdbc.queryForObject("SELECT id FROM ordering.delivery_failure_case WHERE shipment_id = ?",
                 UUID.class, first[0]);
@@ -1175,7 +1171,7 @@ class RedeliveryIntegrationTest {
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
         UUID firstCase = decidedOwnTrip(order, "400000");
-        UUID[] trip = handedOver(release(orderId), ghtk);
+        UUID[] trip = handedOver(release(orderId));
         assertThat(jdbc.queryForObject("SELECT owed_again_ended_at IS NOT NULL FROM ordering.order_shipment s "
                 + "JOIN ordering.delivery_failure_case c ON c.shipment_id = s.id WHERE c.id = ?", Boolean.class,
                 firstCase)).as("the handover ended the wait").isTrue();
@@ -1186,7 +1182,7 @@ class RedeliveryIntegrationTest {
         Await.until("the goods held for the second case", ASYNC, () -> heldForCase(secondCase) == 4);
         sales(body(post(failures(orderId) + "/" + secondCase + "/redelivery"),
                 redeliver("OWN_TRIP", null, "REFUSED", "0"))).andExpect(status().isOk());
-        UUID[] again = handedOver(release(orderId), ghn);
+        UUID[] again = handedOver(release(orderId));
         oc(body(post(BASE + "/shipments/" + again[0] + "/delivery-outcome"), "{\"outcome\":\"DELIVERED\"}"))
                 .andExpect(status().isOk());
 
@@ -1277,7 +1273,7 @@ class RedeliveryIntegrationTest {
 
     /** A one-batch order handed over, back for {@code reason}, received, put away and held for its case again. */
     private UUID returnedAndOpen(OrderSummary order, String reason) throws Exception {
-        UUID[] first = handedOver(order, ghn);
+        UUID[] first = handedOver(order);
         failedAndCameBack(first[0], reason);
         UUID caseId = receivedBack(first[0]);
         releasedFromQuarantine(first[0]);
@@ -1467,8 +1463,8 @@ class RedeliveryIntegrationTest {
         return data(dispatch(get(LOADS + "/" + loadId)).andExpect(status().isOk()));
     }
 
-    private void loadAll(String loadId, UUID carrier) throws Exception {
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier + "\",\"vehiclePlate\":"
+    private void loadAll(String loadId) throws Exception {
+        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\",\"vehiclePlate\":"
                 + "\"51C-" + loadId.substring(0, 6) + "\",\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + loadId + "\"}"))
                 .andExpect(status().isOk());
         dispatch(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isOk());
@@ -1486,10 +1482,10 @@ class RedeliveryIntegrationTest {
         return HandoverFlow.confirm(this::dispatch, LOADS, loadId);
     }
 
-    private UUID[] handedOver(OrderSummary order, UUID carrier) throws Exception {
+    private UUID[] handedOver(OrderSummary order) throws Exception {
         UUID[] made = packed(order);
         String loadId = loadOf(confirmed(List.of(made[0])), 1);
-        loadAll(loadId, carrier);
+        loadAll(loadId);
         handOver(loadId).andExpect(status().isOk());
         return made;
     }

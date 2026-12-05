@@ -63,21 +63,20 @@ final class FulfillmentFixtures {
     static ShipmentJpaEntity rowIn(ShipmentStatus status) {
         Shipment s = readyShipment();
         UUID by = UUID.randomUUID();
-        UUID carrier = UUID.randomUUID();
         UUID load = UUID.randomUUID();
         switch (status) {
             case READY_TO_DISPATCH -> { }
-            case HANDED_OVER -> s.handOver(load, carrier, false, by, NOW);
+            case HANDED_OVER -> s.handOver(load, false, by, NOW);
             case DELIVERED -> {
-                s.handOver(load, carrier, false, by, NOW);
+                s.handOver(load, false, by, NOW);
                 s.recordDelivered(by, NOW);
             }
             case DELIVERY_FAILED -> {
-                s.handOver(load, carrier, false, by, NOW);
+                s.handOver(load, false, by, NOW);
                 s.recordFailed(com.stockflow.fulfillment.internal.domain.DeliveryFailureReason.REFUSED, null, by, NOW);
             }
             case RETURNED -> {
-                s.handOver(load, carrier, false, by, NOW);
+                s.handOver(load, false, by, NOW);
                 s.recordFailed(com.stockflow.fulfillment.internal.domain.DeliveryFailureReason.REFUSED, null, by, NOW);
                 s.recordReturned(by, NOW);
             }

@@ -5,14 +5,14 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * The system's file template for importing waybill numbers (kltn-docs 09 §4.4 "Nhập hàng loạt từ file"; QD-17: CSV,
+ * The system's file template for booking vehicles in bulk (kltn-docs 09 §4.4 "Nhập hàng loạt từ file"; QD-17: CSV,
  * UTF-8 with a byte-order mark, read and written by {@link ImportCsv}). The same table is also read from an Excel
  * workbook (.xlsx, {@link ImportXlsx}): the format is found from the file's bytes, never from its name or the type the
  * browser declared, and the lines and problems of a workbook are those of the CSV of the same data.
  *
- * <p>Five columns in this order: the internal load code, the waybill number (both required), the vehicle plate, the
- * driver's name and phone (optional; left blank, the load keeps what it has). The first line is the heading and is not
- * read as data.</p>
+ * <p>Five columns in this order, all required: the internal load code, the vehicle plate, the driver's name, the
+ * driver's phone and the agreed price (whole VND excluding VAT). There is no waybill column: the system makes the
+ * number when it books the vehicle (decision NC-2). The first line is the heading and is not read as data.</p>
  *
  * <p>A file that is not such a table at all - not UTF-8, a NUL character, no data line, more than {@value #MAX_ROWS}
  * lines, a quote left open - is refused whole ({@link ImportCsv.Malformed}). Everything about a line's content is the
@@ -55,8 +55,8 @@ public final class WaybillImportFile {
      *
      * @param line the line's number in the file, the heading being line 1 - the row Excel shows it on
      */
-    public record Row(int line, String loadCode, String waybillNo, String vehiclePlate, String driverName,
-                      String driverPhone) {
+    public record Row(int line, String loadCode, String vehiclePlate, String driverName, String driverPhone,
+                      String agreedPrice) {
     }
 
     /**

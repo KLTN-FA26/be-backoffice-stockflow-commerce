@@ -234,8 +234,6 @@ class PermissionMatrixTest {
             // XUAT3-KT (V20270222000100): the whole set printed as one PDF, and the test scan that writes nothing
             Map.entry("POST /api/v1/fulfillment/tasks/{taskId}/print-set", "fulfillment-packing:UPDATE"),
             Map.entry("GET /api/v1/fulfillment/tasks/{taskId}/scan-preview", "fulfillment-packages:READ"),
-            Map.entry("POST /api/v1/fulfillment/carriers", "fulfillment-carriers:UPDATE"),
-            Map.entry("PUT /api/v1/fulfillment/carriers/{carrierId}", "fulfillment-carriers:UPDATE"),
             // SCRUM-287 PR B (V20261022000700): born permission-guarded; listed so the guards cannot drift.
             Map.entry("GET /api/v1/fulfillment/vehicle-types", "fulfillment-vehicle-types:READ"),
             Map.entry("GET /api/v1/fulfillment/vehicle-types/{vehicleTypeId}", "fulfillment-vehicle-types:READ"),
@@ -287,16 +285,14 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/orders/{orderId}/issue-voucher",
                     "fulfillment-shipments:READ"),
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/scan-preview", "fulfillment-shipments:READ"),
-            // 3-2 (V20261108001400): the waybill number and files are loading work; a correction after the vehicle
-            // left also needs fulfillment-waybill-corrections, checked by the service.
-            Map.entry("PUT /api/v1/fulfillment/loads/{loadId}/waybill", "fulfillment-dispatch:UPDATE"),
-            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/waybill-history", "fulfillment-shipments:READ"),
+            // 3-2 (V20261108001400): the waybill files are loading work; the number itself is the system's (04/12/2026,
+            // V20270317000100: no call sets or corrects it).
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/waybill-files", "fulfillment-dispatch:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/waybill-files/uploads", "fulfillment-dispatch:UPDATE"),
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/waybill-files", "fulfillment-shipments:READ"),
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/waybill-files/{fileId}/download-url",
                     "fulfillment-shipments:READ"),
-            // 3-3 (V20261108001500): waybill numbers imported from a file.
+            // 3-3 (V20261108001500): vehicles booked in bulk from a file (since 04/12/2026 a line is a booking).
             Map.entry("GET /api/v1/fulfillment/waybill-imports/template", "fulfillment-waybill-imports:READ"),
             Map.entry("POST /api/v1/fulfillment/waybill-imports/preview", "fulfillment-waybill-imports:CREATE"),
             Map.entry("POST /api/v1/fulfillment/waybill-imports", "fulfillment-waybill-imports:CREATE"),
@@ -380,7 +376,6 @@ class PermissionMatrixTest {
             Map.entry("fulfillment-packing:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-packing:UPDATE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-packing:APPROVE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
-            Map.entry("fulfillment-carriers:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-vehicle-types:VIEW_PAGE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-vehicle-types:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
@@ -399,7 +394,6 @@ class PermissionMatrixTest {
             // SCRUM-474 UNLOAD-DESIGN point 6: only the warehouse manager (and the admin) calls off after loading started.
             Map.entry("fulfillment-controlled-cancellations:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 3-2, kltn-docs 09 BR-24: after the vehicle left, only the warehouse manager (and the admin) corrects it.
-            Map.entry("fulfillment-waybill-corrections:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 3-3, kltn-docs 09 §4.4: dispatch staff and the warehouse manager import waybill numbers.
             Map.entry("fulfillment-waybill-imports:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),

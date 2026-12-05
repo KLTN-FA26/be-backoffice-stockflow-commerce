@@ -56,7 +56,7 @@ class InvoicingEventListenersTest {
         private final DeliveryCorrectionListener listener = new DeliveryCorrectionListener(drafts, invoices, events);
         private final ShipmentStatusChanged corrected = new ShipmentStatusChanged(UUID.randomUUID(), UUID.randomUUID(),
                 "SO-20261101-0007-S1", UUID.randomUUID(), "SO-20261101-0007", UUID.randomUUID(), UUID.randomUUID(),
-                "DELIVERED", "DELIVERY_FAILED", "NOT_RECEIVED", 3, "Carrier", null, UUID.randomUUID(), AT);
+                "DELIVERED", "DELIVERY_FAILED", "NOT_RECEIVED", 3, null, UUID.randomUUID(), AT);
 
         @Test
         @DisplayName("WF-05 HĐ-3: an invoice still at the provider is not voided - the accountants are told it is "
@@ -83,13 +83,13 @@ class InvoicingEventListenersTest {
         void aFailureCorrectedBackTakesTheMarksBack() {
             ShipmentStatusChanged restored = new ShipmentStatusChanged(UUID.randomUUID(), corrected.shipmentId(),
                     corrected.shipmentCode(), corrected.orderId(), corrected.orderNumber(), UUID.randomUUID(),
-                    UUID.randomUUID(), "DELIVERY_FAILED", "DELIVERED", null, 3, "Carrier", null, UUID.randomUUID(), AT);
+                    UUID.randomUUID(), "DELIVERY_FAILED", "DELIVERED", null, 3, null, UUID.randomUUID(), AT);
             when(drafts.restoreDelivered(corrected.orderId(), corrected.shipmentId())).thenReturn(1);
 
             listener.on(restored);
             listener.on(new ShipmentStatusChanged(UUID.randomUUID(), corrected.shipmentId(), corrected.shipmentCode(),
                     corrected.orderId(), corrected.orderNumber(), UUID.randomUUID(), UUID.randomUUID(), "HANDED_OVER",
-                    "DELIVERED", null, 3, "Carrier", null, UUID.randomUUID(), AT));
+                    "DELIVERED", null, 3, null, UUID.randomUUID(), AT));
 
             verify(drafts, times(1)).restoreDelivered(corrected.orderId(), corrected.shipmentId());
             verify(drafts, never()).voidForCorrectedDelivery(any(), any());

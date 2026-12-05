@@ -182,13 +182,13 @@ public interface CustomerOrders {
      * @param shipmentId    the shipment a return is opened against (WF-05 TH-1): an order delivered in several needs it
      *                      named ({@code RETURN_SHIPMENT_REQUIRED}), and this is where the customer reads it. Null for
      *                      the one shipment made up from the order's milestones, which a return needs no id for
-     * @param shipmentCode  null for a shipment recorded before G4-2a (as are packageCount 0 and the carrier)
+     * @param shipmentCode  null for a shipment recorded before G4-2a (as is packageCount 0)
      * @param failureReason set once a delivery failed (kept after a retry delivered it, as the history does)
      * @param lines         what the shipment carried, line by line, and what of it a return may still claim
      */
     record Shipment(UUID shipmentId, String shipmentCode, com.stockflow.order.api.OrderShipmentStatus status,
                     int packageCount,
-                    String carrierName, Instant handedOverAt, Instant outcomeAt,
+                    Instant handedOverAt, Instant outcomeAt,
                     com.stockflow.order.api.DeliveryFailureReason failureReason, List<ShipmentLine> lines) {
 
         public Shipment {

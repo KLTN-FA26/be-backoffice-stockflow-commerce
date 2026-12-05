@@ -58,7 +58,7 @@ public class DispatchLoadStore {
                         r.getOverrideNote()))
                 .toList();
         return DispatchLoad.restore(new DispatchLoad.Snapshot(header.getId(), header.getCode(), header.getRequestId(),
-                header.getWarehouseId(), header.getCarrierId(), header.getLoadPlanVehicleId(),
+                header.getWarehouseId(), header.getLoadPlanVehicleId(),
                 header.getVehiclePlate(), header.getDriverName(), header.getDriverPhone(), header.getStatus(),
                 header.getLoadingStartedAt(), header.getLoadingStartedBy(), header.getDispatchedAt(),
                 header.getDispatchedBy(), header.getCarrierRepresentative(), header.getSignatureRef(),
@@ -68,9 +68,10 @@ public class DispatchLoadStore {
                 header.getBookingCancelReason(), toUnload, header.getCancelReasonCode(), header.getWaybillNo(),
                 header.bookedPrice(),
                 // Once handed over the count is the parcels placed on the vehicle (ck_dispatch_load_dispatched needs it
-                // above zero on a load nobody scanned): a later save - a waybill corrected - must keep it.
+                // above zero on a load nobody scanned): a later save must keep it.
                 header.getStatus() == com.stockflow.fulfillment.internal.domain.LoadStatus.DISPATCHED
-                        ? header.getPackageCount() : null));
+                        ? header.getPackageCount() : null,
+                header.getBookingNote()));
     }
 
     /** Inserts a new load (header first: the manifest rows reference it). */

@@ -29,11 +29,17 @@ import java.util.UUID;
  *                             it (it had nothing left to carry) and on every other load
  * @param carrierBookingToCancel CANCELLED after it was booked (the plan reopened or cancelled, or the system called it
  *                             off with nothing left to carry - {@code cancelReason} "auto-cancelled: ..."): the
- *                             booking made with the carrier outside the system still exists - cancel it there
+ *                             vehicle booked outside the system is still booked there - cancel it there
+ * @param waybillNo            the waybill number the system made when the vehicle was booked, {@code
+ *                             <company>-<warehouse code>-<YYMMDD>-<sequence>-<check digit>}; never typed. A load booked
+ *                             before the rule keeps the number it had
+ * @param bookingNote          the optional note typed with the booking; null when none
+ * @param vehicle              the vehicle the plan put this load on (NC-1b): type name and cargo box, read-only here -
+ *                             changed by "Đổi loại xe" in the plan; null on a load with no plan vehicle
  * @param loadingStartedByName the display name of {@code loadingStartedBy}; null before loading started or if unknown
  * @param bookedByName         the display name of {@code bookedBy}; null while not booked or if unknown
  * @param warehouseCode        the code (prefix) of {@code warehouseId}; null only if the warehouse can no longer be read
- * @param bookedPrice          VC-11: the price agreed with the carrier for the booking, whole VND excluding VAT, with
+ * @param bookedPrice          VC-11: the price agreed for the booking, whole VND excluding VAT, with
  *                             {@code bookedPriceAt}, when it was recorded; null while not booked, or booked before the
  *                             price was recorded
  * @param trackingMilestones   09 §4.5 (decision 2026-12-02): the milestones of the journey the warehouse manager
@@ -47,8 +53,7 @@ import java.util.UUID;
  *                             again); empty when nothing, and on a vehicle that is not booked
  */
 public record LoadResponse(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
-                           UUID carrierId,
-                           String carrierCode, String carrierName, String vehiclePlate, String driverName,
+                           String vehiclePlate, String driverName,
                            String driverPhone, Instant loadingStartedAt, UUID loadingStartedBy, Instant dispatchedAt,
                            UUID dispatchedBy, String dispatchedByName, String carrierRepresentative,
                            String signatureRef, String handoverNote, Instant cancelledAt, String cancelReason,
@@ -64,7 +69,18 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<HandoverWarning> handoverWarnings,
                            String loadingStartedByName, String bookedByName, String warehouseCode,
                            BigDecimal bookedPrice, Instant bookedPriceAt, List<TrackingMilestone> trackingMilestones,
-                           List<LoadOrderResponse> orders, DocumentPack documentPack, List<String> missingForPack) {
+                           List<LoadOrderResponse> orders, DocumentPack documentPack, List<String> missingForPack,
+                           String bookingNote, Vehicle vehicle) {
+
+    /**
+     * The vehicle of the load plan (decision NC-1b): its type and the cargo box the plan was calculated for.
+     *
+     * @param boxLengthMm inside length of the cargo box, mm; {@code boxWidthMm} and {@code boxHeightMm} likewise
+     * @param maxPayloadKg the payload, kg
+     */
+    public record Vehicle(UUID typeId, String typeCode, String typeName, String kind, int boxLengthMm, int boxWidthMm,
+                          int boxHeightMm, BigDecimal maxPayloadKg) {
+    }
 
     /**
      * The latest print of the vehicle's handover document pack (09 BR-37): who printed it and when, whether the load still

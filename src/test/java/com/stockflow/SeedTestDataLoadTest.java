@@ -59,9 +59,10 @@ class SeedTestDataLoadTest {
                 documentsInEveryState(db);
                 stockInWholeCartons(db);
                 outbound(db);
-                // Ahamove is an ordinary carrier of the catalogue: a name and a contact, booked outside the system.
-                assertThat(RawSql.text(db, "SELECT status || '|' || contact_phone FROM fulfillment.carrier WHERE id = ?",
-                        AHAMOVE)).as("Ahamove, declared by hand").isEqualTo("ACTIVE|1900545411");
+                // No carrier is named any more (04/12/2026): a booked vehicle carries its plate, driver and number.
+                assertThat(RawSql.number(db, "SELECT count(*) FROM fulfillment.dispatch_load WHERE status IN "
+                        + "('VEHICLE_BOOKED', 'LOADING', 'DISPATCHED') AND (vehicle_plate IS NULL OR waybill_no IS NULL)"))
+                        .as("every booked vehicle has its plate and waybill number").isZero();
                 assertThat(RawSql.number(db, "SELECT count(*) FROM fulfillment.tracking_milestone WHERE created_by = "
                         + "'seed'")).as("journey milestones typed by the warehouse manager").isPositive();
             }

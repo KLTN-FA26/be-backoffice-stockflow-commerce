@@ -116,10 +116,10 @@ class FulfillmentFloorService implements FulfillmentFloorQueries {
         long total = 0;
         List<LoadCard> cards = new ArrayList<>();
         for (String status : LOAD_STATUSES) {
-            PageResponse<Dispatching.LoadRow> page = dispatching.list(warehouseId, status, null, null, 0, limit);
+            PageResponse<Dispatching.LoadRow> page = dispatching.list(warehouseId, status, null, 0, limit);
             total += page.totalElements();
             page.items().stream().limit(limit - cards.size()).forEach(row -> cards.add(new LoadCard(row.loadId(),
-                    row.code(), row.status(), row.carrierName(), row.vehiclePlate(), row.driverName(),
+                    row.code(), row.status(), row.vehiclePlate(), row.driverName(),
                     row.shipmentCount(), row.packageCount(), row.loadingStartedAt(), row.loadPlanId(),
                     row.loadPlanCode(), row.vehicleSeq(), row.waybillNo())));
         }

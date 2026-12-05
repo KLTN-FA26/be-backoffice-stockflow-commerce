@@ -275,16 +275,11 @@ INSERT INTO fulfillment.load_plan_vehicle (id, load_plan_id, seq, vehicle_type_i
 SELECT md5('qa:veh:f34')::uuid, md5('qa:plan:f34')::uuid, 1, t.id, t.code, t.kind, t.inner_length_mm, t.inner_width_mm,
        t.inner_height_mm, t.max_payload_kg
   FROM fulfillment.vehicle_type t WHERE t.code = 'TRUCK-2T5';
-SELECT pg_temp.expect_fail('F34 a plan''s vehicle LOADING without the carrier it was booked with', $q$
-    INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, status, load_plan_vehicle_id,
-                                           booked_at, loading_started_at)
-    VALUES (gen_random_uuid(), 'LD-QA-F34', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'LOADING',
-            md5('qa:veh:f34')::uuid, NOW(), NOW()) $q$);
-SELECT pg_temp.expect_ok('F35 the plan''s vehicle, PLANNED, then booked with GHN', $q$
+SELECT pg_temp.expect_ok('F35 the plan''s vehicle, PLANNED, then booked', $q$
     INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, status, load_plan_vehicle_id)
     VALUES (md5('qa:load:f35')::uuid, 'LD-QA-F35', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'PLANNED',
             md5('qa:veh:f34')::uuid);
-    UPDATE fulfillment.dispatch_load SET status = 'VEHICLE_BOOKED', carrier_id = md5('carrier:GHN')::uuid,
+    UPDATE fulfillment.dispatch_load SET status = 'VEHICLE_BOOKED',
            booked_at = NOW(), booked_by = md5('demo:user:editor')::uuid
      WHERE id = md5('qa:load:f35')::uuid $q$);
 SELECT pg_temp.expect_fail('F36 a plan''s vehicle loading that was never booked', $q$
@@ -321,7 +316,7 @@ SELECT pg_temp.expect_fail('F39 one shipment on the vehicles of two plans at onc
     INSERT INTO fulfillment.dispatch_load_shipment (id, load_id, shipment_id, added_at, added_by)
     VALUES (gen_random_uuid(), md5('qa:load:f39')::uuid, md5('qa:ship:f26')::uuid, NOW(),
             md5('demo:user:editor')::uuid) $q$);
-SELECT pg_temp.expect_fail('F40 dispatched without the plate (nobody signs for the carrier any more: V20270222000200)', $q$
+SELECT pg_temp.expect_fail('F40 dispatched without the plate (nobody signs for the vehicle any more: V20270222000200)', $q$
     UPDATE fulfillment.dispatch_load SET status = 'DISPATCHED', dispatched_at = NOW(),
            dispatched_by = md5('demo:user:editor')::uuid, shipment_count = 1, package_count = 1
      WHERE id = md5('qa:load:f35')::uuid $q$);
@@ -333,14 +328,13 @@ SELECT pg_temp.expect_fail('F42 nothing is collected on delivery: shipments carr
 SELECT pg_temp.expect_fail('F43 the order told of a shipment fulfillment never made', $q$
     INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at)
     VALUES (gen_random_uuid(), md5('qa:order:f1')::uuid, 'HANDED_OVER', 1, NOW()) $q$);
-SELECT pg_temp.expect_ok('F44 signed: the load DISPATCHED, the shipment HANDED_OVER on it with its carrier', $q$
+SELECT pg_temp.expect_ok('F44 signed: the load DISPATCHED, the shipment HANDED_OVER on it', $q$
     UPDATE fulfillment.dispatch_load SET status = 'DISPATCHED', dispatched_at = NOW(),
            dispatched_by = md5('demo:user:editor')::uuid, carrier_representative = 'Driver', vehicle_plate = '51C-1',
            shipment_count = 1, package_count = 1, waybill_no = 'WB-QA-F44'
      WHERE id = md5('qa:load:f35')::uuid;
     UPDATE fulfillment.shipment SET status = 'HANDED_OVER', handed_over_at = NOW(),
-           handed_over_by = md5('demo:user:editor')::uuid, load_id = md5('qa:load:f35')::uuid,
-           carrier_id = md5('carrier:GHN')::uuid
+           handed_over_by = md5('demo:user:editor')::uuid, load_id = md5('qa:load:f35')::uuid
      WHERE id = md5('qa:ship:f26')::uuid $q$);
 SELECT pg_temp.expect_fail('F45 a parcel loaded once its load left', $q$
     UPDATE fulfillment.dispatch_load_package SET active = FALSE, removed_at = NOW() WHERE id = md5('qa:lp:f38')::uuid;
@@ -353,49 +347,34 @@ SELECT pg_temp.expect_fail_by('F63 a ledger line of goods that went back to the 
     VALUES (gen_random_uuid(), 'SUPPLIER_RETURN', 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-QC01', 'HCM-A01-2-B', 'DAMAGED',
             'DAMAGE_REPORT', gen_random_uuid(), NOW(), (SELECT package_id FROM qa10_carton WHERE n = 1)) $q$);
 
--- 3-1: a carrier is a catalogue entry declared by hand (V20270206000120: the connection types, webhook and API columns
--- and the service codes went; the column-absent checks are in 99_manual_shipping).
-INSERT INTO fulfillment.carrier (id, code, name, status) VALUES (md5('qa:carrier:f64')::uuid, 'QA-AHA', 'QA Ahamove',
-                                                                  'ACTIVE');
-
 -- 3-2: the waybill number on a load, its history (V20261108001400).
-INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, carrier_id, vehicle_plate, status,
+INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, vehicle_plate, status,
                                        loading_started_at, dispatched_at, dispatched_by, carrier_representative,
                                        shipment_count, package_count, waybill_no)
 VALUES (md5('qa:load:f72')::uuid, 'LD-QA-F72', gen_random_uuid(), md5('demo:wh:HCM')::uuid,
-        md5('qa:carrier:f64')::uuid, '51C-1', 'DISPATCHED', NOW(), NOW(), md5('demo:user:approver')::uuid, 'Tai', 1,
+        '51C-1', 'DISPATCHED', NOW(), NOW(), md5('demo:user:approver')::uuid, 'Tai', 1,
         1, 'WB-QA-F72');
 SELECT pg_temp.expect_fail('F72 a load leaving without a waybill number', $q$
-    INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, carrier_id, vehicle_plate, status,
+    INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, vehicle_plate, status,
                                            loading_started_at, dispatched_at, dispatched_by, carrier_representative,
                                            shipment_count, package_count)
     VALUES (gen_random_uuid(), 'LD-QA-F72B', gen_random_uuid(), md5('demo:wh:HCM')::uuid,
-            md5('qa:carrier:f64')::uuid, '51C-2', 'DISPATCHED', NOW(), NOW(), md5('demo:user:approver')::uuid,
+            '51C-2', 'DISPATCHED', NOW(), NOW(), md5('demo:user:approver')::uuid,
             'Tai', 1, 1) $q$);
-SELECT pg_temp.expect_fail('F73 the same waybill number on two live loads of one carrier', $q$
-    INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, carrier_id, vehicle_plate, status,
+SELECT pg_temp.expect_fail('F73 the same waybill number on two live loads (system-wide since V20270317000100)', $q$
+    INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, vehicle_plate, status,
                                            loading_started_at, dispatched_at, dispatched_by, carrier_representative,
                                            shipment_count, package_count, waybill_no)
     VALUES (gen_random_uuid(), 'LD-QA-F73', gen_random_uuid(), md5('demo:wh:HCM')::uuid,
-            md5('qa:carrier:f64')::uuid, '51C-3', 'DISPATCHED', NOW(), NOW(), md5('demo:user:approver')::uuid,
+            '51C-3', 'DISPATCHED', NOW(), NOW(), md5('demo:user:approver')::uuid,
             'Tai', 1, 1, 'WB-QA-F72') $q$);
-SELECT pg_temp.expect_ok('F74 a cancelled load of the carrier may hold the same number', $q$
-    INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, carrier_id, status, cancelled_at,
+SELECT pg_temp.expect_ok('F74 a cancelled load may hold the same number', $q$
+    INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, status, cancelled_at,
                                            cancel_reason, waybill_no)
     VALUES (gen_random_uuid(), 'LD-QA-F74', gen_random_uuid(), md5('demo:wh:HCM')::uuid,
-            md5('qa:carrier:f64')::uuid, 'CANCELLED', NOW(), 'xe không tới', 'WB-QA-F72') $q$);
-SELECT pg_temp.expect_ok('F75 a waybill change recorded', $q$
-    INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by,
-                                            changed_at, reason)
-    VALUES (md5('qa:wbc:f75')::uuid, md5('qa:load:f72')::uuid, NULL, 'WB-QA-F72', 'MANUAL',
-            md5('demo:user:approver')::uuid, NOW(), NULL) $q$);
-SELECT pg_temp.expect_fail('F76 a waybill change rewritten (append-only)', $q$
-    UPDATE fulfillment.waybill_change SET reason = 'later' WHERE id = md5('qa:wbc:f75')::uuid $q$);
-SELECT pg_temp.expect_fail('F77 a webhook change signed by someone', $q$
-    INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by,
-                                            changed_at)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'WB-QA-F72', 'WB-QA-F77', 'WEBHOOK',
-            md5('demo:user:approver')::uuid, NOW()) $q$);
+            'CANCELLED', NOW(), 'xe không tới', 'WB-QA-F72') $q$);
+SELECT pg_temp.expect_fail('F75 the waybill history is gone (RP-VANDON, V20270317000100)', $q$
+    SELECT 1 FROM fulfillment.waybill_change $q$);
 
 -- 3-3: an import of waybill numbers and its lines (V20261108001500).
 SELECT pg_temp.expect_ok('F78 an import of four lines, one applied', $q$
@@ -432,13 +411,7 @@ SELECT pg_temp.expect_fail('F85 the same file kept twice with one load', $q$
     VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'waybill-imports/2026/11/09/qa-f78.csv', 'van-don.csv', 'text/csv',
             10, md5('demo:user:approver')::uuid, NOW()) $q$);
 
--- 3-4: the waybill history keeps a row the system wrote itself (source API, nobody named); the pickup points, carrier
--- orders and the call log went with the carrier integration (V20270206000120).
-SELECT pg_temp.expect_ok('F96 the system dropping a carrier order names nobody', $q$
-    INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by,
-                                            changed_at, reason)
-    VALUES (gen_random_uuid(), md5('qa:load:f72')::uuid, 'WB-QA-F72', NULL, 'API', NULL, NOW(),
-            'A shipment was taken off') $q$);
+-- 3-4: the pickup points, carrier orders and the call log went with the carrier integration (V20270206000120).
 
 -- 3-5: the journey milestones are typed by the warehouse manager (V20270206000120); their checks are in 99_manual_shipping.
 

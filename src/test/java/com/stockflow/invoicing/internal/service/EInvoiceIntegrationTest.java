@@ -991,8 +991,7 @@ class EInvoiceIntegrationTest {
         // Heard for every step of every shipment: only DELIVERED -> DELIVERY_FAILED is a correction.
         Delivered untouched = delivered(1);
         corrections.on(new ShipmentStatusChanged(UUID.randomUUID(), untouched.shipmentId(), "S", untouched.orderId(),
-                untouched.orderNumber(), customer, DemoData.WAREHOUSE_HCM, "IN_TRANSIT", "DELIVERED", null, 1,
-                "Truck Co", null, staff, Instant.now()));
+                untouched.orderNumber(), customer, DemoData.WAREHOUSE_HCM, "IN_TRANSIT", "DELIVERED", null, 1, null, staff, Instant.now()));
 
         Await.until("the draft of the corrected delivery is voided", ASYNC,
                 () -> queries.get(delivered.draft().id()).status() == EInvoiceStatus.VOIDED_DRAFT);
@@ -1022,7 +1021,7 @@ class EInvoiceIntegrationTest {
                 com.stockflow.order.api.DeliveryFailureReason.CUSTOMER_ABSENT, null, Instant.now(), staff));
         return new ShipmentStatusChanged(UUID.randomUUID(), delivered.shipmentId(), "S", delivered.orderId(),
                 delivered.orderNumber(), customer, DemoData.WAREHOUSE_HCM, "DELIVERED", "DELIVERY_FAILED",
-                "CUSTOMER_ABSENT", 1, "Truck Co", null, staff, Instant.now());
+                "CUSTOMER_ABSENT", 1, null, staff, Instant.now());
     }
 
     @Test

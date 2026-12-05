@@ -13,7 +13,7 @@ import java.util.UUID;
  * @param handedOverAt  when the manifest was signed
  * @param handedOverBy  who signed it for the warehouse
  * @param carriage      what the customer may read of the shipment besides its status (G4-2a, 09 BR-05): its number,
- *                      parcels and carrier. Null from callers that do not know them
+ *                      parcels. Null from callers that do not know them
  * @param leavingWith   the units of the order's other shipments handed over in the same signature after this one
  *                      (PACK-PARTIAL): an order that does not allow partial shipments lets this one go only when, with
  *                      them, nothing of the order is left behind. Empty when there are none
@@ -54,9 +54,8 @@ public record ShipmentHandover(UUID shipmentId, List<Line> lines, Instant handed
      *
      * @param shipmentCode  fulfillment's shipment number, {@code <order number>-S<n>}
      * @param packageCount  its parcels, at least one
-     * @param carrierName   the carrier it was handed to (every order ships as a full truckload, 09 BR-08)
      */
-    public record Carriage(String shipmentCode, int packageCount, String carrierName) {
+    public record Carriage(String shipmentCode, int packageCount) {
     }
 
     public record Line(UUID orderLineId, int quantity) {

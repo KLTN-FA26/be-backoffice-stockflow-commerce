@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.stockflow.support.Bookings;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
@@ -17,11 +18,10 @@ import com.stockflow.fulfillment.internal.domain.loadplanning.LoadPlanner;
 import com.stockflow.fulfillment.internal.domain.loadplanning.SelectionMode;
 import com.stockflow.fulfillment.internal.domain.loadplanning.VehicleKind;
 import com.stockflow.fulfillment.internal.domain.loadplanning.VehicleSpec;
-import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadPlanJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
+import com.stockflow.fulfillment.internal.repository.VehicleTypeJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
@@ -87,7 +87,6 @@ class DispatchShipmentRemovalTest {
     private final OrderService orders = mock(OrderService.class);
     private final LoadPlanStore planStore = mock(LoadPlanStore.class);
     private final VehicleRelayout relayouts = mock(VehicleRelayout.class);
-    private final CarrierJpaRepository carriers = mock(CarrierJpaRepository.class);
     private final ParcelContents contents = mock(ParcelContents.class);
     private final PlanVehicles planVehicles = spy(new PlanVehicles(mock(LoadPlanJpaRepository.class), planStore,
             mock(LoadPlanVehicleJpaRepository.class), mock(LoadPlanPackageJpaRepository.class), loads,
@@ -95,11 +94,9 @@ class DispatchShipmentRemovalTest {
     private final DispatchService service = new DispatchService(loads, mock(DispatchLoadShipmentJpaRepository.class),
             mock(DispatchLoadPackageJpaRepository.class), store, mock(LoadNumbers.class), shipments,
             mock(ShipmentLocks.class), mock(PackageJpaRepository.class), contents, mock(PickJpaRepository.class),
-            carriers, mock(ShipmentTimeline.class), mock(ShipmentContext.class), orders, mock(WarehouseService.class),
+            mock(VehicleTypeJpaRepository.class), mock(ShipmentTimeline.class), mock(ShipmentContext.class), orders, mock(WarehouseService.class),
             mock(IdentityService.class), planVehicles, mock(LeftBehindParcels.class),
-            new Waybills(loads, mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class),
-                    mock(jakarta.persistence.EntityManager.class, org.mockito.Mockito.RETURNS_DEEP_STUBS)),
-            mock(com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository.class),
+            new Waybills(com.stockflow.support.Bookings.counterOf(1), "SFC"),
             mock(com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository.class), relayouts,
             org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
             Clock.fixed(NOW, ZoneOffset.UTC));
@@ -137,9 +134,7 @@ class DispatchShipmentRemovalTest {
         shipmentOf.entrySet().stream().filter(e -> here.contains(e.getKey())).map(Map.Entry::getValue).distinct()
                 .forEach(id -> load.addShipment(new DispatchLoad.ShipmentFacts(id, "SHP-" + id.toString().substring(0, 4),
                         WAREHOUSE, ShipmentStatus.READY_TO_DISPATCH, null), actor.userId(), NOW));
-        CarrierJpaEntity ghn = new CarrierJpaEntity(UUID.randomUUID(), "GHN");
-        ghn.apply("GHN", "GHN Express", null, null, "ACTIVE");
-        load.book(ghn.getId(), "51C-1", "An", null, "WB-1", actor.userId(), NOW);
+        Bookings.book(load, "51C-1", "An", null, "WB-1", actor.userId(), NOW);
         DispatchLoadJpaEntity header = new DispatchLoadJpaEntity(load.snapshot());
         header.apply(load.snapshot());
         LoadPlanJpaEntity planHeader = new LoadPlanJpaEntity(plan.snapshot());
@@ -230,7 +225,7 @@ class DispatchShipmentRemovalTest {
         assertThat(v.load().status()).isEqualTo(LoadStatus.VEHICLE_BOOKED);
         assertThat(v.load().activeShipments()).containsExactly(a);
         assertThat(v.load().pendingUnloads()).isEmpty();
-        assertThat(v.load().snapshot().carrierId()).isNotNull();
+        assertThat(v.load().waybillNo()).isNotNull();
         assertThat(v.plan().members()).filteredOn(m -> m.shipmentId().equals(b)).singleElement().satisfies(m -> {
             assertThat(m.active()).isFalse();
             assertThat(m.releaseReason()).isEqualTo(LoadPlanReleaseReason.REMOVED_FROM_VEHICLE);

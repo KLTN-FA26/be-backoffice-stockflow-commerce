@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.stockflow.support.Bookings;
 import com.stockflow.common.domain.Money;
 import com.stockflow.fulfillment.internal.domain.DispatchLoad;
 import com.stockflow.fulfillment.internal.domain.LoadPlan;
@@ -90,7 +91,7 @@ class HandoverDocumentsTest {
             load.addShipment(new DispatchLoad.ShipmentFacts(row.getId(), row.getCode(), WAREHOUSE,
                     ShipmentStatus.READY_TO_DISPATCH, null), by, NOW);
         }
-        load.book(UUID.randomUUID(), "51C-123.45", "Tai", null, "WB-1", by, NOW);
+        Bookings.book(load, "51C-123.45", "Tai", null, "WB-1", by, NOW);
         header = new DispatchLoadJpaEntity(load.snapshot());
         header.apply(load.snapshot());
         // The plan's two parcels, one per shipment, placed on the vehicle.
@@ -207,13 +208,9 @@ class HandoverDocumentsTest {
         other.recordDriver("Hùng", null);
         assertThat(docs.hash(docs.contents(header, other, ctx))).as("the driver").isNotEqualTo(before);
         DispatchLoad replated = DispatchLoad.restore(load.snapshot());
-        replated.recordWaybill("WB-2", "51D-999.99", null, null, null);
+        Bookings.book(replated, "51D-999.99", "Tài", null, "WB-1", UUID.randomUUID(), NOW);
         String replatedHash = docs.hash(docs.contents(header, replated, ctx));
-        assertThat(replatedHash).as("the plate and the waybill number").isNotEqualTo(before);
-        DispatchLoad waybillOnly = DispatchLoad.restore(load.snapshot());
-        waybillOnly.recordWaybill("WB-2", null, null, null, null);
-        assertThat(docs.hash(docs.contents(header, waybillOnly, ctx))).as("the waybill number alone")
-                .isNotEqualTo(before).isNotEqualTo(replatedHash);
+        assertThat(replatedHash).as("the plate").isNotEqualTo(before);
 
         // A label printed again: the label version is not part of it.
         PackageJpaEntity relabelled = packages.findByShipmentIdIn(List.of()).getFirst();

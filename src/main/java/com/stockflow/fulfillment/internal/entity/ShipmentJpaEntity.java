@@ -15,9 +15,9 @@ import java.util.UUID;
 
 /**
  * JPA mapping of a shipment (table {@code fulfillment.shipment}). Not the domain model: {@link Shipment} holds the
- * 09 §5 lifecycle; {@link #toDomain} and {@link #apply} copy between the two. The legacy carrier columns
- * ({@code carrier}, {@code tracking_number}, {@code dispatched_at}) are not mapped: no carrier is called (09 §1); the
- * carrier is {@code carrier_id} from the catalogue (G4-2a), the free text was carried over by V20261021000400.
+ * 09 §5 lifecycle; {@link #toDomain} and {@link #apply} copy between the two. The legacy columns
+ * ({@code tracking_number}, {@code dispatched_at}) are not mapped: no carrier is called (09 §1); the vehicle it left on
+ * is {@code load_id}.
  */
 @Entity
 @Table(name = "shipment", schema = "fulfillment")
@@ -44,7 +44,6 @@ public class ShipmentJpaEntity extends BaseEntity {
     @Column(name = "failure_note", length = 500) private String failureNote;
     @Column(name = "cancelled_at") private Instant cancelledAt;
     @Column(name = "cancel_reason", length = 500) private String cancelReason;
-    @Column(name = "carrier_id") private UUID carrierId;
     @Column(name = "load_id") private UUID loadId;
     @Column(name = "whole_order_handover", nullable = false) private boolean wholeOrderHandover;
 
@@ -85,7 +84,6 @@ public class ShipmentJpaEntity extends BaseEntity {
         this.failureNote = s.failureNote();
         this.cancelledAt = s.cancelledAt();
         this.cancelReason = s.cancelReason();
-        this.carrierId = s.carrierId();
         this.loadId = s.loadId();
         this.wholeOrderHandover = s.wholeOrderHandover();
     }
@@ -93,7 +91,7 @@ public class ShipmentJpaEntity extends BaseEntity {
     public Shipment toDomain() {
         return Shipment.restore(new Shipment.Snapshot(getId(), code, orderId, packId, warehouseId, requestId,
                 packageCount, partial, partialNote, status, readyAt, readyBy, handedOverAt, handedOverBy, outcomeAt,
-                outcomeBy, failureReason, failureNote, cancelledAt, cancelReason, carrierId, loadId,
+                outcomeBy, failureReason, failureNote, cancelledAt, cancelReason, loadId,
                 wholeOrderHandover));
     }
 
@@ -109,7 +107,6 @@ public class ShipmentJpaEntity extends BaseEntity {
     public Instant getReadyAt() { return readyAt; }
     public UUID getReadyBy() { return readyBy; }
     public UUID getOutcomeBy() { return outcomeBy; }
-    public UUID getCarrierId() { return carrierId; }
     public UUID getLoadId() { return loadId; }
     public boolean isWholeOrderHandover() { return wholeOrderHandover; }
     public Instant getHandedOverAt() { return handedOverAt; }

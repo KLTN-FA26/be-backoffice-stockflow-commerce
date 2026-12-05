@@ -81,7 +81,7 @@ class CustomerEmailLoggingTest {
     void successLeaksNothing() {
         var listener = listener(new RecordingEmailTransport());
         listener.on(placed(customer, "contact-secret@cup-maker.vn"));
-        listener.on(shipment(customer, "HANDED_OVER", null, "TRACK-777 Express"));
+        listener.on(shipment(customer, "HANDED_OVER", null));
         listener.on(cancelled(customer, "CUSTOMER_REQUEST", new BigDecimal("1200000"), BigDecimal.ZERO));
 
         assertThat(logged()).contains("customer-mail:order.placed:", "customer-mail:order.cancelled:");

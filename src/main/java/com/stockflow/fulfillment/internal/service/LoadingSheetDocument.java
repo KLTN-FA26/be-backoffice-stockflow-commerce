@@ -41,10 +41,10 @@ import java.util.TreeMap;
 
 /**
  * The loading sheet of one vehicle of a load plan as a PDF (kltn-docs 09 §4.2 step 5, the loading diagram exported per
- * vehicle, and §3 Output, the booking slip and the diagram as PDF): what the dispatcher sends the carrier and what the
+ * vehicle, and §3 Output, the booking slip and the diagram as PDF): what the dispatcher gives the driver and what the
  * loaders read at the dock.
  *
- * <p>Page one is the vehicle - plan, dispatch load, vehicle type, warehouse, carrier and waybill when booked, plate and
+ * <p>Page one is the vehicle - plan, dispatch load, vehicle type, warehouse, waybill when booked, plate and
  * driver - its totals (packages, volume and weight against the inside and the payload, as bars and percentages) and a
  * readable 2D diagram: the placements seen from above and from the left side, both drawn to one scale from the stored
  * placements, each carton numbered by its place in the loading order and coloured by SKU. The carton list follows, in
@@ -74,14 +74,14 @@ class LoadingSheetDocument {
      * @param loadCode    the vehicle's dispatch load; null while the plan is not confirmed
      */
     record Facts(String planCode, String vehicleType, String warehouse, String loadCode,
-                 String carrier, String waybill, String plate, String driver, String driverPhone, Layout layout,
+                 String waybill, String plate, String driver, String driverPhone, Layout layout,
                  Map<String, String> orderByRef, Map<String, String> lpnByRef, Instant printedAt) {
 
         /** Without LPNs: the carton list then shows the label code only. */
-        Facts(String planCode, String vehicleType, String warehouse, String loadCode, String carrier, String waybill,
+        Facts(String planCode, String vehicleType, String warehouse, String loadCode, String waybill,
               String plate, String driver, String driverPhone, Layout layout, Map<String, String> orderByRef,
               Instant printedAt) {
-            this(planCode, vehicleType, warehouse, loadCode, carrier, waybill, plate, driver, driverPhone, layout,
+            this(planCode, vehicleType, warehouse, loadCode, waybill, plate, driver, driverPhone, layout,
                     orderByRef, Map.of(), printedAt);
         }
     }
@@ -189,7 +189,6 @@ class LoadingSheetDocument {
                 {"load", facts.loadCode() == null ? t.getString("loading-sheet.pdf.noLoad") : facts.loadCode()},
                 {"vehicleType", or(facts.vehicleType(), layout.code())},
                 {"warehouse", or(facts.warehouse(), blank)},
-                {"carrier", or(facts.carrier(), blank)},
                 {"waybill", or(facts.waybill(), blank)}};
         String[][] right = {
                 {"plate", or(facts.plate(), blank)},

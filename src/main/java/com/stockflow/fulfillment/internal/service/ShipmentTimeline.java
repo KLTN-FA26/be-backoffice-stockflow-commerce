@@ -35,7 +35,7 @@ class ShipmentTimeline {
      *                   (the event then carries no contact)
      * @param orderNumber the order number when {@code order} is null
      */
-    void record(Shipment shipment, ShipmentStatus before, OrderSummary order, String orderNumber, String carrierName,
+    void record(Shipment shipment, ShipmentStatus before, OrderSummary order, String orderNumber,
                 String loadCode) {
         List<Shipment.Step> steps = shipment.pullRecorded();
         ShipmentStatus previous = before;
@@ -48,7 +48,7 @@ class ShipmentTimeline {
                     shipment.warehouseId(), previous == null ? null : previous.name(), step.status().name(),
                     step.status() == ShipmentStatus.DELIVERY_FAILED && shipment.failureReason() != null
                             ? shipment.failureReason().name() : null,
-                    shipment.packageCount(), carrierName, loadCode, step.by(), step.at()));
+                    shipment.packageCount(), loadCode, step.by(), step.at()));
             previous = step.status();
         }
     }

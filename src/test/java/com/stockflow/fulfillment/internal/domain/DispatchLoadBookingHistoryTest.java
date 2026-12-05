@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.domain;
 
+import com.stockflow.support.Bookings;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -22,12 +23,12 @@ class DispatchLoadBookingHistoryTest {
     private static DispatchLoad booked() {
         DispatchLoad load = DispatchLoad.planFullTruckload(UUID.randomUUID(), "LD-20261118-0001", UUID.randomUUID(),
                 UUID.randomUUID(), UUID.randomUUID());
-        load.book(CARRIER, "51C-123.45", "Le Van Lai", "0901234567", "WB-0001", DISPATCHER, BOOKED);
+        Bookings.book(load, "51C-123.45", "Le Van Lai", "0901234567", "WB-0001", DISPATCHER, BOOKED);
         return load;
     }
 
     @Test
-    @DisplayName("the booking as it stood - carrier, waybill number, plate, driver, when and by whom booked and "
+    @DisplayName("the booking as it stood - waybill number, plate, driver, when and by whom booked and "
             + "cancelled, why - is handed to the store once, while the load itself is cleared")
     void theCancelledBookingIsKept() {
         DispatchLoad load = booked();
@@ -35,9 +36,8 @@ class DispatchLoadBookingHistoryTest {
         assertThat(load.cancelBooking("Xe không tới", DISPATCHER, CANCELLED)).isTrue();
 
         assertThat(load.status()).isEqualTo(LoadStatus.PLANNED);
-        assertThat(load.carrierId()).isNull();
         assertThat(load.waybillNo()).isNull();
-        assertThat(load.takeCancelledBookings()).containsExactly(new DispatchLoad.CancelledBooking(CARRIER, "WB-0001",
+        assertThat(load.takeCancelledBookings()).containsExactly(new DispatchLoad.CancelledBooking("WB-0001",
                 "51C-123.45", "Le Van Lai", "0901234567", BOOKED, DISPATCHER, CANCELLED, DISPATCHER, "Xe không tới"));
         assertThat(load.takeCancelledBookings()).as("handed over once").isEmpty();
     }

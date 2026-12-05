@@ -93,7 +93,7 @@ public final class ResultTable {
             Map.entry("findShipments", List.of(
                     Shape.of("findShipments.shipments", "shipments", "total", "truncated", List.of(),
                             "shipmentCode", "orderNumber", "warehouseCode", "status", "packageCount",
-                            "carrierName", "loadCode", "partial", "readyAt",
+                            "loadCode", "partial", "readyAt",
                             "handedOverAt", "outcomeAt", "failureReason"))),
             Map.entry("lookupScan", List.of(
                     Shape.of("lookupScan.location", "location", "locationTotal", "locationTruncated", List.of(),

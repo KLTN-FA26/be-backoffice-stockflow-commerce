@@ -961,6 +961,11 @@ stockflow:
       quote-estimate-budget: PT2S        # work budget per vehicle type (SE2)
       quote-estimate-wall-limit: PT3S    # real cap per vehicle type
       quote-estimate-max-vehicle-types: 4
+    # The waybill number the system makes when a vehicle is booked (owner decisions NC-2, NC-2c, 04/12/2026):
+    # <company>-<warehouse prefix>-<YYMMDD>-<sequence>-<check digit>, e.g. SFC-HAN-261204-007-7. The company is this short
+    # code (1-10 letters or digits, no UI): STOCKFLOW_WAYBILL_COMPANY_CODE. Read by Waybills.
+    waybill:
+      company-code: ${STOCKFLOW_WAYBILL_COMPANY_CODE:SFC}
     quote-freight:
       # The shipping budget of a quote (HOP-DONG-API 1.3, review fix 2026-12-01) plans its batches on the estimator pool
       # above, which every salesperson shares. One bound for every call, not one per call: two sets of every type at

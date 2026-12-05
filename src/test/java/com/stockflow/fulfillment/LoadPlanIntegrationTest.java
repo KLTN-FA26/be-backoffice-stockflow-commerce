@@ -485,10 +485,9 @@ class LoadPlanIntegrationTest {
         assertThat(plan.path("packageCount").asInt()).isEqualTo(2);
         assertThat(plan.path("vehicles").get(0).path("load").path("status").asText()).isEqualTo("PLANNED");
         UUID vehicleId = UUID.fromString(plan.path("vehicles").get(0).path("loadPlanVehicleId").asText());
-        Map<String, Object> load = jdbc.queryForMap("SELECT id, status, carrier_id, code FROM "
+        Map<String, Object> load = jdbc.queryForMap("SELECT id, status, code FROM "
                 + "fulfillment.dispatch_load WHERE load_plan_vehicle_id = ?", vehicleId);
         assertThat(load).containsEntry("status", "PLANNED");
-        assertThat(load.get("carrier_id")).isNull();
         assertThat((String) load.get("code")).startsWith("LD-");
         assertThat(jdbc.queryForObject("SELECT release_reason FROM fulfillment.load_plan_package WHERE package_id = "
                 + "?::uuid", String.class, carton)).isEqualTo("LEFT_BEHIND");
@@ -570,11 +569,8 @@ class LoadPlanIntegrationTest {
         plan = step(plan, "/confirmation", version(plan));
         UUID loadId = jdbc.queryForObject("SELECT id FROM fulfillment.dispatch_load WHERE load_plan_vehicle_id = ? AND "
                 + "status = 'PLANNED'", UUID.class, vehicleId);
-        // A truck hirer of the test's own: the parcel carriers are retired (V20261108001300).
-        UUID ghn = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Nhanh"));
         // PR E (SCRUM-392): booked, then loading.
-        dispatch(body(post(BASE + "/loads/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + ghn
-                + "\",\"vehiclePlate\":\"51C-123.45\",\"waybillNo\":\"WB-" + loadId + "\"}"))
+        dispatch(body(post(BASE + "/loads/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\",\"vehiclePlate\":\"51C-123.45\",\"waybillNo\":\"WB-" + loadId + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("VEHICLE_BOOKED"));
         dispatch(post(BASE + "/loads/" + loadId + "/loading-start")).andExpect(status().isOk())
@@ -587,7 +583,7 @@ class LoadPlanIntegrationTest {
         // Not loading after all: cancelled - the parcels are free, the load cancelled. Back to PLANNED by hand, the
         // booking's price goes with the booking, as on every path back (VC-11, ck_dispatch_load_price_planned).
         tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.dispatch_load SET status = 'PLANNED', "
-                + "loading_started_at = NULL, loading_started_by = NULL, carrier_id = NULL, booked_at = NULL, "
+                + "loading_started_at = NULL, loading_started_by = NULL, booked_at = NULL, "
                 + "booked_by = NULL, waybill_no = NULL, booked_price = NULL, booked_price_at = NULL "
                 + "WHERE id = ?", loadId));
         plan = step(plan, "/cancellation", reason(plan, "customer will collect"));

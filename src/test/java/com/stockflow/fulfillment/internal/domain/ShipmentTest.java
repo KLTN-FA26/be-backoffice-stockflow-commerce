@@ -22,7 +22,6 @@ class ShipmentTest {
     private static final UUID PACKER = UUID.randomUUID();
     private static final UUID COORDINATOR = UUID.randomUUID();
     private static final UUID LOAD = UUID.randomUUID();
-    private static final UUID CARRIER = UUID.randomUUID();
 
     private static Shipment ready() {
         return Shipment.ready(UUID.randomUUID(), "SO-1-S1", UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
@@ -50,8 +49,8 @@ class ShipmentTest {
     @DisplayName("handed over, failed, delivered on a retry; the failure reason stays; repeats change nothing")
     void happyPathAndRetry() {
         Shipment shipment = ready();
-        assertThat(shipment.handOver(LOAD, CARRIER, false, PACKER, NOW)).isTrue();
-        assertThat(shipment.handOver(LOAD, CARRIER, false, PACKER, NOW)).isFalse();
+        assertThat(shipment.handOver(LOAD, false, PACKER, NOW)).isTrue();
+        assertThat(shipment.handOver(LOAD, false, PACKER, NOW)).isFalse();
         assertThat(shipment.recordFailed(DeliveryFailureReason.CUSTOMER_ABSENT, null, COORDINATOR, NOW)).isTrue();
         assertThat(shipment.recordDelivered(COORDINATOR, NOW.plusSeconds(3600))).isTrue();
         Shipment.Snapshot s = shipment.snapshot();
@@ -68,7 +67,7 @@ class ShipmentTest {
             + "OTHER needs a note; the same again changes nothing; a shipment with no failure has nothing to correct")
     void failureReasonCorrected() {
         Shipment shipment = ready();
-        shipment.handOver(LOAD, CARRIER, false, PACKER, NOW);
+        shipment.handOver(LOAD, false, PACKER, NOW);
         assertThat(((BusinessException) catchThrowable(() -> shipment.correctFailureReason(
                 DeliveryFailureReason.REFUSED, null, COORDINATOR))).errorCode())
                 .isEqualTo(ErrorCode.SHIPMENT_STATE_CONFLICT);
@@ -92,7 +91,7 @@ class ShipmentTest {
     @DisplayName("failed then returned; OTHER needs a note; an outcome needs who recorded it")
     void returnedAndRules() {
         Shipment shipment = ready();
-        shipment.handOver(LOAD, CARRIER, false, PACKER, NOW);
+        shipment.handOver(LOAD, false, PACKER, NOW);
         assertThat(((BusinessException) catchThrowable(() -> shipment.recordFailed(DeliveryFailureReason.OTHER, " ",
                 COORDINATOR, NOW))).errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThatThrownBy(() -> shipment.recordDelivered(null, NOW)).isInstanceOf(NullPointerException.class);
@@ -110,7 +109,7 @@ class ShipmentTest {
         assertThat(waiting.cancel("again", null, NOW)).isFalse();
         assertThat(waiting.snapshot().cancelledAt()).isEqualTo(NOW);
         Shipment gone = ready();
-        gone.handOver(LOAD, CARRIER, false, PACKER, NOW);
+        gone.handOver(LOAD, false, PACKER, NOW);
         assertThat(((BusinessException) catchThrowable(() -> gone.cancel("too late", null, NOW))).errorCode())
                 .isEqualTo(ErrorCode.SHIPMENT_STATE_CONFLICT);
     }
@@ -137,23 +136,23 @@ class ShipmentTest {
         assertThat(((BusinessException) catchThrowable(() -> waiting.recordDelivered(COORDINATOR, NOW))).errorCode())
                 .isEqualTo(ErrorCode.SHIPMENT_STATE_CONFLICT);
         Shipment delivered = ready();
-        delivered.handOver(LOAD, CARRIER, false, PACKER, NOW);
+        delivered.handOver(LOAD, false, PACKER, NOW);
         delivered.recordDelivered(COORDINATOR, NOW);
         assertThat(((BusinessException) catchThrowable(() -> delivered.recordFailed(DeliveryFailureReason.LOST, null,
                 COORDINATOR, NOW))).errorCode()).isEqualTo(ErrorCode.SHIPMENT_STATE_CONFLICT);
     }
 
     @Test
-    @DisplayName("handed over on a load's manifest to the carrier its vehicle was booked with; the whole-order flag "
+    @DisplayName("handed over on a load's manifest; the whole-order flag "
             + "stays; one timeline step; again changes nothing")
-    void handedOverWithItsLoadAndCarrier() {
+    void handedOverWithItsLoad() {
         Shipment shipment = ready();
         shipment.pullRecorded();
-        assertThat(shipment.handOver(LOAD, CARRIER, true, PACKER, NOW)).isTrue();
-        assertThat(shipment.handOver(LOAD, CARRIER, true, PACKER, NOW)).isFalse();
+        assertThat(shipment.handOver(LOAD, true, PACKER, NOW)).isTrue();
+        assertThat(shipment.handOver(LOAD, true, PACKER, NOW)).isFalse();
         assertThat(shipment.status()).isEqualTo(ShipmentStatus.HANDED_OVER);
         assertThat(shipment.loadId()).isEqualTo(LOAD);
-        assertThat(shipment.carrierId()).isEqualTo(CARRIER);
+        assertThat(shipment.loadId()).isEqualTo(LOAD);
         assertThat(shipment.wholeOrderHandover()).isTrue();
         assertThat(shipment.snapshot().handedOverBy()).isEqualTo(PACKER);
         assertThat(shipment.pullRecorded()).singleElement()
@@ -179,7 +178,7 @@ class ShipmentTest {
         assertThat(rest.pullRecorded()).singleElement().satisfies(step -> assertThat(step.status())
                 .isEqualTo(ShipmentStatus.READY_TO_DISPATCH));
         Shipment gone = ready();
-        gone.handOver(LOAD, CARRIER, false, PACKER, NOW);
+        gone.handOver(LOAD, false, PACKER, NOW);
         Throwable left = catchThrowable(() -> gone.splitOff(UUID.randomUUID(), "X", UUID.randomUUID(), 1, 1, null,
                 PACKER, NOW));
         assertThat(((BusinessException) left).errorCode()).isEqualTo(ErrorCode.SHIPMENT_STATE_CONFLICT);
@@ -196,7 +195,7 @@ class ShipmentTest {
     void deliveryTimeBounds() {
         Instant now = NOW.plusSeconds(7200);
         Shipment shipment = ready();
-        shipment.handOver(LOAD, CARRIER, false, PACKER, NOW);
+        shipment.handOver(LOAD, false, PACKER, NOW);
 
         assertThat(refusedWith(() -> shipment.recordDelivered(COORDINATOR, now.plusSeconds(1), now)))
                 .isEqualTo(ErrorCode.SHIPMENT_DELIVERY_TIME_IN_FUTURE);
@@ -212,7 +211,7 @@ class ShipmentTest {
     void aRetryComesAfterTheFailure() {
         Instant now = NOW.plusSeconds(7200);
         Shipment shipment = ready();
-        shipment.handOver(LOAD, CARRIER, false, PACKER, NOW);
+        shipment.handOver(LOAD, false, PACKER, NOW);
         shipment.recordFailed(DeliveryFailureReason.CUSTOMER_ABSENT, null, COORDINATOR, NOW.plusSeconds(3600));
 
         assertThat(refusedWith(() -> shipment.recordDelivered(COORDINATOR, NOW.plusSeconds(3599), now)))
@@ -226,7 +225,7 @@ class ShipmentTest {
     void aCorrectionIsBoundedByTheHandoverOnly() {
         Instant now = NOW.plusSeconds(7200);
         Shipment shipment = ready();
-        shipment.handOver(LOAD, CARRIER, false, PACKER, NOW);
+        shipment.handOver(LOAD, false, PACKER, NOW);
         shipment.recordFailed(DeliveryFailureReason.CUSTOMER_ABSENT, null, COORDINATOR, NOW.plusSeconds(3600));
 
         assertThat(refusedWith(() -> shipment.correctOutcome(ShipmentStatus.DELIVERED, null, null, COORDINATOR,

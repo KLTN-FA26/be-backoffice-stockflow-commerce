@@ -34,15 +34,15 @@ import java.util.ResourceBundle;
 import java.util.stream.Collectors;
 
 /**
- * Draws the manifest of a vehicle - "biên bản bàn giao hàng cho hãng vận chuyển" - as a PDF (kltn-docs 09 §3 Output,
- * BR-39; decisions XUAT-MANIFEST-WEB, XUAT-EXCEL 04/12/2026): what the warehouse hands the carrier's driver, and both
- * sign on paper. It is drawn on the server from {@link Dispatching.Manifest} - what the vehicle carries now, the parcels
+ * Draws the manifest of a vehicle - "biên bản bàn giao vận chuyển" - as a PDF (kltn-docs 09 §3 Output,
+ * BR-39; decisions XUAT-MANIFEST-WEB, XUAT-EXCEL 04/12/2026): what the warehouse hands the vehicle's driver, and both
+ * sign on paper (the warehouse and the driver: decision NC-5, 04/12/2026; the title is "BIÊN BẢN BÀN GIAO VẬN CHUYỂN"). It is drawn on the server from {@link Dispatching.Manifest} - what the vehicle carries now, the parcels
  * its plan placed on it - and replaces the page the browser used to print.
  *
- * <p>The head names the trip, the plan and the vehicle, the warehouse, the carrier, the plate, the driver and the
+ * <p>The head names the trip, the plan and the vehicle, the warehouse, the plate, the driver and the
  * waybill number; the cartons follow grouped by order (by order number), each order with who receives it and where, one
  * row per carton by the code its label carries (the barcode a scanner reads) with its LPN small beside it, and what it
- * holds, weighs and measures; the totals close the list; and the warehouse's, the carrier's and the driver's signatures.
+ * holds, weighs and measures; the totals close the list; and the warehouse's and the driver's signature boxes.
  * There is no "loaded" column - nobody scans a parcel onto a vehicle any more - and no draft banner: a vehicle that was
  * called off says so instead ("CHUYẾN ĐÃ HUỶ").</p>
  */
@@ -94,6 +94,10 @@ class ManifestDocument {
         if ("CANCELLED".equals(m.status())) {
             blocks.add(Paragraph.bold(t.getString("manifest.pdf.cancelled")).align(Align.CENTRE));
         }
+        // NC-2b: the waybill number is printed as a barcode and a QR code, what a scanner at the dock reads.
+        if (m.waybillNo() != null && m.waybillNo().matches("[A-Z0-9-]+")) {
+            blocks.add(BusinessDocument.codes(m.waybillNo()));
+        }
         String blank = t.getString("document.blank");
         List<Field> head1 = new ArrayList<>();
         if (m.loadPlanCode() != null) {
@@ -104,8 +108,6 @@ class ManifestDocument {
         }
         head1.add(Field.of(t.getString("manifest.pdf.warehouse"), joined(" - ", m.warehouseName(),
                 m.warehouseAddress(), blank)));
-        head1.add(Field.of(t.getString("manifest.pdf.carrier"), joined(" - ", m.carrierName(),
-                joined(", ", m.carrierContactName(), m.carrierContactPhone(), null), blank)));
         head1.add(Field.of(t.getString("manifest.pdf.plate"), DocumentParts.orBlank(t, m.vehiclePlate())));
         head1.add(Field.of(t.getString("manifest.pdf.driver"), joined(" - ", m.driverName(), m.driverPhone(),
                 blank)));
@@ -162,7 +164,6 @@ class ManifestDocument {
         String caption = t.getString("document.sign.named");
         blocks.add(new Signatures(null, List.of(
                 new Signer(t.getString("manifest.pdf.sign.warehouse"), caption, null),
-                new Signer(t.getString("manifest.pdf.sign.carrier"), caption, null),
                 new Signer(t.getString("manifest.pdf.sign.driver"), caption, null)),
                 BusinessDocument.mm(14)));
         return BusinessDocument.draw(fonts, DocumentParts.official(t, m.loadCode(), null),

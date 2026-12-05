@@ -6,7 +6,6 @@ import com.stockflow.common.document.DocumentFonts;
 import com.stockflow.common.document.DocumentSamples;
 import com.stockflow.fulfillment.internal.domain.LoadPlanStatus;
 import com.stockflow.fulfillment.internal.domain.loadplanning.Layout;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.warehouse.api.WarehouseService;
 import org.junit.jupiter.api.DisplayName;
@@ -38,7 +37,7 @@ class LoadingSheetServiceTest {
     private final LoadPlans plans = mock(LoadPlans.class);
     private final WarehouseService warehouses = mock(WarehouseService.class);
     private final LoadingSheetService service = new LoadingSheetService(plans, mock(DispatchLoadJpaRepository.class),
-            mock(CarrierJpaRepository.class), warehouses, new LoadingSheetDocument(new DocumentFonts(), DocumentSamples.seller()),
+            warehouses, new LoadingSheetDocument(new DocumentFonts(), DocumentSamples.seller()),
             Clock.fixed(Instant.parse("2026-11-19T03:00:00Z"), ZoneOffset.UTC));
 
     private void planIn(LoadPlanStatus status) {

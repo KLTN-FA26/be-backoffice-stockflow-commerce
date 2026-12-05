@@ -119,7 +119,6 @@ class CartonCheckStationIntegrationTest {
     private UUID accountant;
     private UUID customerUser;
     private UUID customer;
-    private UUID carrier;
     private UUID truck5t;
     /** The test customer's own SKU, handling like the demo cup, in cartons of two of the big carton's size. */
     private Sku own;
@@ -137,7 +136,6 @@ class CartonCheckStationIntegrationTest {
         accountant = staff("ACCOUNTANT");
         customerUser = staff("CUSTOMER");
         customer = customerOf(customerUser);
-        carrier = tx.execute(s -> ReferenceRows.truckCarrier(entityManager, "Xe tải Kiểm Thùng"));
         truck5t = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-5T'", UUID.class);
         own = new Sku(CustomerSkuRows.like(jdbc, tx, entityManager, customer, DemoData.SKU_STOCKED, 2).sku());
         CartonStationSupport.giveCartonsASize(tx, jdbc, own.code());
@@ -791,8 +789,7 @@ class CartonCheckStationIntegrationTest {
         }
         assertThat(planView.path("status").asText()).isEqualTo("CONFIRMED");
         String load = planView.path("vehicles").get(0).path("load").path("loadId").asText();
-        dispatch(body(post(BASE + "/loads/" + load + "/booking"), "{\"agreedPrice\":1500000,\"carrierId\":\"" + carrier
-                + "\",\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + load + "\"}"))
+        dispatch(body(post(BASE + "/loads/" + load + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\",\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + load + "\"}"))
                 .andExpect(status().isOk());
         dispatch(post(BASE + "/loads/" + load + "/loading-start")).andExpect(status().isOk());
         JsonNode view = data(dispatch(get(BASE + "/loads/" + load)).andExpect(status().isOk()));

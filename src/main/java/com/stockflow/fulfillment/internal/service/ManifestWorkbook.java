@@ -62,7 +62,6 @@ class ManifestWorkbook {
         title.add(t.getString("manifest.xlsx.title").formatted(m.loadCode()));
         title.add(java.util.stream.Stream.of(
                         m.vehiclePlate() == null ? null : t.getString("manifest.xlsx.vehicle").formatted(m.vehiclePlate()),
-                        m.carrierName() == null ? null : t.getString("manifest.xlsx.carrier").formatted(m.carrierName()),
                         m.waybillNo() == null ? null : t.getString("manifest.xlsx.waybill").formatted(m.waybillNo()))
                 .filter(Objects::nonNull).collect(Collectors.joining(" · ")));
         title.add(t.getString("manifest.xlsx.exportedAt").formatted(DocumentFormats.moment(m.printedAt())));

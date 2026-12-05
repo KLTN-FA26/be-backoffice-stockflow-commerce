@@ -8,7 +8,7 @@ holds users, warehouses or customers.
 What it holds and what it leaves out is in the file's header. In short: the team's staff accounts, warehouses BDG and
 HNI drawn on the map as pallet warehouses (88 and 42 four-level shelves: an east-west block and a north-south block by
 the docks, single against the edges and back to back between, each faced by a forklift aisle; walls, six dock doors, a walled quarantine room, an office, a charging
-bay), 5 printable products, 40 customers with about 100 SKUs of their own, 6 producers, 3 truck carriers, and 300
+bay), 5 printable products, 40 customers with about 100 SKUs of their own, 6 producers, and 300
 quotes. 271 of those became orders, spread over every stage from draft to delivered (186 delivered). Since
 2026-11-24 it also fills every other table a screen reads: e-invoices, returns, delivery outcomes, cycle counts and
 adjustments, trucks booked by hand, design studio, product attributes, chat, notifications and the audit log; since

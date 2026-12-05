@@ -24,9 +24,9 @@ class ShipmentQueriesImpl implements ShipmentQueries {
     @Override
     public PageResponse<ShipmentSummary> shipments(String status, String search, boolean oldestFirst, int page,
                                                    int size) {
-        return shipments.list(null, status, null, null, search, page, size, oldestFirst).map(row -> new ShipmentSummary(
+        return shipments.list(null, status, null, search, page, size, oldestFirst).map(row -> new ShipmentSummary(
                 row.shipmentId(), row.code(), row.orderId(), row.orderNumber(), row.warehouseId(), row.status(),
-                row.packageCount(), row.carrierName(), row.loadCode(), row.partial(), row.readyAt(), row.handedOverAt(), row.outcomeAt(),
+                row.packageCount(), row.loadCode(), row.partial(), row.readyAt(), row.handedOverAt(), row.outcomeAt(),
                 row.failureReason()));
     }
 }

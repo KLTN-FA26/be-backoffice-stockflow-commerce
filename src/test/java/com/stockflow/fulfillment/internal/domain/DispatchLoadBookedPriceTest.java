@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.domain;
 
+import com.stockflow.support.Bookings;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -8,6 +9,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
@@ -35,13 +37,13 @@ class DispatchLoadBookedPriceTest {
     @DisplayName("a booking records its price; booked again it is replaced, and a change of price alone is a change")
     void recordedAndReplaced() {
         DispatchLoad load = planned();
-        assertThat(load.book(CARRIER, "51C-1", "An", null, "WB-1", DISPATCHER, NOW, typed("1900000"))).isTrue();
+        assertThat(Bookings.book(load, "51C-1", "An", null, "WB-1", DISPATCHER, NOW, typed("1900000"))).isTrue();
         assertThat(load.bookedPrice().price()).isEqualByComparingTo("1900000");
         assertThat(DispatchLoad.restore(load.snapshot()).bookedPrice()).isEqualTo(load.bookedPrice());
 
-        assertThat(load.book(CARRIER, "51C-1", "An", null, "WB-1", DISPATCHER, NOW.plusSeconds(60),
+        assertThat(Bookings.book(load, "51C-1", "An", null, "WB-1", DISPATCHER, NOW.plusSeconds(60),
                 typed("1900000"))).as("the same booking again").isFalse();
-        assertThat(load.book(CARRIER, "51C-1", "An", null, "WB-1", DISPATCHER, NOW, typed("2300000"))).isTrue();
+        assertThat(Bookings.book(load, "51C-1", "An", null, "WB-1", DISPATCHER, NOW, typed("2300000"))).isTrue();
         assertThat(load.bookedPrice().price()).isEqualByComparingTo("2300000");
     }
 
@@ -49,7 +51,7 @@ class DispatchLoadBookedPriceTest {
     @DisplayName("cancelling the booking clears the price and keeps it in the booking's history")
     void cancelledBookingTakesThePriceAlong() {
         DispatchLoad load = planned();
-        load.book(CARRIER, null, null, null, null, DISPATCHER, NOW, typed("1900000"));
+        Bookings.book(load, null, null, null, null, DISPATCHER, NOW, typed("1900000"));
 
         assertThat(load.cancelBooking("Xe không tới", DISPATCHER, NOW)).isTrue();
 
@@ -89,10 +91,9 @@ class DispatchLoadBookedPriceTest {
     @DisplayName("a load that cannot be booked says so before its price is looked at")
     void requireBookable() {
         DispatchLoad load = planned();
-        load.book(CARRIER, null, null, null, null, DISPATCHER, NOW, null);
-        assertThatThrownBy(() -> load.requireBookable(UUID.randomUUID()))
-                .hasMessageContaining("another carrier");
+        Bookings.book(load, null, null, null, null, DISPATCHER, NOW, null);
+        assertThatCode(load::requireBookable).doesNotThrowAnyException();
         load.startLoading(DISPATCHER, NOW);
-        assertThatThrownBy(() -> load.requireBookable(CARRIER)).hasMessageContaining("before loading starts");
+        assertThatThrownBy(load::requireBookable).hasMessageContaining("before loading starts");
     }
 }

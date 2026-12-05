@@ -137,9 +137,6 @@ class CustomerEmailComposer {
                     facts.add(new Fact(m.getString("email.customer.fact.order"), event.orderNumber()));
                     facts.add(new Fact(m.getString("email.customer.fact.shipment"), event.shipmentCode()));
                     if (HANDED_OVER.equals(code)) {
-                        if (filled(event.carrierName())) {
-                            facts.add(new Fact(m.getString("email.customer.fact.carrier"), event.carrierName()));
-                        }
                         if (event.packageCount() > 0) {
                             facts.add(new Fact(m.getString("email.customer.fact.packages"),
                                     Integer.toString(event.packageCount())));

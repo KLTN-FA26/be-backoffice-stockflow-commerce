@@ -104,9 +104,6 @@ public class OrderShipmentJpaEntity extends BaseEntity {
     @Column(name = "package_count", updatable = false)
     private Integer packageCount;
 
-    @Column(name = "carrier_name", updatable = false, length = 120)
-    private String carrierName;
-
     protected OrderShipmentJpaEntity() {
     }
 
@@ -125,7 +122,6 @@ public class OrderShipmentJpaEntity extends BaseEntity {
         if (carriage != null) {
             this.shipmentCode = carriage.shipmentCode();
             this.packageCount = carriage.packageCount();
-            this.carrierName = carriage.carrierName();
         }
         return this;
     }
@@ -134,7 +130,7 @@ public class OrderShipmentJpaEntity extends BaseEntity {
     public com.stockflow.order.api.ShipmentHandover.Carriage getCarriage() {
         return shipmentCode == null && packageCount == null ? null
                 : new com.stockflow.order.api.ShipmentHandover.Carriage(shipmentCode,
-                        packageCount == null ? 0 : packageCount, carrierName);
+                        packageCount == null ? 0 : packageCount);
     }
 
     public OrderShipmentJpaEntity(UUID id, UUID orderId, Map<UUID, Integer> quantities, BigDecimal amount,

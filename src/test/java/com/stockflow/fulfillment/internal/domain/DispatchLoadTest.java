@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.domain;
 
+import com.stockflow.support.Bookings;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import org.junit.jupiter.api.DisplayName;
@@ -23,7 +24,6 @@ class DispatchLoadTest {
 
     private static final Instant NOW = Instant.parse("2026-10-21T08:00:00Z");
     private static final UUID HCM = UUID.randomUUID();
-    private static final UUID GHN = UUID.randomUUID();
     private static final UUID DISPATCHER = UUID.randomUUID();
 
     /** A plan's vehicle, PLANNED. */
@@ -38,7 +38,7 @@ class DispatchLoadTest {
     /** A plan's vehicle booked with its plate, waybill number and driver recorded, and being loaded. */
     private static DispatchLoad loading() {
         DispatchLoad load = vehicle();
-        load.book(GHN, "51C-123.45", DRIVER, null, "WB-0001", DISPATCHER, NOW);
+        Bookings.book(load, "51C-123.45", DRIVER, null, "WB-0001", DISPATCHER, NOW);
         load.startLoading(DISPATCHER, NOW);
         return load;
     }
@@ -132,66 +132,72 @@ class DispatchLoadTest {
         assertThat(load.scanned(again)).isPresent();
     }
 
+    /** The booked vehicle as it was read before the system made waybill numbers: no number on it. */
+    private static DispatchLoad withoutNumber(DispatchLoad booked) {
+        DispatchLoad.Snapshot s = booked.snapshot();
+        return DispatchLoad.restore(new DispatchLoad.Snapshot(s.id(), s.code(), s.requestId(), s.warehouseId(),
+                s.loadPlanVehicleId(), s.vehiclePlate(), s.driverName(), s.driverPhone(), s.status(),
+                s.loadingStartedAt(), s.loadingStartedBy(), s.dispatchedAt(), s.dispatchedBy(),
+                s.carrierRepresentative(), s.signatureRef(), s.handoverNote(), s.cancelledAt(), s.cancelledBy(),
+                s.cancelReason(), s.version(), s.members(), s.loaded(), s.bookedAt(), s.bookedBy(),
+                s.bookingCancelledAt(), s.bookingCancelledBy(), s.bookingCancelReason(), s.unloads(),
+                s.cancelReasonCode(), null, s.bookedPrice(), s.parcelCount(), s.bookingNote()));
+    }
+
     @Test
-    @DisplayName("waybill number (09 §4.4, BR-23, BR-24): booked with it or recorded after, kept while the carrier stays, "
-            + "gone with the booking, required to leave, corrected after leaving only with a reason")
+    @DisplayName("waybill number (09 §4.4, BR-23; NC-2): the system's - asked for at the first booking only, kept while the "
+            + "booking is replaced, voided with the cancelled booking (kept in its history) and never reused, required "
+            + "to leave")
     void theWaybillNumber() {
         DispatchLoad load = vehicle();
-        assertThat(code(() -> load.recordWaybill("WB-1", null, null, null, null)))
-                .isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
-        assertThat(load.book(GHN, "51C-1", null, null, " WB-1 ", DISPATCHER, NOW)).isTrue();
-        assertThat(load.waybillNo()).isEqualTo("WB-1");
-        // Booked again with the same carrier and no number: kept. Another carrier only through a cancelled booking
-        // (09 BR-16), which takes the number with it: a number is one carrier's.
-        assertThat(load.book(GHN, "51C-2", null, null, DISPATCHER, NOW)).isTrue();
-        assertThat(load.waybillNo()).isEqualTo("WB-1");
-        UUID other = UUID.randomUUID();
-        assertThat(code(() -> load.book(other, "51C-2", null, null, DISPATCHER, NOW)))
-                .isEqualTo(ErrorCode.LOAD_CARRIER_CHANGE_NEEDS_CANCEL);
-        assertThat(load.carrierId()).isEqualTo(GHN);
-        assertThat(load.waybillNo()).isEqualTo("WB-1");
-        assertThat(load.cancelBooking("the truck is not coming", DISPATCHER, NOW)).isTrue();
-        assertThat(load.book(other, "51C-2", null, null, DISPATCHER, NOW)).isTrue();
+        java.util.concurrent.atomic.AtomicInteger made = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.Supplier<String> mint = () -> "SFC-HCM-261022-00" + made.incrementAndGet() + "-0";
         assertThat(load.waybillNo()).isNull();
-        assertThat(load.cancelBooking("back to the first carrier", DISPATCHER, NOW)).isTrue();
-        assertThat(load.book(GHN, "51C-2", null, null, DISPATCHER, NOW)).isTrue();
-        assertThat(load.recordWaybill("WB-2", null, "Tài", "0900", null)).isTrue();
-        assertThat(load.snapshot().waybillNo()).isEqualTo("WB-2");
-        assertThat(load.snapshot().driverName()).isEqualTo("Tài");
-        assertThat(load.snapshot().vehiclePlate()).isEqualTo("51C-2");
-        assertThat(load.recordWaybill("WB-2", null, null, null, null)).isFalse();
-        assertThat(code(() -> load.recordWaybill("WB 3", null, null, null, null)))
-                .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(code(() -> load.recordWaybill(" ", null, null, null, null))).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(code(() -> load.recordWaybill("W".repeat(65), null, null, null, null)))
-                .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(load.cancelBooking("Xe hỏng", DISPATCHER, NOW)).isTrue();
-        assertThat(load.waybillNo()).isNull();
+        assertThat(load.book("51C-1", "Tai", "0900", null, DISPATCHER, NOW, null, mint)).isTrue();
+        assertThat(load.waybillNo()).isEqualTo("SFC-HCM-261022-001-0");
+        // Booked again with other details: replaced, the number is the vehicle's and stays; nobody is asked for another.
+        assertThat(load.book("51C-2", "Tai", "0900", "morning", DISPATCHER, NOW, null, mint)).isTrue();
+        assertThat(load.waybillNo()).isEqualTo("SFC-HCM-261022-001-0");
+        assertThat(load.snapshot().bookingNote()).isEqualTo("morning");
+        assertThat(made).hasValue(1);
+        // The same details again change nothing.
+        assertThat(load.book("51C-2", "Tai", "0900", " morning ", DISPATCHER, NOW, null, mint)).isFalse();
+        assertThat(made).hasValue(1);
 
-        DispatchLoad noNumber = vehicle();
+        assertThat(load.cancelBooking("the truck is not coming", DISPATCHER, NOW)).isTrue();
+        assertThat(load.waybillNo()).isNull();
+        assertThat(load.snapshot().bookingNote()).isNull();
+        assertThat(load.takeCancelledBookings()).singleElement().satisfies(b -> {
+            assertThat(b.waybillNo()).isEqualTo("SFC-HCM-261022-001-0");
+            assertThat(b.bookingNote()).isEqualTo("morning");
+        });
+        // The next booking is a new one, with a number of its own.
+        assertThat(load.book("51C-2", "Tai", "0900", null, DISPATCHER, NOW, null, mint)).isTrue();
+        assertThat(load.waybillNo()).isEqualTo("SFC-HCM-261022-002-0");
+
+        // A booking made before the system made numbers has none: it is given one when booked again - even with the
+        // same details - and without it the vehicle does not leave.
+        DispatchLoad old = withoutNumber(load);
+        assertThat(old.waybillNo()).isNull();
         UUID s1 = UUID.randomUUID();
         UUID parcel = UUID.randomUUID();
-        noNumber.addShipment(ftl(s1, null), DISPATCHER, NOW);
-        noNumber.book(GHN, "51C-1", DRIVER, null, DISPATCHER, NOW);
-        noNumber.startLoading(DISPATCHER, NOW);
-        noNumber.scan(UUID.randomUUID(), placed(parcel, ftl(s1, null), HERE), DISPATCHER, NOW);
-        assertThat(code(() -> noNumber.handOver(SIGNED, Map.of(s1, Set.of(parcel)), DISPATCHER, NOW)))
+        old.addShipment(ftl(s1, null), DISPATCHER, NOW);
+        old.startLoading(DISPATCHER, NOW);
+        old.scan(UUID.randomUUID(), placed(parcel, ftl(s1, null), HERE), DISPATCHER, NOW);
+        assertThat(code(() -> old.handOver(SIGNED, Map.of(s1, Set.of(parcel)), DISPATCHER, NOW)))
                 .isEqualTo(ErrorCode.LOAD_WAYBILL_MISSING);
-        assertThat(noNumber.recordWaybill("WB-9", null, null, null, null)).isTrue();
-        assertThat(noNumber.handOver(SIGNED, Map.of(s1, Set.of(parcel)), DISPATCHER, NOW)).containsExactly(s1);
+        DispatchLoad sameDetails = withoutNumber(load);
+        assertThat(sameDetails.book("51C-2", "Tai", "0900", null, DISPATCHER, NOW, null, mint)).isTrue();
+        assertThat(sameDetails.waybillNo()).isEqualTo("SFC-HCM-261022-003-0");
 
-        // After the vehicle left: a correction says why, and changes the number only - the plate and driver are on
-        // the signed manifest.
-        assertThat(code(() -> noNumber.recordWaybill("WB-10", null, null, null, " ")))
-                .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(code(() -> noNumber.recordWaybill("WB-10", "", null, null, "Hãng gửi lại mã")))
-                .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(code(() -> noNumber.recordWaybill("WB-10", null, "Tài xế khác", null, "Hãng gửi lại mã")))
-                .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(noNumber.recordWaybill("WB-9", null, null, null, null)).isFalse();
-        assertThat(noNumber.recordWaybill("WB-10", null, null, null, "Hãng gửi lại mã")).isTrue();
-        assertThat(noNumber.waybillNo()).isEqualTo("WB-10");
-        assertThat(DispatchLoad.restore(noNumber.snapshot()).waybillNo()).isEqualTo("WB-10");
+        // Nothing here types a number; once the vehicle left the number is on the signed documents and stays.
+        DispatchLoad left = vehicle();
+        left.addShipment(ftl(s1, null), DISPATCHER, NOW);
+        left.book("51C-1", "Tai", "0900", null, DISPATCHER, NOW, null, () -> "SFC-HCM-261022-009-6");
+        left.startLoading(DISPATCHER, NOW);
+        left.scan(UUID.randomUUID(), placed(parcel, ftl(s1, null), HERE), DISPATCHER, NOW);
+        assertThat(left.handOver(SIGNED, Map.of(s1, Set.of(parcel)), DISPATCHER, NOW)).containsExactly(s1);
+        assertThat(DispatchLoad.restore(left.snapshot()).waybillNo()).isEqualTo("SFC-HCM-261022-009-6");
     }
 
     @Test
@@ -202,7 +208,7 @@ class DispatchLoadTest {
         UUID s1 = UUID.randomUUID();
         UUID parcel = UUID.randomUUID();
         load.addShipment(ftl(s1, null), DISPATCHER, NOW);
-        load.book(GHN, "51C-1", null, null, "WB-1", DISPATCHER, NOW);
+        Bookings.book(load, "51C-1", null, null, "WB-1", DISPATCHER, NOW);
         load.startLoading(DISPATCHER, NOW);
         load.scan(UUID.randomUUID(), placed(parcel, ftl(s1, null), HERE), DISPATCHER, NOW);
         Map<UUID, Set<UUID>> parcels = Map.of(s1, Set.of(parcel));
@@ -225,7 +231,7 @@ class DispatchLoadTest {
         DispatchLoad load = vehicle();
         assertThat(code(() -> load.recordDriver("Tài", null))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
 
-        load.book(GHN, null, null, null, "AHA-1", DISPATCHER, NOW);
+        Bookings.book(load, null, null, null, "AHA-1", DISPATCHER, NOW);
         assertThat(code(() -> load.recordDriver(" ", "0900"))).isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(code(() -> load.recordDriver(null, "0900"))).isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(load.recordDriver(" Tài ", "0900")).isTrue();
@@ -248,7 +254,7 @@ class DispatchLoadTest {
         UUID s1 = UUID.randomUUID();
         UUID parcel = UUID.randomUUID();
         left.addShipment(ftl(s1, null), DISPATCHER, NOW);
-        left.book(GHN, "51C-1", "Tài", null, "WB-1", DISPATCHER, NOW);
+        Bookings.book(left, "51C-1", "Tài", null, "WB-1", DISPATCHER, NOW);
         left.startLoading(DISPATCHER, NOW);
         left.scan(UUID.randomUUID(), placed(parcel, ftl(s1, null), HERE), DISPATCHER, NOW);
         left.handOver(SIGNED, Map.of(s1, Set.of(parcel)), DISPATCHER, NOW);
@@ -267,7 +273,7 @@ class DispatchLoadTest {
         DispatchLoad noPlate = vehicle();
         UUID only = UUID.randomUUID();
         noPlate.addShipment(ready(only), DISPATCHER, NOW);
-        noPlate.book(GHN, null, DRIVER, null, "WB-0001", DISPATCHER, NOW);
+        Bookings.book(noPlate, null, DRIVER, null, "WB-0001", DISPATCHER, NOW);
         noPlate.startLoading(DISPATCHER, NOW);
         assertThat(code(() -> noPlate.handOver(SIGNED, Map.of(only, Set.of(UUID.randomUUID())), DISPATCHER, NOW)))
                 .isEqualTo(ErrorCode.LOAD_PLATE_MISSING);
@@ -345,39 +351,35 @@ class DispatchLoadTest {
     }
 
     @Test
-    @DisplayName("PLANNED -> booked (again, same carrier: replaced; same: no-op; another carrier: refused) -> booking cancelled with a reason back to PLANNED "
+    @DisplayName("PLANNED -> booked (again: replaced; same: no-op) -> booking cancelled with a reason back to PLANNED "
             + "-> booked -> LOADING; loading before booking, booking or cancelling the booking once loading are "
             + "INVALID_LOAD_TRANSITION")
     void bookingAndLoading() {
         DispatchLoad load = vehicle();
-        UUID ghn = UUID.randomUUID();
-        UUID ghtk = UUID.randomUUID();
         assertThat(code(() -> load.startLoading(DISPATCHER, NOW))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
         assertThat(load.cancelBooking("nothing booked", DISPATCHER, NOW)).isFalse();
-        assertThat(load.book(ghn, "51C-1", "Tai", null, DISPATCHER, NOW)).isTrue();
+        assertThat(Bookings.book(load, "51C-1", "Tai", null, DISPATCHER, NOW)).isTrue();
         assertThat(load.status()).isEqualTo(LoadStatus.VEHICLE_BOOKED);
-        assertThat(load.book(ghn, "51C-1", "Tai", null, DISPATCHER, NOW)).isFalse();
-        // 09 BR-16: the carrier changes only through a cancelled booking; the same carrier's details are replaced.
-        assertThat(code(() -> load.book(ghtk, "51C-2", null, null, DISPATCHER, NOW)))
-                .isEqualTo(ErrorCode.LOAD_CARRIER_CHANGE_NEEDS_CANCEL);
-        assertThat(load.book(ghn, "51C-2", null, null, DISPATCHER, NOW)).isTrue();
-        assertThat(load.carrierId()).isEqualTo(ghn);
+        assertThat(Bookings.book(load, "51C-1", "Tai", null, DISPATCHER, NOW)).isFalse();
+        // The booking's details are replaced before loading (a driver or a truck changes): no cancellation needed.
+        assertThat(Bookings.book(load, "51C-2", null, null, DISPATCHER, NOW)).isTrue();
+        assertThat(load.snapshot().vehiclePlate()).isEqualTo("51C-2");
         assertThat(code(() -> load.cancelBooking(" ", DISPATCHER, NOW))).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(load.cancelBooking("carrier has no truck", DISPATCHER, NOW)).isTrue();
+        assertThat(load.cancelBooking("the truck has no driver", DISPATCHER, NOW)).isTrue();
         DispatchLoad.Snapshot cancelled = load.snapshot();
         assertThat(cancelled.status()).isEqualTo(LoadStatus.PLANNED);
-        assertThat(cancelled.carrierId()).isNull();
+        assertThat(cancelled.waybillNo()).isNull();
         assertThat(cancelled.vehiclePlate()).isNull();
         assertThat(cancelled.bookedAt()).isNull();
-        assertThat(cancelled.bookingCancelReason()).isEqualTo("carrier has no truck");
+        assertThat(cancelled.bookingCancelReason()).isEqualTo("the truck has no driver");
 
-        assertThat(load.book(ghn, null, null, null, DISPATCHER, NOW)).isTrue();
+        assertThat(Bookings.book(load, null, null, null, DISPATCHER, NOW)).isTrue();
         assertThat(load.startLoading(DISPATCHER, NOW)).isTrue();
         assertThat(load.startLoading(DISPATCHER, NOW)).isFalse();
         assertThat(load.status()).isEqualTo(LoadStatus.LOADING);
         assertThat(code(() -> load.cancelBooking("too late", DISPATCHER, NOW)))
                 .isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
-        assertThat(code(() -> load.book(ghtk, null, null, null, DISPATCHER, NOW)))
+        assertThat(code(() -> Bookings.book(load, null, null, null, DISPATCHER, NOW)))
                 .isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
     }
 
@@ -392,7 +394,7 @@ class DispatchLoadTest {
         assertThat(load.addShipment(shipment, DISPATCHER, NOW)).isTrue();
         assertThat(code(() -> load.addShipment(ftl(UUID.randomUUID(), "LD-OTHER"), DISPATCHER, NOW)))
                 .isEqualTo(ErrorCode.SHIPMENT_ON_ANOTHER_LOAD);
-        load.book(GHN, "51C-1", DRIVER, null, "WB-0001", DISPATCHER, NOW);
+        Bookings.book(load, "51C-1", DRIVER, null, "WB-0001", DISPATCHER, NOW);
         load.startLoading(DISPATCHER, NOW);
         UUID mine = UUID.randomUUID();
         UUID theirs = UUID.randomUUID();
@@ -425,7 +427,7 @@ class DispatchLoadTest {
         load.addShipment(ftl(doomed, null), DISPATCHER, NOW);
         load.addShipment(ftl(kept, null), DISPATCHER, NOW);
         assertThat(load.withdrawShipment(UUID.randomUUID(), "x", NOW)).isFalse();
-        load.book(UUID.randomUUID(), "51C-1", DRIVER, null, "WB-0001", DISPATCHER, NOW);
+        Bookings.book(load, "51C-1", DRIVER, null, "WB-0001", DISPATCHER, NOW);
         load.startLoading(DISPATCHER, NOW);
         UUID onBoard = UUID.randomUUID();
         UUID keptParcel = UUID.randomUUID();
@@ -457,7 +459,7 @@ class DispatchLoadTest {
         DispatchLoad booked = vehicle();
         UUID s = UUID.randomUUID();
         booked.addShipment(ftl(s, null), DISPATCHER, NOW);
-        booked.book(UUID.randomUUID(), null, null, null, DISPATCHER, NOW);
+        Bookings.book(booked, null, null, null, DISPATCHER, NOW);
         assertThat(booked.withdrawShipment(s, null, NOW)).isTrue();
         assertThat(booked.pendingUnloads()).isEmpty();
     }
@@ -475,7 +477,7 @@ class DispatchLoadTest {
         load.addShipment(ftl(kept, null), DISPATCHER, NOW);
         assertThat(code(() -> load.cancelControlled(UnloadReasonCode.XE_HONG, "axle", DISPATCHER, NOW)))
                 .as("not loading yet: the booking is cancelled the plain way").isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
-        load.book(UUID.randomUUID(), "51C-1", null, null, DISPATCHER, NOW);
+        Bookings.book(load, "51C-1", null, null, DISPATCHER, NOW);
         load.startLoading(DISPATCHER, NOW);
         UUID p1 = UUID.randomUUID();
         UUID p2 = UUID.randomUUID();
@@ -558,7 +560,7 @@ class DispatchLoadTest {
         assertThat(DispatchLoad.restore(load.snapshot()).cancelReasonCode()).isEqualTo(UnloadReasonCode.KHAC);
 
         DispatchLoad booked = vehicle();
-        booked.book(UUID.randomUUID(), "51C-1", null, null, DISPATCHER, NOW);
+        Bookings.book(booked, "51C-1", null, null, DISPATCHER, NOW);
         assertThat(code(() -> booked.dropFromPlan(UnloadReasonCode.KHAC, "x", DISPATCHER, NOW)))
                 .as("a booked vehicle has its booking cancelled first").isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
         booked.startLoading(DISPATCHER, NOW);

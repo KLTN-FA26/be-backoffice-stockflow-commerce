@@ -12,7 +12,7 @@
 --   * five printable products (paper cup, PET cup, kraft bowl, cake box, paper bag) with their print templates;
 --   * 40 B2B customers - portal account, legal profile, addresses, most with credit - and, on each customer's approved
 --     designs, 2 or 3 SKUs of its own (about 100), each with its carton spec and the customer's price tiers;
---   * six producers and three truck carriers;
+--   * six producers;
 --   * 300 quotes, 271 of them orders, every one through the real chain as far as its stage: quote sent and accepted,
 --     converted, contract sent and signed, deposit, shipping warehouse, production order sent by the coordinator,
 --     goods received in LPN cartons and put away, held, released, picked by LPN, checked
@@ -98,6 +98,30 @@ $$ SELECT pg_temp.today() - days_ago $$;
 
 CREATE FUNCTION pg_temp.ymd(days_ago INTEGER) RETURNS TEXT LANGUAGE sql STABLE AS
 $$ SELECT to_char(pg_temp.today() - days_ago, 'YYYYMMDD') $$;
+
+-- The waybill number the system makes at a booking (WaybillNumber, V20270317000100):
+-- SFC-<warehouse prefix>-<YYMMDD>-<3-digit sequence>-<Luhn digit of the date and the sequence>.
+CREATE FUNCTION pg_temp.luhn_digit(digits TEXT) RETURNS INTEGER LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+    total   INTEGER := 0;
+    d       INTEGER;
+    doubled BOOLEAN := TRUE;
+BEGIN
+    FOR i IN REVERSE length(digits)..1 LOOP
+        d := substr(digits, i, 1)::integer;
+        IF doubled THEN
+            d := d * 2;
+            IF d > 9 THEN d := d - 9; END IF;
+        END IF;
+        total := total + d;
+        doubled := NOT doubled;
+    END LOOP;
+    RETURN (10 - total % 10) % 10;
+END $$;
+
+CREATE FUNCTION pg_temp.waybill_no(wh TEXT, d DATE, n INTEGER) RETURNS TEXT LANGUAGE sql IMMUTABLE AS
+$$ SELECT 'SFC-' || wh || '-' || to_char(d, 'YYMMDD') || '-' || lpad(n::text, 3, '0') || '-'
+          || pg_temp.luhn_digit(to_char(d, 'YYMMDD') || lpad(n::text, 3, '0')) $$;
 
 -- The published demo password, Stockflow@2026 (the same hash db/demo uses).
 CREATE FUNCTION pg_temp.pw() RETURNS TEXT LANGUAGE sql IMMUTABLE AS
@@ -455,7 +479,7 @@ SELECT pg_temp.sid('print-area:' || variant_sku), pg_temp.sid('template:' || var
   FROM s_product;
 
 -- ---------------------------------------------------------------------------------------------
--- 4. Producers (17 §4.3) and truck carriers (09)
+-- 4. Producers (17 §4.3) and the truck hirers' names (09)
 -- ---------------------------------------------------------------------------------------------
 INSERT INTO ordering.producer (id, code, name, contact_name, contact_phone, email, channel, standard_lead_days, status,
                                note, version, created_at, created_by)
@@ -474,12 +498,10 @@ SELECT pg_temp.sid('producer:' || code), code, name, contact, phone, email, 'EMA
                 'Phục vụ đơn miền Bắc'))
        AS p (code, name, contact, phone, email, lead, note);
 
-INSERT INTO fulfillment.carrier (id, code, name, contact_name, contact_phone, status, version, created_at, created_by)
-SELECT pg_temp.sid('carrier:' || code), code, name, contact, phone, 'ACTIVE', 0, pg_temp.at(229, '09:00'),
-       pg_temp.staff('quanly.bd')::text
-  FROM (VALUES ('XT-TANPHAT', 'Xe tải Tân Phát', 'Điều phối Tân Phát', '0909000111'),
-               ('XT-HOANGLONG', 'Vận tải Hoàng Long', 'Điều phối Hoàng Long', '0909000222'),
-               ('XT-BACVIET', 'Xe tải Bắc Việt', 'Điều phối Bắc Việt', '0243900333')) AS c (code, name, contact, phone);
+-- No carrier is named in the system (04/12/2026): the truck hirers below are only the names the warehouse's notes use.
+CREATE TEMP TABLE h_carrier (code TEXT, name TEXT) ON COMMIT DROP;
+INSERT INTO h_carrier VALUES ('XT-TANPHAT', 'Xe tải Tân Phát'), ('XT-HOANGLONG', 'Vận tải Hoàng Long'),
+                             ('XT-BACVIET', 'Xe tải Bắc Việt');
 
 -- ---------------------------------------------------------------------------------------------
 -- 5. Customers: portal account, legal profile, addresses, credit (18; 15 BR-12: paying after delivery needs credit)
@@ -1829,22 +1851,15 @@ SELECT pg_temp.sid('load-shipment:' || o.key), pg_temp.sid('load:' || o.key), pg
   FROM h_shipped o;
 
 UPDATE fulfillment.dispatch_load l
-   SET status = 'VEHICLE_BOOKED', carrier_id = pg_temp.sid('carrier:' || o.carrier),
+   SET status = 'VEHICLE_BOOKED',
        vehicle_plate = CASE WHEN o.wh = 'HNI' THEN '29C-' ELSE '61C-' END || (10000 + o.seq * 97 % 89999),
        driver_name = (ARRAY['Lý Văn Tài', 'Nguyễn Văn Xế', 'Trần Minh Lái', 'Phạm Văn Đường'])[1 + o.seq % 4],
        driver_phone = '0909' || lpad((100000 + o.seq * 313)::text, 6, '0'),
-       waybill_no = left(o.carrier, 5) || '-' || pg_temp.ymd(o.d + 1) || '-' || o.seq,
+       waybill_no = pg_temp.waybill_no(o.wh, pg_temp.day(o.d + 1), o.seq),
        booked_at = pg_temp.at(o.d + 1, '15:00'), booked_by = pg_temp.staff(o.mgr),
        booked_price = 1800000 + o.seq % 8 * 50000, booked_price_at = pg_temp.at(o.d + 1, '15:00'), version = 1,
        last_modified_at = pg_temp.at(o.d + 1, '15:00'), last_modified_by = pg_temp.staff(o.mgr)::text
   FROM h_shipped o WHERE l.id = pg_temp.sid('load:' || o.key);
-
-INSERT INTO fulfillment.waybill_change (id, load_id, new_waybill_no, source, changed_by, changed_at, version,
-                                        created_at, created_by)
-SELECT pg_temp.sid('waybill:' || o.key), pg_temp.sid('load:' || o.key),
-       left(o.carrier, 5) || '-' || pg_temp.ymd(o.d + 1) || '-' || o.seq, 'MANUAL', pg_temp.staff(o.mgr),
-       pg_temp.at(o.d + 1, '15:00'), 0, pg_temp.at(o.d + 1, '15:00'), pg_temp.staff(o.mgr)::text
-  FROM h_shipped o;
 
 UPDATE fulfillment.dispatch_load l
    SET status = 'LOADING', loading_started_at = pg_temp.at(o.d, '07:00'), loading_started_by = pg_temp.staff(o.kho),
@@ -1877,7 +1892,7 @@ UPDATE fulfillment.load_plan p
 
 UPDATE fulfillment.shipment s
    SET status = 'HANDED_OVER', handed_over_at = pg_temp.at(o.d, '08:00'), handed_over_by = pg_temp.staff(o.mgr),
-       carrier_id = pg_temp.sid('carrier:' || o.carrier), load_id = pg_temp.sid('load:' || o.key), version = 1,
+       load_id = pg_temp.sid('load:' || o.key), version = 1,
        last_modified_at = pg_temp.at(o.d, '08:00'), last_modified_by = pg_temp.staff(o.mgr)::text
   FROM h_shipped o WHERE s.id = pg_temp.sid('shipment:' || o.key);
 
@@ -1888,11 +1903,11 @@ SELECT pg_temp.sid('shipment-event:' || o.key || ':1'), pg_temp.sid('shipment:' 
   FROM h_shipped o;
 
 INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at, handed_over_by, version, created_at,
-                                     created_by, shipment_code, package_count, carrier_name, delivery_batch_id)
+                                     created_by, shipment_code, package_count, delivery_batch_id)
 SELECT pg_temp.sid('shipment:' || o.key), o.id, 'HANDED_OVER', o.total, pg_temp.at(o.d, '08:00'),
        pg_temp.staff(o.mgr), 0, pg_temp.at(o.d, '08:00'), pg_temp.staff(o.mgr)::text, o.order_number || '-S1',
-       o.cartons, k.name, o.batch_id
-  FROM h_shipped o JOIN fulfillment.carrier k ON k.code = o.carrier;
+       o.cartons, o.batch_id
+  FROM h_shipped o;
 
 INSERT INTO ordering.order_shipment_line (shipment_id, order_line_id, quantity)
 SELECT pg_temp.sid('shipment:' || o.key), l.line_id, l.cartons * l.upc
@@ -4216,14 +4231,14 @@ SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
--- 40. Trucks booked by hand (Ahamove among them), journey milestones, waybill imports and files, a vehicle called
+-- 40. Trucks booked by hand, journey milestones, waybill imports and files, a vehicle called
 --     off while loading, load estimates (group ful; 09 §4.2-§4.5, LP2). Orders touched: READY / PICKING / PACKED
 --     (all of them: estimates; O105, O107, O108: load plans and loads) and DELIVERED with i % 12 = 9 (O123, O135,
 --     O159, O219, O231, O291, O147, O207, O267: bookings, waybill files and imports).
 --
---     Shipping is declared by hand (owner decision 2026-12-02): the warehouse books a vehicle outside the system, also
---     with Ahamove, and types the carrier, the agreed price excluding VAT, the plate, the driver and the waybill number
---     (for Ahamove, its order id); the warehouse manager types the milestones the carrier reported.
+--     Shipping is declared by hand (owner decisions 2026-12-02 and 04/12/2026): the warehouse books a vehicle outside
+--     the system and types the agreed price excluding VAT, the plate and the driver - no carrier is named, the system
+--     makes the waybill number; the warehouse manager types the milestones the driver reported.
 --     fulfillment.wave stays empty: nothing writes it (every pick is created with wave_id null,
 --     FulfillmentServiceImpl.createTask).
 -- ---------------------------------------------------------------------------------------------
@@ -4241,36 +4256,25 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------------------------
--- 40.1 Ahamove: a carrier like the three truck hirers, booked outside the system and declared by hand
--- ---------------------------------------------------------------------------------------------
-INSERT INTO fulfillment.carrier (id, code, name, contact_name, contact_phone, status, version, created_at, created_by)
-VALUES (pg_temp.sid('ful:carrier:AHAMOVE'), 'AHAMOVE', 'Ahamove', 'Ahamove Partner Support', '1900545411', 'ACTIVE', 0,
-        pg_temp.at(80, '09:00'), pg_temp.staff('quanly.bd')::text);
-
--- (the application commits here: the deferred checks run on what this step leaves)
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
--- ---------------------------------------------------------------------------------------------
 -- 40.2 Delivered loads whose hired truck let the warehouse down (09 BR-29): the booking was cancelled the afternoon
---      before (09 §4.2 step 6, kept in the booking history) and the manager booked an Ahamove truck by hand in its
---      place, typing its order id as the waybill number, the driver who took the order and the price agreed; one
---      Ahamove booking nobody took in two hours was cancelled again by the dispatcher before the usual truck was hired.
---      The manager types the milestones the carrier reported (09 §4.5).
+--      before (09 §4.2 step 6, kept in the booking history) and the manager booked another truck by hand in its
+--      place, with the driver who took the order and the price agreed - the system made a new waybill number for it;
+--      one booking nobody took in two hours was cancelled again by the dispatcher before the usual truck was hired.
+--      The manager types the milestones the driver reported (09 §4.5).
 -- ---------------------------------------------------------------------------------------------
 CREATE TEMP TABLE x_ful_dl ON COMMIT DROP AS
 SELECT o.key, o.seq, o.id AS order_id, o.d, o.wh, o.mgr, o.kho, o.carrier AS xt, r.role, r.drv, r.drv_phone,
        pg_temp.sid('load:' || o.key) AS load_id, pg_temp.sid('shipment:' || o.key) AS shipment_id,
-       upper(substr(md5('ful:aha:' || o.key), 1, 10)) AS aha, l.vehicle_plate AS plate, l.driver_name AS xt_driver,
-       l.driver_phone AS xt_phone, l.waybill_no AS xt_waybill, k.name AS xt_name
+       pg_temp.waybill_no(o.wh, pg_temp.day(o.d + 1), 600 + o.seq) AS aha, l.vehicle_plate AS plate,
+       l.driver_name AS xt_driver, l.driver_phone AS xt_phone, l.waybill_no AS xt_waybill, k.name AS xt_name
   FROM h_order o
   JOIN (VALUES ('O123', 'AHA', 'Lê Hoàng Nam', '0918778899'), ('O159', 'AHA', 'Trần Minh Phúc', '0907445566'),
                ('O231', 'AHA', 'Nguyễn Văn Hậu', '0938112233'), ('O219', 'CANCEL', NULL, NULL))
        AS r (key, role, drv, drv_phone) ON r.key = o.key
   JOIN fulfillment.dispatch_load l ON l.id = pg_temp.sid('load:' || o.key)
-  JOIN fulfillment.carrier k ON k.code = o.carrier;
+  JOIN h_carrier k ON k.code = o.carrier;
 
--- When each Ahamove booking was made (the afternoon before for the re-booked ones, the morning for O219), what it
+-- When each booking was made (the afternoon before for the re-booked ones, the morning for O219), what it
 -- cost, and why the hired truck was let go.
 ALTER TABLE x_ful_dl ADD COLUMN t_claim TIMESTAMPTZ, ADD COLUMN xt_reason TEXT, ADD COLUMN xt_price NUMERIC,
     ADD COLUMN aha_price NUMERIC;
@@ -4284,52 +4288,31 @@ UPDATE x_ful_dl
 
 -- The truck hired by hand is let go first (DispatchService.cancelBooking): its booking into the history, with the
 -- price agreed, the waybill number off the load.
-INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, waybill_no, vehicle_plate, driver_name,
+INSERT INTO fulfillment.load_booking_cancellation (id, load_id, waybill_no, vehicle_plate, driver_name,
                                                    driver_phone, booked_at, booked_by, cancelled_at, cancelled_by,
                                                    reason, version, created_at, created_by, booked_price)
-SELECT pg_temp.sid('ful:booking-cancel:xt:' || x.key), x.load_id, pg_temp.sid('carrier:' || x.xt), x.xt_waybill, x.plate,
+SELECT pg_temp.sid('ful:booking-cancel:xt:' || x.key), x.load_id, x.xt_waybill, x.plate,
        x.xt_driver, x.xt_phone, pg_temp.at(x.d + 1, '15:00'), pg_temp.staff(x.mgr), pg_temp.at(x.d + 1, '16:00'),
        pg_temp.staff(x.mgr), x.xt_reason, 0, pg_temp.at(x.d + 1, '16:00'), pg_temp.staff(x.mgr)::text, x.xt_price
-  FROM x_ful_dl x WHERE x.role = 'AHA';
-
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:xt-off:' || x.key), x.load_id, x.xt_waybill, NULL, 'MANUAL', pg_temp.staff(x.mgr),
-       pg_temp.at(x.d + 1, '16:00'), 'Booking cancelled: ' || x.xt_reason, 0, pg_temp.at(x.d + 1, '16:00'),
-       pg_temp.staff(x.mgr)::text
   FROM x_ful_dl x WHERE x.role = 'AHA';
 
 -- (the application commits here: the deferred checks run on what this step leaves)
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
--- The Ahamove truck booked by hand in Ahamove's own app: its order id typed as the waybill number.
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:aha-on:' || x.key), x.load_id, NULL, x.aha, 'MANUAL', pg_temp.staff(x.mgr),
-       x.t_claim, NULL, 0, x.t_claim, pg_temp.staff(x.mgr)::text
-  FROM x_ful_dl x;
-
+-- The other truck booked by hand: the system made its waybill number.
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
--- O219: no driver took the truck order in two hours; the dispatcher cancelled it at Ahamove and here
+-- O219: no driver took the truck order in two hours; the dispatcher cancelled it with the hirer and here
 -- (DispatchService.cancelBooking), and hired the usual truck at 15:00.
-INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, waybill_no, vehicle_plate, driver_name,
+INSERT INTO fulfillment.load_booking_cancellation (id, load_id, waybill_no, vehicle_plate, driver_name,
                                                    driver_phone, booked_at, booked_by, cancelled_at, cancelled_by,
                                                    reason, version, created_at, created_by, booked_price)
-SELECT pg_temp.sid('ful:booking-cancel:aha:' || x.key), x.load_id, pg_temp.sid('ful:carrier:AHAMOVE'), x.aha, NULL, NULL,
+SELECT pg_temp.sid('ful:booking-cancel:aha:' || x.key), x.load_id, x.aha, NULL, NULL,
        NULL, x.t_claim, pg_temp.staff(x.mgr), pg_temp.at(x.d + 1, '13:30'),
        pg_temp.staff(x.mgr), 'Sau 2 giờ chưa có tài xế xe tải nhận đơn; chuyển sang xe của ' || x.xt_name, 0,
        pg_temp.at(x.d + 1, '13:30'), pg_temp.staff(x.mgr)::text, x.aha_price
-  FROM x_ful_dl x WHERE x.role = 'CANCEL';
-
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:aha-off:' || x.key), x.load_id, x.aha, NULL, 'MANUAL', pg_temp.staff(x.mgr),
-       pg_temp.at(x.d + 1, '13:30'),
-       'Booking cancelled: Sau 2 giờ chưa có tài xế xe tải nhận đơn; chuyển sang xe của ' || x.xt_name, 0,
-       pg_temp.at(x.d + 1, '13:30'), pg_temp.staff(x.mgr)::text
   FROM x_ful_dl x WHERE x.role = 'CANCEL';
 
 -- The booking cancelled stays on the load as its last cancellation (DispatchLoad.book does not clear it).
@@ -4349,25 +4332,16 @@ SELECT pg_temp.sid('ful:milestone:' || x.key || ':' || m.kind), x.load_id, m.kin
  CROSS JOIN (VALUES ('PICKED_UP', '08:06'), ('IN_TRANSIT', '09:20')) AS m (kind, hhmi)
  WHERE x.role = 'AHA' AND (m.kind = 'PICKED_UP' OR x.key = 'O123');
 
--- What the re-booked loads now say: Ahamove, its order id as the waybill number, the driver who took the order
--- (who also signed the manifest at the handover) and the price agreed; the plate is the one written on the signed
--- manifest.
+-- What the re-booked loads now say: the new waybill number, the driver who took the order (who also signed the
+-- manifest at the handover) and the price agreed; the plate is the one written on the signed manifest.
 UPDATE fulfillment.dispatch_load l
-   SET carrier_id = pg_temp.sid('ful:carrier:AHAMOVE'), waybill_no = x.aha, driver_name = x.drv,
+   SET waybill_no = x.aha, driver_name = x.drv,
        driver_phone = x.drv_phone, carrier_representative = x.drv, booked_at = x.t_claim,
        booked_by = pg_temp.staff(x.mgr), booked_price = x.aha_price, booked_price_at = x.t_claim,
        booking_cancelled_at = pg_temp.at(x.d + 1, '16:00'),
        booking_cancelled_by = pg_temp.staff(x.mgr), booking_cancel_reason = x.xt_reason,
        version = CASE WHEN x.key = 'O159' THEN 7 ELSE 6 END
   FROM x_ful_dl x WHERE l.id = x.load_id AND x.role = 'AHA';
-
-UPDATE fulfillment.shipment s
-   SET carrier_id = pg_temp.sid('ful:carrier:AHAMOVE')
-  FROM x_ful_dl x WHERE s.id = x.shipment_id AND x.role = 'AHA';
-
-UPDATE ordering.order_shipment s
-   SET carrier_name = 'Ahamove'
-  FROM x_ful_dl x WHERE s.id = x.shipment_id AND x.role = 'AHA';
 
 -- (the application commits here: the deferred checks run on what this step leaves)
 SET CONSTRAINTS ALL IMMEDIATE;
@@ -4378,8 +4352,8 @@ SET CONSTRAINTS ALL DEFERRED;
 --      O108: the hired truck broke down while loading - cancelled under control (XE_HONG), its cartons scanned off
 --            (one confirmed off without a scan, its label torn), a new load opened for the vehicle, still PLANNED,
 --            waiting for another truck;
---      O107: a truck hired by hand without its number, the number imported from the carrier's file;
---      O105: an Ahamove truck booked by hand, its order id typed as the waybill number, a driver has taken the order.
+--      O107: a truck booked by a file of bookings (the system made its number);
+--      O105: a truck booked by hand, a driver has taken the order.
 -- ---------------------------------------------------------------------------------------------
 CREATE TEMP TABLE x_ful_pk ON COMMIT DROP AS
 SELECT o.key, o.seq, o.id AS order_id, o.wh, o.mgr, o.kho, o.cartons, o.order_number, o.carrier AS xt, r.role,
@@ -4449,26 +4423,18 @@ SELECT pg_temp.sid('ful:load-shipment:' || o.key), o.load_id, o.shipment_id, TRU
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
--- Trucks hired by hand: O108's with its waybill number, plate and driver; O107's with nothing yet but the carrier;
--- both with the price agreed (every booking records it).
+-- The truck hired by hand for O108, with its plate and driver and the price agreed (every booking records it); the
+-- system made its waybill number. O107's is booked by the file in 40.4.
 UPDATE fulfillment.dispatch_load l
-   SET status = 'VEHICLE_BOOKED', carrier_id = pg_temp.sid('carrier:' || o.xt),
-       vehicle_plate = CASE WHEN o.role = 'UNLOAD' THEN '61C-' || (10000 + o.seq * 97 % 89999) END,
-       driver_name = CASE WHEN o.role = 'UNLOAD' THEN 'Phạm Văn Đường' END,
-       driver_phone = CASE WHEN o.role = 'UNLOAD' THEN '0909' || lpad((100000 + o.seq * 313)::text, 6, '0') END,
-       waybill_no = CASE WHEN o.role = 'UNLOAD' THEN left(o.xt, 5) || '-' || pg_temp.ymd(1) || '-' || o.seq END,
-       booked_at = o.t0 + CASE WHEN o.role = 'UNLOAD' THEN interval '90 min' ELSE interval '40 min' END,
+   SET status = 'VEHICLE_BOOKED',
+       vehicle_plate = '61C-' || (10000 + o.seq * 97 % 89999), driver_name = 'Phạm Văn Đường',
+       driver_phone = '0909' || lpad((100000 + o.seq * 313)::text, 6, '0'),
+       waybill_no = pg_temp.waybill_no(o.wh, pg_temp.day(1), 400 + o.seq),
+       booked_at = o.t0 + interval '90 min',
        booked_by = pg_temp.staff(o.mgr), booked_price = 1800000 + o.seq % 8 * 50000,
-       booked_price_at = o.t0 + CASE WHEN o.role = 'UNLOAD' THEN interval '90 min' ELSE interval '40 min' END, version = 1,
-       last_modified_at = o.t0 + CASE WHEN o.role = 'UNLOAD' THEN interval '90 min' ELSE interval '40 min' END,
-       last_modified_by = pg_temp.staff(o.mgr)::text
-  FROM x_ful_pk o WHERE l.id = o.load_id AND o.role IN ('UNLOAD', 'IMPORT');
-
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:' || o.key), o.load_id, NULL, left(o.xt, 5) || '-' || pg_temp.ymd(1) || '-' || o.seq,
-       'MANUAL', pg_temp.staff(o.mgr), o.t0 + interval '90 min', 0, o.t0 + interval '90 min', pg_temp.staff(o.mgr)::text
-  FROM x_ful_pk o WHERE o.role = 'UNLOAD';
+       booked_price_at = o.t0 + interval '90 min', version = 1,
+       last_modified_at = o.t0 + interval '90 min', last_modified_by = pg_temp.staff(o.mgr)::text
+  FROM x_ful_pk o WHERE l.id = o.load_id AND o.role = 'UNLOAD';
 
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
@@ -4553,55 +4519,45 @@ UPDATE fulfillment.dispatch_load_unload u
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
--- O105: the manager booked an Ahamove truck by hand at 16:30 and typed its order id as the waybill number, the plate
--- and the driver who took the order at 16:48, and the price agreed. (O107's customer is in Huế, so its truck is hired
+-- O105: the manager booked a truck by hand at 16:30 with the plate and the driver who took the order at 16:48, and the
+-- price agreed; the system made its waybill number. (O107's customer is in Huế, so its truck is hired
 -- by hand from a truck hirer, above; O108's new load waits for a vehicle.)
 UPDATE fulfillment.dispatch_load l
-   SET status = 'VEHICLE_BOOKED', carrier_id = pg_temp.sid('ful:carrier:AHAMOVE'),
-       waybill_no = upper(substr(md5('ful:aha:' || o.key), 1, 10)),
+   SET status = 'VEHICLE_BOOKED',
+       waybill_no = pg_temp.waybill_no(o.wh, pg_temp.day(1), 500 + o.seq),
        vehicle_plate = '61C-' || (10000 + o.seq * 97 % 89999), driver_name = 'Đoàn Văn Lực', driver_phone = '0976554433',
        booked_at = pg_temp.at(1, '16:30'), booked_by = pg_temp.staff(o.mgr),
        booked_price = 2100000 + o.seq % 6 * 50000, booked_price_at = pg_temp.at(1, '16:30'), version = 1,
        last_modified_at = pg_temp.at(1, '16:30'), last_modified_by = pg_temp.staff(o.mgr)::text
   FROM x_ful_pk o WHERE l.id = o.load_id AND o.role = 'LIVE';
 
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:aha-on:' || o.key), o.load_id, NULL, upper(substr(md5('ful:aha:' || o.key), 1, 10)),
-       'MANUAL', pg_temp.staff(o.mgr), pg_temp.at(1, '16:30'), 0, pg_temp.at(1, '16:30'), pg_temp.staff(o.mgr)::text
-  FROM x_ful_pk o WHERE o.role = 'LIVE';
-
 -- (the application commits here: the deferred checks run on what this step leaves)
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
--- 40.4 Waybill numbers imported from a carrier's file (09 §4.4, WaybillImportService): a line that matches what the
---      load holds changes nothing (SAME), a line naming a load without its number fills it in (NEW, the file kept
---      with the load), the rest are refused line by line.
+-- 40.4 Vehicles booked from a file (09 §4.4, WaybillImportService; 04/12/2026: a line is a booking, the system makes the
+--      number): a line that matches what the load holds changes nothing (SAME), a line naming a planned load books it
+--      (NEW, the file kept with the load), the rest are refused line by line.
 -- ---------------------------------------------------------------------------------------------
--- O107: Tân Phát's file of yesterday evening.
+-- O107: the dispatcher's file of yesterday evening.
 CREATE TEMP TABLE x_ful_imp ON COMMIT DROP AS
-SELECT o.load_id, o.load_code, o.seq, o.mgr, o.xt,
-       left(o.xt, 5) || '-' || pg_temp.ymd(1) || '-' || o.seq AS waybill,
+SELECT o.load_id, o.load_code, o.seq, o.mgr, o.xt, o.wh,
+       pg_temp.waybill_no(o.wh, pg_temp.day(1), 300 + o.seq) AS waybill,
        '61C-' || (10000 + o.seq * 131 % 89999) AS plate, 'Trần Minh Lái' AS driver,
        '0909' || lpad((200000 + o.seq * 271)::text, 6, '0') AS phone,
        pg_temp.sid('ful:waybill-import:packed') AS import_id,
-       'van-don-tan-phat-' || pg_temp.ymd(1) || '.xlsx' AS file_name,
+       'dat-xe-' || pg_temp.ymd(1) || '.xlsx' AS file_name,
        'waybill-imports/showcase/' || pg_temp.ymd(1) || '/' || pg_temp.sid('ful:waybill-import-file:packed') || '.xlsx'
            AS storage_key
   FROM x_ful_pk o WHERE o.role = 'IMPORT';
 
 UPDATE fulfillment.dispatch_load l
-   SET waybill_no = i.waybill, vehicle_plate = i.plate, driver_name = i.driver, driver_phone = i.phone, version = 2,
+   SET status = 'VEHICLE_BOOKED', waybill_no = i.waybill, vehicle_plate = i.plate, driver_name = i.driver,
+       driver_phone = i.phone, booked_at = pg_temp.at(1, '18:30'), booked_by = pg_temp.staff(i.mgr),
+       booked_price = 1800000 + i.seq % 8 * 50000, booked_price_at = pg_temp.at(1, '18:30'), version = 2,
        last_modified_at = pg_temp.at(1, '18:30'), last_modified_by = pg_temp.staff(i.mgr)::text
   FROM x_ful_imp i WHERE l.id = i.load_id;
-
-INSERT INTO fulfillment.waybill_change (id, load_id, old_waybill_no, new_waybill_no, source, changed_by, changed_at,
-                                        reason, version, created_at, created_by)
-SELECT pg_temp.sid('ful:waybill:file:' || i.seq), i.load_id, NULL, i.waybill, 'FILE', pg_temp.staff(i.mgr),
-       pg_temp.at(1, '18:30'), 'File ' || i.file_name || ', line 2', 0, pg_temp.at(1, '18:30'), pg_temp.staff(i.mgr)::text
-  FROM x_ful_imp i;
 
 INSERT INTO fulfillment.waybill_import (id, file_name, storage_key, uploaded_by, uploaded_at, rows_total, rows_applied,
                                         rows_rejected, version, created_at, created_by, warehouse_id)
@@ -4610,19 +4566,22 @@ SELECT i.import_id, i.file_name, i.storage_key, pg_temp.staff(i.mgr), pg_temp.at
   FROM x_ful_imp i;
 
 INSERT INTO fulfillment.waybill_import_row (id, import_id, line_no, load_code, waybill_no, vehicle_plate, driver_name,
-                                            driver_phone, load_id, outcome, problem, version, created_at, created_by)
+                                            driver_phone, agreed_price, load_id, outcome, problem, version, created_at,
+                                            created_by)
 SELECT pg_temp.sid('ful:waybill-import-row:packed:' || r.line_no), i.import_id, r.line_no, r.load_code, r.waybill,
-       r.plate, r.driver, r.phone, r.load_id, r.outcome, r.problem, 0, pg_temp.at(1, '18:30'), pg_temp.staff(i.mgr)::text
+       r.plate, r.driver, r.phone, r.price, r.load_id, r.outcome, r.problem, 0, pg_temp.at(1, '18:30'),
+       pg_temp.staff(i.mgr)::text
   FROM x_ful_imp i
  CROSS JOIN LATERAL (VALUES
-       (2, i.load_code, i.waybill, i.plate, i.driver, i.phone, i.load_id, 'NEW', NULL),
-       (3, 'LD-' || pg_temp.ymd(1) || '-' || (7500 + 108), left(i.xt, 5) || '-' || pg_temp.ymd(1) || '-108b',
-        '61C-' || (10000 + 108 * 131 % 89999), 'Lê Văn Bình', '0909318440',
-        pg_temp.sid('ful:load-replacement:O108'), 'ERROR', 'LOAD_NOT_BOOKED'),
+       (2, i.load_code, i.waybill, i.plate, i.driver, i.phone, (1800000 + i.seq % 8 * 50000)::text, i.load_id, 'NEW',
+        NULL),
+       (3, 'LD-' || pg_temp.ymd(1) || '-' || (7500 + 108), NULL,
+        '61C-' || (10000 + 108 * 131 % 89999), 'Lê Văn Bình', '0909318440', 'một triệu tám',
+        pg_temp.sid('ful:load-replacement:O108'), 'ERROR', 'INVALID_PRICE'),
        (4, (SELECT code FROM fulfillment.dispatch_load WHERE id = pg_temp.sid('load:O291')),
-        left(i.xt, 5) || '-' || pg_temp.ymd(1) || '-291', '61C-48822', 'Lý Văn Tài', '0909191083',
-        pg_temp.sid('load:O291'), 'ERROR', 'LOAD_LEFT')) AS r (line_no, load_code, waybill, plate, driver, phone, load_id,
-                                                              outcome, problem);
+        NULL, '61C-48822', 'Lý Văn Tài', '0909191083', '1.900.000',
+        pg_temp.sid('load:O291'), 'ERROR', 'LOAD_LEFT')) AS r (line_no, load_code, waybill, plate, driver, phone, price,
+                                                              load_id, outcome, problem);
 
 INSERT INTO fulfillment.load_waybill_file (id, load_id, storage_key, file_name, content_type, size_bytes, uploaded_by,
                                            uploaded_at, version, created_at, created_by, waybill_import_id)
@@ -4631,8 +4590,9 @@ SELECT pg_temp.sid('ful:waybill-file:import:' || i.seq), i.load_id, i.storage_ke
        pg_temp.at(1, '18:30'), 0, pg_temp.at(1, '18:30'), pg_temp.staff(i.mgr)::text, i.import_id
   FROM x_ful_imp i;
 
--- Hoàng Long's file of the evening O291's truck was booked: its own line matches (SAME, nothing written); a load
--- that left days before, a code no load has, a number with spaces and a line without a number are refused.
+-- An older file of the evening O291's truck was booked, from before the system made the numbers: its own line matches
+-- (SAME, nothing written); a load that left days before, a code no load has, a number with spaces and a line without
+-- a number are refused (history: the import used to record numbers).
 INSERT INTO fulfillment.waybill_import (id, file_name, storage_key, uploaded_by, uploaded_at, rows_total, rows_applied,
                                         rows_rejected, version, created_at, created_by, warehouse_id)
 VALUES (pg_temp.sid('ful:waybill-import:hoanglong'), 'van-don-hoang-long-' || pg_temp.ymd(35) || '.csv',
@@ -4811,12 +4771,11 @@ CREATE TEMP TABLE x_dlf_o ON COMMIT DROP AS
 SELECT o.key, o.seq, o.i, o.id AS order_id, o.order_number, o.wh, o.mgr, o.kho, o.credit, o.term_days, o.customer_id,
        o.contract_id, o.contract_number, o.batch_id, o.cartons, o.po_code,
        s.id AS shipment_id, s.code AS shipment_code, l.id AS load_id, l.code AS load_code, l.waybill_no,
-       l.carrier_id, k.code AS carrier_code, l.warehouse_id, c.contact AS recipient,
+       l.warehouse_id, c.contact AS recipient,
        CASE o.i WHEN 1 THEN 'DELIVERED' WHEN 2 THEN 'REASON' WHEN 3 THEN 'CORRECTED' ELSE 'RETURNED' END AS role
   FROM h_order o
   JOIN fulfillment.shipment s ON s.id = pg_temp.sid('shipment:' || o.key)
   JOIN fulfillment.dispatch_load l ON l.id = s.load_id
-  JOIN fulfillment.carrier k ON k.id = l.carrier_id
   JOIN s_customer c ON c.code = o.cust
  WHERE o.stage = 'SHIPPED' AND o.i <= 4;
 
@@ -7727,14 +7686,12 @@ SELECT pg_temp.sid('cna:notice:po-oversight:' || o.key || ':' || u), u, 'PRODUCT
 INSERT INTO x_cna_notice
 SELECT pg_temp.sid('cna:notice:handover:' || o.key), cu.user_id, 'ORDER_SHIPPING', 'INFO',
        'Đơn ' || o.order_number || ' đã bàn giao vận chuyển',
-       'Hàng của đơn đã lên xe và rời kho. Hãng vận chuyển: ' || coalesce(nullif(k.name, ''), '-') || '. Mã vận đơn: '
-           || coalesce(nullif(l.waybill_no, ''), '-') || '. Biển số xe: ' || coalesce(nullif(l.vehicle_plate, ''), '-')
-           || '.',
+       'Hàng của đơn đã lên xe và rời kho. Mã vận đơn: ' || coalesce(nullif(l.waybill_no, ''), '-')
+           || '. Biển số xe: ' || coalesce(nullif(l.vehicle_plate, ''), '-') || '.',
        '/orders/' || o.id, 'ORDER', o.id::text, 'vehicle-handed-over:' || l.id || ':' || o.id,
        l.dispatched_at + INTERVAL '4 seconds'
   FROM h_shipped o
   JOIN fulfillment.dispatch_load l ON l.id = pg_temp.sid('load:' || o.key)
-  JOIN fulfillment.carrier k ON k.id = l.carrier_id
   JOIN customer.customer cu ON cu.id = o.customer_id
  WHERE cu.user_id IS NOT NULL;
 
@@ -8293,10 +8250,25 @@ SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 
 -- ---------------------------------------------------------------------------------------------
+-- The number sequences of the waybills: one counter row per warehouse and day, at the highest sequence used, so the
+-- application's next booking of a seeded day collides with no seeded number.
+-- ---------------------------------------------------------------------------------------------
+INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq)
+SELECT w.id, to_date(m[2], 'YYMMDD'), max(m[3]::integer)
+  FROM (SELECT regexp_match(n, '^SFC-([A-Z0-9]+)-([0-9]{6})-([0-9]{3,})-[0-9]$') AS m
+          FROM (SELECT waybill_no AS n FROM fulfillment.dispatch_load
+                UNION SELECT waybill_no FROM fulfillment.load_booking_cancellation) x WHERE n IS NOT NULL) y
+  JOIN warehouse.warehouse w ON w.prefix = m[1]
+ WHERE m IS NOT NULL
+ GROUP BY w.id, to_date(m[2], 'YYMMDD');
+
+-- ---------------------------------------------------------------------------------------------
 -- The session's helpers go with it.
 -- ---------------------------------------------------------------------------------------------
 DROP FUNCTION pg_temp.staff(TEXT);
 DROP FUNCTION pg_temp.pw();
+DROP FUNCTION pg_temp.waybill_no(TEXT, DATE, INTEGER);
+DROP FUNCTION pg_temp.luhn_digit(TEXT);
 DROP FUNCTION pg_temp.ymd(INTEGER);
 DROP FUNCTION pg_temp.day(INTEGER);
 DROP FUNCTION pg_temp.at(INTEGER, TEXT);

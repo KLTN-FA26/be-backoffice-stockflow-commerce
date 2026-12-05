@@ -382,6 +382,7 @@ Enum ordering.order_credit_check_outcome {
 Enum ordering.order_fee_line_kind {
   PLATE_FEE
   SHIPPING_FEE
+  CARTON_SURCHARGE
 }
 
 Enum ordering.order_hold_reason {
@@ -424,6 +425,12 @@ Enum ordering.order_shipment_status {
   RETURNED
 }
 
+Enum ordering.plate_fee_default_change_action {
+  CREATE
+  UPDATE
+  DELETE
+}
+
 Enum ordering.producer_channel {
   EMAIL
   PDF
@@ -463,6 +470,16 @@ Enum ordering.production_order_sample_round_result {
   REPRINT_REQUESTED
 }
 
+Enum ordering.production_order_sample_round_line_result {
+  APPROVED
+  REPRINT_REQUESTED
+}
+
+Enum ordering.quote_kind {
+  STANDARD
+  SUPPLEMENT
+}
+
 Enum ordering.quote_price_review {
   NONE
   PENDING
@@ -481,6 +498,13 @@ Enum ordering.quote_status {
 Enum ordering.quote_fee_line_kind {
   PLATE_FEE
   SHIPPING_FEE
+  CARTON_SURCHARGE
+}
+
+Enum ordering.quote_line_line_role {
+  KEEP
+  CHANGE
+  ADD
 }
 
 Enum ordering.quote_price_review_outcome {
@@ -488,6 +512,16 @@ Enum ordering.quote_price_review_outcome {
   APPROVED
   REJECTED
   WITHDRAWN
+}
+
+Enum ordering.quote_shipping_estimate_freight_status {
+  ROAD
+  BAND_BY_HAND
+  NO_ORIGIN
+  NO_DESTINATION
+  UNAVAILABLE
+  NOTHING_ESTIMABLE
+  INCOMPLETE
 }
 
 Enum ordering.quote_shipping_estimate_kind {
@@ -899,19 +933,25 @@ Enum design.design_project_event_event {
   PROJECT_ARCHIVED
 }
 
+Enum design.design_project_quote_request_merge_outcome {
+  ABSORBED
+  DECLINED
+  WITHDRAWN
+}
+
 Enum design.design_project_quote_request_status {
   OPEN
   CLOSED
 }
 
+Enum design.design_project_quote_request_line_on_existing {
+  REPLACE
+  ADD
+}
+
 Enum design.design_review_round_design_outcome {
   APPROVED
   RETURNED
-}
-
-Enum fulfillment.carrier_status {
-  ACTIVE
-  INACTIVE
 }
 
 Enum fulfillment.dispatch_load_status {
@@ -1091,13 +1131,6 @@ Enum fulfillment.vehicle_type_status {
   INACTIVE
 }
 
-Enum fulfillment.waybill_change_source {
-  MANUAL
-  FILE
-  WEBHOOK
-  API
-}
-
 Enum fulfillment.waybill_import_row_outcome {
   NEW
   OVERWRITE
@@ -1163,6 +1196,7 @@ Enum chat.conversation_event_type {
   INTERNAL_REQUEST_OPENED
   INTERNAL_REQUEST_ANSWERED
   INTERNAL_REQUEST_WITHDRAWN
+  MESSAGE_MOVED
 }
 
 Enum chat.internal_request_status {
@@ -1584,23 +1618,6 @@ Table product.product_change_log [headercolor: #2E86AB] {
   occurred_at    timestamptz [not null, default: `now()`]
 }
 
-Table product.product_descriptive_values [headercolor: #2E86AB] {
-  id                   uuid [pk]
-  product_attribute_id uuid [not null]
-  attribute_value_id   uuid
-  value_text           text
-  value_number         decimal(18,4)
-  value_boolean        boolean
-  version              bigint [not null, default: 0]
-  created_at           timestamptz [not null, default: `now()`]
-  created_by           varchar(100)
-  last_modified_at     timestamptz
-  last_modified_by     varchar(100)
-  indexes {
-    (product_attribute_id, attribute_value_id) [unique]
-  }
-}
-
 Table product.products [headercolor: #2E86AB] {
   id                  uuid [pk]
   brand_id            uuid
@@ -1642,6 +1659,24 @@ Table product.variant_attribute_values [headercolor: #2E86AB] {
   last_modified_by            varchar(100)
   indexes {
     (variant_id, product_attribute_option_id) [unique]
+  }
+}
+
+Table product.variant_descriptive_values [headercolor: #2E86AB] {
+  id                   uuid [pk]
+  variant_id           uuid [not null]
+  product_attribute_id uuid [not null]
+  attribute_value_id   uuid
+  value_text           text
+  value_number         decimal(18,4)
+  value_boolean        boolean
+  version              bigint [not null, default: 0]
+  created_at           timestamptz [not null, default: `now()`]
+  created_by           varchar(100)
+  last_modified_at     timestamptz
+  last_modified_by     varchar(100)
+  indexes {
+    (variant_id, product_attribute_id, attribute_value_id) [unique]
   }
 }
 
@@ -2532,6 +2567,76 @@ Table ordering.freight_budget_setting_change [headercolor: #C0392B] {
   created_at         timestamptz [not null, default: `now()`]
 }
 
+Table ordering.freight_distance_band [headercolor: #C0392B] {
+  id                 uuid [pk]
+  policy_id          uuid [not null]
+  band_no            smallint [not null]
+  code               varchar(10) [not null]
+  from_km            decimal(6,1) [not null]
+  to_km              decimal(6,1)
+  drop_fee           decimal(19,4) [not null]
+  price_per_m3       decimal(19,4) [not null]
+  price_per_extra_km decimal(19,4)
+  indexes {
+    (policy_id, band_no) [unique]
+    (policy_id, code) [unique]
+  }
+}
+
+Table ordering.freight_distance_policy [headercolor: #C0392B] {
+  id            uuid [pk]
+  version_no    int [not null, unique]
+  minimum_fee   decimal(19,4) [not null]
+  rounding_step decimal(19,4) [not null]
+  note          varchar(500)
+  saved_at      timestamptz [not null, default: `now()`]
+  saved_by      uuid
+  indexes {
+    (id, version_no) [unique]
+  }
+}
+
+Table ordering.freight_origin [headercolor: #C0392B] {
+  warehouse_id     uuid [pk]
+  address          varchar(500)
+  latitude         decimal(9,6) [not null]
+  longitude        decimal(9,6) [not null]
+  geo_source       varchar(16) [not null]
+  updated_by       uuid [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+}
+
+Table ordering.freight_origin_change [headercolor: #C0392B] {
+  id               uuid [pk]
+  warehouse_id     uuid [not null]
+  address_before   varchar(500)
+  latitude_before  decimal(9,6)
+  longitude_before decimal(9,6)
+  address_after    varchar(500)
+  latitude_after   decimal(9,6) [not null]
+  longitude_after  decimal(9,6) [not null]
+  changed_by       uuid [not null]
+  changed_at       timestamptz [not null]
+}
+
+Table ordering.freight_road_distance [headercolor: #C0392B] {
+  id                    uuid [pk]
+  origin_latitude       decimal(9,6) [not null]
+  origin_longitude      decimal(9,6) [not null]
+  destination_latitude  decimal(9,6) [not null]
+  destination_longitude decimal(9,6) [not null]
+  distance_m            int [not null]
+  source                varchar(16) [not null]
+  fetched_at            timestamptz [not null]
+  indexes {
+    (origin_latitude, origin_longitude, destination_latitude, destination_longitude) [unique]
+  }
+}
+
 Table ordering.order_address_change [headercolor: #C0392B] {
   id                      uuid [pk]
   order_id                uuid [not null]
@@ -2578,6 +2683,19 @@ Table ordering.order_address_change [headercolor: #C0392B] {
   new_latitude            decimal(9,6)
   new_longitude           decimal(9,6)
   new_geo_source          varchar(16)
+}
+
+Table ordering.order_amendment [headercolor: #C0392B] {
+  id                  uuid [pk]
+  order_id            uuid [not null]
+  supplement_quote_id uuid [not null, unique]
+  contract_id         uuid
+  contract_revision   int
+  total_before        decimal(19,4) [not null]
+  total_after         decimal(19,4) [not null]
+  summary             jsonb [not null]
+  applied_at          timestamptz [not null]
+  applied_by          uuid [not null]
 }
 
 Table ordering.order_cancellation_request [headercolor: #C0392B] {
@@ -2678,21 +2796,25 @@ Table ordering.order_hold [headercolor: #C0392B] {
 }
 
 Table ordering.order_line [headercolor: #C0392B] {
-  id                      uuid [pk]
-  order_id                uuid [not null]
-  sku                     varchar(64) [not null]
-  quantity                int [not null]
-  unit_price              decimal(19,4) [not null]
-  currency                varchar(3) [not null]
-  design_snapshot_id      uuid
-  design_checksum         varchar(64)
-  cancelled_quantity      int [not null, default: 0]
-  requested_delivery_date date
-  uom_conversion_id       uuid
-  cartons                 int
-  units_per_carton        int
-  tax_rate                decimal(5,2)
-  tax_amount              decimal(19,4)
+  id                            uuid [pk]
+  order_id                      uuid [not null]
+  sku                           varchar(64) [not null]
+  quantity                      int [not null]
+  unit_price                    decimal(19,4) [not null]
+  currency                      varchar(3) [not null]
+  design_snapshot_id            uuid
+  design_checksum               varchar(64)
+  cancelled_quantity            int [not null, default: 0]
+  requested_delivery_date       date
+  uom_conversion_id             uuid
+  cartons                       int
+  units_per_carton              int
+  tax_rate                      decimal(5,2)
+  tax_amount                    decimal(19,4)
+  batch_cartons                 int[]
+  shipping_surcharge_per_carton decimal(19,4)
+  carton_surcharge_per_carton   decimal(19,4)
+  carton_surcharge_reason       varchar(200)
 }
 
 Table ordering.order_line_reservation [headercolor: #C0392B] {
@@ -2787,7 +2909,6 @@ Table ordering.order_shipment [headercolor: #C0392B] {
   last_modified_by    varchar(100)
   shipment_code       varchar(48)
   package_count       int
-  carrier_name        varchar(120)
   delivery_batch_id   uuid
   units_closed_at     timestamptz
   closed_goods_value  decimal(19,4)
@@ -2839,6 +2960,57 @@ Table ordering.order_status_transition [headercolor: #C0392B] {
   indexes {
     (from_status, to_status) [pk]
   }
+}
+
+Table ordering.plate_fee_default [headercolor: #C0392B] {
+  id               uuid [pk]
+  product_id       uuid
+  colour_count     smallint
+  amount           decimal(19,4) [not null]
+  tax_rate         decimal(5,2)
+  updated_by       uuid [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+}
+
+Table ordering.plate_fee_default_change [headercolor: #C0392B] {
+  id                   uuid [pk]
+  plate_fee_default_id uuid [not null]
+  action               ordering.plate_fee_default_change_action [not null]
+  product_id           uuid
+  colour_count         smallint
+  amount_before        decimal(19,4)
+  amount_after         decimal(19,4)
+  tax_rate_before      decimal(5,2)
+  tax_rate_after       decimal(5,2)
+  changed_at           timestamptz [not null]
+  changed_by           uuid [not null]
+  note                 varchar(500)
+  created_at           timestamptz [not null, default: `now()`]
+}
+
+Table ordering.price_approval_setting [headercolor: #C0392B] {
+  id                smallint [pk, default: 1]
+  threshold_percent decimal(5,2) [not null]
+  updated_by        uuid
+  version           bigint [not null, default: 0]
+  created_at        timestamptz [not null, default: `now()`]
+  created_by        varchar(100)
+  last_modified_at  timestamptz
+  last_modified_by  varchar(100)
+}
+
+Table ordering.price_approval_setting_change [headercolor: #C0392B] {
+  id               uuid [pk]
+  changed_at       timestamptz [not null]
+  changed_by       uuid [not null]
+  threshold_before decimal(5,2) [not null]
+  threshold_after  decimal(5,2) [not null]
+  note             varchar(500)
+  created_at       timestamptz [not null, default: `now()`]
 }
 
 Table ordering.producer [headercolor: #C0392B] {
@@ -2928,14 +3100,15 @@ Table ordering.production_order_receipt [headercolor: #C0392B] {
 }
 
 Table ordering.production_order_sample_media [headercolor: #C0392B] {
-  id              uuid [pk]
-  sample_round_id uuid [not null]
-  storage_key     varchar(512) [not null, unique]
-  file_name       varchar(255) [not null]
-  content_type    varchar(100) [not null]
-  size_bytes      bigint [not null]
-  uploaded_by     uuid [not null]
-  uploaded_at     timestamptz [not null]
+  id                       uuid [pk]
+  sample_round_id          uuid [not null]
+  storage_key              varchar(512) [not null, unique]
+  file_name                varchar(255) [not null]
+  content_type             varchar(100) [not null]
+  size_bytes               bigint [not null]
+  uploaded_by              uuid [not null]
+  uploaded_at              timestamptz [not null]
+  production_order_line_id uuid
 }
 
 Table ordering.production_order_sample_round [headercolor: #C0392B] {
@@ -2951,8 +3124,22 @@ Table ordering.production_order_sample_round [headercolor: #C0392B] {
   answered_by             uuid
   answered_at             timestamptz
   created_at              timestamptz [not null, default: `now()`]
+  last_reminded_on        date
+  reminder_count          int [not null, default: 0]
   indexes {
     (production_order_id, round_no) [unique]
+  }
+}
+
+Table ordering.production_order_sample_round_line [headercolor: #C0392B] {
+  sample_round_id          uuid [not null]
+  production_order_line_id uuid [not null]
+  result                   ordering.production_order_sample_round_line_result
+  customer_note            varchar(500)
+  answered_by              uuid
+  answered_at              timestamptz
+  indexes {
+    (sample_round_id, production_order_line_id) [pk]
   }
 }
 
@@ -3008,7 +3195,7 @@ Table ordering.quote [headercolor: #C0392B] {
   responded_by             uuid
   customer_feedback        varchar(2000)
   cancellation_reason      varchar(500)
-  converted_order_id       uuid [unique]
+  converted_order_id       uuid
   converted_at             timestamptz
   version                  bigint [not null, default: 0]
   created_at               timestamptz [not null, default: `now()`]
@@ -3034,6 +3221,14 @@ Table ordering.quote [headercolor: #C0392B] {
   delivery_longitude       decimal(9,6)
   delivery_geo_source      varchar(16)
   origin_warehouse_id      uuid
+  project_id               uuid
+  legacy_no_project        boolean [not null, default: false]
+  revision_cause           varchar(20)
+  revision_note            varchar(2000)
+  kind                     ordering.quote_kind [not null, default: 'STANDARD']
+  base_quote_id            uuid
+  amends_order_id          uuid
+  supplement_no            int
 }
 
 Table ordering.quote_fee_line [headercolor: #C0392B] {
@@ -3066,8 +3261,27 @@ Table ordering.quote_line [headercolor: #C0392B] {
   batch_cartons                 int[]
   shipping_surcharge_per_carton decimal(19,4)
   freight_budget_per_carton     decimal(19,4)
+  line_role                     ordering.quote_line_line_role
+  amends_order_line_id          uuid
+  cartons_before                int
+  unit_price_before             decimal(19,4)
+  carton_surcharge_per_carton   decimal(19,4)
+  carton_surcharge_reason       varchar(200)
   indexes {
     (quote_id, line_no) [unique]
+  }
+}
+
+Table ordering.quote_line_removal [headercolor: #C0392B] {
+  id                uuid [pk]
+  quote_id          uuid [not null]
+  order_line_id     uuid
+  sku               varchar(64) [not null]
+  cartons_before    int [not null]
+  unit_price_before decimal(19,4) [not null]
+  created_at        timestamptz [not null, default: `now()`]
+  indexes {
+    (quote_id, sku) [unique]
   }
 }
 
@@ -3128,6 +3342,14 @@ Table ordering.quote_shipping_estimate [headercolor: #C0392B] {
   line_budgets             jsonb
   shipping_fee             decimal(19,4)
   surcharges               jsonb
+  freight_policy_id        uuid
+  freight_policy_version   int
+  freight_status           ordering.quote_shipping_estimate_freight_status
+  freight_km               decimal(6,1)
+  freight_band_code        varchar(10)
+  freight_batches          jsonb
+  freight_fee              decimal(19,4)
+  freight_origin_key       varchar(40)
 }
 
 Table ordering.quote_status_history [headercolor: #C0392B] {
@@ -3369,6 +3591,7 @@ Table ordering.sales_contract [headercolor: #C0392B] {
   outside_document_length         bigint
   outside_page_key                varchar(512)
   failed_delivery_reply_days      int
+  content_stale_since             timestamptz
 }
 
 Table ordering.sales_contract_revision [headercolor: #C0392B] {
@@ -3385,6 +3608,7 @@ Table ordering.sales_contract_revision [headercolor: #C0392B] {
   created_by                varchar(100)
   last_modified_at          timestamptz
   last_modified_by          varchar(100)
+  change_cause              varchar(16)
   indexes {
     (contract_id, revision) [pk]
   }
@@ -4413,12 +4637,21 @@ Table design.design_project_quote_request [headercolor: #AA4A9E] {
   closed_at             timestamptz
   closed_by             uuid
   close_reason          varchar(1000)
+  delivery_address_id   uuid
+  address_key           uuid [not null, default: `'00000000-0000-0000-0000-000000000000'::uuid`]
+  merge_quote_id        uuid
+  merged_into_quote_id  uuid
+  merge_outcome         design.design_project_quote_request_merge_outcome
+  merge_decided_at      timestamptz
+  merge_decided_by      uuid
+  merge_decline_reason  varchar(500)
 }
 
 Table design.design_project_quote_request_line [headercolor: #AA4A9E] {
-  request_id uuid [not null]
-  draft_id   uuid [not null]
-  cartons    int [not null]
+  request_id  uuid [not null]
+  draft_id    uuid [not null]
+  cartons     int [not null]
+  on_existing design.design_project_quote_request_line_on_existing
   indexes {
     (request_id, draft_id) [pk]
   }
@@ -4486,20 +4719,6 @@ Table design.design_snapshot [headercolor: #AA4A9E] {
 // SCHEMA: fulfillment
 // =============================================================================
 
-Table fulfillment.carrier [headercolor: #2C7873] {
-  id               uuid [pk]
-  code             varchar(32) [not null, unique]
-  name             varchar(120) [not null]
-  contact_name     varchar(120)
-  contact_phone    varchar(32)
-  status           fulfillment.carrier_status [not null, default: 'ACTIVE']
-  version          bigint [not null, default: 0]
-  created_at       timestamptz [not null, default: `now()`]
-  created_by       varchar(100)
-  last_modified_at timestamptz
-  last_modified_by varchar(100)
-}
-
 Table fulfillment.consolidation_setting [headercolor: #2C7873] {
   id                    smallint [pk, default: 1]
   consolidation_allowed boolean [not null]
@@ -4539,12 +4758,30 @@ Table fulfillment.delivery_outcome_correction [headercolor: #2C7873] {
   undone_delivered_at timestamptz
 }
 
+Table fulfillment.delivery_outcome_correction_file [headercolor: #2C7873] {
+  id               uuid [pk]
+  correction_id    uuid [not null]
+  storage_key      varchar(512) [not null]
+  file_name        varchar(255) [not null]
+  content_type     varchar(100) [not null]
+  size_bytes       bigint [not null]
+  uploaded_by      uuid [not null]
+  uploaded_at      timestamptz [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null, default: `now()`]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+  indexes {
+    (correction_id, storage_key) [unique]
+  }
+}
+
 Table fulfillment.dispatch_load [headercolor: #2C7873] {
   id                     uuid [pk]
   code                   varchar(30) [not null, unique]
   request_id             uuid [not null, unique]
   warehouse_id           uuid [not null]
-  carrier_id             uuid
   load_plan_vehicle_id   uuid
   vehicle_plate          varchar(20)
   driver_name            varchar(120)
@@ -4576,6 +4813,7 @@ Table fulfillment.dispatch_load [headercolor: #2C7873] {
   waybill_no             varchar(64)
   booked_price           decimal(19,4)
   booked_price_at        timestamptz
+  booking_note           varchar(500)
 }
 
 Table fulfillment.dispatch_load_document_confirmation [headercolor: #2C7873] {
@@ -4621,8 +4859,8 @@ Table fulfillment.dispatch_load_document_print_item [headercolor: #2C7873] {
   last_modified_at timestamptz
   last_modified_by varchar(100)
   indexes {
-    (print_id, doc_key) [unique]
     (print_id, seq) [unique]
+    (print_id, doc_key) [unique]
   }
 }
 
@@ -4709,7 +4947,6 @@ Table fulfillment.failure_reason_correction [headercolor: #2C7873] {
 Table fulfillment.load_booking_cancellation [headercolor: #2C7873] {
   id               uuid [pk]
   load_id          uuid [not null]
-  carrier_id       uuid [not null]
   waybill_no       varchar(64)
   vehicle_plate    varchar(20)
   driver_name      varchar(120)
@@ -4725,6 +4962,7 @@ Table fulfillment.load_booking_cancellation [headercolor: #2C7873] {
   last_modified_at timestamptz
   last_modified_by varchar(100)
   booked_price     decimal(19,4)
+  booking_note     varchar(500)
 }
 
 Table fulfillment.load_estimate [headercolor: #2C7873] {
@@ -4920,7 +5158,6 @@ Table fulfillment.pack [headercolor: #2C7873] {
   packed_by        uuid
 }
 
-Table fulfillment.package [headercolor: #2C7873] {
 Table fulfillment.pack_print_set [headercolor: #2C7873] {
   id               uuid [pk]
   pack_id          uuid [not null]
@@ -4934,6 +5171,7 @@ Table fulfillment.pack_print_set [headercolor: #2C7873] {
   last_modified_by varchar(100)
 }
 
+Table fulfillment.package [headercolor: #2C7873] {
   id                     uuid [pk]
   pack_id                uuid [not null]
   shipment_id            uuid
@@ -4972,10 +5210,10 @@ Table fulfillment.pack_print_set [headercolor: #2C7873] {
   label_verified_at      timestamptz
   label_verified_by      uuid
   legacy_label           boolean [not null, default: false]
-  indexes {
   label_printed_version  int
   label_printed_at       timestamptz
   label_printed_by       uuid
+  indexes {
     (pack_id, package_no) [unique]
   }
 }
@@ -5069,7 +5307,6 @@ Table fulfillment.shipment [headercolor: #2C7873] {
   id                   uuid [pk]
   pack_id              uuid
   order_id             uuid [not null]
-  carrier              varchar(120)
   tracking_number      varchar(128)
   status               fulfillment.shipment_status [not null]
   dispatched_at        timestamptz
@@ -5094,7 +5331,6 @@ Table fulfillment.shipment [headercolor: #2C7873] {
   failure_note         varchar(500)
   cancelled_at         timestamptz
   cancel_reason        varchar(500)
-  carrier_id           uuid
   load_id              uuid
   whole_order_handover boolean [not null, default: false]
 }
@@ -5129,6 +5365,7 @@ Table fulfillment.shipment_pod_file [headercolor: #2C7873] {
   created_by       varchar(100)
   last_modified_at timestamptz
   last_modified_by varchar(100)
+  correction_id    uuid
 }
 
 Table fulfillment.tracking_milestone [headercolor: #2C7873] {
@@ -5171,20 +5408,13 @@ Table fulfillment.vehicle_type [headercolor: #2C7873] {
   door_height_mm   int
 }
 
-Table fulfillment.waybill_change [headercolor: #2C7873] {
-  id               uuid [pk]
-  load_id          uuid [not null]
-  old_waybill_no   varchar(64)
-  new_waybill_no   varchar(64)
-  source           fulfillment.waybill_change_source [not null]
-  changed_by       uuid
-  changed_at       timestamptz [not null]
-  reason           varchar(500)
-  version          bigint [not null, default: 0]
-  created_at       timestamptz [not null, default: `now()`]
-  created_by       varchar(100)
-  last_modified_at timestamptz
-  last_modified_by varchar(100)
+Table fulfillment.waybill_counter [headercolor: #2C7873] {
+  warehouse_id uuid [not null]
+  day          date [not null]
+  last_seq     int [not null]
+  indexes {
+    (warehouse_id, day) [pk]
+  }
 }
 
 Table fulfillment.waybill_import [headercolor: #2C7873] {
@@ -5221,6 +5451,7 @@ Table fulfillment.waybill_import_row [headercolor: #2C7873] {
   created_by       varchar(100)
   last_modified_at timestamptz
   last_modified_by varchar(100)
+  agreed_price     varchar(255)
   indexes {
     (import_id, line_no) [unique]
   }
@@ -5375,13 +5606,14 @@ Table chat.conversation [headercolor: #4C93A8] {
   continued_from_id         uuid
   merged_into_id            uuid
   requeued_at               timestamptz
-  general                   boolean [not null, default: false]
+  general                   boolean [not null, default: true]
   awaiting_reply_since      timestamptz
   escalated_at              timestamptz
   snoozed_until             timestamptz
   snoozed_by                uuid
   merged_at                 timestamptz
   merged_by                 uuid
+  project_id                uuid
 }
 
 Table chat.conversation_context [headercolor: #4C93A8] {
@@ -5481,9 +5713,9 @@ Table chat.message [headercolor: #4C93A8] {
   deleted_at        timestamptz
   deleted_by        uuid
   indexes {
-    (id, conversation_id) [unique]
-    (id, kind) [unique]
     (conversation_id, seq) [unique]
+    (id, kind) [unique]
+    (id, conversation_id) [unique]
   }
 }
 
@@ -5929,6 +6161,9 @@ Ref: product.product_descriptive_values.product_attribute_id > product.product_a
 Ref: product.products.brand_id > product.brands.id [delete: set null]
 Ref: product.variant_attribute_values.product_attribute_option_id > product.product_attribute_options.id [delete: restrict]
 Ref: product.variant_attribute_values.variant_id > product.variants.id [delete: cascade]
+Ref: product.variant_descriptive_values.attribute_value_id > product.attribute_values.id [delete: restrict]
+Ref: product.variant_descriptive_values.product_attribute_id > product.product_attributes.id [delete: cascade]
+Ref: product.variant_descriptive_values.variant_id > product.variants.id [delete: cascade]
 Ref: product.variants.product_id > product.products.id [delete: restrict]
 Ref: inventory.cycle_count.assigned_user_id > identity.app_user.id
 Ref: inventory.cycle_count.warehouse_id > warehouse.warehouse.id [delete: restrict]
@@ -6041,7 +6276,7 @@ Ref: ordering.delivery_batch_hold.order_id > ordering.customer_order.id [delete:
 Ref: ordering.delivery_batch_hold.order_line_id > ordering.order_line.id [delete: cascade]
 Ref: ordering.delivery_batch_hold.reservation_id > inventory.stock_reservation.id [delete: restrict]
 Ref: ordering.delivery_batch_line.delivery_batch_id > ordering.delivery_batch.id [delete: cascade]
-Ref: ordering.delivery_batch_line.order_line_id > ordering.order_line.id
+Ref: ordering.delivery_batch_line.order_line_id > ordering.order_line.id [delete: cascade]
 Ref: ordering.delivery_batch_release.delivery_batch_id > ordering.delivery_batch.id [delete: restrict]
 Ref: ordering.delivery_batch_release.order_id > ordering.customer_order.id [delete: restrict]
 Ref: ordering.delivery_batch_release.released_by > identity.app_user.id
@@ -6072,10 +6307,20 @@ Ref: ordering.delivery_failure_fee_refund_void.refund_id > ordering.delivery_fai
 Ref: ordering.delivery_failure_fee_refund_void.voided_by > identity.app_user.id
 Ref: ordering.freight_budget_setting.updated_by > identity.app_user.id
 Ref: ordering.freight_budget_setting_change.changed_by > identity.app_user.id
+Ref: ordering.freight_distance_band.policy_id > ordering.freight_distance_policy.id
+Ref: ordering.freight_distance_policy.saved_by > identity.app_user.id
+Ref: ordering.freight_origin.updated_by > identity.app_user.id
+Ref: ordering.freight_origin.warehouse_id > warehouse.warehouse.id
+Ref: ordering.freight_origin_change.changed_by > identity.app_user.id
+Ref: ordering.freight_origin_change.warehouse_id > warehouse.warehouse.id
 Ref: ordering.order_address_change.changed_by > identity.app_user.id
 Ref: ordering.order_address_change.evidence_message_id > chat.message.id [delete: restrict]
 Ref: ordering.order_address_change.fee_installment_id > payment.installment.id
 Ref: ordering.order_address_change.order_id > ordering.customer_order.id [delete: cascade]
+Ref: ordering.order_amendment.applied_by > identity.app_user.id
+Ref: ordering.order_amendment.contract_id > ordering.sales_contract.id
+Ref: ordering.order_amendment.order_id > ordering.customer_order.id
+Ref: ordering.order_amendment.supplement_quote_id > ordering.quote.id
 Ref: ordering.order_cancellation_request.decided_by > identity.app_user.id
 Ref: ordering.order_cancellation_request.order_id > ordering.customer_order.id [delete: cascade]
 Ref: ordering.order_cancellation_request.requested_by > identity.app_user.id
@@ -6123,6 +6368,11 @@ Ref: ordering.order_shipment_loss_closure.order_id > ordering.customer_order.id 
 Ref: ordering.order_shipment_loss_closure.shipment_id > ordering.order_shipment.id [delete: restrict]
 Ref: ordering.order_status_history.actor_id > identity.app_user.id
 Ref: ordering.order_status_history.order_id > ordering.customer_order.id [delete: cascade]
+Ref: ordering.plate_fee_default.product_id > product.products.id [delete: cascade]
+Ref: ordering.plate_fee_default.updated_by > identity.app_user.id
+Ref: ordering.plate_fee_default_change.changed_by > identity.app_user.id
+Ref: ordering.price_approval_setting.updated_by > identity.app_user.id
+Ref: ordering.price_approval_setting_change.changed_by > identity.app_user.id
 Ref: ordering.production_order.approved_by > identity.app_user.id
 Ref: ordering.production_order.cancelled_by > identity.app_user.id
 Ref: ordering.production_order.closed_by > identity.app_user.id
@@ -6139,35 +6389,47 @@ Ref: ordering.production_order_line.order_line_id > ordering.order_line.id
 Ref: ordering.production_order_line.production_order_id > ordering.production_order.id [delete: cascade]
 Ref: ordering.production_order_receipt.goods_receipt_id > procurement.goods_receipts.id [delete: restrict]
 Ref: ordering.production_order_receipt.production_order_id > ordering.production_order.id [delete: restrict]
+Ref: ordering.production_order_sample_media.production_order_line_id > ordering.production_order_line.id
 Ref: ordering.production_order_sample_media.sample_round_id > ordering.production_order_sample_round.id
 Ref: ordering.production_order_sample_media.uploaded_by > identity.app_user.id
 Ref: ordering.production_order_sample_round.answered_by > identity.app_user.id
 Ref: ordering.production_order_sample_round.opened_by > identity.app_user.id
 Ref: ordering.production_order_sample_round.production_order_id > ordering.production_order.id
+Ref: ordering.production_order_sample_round_line.answered_by > identity.app_user.id
+Ref: ordering.production_order_sample_round_line.production_order_line_id > ordering.production_order_line.id
+Ref: ordering.production_order_sample_round_line.sample_round_id > ordering.production_order_sample_round.id
 Ref: ordering.production_order_slip.production_order_id > ordering.production_order.id
 Ref: ordering.production_order_status_history.changed_by > identity.app_user.id
 Ref: ordering.production_order_status_history.production_order_id > ordering.production_order.id
 Ref: ordering.production_order_write_off.production_order_id > ordering.production_order.id
 Ref: ordering.production_order_write_off.stock_adjustment_id > inventory.stock_adjustment.id
+Ref: ordering.quote.amends_order_id > ordering.customer_order.id
+Ref: ordering.quote.base_quote_id > ordering.quote.id
 Ref: ordering.quote.converted_order_id > ordering.customer_order.id [delete: restrict]
 Ref: ordering.quote.customer_id > customer.customer.id [delete: restrict]
 Ref: ordering.quote.delivery_address_id > customer.address.id [delete: set null]
 Ref: ordering.quote.origin_warehouse_id > warehouse.warehouse.id
+Ref: ordering.quote.project_id > design.design_project.id
 Ref: ordering.quote.responded_by > identity.app_user.id
 Ref: ordering.quote.sales_owner_id > identity.app_user.id
 Ref: ordering.quote.sent_by > identity.app_user.id
 Ref: ordering.quote_fee_line.quote_id > ordering.quote.id [delete: cascade]
 Ref: ordering.quote_fee_line.sku > product.customer_skus.sku [delete: restrict]
+Ref: ordering.quote_line.amends_order_line_id > ordering.order_line.id [delete: set null]
 Ref: ordering.quote_line.blank_sku > product.variants.sku [delete: restrict]
 Ref: ordering.quote_line.design_snapshot_id > design.design_snapshot.id [delete: restrict]
 Ref: ordering.quote_line.quote_id > ordering.quote.id [delete: cascade]
 Ref: ordering.quote_line.sku > product.customer_skus.sku [delete: restrict]
 Ref: ordering.quote_line.uom_conversion_id > inventory.uom_conversions.id [delete: restrict]
+Ref: ordering.quote_line_removal.order_line_id > ordering.order_line.id [delete: set null]
+Ref: ordering.quote_line_removal.quote_id > ordering.quote.id [delete: cascade]
+Ref: ordering.quote_line_removal.sku > product.customer_skus.sku [delete: restrict]
 Ref: ordering.quote_price_review.decided_by > identity.app_user.id
 Ref: ordering.quote_price_review.quote_id > ordering.quote.id [delete: cascade]
 Ref: ordering.quote_price_review.submitted_by > identity.app_user.id
 Ref: ordering.quote_price_tier.quote_line_id > ordering.quote_line.id [delete: cascade]
 Ref: ordering.quote_shipping_estimate.computed_by > identity.app_user.id
+Ref: ordering.quote_shipping_estimate.(freight_policy_id, freight_policy_version) > ordering.freight_distance_policy.(id, version_no)
 Ref: ordering.quote_shipping_estimate.origin_warehouse_id > warehouse.warehouse.id
 Ref: ordering.quote_shipping_estimate.quote_id > ordering.quote.id [delete: cascade]
 Ref: ordering.quote_status_history.changed_by > identity.app_user.id
@@ -6345,6 +6607,10 @@ Ref: design.design_project_asset.project_id > design.design_project.id
 Ref: design.design_project_event.actor_id > identity.app_user.id
 Ref: design.design_project_event.project_id > design.design_project.id
 Ref: design.design_project_quote_request.closed_by > identity.app_user.id
+Ref: design.design_project_quote_request.delivery_address_id > customer.address.id [delete: set null]
+Ref: design.design_project_quote_request.merge_decided_by > identity.app_user.id
+Ref: design.design_project_quote_request.merge_quote_id > ordering.quote.id
+Ref: design.design_project_quote_request.merged_into_quote_id > ordering.quote.id
 Ref: design.design_project_quote_request.project_id > design.design_project.id
 Ref: design.design_project_quote_request.requested_by > identity.app_user.id
 Ref: design.design_project_quote_request_line.draft_id > design.design_draft.id
@@ -6362,10 +6628,11 @@ Ref: fulfillment.consolidation_setting.updated_by > identity.app_user.id
 Ref: fulfillment.consolidation_setting_change.changed_by > identity.app_user.id
 Ref: fulfillment.delivery_outcome_correction.corrected_by > identity.app_user.id
 Ref: fulfillment.delivery_outcome_correction.shipment_id > fulfillment.shipment.id
+Ref: fulfillment.delivery_outcome_correction_file.correction_id > fulfillment.delivery_outcome_correction.id
+Ref: fulfillment.delivery_outcome_correction_file.uploaded_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.booked_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.booking_cancelled_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.cancelled_by > identity.app_user.id
-Ref: fulfillment.dispatch_load.carrier_id > fulfillment.carrier.id
 Ref: fulfillment.dispatch_load.dispatched_by > identity.app_user.id
 Ref: fulfillment.dispatch_load.load_plan_vehicle_id > fulfillment.load_plan_vehicle.id [delete: restrict]
 Ref: fulfillment.dispatch_load.loading_started_by > identity.app_user.id
@@ -6392,7 +6659,6 @@ Ref: fulfillment.failure_reason_correction.corrected_by > identity.app_user.id
 Ref: fulfillment.failure_reason_correction.shipment_id > fulfillment.shipment.id
 Ref: fulfillment.load_booking_cancellation.booked_by > identity.app_user.id
 Ref: fulfillment.load_booking_cancellation.cancelled_by > identity.app_user.id
-Ref: fulfillment.load_booking_cancellation.carrier_id > fulfillment.carrier.id
 Ref: fulfillment.load_booking_cancellation.load_id > fulfillment.dispatch_load.id
 Ref: fulfillment.load_estimate.delivery_batch_id > ordering.delivery_batch.id [delete: cascade]
 Ref: fulfillment.load_estimate.source_id > ordering.customer_order.id [delete: cascade]
@@ -6421,12 +6687,12 @@ Ref: fulfillment.load_waybill_file.waybill_import_id > fulfillment.waybill_impor
 Ref: fulfillment.pack.packed_by > identity.app_user.id
 Ref: fulfillment.pack.pick_id > fulfillment.pick.id
 Ref: fulfillment.pack.started_by > identity.app_user.id
-Ref: fulfillment.package.checked_by > identity.app_user.id
-Ref: fulfillment.package.label_verified_by > identity.app_user.id
 Ref: fulfillment.pack_print_set.pack_id > fulfillment.pack.id [delete: restrict]
 Ref: fulfillment.pack_print_set.printed_by > identity.app_user.id
-Ref: fulfillment.package.labeled_by > identity.app_user.id
+Ref: fulfillment.package.checked_by > identity.app_user.id
 Ref: fulfillment.package.label_printed_by > identity.app_user.id
+Ref: fulfillment.package.label_verified_by > identity.app_user.id
+Ref: fulfillment.package.labeled_by > identity.app_user.id
 Ref: fulfillment.package.lpn > inventory.stock_package.lpn
 Ref: fulfillment.package.pack_id > fulfillment.pack.id [delete: restrict]
 Ref: fulfillment.package.pick_line_id > fulfillment.pick_line.id [delete: restrict]
@@ -6455,7 +6721,6 @@ Ref: fulfillment.pick_line.replaces_line_id > fulfillment.pick_line.id
 Ref: fulfillment.pick_line.reservation_id > inventory.stock_reservation.id [delete: restrict]
 Ref: fulfillment.pick_line.sku > inventory.inventory_items.sku [delete: restrict]
 Ref: fulfillment.pick_line.staged_location_code > warehouse.storage_location.location_code [delete: restrict]
-Ref: fulfillment.shipment.carrier_id > fulfillment.carrier.id
 Ref: fulfillment.shipment.handed_over_by > identity.app_user.id
 Ref: fulfillment.shipment.load_id > fulfillment.dispatch_load.id
 Ref: fulfillment.shipment.order_id > ordering.customer_order.id [delete: restrict]
@@ -6465,12 +6730,12 @@ Ref: fulfillment.shipment.ready_by > identity.app_user.id
 Ref: fulfillment.shipment.warehouse_id > warehouse.warehouse.id
 Ref: fulfillment.shipment_event.recorded_by > identity.app_user.id
 Ref: fulfillment.shipment_event.shipment_id > fulfillment.shipment.id [delete: cascade]
+Ref: fulfillment.shipment_pod_file.correction_id > fulfillment.delivery_outcome_correction.id
 Ref: fulfillment.shipment_pod_file.shipment_id > fulfillment.shipment.id
 Ref: fulfillment.shipment_pod_file.uploaded_by > identity.app_user.id
 Ref: fulfillment.tracking_milestone.load_id > fulfillment.dispatch_load.id
 Ref: fulfillment.tracking_milestone.recorded_by > identity.app_user.id
-Ref: fulfillment.waybill_change.changed_by > identity.app_user.id
-Ref: fulfillment.waybill_change.load_id > fulfillment.dispatch_load.id
+Ref: fulfillment.waybill_counter.warehouse_id > warehouse.warehouse.id
 Ref: fulfillment.waybill_import.uploaded_by > identity.app_user.id
 Ref: fulfillment.waybill_import.warehouse_id > warehouse.warehouse.id [delete: restrict]
 Ref: fulfillment.waybill_import_row.import_id > fulfillment.waybill_import.id
@@ -6491,6 +6756,7 @@ Ref: chat.conversation.merged_by > identity.app_user.id
 Ref: chat.conversation.merged_into_id > chat.conversation.id [delete: restrict]
 Ref: chat.conversation.opened_by > identity.app_user.id
 Ref: chat.conversation.order_id > ordering.customer_order.id [delete: restrict]
+Ref: chat.conversation.(project_id, customer_id) > design.design_project.(id, customer_id)
 Ref: chat.conversation.resolved_by > identity.app_user.id
 Ref: chat.conversation.snoozed_by > identity.app_user.id
 Ref: chat.conversation_context.attached_by > identity.app_user.id
@@ -6577,9 +6843,9 @@ TableGroup product_group [color: #2E86AB] {
   product.product_attributes
   product.product_categories
   product.product_change_log
-  product.product_descriptive_values
   product.products
   product.variant_attribute_values
+  product.variant_descriptive_values
   product.variants
 }
 
@@ -6637,7 +6903,13 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.delivery_failure_fee_refund_void
   ordering.freight_budget_setting
   ordering.freight_budget_setting_change
+  ordering.freight_distance_band
+  ordering.freight_distance_policy
+  ordering.freight_origin
+  ordering.freight_origin_change
+  ordering.freight_road_distance
   ordering.order_address_change
+  ordering.order_amendment
   ordering.order_cancellation_request
   ordering.order_carton_removal
   ordering.order_completion_hold
@@ -6657,12 +6929,17 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.order_shipment_loss_closure
   ordering.order_status_history
   ordering.order_status_transition
+  ordering.plate_fee_default
+  ordering.plate_fee_default_change
+  ordering.price_approval_setting
+  ordering.price_approval_setting_change
   ordering.producer
   ordering.production_order
   ordering.production_order_line
   ordering.production_order_receipt
   ordering.production_order_sample_media
   ordering.production_order_sample_round
+  ordering.production_order_sample_round_line
   ordering.production_order_slip
   ordering.production_order_status_history
   ordering.production_order_status_transition
@@ -6670,6 +6947,7 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.quote
   ordering.quote_fee_line
   ordering.quote_line
+  ordering.quote_line_removal
   ordering.quote_price_review
   ordering.quote_price_tier
   ordering.quote_shipping_estimate
@@ -6760,10 +7038,10 @@ TableGroup design_group [color: #AA4A9E] {
 }
 
 TableGroup fulfillment_group [color: #2C7873] {
-  fulfillment.carrier
   fulfillment.consolidation_setting
   fulfillment.consolidation_setting_change
   fulfillment.delivery_outcome_correction
+  fulfillment.delivery_outcome_correction_file
   fulfillment.dispatch_load
   fulfillment.dispatch_load_document_confirmation
   fulfillment.dispatch_load_document_print
@@ -6782,9 +7060,9 @@ TableGroup fulfillment_group [color: #2C7873] {
   fulfillment.load_plan_vehicle_type
   fulfillment.load_waybill_file
   fulfillment.pack
+  fulfillment.pack_print_set
   fulfillment.package
   fulfillment.package_label_print
-  fulfillment.pack_print_set
   fulfillment.pick
   fulfillment.pick_line
   fulfillment.shipment
@@ -6792,7 +7070,7 @@ TableGroup fulfillment_group [color: #2C7873] {
   fulfillment.shipment_pod_file
   fulfillment.tracking_milestone
   fulfillment.vehicle_type
-  fulfillment.waybill_change
+  fulfillment.waybill_counter
   fulfillment.waybill_import
   fulfillment.waybill_import_row
 }
