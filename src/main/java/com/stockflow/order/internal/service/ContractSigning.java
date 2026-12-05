@@ -35,6 +35,17 @@ public interface ContractSigning {
                         Instant customerSignedAt, Instant companySignedAt, String documentSha256,
                         boolean testCertificate) { }
 
+    /** Which file of a signed contract a checked file is. */
+    enum SignedFile {
+        /** The signed file itself: the legal original. */
+        ORIGINAL,
+        /** The copy made to be read and printed, with the "ĐÃ KÝ" stamps: not the original, but the same contract. */
+        VIEW_COPY
+    }
+
+    /** The answer of the public file check: whether it matches, and if so which file it is (null when it does not). */
+    record FileCheck(boolean matches, SignedFile file) { }
+
     // ---- the customer ----------------------------------------------------------------------------------------------
 
     /**
@@ -94,9 +105,34 @@ public interface ContractSigning {
     /** The evidence of the contract's current revision, as the back office reads it (the customer's address included). */
     SignatureView signatures(UUID orderId);
 
+    /**
+     * The signed contract to read and download, in the back office: the copy with a "ĐÃ KÝ" stamp in the room of each
+     * party that signed electronically ({@link ContractStamps}), made the first time it is asked for and kept; the signed
+     * file itself when no party gets a stamp or no copy can be made. Never the evidence: the signed file is, and
+     * {@link SalesContracts#signedFile} still serves it.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code SALES_CONTRACT_STATUS_INVALID} when it is not signed
+     */
+    DownloadLink signedCopy(UUID orderId);
+
+    /**
+     * {@link #signedCopy} of one of the customer's own orders' contract once it is signed; the PDF as sent before that,
+     * as {@link SalesContracts#customerDocument} serves it.
+     */
+    DownloadLink customerSignedCopy(UUID customerId, UUID orderId);
+
     /** Public: what is known of the contract behind a verification code; empty when the code is not one. */
     Optional<Verification> verification(String code);
 
-    /** Public: whether {@code file} is, byte for byte, the signed contract behind the code; empty when it is not one. */
-    Optional<Boolean> matches(String code, byte[] file);
+    /**
+     * Public: whether {@code file} is, byte for byte, the signed contract behind the code - the signed file itself, or
+     * the stamped copy to read ({@link #signedCopy}), which ends with the same certificate page and its QR code; empty
+     * when the code is not one.
+     */
+    Optional<FileCheck> check(String code, byte[] file);
+
+    /** {@link #check}, answering only whether the file is one of the two. */
+    default Optional<Boolean> matches(String code, byte[] file) {
+        return check(code, file).map(FileCheck::matches);
+    }
 }

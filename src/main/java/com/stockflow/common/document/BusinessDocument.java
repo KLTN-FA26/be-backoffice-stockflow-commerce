@@ -296,12 +296,28 @@ public final class BusinessDocument {
      * @param dateLine italic over the last block ("..., ngày ... tháng ... năm ..."); may be null
      * @param room     the height left to sign in, in points; less than a seal's for blocks signed by hand on a
      *                 paper that has to stay on one page
+     * @param marked   whether each block's room and name are tagged in the PDF (invisible marked content), so that
+     *                 {@link SignatureStamps} can later draw a stamp in the room of a party that signed electronically
+     *                 and take away the name under it; nothing a reader or a printer sees changes
+     * @param signHint with {@code marked}, the caption that only asks for a signature ("(Ký, ghi rõ họ tên, đóng
+     *                 dấu)"): a stamp takes it away too, since the signature it asks for is made. Any other caption -
+     *                 one naming the authorization a signer signs under - states a fact, and stays. May be null
      */
-    public record Signatures(String dateLine, List<Signer> signers, float room) implements Block {
+    public record Signatures(String dateLine, List<Signer> signers, float room, boolean marked, String signHint)
+            implements Block {
 
         /** With room for a signature and a company's seal over it, as a paper two companies sign needs. */
         public Signatures(String dateLine, List<Signer> signers) {
-            this(dateLine, signers, SIGNING_ROOM);
+            this(dateLine, signers, SIGNING_ROOM, false, null);
+        }
+
+        public Signatures(String dateLine, List<Signer> signers, float room) {
+            this(dateLine, signers, room, false, null);
+        }
+
+        /** These blocks tagged for {@link SignatureStamps}, {@code signHint} being the caption a stamp replaces. */
+        public Signatures markedForStamps(String signHint) {
+            return new Signatures(dateLine, signers, room, true, signHint);
         }
     }
 
@@ -1310,15 +1326,36 @@ public final class BusinessDocument {
                     line -= titleLeading;
                     centred(Style.BOLD, titleSize, centre, line, part);
                 }
+                // A caption that only asks for a signature: a stamp in the room says it was made, and takes it away.
+                boolean hint = s.marked() && !captions.get(i).isEmpty() && s.signHint() != null
+                        && s.signHint().equals(s.signers().get(i).caption());
+                if (hint) {
+                    SignatureStamps.beginReplaced(out, i);
+                }
                 for (String part : captions.get(i)) {
                     line -= leading(titleSize - 1);
                     centred(Style.ITALIC, titleSize - 1, centre, line, part);
                 }
+                if (hint) {
+                    out.endMarkedContent();
+                }
+                float roomTop = start - titleLines * titleLeading - captionLines * leading(titleSize - 1);
+                float name = roomTop - Math.min(s.room(), fit.room()) - leading;
+                if (s.marked()) {
+                    // The room and the name line under it - the whole of what a stamp may take - short of the
+                    // caption's descenders, so a stamp never touches the line above it.
+                    SignatureStamps.markRoom(out, i, left + column * i + 4, name, column - 8,
+                            roomTop - name - titleSize * 0.35f);
+                }
                 if (!blank(s.signers().get(i).name())) {
-                    float name = start - titleLines * titleLeading - captionLines * leading(titleSize - 1)
-                            - Math.min(s.room(), fit.room()) - leading;
                     String fitted = s.signers().get(i).name();
+                    if (s.marked()) {
+                        SignatureStamps.beginReplaced(out, i);
+                    }
                     centred(Style.BOLD, fitting(Style.BOLD, titleSize, fitted, column - 8), centre, name + 3, fitted);
+                    if (s.marked()) {
+                        out.endMarkedContent();
+                    }
                 }
             }
             y = start - (height - (blank(s.dateLine()) ? 0 : leading + 2));

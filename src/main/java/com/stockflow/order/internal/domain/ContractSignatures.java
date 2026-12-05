@@ -34,10 +34,13 @@ public interface ContractSignatures {
                      boolean testCertificate) {
     }
 
-    /** What the public verification page may say of a signed contract: no amounts, no person. */
+    /**
+     * What the public verification page may say of a signed contract: no amounts, no person. {@code copySha256} is the
+     * SHA-256 of the revision's stamped copy to read, which the file check accepts too; null while none was made.
+     */
     record Verified(String contractNumber, int revision, String sellerName, String buyerName, String status,
                     Instant customerSignedAt, Instant companySignedAt, String documentSha256,
-                    boolean testCertificate) {
+                    boolean testCertificate, String copySha256) {
     }
 
     /** The PDF to sign outside: where it is stored, its SHA-256 (lower-case hex), its length, and its certificate page alone. */
@@ -72,4 +75,27 @@ public interface ContractSignatures {
 
     /** Keeps the PDF to sign outside, once; false when one is kept already (the caller then uses that one). */
     boolean recordOutsideDocument(UUID contractId, OutsideDocument document);
+
+    /**
+     * The stored copy of a signed revision made to be read and printed - the sent paper with a stamp in the room of
+     * each party that signed electronically, then the certificate page - with its SHA-256 (lower-case hex). Both are
+     * null when it is known that the revision gets no copy (its paper has no marked signature rooms). Never the
+     * evidence: the signed file is.
+     */
+    record SignedCopy(String fileKey, String sha256) {
+
+        /** Whether a copy was made, rather than found impossible to make. */
+        public boolean made() {
+            return fileKey != null;
+        }
+    }
+
+    /** What is kept of the copy of a signed revision; empty when nobody asked for it yet. */
+    Optional<SignedCopy> signedCopy(UUID contractId, int revision);
+
+    /**
+     * Keeps that copy - or, with {@code copy.fileKey()} null, that none can be made - once; false when something is
+     * kept already (the caller then uses that).
+     */
+    boolean recordSignedCopy(UUID contractId, int revision, SignedCopy copy);
 }

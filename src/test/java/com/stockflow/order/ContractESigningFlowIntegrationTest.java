@@ -85,6 +85,7 @@ class ContractESigningFlowIntegrationTest {
     @Autowired PadesSigner pades;
     @Autowired SignedPdfInspector inspector;
     @Autowired FileStorage storage;
+    @Autowired com.stockflow.common.storage.StorageProperties storageProperties;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
@@ -135,6 +136,11 @@ class ContractESigningFlowIntegrationTest {
 
     /** A DRAFT order of 20 cartons of 50 at 2,000 a piece with 10% VAT, its contract drawn up and sent. */
     private UUID sentContract(Buyer buyer) {
+        return sentContract(buyer, null);
+    }
+
+    /** {@link #sentContract(Buyer)} naming the signers {@code agreement} names; null for the legal representatives. */
+    private UUID sentContract(Buyer buyer, SalesContracts.AgreementInput agreement) {
         UUID orderId = tx.execute(s -> {
             OrderLine line = Order.line(Identifiers.newId(), new Sku(buyer.sku().sku()), 1000, Money.vnd(2_000), null)
                     .withCartons(buyer.sku().uomConversionId(), 20, 50).withTax(BigDecimal.TEN);
@@ -146,7 +152,7 @@ class ContractESigningFlowIntegrationTest {
         SalesContracts.ContractView drawn = as(sales, () -> contracts.create(sales, orderId,
                 new SalesContracts.Draft(null, List.of(new SalesContracts.Batch(today.plusDays(21), today.plusDays(23),
                         List.of(new SalesContracts.BatchLine(line, 20)))), List.of(new SalesContracts.Installment(
-                        "On signing", "ON_SIGNING", null, new BigDecimal("100"), null, null)), null, null)));
+                        "On signing", "ON_SIGNING", null, new BigDecimal("100"), null, null)), null, agreement)));
         as(sales, () -> contracts.send(sales, orderId, drawn.version()));
         return orderId;
     }
@@ -504,6 +510,161 @@ class ContractESigningFlowIntegrationTest {
         assertThat(signed.companySignature().inspection().kind()).isEqualTo("SCAN");
         assertThat(signed.verificationCode()).isNotBlank();
         assertThat(signing.verification(signed.verificationCode()).orElseThrow().status()).isEqualTo("SIGNED");
+        // Signed by hand on paper: no stamp - the file both signed is what is read, and no copy is made of it.
+        assertThat(keyOf(as(sales, () -> signing.signedCopy(orderId)))).isEqualTo(signedFileKey(orderId));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sales_contract_signed_copy WHERE contract_id = ?",
+                Long.class, signed.id())).isZero();
+    }
+
+    // ---- the copy to read (owner decision 2026-12-05, option A) -----------------------------------------------------
+
+    private static String keyOf(DownloadLink link) {
+        return link.url().substring("https://files.example.test/".length());
+    }
+
+    private static String text(byte[] pdf, int fromPage, int toPage) {
+        try (var document = org.apache.pdfbox.Loader.loadPDF(pdf)) {
+            var stripper = new org.apache.pdfbox.text.PDFTextStripper();
+            stripper.setStartPage(fromPage < 0 ? document.getNumberOfPages() + 1 + fromPage : fromPage);
+            stripper.setEndPage(toPage < 0 ? document.getNumberOfPages() + 1 + toPage : toPage);
+            return stripper.getText(document).replaceAll("\\s+", " ");
+        } catch (IOException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private static int pages(byte[] pdf) {
+        try (var document = org.apache.pdfbox.Loader.loadPDF(pdf)) {
+            return document.getNumberOfPages();
+        } catch (IOException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    @Test
+    @DisplayName("signed by OTP and by the system's certificate: the contract read and downloaded is a copy with a "
+            + "stamp in each party's room, the certificate page last; the signed file stays the original, byte for "
+            + "byte, still valid and still the one verification matches; copy=original still serves it")
+    void theSignedContractIsReadAsAStampedCopy() {
+        Buyer buyer = buyer("Công ty Cổ phần Bao bì Minh Phát");
+        UUID orderId = sentContract(buyer, new SalesContracts.AgreementInput(null, null, null, null,
+                new SalesContracts.SellerSigner("Nguyễn Thị Mai", "Giám đốc", null),
+                new SalesContracts.BuyerSigner("Phạm Văn Em", "Giám đốc")));
+        String code = mailedCode(buyer, orderId);
+        signing.customerSignWithOtp(buyer.account(), orderId, view(orderId).version(), code, "Phạm Văn Em",
+                "Giám đốc", true, ORIGIN);
+        SalesContracts.ContractView signed = signing.companySign(manager, orderId, view(orderId).version(),
+                "Nguyễn Thị Mai", "Giám đốc", ORIGIN);
+        String original = signedFileKey(orderId);
+        byte[] originalBytes = stored(original);
+
+        String copyKey = keyOf(as(manager, () -> signing.signedCopy(orderId)));
+
+        assertThat(copyKey).isNotEqualTo(original);
+        byte[] copy = stored(copyKey);
+        byte[] sent = sentDocument(orderId);
+        assertThat(pages(copy)).as("the sent pages, then the certificate page").isEqualTo(pages(sent) + 1);
+        String signingPage = text(copy, -2, -2);
+        String signingPart = signingPage.substring(signingPage.lastIndexOf("ĐẠI DIỆN BÊN A"));
+        assertThat(signingPart).contains("ĐÃ KÝ Ký bởi: Nguyễn Thị Mai Ký ngày:",
+                "ĐÃ KÝ BẰNG OTP Ký bởi: Phạm Văn Em Ký ngày:", "Mã gửi tới: e•••@example.com")
+                .as("the caption asking for a signature went with the stamp")
+                .doesNotContain("(Ký, ghi rõ họ tên, đóng dấu)");
+        assertThat(signingPart.split("Phạm Văn Em", -1)).as("the buyer's name, once: in the stamp, not under it")
+                .hasSize(2);
+        String sentSigning = text(sent, -1, -1);
+        assertThat(sentSigning.substring(sentSigning.lastIndexOf("ĐẠI DIỆN BÊN A")))
+                .as("the sent paper printed the caption and the name there").contains("(Ký, ghi rõ họ tên, đóng dấu)",
+                        "Phạm Văn Em");
+        assertThat(text(copy, -1, -1)).as("the certificate page, as the signed file has it")
+                .isEqualTo(text(originalBytes, -1, -1));
+        assertThat(text(copy, 1, -1)).doesNotContain("Đơn vị:");
+
+        // The original is untouched and is still what verification knows.
+        assertThat(stored(original)).isEqualTo(originalBytes);
+        assertThat(signedFileKey(orderId)).isEqualTo(original);
+        SignedPdfInspector.Inspection inspection = inspector.inspect(originalBytes, sha256(sent), sent.length);
+        assertThat(inspection.valid()).isTrue();
+        assertThat(inspection.acceptedAsSentContract()).isTrue();
+        assertThat(signing.check(signed.verificationCode(), originalBytes))
+                .contains(new ContractSigning.FileCheck(true, ContractSigning.SignedFile.ORIGINAL));
+        assertThat(keyOf(as(manager, () -> contracts.signedFile(orderId)))).isEqualTo(original);
+
+        // The copy ends with the same certificate page, whose QR code asks its reader to check the file: the copy
+        // downloaded checks as the contract's (and says it is the copy to read); a copy changed by one byte does not.
+        assertThat(signing.check(signed.verificationCode(), copy))
+                .contains(new ContractSigning.FileCheck(true, ContractSigning.SignedFile.VIEW_COPY));
+        assertThat(jdbc.queryForObject("SELECT sha256 FROM ordering.sales_contract_signed_copy WHERE contract_id = ?",
+                String.class, signed.id())).isEqualTo(java.util.HexFormat.of().formatHex(sha256(copy)));
+        byte[] tampered = copy.clone();
+        tampered[tampered.length / 2] ^= 0x01;
+        assertThat(signing.check(signed.verificationCode(), tampered))
+                .contains(new ContractSigning.FileCheck(false, null));
+        assertThat(signing.matches(signed.verificationCode(), tampered)).contains(false);
+
+        // Made once and kept: the back office and the customer read the same copy; the customer keeps both originals.
+        assertThat(keyOf(as(sales, () -> signing.signedCopy(orderId)))).isEqualTo(copyKey);
+        assertThat(keyOf(signing.customerSignedCopy(buyer.customerId(), orderId))).isEqualTo(copyKey);
+        assertThat(keyOf(contracts.customerDocument(buyer.customerId(), orderId, false))).isEqualTo(original);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sales_contract_signed_copy WHERE contract_id = ?",
+                Long.class, signed.id())).isEqualTo(1);
+        SalesDocumentKeeper.keep("contract-signed-view-copy", copy);
+    }
+
+    @Test
+    @DisplayName("before the company signs, the customer reads the contract as sent: there is no signed copy yet")
+    void beforeSigningTheCustomerReadsTheSentPaper() {
+        Buyer buyer = buyer("Cong ty Chua Ky");
+        UUID orderId = sentContract(buyer);
+        customerSignsWithCode(buyer, orderId);
+
+        assertThat(keyOf(signing.customerSignedCopy(buyer.customerId(), orderId))).isEqualTo(jdbc.queryForObject(
+                "SELECT sent_document_key FROM ordering.sales_contract WHERE order_id = ?", String.class, orderId));
+        assertThatThrownBy(() -> as(sales, () -> signing.signedCopy(orderId)))
+                .extracting(ContractESigningFlowIntegrationTest::code)
+                .isEqualTo(ErrorCode.SALES_CONTRACT_STATUS_INVALID);
+    }
+
+    @Test
+    @DisplayName("a contract whose paper was sent before the signature rooms were marked is read as its signed file, "
+            + "and that it gets no copy is kept, so the files are not read and parsed again at every view")
+    void aPaperWithNoMarkedRoomsIsReadAsTheSignedFileAndThatIsKept() throws IOException {
+        Buyer buyer = buyer("Cong ty Hop Dong Cu");
+        UUID orderId = sentContract(buyer);
+        // The paper as sent before this change: no signature room is marked. Written over the stored one before
+        // anybody signs, so every signature is made over it.
+        java.nio.file.Files.write(java.nio.file.Path.of(storageProperties.localDirectory())
+                .resolve(jdbc.queryForObject("SELECT sent_document_key FROM ordering.sales_contract WHERE order_id = ?",
+                        String.class, orderId)), TestPdfs.blank());
+        customerSignsWithCode(buyer, orderId);
+        SalesContracts.ContractView signed = signing.companySign(manager, orderId, view(orderId).version(),
+                "Nguyen Thi Mai", "Director", ORIGIN);
+        String original = signedFileKey(orderId);
+
+        assertThat(keyOf(as(sales, () -> signing.signedCopy(orderId)))).isEqualTo(original);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sales_contract_signed_copy "
+                + "WHERE contract_id = ? AND file_key IS NULL AND sha256 IS NULL", Long.class, signed.id()))
+                .as("no copy, remembered").isEqualTo(1);
+        assertThat(keyOf(as(sales, () -> signing.signedCopy(orderId)))).isEqualTo(original);
+        assertThat(keyOf(signing.customerSignedCopy(buyer.customerId(), orderId))).isEqualTo(original);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sales_contract_signed_copy WHERE contract_id = ?",
+                Long.class, signed.id())).isEqualTo(1);
+        assertThat(signing.check(signed.verificationCode(), stored(original)))
+                .contains(new ContractSigning.FileCheck(true, ContractSigning.SignedFile.ORIGINAL));
+    }
+
+    /** Keeps a drawn copy under target/document-samples, to be looked at. */
+    private static final class SalesDocumentKeeper {
+
+        static void keep(String name, byte[] pdf) {
+            try {
+                java.nio.file.Path directory = java.nio.file.Path.of("target", "document-samples");
+                java.nio.file.Files.createDirectories(directory);
+                java.nio.file.Files.write(directory.resolve(name + ".pdf"), pdf);
+            } catch (IOException ex) {
+                throw new IllegalStateException(ex);
+            }
+        }
     }
 
     @Test

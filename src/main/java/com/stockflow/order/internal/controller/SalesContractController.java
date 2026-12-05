@@ -396,11 +396,17 @@ class SalesContractController {
     }
 
     @GetMapping("/signed-file")
-    @Operation(summary = "A short-lived link to the signed contract")
+    @Operation(summary = "A short-lived link to the signed contract to read and print: the copy with a \"ĐÃ KÝ\" stamp "
+            + "in the signature room of each party that signed electronically (OTP, the system's certificate), the "
+            + "certificate page last; the signed file itself when no party has a stamp. copy=original asks for the "
+            + "signed file itself - the legal original (the public file check accepts it and the stamped copy)")
     @RequiresPermission(resource = OrderResources.SALES_CONTRACTS, action = Action.READ)
-    public ApiResponse<DownloadLink> signedFile(@PathVariable UUID orderId, @AuthenticatedUser CurrentUser user) {
+    public ApiResponse<DownloadLink> signedFile(@PathVariable UUID orderId,
+                                                @RequestParam(name = "copy", required = false) String copy,
+                                                @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(contracts.signedFile(orderId));
+        return ApiResponse.ok("original".equalsIgnoreCase(copy) ? contracts.signedFile(orderId)
+                : signing.signedCopy(orderId));
     }
 
     private static ContractSigning.Origin origin(HttpServletRequest request) {

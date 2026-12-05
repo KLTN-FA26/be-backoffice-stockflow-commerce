@@ -107,18 +107,22 @@ class ContractSignaturesAdapter implements ContractSignatures {
         return jdbc.query("""
                 SELECT c.contract_number, c.revision, c.seller_name, c.buyer_name, c.status, c.signed_at,
                        k.document_sha256, k.test_certificate,
-                       COALESCE(c.customer_signed_at, u.signed_at) AS customer_signed_at
+                       COALESCE(c.customer_signed_at, u.signed_at) AS customer_signed_at,
+                       s.sha256 AS copy_sha256
                   FROM ordering.sales_contract c
                   JOIN ordering.sales_contract_signature k
                     ON k.contract_id = c.id AND k.revision = c.revision AND k.party = :company
                   LEFT JOIN ordering.sales_contract_signature u
                     ON u.contract_id = c.id AND u.revision = c.revision AND u.party = :customer
+                  LEFT JOIN ordering.sales_contract_signed_copy s
+                    ON s.contract_id = c.id AND s.revision = c.revision
                  WHERE c.verification_code = :code""", new MapSqlParameterSource("code", code)
                         .addValue("company", Party.COMPANY.name()).addValue("customer", Party.CUSTOMER.name()),
                 (rs, n) -> new Verified(rs.getString("contract_number"), rs.getInt("revision"),
                         rs.getString("seller_name"), rs.getString("buyer_name"), rs.getString("status"),
                         instant(rs.getTimestamp("customer_signed_at")), instant(rs.getTimestamp("signed_at")),
-                        rs.getString("document_sha256"), rs.getBoolean("test_certificate"))).stream().findFirst();
+                        rs.getString("document_sha256"), rs.getBoolean("test_certificate"),
+                        rs.getString("copy_sha256"))).stream().findFirst();
     }
 
     @Override
@@ -148,6 +152,22 @@ class ContractSignaturesAdapter implements ContractSignatures {
                 .addValue("key", document.key()).addValue("sha", document.sha256())
                 .addValue("length", document.length()).addValue("page", document.pageKey())
                 .addValue("contract", contractId)) == 1;
+    }
+
+    @Override
+    public Optional<SignedCopy> signedCopy(UUID contractId, int revision) {
+        return jdbc.query("SELECT file_key, sha256 FROM ordering.sales_contract_signed_copy "
+                + "WHERE contract_id = :contract AND revision = :revision", new MapSqlParameterSource()
+                .addValue("contract", contractId).addValue("revision", revision),
+                (rs, n) -> new SignedCopy(rs.getString(1), rs.getString(2))).stream().findFirst();
+    }
+
+    @Override
+    public boolean recordSignedCopy(UUID contractId, int revision, SignedCopy copy) {
+        return jdbc.update("INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key, sha256) "
+                + "VALUES (:contract, :revision, :key, :sha) ON CONFLICT (contract_id, revision) DO NOTHING",
+                new MapSqlParameterSource().addValue("contract", contractId).addValue("revision", revision)
+                        .addValue("key", copy.fileKey()).addValue("sha", copy.sha256())) == 1;
     }
 
     private static Instant instant(Timestamp timestamp) {
