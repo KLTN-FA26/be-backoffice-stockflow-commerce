@@ -108,6 +108,7 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/design-fonts", "the fonts the design studio offers (BE-18): a fixed system list, no "
                     + "customer's data at all"),
             Map.entry("GET /api/v1/orders/me", "the caller's own orders, selected by the customer profile of the token"),
+            Map.entry("GET /api/v1/orders/me/contracts", "visible contracts of the customer profile resolved from the token"),
             Map.entry("GET /api/v1/returns/me", "the caller's own returns, selected by the customer profile of the token"),
             Map.entry("GET /api/v1/orders/credit-position/me", "the caller's own credit, selected by the customer profile of "
                     + "the token (4B-10: replaces GET /orders/payment-terms)"),
@@ -1119,6 +1120,7 @@ class PermissionMatrixTest {
         expected.put("GET /api/v1/orders/{orderId}/contract/revisions", "sales-contracts:READ");
         expected.put("GET /api/v1/orders/{orderId}/contract/revisions/{revision}/document", "sales-contracts:READ");
         expected.put("GET /api/v1/sales-contracts", "sales-contracts:READ");
+        expected.put("GET /api/v1/orders/me/contracts", "sales-orders:READ");
         expected.put("GET /api/v1/sales-contracts/summary", "sales-contracts:READ");
         expected.put("POST /api/v1/orders/me/{orderId}/contract/change-request", "sales-orders:UPDATE");
         expected.put("GET /api/v1/orders/me/{orderId}/contract/revisions", "sales-orders:READ");
@@ -1131,6 +1133,7 @@ class PermissionMatrixTest {
         });
         assertThat(byKey.get("POST /api/v1/orders/me/{orderId}/contract/change-request").rp().scope())
                 .isEqualTo(DataScope.OWN);
+        assertThat(byKey.get("GET /api/v1/orders/me/contracts").rp().scope()).isEqualTo(DataScope.OWN);
         assertThat(roles.resolve(List.of(Role.SALES_STAFF.authority())).permissions())
                 .contains(PermissionCode.parse("sales-contracts:UPDATE"))
                 .doesNotContain(PermissionCode.parse("sales-contract-terms:APPROVE"),
