@@ -5,7 +5,6 @@ import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.label.LabelFonts;
-import com.stockflow.common.label.CartonLabelListSheet;
 import com.stockflow.common.label.ShippingLabelSheet;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.security.Action;
@@ -242,8 +241,8 @@ class CartonCheckController {
 
     /**
      * "In bộ mẫu in" (XUAT3-KT): the session's whole set as ONE PDF - every 100 x 150 mm label of the cartons not removed
-     * and not handed over (in no shipment, or in one waiting at dispatch), then the A4 "In toàn bộ" sheet - and the print
-     * is recorded: the set (who, when, how many labels) and, on each of those cartons, the version of its label printed.
+     * and not handed over (in no shipment, or in one waiting at dispatch), the labels and nothing else (owner decision
+     * 05/12/2026: the "Phiếu nhãn thùng" sheet is gone) - and the print is recorded: the set (who, when, how many labels) and, on each of those cartons, the version of its label printed.
      * The first print makes the set ("Tạo mẫu in"); printed again it is the same set, as often as wanted and after "Đã
      * kiểm thùng" too, until the cartons are handed over - no label version goes up, nothing is voided, each print is
      * one more row of {@code printSetHistory} (owner decision 05/12/2026). Printed while out of date
@@ -279,27 +278,6 @@ class CartonCheckController {
     public ApiResponse<ScanPreviewResponse> scanPreview(@PathVariable UUID taskId,
             @RequestParam @NotBlank @Size(max = ScanPreviews.MAX_CODE_LENGTH) String code) {
         return ApiResponse.ok(mapper.toResponse(scanPreviews.forTask(taskId, code)));
-    }
-
-    /**
-     * The print-all sheet of the session as an A4 PDF (owner decision LC-SHEET-0212), set like the pick sheet: one row
-     * per carton that has a label, is not removed and is in no shipment yet - its LPN on the left, the code of its
-     * label on the right, each as a QR code and a Code 128 barcode. Besides the 100 x 150 mm labels, not instead of them.
-     * 409 LABEL_NOT_PRINTED when no carton has a label.
-     */
-    @GetMapping(value = "/tasks/{taskId}/packing-sheet", produces = MediaType.APPLICATION_PDF_VALUE)
-    @RequiresPermission(resource = FulfillmentResources.PACKAGES, action = Action.READ)
-    public ResponseEntity<byte[]> labelSheet(@PathVariable UUID taskId, @AuthenticatedUser CurrentUser actor) {
-        CartonChecks.LabelSheetView view = checks.labelSheet(taskId, actor);
-        byte[] pdf = CartonLabelListSheet.render(fonts, view.orderNumber(), view.taskNumber(), view.warehouse(),
-                view.rows().stream().map(r -> new CartonLabelListSheet.Row(r.lpn(), r.labelBarcode(), r.sku(),
-                        r.quantity())).toList());
-        return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_PDF)
-                .cacheControl(CacheControl.noStore())
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                        .filename("packing-sheet-%s.pdf".formatted(view.orderNumber())).build().toString())
-                .body(pdf);
     }
 
     private static CartonCheck.ReprintReason reasonOf(String reason) {

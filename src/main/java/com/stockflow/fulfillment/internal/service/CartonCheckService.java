@@ -525,11 +525,7 @@ class CartonCheckService implements CartonChecks {
         check.label(null, specs(check.cartons()), measures.divisor(), actor.userId(), now);
         List<CartonCheck.Carton> printed = check.printSet(actor.userId(), now, waitingShipments(ctx.pick()));
         store.save(check, ctx.pack());
-        var warehouse = warehouses.findWarehouse(ctx.pick().getWarehouseId());
-        CartonChecks.LabelSheetView sheet = new LabelSheetView(ctx.order().orderNumber(), ctx.pick().getTaskNumber(),
-                warehouse.map(w -> w.name()).orElse(null), printed.stream()
-                .map(c -> new LabelSheetRow(c.lpn(), c.labelBarcode(), c.sku(), c.quantity())).toList());
-        byte[] pdf = printSetPdf.render(shippingLabels(ctx.pick(), ctx.order(), printed), sheet);
+        byte[] pdf = printSetPdf.render(shippingLabels(ctx.pick(), ctx.order(), printed));
         log.info("Order {}: print set of {} carton label(s) printed by {}", ctx.order().orderNumber(), printed.size(),
                 actor.userId());
         return new PrintedSet(ctx.order().orderNumber(), pdf);
@@ -596,25 +592,6 @@ class CartonCheckService implements CartonChecks {
         return shipments.findByPackIdOrderByReadyAtAscIdAsc(requirePack(pick).getId()).stream()
                 .filter(row -> row.getStatus() == ShipmentStatus.READY_TO_DISPATCH).map(ShipmentJpaEntity::getId)
                 .collect(Collectors.toSet());
-    }
-
-    @Override
-    @Transactional(readOnly = true)
-    public LabelSheetView labelSheet(UUID taskId, CurrentUser actor) {
-        PickJpaEntity pick = picks.findById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        WarehouseScope.requireWarehouse(pick.getWarehouseId());
-        OrderSummary order = requireOrder(pick.getOrderId());
-        CartonCheck check = store.load(requirePack(pick), order.orderId(), order.orderNumber());
-        // LC-INALL2 (owner decision, 2026-12-02): the sheet keeps every live carton with a label until its shipment is
-        // handed over - a carton already in a shipment waiting at dispatch stays on it - at its latest label version;
-        // removed cartons are left out. The 100 x 150 mm labels without names take the same cartons.
-        List<CartonCheck.Carton> onSheet = chosenForPrint(check, null, order.orderNumber(), waitingShipments(pick));
-        List<LabelSheetRow> rows = onSheet.stream()
-                .sorted(java.util.Comparator.comparingInt(CartonCheck.Carton::packageNo))
-                .map(c -> new LabelSheetRow(c.lpn(), c.labelBarcode(), c.sku(), c.quantity())).toList();
-        var warehouse = warehouses.findWarehouse(pick.getWarehouseId());
-        return new LabelSheetView(order.orderNumber(), pick.getTaskNumber(), warehouse.map(w -> w.name()).orElse(null),
-                rows);
     }
 
     // ------------------------------------------------------------------ completing

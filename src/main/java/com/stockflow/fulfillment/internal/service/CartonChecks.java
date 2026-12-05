@@ -151,7 +151,7 @@ public interface CartonChecks {
     /**
      * Prints the session's set (XUAT3-KT): issues the labels of the cartons that have none, then draws ONE PDF - every
      * 100 x 150 mm label of the cartons not removed and not handed over (in no shipment, or in one waiting at dispatch),
-     * at their current version, and the print-all sheet - and records the print: the set (who, when, how many) and, on
+     * at their current version, and nothing else - and records the print: the set (who, when, how many) and, on
      * each of those cartons, the version printed. One transaction: if the drawing fails nothing is recorded. Anyone who
      * works at the station may print it, not only who started the session. Printed again - as often as wanted, after
      * "Đã kiểm thùng" too, until the cartons are handed over (owner decision 05/12/2026) - it is another print of the
@@ -165,21 +165,6 @@ public interface CartonChecks {
 
     /** The set as printed: the order it is for (the file's name) and the PDF. */
     record PrintedSet(String orderNumber, byte[] pdf) { }
-
-    /**
-     * The print-all sheet of the session (owner decisions LC-SHEET-0212, LC-INALL2): for every carton that has a label, is
-     * not removed and whose shipment is not handed over (a carton in a shipment waiting at dispatch stays), its LPN (left)
-     * and the code of its label at the latest version (right), in carton order.
-     *
-     * @throws com.stockflow.common.error.BusinessException {@code LABEL_NOT_PRINTED} when no carton has a label
-     */
-    LabelSheetView labelSheet(UUID taskId, CurrentUser actor);
-
-    /** What the print-all sheet says: the order, its warehouse and the rows. */
-    record LabelSheetView(String orderNumber, String taskNumber, String warehouse, List<LabelSheetRow> rows) { }
-
-    /** One row: the carton's LPN, the code its label carries, the SKU and the units. */
-    record LabelSheetRow(String lpn, String labelBarcode, String sku, int quantity) { }
 
     // ------------------------------------------------------------------ views
 
