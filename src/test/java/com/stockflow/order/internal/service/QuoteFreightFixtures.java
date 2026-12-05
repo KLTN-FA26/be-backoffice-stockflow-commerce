@@ -15,7 +15,7 @@ import static org.mockito.Mockito.mock;
 /**
  * What a quote needs since the shipping fee plan of 2026-12-01 to be sent and converted, for the unit tests of the
  * quote service ({@link DeliverableOffers}), and a warehouse service that knows the origin warehouse. The budget
- * estimate a send must match is the snapshots mock's: its {@code requireBudgetMatches} does nothing unless a test says
+ * estimate a send must match is the snapshots mock's: its {@code requireEstimateMatches} does nothing unless a test says
  * otherwise.
  */
 final class QuoteFreightFixtures {

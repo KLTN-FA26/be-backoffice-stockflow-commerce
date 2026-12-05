@@ -80,7 +80,7 @@ class OrderWorkQueueFilterIntegrationTest {
     @Autowired ApplicationContext context;
     @Autowired ObjectMapper json;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
     @Autowired Clock clock;

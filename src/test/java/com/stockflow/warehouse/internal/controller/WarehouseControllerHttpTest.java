@@ -42,7 +42,8 @@ class WarehouseControllerHttpTest {
             new WarehouseController(layout, mapper), new ZoneController(layout, mapper)).build();
 
     private static WarehouseSummary hanoi(long version) {
-        return new WarehouseSummary(WAREHOUSE_ID, "HN", "Kho Hà Nội", "1 Phố Huế", null, MapUnit.M,
+        return new WarehouseSummary(WAREHOUSE_ID, "HN", "Kho Hà Nội", "1 Phố Huế", new BigDecimal("10.800000"),
+                new BigDecimal("106.650000"), "GOONG", null, MapUnit.M,
                 new BigDecimal("40.000"), new BigDecimal("25.000"), WarehouseStatus.ACTIVE, new BigDecimal("0.8500"),
                 version, null);
     }
@@ -53,16 +54,48 @@ class WarehouseControllerHttpTest {
 
         mvc.perform(post("/api/v1/warehouses").contentType("application/json").content("""
                         {"prefix":"hn","name":"Kho Hà Nội","address":"1 Phố Huế","mapUnit":"M",
-                         "mapWidth":40,"mapHeight":25}
+                         "mapWidth":40,"mapHeight":25,"latitude":10.8,"longitude":106.65,"geoSource":"GOONG"}
                         """))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.prefix").value("HN"))
-                .andExpect(jsonPath("$.data.status").value("ACTIVE"));
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.data.latitude").value(10.8))
+                .andExpect(jsonPath("$.data.geoSource").value("GOONG"));
 
         ArgumentCaptor<RegisterWarehouseCommand> sent = ArgumentCaptor.forClass(RegisterWarehouseCommand.class);
         verify(layout).register(sent.capture());
         assertThat(sent.getValue().prefix()).isEqualTo("hn");
         assertThat(sent.getValue().mapUnit()).isEqualTo(MapUnit.M);
+        assertThat(sent.getValue().latitude()).isEqualByComparingTo("10.8");
+        assertThat(sent.getValue().geoSource()).isEqualTo("GOONG");
+    }
+
+    /** D146: a warehouse that has no point gets its address once, at its own path, with the version read. */
+    @Test
+    void settingTheAddressOnceCarriesThePointAndTheVersion() throws Exception {
+        when(layout.setAddress(any())).thenReturn(hanoi(5));
+
+        mvc.perform(post("/api/v1/warehouses/{id}/address", WAREHOUSE_ID).contentType("application/json").content("""
+                        {"address":"1 Phố Huế","latitude":10.8,"longitude":106.65,"geoSource":"PIN","version":4}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.longitude").value(106.65));
+
+        ArgumentCaptor<com.stockflow.warehouse.internal.service.SetWarehouseAddressCommand> sent =
+                ArgumentCaptor.forClass(com.stockflow.warehouse.internal.service.SetWarehouseAddressCommand.class);
+        verify(layout).setAddress(sent.capture());
+        assertThat(sent.getValue().warehouseId()).isEqualTo(WAREHOUSE_ID);
+        assertThat(sent.getValue().geoSource()).isEqualTo("PIN");
+        assertThat(sent.getValue().expectedVersion()).isEqualTo(4L);
+    }
+
+    @Test
+    void anAddressSetWithoutTextIsRejectedBeforeTheService() throws Exception {
+        mvc.perform(post("/api/v1/warehouses/{id}/address", WAREHOUSE_ID).contentType("application/json").content("""
+                        {"address":" ","latitude":10.8,"longitude":106.65,"geoSource":"GOONG","version":0}
+                        """))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(layout);
     }
 
     @Test

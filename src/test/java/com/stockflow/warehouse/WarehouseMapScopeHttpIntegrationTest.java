@@ -99,7 +99,47 @@ class WarehouseMapScopeHttpIntegrationTest {
         mvc.asRole(Role.WAREHOUSE_MANAGER, manager, post(WAREHOUSES).contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"prefix":"%s","name":"New warehouse","address":"1 Le Loi","mapUnit":"M",
-                                 "mapWidth":40,"mapHeight":40}""".formatted(prefix)))
+                                 "mapWidth":40,"mapHeight":40,%s}""".formatted(prefix, ReferenceRows.warehousePointJson())))
                 .andExpect(status().isCreated());
+    }
+
+    /**
+     * D146 over HTTP, roles unchanged: the warehouse manager who declares warehouses must pick the point (400
+     * WAREHOUSE_ADDRESS_POINT_REQUIRED without one), and sets the address of a warehouse with none once (409
+     * WAREHOUSE_ADDRESS_LOCKED the second time). A PUT resending the same address still goes through.
+     */
+    @Test
+    @DisplayName("D146: no warehouse without its Goong point; a warehouse with none gets its address once")
+    void theAddressIsPickedAndSetOnce() throws Exception {
+        String prefix = ReferenceRows.warehousePrefix("N");
+        mvc.asRole(Role.WAREHOUSE_MANAGER, manager, post(WAREHOUSES).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"prefix":"%s","name":"New warehouse","address":"1 Le Loi","mapUnit":"M",
+                                 "mapWidth":40,"mapHeight":40}""".formatted(prefix)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("WAREHOUSE_ADDRESS_POINT_REQUIRED"));
+
+        mvc.asRole(Role.WAREHOUSE_MANAGER, manager, put(WAREHOUSES + "/" + other)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"name":"Elsewhere","address":"Somewhere","mapWidth":50,"mapHeight":50,"version":0,
+                                 "utilizationFactor":0.9}"""))
+                .andExpect(status().isOk());
+        mvc.asRole(Role.WAREHOUSE_MANAGER, manager, post(WAREHOUSES + "/" + other + "/address")
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"address":"12 Goong Street",%s,"version":1}""".formatted(
+                                ReferenceRows.warehousePointJson())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.address").value("12 Goong Street"))
+                .andExpect(jsonPath("$.data.geoSource").value("GOONG"));
+        mvc.asRole(Role.WAREHOUSE_MANAGER, manager, post(WAREHOUSES + "/" + other + "/address")
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"address":"Again",%s,"version":2}""".formatted(ReferenceRows.warehousePointJson())))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("WAREHOUSE_ADDRESS_LOCKED"));
+        mvc.asRole(Role.WAREHOUSE_MANAGER, manager, put(WAREHOUSES + "/" + other)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"name":"Elsewhere","address":"Other text","mapWidth":50,"mapHeight":50,"version":2}"""))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("WAREHOUSE_ADDRESS_LOCKED"));
     }
 }

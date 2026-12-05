@@ -42,7 +42,7 @@ public final class DeliverableOffers {
             lines.add(QuoteLine.carton(line.id(), line.lineNo(), line.sku(), line.uomConversionId(),
                     line.unitsPerCarton(), line.quantity(), line.tiers(), line.acceptedQuantity(),
                     line.acceptedUnitPrice(), line.taxClass(), line.taxRate(),
-                    DeliveryBatchSplit.even(line.quantity(), batches), typedFee ? null : BigDecimal.ZERO, null));
+                    DeliveryBatchSplit.even(line.quantity(), batches), typedFee ? null : BigDecimal.ZERO));
         }
         QuoteDeliveryAddress address = address();
         return new Quote.Offer(offer.validUntil(), offer.terms(), offer.requestedDeliveryDate(), lines, offer.fees(),

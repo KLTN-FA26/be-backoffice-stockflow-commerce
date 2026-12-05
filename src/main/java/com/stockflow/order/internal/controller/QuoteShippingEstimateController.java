@@ -9,8 +9,8 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.order.internal.controller.dto.QuoteShippingEstimateRequests;
 import com.stockflow.order.internal.controller.dto.QuoteShippingEstimateResponses;
-import com.stockflow.order.internal.service.QuoteShippingBudgetService;
 import com.stockflow.order.internal.service.QuoteShippingEstimateService;
+import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.spi.QuoteShippingEstimator;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -26,10 +26,11 @@ import java.util.UUID;
 
 /**
  * The Sales shipping estimate of a quote (HOP-DONG-API-2 SE; QUYET-DINH C4): Sales price the shipping of an offer from
- * how many cartons, m³ and kg its lines make (SE1, at every change of a line) and how many vehicles of each of the
- * active types likely to cost least they would fill (SE2, on request), and read what was kept for a quote (SE3). An
- * estimate: the warehouse loads the real trucks and may combine orders. Staff only - a customer is refused even holding
- * the permission - and never part of the customer's quote.
+ * how many cartons, m³ and kg its lines make (SE1, at every change of a line) and the fee by distance band x m3 of its
+ * delivery batches (Q3), and read what was kept for a quote (SE3). An estimate: the warehouse loads the real trucks and
+ * may combine orders. Staff only - a customer is refused even holding the permission - and never part of the customer's
+ * quote. The vehicle budget Q3 used to carry went on 2026-12-05 (owner decision); the deprecated SE2 vehicle estimate is
+ * still served.
  *
  * <p>{@code sales-quote-shipping-estimates} is declared once, by {@code QuoteShippingEstimateResourceDeclaration}
  * ({@code PermissionCatalog} refuses a code declared twice), so this controller guards its handlers with it and declares
@@ -40,32 +41,33 @@ import java.util.UUID;
 class QuoteShippingEstimateController {
 
     private final QuoteShippingEstimateService estimates;
-    private final QuoteShippingBudgetService budgets;
+    private final QuoteShippingFeeEstimateService fees;
 
-    QuoteShippingEstimateController(QuoteShippingEstimateService estimates, QuoteShippingBudgetService budgets) {
+    QuoteShippingEstimateController(QuoteShippingEstimateService estimates, QuoteShippingFeeEstimateService fees) {
         this.estimates = estimates;
-        this.budgets = budgets;
+        this.fees = fees;
     }
 
     @PostMapping("/api/v1/quote-shipping-estimates/budget")
-    @Operation(summary = "Q3: the shipping budget of an offer (VC-3, VC-4, VC-5, VC-10): each planned batch's vehicles "
-            + "priced from the vehicle type's rental price (no carrier is asked since 2026-12-02), "
-            + "the budget = cost excl. VAT x (1 + contingency), each line's "
-            + "share by volume and a suggested surcharge per carton. With quoteId stored as the quote's budget "
-            + "estimate (a send needs one made for exactly its offer). Never 422 for what cannot be priced: status "
-            + "NOT_PRICED. Staff only, and only who may act for the customer (14 BR-25); 400 VALIDATION_FAILED (no "
-            + "address and no province, a split that does not add up), 409 CUSTOMER_OWNED_BY_OTHER_SALES, 404 "
-            + "NOT_FOUND / ADDRESS_NOT_FOUND / WAREHOUSE_NOT_FOUND, 422 QUOTE_DELIVERY_ADDRESS_INCOMPLETE, 429 past 20 "
-            + "calls a minute")
+    @Operation(summary = "Q3: the shipping estimate of an offer (VC-10; pricing plan 2026-12-03 section 2): each planned "
+            + "batch's cartons and m3, the fee by distance band x m3 (the road distance from the origin warehouse, or "
+            + "the band Sales choose when there is none), and each line's suggested surcharge per carton (the fee shared "
+            + "by volume, rounded up). No vehicle is planned and no budget is priced (owner decision 2026-12-05). With "
+            + "quoteId stored as the quote's estimate (a send needs one made for exactly its offer). Never 422 for what "
+            + "cannot be priced: distanceShippingFee.status says why. Staff only, and only who may act for the customer "
+            + "(14 BR-25); 400 VALIDATION_FAILED (no address and no province, a split that does not add up, a band by "
+            + "hand where the road has a distance), 409 CUSTOMER_OWNED_BY_OTHER_SALES, 404 NOT_FOUND / "
+            + "ADDRESS_NOT_FOUND / WAREHOUSE_NOT_FOUND, 422 QUOTE_DELIVERY_ADDRESS_INCOMPLETE, 429 past 20 calls a "
+            + "minute")
     @RequiresPermission(resource = OrderResources.QUOTE_SHIPPING_ESTIMATES, action = Action.CREATE)
     @RateLimit(limit = 20, perSeconds = 60, key = RateLimit.Key.USER, bucket = "quote-shipping-budget")
     public ApiResponse<QuoteShippingEstimateResponses.QuoteShippingBudgetResponse> budget(
             @Valid @RequestBody QuoteShippingEstimateRequests.Budget request, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(budget(budgets.estimate(user, new QuoteShippingBudgetService.Request(request.quoteId(),
-                request.customerId(), request.originWarehouseId(), request.deliveryAddressId(),
+        return ApiResponse.ok(feeEstimate(fees.estimate(user, new QuoteShippingFeeEstimateService.Request(
+                request.quoteId(), request.customerId(), request.originWarehouseId(), request.deliveryAddressId(),
                 request.deliveryProvinceCode(), request.plannedDeliveryBatches(), request.lines().stream()
-                .map(l -> new QuoteShippingBudgetService.RequestLine(l.sku(), l.cartons(), l.batchCartons()))
+                .map(l -> new QuoteShippingFeeEstimateService.RequestLine(l.sku(), l.cartons(), l.batchCartons()))
                 .toList(), request.distanceBandCode()))));
     }
 
@@ -117,19 +119,17 @@ class QuoteShippingEstimateController {
         return ApiResponse.ok(new QuoteShippingEstimateResponses.QuoteShippingEstimates(
                 found.latestOnDemand() == null ? null : vehicles(found.latestOnDemand()),
                 found.sent().stream().map(QuoteShippingEstimateController::snapshot).toList(),
-                found.latestBudget() == null ? null : budget(found.latestBudget())));
+                found.latestBudget() == null ? null : feeEstimate(found.latestBudget())));
     }
 
-    private static QuoteShippingEstimateResponses.QuoteShippingBudgetResponse budget(
-            QuoteShippingEstimateService.Budget b) {
-        return new QuoteShippingEstimateResponses.QuoteShippingBudgetResponse(b.estimateId(), b.quoteId(),
-                b.computedAt(), b.computedByName(), b.originWarehouseId(), b.deliveryProvinceCode(), b.routeKind(),
-                b.contingencyPercent(), b.status(), b.notPricedReason(),
-                new QuoteShippingEstimateResponses.BudgetTotals(b.totals().cartons(), b.totals().volumeM3(),
-                        b.totals().weightKg(), b.totals().missing().stream().map(m ->
+    private static QuoteShippingEstimateResponses.QuoteShippingBudgetResponse feeEstimate(
+            QuoteShippingEstimateService.FeeEstimate e) {
+        return new QuoteShippingEstimateResponses.QuoteShippingBudgetResponse(e.estimateId(), e.quoteId(),
+                e.computedAt(), e.computedByName(), e.originWarehouseId(), e.deliveryProvinceCode(),
+                new QuoteShippingEstimateResponses.BudgetTotals(e.totals().cartons(), e.totals().volumeM3(),
+                        e.totals().weightKg(), e.totals().missing().stream().map(m ->
                         new QuoteShippingEstimateResponses.Missing(m.sku(), m.reason().name())).toList()),
-                batches(b.batches()), b.estimatedCost(), b.budget(), budgetLines(b.lines()), b.suggestedFee(),
-                b.suggestedDifference(), b.fingerprint(), distanceShippingFee(b.distanceFreight()));
+                budgetLines(e.lines()), e.suggestedFee(), e.fingerprint(), distanceShippingFee(e.distanceFreight()));
     }
 
     private static QuoteShippingEstimateResponses.DistanceShippingFee distanceShippingFee(
@@ -144,22 +144,11 @@ class QuoteShippingEstimateController {
                                 || b.pricePerExtraKm().signum() == 0)).toList());
     }
 
-    private static List<QuoteShippingEstimateResponses.BudgetBatch> batches(
-            List<QuoteShippingEstimateService.BudgetBatch> batches) {
-        return batches == null ? null : batches.stream().map(x -> new QuoteShippingEstimateResponses.BudgetBatch(
-                x.batchNo(), x.cartons(), x.volumeM3(), x.weightKg(), x.status(), x.notPricedReason(),
-                x.chosen() == null ? null : new QuoteShippingEstimateResponses.ChosenVehicle(x.chosen().vehicleTypeId(),
-                        x.chosen().code(), x.chosen().name(), x.chosen().vehicles(),
-                        x.chosen().lastVehicleFillPercent()),
-                options(x.options()), x.priceSource(), x.unitPriceExclVat(), x.costExclVat())).toList();
-    }
-
     private static List<QuoteShippingEstimateResponses.BudgetLine> budgetLines(
             List<QuoteShippingEstimateService.LineBudget> lines) {
         return lines == null ? null : lines.stream().map(l -> new QuoteShippingEstimateResponses.BudgetLine(l.sku(),
                 l.cartons(), l.batchCartons(), l.cartonVolumeM3(), l.volumeM3(), l.estimable(), l.missingReason(),
-                l.budgetShare(), l.budgetPerCarton(), l.suggestedSurchargePerCarton(), l.budgetSurchargePerCarton()))
-                .toList();
+                l.suggestedSurchargePerCarton())).toList();
     }
 
     // ---- wire format --------------------------------------------------------------------------------------------------
@@ -189,11 +178,10 @@ class QuoteShippingEstimateController {
             QuoteShippingEstimateService.Snapshot s) {
         return new QuoteShippingEstimateResponses.QuoteShippingSnapshot(s.revision(), s.plannedDeliveryBatches(),
                 totals(s.totals()), options(s.whole()), options(s.perBatch()), s.sentAt(), s.sentByName(), s.method(),
-                s.status(), s.notPricedReason(), s.routeKind(), s.contingencyPercent(), s.estimatedCost(), s.budget(),
-                batches(s.batches()), budgetLines(s.lines()), s.shippingFee(),
+                budgetLines(s.lines()), s.shippingFee(),
                 s.surcharges() == null ? null : s.surcharges().stream().map(x ->
                         new QuoteShippingEstimateResponses.SentSurcharge(x.sku(), x.cartons(), x.surchargePerCarton(),
-                                x.lineFee())).toList(), s.difference(), s.differencePercent());
+                                x.lineFee())).toList());
     }
 
     private static List<QuoteShippingEstimateResponses.VehicleOption> options(

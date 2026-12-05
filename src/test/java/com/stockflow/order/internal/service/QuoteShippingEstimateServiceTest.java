@@ -356,16 +356,20 @@ class QuoteShippingEstimateServiceTest {
                 .isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE);
     }
 
-    /** A BUDGET row as the budget service writes it: one line of CUP-A, priced, with its budget per carton. */
-    private QuoteShippingEstimateJpaEntity budgetRow(String fingerprint) {
+    private static final UUID POLICY = UUID.randomUUID();
+
+    /**
+     * A DISTANCE row as the fee estimate writes it: one line of CUP-A, priced by road at 1,100,000 under policy
+     * version 1, so the line's suggestion is 110,000 a carton.
+     */
+    private QuoteShippingEstimateJpaEntity distanceRow(String fingerprint) {
         var lines = List.of(new QuoteShippingEstimateService.LineBudget("CUP-A", 10, List.of(5, 5),
-                new BigDecimal("0.06"), new BigDecimal("0.6"), true, null, new BigDecimal("1100000.0000"),
-                new BigDecimal("110000.0000"), null, new BigDecimal("110000")));
+                new BigDecimal("0.06"), new BigDecimal("0.6"), true, null, new BigDecimal("110000")));
         return new QuoteShippingEstimateJpaEntity(UUID.randomUUID(), quoteId, 3, "ON_DEMAND", fingerprint, 2, 10,
                 new BigDecimal("0.600"), new BigDecimal("65.0"), json.valueToTree(List.of()), null, null, salesId, NOW)
-                .budget(WAREHOUSE, "79", "INTRA_PROVINCE", new BigDecimal("10.00"), "PRICED", null,
-                        new BigDecimal("1000000.0000"), new BigDecimal("1100000"), json.valueToTree(List.of()),
-                        json.valueToTree(lines), null, null);
+                .distance(WAREHOUSE, "79", json.valueToTree(lines), null, null)
+                .freight(POLICY, 1, "ROAD", new BigDecimal("12.5"), "B", json.valueToTree(List.of()),
+                        new BigDecimal("1100000"));
     }
 
     private static final UUID WAREHOUSE = UUID.randomUUID();
@@ -378,32 +382,29 @@ class QuoteShippingEstimateServiceTest {
     }
 
     @Test
-    @DisplayName("at send (VC-14, HOP-DONG-API 1.8): the SENT row copies the newest BUDGET estimate of the quote made for "
-            + "exactly the offer - warehouse, address, batches, cartons per batch - whatever its revision, with the fee "
-            + "and the surcharges sent; the budget per carton comes back by SKU")
-    void snapshotCopiesTheMatchingBudget() {
+    @DisplayName("at send (VC-14, HOP-DONG-API 1.8): the SENT row copies the newest DISTANCE estimate of the quote made "
+            + "for exactly the offer - warehouse, address, batches, cartons per batch - whatever its revision, with its "
+            + "fee by distance, the fee and the surcharges sent")
+    void snapshotCopiesTheMatchingEstimate() {
         String fingerprint = QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, ADDRESS.toString(), 2,
                 freight(120000).lines());
-        QuoteShippingEstimateJpaEntity asked = budgetRow(fingerprint);
-        when(repository.findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
-                "ON_DEMAND", "BUDGET", fingerprint)).thenReturn(Optional.of(asked));
+        QuoteShippingEstimateJpaEntity asked = distanceRow(fingerprint);
+        when(repository.findFirstByQuoteIdAndKindAndMethodInAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
+                "ON_DEMAND", List.of("DISTANCE", "BUDGET"), fingerprint)).thenReturn(Optional.of(asked));
         UUID sender = UUID.randomUUID();
         Instant sentAt = NOW.plusSeconds(60);
 
         // Revision 4: reopened for a new validity, its shipping as it was.
-        Map<String, BigDecimal> perCarton = service.recordAtSend(quoteId, 4, 2, freight(120000).lines(), sender,
-                sentAt, freight(120000));
+        service.recordAtSend(quoteId, 4, 2, freight(120000).lines(), sender, sentAt, freight(120000));
 
-        assertThat(perCarton).containsOnlyKeys("CUP-A");
-        assertThat(perCarton.get("CUP-A")).isEqualByComparingTo("110000");
         QuoteShippingEstimateJpaEntity sent = saved.getLast();
         assertThat(sent.getKind()).isEqualTo("SENT");
-        assertThat(sent.getMethod()).isEqualTo("BUDGET");
+        assertThat(sent.getMethod()).isEqualTo("DISTANCE");
         assertThat(sent.getRevision()).isEqualTo(4);
         assertThat(sent.getLinesFingerprint()).isEqualTo(fingerprint);
-        assertThat(sent.getBudget()).isEqualByComparingTo("1100000");
-        assertThat(sent.getContingencyPercent()).isEqualByComparingTo("10");
-        assertThat(sent.getRouteKind()).isEqualTo("INTRA_PROVINCE");
+        assertThat(sent.getFreightPolicyId()).isEqualTo(POLICY);
+        assertThat(sent.getFreightStatus()).isEqualTo("ROAD");
+        assertThat(sent.getFreightFee()).isEqualByComparingTo("1100000");
         assertThat(sent.getLineBudgets()).isEqualTo(asked.getLineBudgets());
         assertThat(sent.getShippingFee()).isEqualByComparingTo("1200000");
         assertThat(sent.getSurcharges().get(0).path("lineFee").decimalValue()).isEqualByComparingTo("1200000");
@@ -413,17 +414,51 @@ class QuoteShippingEstimateServiceTest {
     }
 
     @Test
-    @DisplayName("at send: no budget estimated for exactly the offer (never asked, or a batch, the address or the "
+    @DisplayName("review of PR #647: a vehicle budget estimate made before 2026-12-05 for exactly the offer still "
+            + "matches - a quote then waiting for its price approval goes out - and its SENT copy is a DISTANCE row with "
+            + "its lines as read (no budget per carton) and, estimated before the fee by distance, no fee by distance")
+    void aLegacyBudgetEstimateStillMatches() {
+        String fingerprint = QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, ADDRESS.toString(), 2,
+                freight(120000).lines());
+        QuoteShippingEstimateJpaEntity legacy = new QuoteShippingEstimateJpaEntity(UUID.randomUUID(), quoteId, 3,
+                "ON_DEMAND", fingerprint, 2, 10, new BigDecimal("0.600"), new BigDecimal("65.0"),
+                json.valueToTree(List.of()), null, null, salesId, NOW);
+        // As the vehicle budget wrote it: no longer writable through the entity, so set as the table holds it.
+        org.springframework.test.util.ReflectionTestUtils.setField(legacy, "method", "BUDGET");
+        org.springframework.test.util.ReflectionTestUtils.setField(legacy, "originWarehouseId", WAREHOUSE);
+        org.springframework.test.util.ReflectionTestUtils.setField(legacy, "deliveryProvinceCode", "79");
+        org.springframework.test.util.ReflectionTestUtils.setField(legacy, "lineBudgets", json.valueToTree(List.of(
+                Map.of("sku", "CUP-A", "cartons", 10, "batchCartons", List.of(5, 5), "cartonVolumeM3", 0.06,
+                        "volumeM3", 0.6, "estimable", true, "budgetShare", 1100000, "budgetPerCarton", 110000,
+                        "budgetSurchargePerCarton", 110000))));
+        when(repository.findFirstByQuoteIdAndKindAndMethodInAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
+                "ON_DEMAND", List.of("DISTANCE", "BUDGET"), fingerprint)).thenReturn(Optional.of(legacy));
+
+        service.requireEstimateMatches(quoteId, "QT-1", 2, freight(120000));
+        service.recordAtSend(quoteId, 3, 2, freight(120000).lines(), salesId, NOW, freight(120000));
+
+        QuoteShippingEstimateJpaEntity sent = saved.getLast();
+        assertThat(sent.getMethod()).isEqualTo("DISTANCE");
+        assertThat(sent.getKind()).isEqualTo("SENT");
+        assertThat(sent.getLinesFingerprint()).isEqualTo(fingerprint);
+        assertThat(sent.getShippingFee()).isEqualByComparingTo("1200000");
+        assertThat(sent.getFreightStatus()).isNull();
+        assertThat(sent.getLineBudgets().get(0).path("sku").asText()).isEqualTo("CUP-A");
+        assertThat(sent.getLineBudgets().get(0).has("budgetPerCarton")).as("no vehicle budget copied").isFalse();
+    }
+
+    @Test
+    @DisplayName("at send: no fee estimated for exactly the offer (never asked, or a batch, the address or the "
             + "warehouse changed since) refuses the send with QUOTE_SHIPPING_ESTIMATE_STALE and writes nothing")
-    void noMatchingBudgetIsStale() {
-        when(repository.findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(any(),
-                anyString(), anyString(), anyString())).thenReturn(Optional.empty());
+    void noMatchingEstimateIsStale() {
+        when(repository.findFirstByQuoteIdAndKindAndMethodInAndLinesFingerprintOrderByComputedAtDescIdDesc(any(),
+                anyString(), any(), anyString())).thenReturn(Optional.empty());
 
         BusinessException refused = refusal(() -> service.recordAtSend(quoteId, 3, 2, freight(0).lines(), salesId,
                 NOW, freight(0)));
 
         assertThat(refused.errorCode()).isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
-        assertThat(refusal(() -> service.requireBudgetMatches(quoteId, "QT-1", 2, freight(0))).errorCode())
+        assertThat(refusal(() -> service.requireEstimateMatches(quoteId, "QT-1", 2, freight(0))).errorCode())
                 .isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
         assertThat(saved).isEmpty();
         verify(estimator, never()).estimate(any());
@@ -466,9 +501,9 @@ class QuoteShippingEstimateServiceTest {
                 json.valueToTree(List.of()), null, null, salesId, NOW);
         when(repository.findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId, "ON_DEMAND",
                 "VEHICLES")).thenReturn(Optional.of(asked));
-        QuoteShippingEstimateJpaEntity budget = budgetRow("f".repeat(64));
-        when(repository.findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId, "ON_DEMAND",
-                "BUDGET")).thenReturn(Optional.of(budget));
+        QuoteShippingEstimateJpaEntity budget = distanceRow("f".repeat(64));
+        when(repository.findFirstByQuoteIdAndKindAndMethodInOrderByComputedAtDescIdDesc(quoteId, "ON_DEMAND",
+                List.of("DISTANCE", "BUDGET"))).thenReturn(Optional.of(budget));
         when(repository.findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(quoteId, "SENT")).thenReturn(List.of(sent));
 
         var found = service.estimates(sales, quoteId);
@@ -484,13 +519,13 @@ class QuoteShippingEstimateServiceTest {
             assertThat(s.whole()).isNull();
             assertThat(s.sentByName()).isEqualTo("Lan Sales");
         });
-        // Q4: the newest budget estimate, its lines and its suggestion read back from the row.
+        // Q4: the newest fee estimate, its lines and its suggestion read back from the row.
         assertThat(found.latestBudget().estimateId()).isEqualTo(budget.getId());
-        assertThat(found.latestBudget().budget()).isEqualByComparingTo("1100000");
-        // Pricing round 2 item 4: the suggested fee is the distance fee shared out; a row priced by vehicles only has none.
-        assertThat(found.latestBudget().suggestedFee()).isNull();
+        assertThat(found.latestBudget().distanceFreight().fee()).isEqualByComparingTo("1100000");
+        // Pricing round 2 item 4: the suggested fee is the distance fee shared out by volume, rounded up per carton.
+        assertThat(found.latestBudget().suggestedFee()).isEqualByComparingTo("1100000");
         assertThat(found.latestBudget().lines()).singleElement()
-                .satisfies(l -> assertThat(l.budgetPerCarton()).isEqualByComparingTo("110000"));
+                .satisfies(l -> assertThat(l.suggestedSurchargePerCarton()).isEqualByComparingTo("110000"));
 
         UUID unknown = UUID.randomUUID();
         when(repository.headOf(unknown)).thenReturn(Optional.empty());

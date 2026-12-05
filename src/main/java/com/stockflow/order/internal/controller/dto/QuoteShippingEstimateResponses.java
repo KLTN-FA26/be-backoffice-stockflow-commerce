@@ -10,6 +10,8 @@ import java.util.UUID;
 /**
  * Answers of the Sales shipping estimate (HOP-DONG-API-2 SE1-SE3). Staff only, and labelled an estimate wherever it is
  * shown: the warehouse loads the real trucks and may combine orders. Nothing of it is ever part of the customer's quote.
+ * The vehicle budget (its batches, vehicles, prices, contingency and difference from the fee) went on 2026-12-05 (owner
+ * decision); the deprecated SE2 vehicle estimate is still answered.
  */
 public final class QuoteShippingEstimateResponses {
 
@@ -56,19 +58,18 @@ public final class QuoteShippingEstimateResponses {
 
     @Schema(description = "What was kept when a revision was sent. method VEHICLES (sent before the budget): the sent "
             + "lines' figures and the vehicles Sales asked for on exactly those lines and batches, else null. method "
-            + "BUDGET: the budget estimate the revision was sent with, the fee sent, each line's surcharge, and the "
-            + "difference from the budget (VC-2, shown, never refused)")
+            + "DISTANCE (or BUDGET, sent before 2026-12-05): the lines the revision was sent with, the fee sent and "
+            + "each line's surcharge (VC-2)")
     public record QuoteShippingSnapshot(int revision, int plannedDeliveryBatches, QuoteShippingTotals totals,
                                         List<VehicleOption> whole, List<VehicleOption> perBatch, Instant sentAt,
-                                        String sentByName, String method, String status, String notPricedReason,
-                                        String routeKind, BigDecimal contingencyPercent, BigDecimal estimatedCost,
-                                        BigDecimal budget, List<BudgetBatch> batches, List<BudgetLine> lines,
-                                        BigDecimal shippingFee, List<SentSurcharge> surcharges, BigDecimal difference,
-                                        BigDecimal differencePercent) {
+                                        String sentByName,
+                                        @Schema(allowableValues = {"VEHICLES", "BUDGET", "DISTANCE"}) String method,
+                                        List<BudgetLine> lines, BigDecimal shippingFee,
+                                        List<SentSurcharge> surcharges) {
     }
 
     @Schema(description = "SE3 / Q4: the quote's latest on-demand vehicle estimate (or null), its sent snapshots, "
-            + "newest first, and its latest budget estimate (or null)")
+            + "newest first, and its latest estimate a send can match (or null)")
     public record QuoteShippingEstimates(QuoteShippingVehicles latestOnDemand, List<QuoteShippingSnapshot> sent,
                                          QuoteShippingBudgetResponse latestBudget) {
     }
@@ -77,58 +78,33 @@ public final class QuoteShippingEstimateResponses {
     public record BudgetTotals(long cartons, BigDecimal volumeM3, BigDecimal weightKg, List<Missing> missing) {
     }
 
-    @Schema(description = "The vehicle type chosen for a batch and how many")
-    public record ChosenVehicle(UUID vehicleTypeId, String code, String name, int vehicles,
-                                int lastVehicleFillPercent) {
-    }
-
-    @Schema(description = "One delivery batch priced (VC-5, VC-10): status PRICED or NOT_PRICED (notPricedReason "
-            + "TIMED_OUT, NO_PRICED_VEHICLE, TOO_MANY_CARTONS, NO_VEHICLE_TYPE, TOO_MANY_COMPOSITIONS, "
-            + "NOTHING_ESTIMABLE); priceSource RENTAL_PRICE (an "
-            + "estimate stored before 2026-12-02 may read AHAMOVE_ESTIMATE; no carrier field is returned any more). "
-            + "Prices are of one vehicle, VND; costExclVat = vehicles x unitPriceExclVat")
-    public record BudgetBatch(int batchNo, int cartons, BigDecimal volumeM3, BigDecimal weightKg, String status,
-                              String notPricedReason, ChosenVehicle chosen, List<VehicleOption> options,
-                              String priceSource, BigDecimal unitPriceExclVat, BigDecimal costExclVat) {
-    }
-
-    @Schema(description = "One line's share of the budget by volume (VC-3): budgetPerCarton (4 dp) and the suggested "
-            + "surcharge per carton (whole VND, rounded up); null for a line that cannot be measured (missingReason) or "
-            + "when nothing was priced")
+    @Schema(description = "One carton line of the estimate: its cartons per batch, its m³, and the suggested surcharge "
+            + "per carton; missingReason for a line that cannot be measured")
     public record BudgetLine(String sku, int cartons, List<Integer> batchCartons, BigDecimal cartonVolumeM3,
-                             BigDecimal volumeM3, boolean estimable, String missingReason, BigDecimal budgetShare,
-                             BigDecimal budgetPerCarton,
+                             BigDecimal volumeM3, boolean estimable, String missingReason,
                              @Schema(description = "Pricing round 2 item 4: the distance fee shared by volume, whole "
                                      + "VND per carton, rounded up - what Sales may type as the line's shipping "
                                      + "surcharge; null when the distance fee was not priced")
-                             BigDecimal suggestedSurchargePerCarton,
-                             @Schema(description = "The vehicle budget shared by volume, whole VND per carton, rounded "
-                                     + "up: a staff figure for the profit and loss, never the suggestion")
-                             BigDecimal budgetSurchargePerCarton) {
+                             BigDecimal suggestedSurchargePerCarton) {
     }
 
     @Schema(description = "One line's surcharge as it was sent (VC-2)")
     public record SentSurcharge(String sku, int cartons, BigDecimal surchargePerCarton, BigDecimal lineFee) {
     }
 
-    @Schema(description = "Q3: the shipping budget of an offer (VC-4) - sum over the batches of vehicles x price excl. "
-            + "VAT, plus the contingency in force - with each line's share and suggestion. status NOT_PRICED (with "
-            + "notPricedReason) still answers 200: Sales type the surcharges and may send. routeKind INTRA_PROVINCE, "
-            + "INTER_PROVINCE, PROVINCE_ONLY (no address yet) or UNKNOWN (an address: since 2026-12-02 no carrier "
-            + "pickup point tells whether the route stays within one province). suggestedFee sums the lines that have a suggestion. estimateId null when no quote was named. "
-            + "Staff only, never shown to the customer")
+    @Schema(description = "Q3: the shipping estimate of an offer - each line's cartons per batch and m³, the fee by "
+            + "distance band x m3 (distanceShippingFee) and each line's suggestion. suggestedFee sums the lines that "
+            + "have a suggestion. fingerprint is what a send matches. estimateId null when no quote was named. Staff "
+            + "only, never shown to the customer")
     public record QuoteShippingBudgetResponse(UUID estimateId, UUID quoteId, Instant computedAt, String computedByName,
-                                              UUID originWarehouseId, String deliveryProvinceCode, String routeKind,
-                                              BigDecimal contingencyPercent, String status, String notPricedReason,
-                                              BudgetTotals totals, List<BudgetBatch> batches,
-                                              BigDecimal estimatedCost, BigDecimal budget, List<BudgetLine> lines,
-                                              BigDecimal suggestedFee, BigDecimal suggestedDifference,
-                                              String fingerprint, DistanceShippingFee distanceShippingFee) {
+                                              UUID originWarehouseId, String deliveryProvinceCode, BudgetTotals totals,
+                                              List<BudgetLine> lines, BigDecimal suggestedFee, String fingerprint,
+                                              DistanceShippingFee distanceShippingFee) {
     }
 
     /**
-     * Pricing plan 2026-12-03 section 2 (formula 2.1): the shipping fee by distance band x m3 the quote suggests, beside
-     * the vehicle budget above. Null on an estimate made before the policy existed.
+     * Pricing plan 2026-12-03 section 2 (formula 2.1): the shipping fee by distance band x m3 the quote suggests. Null on
+     * an estimate made before the policy existed.
      *
      * @param status   ROAD, BAND_BY_HAND (priced), or why not: NO_ORIGIN, NO_DESTINATION, UNAVAILABLE (choose a band:
      *                 distanceBandCode), NOTHING_ESTIMABLE, INCOMPLETE (unmeasuredSkus)

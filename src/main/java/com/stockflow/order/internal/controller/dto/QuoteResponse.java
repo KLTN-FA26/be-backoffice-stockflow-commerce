@@ -122,15 +122,14 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
     }
 
     /**
-     * VC-2, VC-4 (HOP-DONG-API §3.3 Q2): the newest budget estimate of the quote beside its fee; staff only, null on the
-     * customer's copy.
+     * VC-2 (HOP-DONG-API §3.3 Q2): the newest shipping estimate of the quote beside its fee; staff only, null on the
+     * customer's copy. The vehicle budget and its difference from the fee went on 2026-12-05 (owner decision).
      *
      * @param matchesOffer whether it was estimated for exactly the offer as it stands - a send needs one that is
-     * @param fee          the SHIPPING_FEE of the offer now (0 for none); {@code difference = fee - budget}
+     * @param suggestedFee what the fee by distance suggests; null when not priced
+     * @param fee          the SHIPPING_FEE of the offer now (0 for none)
      */
-    public record Freight(UUID estimateId, boolean matchesOffer, String status, String notPricedReason,
-                          String routeKind, BigDecimal contingencyPercent, BigDecimal estimatedCost, BigDecimal budget,
-                          BigDecimal suggestedFee, BigDecimal fee, BigDecimal difference, BigDecimal differencePercent,
+    public record Freight(UUID estimateId, boolean matchesOffer, BigDecimal suggestedFee, BigDecimal fee,
                           Instant computedAt, String computedByName) {
     }
 
@@ -154,7 +153,6 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
      * @param batchCartons     VC-10: the cartons per planned delivery batch; null on the customer's copy
      * @param shippingSurchargePerCarton VC-2: the surcharge per carton Sales set; null on the customer's copy, who
      *                         sees one shipping fee line
-     * @param freightBudgetPerCarton VC-11: the budget of one carton as the revision was sent; staff only
      * @param cartonPrice      F3: the price of one carton at the proposed cartons - proposedUnitPrice x unitsPerCarton;
      *                         null when unpriced and on a legacy line
      * @param acceptedCartonPrice F3: acceptedUnitPrice x unitsPerCarton; null until accepted
@@ -166,8 +164,7 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                        BigDecimal acceptedLineTotal, String taxClass, BigDecimal taxRate, BigDecimal proposedTax,
                        BigDecimal acceptedTax, String purchasability, String designName, String previewUrl,
                        String productName, String variantName, List<Integer> batchCartons,
-                       BigDecimal shippingSurchargePerCarton, BigDecimal freightBudgetPerCarton,
-                       BigDecimal cartonPrice, BigDecimal acceptedCartonPrice,
+                       BigDecimal shippingSurchargePerCarton, BigDecimal cartonPrice, BigDecimal acceptedCartonPrice,
                        BigDecimal cartonSurchargePerCarton, String cartonSurchargeReason) {
     }
 

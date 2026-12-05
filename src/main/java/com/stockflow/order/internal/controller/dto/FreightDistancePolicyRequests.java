@@ -60,17 +60,4 @@ public final class FreightDistancePolicyRequests {
             String bandCode,
             @NotEmpty @Size(max = 50) List<@NotNull Batch> batches) {
     }
-
-    @Schema(name = "FreightOriginRequest", description = "Where a warehouse's trucks leave from, set once: a Goong "
-            + "suggestion picked or the map pin dragged")
-    public record Origin(
-            @Schema(description = "Null: only a warehouse with no point can be set (409 FREIGHT_ORIGIN_LOCKED "
-                    + "otherwise)", nullable = true)
-            Long version,
-            @Schema(nullable = true) @Size(max = 500) String address,
-            @NotNull BigDecimal latitude,
-            @NotNull BigDecimal longitude,
-            @Schema(description = "GOONG (a Goong suggestion picked) or PIN (the map pin dragged)") @NotNull
-            String geoSource) {
-    }
 }

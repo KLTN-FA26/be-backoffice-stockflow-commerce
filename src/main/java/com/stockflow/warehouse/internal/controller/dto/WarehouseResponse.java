@@ -9,7 +9,13 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Schema(name = "Warehouse")
-public record WarehouseResponse(UUID id, String prefix, String name, String address, String returnAddress,
+public record WarehouseResponse(UUID id, String prefix, String name, String address,
+                                @Schema(description = "The address's point (set once with it); null until the "
+                                        + "address of a warehouse registered before is set", nullable = true)
+                                BigDecimal latitude,
+                                @Schema(nullable = true) BigDecimal longitude,
+                                @Schema(description = "GOONG or PIN", nullable = true) String geoSource,
+                                String returnAddress,
                                 MapUnit mapUnit, BigDecimal mapWidth, BigDecimal mapHeight,
                                 WarehouseStatus status,
                                 @Schema(description = "Share of the bins' volume the capacity board counts, (0, 1]: "

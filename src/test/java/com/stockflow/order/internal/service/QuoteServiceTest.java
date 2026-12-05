@@ -792,11 +792,9 @@ class QuoteServiceTest {
     }
 
     @Test
-    void sendingKeepsThePlanAndTheAddressInTheOfferAsSentAndRecordsTheShippingBudget() throws Exception {
+    void sendingKeepsThePlanAndTheAddressInTheOfferAsSentAndRecordsTheShippingEstimate() throws Exception {
         Quote draft = stored(QuoteStatus.DRAFT, planned(3, "79", "Thành phố Hồ Chí Minh"));
         ArgumentCaptor<String> offer = ArgumentCaptor.forClass(String.class);
-        when(shippingSnapshots.recordAtSend(any(), org.mockito.ArgumentMatchers.anyInt(), any(), any(), any(), any(),
-                any())).thenReturn(Map.of(SKU, new BigDecimal("7333.3333")));
 
         service.send(sales, draft.id(), 7);
 
@@ -814,23 +812,21 @@ class QuoteServiceTest {
         // VC-14: in the send's own transaction, as the Sales account that sent it, with the offer's shipping.
         QuoteShippingSnapshots.SentLine line = new QuoteShippingSnapshots.SentLine(SKU, 20, List.of(7, 7, 6),
                 BigDecimal.ZERO);
-        verify(shippingSnapshots).requireBudgetMatches(draft.id(), "QT-1", 3, new QuoteShippingSnapshots.SentFreight(
+        verify(shippingSnapshots).requireEstimateMatches(draft.id(), "QT-1", 3, new QuoteShippingSnapshots.SentFreight(
                 QuoteFreightFixtures.WAREHOUSE_ID, "addr:79|26734|12 le loi|||", List.of(line),
                 BigDecimal.ZERO));
         verify(shippingSnapshots).recordAtSend(draft.id(), 1, 3, List.of(line), sales.userId(), NOW,
                 new QuoteShippingSnapshots.SentFreight(QuoteFreightFixtures.WAREHOUSE_ID,
                         "addr:79|26734|12 le loi|||", List.of(line), BigDecimal.ZERO));
-        // VC-11: each line keeps the budget of one carton it was sent with.
-        assertThat(draft.offer().lines().getFirst().freightBudgetPerCarton()).isEqualByComparingTo("7333.3333");
     }
 
     @Test
-    @org.junit.jupiter.api.DisplayName("VC-14: a send with no budget estimated for exactly its offer is refused and "
-            + "nothing is written (the snapshot is no longer optional)")
-    void aSendWithoutAMatchingBudgetIsRefused() {
+    @org.junit.jupiter.api.DisplayName("VC-14: a send with no shipping fee estimated for exactly its offer is refused "
+            + "and nothing is written (the snapshot is no longer optional)")
+    void aSendWithoutAMatchingEstimateIsRefused() {
         Quote draft = stored(QuoteStatus.DRAFT, planned(null, null, null));
         org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE))
-                .when(shippingSnapshots).requireBudgetMatches(any(), any(), any(), any());
+                .when(shippingSnapshots).requireEstimateMatches(any(), any(), any(), any());
 
         assertThatThrownBy(() -> service.send(sales, draft.id(), 7)).extracting(QuoteServiceTest::code)
                 .isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
@@ -874,7 +870,6 @@ class QuoteServiceTest {
         assertThat(mine.lines()).allSatisfy(line -> {
             assertThat(line.batchCartons()).isNull();
             assertThat(line.shippingSurchargePerCarton()).isNull();
-            assertThat(line.freightBudgetPerCarton()).isNull();
         });
         Quotes.QuoteView staff = service.get(sales, revising.id());
         assertThat(staff.plannedDeliveryBatches()).as("Sales reads the draft").isEqualTo(5);

@@ -53,7 +53,7 @@ class QuotePriceApprovalIntegrationTest {
     private static final int PER_CARTON = 10;
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired StandardPriceService standardPrices;
     @Autowired CustomerPriceService customerPrices;
@@ -204,6 +204,35 @@ class QuotePriceApprovalIntegrationTest {
         assertThat(reviewOutcome(waiting.id())).isEqualTo("WITHDRAWN");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote_price_review WHERE quote_id = ? "
                 + "AND outcome = 'PENDING'", Integer.class, waiting.id())).isZero();
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("review of PR #647 (never block): a quote waiting for its price approval when the "
+            + "vehicle budget went holds only that BUDGET estimate - the Sales Manager approves it and it goes out "
+            + "with no estimate asked; withdrawn and sent again unchanged, it waits again, then goes out")
+    void aQuoteWaitingWithAVehicleBudgetEstimateIsStillApprovedAndSent() {
+        Quotes.QuoteView waiting = sent(drafted(850));
+        assertThat(waiting.priceReviewPending()).isTrue();
+        com.stockflow.support.LegacyBudgetEstimates.rewrite(jdbc, tx, waiting.id(), false);
+        assertThat(quotes.get(sales, waiting.id()).freight().matchesOffer()).as("its estimate is of the offer")
+                .isTrue();
+
+        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), null);
+
+        assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(jdbc.queryForObject("SELECT method || ' ' || (shipping_fee IS NOT NULL) || ' ' "
+                + "|| (freight_status IS NULL) || ' ' || (line_budgets::text LIKE '%budgetPerCarton%') "
+                + "FROM ordering.quote_shipping_estimate WHERE quote_id = ? AND kind = 'SENT'", String.class,
+                waiting.id())).as("a DISTANCE copy, the fee sent, nothing of the vehicle budget")
+                .isEqualTo("DISTANCE true true false");
+
+        Quotes.QuoteView again = sent(drafted(800));
+        com.stockflow.support.LegacyBudgetEstimates.rewrite(jdbc, tx, again.id(), true);
+        Quotes.QuoteView withdrawn = quotes.withdrawPriceReview(sales, again.id(), again.version());
+        Quotes.QuoteView resubmitted = quotes.send(sales, withdrawn.id(), withdrawn.version());
+        assertThat(resubmitted.priceReviewPending()).as("sent unchanged: no estimate asked, it waits again").isTrue();
+        assertThat(quotes.approvePrice(manager, resubmitted.id(), resubmitted.version(), null).status())
+                .isEqualTo(QuoteStatus.SENT);
     }
 
     @Test

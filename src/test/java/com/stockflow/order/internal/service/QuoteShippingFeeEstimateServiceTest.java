@@ -12,11 +12,9 @@ import com.stockflow.identity.api.IdentityService;
 import com.stockflow.inventory.api.UomConversion;
 import com.stockflow.inventory.api.UomConversionService;
 import com.stockflow.common.domain.GeoPoint;
-import com.stockflow.order.api.FreightBudgetSettings;
 import com.stockflow.order.internal.domain.QuoteDeliveryAddress;
 import com.stockflow.order.internal.entity.QuoteShippingEstimateJpaEntity;
 import com.stockflow.order.internal.repository.QuoteShippingEstimateJpaRepository;
-import com.stockflow.order.spi.QuoteFreightPricing;
 import com.stockflow.order.spi.QuoteShippingEstimator;
 import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.warehouse.api.WarehouseService;
@@ -50,10 +48,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Q3, the shipping budget of an offer (HOP-DONG-API §1.3 - §1.5, §3.3): batches split and checked, identical batches
- * priced once, the budget and the suggestion by volume, NOT_PRICED answered and stored, nothing held while pricing.
+ * Q3, the shipping fee estimate of an offer (HOP-DONG-API §1.3 - §1.5, §3.3; since 2026-12-05 by distance band x m3
+ * only, no vehicle budget): batches split and checked, the lines measured, the fee by distance and its suggestion per
+ * carton by volume, stored as the quote's DISTANCE row with the fingerprint the send matches, nothing held while the
+ * distance is asked.
  */
-class QuoteShippingBudgetServiceTest {
+class QuoteShippingFeeEstimateServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-12-01T03:00:00Z");
     private static final UUID WAREHOUSE = UUID.randomUUID();
@@ -66,7 +66,6 @@ class QuoteShippingBudgetServiceTest {
     private final CustomerOwnership ownership = mock(CustomerOwnership.class);
     private final CustomerService customers = mock(CustomerService.class);
     private final WarehouseService warehouses = mock(WarehouseService.class);
-    private final FreightBudgetSettings settings = mock(FreightBudgetSettings.class);
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final QuoteShippingEstimateService estimates = new QuoteShippingEstimateService(repository, units,
             customerSkus, mock(QuoteShippingEstimator.class), identities, ownership, json,
@@ -78,32 +77,7 @@ class QuoteShippingBudgetServiceTest {
     private final CurrentUser sales = new CurrentUser(UUID.randomUUID(), "sales", Set.of(Role.SALES_STAFF), Set.of(),
             DataScope.ALL, Set.of(), Set.of());
     private final List<QuoteShippingEstimateJpaEntity> saved = new ArrayList<>();
-    /** The batches the pricing was asked for, and whether a transaction was open while it ran. */
-    private final List<List<QuoteFreightPricing.Batch>> asked = new ArrayList<>();
-    private final AtomicBoolean transactionWhilePricing = new AtomicBoolean();
-    /** The routes the pricing was asked for. */
-    private final List<QuoteFreightPricing.Route> routes = new ArrayList<>();
-    private QuoteFreightPricing.NotPriced notPriced;
-
-    /** Every batch priced at one 5-tonne truck at 1 500 000 excl. VAT (VC-4, the worked example of §1.13). */
-    private final QuoteFreightPricing pricing = (route, batches) -> {
-        transactionWhilePricing.set(TransactionSynchronizationManager.isActualTransactionActive());
-        asked.add(batches);
-        routes.add(route);
-        List<QuoteFreightPricing.BatchPrice> prices = new ArrayList<>();
-        for (QuoteFreightPricing.Batch batch : batches) {
-            prices.add(notPriced != null ? new QuoteFreightPricing.BatchPrice(batch.batchNo(), List.of(), null, null,
-                    null, null, null, null, null, null, null, null, null, notPriced)
-                    : new QuoteFreightPricing.BatchPrice(batch.batchNo(), List.of(), new QuoteFreightPricing.Chosen(
-                    UUID.randomUUID(), "TRUCK_5T", "5 tan", 1, 70), QuoteFreightPricing.PriceSource.AHAMOVE_ESTIMATE,
-                    null, "AHAMOVE", "PRODUCTION", null, "SGN-5T", new BigDecimal("1620000"),
-                    new BigDecimal("120000"), new BigDecimal("1500000.0000"), new BigDecimal("1500000.0000"), null));
-        }
-        return new QuoteFreightPricing.Answer(route.dropOff() == null ? "PROVINCE_ONLY" : "INTRA_PROVINCE", "79",
-                NOW, prices);
-    };
-
-    private final QuoteShippingBudgetService service = new QuoteShippingBudgetService(estimates, pricing, settings,
+    private final QuoteShippingFeeEstimateService service = new QuoteShippingFeeEstimateService(estimates,
             customers, warehouses, ownership, Clock.fixed(NOW, ZoneOffset.UTC));
 
     @BeforeEach
@@ -133,7 +107,6 @@ class QuoteShippingBudgetServiceTest {
             saved.add(call.getArgument(0));
             return call.getArgument(0);
         });
-        when(settings.current()).thenReturn(new FreightBudgetSettings.Current(new BigDecimal("10.00"), 0));
         when(warehouses.findWarehouse(WAREHOUSE)).thenReturn(Optional.of(new WarehouseView(WAREHOUSE, "HCM", "Kho HCM",
                 "1 Kho", true)));
         when(customers.listAddresses(customerId, null, true)).thenReturn(List.of(new CustomerAddressSummary(addressId,
@@ -146,131 +119,51 @@ class QuoteShippingBudgetServiceTest {
                 new BigDecimal(w), new BigDecimal(h), true, 0);
     }
 
-    private QuoteShippingBudgetService.Request request(int batches, QuoteShippingBudgetService.RequestLine... lines) {
-        return new QuoteShippingBudgetService.Request(quoteId, null, WAREHOUSE, addressId, null, batches,
+    private QuoteShippingFeeEstimateService.Request request(int batches, QuoteShippingFeeEstimateService.RequestLine... lines) {
+        return new QuoteShippingFeeEstimateService.Request(quoteId, null, WAREHOUSE, addressId, null, batches,
                 List.of(lines));
     }
 
-    @Test
-    @DisplayName("§1.13 through the service: two different batches priced, B = 3 300 000, s_A 7 334, s_B 11 000, "
-            + "stored as the quote's BUDGET row with nothing held while pricing")
-    void theWorkedExample() {
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(2,
-                new QuoteShippingBudgetService.RequestLine("A", 300, null),
-                new QuoteShippingBudgetService.RequestLine("B", 100, List.of(60, 40))));
 
-        assertThat(asked).singleElement().satisfies(b -> assertThat(b).hasSize(2));
-        assertThat(transactionWhilePricing).isFalse();
-        assertThat(budget.status()).isEqualTo("PRICED");
-        assertThat(budget.routeKind()).isEqualTo("INTRA_PROVINCE");
-        assertThat(budget.contingencyPercent()).isEqualByComparingTo("10");
-        assertThat(budget.estimatedCost()).isEqualByComparingTo("3000000");
-        assertThat(budget.budget()).isEqualByComparingTo("3300000");
-        assertThat(budget.lines()).extracting(QuoteShippingEstimateService.LineBudget::budgetSurchargePerCarton)
+    @Test
+    @DisplayName("stored as the quote's ON_DEMAND DISTANCE row: the lines measured and split, the fingerprint the send "
+            + "matches, no vehicle budget; with no distance policy wired, no fee and no suggestion")
+    void storedAsADistanceRow() {
+        QuoteShippingEstimateService.FeeEstimate budget = service.estimate(sales, request(2,
+                new QuoteShippingFeeEstimateService.RequestLine("A", 300, null),
+                new QuoteShippingFeeEstimateService.RequestLine("B", 100, List.of(60, 40))));
+
+        assertThat(budget.lines().getFirst().batchCartons()).as("even split").containsExactly(150, 150);
+        assertThat(budget.lines()).extracting(QuoteShippingEstimateService.LineBudget::cartonVolumeM3)
                 .usingElementComparator(BigDecimal::compareTo)
-                .containsExactly(new BigDecimal("7334"), new BigDecimal("11000"));
-        // Pricing round 2 item 4: the suggestion is the distance fee shared out; with no distance policy, none.
+                .containsExactly(new BigDecimal("0.08"), new BigDecimal("0.12"));
         assertThat(budget.lines()).extracting(QuoteShippingEstimateService.LineBudget::suggestedSurchargePerCarton)
                 .containsOnlyNulls();
-        assertThat(budget.lines().getFirst().batchCartons()).as("even split").containsExactly(150, 150);
         assertThat(budget.suggestedFee()).isNull();
-        assertThat(budget.batches()).extracting(QuoteShippingEstimateService.BudgetBatch::cartons)
-                .containsExactly(210, 190);
-        assertThat(budget.batches().getFirst().carrierEnvironment()).isEqualTo("PRODUCTION");
+        assertThat(budget.distanceFreight()).isNull();
         assertThat(budget.fingerprint()).isEqualTo(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE,
                 "addr:79|26734|12 le loi|||", 2, List.of(new QuoteShippingSnapshots.SentLine("A", 300, List.of(150, 150), null),
                         new QuoteShippingSnapshots.SentLine("B", 100, List.of(60, 40), null))));
         QuoteShippingEstimateJpaEntity row = saved.getFirst();
         assertThat(budget.estimateId()).isEqualTo(row.getId());
-        assertThat(row.getMethod()).isEqualTo("BUDGET");
+        assertThat(row.getMethod()).isEqualTo("DISTANCE");
         assertThat(row.getKind()).isEqualTo("ON_DEMAND");
         assertThat(row.getRevision()).isEqualTo(2);
         assertThat(row.getLinesFingerprint()).isEqualTo(budget.fingerprint());
-        assertThat(row.getBudget()).isEqualByComparingTo("3300000");
         assertThat(row.getOriginWarehouseId()).isEqualTo(WAREHOUSE);
+        assertThat(row.getShippingFee()).as("only a SENT row keeps the fee sent").isNull();
+        assertThat(row.getLineBudgets().get(0).has("budgetPerCarton")).as("no vehicle budget").isFalse();
         verify(ownership).requireMayActFor(sales, customerId);
     }
 
     @Test
-    @DisplayName("identical batches are planned and priced once, each batch costed")
-    void identicalBatchesPricedOnce() {
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(3,
-                new QuoteShippingBudgetService.RequestLine("A", 30, null)));
-
-        assertThat(asked).singleElement().satisfies(b -> assertThat(b).hasSize(1));
-        assertThat(budget.batches()).hasSize(3).allSatisfy(b -> {
-            assertThat(b.status()).isEqualTo("PRICED");
-            assertThat(b.costExclVat()).isEqualByComparingTo("1500000");
-        });
-        assertThat(budget.estimatedCost()).isEqualByComparingTo("4500000");
-    }
-
-    @Test
-    @DisplayName("a batch not priced makes the estimate NOT_PRICED with its reason - answered and stored, never refused")
-    void notPricedIsStored() {
-        notPriced = QuoteFreightPricing.NotPriced.TIMED_OUT;
-
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
-                new QuoteShippingBudgetService.RequestLine("A", 30, null)));
-
-        assertThat(budget.status()).isEqualTo("NOT_PRICED");
-        assertThat(budget.notPricedReason()).isEqualTo("TIMED_OUT");
-        assertThat(budget.budget()).isNull();
-        assertThat(budget.lines().getFirst().suggestedSurchargePerCarton()).isNull();
-        assertThat(budget.lines().getFirst().budgetSurchargePerCarton()).isNull();
-        assertThat(saved.getFirst().getStatus()).isEqualTo("NOT_PRICED");
-        assertThat(saved.getFirst().getBudget()).isNull();
-    }
-
-    @Test
-    @DisplayName("nothing measurable: NOT_PRICED / NOTHING_ESTIMABLE, the line named with its reason; a batch above "
-            + "3000 cartons is not planned (TOO_MANY_CARTONS)")
-    void nothingEstimableAndTooMany() {
-        QuoteShippingEstimateService.Budget none = service.estimate(sales, request(1,
-                new QuoteShippingBudgetService.RequestLine("GHOST", 5, null)));
-        assertThat(none.notPricedReason()).isEqualTo("NOTHING_ESTIMABLE");
+    @DisplayName("a line that cannot be measured is named with its reason, never refused")
+    void anUnknownSkuIsNamed() {
+        QuoteShippingEstimateService.FeeEstimate none = service.estimate(sales, request(1,
+                new QuoteShippingFeeEstimateService.RequestLine("GHOST", 5, null)));
+        assertThat(none.lines().getFirst().estimable()).isFalse();
         assertThat(none.lines().getFirst().missingReason()).isEqualTo("UNKNOWN_SKU");
-
-        QuoteShippingEstimateService.Budget many = service.estimate(sales, request(1,
-                new QuoteShippingBudgetService.RequestLine("A", 3001, null)));
-        assertThat(many.status()).isEqualTo("NOT_PRICED");
-        assertThat(many.notPricedReason()).isEqualTo("TOO_MANY_CARTONS");
-    }
-
-    @Test
-    @DisplayName("review fix 2026-12-01 (§1.4): a batch holding only cartons that cannot be measured is NOT_PRICED / "
-            + "NOTHING_ESTIMABLE - its truck is unknown, not free - so the quote has no budget")
-    void aBatchOfUnmeasurableCartonsIsNotPriced() {
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(2,
-                new QuoteShippingBudgetService.RequestLine("A", 10, List.of(10, 0)),
-                new QuoteShippingBudgetService.RequestLine("GHOST", 5, List.of(0, 5))));
-
-        assertThat(budget.batches().get(0).status()).isEqualTo("PRICED");
-        assertThat(budget.batches().get(1).status()).isEqualTo("NOT_PRICED");
-        assertThat(budget.batches().get(1).notPricedReason()).isEqualTo("NOTHING_ESTIMABLE");
-        assertThat(budget.batches().get(1).costExclVat()).isNull();
-        assertThat(budget.status()).isEqualTo("NOT_PRICED");
-        assertThat(budget.notPricedReason()).isEqualTo("NOTHING_ESTIMABLE");
-        assertThat(budget.budget()).isNull();
-        assertThat(saved.getFirst().getBudget()).isNull();
-    }
-
-    @Test
-    @DisplayName("review fix 2026-12-01 (§1.5): a line that cannot be measured beside measured ones leaves the "
-            + "suggestion of the others standing")
-    void anUnmeasurableLineKeepsTheSuggestion() {
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
-                new QuoteShippingBudgetService.RequestLine("A", 30, null),
-                new QuoteShippingBudgetService.RequestLine("GHOST", 5, null)));
-
-        assertThat(budget.status()).isEqualTo("PRICED");
-        assertThat(budget.budget()).isEqualByComparingTo("1650000");
-        assertThat(budget.lines().get(0).budgetSurchargePerCarton()).as("1 650 000 / 30")
-                .isEqualByComparingTo("55000");
-        assertThat(budget.lines().get(1).budgetSurchargePerCarton()).isNull();
-        // Pricing round 2 item 4: the suggested fee follows the distance fee; no distance policy, no suggestion.
-        assertThat(budget.suggestedFee()).isNull();
-        assertThat(budget.suggestedDifference()).isNull();
+        assertThat(saved).hasSize(1);
     }
 
     @Test
@@ -279,25 +172,24 @@ class QuoteShippingBudgetServiceTest {
     void aSavedQuoteIsPricedFromItsSnapshot() {
         when(repository.deliveryOf(quoteId)).thenReturn(Optional.of(delivery("  99  OLD   Street ")));
 
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
-                new QuoteShippingBudgetService.RequestLine("A", 30, null)));
+        QuoteShippingEstimateService.FeeEstimate budget = service.estimate(sales, request(1,
+                new QuoteShippingFeeEstimateService.RequestLine("A", 30, null)));
 
-        assertThat(routes).singleElement().satisfies(route ->
-                assertThat(route.dropOff().addressLine()).startsWith("99  OLD   Street").doesNotContain("Le Loi"));
         assertThat(budget.fingerprint()).isEqualTo(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE,
                 "addr:79|26734|99 old street|||", 1, List.of(new QuoteShippingSnapshots.SentLine("A", 30,
                         List.of(30), null))));
 
         // Another book entry named is one Sales are about to choose: read from the book.
-        routes.clear();
         UUID other = UUID.randomUUID();
         when(customers.listAddresses(customerId, null, true)).thenReturn(List.of(new CustomerAddressSummary(other,
                 customerId, "SHIPPING", "Tran B", "0907654321", "5 Hai Ba Trung", null, "26734", "Ben Nghe", "79",
                 "Ho Chi Minh", "VN", null, false, 0)));
-        service.estimate(sales, new QuoteShippingBudgetService.Request(quoteId, null, WAREHOUSE, other, null, 1,
-                List.of(new QuoteShippingBudgetService.RequestLine("A", 30, null))));
-        assertThat(routes).singleElement().satisfies(route ->
-                assertThat(route.dropOff().addressLine()).startsWith("5 Hai Ba Trung"));
+        QuoteShippingEstimateService.FeeEstimate chosen = service.estimate(sales,
+                new QuoteShippingFeeEstimateService.Request(quoteId, null, WAREHOUSE, other, null, 1,
+                        List.of(new QuoteShippingFeeEstimateService.RequestLine("A", 30, null))));
+        assertThat(chosen.fingerprint()).isEqualTo(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE,
+                "addr:79|26734|5 hai ba trung|||", 1, List.of(new QuoteShippingSnapshots.SentLine("A", 30,
+                        List.of(30), null))));
     }
 
     @Test
@@ -345,33 +237,32 @@ class QuoteShippingBudgetServiceTest {
 
     @Test
     @DisplayName("refused: a split that does not add up, no address and no province, an address that is not the "
-            + "customer's (404) or not a shipping one")
+            + "customer's (404)")
     void refusals() {
         BusinessException split = catchThrowableOfType(BusinessException.class, () -> service.estimate(sales,
-                request(2, new QuoteShippingBudgetService.RequestLine("A", 30, List.of(10, 10)))));
+                request(2, new QuoteShippingFeeEstimateService.RequestLine("A", 30, List.of(10, 10)))));
         assertThat(split.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(split.fieldErrors().getFirst().field()).isEqualTo("lines[0].batchCartons");
 
         BusinessException nowhere = catchThrowableOfType(BusinessException.class, () -> service.estimate(sales,
-                new QuoteShippingBudgetService.Request(quoteId, null, WAREHOUSE, null, null, 1,
-                        List.of(new QuoteShippingBudgetService.RequestLine("A", 3, null)))));
+                new QuoteShippingFeeEstimateService.Request(quoteId, null, WAREHOUSE, null, null, 1,
+                        List.of(new QuoteShippingFeeEstimateService.RequestLine("A", 3, null)))));
         assertThat(nowhere.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
 
         BusinessException foreign = catchThrowableOfType(BusinessException.class, () -> service.estimate(sales,
-                new QuoteShippingBudgetService.Request(quoteId, null, WAREHOUSE, UUID.randomUUID(), null, 1,
-                        List.of(new QuoteShippingBudgetService.RequestLine("A", 3, null)))));
+                new QuoteShippingFeeEstimateService.Request(quoteId, null, WAREHOUSE, UUID.randomUUID(), null, 1,
+                        List.of(new QuoteShippingFeeEstimateService.RequestLine("A", 3, null)))));
         assertThat(foreign.errorCode()).isEqualTo(ErrorCode.ADDRESS_NOT_FOUND);
-        assertThat(asked).isEmpty();
         assertThat(saved).isEmpty();
     }
 
     @Test
-    @DisplayName("a draft not saved yet may be priced by province alone; nothing is stored without a quote")
+    @DisplayName("a draft not saved yet may be estimated by province alone; nothing is stored without a quote")
     void byProvinceWithoutAQuote() {
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, new QuoteShippingBudgetService.Request(
-                null, null, WAREHOUSE, null, "79", 1, List.of(new QuoteShippingBudgetService.RequestLine("A", 3,
-                null))));
-        assertThat(budget.routeKind()).isEqualTo("PROVINCE_ONLY");
+        QuoteShippingEstimateService.FeeEstimate budget = service.estimate(sales,
+                new QuoteShippingFeeEstimateService.Request(null, null, WAREHOUSE, null, "79", 1,
+                        List.of(new QuoteShippingFeeEstimateService.RequestLine("A", 3, null))));
+        assertThat(budget.deliveryProvinceCode()).isEqualTo("79");
         assertThat(budget.estimateId()).isNull();
         assertThat(saved).isEmpty();
         assertThat(budget.fingerprint()).isEqualTo(QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE,
@@ -404,13 +295,14 @@ class QuoteShippingBudgetServiceTest {
             + "NO_DESTINATION kept on the row under the version read, Goong never asked")
     void noDestinationNoFee() {
         distancePolicy();
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
-                new QuoteShippingBudgetService.RequestLine("A", 10, null)));
+        QuoteShippingEstimateService.FeeEstimate budget = service.estimate(sales, request(1,
+                new QuoteShippingFeeEstimateService.RequestLine("A", 10, null)));
 
         assertThat(budget.distanceFreight().status()).isEqualTo("NO_DESTINATION");
         assertThat(budget.distanceFreight().fee()).isNull();
         assertThat(budget.distanceFreight().batches()).isEmpty();
         QuoteShippingEstimateJpaEntity row = saved.getFirst();
+        assertThat(row.getMethod()).isEqualTo("DISTANCE");
         assertThat(row.getFreightPolicyId()).isEqualTo(policyId);
         assertThat(row.getFreightPolicyVersion()).isEqualTo(1);
         assertThat(row.getFreightStatus()).isEqualTo("NO_DESTINATION");
@@ -423,10 +315,10 @@ class QuoteShippingBudgetServiceTest {
             + "batch rounded up on its own; the fee is shared per carton by volume as a suggestion")
     void bandChosenByHand() {
         distancePolicy();
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, new QuoteShippingBudgetService.Request(
+        QuoteShippingEstimateService.FeeEstimate budget = service.estimate(sales, new QuoteShippingFeeEstimateService.Request(
                 quoteId, null, WAREHOUSE, addressId, null, 2, List.of(
-                new QuoteShippingBudgetService.RequestLine("A", 300, null),
-                new QuoteShippingBudgetService.RequestLine("B", 100, List.of(60, 40))), "B"));
+                new QuoteShippingFeeEstimateService.RequestLine("A", 300, null),
+                new QuoteShippingFeeEstimateService.RequestLine("B", 100, List.of(60, 40))), "B"));
 
         // batch 1: 150 x 0.08 + 60 x 0.12 = 19.2 m3; batch 2: 150 x 0.08 + 40 x 0.12 = 16.8 m3.
         com.stockflow.order.internal.domain.FreightDistancePricing.Estimate expected =
@@ -459,12 +351,17 @@ class QuoteShippingBudgetServiceTest {
                 customerId, "SHIPPING", "Nguyen Van A", "0901234567", "12 Le Loi", null, "26734", "Ben Nghe", "79",
                 "Ho Chi Minh", "VN", null, false, 0, new GeoPoint(new BigDecimal("10.77"), new BigDecimal("106.70"),
                 GeoPoint.Source.GOONG))));
-        when(distances.roadDistance(any(), any())).thenReturn(new FreightDistanceService.Distance(
-                FreightDistanceService.Status.ROAD, new BigDecimal("25.0"), 25000));
+        AtomicBoolean transactionWhileAsking = new AtomicBoolean();
+        when(distances.roadDistance(any(), any())).thenAnswer(call -> {
+            transactionWhileAsking.set(TransactionSynchronizationManager.isActualTransactionActive());
+            return new FreightDistanceService.Distance(FreightDistanceService.Status.ROAD, new BigDecimal("25.0"),
+                    25000);
+        });
 
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
-                new QuoteShippingBudgetService.RequestLine("A", 10, null)));
+        QuoteShippingEstimateService.FeeEstimate budget = service.estimate(sales, request(1,
+                new QuoteShippingFeeEstimateService.RequestLine("A", 10, null)));
 
+        assertThat(transactionWhileAsking).as("nothing held while Goong answers").isFalse();
         // 10 x 0.08 = 0.8 m3, band C: 80 000 + 180 000 x 0.8 + 4 000 x (25 - 20) = 244 000.
         assertThat(budget.distanceFreight().status()).isEqualTo("ROAD");
         assertThat(budget.distanceFreight().km()).isEqualByComparingTo("25.0");
@@ -499,9 +396,9 @@ class QuoteShippingBudgetServiceTest {
         when(distances.roadDistance(any(), any())).thenReturn(new FreightDistanceService.Distance(
                 FreightDistanceService.Status.ROAD, new BigDecimal("25.0"), 25000));
 
-        QuoteShippingEstimateService.Budget budget = service.estimate(sales, request(1,
-                new QuoteShippingBudgetService.RequestLine("A", 10, null),
-                new QuoteShippingBudgetService.RequestLine("GHOST", 5, null)));
+        QuoteShippingEstimateService.FeeEstimate budget = service.estimate(sales, request(1,
+                new QuoteShippingFeeEstimateService.RequestLine("A", 10, null),
+                new QuoteShippingFeeEstimateService.RequestLine("GHOST", 5, null)));
 
         assertThat(budget.distanceFreight().status()).isEqualTo("INCOMPLETE");
         assertThat(budget.distanceFreight().fee()).isNull();
@@ -521,14 +418,14 @@ class QuoteShippingBudgetServiceTest {
                 FreightDistanceService.Status.ROAD, new BigDecimal("25.0"), 25000));
 
         BusinessException refused = catchThrowableOfType(BusinessException.class, () -> service.estimate(sales,
-                new QuoteShippingBudgetService.Request(quoteId, null, WAREHOUSE, addressId, null, 1, List.of(
-                        new QuoteShippingBudgetService.RequestLine("A", 10, null)), "A")));
+                new QuoteShippingFeeEstimateService.Request(quoteId, null, WAREHOUSE, addressId, null, 1, List.of(
+                        new QuoteShippingFeeEstimateService.RequestLine("A", 10, null)), "A")));
         assertThat(refused).isNotNull();
         assertThat(refused.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(saved).isEmpty();
 
         when(distances.originKey(WAREHOUSE)).thenReturn("10.753000,106.729000");
-        service.estimate(sales, request(1, new QuoteShippingBudgetService.RequestLine("A", 10, null)));
+        service.estimate(sales, request(1, new QuoteShippingFeeEstimateService.RequestLine("A", 10, null)));
         assertThat(saved.getFirst().getFreightOriginKey()).isEqualTo("10.753000,106.729000");
     }
 }

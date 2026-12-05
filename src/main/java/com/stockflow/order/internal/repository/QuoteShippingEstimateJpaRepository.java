@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -27,7 +28,7 @@ public interface QuoteShippingEstimateJpaRepository extends JpaRepository<QuoteS
     Optional<QuoteShippingEstimateJpaEntity> findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(
             UUID quoteId, String kind, String linesFingerprint);
 
-    /** The quote's newest estimate of this kind and method (VEHICLES or BUDGET). */
+    /** The quote's newest estimate of this kind and method (VEHICLES, DISTANCE, or BUDGET before 2026-12-05). */
     Optional<QuoteShippingEstimateJpaEntity> findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(UUID quoteId,
                                                                                                          String kind,
                                                                                                          String method);
@@ -40,9 +41,16 @@ public interface QuoteShippingEstimateJpaRepository extends JpaRepository<QuoteS
     Optional<QuoteShippingEstimateJpaEntity> findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(
             UUID quoteId, String kind, String method, String linesFingerprint);
 
-    /** The estimates of this kind and method of several quotes, newest first: the freight P&L report's one read. */
-    List<QuoteShippingEstimateJpaEntity> findAllByQuoteIdInAndKindAndMethodOrderByComputedAtDescIdDesc(
-            java.util.Collection<UUID> quoteIds, String kind, String method);
+    /**
+     * As above, of any of these methods: the send matches a DISTANCE row, or a BUDGET row estimated before 2026-12-05
+     * for exactly the offer (a quote waiting for its price approval then, or withdrawn and sent again unchanged).
+     */
+    Optional<QuoteShippingEstimateJpaEntity> findFirstByQuoteIdAndKindAndMethodInAndLinesFingerprintOrderByComputedAtDescIdDesc(
+            UUID quoteId, String kind, Collection<String> methods, String linesFingerprint);
+
+    /** The quote's newest estimate of this kind of any of these methods. */
+    Optional<QuoteShippingEstimateJpaEntity> findFirstByQuoteIdAndKindAndMethodInOrderByComputedAtDescIdDesc(
+            UUID quoteId, String kind, Collection<String> methods);
 
     /** Every estimate of this kind of the quote, newest first. */
     List<QuoteShippingEstimateJpaEntity> findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(UUID quoteId,

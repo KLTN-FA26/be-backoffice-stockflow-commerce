@@ -99,6 +99,14 @@ class WarehouseServiceImpl implements WarehouseService {
     }
 
     @Override
+    public Optional<com.stockflow.common.domain.GeoPoint> addressPoint(UUID warehouseId) {
+        if (warehouseId == null) {
+            return Optional.empty();
+        }
+        return warehouses.findById(warehouseId).map(com.stockflow.warehouse.internal.domain.Warehouse::point);
+    }
+
+    @Override
     public Optional<WarehouseView> findWarehouse(UUID warehouseId) {
         if (warehouseId == null) {
             return Optional.empty();

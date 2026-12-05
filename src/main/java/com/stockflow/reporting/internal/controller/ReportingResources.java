@@ -11,12 +11,6 @@ final class ReportingResources {
     static final String STOCK_SUMMARY = "reporting-stock-summary";
 
     /**
-     * The freight P&L (VC-15; owner decision 2026-12-04): the period report here and one order's freight margin in the
-     * order module ({@code OrderResources.FREIGHT_PNL}); seeded by V20270204000130.
-     */
-    static final String FREIGHT_PNL = "reporting-freight-pnl";
-
-    /**
      * The accountant's finance screens (owner decision 2026-12-05, "Duyệt màn tài chính"): the overview, the rows behind
      * each figure, the vehicles handed over and the contracts signed; seeded by V20270318004100.
      */

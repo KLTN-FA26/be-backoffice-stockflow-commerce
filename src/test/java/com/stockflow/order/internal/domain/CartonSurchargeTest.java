@@ -27,7 +27,7 @@ class CartonSurchargeTest {
 
     private static QuoteLine line(int lineNo, String sku, int cartons, CartonSurcharge surcharge) {
         return QuoteLine.carton(UUID.randomUUID(), lineNo, new Sku(sku), UUID.randomUUID(), 50, cartons, TIERS, null,
-                null, "REDUCED", new BigDecimal("8"), null, null, null).withCartonSurcharge(surcharge);
+                null, "REDUCED", new BigDecimal("8"), null, null).withCartonSurcharge(surcharge);
     }
 
     private static Quote.Offer offer(List<QuoteLine> lines, List<QuoteFee> fees) {

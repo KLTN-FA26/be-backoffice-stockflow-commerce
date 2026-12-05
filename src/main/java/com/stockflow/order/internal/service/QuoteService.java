@@ -100,13 +100,14 @@ import java.util.function.Consumer;
  * goods, fees, VAT, the total with it - are read line by line, each line's VAT rounded to the dong, and the order the
  * quote becomes keeps all of it.</p>
  *
- * <p><b>The shipping fee from the vehicle budget</b> (shipping fee plan 2026-12-01, VC-1 - VC-16): a quote names where
- * its goods go - one of the customer's SHIPPING addresses, snapshotted (VC-7) - the warehouse they are expected to leave
- * from (VC-9), and each line's cartons per delivery batch (VC-10). Sales estimate the budget of those batches
- * ({@link QuoteShippingBudgetService}) and set a surcharge per carton on each line (VC-2); the one SHIPPING_FEE line
- * (STANDARD rate, D31) is the sum of surcharge x cartons, computed here on every save and never typed beside them
- * (VC-1). A quote is sent only with its address, warehouse, surcharges and a budget estimated for exactly its offer;
- * the send keeps that budget (VC-14) and each line's budget per carton, which the order copies at conversion (VC-11).
+ * <p><b>The shipping fee</b> (shipping fee plan 2026-12-01, VC-1 - VC-16; pricing plan 2026-12-03 section 2): a quote
+ * names where its goods go - one of the customer's SHIPPING addresses, snapshotted (VC-7) - the warehouse they are
+ * expected to leave from (VC-9), and each line's cartons per delivery batch (VC-10). Sales estimate the fee by distance
+ * band x m3 of those batches ({@link QuoteShippingFeeEstimateService}) and set a surcharge per carton on each line
+ * (VC-2); the one SHIPPING_FEE line (STANDARD rate, D31) is the sum of surcharge x cartons, computed here on every save
+ * and never typed beside them (VC-1). A quote is sent only with its address, warehouse, surcharges and an estimate made
+ * for exactly its offer; the send keeps that estimate (VC-14). There is no vehicle budget (owner decision
+ * 2026-12-05).
  * The customer accepts the address with the offer (VC-8) and exactly the cartons offered (VC-16); the order is delivered
  * to that address, never to a default one.</p>
  */
@@ -147,9 +148,8 @@ class QuoteService implements Quotes {
     /** 14 BR-25, BR-26: who may work on a customer's quotes, and whose customer it is when one is drawn up. */
     private final CustomerOwnership ownership;
     /**
-     * VC-14, HOP-DONG-API §1.8: the shipping budget kept for each revision sent. Required since the budget: the estimate
-     * used to be advice that never stopped an offer, but each carton's budget now travels to the order and its trucks
-     * (VC-11), so a send that cannot record its snapshot fails.
+     * VC-14, HOP-DONG-API §1.8: the shipping estimate kept for each revision sent. Required: a send that cannot record
+     * its snapshot fails rather than go out without the fee it was priced with.
      */
     private final QuoteShippingSnapshots shippingSnapshots;
     /** VC-9: the origin warehouse must be one in use, and is named on the quote. */
@@ -661,7 +661,7 @@ class QuoteService implements Quotes {
 
     /**
      * SENT → DRAFT (flow audit 2026-12-03 §5, decision Q4): Sales take a sent quote back to change it. Locks the one
-     * quote row (L5) and nothing else; the reason is the history row's, which the customer reads, and the shipping budget
+     * quote row (L5) and nothing else; the reason is the history row's, which the customer reads, and the shipping estimate
      * kept for the sent revision stays (the next send keeps a new one).
      */
     @Override
@@ -764,8 +764,7 @@ class QuoteService implements Quotes {
                     .localized("refusal.quote.conversionAddressRequired", quote.quoteNumber());
         }
         // The order lines are what was accepted: the pieces, the price of one, and the cartons they were ordered in
-        // (14 §4.2 step 7, BR-08), with the budget of one carton as the revision was sent (VC-11). The SKU is the
-        // design (12 §4.5), so no design snapshot travels with the line.
+        // (14 §4.2 step 7, BR-08). The SKU is the design (12 §4.5), so no design snapshot travels with the line.
         List<PlaceOrderCommand.Line> lines = quote.offer().lines().stream()
                 .map(line -> new PlaceOrderCommand.Line(line.sku(), line.acceptedUnits(), line.acceptedUnitPrice(),
                         null, quote.offer().requestedDeliveryDate(), new PlaceOrderCommand.Carton(
@@ -1079,8 +1078,7 @@ class QuoteService implements Quotes {
                     : com.stockflow.order.internal.domain.DeliveryBatchSplit.even(line.cartons(), batches);
             lines.add(QuoteLine.carton(Identifiers.newId(), lineNo++, sku, carton.id(), carton.factor(), line.cartons(),
                     tiers, null, null, taxClass, taxClass == null ? null : rates.get(taxClass), split,
-                    line.shippingSurchargePerCarton(), null)
-                    .withCartonSurcharge(cartonSurcharge(index - 1, line)));
+                    line.shippingSurchargePerCarton()).withCartonSurcharge(cartonSurcharge(index - 1, line)));
         }
         BigDecimal derived = surcharged ? com.stockflow.order.internal.domain.FreightBudgetMath.fee(lines.stream()
                 .map(l -> new com.stockflow.order.internal.domain.FreightBudgetMath.Surcharge(l.quantity(),
@@ -1088,7 +1086,7 @@ class QuoteService implements Quotes {
         List<com.stockflow.order.internal.domain.QuoteFee> fees = fees(draft.fees(), lines, classes, rates, derived);
         // VC-7: the address, snapshotted now from the customer's book; the province is the address's.
         com.stockflow.order.internal.domain.QuoteDeliveryAddress address = draft.deliveryAddressId() == null ? null
-                : QuoteShippingBudgetService.deliveryAddress(customers, customerId, draft.deliveryAddressId());
+                : QuoteShippingFeeEstimateService.deliveryAddress(customers, customerId, draft.deliveryAddressId());
         String provinceCode = draft.deliveryProvinceCode();
         String provinceName = draft.deliveryProvinceName();
         if (address != null) {
@@ -1134,7 +1132,7 @@ class QuoteService implements Quotes {
     /**
      * What a quote's shipping must be to go to the customer (HOP-DONG-API §3.3 Q5), in this order after the offer's own
      * checks: the delivery address (VC-7) and the origin warehouse (VC-9), the warehouse still in use, every line's
-     * surcharge (VC-2), and a budget estimated for exactly this offer (VC-14, §1.8). Read-only: a refusal changes
+     * surcharge (VC-2), and an estimate made for exactly this offer (VC-14, §1.8). Read-only: a refusal changes
      * nothing. The aggregate and {@code tg_quote_send_ready} state the first part again at the transition.
      */
     private void requireFreightReady(Quote quote, Instant now) {
@@ -1142,8 +1140,8 @@ class QuoteService implements Quotes {
         quote.requireDeliveryPlan();
         requireActiveWarehouse(quote.offer().originWarehouseId());
         quote.requireSurcharges();
-        shippingSnapshots.requireBudgetMatches(quote.id(), quote.quoteNumber(), quote.offer().plannedDeliveryBatches(),
-                sentFreight(quote.offer()));
+        shippingSnapshots.requireEstimateMatches(quote.id(), quote.quoteNumber(),
+                quote.offer().plannedDeliveryBatches(), sentFreight(quote.offer()));
     }
 
     /** The offer's shipping as the v3 fingerprint and the SENT snapshot read it. */
@@ -1158,7 +1156,7 @@ class QuoteService implements Quotes {
                                 line.batchCartons(), line.shippingSurchargePerCarton())).toList(), fee);
     }
 
-    /** The v3 fingerprint of the offer: what a budget estimate must have been made for to be sent with it. */
+    /** The v3 fingerprint of the offer: what an estimate must have been made for to be sent with it. */
     private static String offerFingerprint(Quote.Offer offer) {
         QuoteShippingSnapshots.SentFreight freight = sentFreight(offer);
         return QuoteShippingEstimateService.budgetFingerprint(freight.originWarehouseId(), freight.deliveryAddressKey(),
@@ -1794,23 +1792,15 @@ class QuoteService implements Quotes {
     }
 
     /**
-     * VC-14, HOP-DONG-API §1.8: the budget of the revision just sent, kept in the transaction that sent it - as
-     * {@code sentBy} sent it, who follows it with the customer - and each line's budget per carton written on the line,
-     * which the order copies at conversion (VC-11). Refuses the send ({@code QUOTE_SHIPPING_ESTIMATE_STALE}) when no
-     * budget was estimated for exactly this offer: the lines, batches, address and warehouse.
+     * VC-14, HOP-DONG-API §1.8: the shipping estimate of the revision just sent, kept in the transaction that sent it -
+     * as {@code sentBy} sent it, who follows it with the customer. Refuses the send
+     * ({@code QUOTE_SHIPPING_ESTIMATE_STALE}) when nothing was estimated for exactly this offer: the lines, batches,
+     * address and warehouse.
      */
     private void recordShippingSnapshot(Quote quote) {
         QuoteShippingSnapshots.SentFreight freight = sentFreight(quote.offer());
-        Map<String, BigDecimal> perCarton = shippingSnapshots.recordAtSend(quote.id(), quote.revision(),
-                quote.offer().plannedDeliveryBatches(), freight.lines(), quote.sentBy(), quote.sentAt(), freight);
-        Map<UUID, BigDecimal> byLine = new java.util.HashMap<>();
-        quote.offer().lines().forEach(line -> {
-            BigDecimal budget = perCarton.get(line.sku().code());
-            if (budget != null) {
-                byLine.put(line.id(), budget);
-            }
-        });
-        quote.recordFreightBudgets(byLine);
+        shippingSnapshots.recordAtSend(quote.id(), quote.revision(), quote.offer().plannedDeliveryBatches(),
+                freight.lines(), quote.sentBy(), quote.sentAt(), freight);
     }
 
     /** The offer as sent, kept on the SENT history row: what the customer saw at that revision. */
@@ -1930,15 +1920,15 @@ class QuoteService implements Quotes {
         // customer's copy names no account. One read for every name the view shows.
         // 14 BR-10: the latest submission of the prices to the Sales Manager - staff only.
         Optional<QuotePriceReviews.Review> review = forCustomer ? Optional.empty() : priceReviews.latest(quote.id());
-        // VC-2, VC-4: the newest budget estimate beside the fee - staff only.
-        Optional<QuoteShippingSnapshots.LatestBudget> budget = forCustomer ? Optional.empty()
-                : shippingSnapshots.latestBudget(quote.id());
+        // VC-2: the newest shipping estimate beside the fee - staff only.
+        Optional<QuoteShippingSnapshots.LatestEstimate> budget = forCustomer ? Optional.empty()
+                : shippingSnapshots.latestEstimate(quote.id());
         List<UUID> actors = forCustomer ? List.of() : java.util.stream.Stream.concat(
                         rows.stream().map(QuoteSearch.Transition::changedBy),
                         java.util.stream.Stream.of(quote.sentBy(), quote.respondedBy(),
                                 review.map(QuotePriceReviews.Review::submittedBy).orElse(null),
                                 review.map(QuotePriceReviews.Review::decidedBy).orElse(null),
-                                budget.map(QuoteShippingSnapshots.LatestBudget::computedBy).orElse(null)))
+                                budget.map(QuoteShippingSnapshots.LatestEstimate::computedBy).orElse(null)))
                 .filter(Objects::nonNull).distinct().toList();
         Map<UUID, String> names = actors.isEmpty() ? Map.of() : identities.displayNames(actors);
         List<Transition> history = rows.stream()
@@ -1997,9 +1987,8 @@ class QuoteService implements Quotes {
                     line.legacy() ? null : verdicts.get(line.sku().code().strip().toUpperCase(java.util.Locale.ROOT)),
                     design == null ? null : design.name(), design == null ? null : design.previewUrl(),
                     named.productName(), named.variantName(),
-                    // VC-2, VC-10, VC-11: how Sales ship the line is internal - the customer sees one fee line.
+                    // VC-2, VC-10: how Sales ship the line is internal - the customer sees one fee line.
                     forCustomer ? null : line.batchCartons(), forCustomer ? null : line.shippingSurchargePerCarton(),
-                    forCustomer ? null : line.freightBudgetPerCarton(),
                     // Pricing plan section 4: the surcharge per carton and why - the customer reads both.
                     com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
                     com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge())));
@@ -2099,8 +2088,8 @@ class QuoteService implements Quotes {
 
     /**
      * Pricing plan 2026-12-03 section 2 (Q3): the shipping fee by distance the reader is shown - the customer the figure
-     * kept when the offer shown was sent; Sales, on a draft, their newest estimate, else the one kept at the send. Never
-     * the vehicle budget (Q2). Null when there is none, and on a legacy quote.
+     * kept when the offer shown was sent; Sales, on a draft, their newest estimate, else the one kept at the send. Null
+     * when there is none, and on a legacy quote.
      */
     private ShippingFeeDetail shippingFeeDetail(Quote quote, Quote.Offer offer, int revision, boolean forCustomer) {
         if (shippingFeeDetails == null || offer.legacy()) {
@@ -2441,7 +2430,7 @@ class QuoteService implements Quotes {
         }
         try {
             com.stockflow.order.internal.domain.QuoteDeliveryAddress asked =
-                    QuoteShippingBudgetService.deliveryAddress(customers, quote.customerId(), askedKey);
+                    QuoteShippingFeeEstimateService.deliveryAddress(customers, quote.customerId(), askedKey);
             return sameAddress(standing, asked.recipientName(), asked.phone(), asked.line1(), asked.line2(),
                     asked.wardCode(), asked.provinceCode()) ? null
                     : com.stockflow.order.internal.domain.MergeTargets.OTHER_ADDRESS;
@@ -2642,8 +2631,8 @@ class QuoteService implements Quotes {
                 : com.stockflow.order.internal.domain.TaxRates.STANDARD;
         return QuoteLine.carton(built.id(), built.lineNo(), built.sku(), ordered.uomConversionId(),
                 ordered.unitsPerCarton(), built.quantity(), built.tiers(), built.acceptedQuantity(),
-                built.acceptedUnitPrice(), taxClass, rate, built.batchCartons(), built.shippingSurchargePerCarton(),
-                built.freightBudgetPerCarton()).withCartonSurcharge(built.cartonSurcharge());
+                built.acceptedUnitPrice(), taxClass, rate, built.batchCartons(), built.shippingSurchargePerCarton())
+                .withCartonSurcharge(built.cartonSurcharge());
     }
 
     private static BigDecimal surchargePerCarton(QuoteLine line) {
@@ -2704,16 +2693,12 @@ class QuoteService implements Quotes {
                 List.of(), orderNumber, baseNumber);
     }
 
-    /** VC-2: the budget beside the fee of the offer as it stands - the difference shown, never refused. */
-    private static FreightView freightView(QuoteShippingSnapshots.LatestBudget budget, Quote.Offer offer,
+    /** VC-2: the estimate beside the fee of the offer as it stands, and whether a send would match it. */
+    private static FreightView freightView(QuoteShippingSnapshots.LatestEstimate estimate, Quote.Offer offer,
                                            Map<UUID, String> names) {
-        BigDecimal fee = sentFreight(offer).shippingFee();
-        return new FreightView(budget.estimateId(), budget.fingerprint().equals(offerFingerprint(offer)),
-                budget.status(), budget.notPricedReason(), budget.routeKind(), budget.contingencyPercent(),
-                budget.estimatedCost(), budget.budget(), budget.suggestedFee(), fee,
-                com.stockflow.order.internal.domain.FreightBudgetMath.difference(fee, budget.budget()),
-                com.stockflow.order.internal.domain.FreightBudgetMath.differencePercent(fee, budget.budget()),
-                budget.computedAt(), names.get(budget.computedBy()));
+        return new FreightView(estimate.estimateId(), estimate.fingerprint().equals(offerFingerprint(offer)),
+                estimate.suggestedFee(), sentFreight(offer).shippingFee(), estimate.computedAt(),
+                names.get(estimate.computedBy()));
     }
 
     /**

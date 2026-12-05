@@ -12,7 +12,7 @@ import com.stockflow.order.api.FeeKind;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.service.QuoteShippingBudgetService;
+import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
@@ -40,26 +40,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The quote side of the shipping fee from the vehicle budget against the real database, planner and wiring (shipping
- * fee plan 2026-12-01, HOP-DONG-API §1.2 - §1.8, §3.3): a quote drafted with a new address of the customer, its
- * warehouse and batches, estimated, given its surcharges and sent - the snapshot kept and each line's budget written;
- * a change of batches after the estimate refused as stale; a typed fee beside surcharges refused; the book entry
- * deleted with the snapshot kept; and the conversion delivering to the address accepted, never to another (VC-8),
- * the order lines carrying their budgets (VC-11). No API carrier in the test database: every batch is priced at the
- * rental price of the demo vehicle types.
+ * The quote side of the shipping fee against the real database and wiring (shipping fee plan 2026-12-01,
+ * HOP-DONG-API §1.2 - §1.8, §3.3; since 2026-12-05 the fee by distance band x m3, no vehicle budget): a quote drafted
+ * with a new address of the customer, its warehouse and batches, estimated, given its surcharges and sent - the
+ * snapshot kept; a change of batches after the estimate refused as stale; a typed fee beside surcharges refused; the
+ * book entry deleted with the snapshot kept; and the conversion delivering to the address accepted, never to another
+ * (VC-8).
  */
 @IntegrationTest
 @Import(PostgresContainer.class)
 class QuoteFreightIntegrationTest {
 
     @Autowired Quotes quotes;
-    @Autowired QuoteShippingBudgetService budgets;
+    @Autowired QuoteShippingFeeEstimateService budgets;
     @Autowired CustomerService customers;
     @Autowired OrderService orders;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
-    @Autowired com.stockflow.order.internal.service.OrderFreightMarginService freightMargins;
 
     private CurrentUser sales;
     private CurrentUser portal;
@@ -96,10 +94,10 @@ class QuoteFreightIntegrationTest {
                 null, addressId, DemoData.WAREHOUSE_HCM);
     }
 
-    private QuoteShippingBudgetService.Request estimate(Quotes.QuoteView quote) {
-        return new QuoteShippingBudgetService.Request(quote.id(), null, quote.originWarehouseId(),
+    private QuoteShippingFeeEstimateService.Request estimate(Quotes.QuoteView quote) {
+        return new QuoteShippingFeeEstimateService.Request(quote.id(), null, quote.originWarehouseId(),
                 quote.deliveryAddressId(), null, quote.plannedDeliveryBatches(), quote.lines().stream()
-                .map(l -> new QuoteShippingBudgetService.RequestLine(l.sku(), l.cartons(), l.batchCartons())).toList());
+                .map(l -> new QuoteShippingFeeEstimateService.RequestLine(l.sku(), l.cartons(), l.batchCartons())).toList());
     }
 
     private static ErrorCode code(Throwable e) {
@@ -108,7 +106,7 @@ class QuoteFreightIntegrationTest {
 
     @Test
     @DisplayName("drafted with the address and the warehouse, estimated, surcharged and sent: the fee is the "
-            + "surcharges, the SENT snapshot keeps the budget, the fee and the surcharges, each line its budget")
+            + "surcharges, the SENT snapshot keeps the fee and the surcharges by distance, no vehicle budget")
     void estimateSurchargeAndSend() {
         Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(null, new BigDecimal("5000"), List.of())));
@@ -124,7 +122,7 @@ class QuoteFreightIntegrationTest {
 
         var budget = budgets.estimate(sales, estimate(drafted));
         assertThat(budget.estimateId()).isNotNull();
-        assertThat(budget.batches()).hasSize(2);
+        assertThat(budget.distanceFreight()).as("the fee by distance").isNotNull();
         Quotes.QuoteView before = quotes.get(sales, drafted.id());
         assertThat(before.freight().matchesOffer()).isTrue();
         assertThat(before.freight().fee()).isEqualByComparingTo("100000");
@@ -133,23 +131,17 @@ class QuoteFreightIntegrationTest {
 
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         List<Map<String, Object>> snapshots = jdbc.queryForList("""
-                SELECT method, shipping_fee, surcharges::text AS surcharges, budget, lines_fingerprint, status
+                SELECT method, shipping_fee, surcharges::text AS surcharges, budget, lines_fingerprint, status, route_kind
                   FROM ordering.quote_shipping_estimate WHERE quote_id = ? AND kind = 'SENT'""", drafted.id());
         assertThat(snapshots).singleElement().satisfies(row -> {
-            assertThat(row.get("method")).isEqualTo("BUDGET");
+            assertThat(row.get("method")).isEqualTo("DISTANCE");
             assertThat((BigDecimal) row.get("shipping_fee")).isEqualByComparingTo("100000");
             assertThat((String) row.get("surcharges")).contains("\"surchargePerCarton\": 5000");
             assertThat(row.get("lines_fingerprint")).isEqualTo(budget.fingerprint());
-            assertThat(row.get("status")).isEqualTo(budget.status());
+            assertThat(row.get("status")).as("no vehicle budget").isNull();
+            assertThat(row.get("budget")).isNull();
+            assertThat(row.get("route_kind")).isNull();
         });
-        BigDecimal lineBudget = jdbc.queryForObject("SELECT freight_budget_per_carton FROM ordering.quote_line "
-                + "WHERE quote_id = ?", BigDecimal.class, drafted.id());
-        BigDecimal estimated = budget.lines().getFirst().budgetPerCarton();
-        if (estimated == null) {
-            assertThat(lineBudget).isNull();
-        } else {
-            assertThat(lineBudget).isEqualByComparingTo(estimated);
-        }
         // The snapshot never changes: a later estimate adds a row, the SENT one stays as it was.
         budgets.estimate(sales, estimate(sent));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote_shipping_estimate WHERE quote_id = ? AND "
@@ -162,7 +154,6 @@ class QuoteFreightIntegrationTest {
         assertThat(mine.originWarehouseId()).isNull();
         assertThat(mine.freight()).isNull();
         assertThat(mine.lines().getFirst().shippingSurchargePerCarton()).isNull();
-        assertThat(mine.lines().getFirst().freightBudgetPerCarton()).isNull();
         assertThat(mine.lines().getFirst().batchCartons()).isNull();
     }
 
@@ -259,7 +250,7 @@ class QuoteFreightIntegrationTest {
 
     @Test
     @DisplayName("conversion delivers to the address on the quote even after the book entry changed or went; another "
-            + "address is 409; the order lines carry the budget per carton of the lines sent")
+            + "address is 409")
     void conversionUsesTheAgreedAddress() {
         Quotes.QuoteView accepted = accepted();
         customers.updateAddress(customerId, addressId, sales.userId(), true, new SaveAddressCommand("SHIPPING",
@@ -308,7 +299,7 @@ class QuoteFreightIntegrationTest {
     @Test
     @DisplayName("pricing plan sections 2 and 4: a carton surcharge with its reason makes the CARTON_SURCHARGE fee at "
             + "the line's VAT; a band chosen by hand prices the batches by distance; the customer reads both; the "
-            + "order carries the surcharge and its fee; staff read the freight margin")
+            + "order carries the surcharge and its fee")
     void cartonSurchargeAndDistanceFee() {
         Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
                 UUID.randomUUID(), customerId, new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
@@ -328,9 +319,9 @@ class QuoteFreightIntegrationTest {
                     assertThat(f.cartons()).isEqualTo(20);
                 });
 
-        var budget = budgets.estimate(sales, new QuoteShippingBudgetService.Request(drafted.id(), null,
+        var budget = budgets.estimate(sales, new QuoteShippingFeeEstimateService.Request(drafted.id(), null,
                 drafted.originWarehouseId(), drafted.deliveryAddressId(), null, 2, drafted.lines().stream()
-                .map(l -> new QuoteShippingBudgetService.RequestLine(l.sku(), l.cartons(), l.batchCartons()))
+                .map(l -> new QuoteShippingFeeEstimateService.RequestLine(l.sku(), l.cartons(), l.batchCartons()))
                 .toList(), "B"));
         assertThat(budget.distanceFreight().status()).isEqualTo("BAND_BY_HAND");
         assertThat(budget.distanceFreight().batches()).hasSize(2);
@@ -361,9 +352,57 @@ class QuoteFreightIntegrationTest {
         assertThat((BigDecimal) jdbc.queryForObject("SELECT amount FROM ordering.order_fee_line WHERE order_id = ? "
                 + "AND kind = 'CARTON_SURCHARGE'", BigDecimal.class, orderId)).isEqualByComparingTo("40000");
 
-        var margin = freightMargins.margin(sales, orderId);
-        assertThat(margin.shippingFeeCharged()).isEqualByComparingTo("100000");
-        assertThat(margin.distanceFee()).isEqualByComparingTo(budget.distanceFreight().fee());
-        assertThat(margin.batches()).hasSize(2).allSatisfy(b -> assertThat(b.charged()).isEqualByComparingTo("50000"));
+    }
+
+    /**
+     * D146: the fee starts from the point of the warehouse's address. A quote sent while the warehouse had none keeps
+     * its SENT figures when the address is set once afterwards; an estimate asked before the setting (origin key
+     * {@code none}) is the one case that goes stale, and estimated again it carries the warehouse's point as its key.
+     */
+    @Test
+    @DisplayName("D146: setting a warehouse's address once changes no sent figure; only an estimate asked before it is "
+            + "estimated again")
+    void settingTheWarehouseAddressKeepsSentFigures() {
+        UUID warehouse = new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager).otherWarehouse().id();
+        Quotes.QuoteView first = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
+                UUID.randomUUID(), customerId, draftFrom(warehouse)));
+        var firstEstimate = budgets.estimate(sales, estimate(first));
+        Quotes.QuoteView sent = quotes.send(sales, first.id(), quotes.get(sales, first.id()).version());
+        Quotes.QuoteView second = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
+                UUID.randomUUID(), customerId, draftFrom(warehouse)));
+        budgets.estimate(sales, estimate(second));
+        String sentBefore = sentRow(sent.id());
+        assertThat(jdbc.queryForObject("SELECT freight_origin_key FROM ordering.quote_shipping_estimate WHERE id = ?",
+                String.class, firstEstimate.estimateId())).isEqualTo("none");
+
+        // The one-time setting, as POST /warehouses/{id}/address writes it (tg_warehouse_address_set_once lets it by).
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE warehouse.warehouse SET address = '12 Đường Goong', "
+                + "latitude = ?, longitude = ?, geo_source = 'GOONG' WHERE id = ?",
+                ReferenceRows.WAREHOUSE_POINT.latitude(), ReferenceRows.WAREHOUSE_POINT.longitude(), warehouse));
+
+        assertThat(sentRow(sent.id())).as("the SENT snapshot is not touched").isEqualTo(sentBefore);
+        assertThat(quotes.get(portal, sent.id()).fees()).filteredOn(f -> f.kind() == FeeKind.SHIPPING_FEE)
+                .singleElement().satisfies(f -> assertThat(f.amount()).isEqualByComparingTo("100000"));
+        assertThatThrownBy(() -> quotes.send(sales, second.id(), quotes.get(sales, second.id()).version()))
+                .extracting(QuoteFreightIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
+        var again = budgets.estimate(sales, estimate(second));
+        assertThat(jdbc.queryForObject("SELECT freight_origin_key FROM ordering.quote_shipping_estimate WHERE id = ?",
+                String.class, again.estimateId())).isEqualTo("10.800000,106.650000");
+        assertThat(quotes.send(sales, second.id(), quotes.get(sales, second.id()).version()).status())
+                .isEqualTo(QuoteStatus.SENT);
+    }
+
+    private Quotes.Draft draftFrom(UUID warehouse) {
+        return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 20,
+                List.of(new Quotes.Tier(2, new BigDecimal("3000"))), false, null, new BigDecimal("5000"))), null,
+                List.of(), 2, null, null, addressId, warehouse);
+    }
+
+    private String sentRow(UUID quoteId) {
+        return String.join("|", jdbc.queryForList("""
+                SELECT concat_ws('|', id, shipping_fee, freight_status, freight_km, freight_band_code, freight_fee,
+                                 freight_origin_key, freight_batches::text, lines_fingerprint)
+                  FROM ordering.quote_shipping_estimate WHERE quote_id = ? AND kind = 'SENT' ORDER BY id""",
+                String.class, quoteId));
     }
 }

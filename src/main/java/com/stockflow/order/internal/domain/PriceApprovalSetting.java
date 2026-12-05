@@ -10,7 +10,7 @@ import java.util.Optional;
  * ({@link QuotePriceCheck} refuses it as well). The same bounds are {@code ck_price_approval_setting_threshold}.
  *
  * <p>{@link #change} answers the fact to log (who, when, from, to are the service's), or nothing when the value did
- * not move: a log of saves that changed nothing would bury the real changes (as {@link FreightBudgetSetting}).</p>
+ * not move: a log of saves that changed nothing would bury the real changes.</p>
  */
 public record PriceApprovalSetting(BigDecimal thresholdPercent) {
 

@@ -16,7 +16,7 @@ import com.stockflow.order.api.FeeKind;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.service.QuoteShippingBudgetService;
+import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.QuoteSupplementService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.order.internal.service.SalesContracts;
@@ -79,7 +79,7 @@ class QuoteSupplementIntegrationTest {
 
     @Autowired Quotes quotes;
     @Autowired QuoteSupplementService supplements;
-    @Autowired QuoteShippingBudgetService freightBudgets;
+    @Autowired QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
@@ -91,6 +91,8 @@ class QuoteSupplementIntegrationTest {
     @MockitoBean JavaMailSenderImpl mail;
     @Autowired org.springframework.context.ApplicationContext context;
     @Autowired com.stockflow.order.internal.service.CustomerOrders customerOrders;
+    @Autowired com.stockflow.order.internal.service.QuoteDocumentService quoteDocuments;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingEstimateService shippingEstimates;
 
     private CurrentUser sales;
     private CurrentUser portal;
@@ -132,6 +134,58 @@ class QuoteSupplementIntegrationTest {
     }
 
     // ---- scenarios --------------------------------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("owner rule (2026-12-05): a quote SENT with the vehicle budget before it went - its estimates BUDGET "
+            + "rows only - is read, printed, accepted and converted with no estimate asked, to the same order and "
+            + "contract as a quote sent since; its history still reads; a supplement of it is sent and applied")
+    void aQuoteSentWithTheVehicleBudgetStillGoesThrough() {
+        Quotes.QuoteView control = sentWithAShippingFee();
+        Quotes.QuoteView legacy = sentWithAShippingFee();
+        com.stockflow.support.LegacyBudgetEstimates.rewrite(jdbc, tx, legacy.id(), true);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote_shipping_estimate WHERE quote_id = ? "
+                + "AND method <> 'BUDGET'", Long.class, legacy.id())).as("only vehicle budget rows").isZero();
+
+        // Read by Sales and the customer, its history and its PDF.
+        Quotes.QuoteView staff = quotes.get(sales, legacy.id());
+        assertThat(staff.status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(staff.fees()).filteredOn(f -> f.kind() == FeeKind.SHIPPING_FEE).singleElement()
+                .satisfies(f -> assertThat(f.amount()).isEqualByComparingTo("40000"));
+        Quotes.QuoteView mine = quotes.get(portal, legacy.id());
+        assertThat(mine.freight()).isNull();
+        var history = asSales(() -> shippingEstimates.estimates(sales, legacy.id()));
+        assertThat(history.sent()).singleElement().satisfies(s -> {
+            assertThat(s.method()).isEqualTo("BUDGET");
+            assertThat(s.shippingFee()).isEqualByComparingTo("40000");
+            assertThat(s.lines()).hasSize(2);
+            assertThat(s.surcharges()).hasSize(2);
+        });
+        assertThat(history.latestBudget()).as("the estimate it was sent with, read without the vehicle budget")
+                .satisfies(b -> assertThat(b.lines()).hasSize(2));
+        assertThat(quoteDocuments.document(sales, legacy.id()).content()).isNotEmpty();
+        assertThat(quoteDocuments.document(portal, legacy.id()).content()).isNotEmpty();
+
+        // Accepted and converted as sent: no estimate asked, the same order and contract as the control's.
+        UUID legacyOrder = convertedAsSent(legacy);
+        UUID controlOrder = convertedAsSent(control);
+        assertThat(orders.findById(legacyOrder).orElseThrow().total().amount())
+                .isEqualByComparingTo(orders.findById(controlOrder).orElseThrow().total().amount());
+        assertThat(feeLines(legacyOrder)).isEqualTo(feeLines(controlOrder)).containsEntry("SHIPPING_FEE",
+                new BigDecimal("40000.0000"));
+        assertThat(cartonsOf(legacyOrder)).isEqualTo(cartonsOf(controlOrder));
+        assertThat(planOf(drawn(legacyOrder, oneBatch(legacyOrder)))).isEqualTo(planOf(drawn(controlOrder,
+                oneBatch(controlOrder))));
+        assertThat(quoteDocuments.document(sales, legacy.id()).content()).as("printed once converted").isNotEmpty();
+
+        // A supplement of it: estimated and sent as any quote of today, applied to the order.
+        Quotes.QuoteView opened = supplements.open(sales, legacy.id(), UUID.randomUUID(), null);
+        assertThat(opened.quoteNumber()).isEqualTo(legacy.quoteNumber() + "-BS1");
+        Quotes.QuoteView edited = quotes.edit(sales, opened.id(), opened.version(), supplementDraft(opened,
+                List.of(new Quotes.Line(cup, 6, tiers(), false, null, BigDecimal.ZERO, null, lineOf(legacyOrder, cup))),
+                List.of(), List.of()));
+        assertThat(acceptedAsSent(edited).status()).isEqualTo(QuoteStatus.CONVERTED);
+        assertThat(cartonsOf(legacyOrder)).containsEntry(cup, 6);
+    }
 
     @Test
     @DisplayName("§6.2-§6.4: a supplement on a SENT contract - the cup's cartons changed, the mug removed, a bowl added; "
@@ -554,6 +608,40 @@ class QuoteSupplementIntegrationTest {
                 null));
         assertThat(status(done.convertedOrder().orderId())).isEqualTo(OrderStatus.DRAFT);
         return done;
+    }
+
+    /** A standard quote of 4 cups and 2 mugs, their plate fees and a shipping fee of 40 000 (the cups' surcharge), sent. */
+    private Quotes.QuoteView sentWithAShippingFee() {
+        Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
+                List.of(new Quotes.Line(cup, 4, tiers()), new Quotes.Line(mug, 2, tiers())), null,
+                List.of(new Quotes.Fee(FeeKind.PLATE_FEE, cup, new BigDecimal("500000")),
+                        new Quotes.Fee(FeeKind.PLATE_FEE, mug, new BigDecimal("500000")),
+                        new Quotes.Fee(FeeKind.SHIPPING_FEE, null, new BigDecimal("40000"))));
+        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
+                UUID.randomUUID(), customerId, draft));
+        Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
+        assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
+        return sent;
+    }
+
+    /** Accepted by the customer as offered, then converted by Sales; the order's id. */
+    private UUID convertedAsSent(Quotes.QuoteView sent) {
+        Quotes.QuoteView accepted = acceptedAsSent(sent);
+        assertThat(accepted.status()).isEqualTo(QuoteStatus.ACCEPTED);
+        return quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null, null))
+                .convertedOrder().orderId();
+    }
+
+    private Map<String, BigDecimal> feeLines(UUID orderId) {
+        Map<String, BigDecimal> fees = new java.util.TreeMap<>();
+        jdbc.queryForList("SELECT kind::text AS kind, sum(amount) AS amount FROM ordering.order_fee_line "
+                + "WHERE order_id = ? GROUP BY kind::text", orderId).forEach(row -> fees.put((String) row.get("kind"),
+                (BigDecimal) row.get("amount")));
+        return fees;
+    }
+
+    private static List<String> planOf(SalesContracts.ContractView contract) {
+        return contract.paymentPlan().stream().map(i -> i.amount().stripTrailingZeros().toPlainString()).toList();
     }
 
     /** Sent as it is (a fresh budget estimate when the offer changed), then accepted by the customer as offered. */
