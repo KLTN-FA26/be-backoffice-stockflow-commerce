@@ -90,7 +90,7 @@ Money going out (develop's `V20270318004200`) is APPLIED to a refund record with
 
 Receipt to transfer has one computation, develop's `bank_transaction.receipt_id` (`BankTransactionLog.transfersOfReceipts`). The append-only `bank_receipt_origin` this branch had is dropped: it gave the same answer for every live receipt and differed only for a voided one, whose transfer goes back to the queue with `receipt_id` cleared. A voided receipt is still found from its transfer by its reference, which is the transfer's statement reference (BR-03).
 
-## Changed files and validation
+## Changed files and validation (first round, before Option A)
 
 Main changes are in payment controllers/response records, `BankEvidenceService` and its two payment-only queries, `HandoverGrantService`/repository/domain/controller, installment gate/schedule services, `ReceivablesAdapter`, `CustomerReceivable`, reporting rows/totals/response mapping, and the order implementation of the existing payment named interface. EN/VI bundles include the new conflict error and corrected packing wording. Two new migrations are above the previous newest `V20270317000200`. Adversarial SQL is `tools/db/qa/99_payment_handover_grant.sql`.
 
@@ -159,6 +159,39 @@ No frontend work, financial formula changes, status/hold bypasses, or full-suite
 - `src/test/java/com/stockflow/support/PermissionMatrixTest.java`
 - `tools/db/accounting-evidence-diagnostic.sql`
 - `tools/db/qa/99_payment_handover_grant.sql`
+
+## Option A round: changed files and validation (2026-12-05)
+
+Merged `origin/develop` (Tú's finance screens #645 / #650 and the bank ledger). Conflicts were resolved by taking
+develop's side wherever it already answered the question (`PaymentReceiptController`, `PaymentReceiptResponse`,
+`BankTransactionLogAdapter`: the nested `bankTransaction` through `receipt_id`; `reporting/package-info.java`), then
+keeping this branch's additions on top (the direction filter and the evidence fields of `BankTransactionController`).
+
+- **Removed:** `AccountingReportController`, `AccountingReportService`, `AccountingLedger`, `AccountingHomeResponse`,
+  `AccountingReadModel`, `AccountingReadService`, `AccountingEvidenceQuery`, their tests
+  (`AccountingReportsIntegrationTest`, `AccountingReportServiceTest`, `AccountingLedgerTest`), `ReportingResources.ACCOUNTING`,
+  `ReceivablesReportService.accountingAgeing`, `BankEvidence.Origin` and `BankEvidenceService.origins`,
+  `GET /bank-transactions/{id}/raw`, `V20270318005400__identity_reporting_accounting_permissions.sql` and
+  `tools/db/qa/99_reporting_accounting_permissions.sql`. `V20270318005200` (unmerged) no longer creates
+  `payment.bank_receipt_origin`; it only fills the evidence fields, guarded `direction = 'IN' AND receipt_id IS NOT NULL`.
+- **Added:** `FinanceFigures.EXPECTED_DAYS`, `InstallmentSet.DUE_30` and `DUE_OR_OVERDUE`, `FinanceFigures.raised`;
+  `FinanceReportService.dso`; the overview fields `dueNext30`, `dueOrOverdue`, `dso`;
+  `V20270322000100__identity_sales_manager_finance_overview.sql` (above `V20270321000200`, the newest migration on any
+  remote branch when it was written); `FinanceReportServiceDsoTest`; `FinanceReportIntegrationTest` cases for the added
+  figures, the null DSO of a past period and the Sales Manager's access; `PermissionMatrixTest` holders of
+  `reporting-finance`; `BankLedgerIntegrationTest.refundMatchedOutgoingIsNoReceiptEvidence`.
+- **Fixed (K2):** (a) every read of receipt evidence joins only `receipt_id IS NOT NULL` rows going in, the migration
+  included; (b) `GET /bank-transactions/summary` takes `direction` like the list, IN by default, so "tiền về" never adds
+  a transfer going out.
+
+Validation:
+
+- `PYTHONUTF8=1 python -X utf8 tools/verify.py`: all static checks passed (4,624 Java files, 288 tables).
+- Maven 3.9.12 offline, targeted: `com.stockflow.payment.**`, `com.stockflow.reporting.**`, `*Handover*Test`,
+  `*Bank*Test`, `*Receivabl*Test`, `*Installment*Test`, `FullTruckloadOnCreditIntegrationTest`,
+  `OrderEventListenersTest`, `ModularityTest`, `ArchitectureTest`, `PermissionMatrixTest`, `MessageBundleTest`,
+  `RepositorySqlQaTest`: **571 tests, 0 failures, 0 errors, 17 skipped** (Testcontainers ran; `BUILD SUCCESS`).
+- The full suite is left to CI.
 
 ## Handover grants: readable list and the lifted gate (follow-up)
 
