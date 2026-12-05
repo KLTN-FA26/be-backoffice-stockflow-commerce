@@ -1,5 +1,6 @@
 package com.stockflow.warehouse.internal.repository;
 
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.warehouse.internal.domain.Boundary;
 import com.stockflow.warehouse.internal.domain.Segment;
 import com.stockflow.warehouse.internal.domain.Warehouse;
@@ -16,20 +17,31 @@ final class WarehousePersistenceMapper {
 
     static Warehouse toDomain(WarehouseJpaEntity entity) {
         return new Warehouse(entity.getId(), entity.getPrefix(), entity.getName(), entity.getAddress(),
-                entity.getReturnAddress(), entity.getMapUnit(), entity.getMapWidth(),
+                pointOf(entity), entity.getReturnAddress(), entity.getMapUnit(), entity.getMapWidth(),
                 entity.getMapHeight(), entity.getStatus(), entity.getUtilizationFactor(), entity.getVersion(),
                 entity.getCreatedAt());
     }
 
     static WarehouseJpaEntity toNewEntity(Warehouse warehouse) {
-        return new WarehouseJpaEntity(warehouse.id(), warehouse.prefix(), warehouse.name(),
+        WarehouseJpaEntity entity = new WarehouseJpaEntity(warehouse.id(), warehouse.prefix(), warehouse.name(),
                 warehouse.address(), warehouse.returnAddress(), warehouse.mapUnit(),
                 warehouse.mapWidth(), warehouse.mapHeight(), warehouse.status(), warehouse.utilizationFactor());
+        entity.locate(GeoPoint.latitudeOf(warehouse.point()), GeoPoint.longitudeOf(warehouse.point()),
+                GeoPoint.sourceOf(warehouse.point()));
+        return entity;
     }
 
     static void apply(Warehouse warehouse, WarehouseJpaEntity entity) {
         entity.apply(warehouse.name(), warehouse.address(), warehouse.returnAddress(),
                 warehouse.mapWidth(), warehouse.mapHeight(), warehouse.status(), warehouse.utilizationFactor());
+        entity.locate(GeoPoint.latitudeOf(warehouse.point()), GeoPoint.longitudeOf(warehouse.point()),
+                GeoPoint.sourceOf(warehouse.point()));
+    }
+
+    /** Rehydration trusts the row: {@code ck_warehouse_address_geo} already checked it whole and inside Vietnam. */
+    static GeoPoint pointOf(WarehouseJpaEntity entity) {
+        return entity.getLatitude() == null ? null : new GeoPoint(entity.getLatitude(), entity.getLongitude(),
+                GeoPoint.Source.valueOf(entity.getGeoSource()));
     }
 
     static Zone toDomain(ZoneJpaEntity entity) {

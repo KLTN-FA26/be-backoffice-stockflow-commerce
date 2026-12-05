@@ -42,18 +42,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * The shipping fee by distance band x m3 over HTTP with security on (pricing plan 2026-12-03 section 2): the policy the
- * Sales Manager keeps as versions (its change log), the warehouses' departure points, and the estimate Sales ask for.
- * The versions are append-only, so a test that changes the figures leaves a version putting the plan's figures back;
- * the departure point and the kept distances a test writes are deleted afterwards. Goong has no key in tests, so a
- * distance not kept is UNAVAILABLE.
+ * Sales Manager keeps as versions (its change log), and the estimate Sales ask for, from the point of the warehouse's
+ * address (D146). The versions are append-only, so a test that changes the figures leaves a version putting the plan's
+ * figures back; each test has a warehouse of its own, with no point until it sets one once, and the kept distances a
+ * test writes are deleted afterwards. Goong has no key in tests, so a distance not kept is UNAVAILABLE.
  */
 @SecuredIntegrationTest
 class FreightDistancePolicyIntegrationTest {
 
     private static final String POLICY = "/api/v1/freight-settings/distance-policy";
-    private static final String ORIGINS = "/api/v1/freight-settings/origins";
-    private static final BigDecimal ORIGIN_LAT = new BigDecimal("10.800000");
-    private static final BigDecimal ORIGIN_LNG = new BigDecimal("106.650000");
+    private static final String WAREHOUSES = "/api/v1/warehouses/";
+    private static final BigDecimal ORIGIN_LAT = ReferenceRows.WAREHOUSE_POINT.latitude();
+    private static final BigDecimal ORIGIN_LNG = ReferenceRows.WAREHOUSE_POINT.longitude();
     private static final BigDecimal DEST_LAT = new BigDecimal("10.776889");
     private static final BigDecimal DEST_LNG = new BigDecimal("106.700806");
 
@@ -64,11 +64,13 @@ class FreightDistancePolicyIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired FreightDistancePolicyService service;
+    @Autowired com.stockflow.order.internal.service.FreightDistanceService distances;
 
     private SecuredMvc http;
     private StaffFixtures staff;
     private UUID manager;
     private UUID sales;
+    private UUID warehouseManager;
     private UUID warehouse;
 
     @BeforeEach
@@ -77,7 +79,8 @@ class FreightDistancePolicyIntegrationTest {
         staff = new StaffFixtures(jdbc, tx, entityManager);
         manager = staff.staff("SALES_MANAGER");
         sales = staff.staff("SALES_STAFF");
-        warehouse = staff.hcm();
+        warehouseManager = staff.staff("WAREHOUSE_MANAGER");
+        warehouse = staff.otherWarehouse().id();
         cleanUp();
         planFigures();
     }
@@ -102,7 +105,6 @@ class FreightDistancePolicyIntegrationTest {
 
     private void cleanUp() {
         tx.executeWithoutResult(s -> {
-            jdbc.update("DELETE FROM ordering.freight_origin WHERE warehouse_id = ?", warehouse);
             jdbc.update("DELETE FROM ordering.freight_road_distance WHERE origin_latitude = ? AND origin_longitude = ?",
                     ORIGIN_LAT, ORIGIN_LNG);
         });
@@ -176,64 +178,28 @@ class FreightDistancePolicyIntegrationTest {
     // ---- departure points and the estimate (2.1, 2.2) -----------------------------------------------------------------
 
     @Test
-    @DisplayName("2.2: the Sales Manager sets a warehouse's departure point once; a second set is 409 "
-            + "FREIGHT_ORIGIN_LOCKED; Sales may not set it")
-    void origins() throws Exception {
-        JsonNode before = originOf(data(as(Role.SALES_STAFF, sales, get(ORIGINS), null).andExpect(status().isOk())));
-        assertThat(before.at("/version").isNull() || before.at("/version").isMissingNode()).isTrue();
+    @DisplayName("D146: the distance starts from the warehouse's address; set once, its key is lat,lng; the origin "
+            + "endpoints are gone")
+    void theWarehouseAddressIsTheOrigin() throws Exception {
+        assertThat(distances.originKey(warehouse)).isEqualTo("none");
+        assertThat(estimate(warehouse, DEST_LAT, DEST_LNG, null, batch("10.58")).at("/distanceStatus").asText())
+                .isEqualTo("NO_ORIGIN");
 
-        as(Role.SALES_STAFF, sales, put(ORIGINS + "/" + warehouse), origin(null)).andExpect(status().isForbidden());
-        JsonNode set = data(as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), origin(null))
-                .andExpect(status().isOk()));
-        assertThat(set.at("/latitude").decimalValue()).isEqualByComparingTo(ORIGIN_LAT);
-        assertThat(set.at("/geoSource").asText()).isEqualTo("GOONG");
-        assertThat(set.at("/updatedByName").asText()).isNotBlank();
+        setOrigin();
+        assertThat(distances.originKey(warehouse)).isEqualTo("10.800000,106.650000");
+        assertThat(estimate(warehouse, DEST_LAT, DEST_LNG, null, batch("10.58")).at("/distanceStatus").asText())
+                .as("no Goong key in tests, nothing kept: the point is there, the road is not").isEqualTo("UNAVAILABLE");
 
-        // Owner decision 2026-12-04: set once. The same point again, another point, a dragged pin, with or without
-        // the version read: all refused, and the point stays.
-        as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), origin(null))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("FREIGHT_ORIGIN_LOCKED"));
-        Map<String, Object> moved = origin(set.at("/version").asLong());
-        moved.put("latitude", new BigDecimal("10.900000"));
-        moved.put("geoSource", "PIN");
-        as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), moved)
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("FREIGHT_ORIGIN_LOCKED"));
-        JsonNode after = originOf(data(as(Role.SALES_STAFF, sales, get(ORIGINS), null).andExpect(status().isOk())));
-        assertThat(after.at("/latitude").decimalValue()).isEqualByComparingTo(ORIGIN_LAT);
-        assertThat(after.at("/geoSource").asText()).isEqualTo("GOONG");
-        assertThat(after.at("/version").asLong()).isEqualTo(set.at("/version").asLong());
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.freight_origin_change WHERE warehouse_id = ?",
-                Long.class, warehouse)).isEqualTo(1L);
-        // The database says the same (tg_freight_origin_set_once).
-        assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> tx.executeWithoutResult(s -> jdbc.update(
-                "UPDATE ordering.freight_origin SET latitude = 10.9 WHERE warehouse_id = ?", warehouse))))
-                .hasMessageContaining("tg_freight_origin_set_once");
-
-        as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + Identifiers.newId()), origin(null))
-                .andExpect(status().isNotFound());
-        Map<String, Object> abroad = origin(set.at("/version").asLong());
-        abroad.put("latitude", new BigDecimal("48.85"));
-        abroad.put("longitude", new BigDecimal("2.35"));
-        as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), abroad).andExpect(status().isBadRequest());
-
-        // Pricing round 2 item 9: the point set is logged - no point before, the point after, who set it.
-        JsonNode changes = data(as(Role.SALES_MANAGER, manager, get(ORIGINS + "/changes"), null)
-                .andExpect(status().isOk()));
-        JsonNode logged = null;
-        for (JsonNode row : changes) {
-            if (row.at("/warehouseId").asText().equals(warehouse.toString())) {
-                logged = row;
-                break;
-            }
+        // The freight origin's own screens went with it (D146).
+        for (String gone : List.of("/api/v1/freight-settings/origins", "/api/v1/freight-settings/origins/changes")) {
+            as(Role.SALES_MANAGER, manager, get(gone), null).andExpect(status().isNotFound());
         }
-        assertThat(logged).as("the change of warehouse %s logged", warehouse).isNotNull();
-        assertThat(logged.at("/latitudeAfter").decimalValue()).isEqualByComparingTo(ORIGIN_LAT);
-        assertThat(logged.at("/latitudeBefore").isNull() || logged.at("/latitudeBefore").isMissingNode()).isTrue();
-        assertThat(logged.at("/changedBy").asText()).isEqualTo(manager.toString());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM pg_tables WHERE schemaname = 'ordering'"
+                + " AND tablename IN ('freight_origin', 'freight_origin_change')", Long.class)).isZero();
     }
 
     @Test
-    @DisplayName("2.2: no departure point, no destination point or no Goong answer give no fee, only why")
+    @DisplayName("2.2: no point of the warehouse's address, no destination point or no Goong answer give no fee, only why")
     void noDistance() throws Exception {
         JsonNode noOrigin = estimate(warehouse, DEST_LAT, DEST_LNG, null, batch("10.58"));
         assertThat(noOrigin.at("/distanceStatus").asText()).isEqualTo("NO_ORIGIN");
@@ -319,35 +285,28 @@ class FreightDistancePolicyIntegrationTest {
     }
 
     @Test
-    @DisplayName("2026-12-04: a point the Sales Manager dragged the pin to is set as PIN")
+    @DisplayName("2026-12-04: a point the pin was dragged to is set as PIN; another source is 400")
     void pinIsAccepted() throws Exception {
-        Map<String, Object> pin = origin(null);
-        pin.put("geoSource", "PIN");
-        JsonNode set = data(as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), pin)
-                .andExpect(status().isOk()));
-        assertThat(set.at("/geoSource").asText()).isEqualTo("PIN");
-        assertThat(jdbc.queryForObject("SELECT geo_source FROM ordering.freight_origin WHERE warehouse_id = ?",
-                String.class, warehouse)).isEqualTo("PIN");
-        Map<String, Object> other = origin(null);
+        Map<String, Object> other = address();
         other.put("geoSource", "MANUAL");
-        tx.executeWithoutResult(s -> jdbc.update("DELETE FROM ordering.freight_origin WHERE warehouse_id = ?",
-                warehouse));
-        as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), other).andExpect(status().isBadRequest());
+        as(Role.WAREHOUSE_MANAGER, warehouseManager, post(WAREHOUSES + warehouse + "/address"), other)
+                .andExpect(status().isBadRequest());
+        Map<String, Object> pin = address();
+        pin.put("geoSource", "PIN");
+        as(Role.WAREHOUSE_MANAGER, warehouseManager, post(WAREHOUSES + warehouse + "/address"), pin)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.geoSource").value("PIN"));
+        assertThat(jdbc.queryForObject("SELECT geo_source FROM warehouse.warehouse WHERE id = ?", String.class,
+                warehouse)).isEqualTo("PIN");
+        assertThat(distances.originKey(warehouse)).as("the key does not say where the point came from")
+                .isEqualTo("10.800000,106.650000");
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------------
 
+    /** The warehouse's address set once, by the warehouse manager, as the warehouse screen does (D146). */
     private void setOrigin() throws Exception {
-        as(Role.SALES_MANAGER, manager, put(ORIGINS + "/" + warehouse), origin(null)).andExpect(status().isOk());
-    }
-
-    private JsonNode originOf(JsonNode list) {
-        for (JsonNode row : list) {
-            if (row.at("/warehouseId").asText().equals(warehouse.toString())) {
-                return row;
-            }
-        }
-        throw new AssertionError("warehouse " + warehouse + " not listed");
+        as(Role.WAREHOUSE_MANAGER, warehouseManager, post(WAREHOUSES + warehouse + "/address"), address())
+                .andExpect(status().isOk());
     }
 
     private static Map<String, Object> save(int versionNo, String minimumFee, String note) {
@@ -376,13 +335,13 @@ class FreightDistancePolicyIntegrationTest {
         return band;
     }
 
-    private static Map<String, Object> origin(Long version) {
+    private static Map<String, Object> address() {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("version", version);
-        body.put("address", "Kho HCM");
+        body.put("address", "Kho thử, Goong");
         body.put("latitude", ORIGIN_LAT);
         body.put("longitude", ORIGIN_LNG);
         body.put("geoSource", "GOONG");
+        body.put("version", 0);
         return body;
     }
 

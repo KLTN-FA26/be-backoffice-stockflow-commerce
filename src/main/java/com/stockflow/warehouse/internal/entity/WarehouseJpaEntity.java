@@ -38,6 +38,20 @@ public class WarehouseJpaEntity extends BaseEntity {
     @Column(name = "address", nullable = false, length = 500)
     private String address;
 
+    /**
+     * The address's point (D146): numeric(9,6), all three or none ({@code ck_warehouse_address_geo}); none only for a
+     * warehouse registered before whose address was not set once yet. Set once with the address
+     * ({@code tg_warehouse_address_set_once}).
+     */
+    @Column(name = "latitude", precision = 9, scale = 6)
+    private BigDecimal latitude;
+
+    @Column(name = "longitude", precision = 9, scale = 6)
+    private BigDecimal longitude;
+
+    @Column(name = "geo_source", length = 16)
+    private String geoSource;
+
     /** Where returned parcels go, if not to {@link #address}. Used by shipping (docs module 09). */
     @Column(name = "return_address", length = 500)
     private String returnAddress;
@@ -99,10 +113,20 @@ public class WarehouseJpaEntity extends BaseEntity {
         this.utilizationFactor = utilizationFactor;
     }
 
+    /** The address's point; the database refuses to move one once set. */
+    public void locate(BigDecimal latitude, BigDecimal longitude, String geoSource) {
+        this.latitude = latitude;
+        this.longitude = longitude;
+        this.geoSource = geoSource;
+    }
+
     public String getPrefix() { return prefix; }
     public String getName() { return name; }
     public String getAddress() { return address; }
     public String getReturnAddress() { return returnAddress; }
+    public BigDecimal getLatitude() { return latitude; }
+    public BigDecimal getLongitude() { return longitude; }
+    public String getGeoSource() { return geoSource; }
     public MapUnit getMapUnit() { return mapUnit; }
     public BigDecimal getMapWidth() { return mapWidth; }
     public BigDecimal getMapHeight() { return mapHeight; }

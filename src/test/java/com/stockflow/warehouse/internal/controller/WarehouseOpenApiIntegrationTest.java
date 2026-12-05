@@ -70,9 +70,9 @@ class WarehouseOpenApiIntegrationTest {
     }
 
     @Test
-    @DisplayName("all 28 endpoints of the map are documented, each with a summary and one of the seven tags")
+    @DisplayName("all 29 endpoints of the map are documented, each with a summary and one of the seven tags")
     void everyEndpointIsDocumented() {
-        assertThat(operations()).hasSize(28).allSatisfy(operation -> {
+        assertThat(operations()).hasSize(29).allSatisfy(operation -> {
             assertThat(operation.getValue().path("summary").asText()).as(operation.getKey()).isNotBlank();
             assertThat(operation.getValue().path("tags").get(0).asText()).as(operation.getKey()).isIn(TAGS);
         });

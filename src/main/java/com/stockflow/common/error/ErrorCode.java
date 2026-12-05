@@ -1230,11 +1230,6 @@ public enum ErrorCode {
     /** Section 3: one default per product (or every product) and number of colours (or any). */
     PLATE_FEE_DEFAULT_DUPLICATE("A default plate fee for this product and number of colours already exists; change it",
             409),
-    /**
-     * Owner decision 2026-12-04: a warehouse's freight origin is set once and never changed, so every road distance
-     * priced from it stays true. Stated again by {@code ordering.tg_freight_origin_set_once}.
-     */
-    FREIGHT_ORIGIN_LOCKED("This warehouse's freight origin is already set and cannot be changed", 409),
     /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
     LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
             + "one address", 409),
@@ -1572,6 +1567,13 @@ public enum ErrorCode {
     PORTAL_ACCOUNT_ALREADY_ACTIVE("This customer has already activated their portal account", 409),
     /** The prefix starts every location code of the warehouse, so it is unique system-wide. */
     WAREHOUSE_PREFIX_ALREADY_EXISTS("A warehouse with this prefix already exists", 409),
+    /**
+     * D146 (2026-12-05): a warehouse's address - text and point - is set once and never changed, so every road distance
+     * priced from it stays true. Stated again by {@code warehouse.tg_warehouse_address_set_once}.
+     */
+    WAREHOUSE_ADDRESS_LOCKED("This warehouse's address is already set and cannot be changed", 409),
+    /** D146: a warehouse is registered, or its address set, with the point picked with Goong. */
+    WAREHOUSE_ADDRESS_POINT_REQUIRED("Pick the warehouse's address on the Goong map", 400),
     ZONE_NAME_ALREADY_EXISTS("This warehouse already has a zone with this name", 409),
     /** BR-06: something would end up outside the warehouse map. */
     LAYOUT_OUT_OF_BOUNDS("This would leave part of the layout outside the warehouse map", 409),

@@ -13,16 +13,18 @@ import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 
 /**
- * No {@code prefix} and no {@code mapUnit}: both are fixed at registration (BR-13).
+ * No {@code prefix} and no {@code mapUnit}: both are fixed at registration (BR-13). Nor a new address: it is set once
+ * (D146), so {@code address} may be left out or sent back unchanged; another text answers 409 WAREHOUSE_ADDRESS_LOCKED.
  *
  * @param version           the version the edit was based on, from the last read
  * @param utilizationFactor optional: absent keeps the current factor, so a client that does not know the capacity board
  *                          does not reset it
  */
-@Schema(description = "A full replacement. Shrinking the map below what is on it answers 409 LAYOUT_OUT_OF_BOUNDS")
+@Schema(description = "A full replacement, but the address. Shrinking the map below what is on it answers 409 LAYOUT_OUT_OF_BOUNDS")
 public record UpdateWarehouseRequest(
         @NotBlank @Size(max = 200) String name,
-        @NotBlank @Size(max = 500) String address,
+        @Schema(description = "Optional; when sent, the current address unchanged (it is set once)", nullable = true)
+        @Size(max = 500) String address,
         @Size(max = 500) String returnAddress,
         @NotNull @Positive @Digits(integer = 7, fraction = 3) BigDecimal mapWidth,
         @NotNull @Positive @Digits(integer = 7, fraction = 3) BigDecimal mapHeight,

@@ -3,7 +3,6 @@
 --   - a budget estimate with an unmeasured line is INCOMPLETE: admitted as a status, never priced;
 --   - freight_origin_key: `none` or `lat,lng` at 6 decimals, only on a row that says something of the freight, and a
 --     ROAD row never says there was no origin;
---   - freight_origin_change: the point before whole or absent, points inside Vietnam, no blank address, append-only.
 -- Needs the demo seed's WF-02 customer, the HCM warehouse, a user and policy version 1. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
@@ -100,36 +99,6 @@ SELECT pg_temp.expect_fail_by('O5 an origin on a row that says nothing of the fr
     'ck_quote_shipping_estimate_freight_origin',
     pg_temp.estimate(policy => NULL, version => NULL, status => NULL, km => NULL, band => NULL, batches => NULL,
                      fee => NULL, origin => '''none'''));
-
-\echo '--- item 9: the origin change log'
-CREATE FUNCTION pg_temp.change(lat_before TEXT DEFAULT 'NULL', lng_before TEXT DEFAULT 'NULL',
-                               address_before TEXT DEFAULT 'NULL', lat_after TEXT DEFAULT '10.753',
-                               lng_after TEXT DEFAULT '106.729', address_after TEXT DEFAULT 'NULL')
-    RETURNS TEXT LANGUAGE sql AS $$
-    SELECT format('INSERT INTO ordering.freight_origin_change (id, warehouse_id, address_before, latitude_before, '
-        || 'longitude_before, address_after, latitude_after, longitude_after, changed_by, changed_at) VALUES '
-        || '(gen_random_uuid(), %L, %s, %s, %s, %s, %s, %s, (SELECT id FROM identity.app_user LIMIT 1), NOW())',
-        md5('demo:wh:HCM')::uuid, address_before, lat_before, lng_before, address_after, lat_after, lng_after)
-$$;
-SELECT pg_temp.expect_ok('C1 the first point set', pg_temp.change(address_after => '''12 Duong Demo'''));
-SELECT pg_temp.expect_ok('C2 a point moved', pg_temp.change(lat_before => '10.753', lng_before => '106.729',
-                                                         lat_after => '10.8', lng_after => '106.7'));
-SELECT pg_temp.expect_fail_by('C3 half a point before', 'ck_freight_origin_change_before',
-    pg_temp.change(lat_before => '10.753'));
-SELECT pg_temp.expect_fail_by('C4 an address before without its point', 'ck_freight_origin_change_before',
-    pg_temp.change(address_before => '''somewhere'''));
-SELECT pg_temp.expect_fail_by('C5 a point outside Vietnam', 'ck_freight_origin_change_points',
-    pg_temp.change(lat_after => '48.85', lng_after => '2.35'));
-SELECT pg_temp.expect_fail_by('C6 a blank address', 'ck_freight_origin_change_address',
-    pg_temp.change(address_after => '''   '''));
-SELECT pg_temp.expect_fail_by('C7 a change of an unknown warehouse', 'fk_freight_origin_change_warehouse', $q$
-    INSERT INTO ordering.freight_origin_change (id, warehouse_id, latitude_after, longitude_after, changed_by,
-                                               changed_at)
-    VALUES (gen_random_uuid(), gen_random_uuid(), 10.7, 106.7, (SELECT id FROM identity.app_user LIMIT 1), NOW()) $q$);
-SELECT pg_temp.expect_fail_by('C8 the log rewritten', 'append', $q$
-    UPDATE ordering.freight_origin_change SET latitude_after = 11 $q$);
-SELECT pg_temp.expect_fail_by('C9 the log deleted', 'append', $q$
-    DELETE FROM ordering.freight_origin_change $q$);
 
 \echo '--- owner decision 2026-12-05: the freight P&L grant is gone again (V20270319000100)'
 SELECT pg_temp.expect_true('P1 no reporting-freight-pnl permission, so no role holds it', NOT EXISTS (

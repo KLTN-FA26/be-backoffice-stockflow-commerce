@@ -171,7 +171,9 @@ class LayoutReadIntegrationTest {
 
     private UUID warehouseWithShelves(String prefix, int shelfCount) {
         UUID warehouseId = warehouses.register(new RegisterWarehouseCommand(prefix, "Kho " + prefix,
-                "1 Đường Thử", null, MapUnit.M, new BigDecimal("60"), new BigDecimal("60"))).id();
+                "1 Đường Thử", com.stockflow.support.ReferenceRows.WAREHOUSE_POINT.latitude(),
+                com.stockflow.support.ReferenceRows.WAREHOUSE_POINT.longitude(),
+                com.stockflow.support.ReferenceRows.WAREHOUSE_POINT.source().name(), null, MapUnit.M, new BigDecimal("60"), new BigDecimal("60"))).id();
         BinDefaults defaults = new BinDefaults(BinType.SMALL_PARTS,
                 new LocationSettings(null, true, true));
         IntStream.range(0, shelfCount).forEach(i -> {

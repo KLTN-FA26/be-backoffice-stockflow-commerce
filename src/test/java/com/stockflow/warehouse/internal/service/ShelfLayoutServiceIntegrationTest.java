@@ -142,7 +142,10 @@ class ShelfLayoutServiceIntegrationTest {
         @Test
         @DisplayName("a zone of another warehouse is not found")
         void zoneMustBeOfTheSameWarehouse() {
-            UUID hanoi = warehouses.register(new RegisterWarehouseCommand("HN", "Kho Hà Nội", "1 Phố Huế", null,
+            UUID hanoi = warehouses.register(new RegisterWarehouseCommand("HN", "Kho Hà Nội", "1 Phố Huế",
+                    com.stockflow.support.ReferenceRows.WAREHOUSE_POINT.latitude(),
+                    com.stockflow.support.ReferenceRows.WAREHOUSE_POINT.longitude(),
+                    com.stockflow.support.ReferenceRows.WAREHOUSE_POINT.source().name(), null,
                     MapUnit.M, new BigDecimal("40"), new BigDecimal("25"))).id();
             UUID hanoiZone = warehouses.createZone(new CreateZoneCommand(hanoi, "Khu A", null)).id();
 

@@ -1,6 +1,7 @@
 package com.stockflow.warehouse.internal.domain;
 
 import com.stockflow.common.domain.AggregateRoot;
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 
@@ -30,6 +31,13 @@ import java.util.UUID;
  * space and the gaps between cartons are taken out (kltn-docs 06 §4.6 step 2): one factor for the whole warehouse, 1
  * (100%) until its manager sets it, always in (0, 1] (C43). Only the capacity board reads it; putaway checks a bin
  * against its full volume (05 BR-03). The database states the bound again, {@code ck_warehouse_utilization_factor}.</p>
+ *
+ * <p>The warehouse has one address (kltn-docs D146): its text, printed on every document of the warehouse, and its
+ * {@link GeoPoint}, where the road distance of a shipping fee starts. Both are chosen together with Goong and set once:
+ * a road distance and every estimate priced from the point would quietly be wrong if it moved, and a document reprinted
+ * later names the address it was issued from. A new warehouse is registered with its point; one registered before has
+ * none ({@code point} null) until {@link #setAddressOnce}. Nothing else changes them; {@code tg_warehouse_address_set_once}
+ * refuses the same in the database.</p>
  */
 public final class Warehouse extends AggregateRoot {
 
@@ -42,6 +50,8 @@ public final class Warehouse extends AggregateRoot {
     private final String prefix;
     private String name;
     private String address;
+    /** Null only for a warehouse registered before D146 whose address has not been set once yet. */
+    private GeoPoint point;
     private String returnAddress;
     private final MapUnit mapUnit;
     private BigDecimal mapWidth;
@@ -55,13 +65,14 @@ public final class Warehouse extends AggregateRoot {
      * Rehydration from storage; trusts what the database already checked. New warehouses go
      * through {@link #register}.
      */
-    public Warehouse(UUID id, String prefix, String name, String address, String returnAddress,
+    public Warehouse(UUID id, String prefix, String name, String address, GeoPoint point, String returnAddress,
                      MapUnit mapUnit, BigDecimal mapWidth, BigDecimal mapHeight,
                      WarehouseStatus status, BigDecimal utilizationFactor, long version, Instant createdAt) {
         this.id = Objects.requireNonNull(id, "id");
         this.prefix = prefix;
         this.name = name;
         this.address = address;
+        this.point = point;
         this.returnAddress = returnAddress;
         this.mapUnit = mapUnit;
         this.mapWidth = mapWidth;
@@ -72,16 +83,22 @@ public final class Warehouse extends AggregateRoot {
         this.createdAt = createdAt;
     }
 
-    public static Warehouse register(UUID id, String prefix, String name, String address,
+    /**
+     * @param point the address's point, picked with Goong: required (D146), so a new warehouse prices its shipping fees
+     *              by road distance from the start
+     * @throws BusinessException {@code WAREHOUSE_ADDRESS_POINT_REQUIRED} (400) without a point
+     */
+    public static Warehouse register(UUID id, String prefix, String name, String address, GeoPoint point,
                                      String returnAddress, MapUnit mapUnit,
                                      BigDecimal mapWidth, BigDecimal mapHeight) {
         if (mapUnit == null) {
             throw DomainChecks.invalid("mapUnit is required");
         }
+        String text = DomainChecks.requiredText("address", address, ADDRESS_MAX_LENGTH);
         return new Warehouse(id,
                 CodePart.of(prefix, CodePart.PREFIX_MAX_LENGTH).value(),
                 DomainChecks.requiredText("name", name, NAME_MAX_LENGTH),
-                DomainChecks.requiredText("address", address, ADDRESS_MAX_LENGTH),
+                text, requirePoint(point),
                 DomainChecks.optionalText("returnAddress", returnAddress, ADDRESS_MAX_LENGTH),
                 mapUnit,
                 DomainChecks.positiveMeasure("mapWidth", mapWidth),
@@ -89,16 +106,60 @@ public final class Warehouse extends AggregateRoot {
                 WarehouseStatus.ACTIVE, BigDecimal.ONE, 0L, null);
     }
 
-    /** @param expectedVersion the version the caller's edit was based on */
+    /**
+     * The address is not edited here (D146): absent, or sent back as it is, it stays; any other text is refused, so a
+     * client that resends the whole warehouse to change its name or factor still goes through.
+     *
+     * @param address         null or the current text
+     * @param expectedVersion the version the caller's edit was based on
+     * @throws BusinessException {@code WAREHOUSE_ADDRESS_LOCKED} (409) for another address
+     */
     public void updateDetails(String name, String address, String returnAddress, long expectedVersion) {
+        requireVersion(expectedVersion);
+        String sent = DomainChecks.optionalText("address", address, ADDRESS_MAX_LENGTH);
+        if (sent != null && !sent.equals(this.address)) {
+            throw addressLocked();
+        }
+        this.name = DomainChecks.requiredText("name", name, NAME_MAX_LENGTH);
+        this.returnAddress = DomainChecks.optionalText("returnAddress", returnAddress, ADDRESS_MAX_LENGTH);
+    }
+
+    /**
+     * The one-time setting of the address of a warehouse registered before D146 with no point: its text and its point,
+     * together. Once the warehouse has a point it is refused, whatever is sent.
+     *
+     * @throws BusinessException {@code WAREHOUSE_ADDRESS_LOCKED} (409) when the warehouse has a point already;
+     *         {@code WAREHOUSE_ADDRESS_POINT_REQUIRED} (400) without a point; {@code OPTIMISTIC_LOCK} (409)
+     */
+    public void setAddressOnce(String address, GeoPoint point, long expectedVersion) {
+        requireVersion(expectedVersion);
+        if (this.point != null) {
+            throw addressLocked();
+        }
+        String text = DomainChecks.requiredText("address", address, ADDRESS_MAX_LENGTH);
+        this.point = requirePoint(point);
+        this.address = text;
+    }
+
+    private void requireVersion(long expectedVersion) {
         if (expectedVersion != version) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK,
                     "Warehouse %s changed meanwhile (version %d, edit based on %d)"
                             .formatted(prefix, version, expectedVersion));
         }
-        this.name = DomainChecks.requiredText("name", name, NAME_MAX_LENGTH);
-        this.address = DomainChecks.requiredText("address", address, ADDRESS_MAX_LENGTH);
-        this.returnAddress = DomainChecks.optionalText("returnAddress", returnAddress, ADDRESS_MAX_LENGTH);
+    }
+
+    private BusinessException addressLocked() {
+        return new BusinessException(ErrorCode.WAREHOUSE_ADDRESS_LOCKED,
+                "The address of warehouse %s is set once and never changes".formatted(prefix));
+    }
+
+    private static GeoPoint requirePoint(GeoPoint point) {
+        if (point == null) {
+            throw new BusinessException(ErrorCode.WAREHOUSE_ADDRESS_POINT_REQUIRED,
+                    "Pick the warehouse's address with Goong: latitude, longitude and geoSource are required");
+        }
+        return point;
     }
 
     /**
@@ -174,6 +235,8 @@ public final class Warehouse extends AggregateRoot {
     public String prefix() { return prefix; }
     public String name() { return name; }
     public String address() { return address; }
+    /** Null while the address of a warehouse registered before D146 has not been set once. */
+    public GeoPoint point() { return point; }
     public String returnAddress() { return returnAddress; }
     public MapUnit mapUnit() { return mapUnit; }
     public BigDecimal mapWidth() { return mapWidth; }
