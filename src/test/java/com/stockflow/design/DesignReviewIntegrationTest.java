@@ -236,7 +236,7 @@ class DesignReviewIntegrationTest {
         mvc.perform(get(base + "/assets")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].assetId").value(logo));
         String artifact = data(mvc.perform(get(base + "/artifacts")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(3))).get(0).get("id").asText();
+                .andExpect(jsonPath("$.data.length()").value(3))).get(0).get("artifactId").asText();
         // "Xem" opens the file in a tab: a link of its own, given to whoever may read the design.
         mvc.perform(get(base + "/artifacts/" + artifact + "/view-url")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.url").isNotEmpty()).andExpect(jsonPath("$.data.expiresAt").exists());
