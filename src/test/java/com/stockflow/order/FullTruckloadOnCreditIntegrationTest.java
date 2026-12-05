@@ -202,6 +202,10 @@ class FullTruckloadOnCreditIntegrationTest {
                 java.util.Set.of(com.stockflow.common.security.Role.SALES_STAFF), java.util.Set.of(
                 com.stockflow.common.security.PermissionCode.of("sales-contracts",
                         com.stockflow.common.security.Action.UPDATE)), DataScope.ALL, java.util.Set.of());
+        // The release reaches the batch's installment in OrderReleasedListener, after commit: wait for it, or "before"
+        // may be read NOT_DUE and "after" DUE although the grant changed nothing.
+        com.stockflow.support.Await.until("installment before delivery reached", java.time.Duration.ofSeconds(15),
+                () -> installments.find(signed.seq(1)).orElseThrow().reachedAt() != null);
         var before = installments.find(signed.seq(1)).orElseThrow();
         assertThat(catchThrowable(() -> handOver(reload(signed.orderId()))))
                 .isInstanceOf(BusinessException.class);
