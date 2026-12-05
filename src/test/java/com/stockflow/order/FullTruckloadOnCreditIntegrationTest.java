@@ -186,9 +186,14 @@ class FullTruckloadOnCreditIntegrationTest {
         assertThat(handOver(reload(signed.orderId())).status()).isEqualTo(OrderStatus.SHIPPED);
     }
 
+    /**
+     * A grant lifts the batch's own installment before delivery (tied to batch 1): money before delivery of the whole
+     * order, or on signing, is never lifted by one (HandoverBlocksServiceTest, AccountingEvidenceIntegrationTest).
+     */
     @Test
     void salesGrantLetsAnUnpaidBatchActuallyLeaveAndCannotBeRevokedAfterwards() {
-        var signed = signed(2, share("Before delivery", "BEFORE_DELIVERY", "100", null));
+        var signed = signed(2, new SalesContracts.Installment("Before delivery", "BEFORE_DELIVERY", null,
+                new BigDecimal("100"), null, 1));
         packed(signed.orderId());
         UUID batch = jdbc.queryForObject("""
                 SELECT delivery_batch_id FROM ordering.delivery_batch_release WHERE order_id = ?

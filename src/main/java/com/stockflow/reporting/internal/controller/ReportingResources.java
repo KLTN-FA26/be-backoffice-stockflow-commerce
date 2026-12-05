@@ -11,7 +11,7 @@ final class ReportingResources {
     static final String STOCK_SUMMARY = "reporting-stock-summary";
     /**
      * The K6/K7 accounting reports: cash-flow home, receipts book, customer ledger, ageing (owner decision 2026-12-05:
-     * the accountant and the Sales Manager, not Sales staff, who keep {@link #RECEIVABLES}); seeded by V20270318000400.
+     * the accountant and the Sales Manager, not Sales staff, who keep {@link #RECEIVABLES}); seeded by V20270318005400.
      */
     static final String ACCOUNTING = "reporting-accounting";
 

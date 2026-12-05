@@ -104,7 +104,8 @@ class ReceivablesReportController {
                 line.oldestDueDate(), line.openItems(), line.signingUnpaid(), line.totalOwed(), line.creditUsed(), line.overdueForCreditCheck());
     }
 
-    private static ReceivablesReportResponse.Totals toTotals(ReceivableTotals totals) {
+    /** One currency's sums as the report answers them; the accounting home's buckets use it too. */
+    static ReceivablesReportResponse.Totals toTotals(ReceivableTotals totals) {
         return new ReceivablesReportResponse.Totals(totals.currency(), totals.customers(), totals.receivable(),
                 totals.notYetDue(), totals.overdue1To30(), totals.overdue31To60(), totals.overdue61To90(),
                 totals.overdueOver90(), totals.overdue(), totals.committedNotReached(), totals.exposure(),

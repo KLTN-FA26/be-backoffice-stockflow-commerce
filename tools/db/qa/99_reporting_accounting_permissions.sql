@@ -1,5 +1,5 @@
 -- =============================================================================
--- Checks of the accounting report permission (V20270318000400; owner decision 2026-12-05): the K6/K7 reports under
+-- Checks of the accounting report permission (V20270318005400; owner decision 2026-12-05): the K6/K7 reports under
 -- /api/v1/reports/accounting answer reporting-accounting, held by the accountant, the Sales Manager and the System
 -- Admin only - not by Sales staff, who keep reading the receivables screen. Needs the demo seed. Rolled back at the end.
 -- =============================================================================

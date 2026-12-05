@@ -15,7 +15,7 @@ class BankMatchedEvidenceMigrationUpgradeTest {
     void repairsSuccessfulMatchWithoutChangingMoney() throws Exception {
         try (var postgres = new PostgreSQLContainer<>("postgres:16-alpine")) {
             postgres.start();
-            flyway(postgres, "20270318000100").migrate();
+            flyway(postgres, "20270318005100").migrate();
             try (var db = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
                 var id = Identifiers.newId();
                 try (var insert = db.prepareStatement("""
@@ -32,8 +32,8 @@ class BankMatchedEvidenceMigrationUpgradeTest {
                     insert.setString(3, "REF:" + id);
                     assertThat(insert.executeUpdate()).isEqualTo(1);
                 }
-                assertThat(flyway(postgres, "20270318000200").migrate().migrations)
-                        .extracting(m -> m.version).containsExactly("20270318000200");
+                assertThat(flyway(postgres, "20270318005200").migrate().migrations)
+                        .extracting(m -> m.version).containsExactly("20270318005200");
                 try (var query = db.prepareStatement("""
                         SELECT b.customer_id = r.customer_id, b.installment_id = l.installment_id,
                                b.amount = r.amount, b.status

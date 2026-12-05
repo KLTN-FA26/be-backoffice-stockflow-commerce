@@ -6,6 +6,7 @@ import com.stockflow.common.security.Action;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
+import com.stockflow.reporting.internal.controller.dto.AccountingHomeResponse;
 import com.stockflow.reporting.internal.service.AccountingReportService;
 import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -20,7 +21,7 @@ import java.util.UUID;
 
 /**
  * K6/K7 read-only accountant reports, behind {@code reporting-accounting} READ (JSON) and EXPORT (xlsx), scope ALL:
- * the accountant and the Sales Manager (V20270318000400, owner decision 2026-12-05). Not the receivables resource,
+ * the accountant and the Sales Manager (V20270318005400, owner decision 2026-12-05). Not the receivables resource,
  * which Sales staff hold for the receivables screen and must not stretch to every customer's ledger. Date ranges are inclusive business dates, default month-to-date, maximum 366 days and never after today.
  * Existing sales dashboard endpoints remain available to their current callers.
  */
@@ -41,10 +42,12 @@ class AccountingReportController {
     @GetMapping("/home")
     @Operation(summary = "Cash-flow home: collections, forecast, nested due counts, receivables buckets and DSO")
     @RequiresPermission(resource = ReportingResources.ACCOUNTING, action = Action.READ, scope = DataScope.ALL)
-    public ApiResponse<AccountingReportService.Home> home(
+    public ApiResponse<AccountingHomeResponse> home(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
-        return ApiResponse.ok(reports.home(from, to));
+        AccountingReportService.Home home = reports.home(from, to);
+        return ApiResponse.ok(new AccountingHomeResponse(home.from(), home.to(), home.asOf(), home.cashFlow(),
+                home.overdueBuckets().stream().map(ReceivablesReportController::toTotals).toList(), home.notes()));
     }
 
     @GetMapping("/receipts-book")

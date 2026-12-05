@@ -477,7 +477,7 @@ class PermissionMatrixTest {
             Map.entry("reporting-receivables:READ", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SALES_STAFF,
                     Role.SYSTEM_ADMIN)),
             Map.entry("reporting-receivables:EXPORT", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
-            // K6/K7 (V20270318000400, owner decision 2026-12-05): the accounting reports - cash-flow home, receipts
+            // K6/K7 (V20270318005400, owner decision 2026-12-05): the accounting reports - cash-flow home, receipts
             // book, customer ledger, ageing - are the accountant's and the Sales Manager's; Sales staff keep only the
             // receivables screen above.
             Map.entry("reporting-accounting:VIEW_PAGE", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
@@ -1238,7 +1238,7 @@ class PermissionMatrixTest {
     }
 
     /**
-     * Owner decision 2026-12-05 (V20270318000400): the K6/K7 accounting reports read with
+     * Owner decision 2026-12-05 (V20270318005400): the K6/K7 accounting reports read with
      * {@code reporting-accounting:READ} and export with its EXPORT, scope ALL; Sales staff keep the receivables screen
      * and reach none of them.
      */

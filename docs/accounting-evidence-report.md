@@ -51,7 +51,7 @@ The reported arithmetic is `113,689,450 - (90,162,450 + 22,518,000) = 1,009,000`
 
 ## Evidence metadata correction
 
-Previously both automatic and manual application called `BankTransaction.applied` without recording the successful customer/installment. APPLIED rows could retain null or stale review hints, which would make `customer_id = me` omit real customer payments. Successful application now records these evidence links; migration `V20270318000200` repairs existing APPLIED rows from their receipt customer and receipt lines (one installment only when unambiguous). It also adds `payment.bank_receipt_origin`, an append-only receipt-to-bank link, so a later void/reassignment does not erase the receipt's provenance. Existing APPLIED origins are backfilled; historical voided receipts whose link was already cleared before the migration cannot be linked with certainty and are not guessed from matching text. Amounts, receipts, installments and order states are untouched. Upgrade coverage is `BankMatchedEvidenceMigrationUpgradeTest`.
+Previously both automatic and manual application called `BankTransaction.applied` without recording the successful customer/installment. APPLIED rows could retain null or stale review hints, which would make `customer_id = me` omit real customer payments. Successful application now records these evidence links; migration `V20270318005200` repairs existing APPLIED rows from their receipt customer and receipt lines (one installment only when unambiguous). It also adds `payment.bank_receipt_origin`, an append-only receipt-to-bank link, so a later void/reassignment does not erase the receipt's provenance. Existing APPLIED origins are backfilled; historical voided receipts whose link was already cleared before the migration cannot be linked with certainty and are not guessed from matching text. Amounts, receipts, installments and order states are untouched. Upgrade coverage is `BankMatchedEvidenceMigrationUpgradeTest`.
 
 ## Changed files and validation
 
@@ -103,8 +103,8 @@ No frontend work, financial formula changes, status/hold bypasses, or full-suite
 - `src/main/java/com/stockflow/reporting/internal/domain/ReceivableLine.java`
 - `src/main/java/com/stockflow/reporting/internal/domain/ReceivableTotals.java`
 - `src/main/java/com/stockflow/reporting/internal/service/ReceivablesReportService.java`
-- `src/main/resources/db/migration/V20270318000100__payment_handover_grants.sql`
-- `src/main/resources/db/migration/V20270318000200__payment_bank_matched_evidence.sql`
+- `src/main/resources/db/migration/V20270318005100__payment_handover_grants.sql`
+- `src/main/resources/db/migration/V20270318005200__payment_bank_matched_evidence.sql`
 - `src/main/resources/i18n/messages.properties`
 - `src/main/resources/i18n/messages_vi.properties`
 - `src/test/java/com/stockflow/BankMatchedEvidenceMigrationUpgradeTest.java`
@@ -127,7 +127,7 @@ No frontend work, financial formula changes, status/hold bypasses, or full-suite
 
 Không ghi gì mới, không đổi cách tính số tiền nào hiện có. Quyền: `reporting-accounting` VIEW_PAGE (mở màn) / READ
 (JSON) / EXPORT (xlsx), scope ALL — chỉ Kế toán, Sales Manager (và System Admin giữ mọi quyền); Sales staff không có
-(quyết định chủ dự án 2026-12-05; `V20270318000400`, `tools/db/qa/99_reporting_accounting_permissions.sql`,
+(quyết định chủ dự án 2026-12-05; `V20270318005400`, `tools/db/qa/99_reporting_accounting_permissions.sql`,
 `PermissionMatrixTest.accountingReportsNeedTheirOwnPermissionNotSalesStaffs`). Màn công nợ `/reports/receivables` giữ
 nguyên `reporting-receivables` (Sales staff vẫn đọc). `@PermissionResource` route gợi ý: `/reports/accounting`.
 Kỳ: `from`/`to` là ngày nghiệp vụ (Asia/Ho_Chi_Minh), tính cả hai đầu, mặc định từ ngày 1 tháng này đến hôm nay, tối đa
@@ -215,7 +215,7 @@ Read-only additions, no amount changed.
 - **Whole-order handover.** `markShipped` and `installmentStanding().dueBeforeHandover()` know no batch, so no grant
   applies there (javadoc on `OrderServiceImpl.installmentsDue` and `HandoverGrantService`). The batch paths
   (`recordHandover` and the goods-left checks) honour it.
-- **Batch belongs to the order.** `V20270318000300` adds the trigger `tg_handover_grant_batch_of_order`, which raises
+- **Batch belongs to the order.** `V20270318005300` adds the trigger `tg_handover_grant_batch_of_order`, which raises
   `ck_handover_grant_batch_of_order`. A trigger is used rather than a composite FK because `ordering.delivery_batch` has
   no `order_id`: the order is reached through its contract. The QA SQL covers insert and update.
 - **Receivables count.** `ReceivableTotals.customers` counts every row, including a customer whose only debt is unpaid
