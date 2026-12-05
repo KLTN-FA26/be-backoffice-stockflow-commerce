@@ -131,7 +131,7 @@ SELECT pg_temp.expect_fail_by('C8 the log rewritten', 'append', $q$
 SELECT pg_temp.expect_fail_by('C9 the log deleted', 'append', $q$
     DELETE FROM ordering.freight_origin_change $q$);
 
-\echo '--- owner decision 2026-12-05: the freight P&L grant is gone again (V20270319000100)'
+\echo '--- owner decision 2026-12-05: the freight P&L grant is gone again (V20270323000100)'
 SELECT pg_temp.expect_true('P1 no reporting-freight-pnl permission, so no role holds it', NOT EXISTS (
     SELECT 1 FROM identity.permission WHERE resource = 'reporting-freight-pnl'));
 SELECT pg_temp.expect_true('P2 Sales keep the freight settings'' READ (the distance policy is under it)', EXISTS (

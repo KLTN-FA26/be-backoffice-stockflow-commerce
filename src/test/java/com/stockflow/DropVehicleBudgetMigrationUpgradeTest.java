@@ -11,7 +11,7 @@ import java.sql.DriverManager;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270319000100 on the real upgrade path (owner decision 2026-12-05: the quote's vehicle budget goes, and the freight
+ * V20270323000100 on the real upgrade path (owner decision 2026-12-05: the quote's vehicle budget goes, and the freight
  * P&L with it). Rows as the demo and the vehicle budget left them: the contingency setting and its log, a quote line
  * carrying a budget per carton, a vehicle budget estimate of a quote, the system roles holding the freight P&L and a
  * custom role holding it beside a kept permission. Afterwards: the setting's tables and the line's column are gone,
@@ -20,8 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class DropVehicleBudgetMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270317000200";
-    private static final String LAST = "20270319000100";
+    private static final String BEFORE = "20270318004300";
+    private static final String LAST = "20270323000100";
 
     private static final String ROLE = "00000000-0000-4000-8000-0000000d0b01";
     private static final String ESTIMATE = "00000000-0000-4000-8000-0000000d0b02";
@@ -46,7 +46,7 @@ class DropVehicleBudgetMigrationUpgradeTest {
                         .as("the Sales Manager held the freight P&L").isPositive();
 
                 var result = flyway(postgres, LAST).migrate();
-                assertThat(result.migrations).extracting(m -> m.version).containsExactly(LAST);
+                assertThat(result.migrations).extracting(m -> m.version).endsWith(LAST);
 
                 assertThat(RawSql.number(db, """
                         SELECT count(*) FROM information_schema.tables WHERE table_schema = 'ordering'
