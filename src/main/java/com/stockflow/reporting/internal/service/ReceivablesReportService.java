@@ -68,12 +68,13 @@ import java.util.stream.Collectors;
 public class ReceivablesReportService {
 
     /**
-     * Sortable by what is overdue (the default: the most overdue first), what is owed, the name, the oldest debt.
+     * Sortable by what is overdue (the default: the most overdue first), what is owed, the credit exposure, the name, the oldest
+     * debt.
      * "Overdue" is {@link ReceivableLine#overdueForCreditCheck()}: the receivable overdue and what is overdue on signing,
      * so a customer the credit check calls overdue on signing alone does not sort among the clean ones.
      */
-    static final SortWhitelist SORT = SortWhitelist.of("overdue", "receivable", "customerName", "oldestDueDate")
-            .withDefault("overdue", Sort.Direction.DESC);
+    static final SortWhitelist SORT = SortWhitelist.of("overdue", "receivable", "exposure", "customerName",
+            "oldestDueDate").withDefault("overdue", Sort.Direction.DESC);
 
     /** Names in Vietnamese order (Collator compares are synchronized, so one instance serves every request). */
     private static final Comparator<Object> NAMES = Collator.getInstance(Locale.forLanguageTag("vi"));
@@ -238,6 +239,8 @@ public class ReceivablesReportService {
                 case "overdue" -> key(ReceivableLine::overdueForCreditCheck, Comparator.naturalOrder(),
                         by.isDescending());
                 case "receivable" -> key(ReceivableLine::receivable, Comparator.naturalOrder(), by.isDescending());
+                // The finance overview's top customers by "dư nợ" (owner decision 2026-12-05): the exposure of BR-10.
+                case "exposure" -> key(ReceivableLine::exposure, Comparator.naturalOrder(), by.isDescending());
                 case "customerName" -> key(ReceivableLine::customerName, NAMES, by.isDescending());
                 case "oldestDueDate" -> key(ReceivableLine::oldestDueDate, Comparator.naturalOrder(),
                         by.isDescending());

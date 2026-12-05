@@ -1,6 +1,7 @@
 package com.stockflow.payment.internal.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.payment.internal.domain.BankTransfer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -92,6 +93,40 @@ class SepayWebhookTest {
         assertThat(transfer.bankReference()).isEqualTo("FT26330ABC");
         assertThat(transfer.paymentCode()).isNull();
         assertThat(transfer.transactionAt()).as("10:08:33 in Vietnam").isEqualTo(Instant.parse("2026-11-26T03:08:33Z"));
+    }
+
+    @Test
+    @DisplayName("bank ledger: money going out is read like money coming in, direction OUT, with the balance after it")
+    void readsAnOutgoingTransfer() {
+        byte[] out = new String(BODY, StandardCharsets.UTF_8).replace("\"in\"", "\"out\"")
+                .replace("\"accumulated\":0", "\"accumulated\":1530200000.5").getBytes(StandardCharsets.UTF_8);
+        var reading = SepayWebhook.read(out, JSON);
+        assertThat(reading).isInstanceOf(SepayWebhook.Outgoing.class);
+        var transfer = ((SepayWebhook.Outgoing) reading).transfer();
+        assertThat(transfer.direction()).isEqualTo(BankTransfer.Direction.OUT);
+        assertThat(transfer.amount()).isEqualByComparingTo(new BigDecimal("660000"));
+        assertThat(transfer.bankReference()).isEqualTo("FT26330ABC");
+        assertThat(transfer.balanceAfter()).isEqualByComparingTo(new BigDecimal("1530200000.5"));
+        assertThat(transfer.dedupeKey()).as("never the key of an incoming transfer with the same reference")
+                .isEqualTo("OUT:REF:FT26330ABC");
+
+        var incoming = ((SepayWebhook.Incoming) SepayWebhook.read(BODY, JSON)).transfer();
+        assertThat(incoming.direction()).isEqualTo(BankTransfer.Direction.IN);
+        assertThat(incoming.balanceAfter()).as("accumulated 0 is a balance of zero, not an absent one")
+                .isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(incoming.dedupeKey()).as("unchanged: every row kept before the ledger still tells its repeat")
+                .isEqualTo("REF:FT26330ABC");
+    }
+
+    @Test
+    @DisplayName("an unreadable balance never refuses the transfer it came with")
+    void aBalanceNobodyCanReadIsLeftOut() {
+        byte[] words = new String(BODY, StandardCharsets.UTF_8).replace("\"accumulated\":0", "\"accumulated\":\"n/a\"")
+                .getBytes(StandardCharsets.UTF_8);
+        assertThat(((SepayWebhook.Incoming) SepayWebhook.read(words, JSON)).transfer().balanceAfter()).isNull();
+        byte[] absent = new String(BODY, StandardCharsets.UTF_8).replace("\"accumulated\":0,", "")
+                .getBytes(StandardCharsets.UTF_8);
+        assertThat(((SepayWebhook.Incoming) SepayWebhook.read(absent, JSON)).transfer().balanceAfter()).isNull();
     }
 
     @Test

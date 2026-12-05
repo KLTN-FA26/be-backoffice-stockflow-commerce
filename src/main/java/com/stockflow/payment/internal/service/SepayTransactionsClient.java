@@ -25,15 +25,18 @@ import java.util.Optional;
 
 /**
  * The HTTP side of SePay's API v2 transaction list (developer.sepay.vn, "API v2 / Giao dịch / Danh sách"), for the
- * nightly catch-up; nothing about what a transfer means.
+ * nightly catch-up; nothing about what a transfer means. Money in is asked for with {@code transfer_type=in} and money
+ * out with {@code transfer_type=out}: a row is read by its own {@code transfer_type}, so a list that ignored the filter
+ * could not hand one direction's rows to the other's pass.
  *
  * <pre>
  * GET {base}/transactions?transfer_type=in&amp;transaction_date_from=..&amp;transaction_date_to=..
  *                         &amp;transaction_date_sort=asc&amp;timestamp_format=iso8601&amp;page=N&amp;per_page=100
  * Authorization: Bearer &lt;token&gt;
  * → { "status": "success", "data": [ { "id": "&lt;uuid&gt;", "transaction_date": "...", "account_number": "...",
- *       "transfer_type": "in", "amount_in": 500000, "transaction_content": "...", "reference_number": "...",
- *       "code": null, ... } ], "meta": { "pagination": { "has_more": true, ... } } }
+ *       "transfer_type": "in", "amount_in": 500000, "amount_out": 0, "accumulated": 1530200000,
+ *       "transaction_content": "...", "reference_number": "...", "code": null, ... } ],
+ *       "meta": { "pagination": { "has_more": true, ... } } }
  * </pre>
  *
  * <p>The live base is {@code https://userapi.sepay.vn/v2}; a token made in SePay's Test mode works only on
@@ -51,7 +54,7 @@ class SepayTransactionsClient {
     static final int PER_PAGE = 100;
     private static final Logger log = LoggerFactory.getLogger(SepayTransactionsClient.class);
 
-    /** One page of incoming transfers, and whether another follows. */
+    /** One page of transfers going one way, and whether another follows. */
     record Page(List<BankTransfer> transfers, boolean hasMore) {
     }
 
@@ -81,16 +84,17 @@ class SepayTransactionsClient {
     }
 
     /**
-     * Page {@code page} (from 1) of the incoming transfers booked from {@code from} to {@code to}, oldest first.
+     * Page {@code page} (from 1) of the transfers going {@code direction} booked from {@code from} to {@code to}, oldest
+     * first.
      *
      * @throws Unavailable when SePay did not answer with a page
      */
-    Page incoming(Instant from, Instant to, int page) {
+    Page transfers(BankTransfer.Direction direction, Instant from, Instant to, int page) {
         String body;
         try {
             // Built by the client's own URI factory, so the dates' spaces are encoded once.
             body = api.get().uri(b -> b.path("/transactions")
-                            .queryParam("transfer_type", "in")
+                            .queryParam("transfer_type", direction == BankTransfer.Direction.OUT ? "out" : "in")
                             .queryParam("transaction_date_from", vietnam(from))
                             .queryParam("transaction_date_to", vietnam(to))
                             .queryParam("transaction_date_sort", "asc")
@@ -106,11 +110,11 @@ class SepayTransactionsClient {
             throw new Unavailable("SePay's transaction list did not answer (" + failed.getClass().getSimpleName()
                     + ")");
         }
-        return page(body);
+        return page(body, direction);
     }
 
-    /** One page of SePay's answer, the incoming transfers only; a row it cannot read is logged and left out. */
-    Page page(String body) {
+    /** One page of SePay's answer, the transfers going {@code direction} only; a row it cannot read is logged and left out. */
+    Page page(String body, BankTransfer.Direction direction) {
         JsonNode root;
         try {
             root = body == null ? null : json.readTree(body);
@@ -122,27 +126,29 @@ class SepayTransactionsClient {
         }
         List<BankTransfer> transfers = new ArrayList<>();
         for (JsonNode row : root.get("data")) {
-            transfer(row).ifPresent(transfers::add);
+            transfer(row, direction).ifPresent(transfers::add);
         }
         boolean more = root.path("meta").path("pagination").path("has_more").asBoolean(false);
         return new Page(transfers, more);
     }
 
-    private static Optional<BankTransfer> transfer(JsonNode row) {
+    private static Optional<BankTransfer> transfer(JsonNode row, BankTransfer.Direction direction) {
         String id = SepayWebhook.text(row, "id");
-        if (id == null || id.isBlank() || !"in".equalsIgnoreCase(SepayWebhook.text(row, "transfer_type"))) {
+        String type = direction == BankTransfer.Direction.OUT ? "out" : "in";
+        if (id == null || id.isBlank() || !type.equalsIgnoreCase(SepayWebhook.text(row, "transfer_type"))) {
             return Optional.empty();
         }
-        var amount = SepayWebhook.amount(row.get("amount_in"));
+        var amount = SepayWebhook.amount(row.get(direction == BankTransfer.Direction.OUT ? "amount_out" : "amount_in"));
         Optional<Instant> at = when(SepayWebhook.text(row, "transaction_date"));
         if (amount == null || at.isEmpty()) {
-            log.warn("SePay transaction {} left out: no amount in or no date", id);
+            log.warn("SePay transaction {} left out: no amount {} or no date", id, type);
             return Optional.empty();
         }
         try {
             return Optional.of(new BankTransfer("v2:" + id.strip(), SepayWebhook.text(row, "account_number"), amount,
                     SepayWebhook.text(row, "transaction_content"), SepayWebhook.text(row, "reference_number"),
-                    SepayWebhook.text(row, "code"), at.get(), row.toString()));
+                    SepayWebhook.text(row, "code"), at.get(), row.toString(), direction,
+                    SepayWebhook.balance(row.get("accumulated"))));
         } catch (IllegalArgumentException invalid) {
             log.warn("SePay transaction {} left out: {}", id, invalid.getMessage());
             return Optional.empty();
