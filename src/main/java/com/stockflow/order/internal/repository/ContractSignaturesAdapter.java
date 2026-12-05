@@ -150,6 +150,22 @@ class ContractSignaturesAdapter implements ContractSignatures {
                 .addValue("contract", contractId)) == 1;
     }
 
+    @Override
+    public Optional<String> signedCopyKey(UUID contractId, int revision) {
+        return jdbc.query("SELECT file_key FROM ordering.sales_contract_signed_copy "
+                + "WHERE contract_id = :contract AND revision = :revision", new MapSqlParameterSource()
+                .addValue("contract", contractId).addValue("revision", revision),
+                (rs, n) -> rs.getString(1)).stream().findFirst();
+    }
+
+    @Override
+    public boolean recordSignedCopy(UUID contractId, int revision, String key) {
+        return jdbc.update("INSERT INTO ordering.sales_contract_signed_copy (contract_id, revision, file_key) "
+                + "VALUES (:contract, :revision, :key) ON CONFLICT (contract_id, revision) DO NOTHING",
+                new MapSqlParameterSource().addValue("contract", contractId).addValue("revision", revision)
+                        .addValue("key", key)) == 1;
+    }
+
     private static Instant instant(Timestamp timestamp) {
         return timestamp == null ? null : timestamp.toInstant();
     }

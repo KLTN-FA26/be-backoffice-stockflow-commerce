@@ -1,5 +1,6 @@
 package com.stockflow.order.internal.service;
 
+import com.stockflow.common.document.DocumentParts;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
@@ -75,12 +76,14 @@ class ContractSigningService implements ContractSigning {
     private final TransactionTemplate tx;
     private final Clock clock;
     private final OrderEventPublisher events;
+    private final ContractStamps stamps;
 
     ContractSigningService(SalesContracts contracts, ContractSignatures signatures, ContractEvidence evidence,
                            ContractSignOtps otps, ContractSigner signer, PadesSigner pades,
                            CertificatePage certificatePage, ContractSigningProperties properties,
                            CustomerService customers, IdentityService identity, FileTransfers files,
-                           TransactionTemplate tx, Clock clock, OrderEventPublisher events) {
+                           TransactionTemplate tx, Clock clock, OrderEventPublisher events, ContractStamps stamps) {
+        this.stamps = stamps;
         this.contracts = contracts;
         this.signatures = signatures;
         this.evidence = evidence;
@@ -320,6 +323,73 @@ class ContractSigningService implements ContractSigning {
     public SignatureView signatures(UUID orderId) {
         ContractView view = contracts.get(orderId);
         return evidence.view(view.id(), view.revision(), true);
+    }
+
+    @Override
+    public DownloadLink signedCopy(UUID orderId) {
+        return copyLink(contracts.signedDocument(orderId));
+    }
+
+    @Override
+    public DownloadLink customerSignedCopy(UUID customerId, UUID orderId) {
+        return contracts.customerSignedDocument(customerId, orderId).map(this::copyLink)
+                .orElseGet(() -> contracts.customerDocument(customerId, orderId, false));
+    }
+
+    private DownloadLink copyLink(SalesContracts.SignedDocument document) {
+        return signedCopyKey(document)
+                .map(key -> files.downloadLink(key, DocumentParts.bundle().getString("contract.file.signedCopy")
+                        .formatted(document.contractNumber())))
+                .orElseGet(() -> files.downloadLink(document.signedFileKey(), document.signedFileName()));
+    }
+
+    /**
+     * The key of the stamped copy of a signed revision: the one kept, else made now and kept - as the PDF to sign
+     * outside is, a second request racing this one finding the first one's. Empty when no party gets a stamp, or the
+     * copy cannot be made: the signed file is then shown, so a reader is never refused a contract over its copy.
+     */
+    private Optional<String> signedCopyKey(SalesContracts.SignedDocument document) {
+        Optional<String> kept = signatures.signedCopyKey(document.contractId(), document.revision());
+        if (kept.isPresent()) {
+            return kept;
+        }
+        Map<Party, ContractSignatures.Signature> by = new java.util.EnumMap<>(Party.class);
+        signatures.of(document.contractId(), document.revision()).forEach(row -> by.put(row.party(), row));
+        ContractSignatures.Signature customer = by.get(Party.CUSTOMER);
+        ContractSignatures.Signature company = by.get(Party.COMPANY);
+        if (customer == null || company == null || !ContractStamps.applies(customer, company)
+                || company.certificatePageKey() == null || document.sentDocumentKey() == null) {
+            return Optional.empty();
+        }
+        try {
+            byte[] sent = evidence.read(document.sentDocumentKey());
+            if (!ContractEvidence.sha256Hex(sent).equals(customer.documentSha256())) {
+                // Never stamp a paper other than the one the customer signed; the signed file is shown instead.
+                log.error("The stored PDF of contract {} is not the one the customer signed: no stamped copy",
+                        document.contractNumber());
+                return Optional.empty();
+            }
+            Optional<byte[]> copy = stamps.copy(sent, evidence.read(company.certificatePageKey()), customer, company);
+            if (copy.isEmpty()) {
+                return Optional.empty();
+            }
+            try (PreparedFiles prepared = files.prepare(FileCategory.DOCUMENT, List.of(pdf(DocumentParts.bundle()
+                    .getString("contract.file.signedCopy").formatted(document.contractNumber()), copy.get())))) {
+                String key = prepared.single().file().key();
+                return Optional.of(tx.execute(status -> {
+                    if (!signatures.recordSignedCopy(document.contractId(), document.revision(), key)) {
+                        // Another request made it first: theirs stands, this one's file is deleted unadopted.
+                        return signatures.signedCopyKey(document.contractId(), document.revision()).orElseThrow();
+                    }
+                    prepared.adopt();
+                    return key;
+                }));
+            }
+        } catch (RuntimeException failed) {
+            log.warn("No stamped copy of contract {} (revision {}); the signed file is shown", document.contractNumber(),
+                    document.revision(), failed);
+            return Optional.empty();
+        }
     }
 
     @Override

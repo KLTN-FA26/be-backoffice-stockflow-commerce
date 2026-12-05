@@ -72,4 +72,14 @@ public interface ContractSignatures {
 
     /** Keeps the PDF to sign outside, once; false when one is kept already (the caller then uses that one). */
     boolean recordOutsideDocument(UUID contractId, OutsideDocument document);
+
+    /**
+     * The stored copy of a signed revision made to be read and printed - the sent paper with a stamp in the room of
+     * each party that signed electronically, then the certificate page - or empty when none was made. Never the
+     * evidence: the signed file is.
+     */
+    Optional<String> signedCopyKey(UUID contractId, int revision);
+
+    /** Keeps that copy, once; false when one is kept already (the caller then uses that one). */
+    boolean recordSignedCopy(UUID contractId, int revision, String key);
 }

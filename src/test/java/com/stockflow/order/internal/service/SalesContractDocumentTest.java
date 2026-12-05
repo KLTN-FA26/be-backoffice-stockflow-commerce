@@ -2,9 +2,14 @@ package com.stockflow.order.internal.service;
 
 import com.stockflow.common.document.BusinessDocument;
 import com.stockflow.common.document.DocumentFonts;
+import com.stockflow.common.document.DocumentParts;
+import com.stockflow.common.document.SignatureStamps;
 import com.stockflow.common.domain.Money;
 import com.stockflow.common.domain.Sku;
 import com.stockflow.order.api.FeeKind;
+import com.stockflow.order.internal.domain.ContractSignatures.Method;
+import com.stockflow.order.internal.domain.ContractSignatures.Party;
+import com.stockflow.order.internal.domain.ContractSignatures.Signature;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderAddressSnapshot;
 import com.stockflow.order.internal.domain.OrderFee;
@@ -364,5 +369,92 @@ class SalesContractDocumentTest {
                 "giao hàng không thành công vì lý do từ phía Bên B", "trả lời trong vòng 9 ngày",
                 "Quá 9 ngày mà Bên B không trả lời", "ĐIỀU 5.");
         assertThat(without).doesNotContain("giao hàng không thành công vì lý do từ phía Bên B");
+    }
+
+    // ---- the stamped copy of a signed contract (owner decision 2026-12-05) -------------------------------------------
+
+    private static Signature signature(
+            Party party,
+            Method method, String name, String email,
+            Instant at) {
+        return new Signature(UUID.randomUUID(), 1, party,
+                method, name, "Giám đốc", email, UUID.randomUUID(), at, null, null, "0".repeat(64), null, null, null,
+                null, null, null, false);
+    }
+
+    private static final Instant CUSTOMER_AT = Instant.parse("2026-12-03T02:15:00Z");
+    private static final Instant COMPANY_AT = Instant.parse("2026-12-04T08:42:00Z");
+
+    private static Signature customer(
+            Method method) {
+        return signature(Party.CUSTOMER, method,
+                "Trần Thị Bình", "binh@minhphat.vn", CUSTOMER_AT);
+    }
+
+    private static Signature company(
+            Method method) {
+        return signature(Party.COMPANY, method,
+                "Nguyễn Văn An", null, COMPANY_AT);
+    }
+
+    /** The signature blocks: what follows the seller's heading (the parties' clause names the same people). */
+    private static String signingPart(String text) {
+        return text.substring(text.lastIndexOf("ĐẠI DIỆN BÊN A"));
+    }
+
+    private byte[] stamped(Signature customer,
+                           Signature company) {
+        var stamps = ContractStamps.of(DocumentParts.bundle(), customer, company);
+        return new SignatureStamps(new DocumentFonts())
+                .stamp(document.render(facts()), stamps).orElseThrow();
+    }
+
+    @Test
+    @DisplayName("signed copy: the customer by OTP and the company by the system's certificate each get a stamp in "
+            + "their own room - the buyer's says OTP and where the code went - and the captions and names around the rooms go")
+    void bothPartiesSignedElectronically() throws IOException {
+        var otp = Method.OTP;
+        var system = Method.SYSTEM;
+        String text = SalesDocumentSamples.text(SalesDocumentSamples.keep("contract-signed-copy",
+                stamped(customer(otp), company(system))));
+
+        assertThat(text).containsSubsequence("ĐẠI DIỆN BÊN A", "GIÁM ĐỐC", "ĐẠI DIỆN BÊN B", "TỔNG GIÁM ĐỐC");
+        assertThat(text).contains("ĐÃ KÝ Ký bởi: Nguyễn Văn An Ký ngày: 04/12/2026 15:42",
+                "ĐÃ KÝ BẰNG OTP Ký bởi: Trần Thị Bình Ký ngày: 03/12/2026 09:15",
+                "Mã gửi tới: b•••@minhphat.vn")
+                .as("no company line in either box").doesNotContain("Đơn vị:");
+        assertThat(signingPart(text)).as("the names printed under the rooms are gone")
+                .doesNotContain("Trần Quốc An", "Trần Văn Bình")
+                .as("the caption asking for a signature already made").doesNotContain("(Ký, ghi rõ họ tên, đóng dấu)");
+        assertThat(text).as("the goods table is the paper's own").contains("LY12-ACME-01: 20 thùng (1.000 cái)");
+    }
+
+    @Test
+    @DisplayName("signed copy: a party that signed by sending a file gets no stamp and keeps its name under the room")
+    void anUploadedSignatureGetsNoStamp() throws IOException {
+        var upload = Method.UPLOAD;
+        var system = Method.SYSTEM;
+        String text = SalesDocumentSamples.text(stamped(customer(upload), company(system)));
+
+        assertThat(signingPart(text)).contains("ĐÃ KÝ Ký bởi: Nguyễn Văn An", "Trần Văn Bình")
+                .doesNotContain("BẰNG OTP", "Trần Thị Bình", "Trần Quốc An");
+        assertThat(signingPart(text).split(java.util.regex.Pattern.quote("(Ký, ghi rõ họ tên, đóng dấu)"), -1))
+                .as("the unstamped buyer keeps its caption").hasSize(2);
+        assertThat(ContractStamps.of(DocumentParts.bundle(), customer(Method.OTP),
+                company(upload))).containsOnlyKeys(SalesContractDocument.BUYER_BLOCK);
+    }
+
+    @Test
+    @DisplayName("signed copy: a paper staff recorded (both sides STAFF_RECORDED) gets no stamp at all - its signed file "
+            + "is the paper both signed by hand, shown as it is")
+    void aRecordedPaperGetsNoStamp() {
+        var staff = Method.STAFF_RECORDED;
+        var upload = Method.UPLOAD;
+        assertThat(ContractStamps.of(DocumentParts.bundle(), customer(staff),
+                company(staff))).isEmpty();
+        assertThat(ContractStamps.applies(customer(staff), company(staff))).isFalse();
+        assertThat(ContractStamps.applies(customer(upload), company(upload))).isFalse();
+        assertThat(ContractStamps.masked("binh@minhphat.vn")).isEqualTo("b•••@minhphat.vn");
+        assertThat(ContractStamps.masked(null)).isNull();
     }
 }

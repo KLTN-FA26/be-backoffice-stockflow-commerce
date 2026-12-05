@@ -3642,6 +3642,16 @@ Table ordering.sales_contract_signature [headercolor: #C0392B] {
   }
 }
 
+Table ordering.sales_contract_signed_copy [headercolor: #C0392B] {
+  contract_id uuid [not null]
+  revision    int [not null]
+  file_key    varchar(512) [not null, unique]
+  created_at  timestamptz [not null, default: `now()`]
+  indexes {
+    (contract_id, revision) [pk]
+  }
+}
+
 Table ordering.tax_rate [headercolor: #C0392B] {
   tax_class        ordering.tax_rate_tax_class [pk]
   rate             decimal(5,2) [not null]
@@ -6479,6 +6489,7 @@ Ref: ordering.sales_contract_revision.contract_id > ordering.sales_contract.id [
 Ref: ordering.sales_contract_revision.sent_by > identity.app_user.id
 Ref: ordering.sales_contract_signature.account_user_id > identity.app_user.id
 Ref: ordering.sales_contract_signature.contract_id > ordering.sales_contract.id [delete: cascade]
+Ref: ordering.sales_contract_signed_copy.contract_id > ordering.sales_contract.id [delete: cascade]
 Ref: ordering.tax_rate_period.tax_class > ordering.tax_rate.tax_class
 Ref: customer.address.customer_id > customer.customer.id [delete: cascade]
 Ref: customer.credit_profile.approved_by > identity.app_user.id
@@ -6964,6 +6975,7 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.sales_contract
   ordering.sales_contract_revision
   ordering.sales_contract_signature
+  ordering.sales_contract_signed_copy
   ordering.tax_rate
   ordering.tax_rate_period
 }

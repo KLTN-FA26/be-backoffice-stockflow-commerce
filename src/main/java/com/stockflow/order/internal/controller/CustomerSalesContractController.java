@@ -87,13 +87,19 @@ class CustomerSalesContractController {
     }
 
     @GetMapping("/{orderId}/contract/document")
-    @Operation(summary = "A short-lived link to the contract as signed once it is, else as sent; copy=sent asks for the "
-            + "PDF as sent even after signing")
+    @Operation(summary = "A short-lived link to the contract: once signed, the copy to read and print with a \"ĐÃ KÝ\" "
+            + "stamp in the signature room of each party that signed electronically (the signed file itself when no "
+            + "party has one), else as sent. copy=sent asks for the PDF as sent even after signing; copy=original for "
+            + "the signed file itself - the legal original, the one the public verification compares a file against")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<DownloadLink> document(@PathVariable UUID orderId,
                                               @RequestParam(name = "copy", required = false) String copy,
                                               @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(contracts.customerDocument(ownCustomerId(user), orderId, "sent".equalsIgnoreCase(copy)));
+        UUID customerId = ownCustomerId(user);
+        if ("sent".equalsIgnoreCase(copy) || "original".equalsIgnoreCase(copy)) {
+            return ApiResponse.ok(contracts.customerDocument(customerId, orderId, "sent".equalsIgnoreCase(copy)));
+        }
+        return ApiResponse.ok(signing.customerSignedCopy(customerId, orderId));
     }
 
     @GetMapping("/{orderId}/contract/revisions")
