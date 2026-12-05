@@ -1410,6 +1410,13 @@ public enum ErrorCode {
     PRINT_CONFIG_SURFACES_INVALID("The 3D model's surfaces do not match the template's print areas", 422),
     /** A customer SKU is issued only from an ordinary ACTIVE variant of an approved or published product (B20). */
     CUSTOMER_SKU_SOURCE_UNAVAILABLE("This variant cannot have customer SKUs now", 409),
+    /**
+     * The customer SKU typed at approval is missing, is not a SKU, or does not start with the source variant's SKU and a
+     * hyphen (kltn-docs 12 §4.5, chốt lại 2026-12-05); the message says which.
+     */
+    CUSTOMER_SKU_INVALID("This customer SKU is not valid", 400),
+    /** The customer SKU typed at approval is already another customer's SKU or a catalogue variant's (12 §4.5). */
+    CUSTOMER_SKU_TAKEN("This SKU is already in use", 409),
     /** No customer's own SKU has this id ({@code product.customer_skus}, V20270105000100). */
     CUSTOMER_SKU_NOT_FOUND("Customer SKU not found", 404),
     /**

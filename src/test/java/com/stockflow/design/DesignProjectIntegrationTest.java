@@ -372,7 +372,14 @@ class DesignProjectIntegrationTest {
     private ResultActions decide(String design, boolean approved, String notes) throws Exception {
         return mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + version(design) + ",\"approved\":" + approved
+                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" : "")
                         + (notes == null ? "" : ",\"notes\":\"" + notes + "\"") + "}"));
+    }
+
+    /** The customer SKU the Production Coordinator types for {@code design}: its variant's SKU and a hyphen (12 §4.5). */
+    private String customerSku(String design) {
+        return jdbc.queryForObject("SELECT sku FROM design.design_draft WHERE id = ?::uuid", String.class, design) + "-"
+                + design.substring(design.length() - 12).toUpperCase(java.util.Locale.ROOT);
     }
 
     private String statusOf(String design) {
@@ -964,13 +971,15 @@ class DesignProjectIntegrationTest {
         // The mug at a version the manager did not see: it stays waiting, the cup is approved.
         JsonNode result = data(mvc.perform(post("/api/v1/design-review-rounds/" + round + "/approvals")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"designs\":[{\"id\":\"" + cup + "\",\"version\":"
-                        + version(cup) + "},{\"id\":\"" + mug + "\",\"version\":" + (version(mug) - 1) + "}]}"))
+                        + version(cup) + ",\"customerSku\":\"" + customerSku(cup) + "\"},{\"id\":\"" + mug
+                        + "\",\"version\":" + (version(mug) - 1) + ",\"customerSku\":\"" + customerSku(mug) + "\"}]}"))
                 .andExpect(status().isOk()));
         assertThat(result.get("outcomes").findValuesAsText("outcome")).containsExactlyInAnyOrder("APPROVED",
                 "NOT_APPROVED");
         assertThat(result.get("round").get("closedAt")).isNull();
         mvc.perform(post("/api/v1/design-review-rounds/" + round + "/approvals").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"designs\":[{\"id\":\"" + mug + "\",\"version\":" + version(mug) + "}]}"))
+                .content("{\"designs\":[{\"id\":\"" + mug + "\",\"version\":" + version(mug)
+                        + ",\"customerSku\":\"" + customerSku(mug) + "\"}]}"))
                 .andExpect(jsonPath("$.data.outcomes[0].outcome").value("APPROVED"))
                 .andExpect(jsonPath("$.data.round.closedAt").exists());
 

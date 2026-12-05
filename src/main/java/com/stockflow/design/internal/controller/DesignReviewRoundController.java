@@ -10,7 +10,6 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.design.internal.controller.dto.DesignReviewRoundResponse;
 import com.stockflow.design.internal.controller.dto.DesignRoundApprovalResponse;
 import com.stockflow.design.internal.domain.ReviewRoundStatus;
-import com.stockflow.design.internal.service.DesignBatchSubmissionService;
 import com.stockflow.design.internal.service.DesignReviewRoundService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -47,10 +46,11 @@ class DesignReviewRoundController {
         this.drafts = drafts;
     }
 
-    record DesignAtVersion(@NotNull UUID id, @PositiveOrZero long version) {
+    /** A design at the version seen, with the customer's SKU typed for it (kltn-docs 12 §4.5, chốt lại 2026-12-05). */
+    record DesignAtVersion(@NotNull UUID id, @PositiveOrZero long version, @Size(max = 200) String customerSku) {
     }
 
-    /** The round's designs at the versions the Production Coordinator saw (BR-11). */
+    /** The round's designs at the versions the Production Coordinator saw (BR-11), each with its SKU. */
     record ApprovalRequest(@NotNull @Size(min = 1, max = 20) List<@Valid @NotNull DesignAtVersion> designs) {
     }
 
@@ -78,7 +78,7 @@ class DesignReviewRoundController {
     public ApiResponse<DesignRoundApprovalResponse> approveAll(@PathVariable UUID id,
             @Valid @RequestBody ApprovalRequest request, @AuthenticatedUser CurrentUser user) {
         var outcomes = rounds.approveAll(id, DesignWorkflowController.actor(user), request.designs().stream()
-                .map(d -> new DesignBatchSubmissionService.DesignAtVersion(d.id(), d.version())).toList());
+                .map(d -> new DesignReviewRoundService.ToApprove(d.id(), d.version(), d.customerSku())).toList());
         return ApiResponse.ok(new DesignRoundApprovalResponse(outcomes.stream()
                 .map(o -> new DesignRoundApprovalResponse.Outcome(o.designId(), o.outcome(), o.errorCode(),
                         o.message())).toList(), toResponse(rounds.get(id))));

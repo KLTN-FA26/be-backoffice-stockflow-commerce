@@ -1,10 +1,10 @@
 package com.stockflow.product.internal.service;
 
-import com.stockflow.common.domain.Sku;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.product.api.CustomerSku;
+import com.stockflow.product.api.CustomerSkuCode;
 import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.product.api.IssueCustomerSkuCommand;
 import com.stockflow.product.api.ProductKind;
@@ -32,7 +32,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -56,8 +55,6 @@ import java.util.stream.Collectors;
 @Service
 public class CustomerSkuService implements CustomerSkus {
 
-    private static final Pattern CUSTOMER_CODE = Pattern.compile("[A-Z0-9][A-Z0-9-]{0,19}");
-    private static final int MAX_SKU = 64;
 
     private final CustomerSkuJpaRepository customerSkus;
     private final VariantJpaRepository variants;
@@ -78,10 +75,9 @@ public class CustomerSkuService implements CustomerSkus {
     @Override
     @Transactional
     public CustomerSku issue(IssueCustomerSkuCommand command) {
-        if (command.designSnapshotId() == null || command.customerId() == null || command.sourceSku() == null
-                || command.customerCode() == null || !CUSTOMER_CODE.matcher(command.customerCode()).matches()) {
+        if (command.designSnapshotId() == null || command.customerId() == null || command.sourceSku() == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "A customer SKU needs a snapshot, a customer, a customer code and a source variant");
+                    "A customer SKU needs a snapshot, a customer and a source variant");
         }
         VariantJpaEntity source = variants.findBySku(command.sourceSku())
                 .orElseThrow(() -> new BusinessException(ErrorCode.VARIANT_NOT_FOUND));
@@ -114,7 +110,8 @@ public class CustomerSkuService implements CustomerSkus {
                             product.getCode()));
         }
 
-        String sku = nextCode(product, command.customerId(), command.customerCode());
+        // The typed code, checked again under the product's lock: free when read, free when stored (12 §4.5).
+        String sku = free(CustomerSkuCode.normalize(source.getSku(), command.sku()));
         String name = command.name() == null || command.name().isBlank() ? source.getName()
                 : command.name().trim();
         var created = new CustomerSkuJpaEntity(Identifiers.newId(), product.getId(), source.getId(),
@@ -127,18 +124,24 @@ public class CustomerSkuService implements CustomerSkus {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public String checkSku(String sourceSku, String requested) {
+        if (sourceSku == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A customer SKU needs a source variant");
+        }
+        return free(CustomerSkuCode.normalize(sourceSku, requested));
+    }
+
+    @Override
     @Transactional
-    public String nextSku(String sourceSku, UUID customerId, String customerCode) {
-        if (sourceSku == null || customerId == null || customerCode == null
-                || !CUSTOMER_CODE.matcher(customerCode).matches()) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "A customer SKU needs a customer, a customer code and a source variant");
+    public String claimSku(String sourceSku, String requested) {
+        if (sourceSku == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A customer SKU needs a source variant");
         }
         VariantJpaEntity source = variants.findBySku(sourceSku)
                 .orElseThrow(() -> new BusinessException(ErrorCode.VARIANT_NOT_FOUND));
-        ProductJpaEntity product = products.lockById(source.getProductId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
-        return nextCode(product, customerId, customerCode);
+        products.lockById(source.getProductId()).orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
+        return free(CustomerSkuCode.normalize(source.getSku(), requested));
     }
 
     @Override
@@ -274,33 +277,16 @@ public class CustomerSkuService implements CustomerSkus {
                 .collect(Collectors.toMap(CustomerSku::designSnapshotId, v -> v));
     }
 
-    /** The first free "product - customer - number" code, the customer's part shortened to fit 64 characters. */
-    private String nextCode(ProductJpaEntity product, UUID customerId, String customerCode) {
-        long n = customerSkus.countByProductIdAndCustomerId(product.getId(), customerId);
-        while (true) {
-            n++;
-            String number = n < 10 ? "0" + n : Long.toString(n);
-            int room = MAX_SKU - product.getCode().length() - number.length() - 2;
-            if (room < 1) {
-                throw new BusinessException(ErrorCode.CUSTOMER_SKU_SOURCE_UNAVAILABLE,
-                        "Product code %s is too long for a customer SKU".formatted(product.getCode()));
-            }
-            String customer = customerCode.length() > room ? customerCode.substring(0, room) : customerCode;
-            while (customer.length() > 1 && customer.endsWith("-")) {
-                customer = customer.substring(0, customer.length() - 1);
-            }
-            String candidate = product.getCode().toUpperCase(Locale.ROOT) + "-" + customer + "-" + number;
-            try {
-                new Sku(candidate);
-            } catch (IllegalArgumentException malformed) {
-                throw new BusinessException(ErrorCode.CUSTOMER_SKU_SOURCE_UNAVAILABLE,
-                        "Product code %s cannot start a SKU".formatted(product.getCode()));
-            }
-            // A code is one thing's: neither another customer's SKU nor a catalogue variant may hold it.
-            if (!customerSkus.existsBySku(candidate) && !variants.existsBySku(candidate)) {
-                return candidate;
-            }
+    /**
+     * {@code code}, unless a customer's SKU or a catalogue variant already holds it: a code is one thing's
+     * (uk_customer_skus_sku, uk_variants_sku, tg_customer_skus_code_free). Whose it is stays unsaid (13 BR-02).
+     */
+    private String free(String code) {
+        if (customerSkus.existsBySku(code) || variants.existsBySku(code)) {
+            throw new BusinessException(ErrorCode.CUSTOMER_SKU_TAKEN, "The SKU " + code + " is already in use")
+                    .localized("refusal.customerSku.taken", code);
         }
+        return code;
     }
 
     /** One SKU with its source variant's code (one more read). */
