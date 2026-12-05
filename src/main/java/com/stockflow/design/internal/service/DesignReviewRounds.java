@@ -51,9 +51,14 @@ class DesignReviewRounds {
         member.decide(outcome, at);
         members.saveAndFlush(member);
         List<DesignReviewRoundDesignJpaEntity> all = members.findByRoundId(round.getId());
-        if (all.stream().allMatch(m -> m.getOutcome() != null)) {
+        // The round is news to the list - changed last first - whether this decision closed it or others still wait.
+        round.decisionMadeAt(at);
+        boolean allDecided = all.stream().allMatch(m -> m.getOutcome() != null);
+        if (allDecided) {
             round.close(at);
-            rounds.saveAndFlush(round);
+        }
+        rounds.saveAndFlush(round);
+        if (allDecided) {
             history.save(new DesignProjectEventJpaEntity(round.getProjectId(), actor,
                     ProjectEventType.BATCH_CLOSED.name(), "Round " + round.getId() + ": " + all.stream()
                     .sorted(Comparator.comparing(DesignReviewRoundDesignJpaEntity::getDraftId))

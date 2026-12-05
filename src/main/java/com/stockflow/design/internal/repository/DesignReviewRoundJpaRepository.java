@@ -19,9 +19,14 @@ public interface DesignReviewRoundJpaRepository extends BaseJpaRepository<Design
     @Query("select r from DesignReviewRoundJpaEntity r where r.id = :id")
     Optional<DesignReviewRoundJpaEntity> lockById(@Param("id") UUID id);
 
-    /** The Production Coordinator's queue of rounds, the one touched last first (SORT-COL-0303) (ix_design_review_round_open). */
-    @Query(value = "select r from DesignReviewRoundJpaEntity r where r.closedAt is null "
+    /**
+     * The Production Coordinator's rounds, the one touched last first (SORT-COL-0303). {@code closed} narrows to the
+     * rounds already decided ({@code true}) or still waiting ({@code false}); null reads both.
+     */
+    @Query(value = "select r from DesignReviewRoundJpaEntity r where (:closed is null "
+            + "or (:closed = true and r.closedAt is not null) or (:closed = false and r.closedAt is null)) "
             + "order by coalesce(r.lastModifiedAt, r.createdAt) desc, r.id desc",
-            countQuery = "select count(r) from DesignReviewRoundJpaEntity r where r.closedAt is null")
-    Page<DesignReviewRoundJpaEntity> open(Pageable page);
+            countQuery = "select count(r) from DesignReviewRoundJpaEntity r where (:closed is null "
+            + "or (:closed = true and r.closedAt is not null) or (:closed = false and r.closedAt is null))")
+    Page<DesignReviewRoundJpaEntity> list(@Param("closed") Boolean closed, Pageable page);
 }
