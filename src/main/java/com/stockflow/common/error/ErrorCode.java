@@ -524,6 +524,12 @@ public enum ErrorCode {
     PRODUCER_INACTIVE("This producer takes no new production order", 409),
     /** 4A-2 (17 BR-05): the print files changed since the design was approved. */
     PRINT_FILE_MISMATCH("The print files no longer match the approved design", 409),
+    /**
+     * kltn-docs 12 BR-10 / 17 BR-23: a file of the approved design - its print file, another file of its bundle or
+     * one of the customer's original images - is no longer in the file store. A fact about the design, not an outage
+     * ({@code STORAGE_ERROR}): retrying does not bring the file back.
+     */
+    PRINT_FILE_MISSING("A file of the approved design is missing from file storage", 409),
     /** 4A-1: no producer with that id. */
     PRODUCER_NOT_FOUND("Producer not found", 404),
     /** 4A-1: a producer's code identifies it for good. */

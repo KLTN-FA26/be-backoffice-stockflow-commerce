@@ -218,19 +218,32 @@ class DesignServiceImpl implements DesignService {
         requireSha256(expectedChecksum);
         var manifest = snapshot.getArtifactManifest();
         if (manifest.isEmpty()) {
-            String actual = storedDigest(snapshot.getArtifactUrl(), rehash);
+            String actual = digestIfStored(snapshot.getArtifactUrl(), rehash);
+            if (actual == null) {
+                // A legacy snapshot is one file: the print file.
+                return new DesignVerification(snapshot.getId(), expectedChecksum, null, false,
+                        List.of(DesignArtifactRole.PRINT_READY), List.of());
+            }
             return new DesignVerification(snapshot.getId(), expectedChecksum, actual,
                     expectedChecksum.equals(snapshot.getChecksum()) && actual.equals(snapshot.getChecksum()));
         }
         var actualEntries = manifest.stream().map(value -> new DesignSnapshotArtifact(
                 value.artifactId(), value.role(), value.storageKey(), value.originalName(), value.contentType(), value.sizeBytes(),
-                storedDigest(value.storageKey(), rehash))).toList();
+                digestIfStored(value.storageKey(), rehash))).toList();
         // A customer's design: the images it places are part of what was approved, and are checked as its files are.
         var assets = snapshot.getAssets() == null ? List.<com.stockflow.design.internal.domain.DesignSnapshotAsset>of()
                 : snapshot.getAssets();
         var actualAssets = assets.stream().map(asset -> new com.stockflow.design.internal.domain.DesignSnapshotAsset(
                 asset.assetId(), asset.storageKey(), asset.originalName(), asset.contentType(), asset.sizeBytes(),
-                storedDigest(asset.storageKey(), rehash), asset.widthPx(), asset.heightPx())).toList();
+                digestIfStored(asset.storageKey(), rehash), asset.widthPx(), asset.heightPx())).toList();
+        List<DesignArtifactRole> missingFiles = actualEntries.stream().filter(entry -> entry.checksum() == null)
+                .map(DesignSnapshotArtifact::role).toList();
+        List<String> missingImages = actualAssets.stream().filter(asset -> asset.checksum() == null)
+                .map(com.stockflow.design.internal.domain.DesignSnapshotAsset::originalName).toList();
+        if (!missingFiles.isEmpty() || !missingImages.isEmpty()) {
+            return new DesignVerification(snapshot.getId(), expectedChecksum, null, false, missingFiles,
+                    missingImages);
+        }
         String actual = DesignSnapshotJpaEntity.checksumOf(actualEntries, snapshot.getDocumentChecksum(), actualAssets);
         boolean eachMatches = IntStream.range(0, manifest.size())
                 .allMatch(index -> manifest.get(index).checksum().equals(actualEntries.get(index).checksum()))
@@ -251,6 +264,23 @@ class DesignServiceImpl implements DesignService {
     private static void requireSha256(String checksum) {
         if (!Checksums.isSha256Hex(checksum)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Expected checksum must be SHA-256");
+        }
+    }
+
+    /**
+     * {@link #storedDigest}, or null when the store answers that it holds no object under {@code key}: the approved file
+     * is gone, which is the design's problem (BR-10), not the store's. The store is asked only once reading the object
+     * failed, so a check that passes costs nothing more; a store that cannot answer even that still fails as
+     * {@code STORAGE_ERROR} (503) - an outage, which a retry may cure.
+     */
+    private String digestIfStored(String key, boolean rehash) {
+        try {
+            return storedDigest(key, rehash);
+        } catch (StorageException unread) {
+            if (!storage.exists(key)) {
+                return null;
+            }
+            throw unread;
         }
     }
 
