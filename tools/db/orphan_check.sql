@@ -192,6 +192,7 @@ WITH reviewed(col, why) AS (
     ('assistant.tool_call.call_id', 'the language model''s own id for one call in its turn, pairing the call with its result'),
     ('payment.bank_transaction.provider_transaction_id', 'an external system''s id: SePay''s, for one transfer'),
     ('payment.bank_transaction.account_number', 'the bank account SePay reported, kept verbatim'),
+    ('payment.bank_opening_balance.account_number', 'the company bank account the balance is of, as configured (BANK_FEED_ACCOUNT_NUMBER), kept without spaces'),
     ('payment.bank_transaction.payment_code', 'what SePay read out of the transfer''s content, kept verbatim'),
     ('ordering.sales_contract.verification_code', 'the contract''s own public lookup code (unique, printed on its certificate page)'),
     ('product.variants.published_by', 'who marked the variant for the storefront: a user id kept as text, like created_by (kltn-docs 13 BR-19)'),
