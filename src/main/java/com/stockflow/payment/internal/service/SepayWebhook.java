@@ -34,7 +34,8 @@ import java.util.function.UnaryOperator;
  *
  * <p>{@code id} is the same on every retry and every replay; {@code transactionDate} is Vietnam time; {@code code} is
  * what SePay's payment-code recognition read out of the content, null or empty when nothing; {@code transferAmount} is
- * whole dong, always positive, its direction in {@code transferType} ({@code in} / {@code out}).</p>
+ * whole dong, always positive, its direction in {@code transferType} ({@code in} / {@code out}); {@code accumulated} is
+ * the account's balance after the transfer.</p>
  *
  * <p>Authentication, one of two: HMAC-SHA256 over {@code <X-SePay-Timestamp>.<raw body>} in
  * {@code X-SePay-Signature: sha256=<hex>}, or {@code Authorization: Apikey <key>}. Both compared in constant time, on the
@@ -49,14 +50,15 @@ final class SepayWebhook {
     private static final String API_KEY_PREFIX = "Apikey ";
     static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    /** What a call reports: an incoming transfer, money going out (not kept), or nothing readable. */
+    /** What a call reports: money coming in, money going out, or nothing readable. */
     sealed interface Reading permits Incoming, Outgoing, Unreadable {
     }
 
     record Incoming(BankTransfer transfer) implements Reading {
     }
 
-    record Outgoing(String providerTransactionId) implements Reading {
+    /** Money going out is kept too, for the bank ledger and the match with refunds (owner decision 2026-12-05). */
+    record Outgoing(BankTransfer transfer) implements Reading {
     }
 
     record Unreadable(String why) implements Reading {
@@ -131,10 +133,8 @@ final class SepayWebhook {
         }
         String providerId = id.asText().strip();
         String type = text(root, "transferType");
-        if ("out".equalsIgnoreCase(type)) {
-            return new Outgoing(providerId);
-        }
-        if (!"in".equalsIgnoreCase(type)) {
+        boolean outgoing = "out".equalsIgnoreCase(type);
+        if (!outgoing && !"in".equalsIgnoreCase(type)) {
             return new Unreadable("transferType is neither in nor out");
         }
         BigDecimal amount = amount(root.get("transferAmount"));
@@ -146,11 +146,28 @@ final class SepayWebhook {
             return new Unreadable("transactionDate is not yyyy-MM-dd HH:mm:ss");
         }
         try {
-            return new Incoming(new BankTransfer(providerId, text(root, "accountNumber"), amount,
+            BankTransfer transfer = new BankTransfer(providerId, text(root, "accountNumber"), amount,
                     text(root, "content"), text(root, "referenceCode"), text(root, "code"), at.get(),
-                    root.toString()));
+                    root.toString(), outgoing ? BankTransfer.Direction.OUT : BankTransfer.Direction.IN,
+                    balance(root.get("accumulated")));
+            return outgoing ? new Outgoing(transfer) : new Incoming(transfer);
         } catch (IllegalArgumentException invalid) {
             return new Unreadable(invalid.getMessage());
+        }
+    }
+
+    /**
+     * SePay's balance after the transfer ({@code accumulated}): a JSON number or a numeric string, any sign; null when
+     * absent or not a number - a balance nobody can read never refuses the transfer it came with.
+     */
+    static BigDecimal balance(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        try {
+            return node.isNumber() ? node.decimalValue() : new BigDecimal(node.asText().strip());
+        } catch (NumberFormatException notANumber) {
+            return null;
         }
     }
 

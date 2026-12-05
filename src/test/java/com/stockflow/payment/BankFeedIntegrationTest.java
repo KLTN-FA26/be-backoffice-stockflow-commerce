@@ -334,12 +334,26 @@ class BankFeedIntegrationTest {
     }
 
     @Test
-    @DisplayName("money going out is answered success and not kept")
-    void outgoingIsNotKept() throws Exception {
+    @DisplayName("bank ledger (owner decision 2026-12-05): money going out is kept as OUT, matches no refund so it waits "
+            + "for one, never enters the incoming queue and never becomes a receipt")
+    void outgoingIsKeptForTheLedgerNotForTheQueue() throws Exception {
         String ref = reference();
         webhook(body(SEPAY_IDS.incrementAndGet(), ACCOUNT, 50_000, "phi dich vu", ref).replace("\"in\"", "\"out\""))
                 .andExpect(status().isOk()).andExpect(content().json("{\"success\":true}", true));
-        assertThat(transactionsOf(ref)).isZero();
+
+        Map<String, Object> row = transactionOf(ref);
+        assertThat(row.get("direction")).isEqualTo("OUT");
+        assertThat(row.get("status")).isEqualTo("NEEDS_REVIEW");
+        assertThat(row.get("review_reason")).isEqualTo("NO_REFUND_MATCHED");
+        assertThat(row.get("receipt_id")).as("no receipt: it is no customer's payment").isNull();
+        assertThat(row.get("installment_id")).isNull();
+
+        String queue = asAccountant(http("/api/v1/bank-transactions").param("status", "NEEDS_REVIEW")
+                .param("size", "200")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat((List<String>) com.jayway.jsonpath.JsonPath.read(queue, "$.data.items[*].id"))
+                .doesNotContain(row.get("id").toString());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.payment_receipt WHERE reference = ?",
+                Long.class, ref)).isZero();
     }
 
     @Test

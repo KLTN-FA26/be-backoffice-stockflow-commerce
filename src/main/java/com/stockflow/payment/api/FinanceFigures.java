@@ -126,7 +126,10 @@ public interface FinanceFigures {
     OpenItems items(InstallmentSet set, LocalDate today, UUID customerIdOrNull, UUID contractIdOrNull, int page,
                     int size, String sort);
 
-    /** The bank feed's transactions waiting for the accountant or not processed yet (RECEIVED, NEEDS_REVIEW). */
+    /**
+     * The bank feed's incoming transfers waiting for the accountant or not processed yet (RECEIVED, NEEDS_REVIEW). Money
+     * going out is never in it: an outgoing transfer waits for a refund, not for an installment (bank ledger, rule L2).
+     */
     MoneyCount unmatchedTransfers();
 
     /**

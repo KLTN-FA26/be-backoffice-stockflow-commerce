@@ -135,7 +135,7 @@ class FinanceFiguresAdapter implements FinanceFigures {
         return jdbc.queryForObject("""
                 SELECT COALESCE(SUM(amount), 0) AS amount, COUNT(*) AS n
                   FROM payment.bank_transaction
-                 WHERE status IN ('RECEIVED', 'NEEDS_REVIEW')""", new MapSqlParameterSource(),
+                 WHERE direction = 'IN' AND status IN ('RECEIVED', 'NEEDS_REVIEW')""", new MapSqlParameterSource(),
                 (rs, n) -> new MoneyCount(rs.getBigDecimal("amount"), rs.getLong("n")));
     }
 
