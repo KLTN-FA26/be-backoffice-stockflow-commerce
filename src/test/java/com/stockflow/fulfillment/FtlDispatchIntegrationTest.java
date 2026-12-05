@@ -5272,8 +5272,8 @@ class FtlDispatchIntegrationTest {
         // 4. Vehicles: a booking, the start of loading and each scan of a parcel bring their load up.
         String loadA = loadOf(planA, 1);
         String loadB = loadOf(planB, 1);
-        book(loadA, ghn, "51C-" + loadA.substring(0, 6));
-        book(loadB, ghn, "51C-" + loadB.substring(0, 6));
+        book(loadA, "51C-" + loadA.substring(0, 6));
+        book(loadB, "51C-" + loadB.substring(0, 6));
         assertThat(topLoad()).as("B's vehicle booked last").isEqualTo(loadB);
         dispatch(post(LOADS + "/" + loadA + "/loading-start")).andExpect(status().isOk());
         assertThat(topLoad()).as("A starts loading").isEqualTo(loadA);
