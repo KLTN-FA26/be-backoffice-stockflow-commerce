@@ -10,6 +10,7 @@ import com.stockflow.common.storage.PreparedFiles;
 import com.stockflow.common.storage.StoredFile;
 import com.stockflow.design.internal.domain.DesignArtifactRepository;
 import com.stockflow.design.internal.domain.DesignDraft;
+import com.stockflow.design.internal.domain.DesignReadRights;
 import com.stockflow.design.internal.domain.DesignStatus;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -204,5 +205,31 @@ class DesignArtifactServiceTest {
         verify(prepared, never()).adopt();
         verify(prepared).close();
         verify(designs, never()).attach(any());
+    }
+
+    @Test void aViewLinkIsSignedToShowTheFileAndADownloadLinkToSaveIt() {
+        when(designs.findDraft(id, false)).thenReturn(Optional.of(draft(DesignStatus.PENDING_REVIEW)));
+        var artifact = new com.stockflow.design.internal.domain.DesignArtifact(UUID.randomUUID(), id,
+                new StoredFile("design-renders/print.pdf", "print-ready.pdf", "application/pdf", bytes.length,
+                        Instant.EPOCH), Checksums.sha256Hex(bytes));
+        when(designs.findArtifacts(id)).thenReturn(java.util.List.of(artifact));
+        var shown = new com.stockflow.common.storage.DownloadLink("https://s3/print?inline", Instant.EPOCH);
+        var saved = new com.stockflow.common.storage.DownloadLink("https://s3/print?attachment", Instant.EPOCH);
+        when(files.viewLink("design-renders/print.pdf")).thenReturn(shown);
+        when(files.downloadLink("design-renders/print.pdf", "print-ready.pdf")).thenReturn(saved);
+
+        assertThat(service.viewLink(id, artifact.id(), owner, DesignReadRights.NONE)).isSameAs(shown);
+        assertThat(service.downloadLink(id, artifact.id(), owner, DesignReadRights.NONE)).isSameAs(saved);
+    }
+
+    @Test void aViewLinkIsRefusedToAStrangerAndForAFileTheDesignDoesNotHave() {
+        when(designs.findDraft(id, false)).thenReturn(Optional.of(draft(DesignStatus.PENDING_REVIEW)));
+        when(designs.findArtifacts(id)).thenReturn(java.util.List.of());
+
+        assertThatThrownBy(() -> service.viewLink(id, UUID.randomUUID(), UUID.randomUUID(), DesignReadRights.NONE))
+                .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.NOT_FOUND));
+        assertThatThrownBy(() -> service.viewLink(id, UUID.randomUUID(), owner, DesignReadRights.NONE))
+                .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.NOT_FOUND));
+        verifyNoInteractions(files);
     }
 }

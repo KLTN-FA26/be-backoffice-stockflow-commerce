@@ -164,10 +164,9 @@ class ConversationRepositoryAdapter implements ConversationRepository {
                 s.csatScore(), s.csatComment(), s.csatSubmittedAt(), s.mergedIntoId(), s.requeuedAt(),
                 s.awaitingReplySince(), s.escalatedAt(), s.snoozedUntil(), s.snoozedBy(), s.mergedAt(), s.mergedBy());
         ConversationJpaEntity saved = conversations.saveAndFlush(entity);
-        // The stamp auditing gave the row at this flush (as the database keeps it: microseconds), so the views built from
-        // `conversation` carry the sort key the queue is ordered by and a client can place the row without guessing.
-        conversation.stamped(saved.getLastModifiedAt() == null ? null
-                : saved.getLastModifiedAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        // The stamp auditing gave the row at this flush, as the database keeps it, so the views built from `conversation`
+        // carry the sort key the queue is ordered by and a client can place the row without guessing.
+        conversation.stamped(storedStamp(s.id()));
         return toDomain(saved);
     }
 
@@ -185,9 +184,29 @@ class ConversationRepositoryAdapter implements ConversationRepository {
     public void touch(Conversation conversation, Instant at) {
         ConversationJpaEntity entity = conversations.findById(conversation.id()).orElseThrow();
         entity.touchedAt(at);
-        ConversationJpaEntity saved = conversations.saveAndFlush(entity);
-        conversation.stamped(saved.getLastModifiedAt() == null ? null
-                : saved.getLastModifiedAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        conversations.saveAndFlush(entity);
+        conversation.stamped(storedStamp(conversation.id()));
+    }
+
+    /**
+     * {@code last_modified_at} as the row holds it after the flush. Read back rather than derived from the entity: the
+     * JVM clock can carry nanoseconds (Linux), and the driver ROUNDS them to the column's microseconds while
+     * {@code truncatedTo(MICROS)} cuts them, so a derived value is one microsecond early about half the time - and a
+     * client given that key places the row a hair off the server's order.
+     */
+    private Instant storedStamp(UUID id) {
+        Object value = entityManager.createNativeQuery("select last_modified_at from chat.conversation where id = :id")
+                .setParameter("id", id).getSingleResult();
+        if (value instanceof Instant instant) {
+            return instant;
+        }
+        if (value instanceof java.time.OffsetDateTime odt) {
+            return odt.toInstant();
+        }
+        if (value instanceof java.sql.Timestamp ts) {
+            return ts.toInstant();
+        }
+        return null;
     }
 
     /** With no {@code ref}: the newest open general conversation (D3), whatever was attached to it later. */
