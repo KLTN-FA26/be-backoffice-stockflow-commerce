@@ -90,48 +90,40 @@ class CustomerEmailComposerTest {
     }
 
     @Test
-    @DisplayName("09 §4.1 step 3: handed over - the carrier and the packages, in Vietnam's time, no tracking or load code")
+    @DisplayName("09 §4.1 step 3: handed over - the packages, in Vietnam's time, no carrier name (NC-7), tracking or load code")
     void handedOver() {
-        var event = shipment(customer, "HANDED_OVER", null, "Giao Hàng Nhanh");
+        var event = shipment(customer, "HANDED_OVER", null);
         CustomerMessage message = composer.shipmentChanged(event).orElseThrow();
 
         assertThat(message.reference()).isEqualTo("customer-mail:shipment.handed-over:" + event.eventId());
         String text = all(message.draft().write("Công ty A"));
         assertThat(text).contains("Đơn hàng SO-20261024-0001 đã được bàn giao cho đơn vị vận chuyển",
-                "Đơn vị vận chuyển: Giao Hàng Nhanh", "Số kiện hàng: 3", "Thời điểm bàn giao: 14:05 24/10/2026",
+                "Số kiện hàng: 3", "Thời điểm bàn giao: 14:05 24/10/2026",
                 "Mã lô giao hàng: SO-20261024-0001-S1");
-        assertThat(text).doesNotContain("LD-20261024-0001", "tracking", "null");
-    }
-
-    @Test
-    @DisplayName("a carrier not chosen yet is left out rather than printed as nothing")
-    void handedOverWithoutCarrier() {
-        String text = all(composer.shipmentChanged(shipment(customer, "HANDED_OVER", null, null)).orElseThrow()
-                .draft().write("A"));
-        assertThat(text).doesNotContain("Đơn vị vận chuyển:");
+        assertThat(text).doesNotContain("LD-20261024-0001", "tracking", "null", "Đơn vị vận chuyển:");
     }
 
     @Test
     @DisplayName("delivered and not delivered (with a reason) are told; packing, return and cancellation are not")
     void otherShipmentSteps() {
-        assertThat(all(composer.shipmentChanged(shipment(customer, "DELIVERED", null, "GHN")).orElseThrow()
+        assertThat(all(composer.shipmentChanged(shipment(customer, "DELIVERED", null)).orElseThrow()
                 .draft().write("A"))).contains("đã được giao thành công", "Thời điểm giao hàng: 14:05 24/10/2026");
-        assertThat(all(composer.shipmentChanged(shipment(customer, "DELIVERY_FAILED", "REFUSED", "GHN"))
+        assertThat(all(composer.shipmentChanged(shipment(customer, "DELIVERY_FAILED", "REFUSED"))
                 .orElseThrow().draft().write("A")))
                 .contains("Giao hàng đơn SO-20261024-0001 chưa thành công", "Lý do: Người nhận từ chối nhận hàng",
                         "Bộ phận chăm sóc khách hàng sẽ liên hệ");
         for (String silent : List.of("READY_TO_DISPATCH", "RETURNED", "CANCELLED", "SOMETHING_NEW")) {
-            assertThat(composer.shipmentChanged(shipment(customer, silent, null, "GHN"))).as(silent).isEmpty();
+            assertThat(composer.shipmentChanged(shipment(customer, silent, null))).as(silent).isEmpty();
         }
     }
 
     @Test
     @DisplayName("a shipment change with no event id is still keyed per shipment step, within the log's 100 characters")
     void shipmentChangeWithoutEventId() {
-        var base = shipment(customer, "DELIVERY_FAILED", "OTHER", "GHN");
+        var base = shipment(customer, "DELIVERY_FAILED", "OTHER");
         var event = new com.stockflow.contracts.ShipmentStatusChanged(null, base.shipmentId(), base.shipmentCode(),
                 base.orderId(), base.orderNumber(), customer, base.warehouseId(),
-                base.previousStatus(), base.status(), base.failureReasonCode(), base.packageCount(), base.carrierName(),
+                base.previousStatus(), base.status(), base.failureReasonCode(), base.packageCount(),
                 base.loadCode(), base.recordedBy(), base.occurredAt());
         String reference = composer.shipmentChanged(event).orElseThrow().reference();
         assertThat(reference).isEqualTo("customer-mail:shipment.delivery-failed:" + base.shipmentId() + "@"

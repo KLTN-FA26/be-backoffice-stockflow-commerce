@@ -13,7 +13,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -64,11 +63,9 @@ class FulfillmentFloorService implements FulfillmentFloorQueries {
                 .distinct().toList()).stream().collect(Collectors.toMap(OrderHoldState::orderId, Function.identity(),
                 (a, b) -> a));
         List<PickTaskCard> cards = open.stream().map(task -> card(task, windowById.get(task.deliveryBatchId()),
-                states.get(task.orderId()))).sorted(Comparator
-                // The one in hand first, then the batch whose window ends soonest; without a batch, last.
-                .comparing((PickTaskCard card) -> !"PICKING".equals(card.status()))
-                .thenComparing(PickTaskCard::windowEnd, Comparator.nullsLast(Comparator.naturalOrder()))
-                .thenComparing(PickTaskCard::assignedAt, Comparator.nullsLast(Comparator.naturalOrder())))
+                states.get(task.orderId())))
+                // In the order the read returns them: the task changed last first (WF04, SORT-COL-0303); it was the one in
+                // hand first, then the window that ends soonest.
                 .limit(limit).toList();
         long total = open.size() < OPEN_TASKS_CAP ? open.size() : reads.countOpenTasksOf(userId, warehouseId);
         return PageResponse.of(cards, 0, limit, total);
@@ -119,10 +116,10 @@ class FulfillmentFloorService implements FulfillmentFloorQueries {
         long total = 0;
         List<LoadCard> cards = new ArrayList<>();
         for (String status : LOAD_STATUSES) {
-            PageResponse<Dispatching.LoadRow> page = dispatching.list(warehouseId, status, null, null, 0, limit);
+            PageResponse<Dispatching.LoadRow> page = dispatching.list(warehouseId, status, null, 0, limit);
             total += page.totalElements();
             page.items().stream().limit(limit - cards.size()).forEach(row -> cards.add(new LoadCard(row.loadId(),
-                    row.code(), row.status(), row.carrierName(), row.vehiclePlate(), row.driverName(),
+                    row.code(), row.status(), row.vehiclePlate(), row.driverName(),
                     row.shipmentCount(), row.packageCount(), row.loadingStartedAt(), row.loadPlanId(),
                     row.loadPlanCode(), row.vehicleSeq(), row.waybillNo())));
         }

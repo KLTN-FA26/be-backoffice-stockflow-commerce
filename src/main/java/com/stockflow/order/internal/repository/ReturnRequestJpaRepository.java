@@ -17,6 +17,18 @@ import java.util.UUID;
 
 interface ReturnRequestJpaRepository extends BaseJpaRepository<ReturnRequestJpaEntity> {
 
+    /**
+     * Stamps the return as changed at {@code at}, for news that is not in its row (the cartons counted on a draft receipt:
+     * WF-05, owner decision SORT-COL-0303 - the list is the return changed last first). As {@code OrderJpaRepository.touch}:
+     * one statement, no read, the optimistic-lock version is left alone, and the stamp never moves back.
+     */
+    @org.springframework.data.jpa.repository.Modifying
+    @Query("""
+            update ReturnRequestJpaEntity r set r.lastModifiedAt = :at
+            where r.id = :id and (r.lastModifiedAt is null or r.lastModifiedAt < :at)
+            """)
+    int touch(@Param("id") UUID id, @Param("at") Instant at);
+
     /** A scalar: the return itself is not loaded into the persistence context. */
     @Query("select r.orderId from ReturnRequestJpaEntity r where r.id = :id")
     Optional<UUID> findOrderIdOf(@Param("id") UUID id);

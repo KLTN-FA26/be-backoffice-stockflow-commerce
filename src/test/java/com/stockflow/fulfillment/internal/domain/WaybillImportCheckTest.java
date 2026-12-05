@@ -3,6 +3,7 @@ package com.stockflow.fulfillment.internal.domain;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -11,20 +12,24 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Each line of a waybill import checked against its load (kltn-docs 09 §4.4 step 2, BR-25, E18): the reason a line is
- * refused, and NEW / OVERWRITE / SAME for one that applies.
+ * Each line of a vehicle import checked against its load (kltn-docs 09 §4.4 step 2, BR-25, E18; 04/12/2026: a line is a
+ * booking - load code, plate, driver, phone, agreed price): the reason a line is refused, and NEW / OVERWRITE / SAME for
+ * one that applies.
  */
 class WaybillImportCheckTest {
 
-    private static final UUID GHN = UUID.randomUUID();
-
-    private static WaybillImportCheck.LoadFacts load(String code, LoadStatus status, UUID carrier, String number) {
-        return new WaybillImportCheck.LoadFacts(UUID.randomUUID(), code, status, carrier, number,
-                true);
+    private static WaybillImportCheck.LoadFacts load(String code, LoadStatus status, String plate, String driver,
+                                                     String phone, String price) {
+        return new WaybillImportCheck.LoadFacts(UUID.randomUUID(), code, status, plate, driver, phone,
+                price == null ? null : new BigDecimal(price), plate == null ? null : "SFC-HCM-261204-001-0", true, true);
     }
 
-    private static WaybillImportFile.Row row(int line, String code, String number) {
-        return new WaybillImportFile.Row(line, code, number, null, null, null);
+    private static WaybillImportCheck.LoadFacts planned(String code) {
+        return load(code, LoadStatus.PLANNED, null, null, null, null);
+    }
+
+    private static WaybillImportFile.Row row(int line, String code) {
+        return new WaybillImportFile.Row(line, code, "51C-1", "An", "0900", "1500000");
     }
 
     private static List<String> results(List<WaybillImportCheck.Verdict> verdicts) {
@@ -33,102 +38,85 @@ class WaybillImportCheckTest {
     }
 
     @Test
-    @DisplayName("a line applies as NEW, OVERWRITE (\"sẽ ghi đè\") or SAME to a booked, loading load of a carrier "
-            + "that takes typed numbers")
+    @DisplayName("a line applies as NEW (a planned vehicle is booked), OVERWRITE (\"sẽ ghi đè\": a booked vehicle's details "
+            + "change) or SAME (nothing changes)")
     void applying() {
         Map<String, WaybillImportCheck.LoadFacts> loads = Map.of(
-                "LD-1", load("LD-1", LoadStatus.VEHICLE_BOOKED, GHN, null),
-                "LD-2", load("LD-2", LoadStatus.LOADING, GHN, "WB-OLD"),
-                "LD-3", load("LD-3", LoadStatus.VEHICLE_BOOKED, GHN, "WB-3"));
+                "LD-1", planned("LD-1"),
+                "LD-2", load("LD-2", LoadStatus.VEHICLE_BOOKED, "51C-OLD", "An", "0900", "1500000"),
+                "LD-3", load("LD-3", LoadStatus.VEHICLE_BOOKED, "51C-1", "An", "0900", "1500000"));
 
-        List<WaybillImportCheck.Verdict> verdicts = WaybillImportCheck.check(List.of(row(2, "LD-1", "WB-1"),
-                row(3, "LD-2", "WB-2"), row(4, "LD-3", "WB-3")), loads, Map.of(GHN, Map.of("WB-3", held("LD-3"))),
-                null);
+        List<WaybillImportCheck.Verdict> verdicts = WaybillImportCheck.check(
+                List.of(row(2, "LD-1"), row(3, "LD-2"), row(4, "LD-3")), loads, null);
 
         assertThat(results(verdicts)).containsExactly("2:NEW", "3:OVERWRITE", "4:SAME");
         assertThat(verdicts).allMatch(WaybillImportCheck.Verdict::applies);
+        assertThat(verdicts.get(0).price()).isEqualByComparingTo("1500000");
         // On the import an overwrite applies only when the dispatcher confirmed it after the preview (BR-25).
-        assertThat(results(WaybillImportCheck.check(List.of(row(3, "LD-2", "WB-2")), loads, Map.of(), Set.of())))
+        assertThat(results(WaybillImportCheck.check(List.of(row(3, "LD-2")), loads, Set.of())))
                 .containsExactly("3:OVERWRITE_NOT_CONFIRMED");
-        assertThat(results(WaybillImportCheck.check(List.of(row(3, "LD-2", "WB-2")), loads, Map.of(), Set.of(3))))
+        assertThat(results(WaybillImportCheck.check(List.of(row(3, "LD-2")), loads, Set.of(3))))
                 .containsExactly("3:OVERWRITE");
-    }
-
-    private static WaybillImportCheck.Holder held(String code) {
-        return new WaybillImportCheck.Holder(code, true);
     }
 
     @Test
     @DisplayName("every reason a line is refused, each line on its own")
     void refusals() {
         WaybillImportCheck.LoadFacts outside = new WaybillImportCheck.LoadFacts(UUID.randomUUID(), "LD-X",
-                LoadStatus.VEHICLE_BOOKED, GHN, null, false);
+                LoadStatus.PLANNED, null, null, null, null, null, true, false);
+        WaybillImportCheck.LoadFacts unconfirmed = new WaybillImportCheck.LoadFacts(UUID.randomUUID(), "LD-U",
+                LoadStatus.PLANNED, null, null, null, null, null, false, true);
         Map<String, WaybillImportCheck.LoadFacts> loads = Map.of(
-                "LD-P", load("LD-P", LoadStatus.PLANNED, null, null),
-                "LD-C", load("LD-C", LoadStatus.CANCELLED, GHN, null),
-                "LD-D", load("LD-D", LoadStatus.DISPATCHED, GHN, "WB-D"),
-                "LD-R", load("LD-R", LoadStatus.VEHICLE_BOOKED, GHN, null),
-                "LD-F1", load("LD-F1", LoadStatus.VEHICLE_BOOKED, GHN, null),
-                "LD-F2", load("LD-F2", LoadStatus.LOADING, GHN, null),
-                "LD-T", load("LD-T", LoadStatus.VEHICLE_BOOKED, GHN, null),
+                "LD-P", planned("LD-P"),
+                "LD-C", load("LD-C", LoadStatus.CANCELLED, "51C-1", "An", "0900", "1"),
+                "LD-D", load("LD-D", LoadStatus.DISPATCHED, "51C-1", "An", "0900", "1"),
+                "LD-L", load("LD-L", LoadStatus.LOADING, "51C-1", "An", "0900", "1"),
+                "LD-R", planned("LD-R"),
+                "LD-U", unconfirmed,
                 "LD-X", outside);
 
         List<WaybillImportCheck.Verdict> verdicts = WaybillImportCheck.check(List.of(
-                row(2, null, "WB-1"),
-                row(3, "LD-P", null),
-                row(4, "LD-P", "WB 4"),
-                new WaybillImportFile.Row(5, "LD-P", "WB-5", "5".repeat(21), null, null),
-                row(6, "LD-NONE", "WB-6"),
-                row(7, "LD-X", "WB-7"),
-                row(8, "LD-R", "WB-8"),
-                row(9, "LD-R", "WB-9"),
-                row(10, "LD-P", "WB-10"),
-                row(11, "LD-C", "WB-11"),
-                row(12, "LD-D", "WB-12"),
-                row(14, "LD-F1", "WB-SAME"),
-                row(15, "LD-F2", "WB-SAME"),
-                row(16, "LD-T", "WB-HELD")), loads, Map.of(GHN, Map.of("WB-HELD", held("LD-OTHER"))), null);
+                new WaybillImportFile.Row(2, null, "51C-1", "An", "0900", "1500000"),
+                new WaybillImportFile.Row(3, "LD-P", null, "An", "0900", "1500000"),
+                new WaybillImportFile.Row(4, "LD-P", "51C-1", "An", "0900", null),
+                new WaybillImportFile.Row(5, "LD-P", "5".repeat(21), "An", "0900", "1500000"),
+                new WaybillImportFile.Row(6, "LD-P", "51C-1", "An", "0900", "1.5"),
+                new WaybillImportFile.Row(7, "LD-P", "51C-1", "An", "0900", "-5"),
+                row(8, "LD-NO"),
+                row(9, "LD-X"),
+                row(10, "LD-R"), row(11, "LD-R"),
+                row(12, "LD-C"), row(13, "LD-D"), row(14, "LD-L"), row(15, "LD-U")), loads, null);
 
-        // Lines 3-5 name LD-P but are refused on their own: they do not make line 10 a repeat.
-        assertThat(results(verdicts)).containsExactly("2:MISSING_FIELDS", "3:MISSING_FIELDS", "4:INVALID_WAYBILL",
-                "5:INVALID_VEHICLE_DETAILS", "6:LOAD_NOT_FOUND", "7:LOAD_OUT_OF_SCOPE", "8:LOAD_REPEATED",
-                "9:LOAD_REPEATED", "10:LOAD_NOT_BOOKED", "11:LOAD_CANCELLED", "12:LOAD_LEFT",
-                "14:DUPLICATE_IN_FILE", "15:DUPLICATE_IN_FILE", "16:DUPLICATE_IN_CARRIER");
-        assertThat(verdicts.get(13).holder()).isEqualTo("LD-OTHER");
-        assertThat(verdicts.get(5).load()).isNull();
-        assertThat(verdicts).noneMatch(WaybillImportCheck.Verdict::applies);
+        assertThat(results(verdicts)).containsExactly("2:MISSING_FIELDS", "3:MISSING_FIELDS", "4:MISSING_FIELDS",
+                "5:INVALID_VEHICLE_DETAILS", "6:INVALID_PRICE", "7:INVALID_PRICE", "8:LOAD_NOT_FOUND",
+                "9:LOAD_OUT_OF_SCOPE", "10:LOAD_REPEATED", "11:LOAD_REPEATED", "12:LOAD_CANCELLED", "13:LOAD_LEFT",
+                "14:LOAD_LOADING", "15:PLAN_NOT_CONFIRMED");
+        // A load of another warehouse is never named in a verdict.
+        assertThat(verdicts.get(7).load()).isNull();
     }
 
     @Test
-    @DisplayName("the same number for two carriers is not a duplicate (E19); a load holding its own number is SAME")
-    void numbersAreCarriers() {
-        UUID other = UUID.randomUUID();
-        Map<String, WaybillImportCheck.LoadFacts> loads = Map.of(
-                "LD-1", load("LD-1", LoadStatus.VEHICLE_BOOKED, GHN, null),
-                "LD-2", load("LD-2", LoadStatus.VEHICLE_BOOKED, other, "WB-1"));
-
-        assertThat(results(WaybillImportCheck.check(List.of(row(2, "LD-1", "WB-1"), row(3, "LD-2", "WB-1")), loads,
-                Map.of(other, Map.of("WB-1", held("LD-2"))), null))).containsExactly("2:NEW", "3:SAME");
+    @DisplayName("the price is whole VND, with or without thousands separators; nothing else")
+    void prices() {
+        assertThat(WaybillImportCheck.price("1500000")).isEqualByComparingTo("1500000");
+        assertThat(WaybillImportCheck.price(" 1.500.000 ")).isEqualByComparingTo("1500000");
+        assertThat(WaybillImportCheck.price("1,500,000")).isEqualByComparingTo("1500000");
+        assertThat(WaybillImportCheck.price("0")).isEqualByComparingTo("0");
+        assertThat(WaybillImportCheck.price("1.5")).isNull();
+        assertThat(WaybillImportCheck.price("15,00")).isNull();
+        assertThat(WaybillImportCheck.price("abc")).isNull();
+        assertThat(WaybillImportCheck.price("-1")).isNull();
+        assertThat(WaybillImportCheck.price(null)).isNull();
     }
 
     @Test
-    @DisplayName("a load of another warehouse is never named: not as the line's load, not as the number's holder, and "
-            + "its line makes no other line a duplicate")
-    void otherWarehousesStayUnseen() {
-        WaybillImportCheck.LoadFacts outside = new WaybillImportCheck.LoadFacts(UUID.randomUUID(), "LD-X",
-                LoadStatus.VEHICLE_BOOKED, GHN, null, false);
-        Map<String, WaybillImportCheck.LoadFacts> loads = Map.of(
-                "LD-1", load("LD-1", LoadStatus.VEHICLE_BOOKED, GHN, null),
-                "LD-2", load("LD-2", LoadStatus.VEHICLE_BOOKED, GHN, null),
-                "LD-X", outside);
+    @DisplayName("a line refused for something else neither refuses a good line nor counts as a repeat")
+    void repeatsCountOnlyGoodLines() {
+        Map<String, WaybillImportCheck.LoadFacts> loads = Map.of("LD-1", planned("LD-1"));
 
-        List<WaybillImportCheck.Verdict> verdicts = WaybillImportCheck.check(List.of(row(2, "LD-X", "WB-1"),
-                row(3, "LD-1", "WB-1"), row(4, "LD-2", "WB-HIDDEN"), row(5, "LD-2", null)), loads,
-                Map.of(GHN, Map.of("WB-HIDDEN", new WaybillImportCheck.Holder("LD-ELSEWHERE", false))), null);
+        List<WaybillImportCheck.Verdict> verdicts = WaybillImportCheck.check(List.of(
+                new WaybillImportFile.Row(2, "LD-1", "51C-1", "An", "0900", "x"), row(3, "LD-1")), loads, null);
 
-        assertThat(results(verdicts)).containsExactly("2:LOAD_OUT_OF_SCOPE", "3:NEW", "4:DUPLICATE_IN_CARRIER",
-                "5:MISSING_FIELDS");
-        assertThat(verdicts.get(0).load()).isNull();
-        assertThat(verdicts.get(2).holder()).isNull();
+        assertThat(results(verdicts)).containsExactly("2:INVALID_PRICE", "3:NEW");
     }
 }

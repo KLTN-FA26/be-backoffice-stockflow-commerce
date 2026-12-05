@@ -28,7 +28,6 @@ public class DispatchLoadJpaEntity extends BaseEntity {
     @Column(name = "code", nullable = false, updatable = false, length = 30) private String code;
     @Column(name = "request_id", nullable = false, updatable = false) private UUID requestId;
     @Column(name = "warehouse_id", nullable = false, updatable = false) private UUID warehouseId;
-    @Column(name = "carrier_id") private UUID carrierId;
     @Column(name = "load_plan_vehicle_id") private UUID loadPlanVehicleId;
     @Column(name = "vehicle_plate", length = 20) private String vehiclePlate;
     @Column(name = "driver_name", length = 120) private String driverName;
@@ -56,6 +55,7 @@ public class DispatchLoadJpaEntity extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "cancel_reason_code", length = 20) private UnloadReasonCode cancelReasonCode;
     @Column(name = "waybill_no", length = 64) private String waybillNo;
+    @Column(name = "booking_note", length = 500) private String bookingNote;
     // VC-11: the price agreed for the booking, excluding VAT, and when it was recorded; ck_dispatch_load_booked_price.
     @Column(name = "booked_price", precision = 19, scale = 4) private BigDecimal bookedPrice;
     @Column(name = "booked_price_at") private Instant bookedPriceAt;
@@ -72,7 +72,7 @@ public class DispatchLoadJpaEntity extends BaseEntity {
 
     /** Everything that may change after the load was opened. */
     public void apply(DispatchLoad.Snapshot s) {
-        this.carrierId = s.carrierId();
+        this.bookingNote = s.bookingNote();
         this.loadPlanVehicleId = s.loadPlanVehicleId();
         this.vehiclePlate = s.vehiclePlate();
         this.driverName = s.driverName();
@@ -113,7 +113,7 @@ public class DispatchLoadJpaEntity extends BaseEntity {
     public String getCode() { return code; }
     public UUID getRequestId() { return requestId; }
     public UUID getWarehouseId() { return warehouseId; }
-    public UUID getCarrierId() { return carrierId; }
+    public String getBookingNote() { return bookingNote; }
     public UUID getLoadPlanVehicleId() { return loadPlanVehicleId; }
     public String getVehiclePlate() { return vehiclePlate; }
     public String getDriverName() { return driverName; }

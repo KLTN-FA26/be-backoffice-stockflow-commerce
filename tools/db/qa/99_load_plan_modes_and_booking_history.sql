@@ -45,21 +45,19 @@ SELECT pg_temp.expect_fail('LM4 an unknown mode', $q$
 
 \echo '--- load_booking_cancellation: a cancelled booking kept with its load'
 SELECT pg_temp.expect_ok('LB1 a booking cancelled by hand, as it stood', $q$
-    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, waybill_no, vehicle_plate, driver_name,
-        driver_phone, booked_at, cancelled_at, reason)
+    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, waybill_no, vehicle_plate, driver_name,
+        driver_phone, booked_at, cancelled_at, reason, booking_note)
     SELECT gen_random_uuid(), (SELECT id FROM fulfillment.dispatch_load ORDER BY id LIMIT 1),
-           (SELECT id FROM fulfillment.carrier ORDER BY id LIMIT 1), 'WB-QA-1', '51C-123.45', 'Lê Văn Lài',
-           '0901234567', NOW() - INTERVAL '1 hour', NOW(), 'Xe không tới' $q$);
+           'WB-QA-1', '51C-123.45', 'Lê Văn Lài',
+           '0901234567', NOW() - INTERVAL '1 hour', NOW(), 'Xe không tới', 'cổng 3' $q$);
 SELECT pg_temp.expect_fail('LB2 no reason', $q$
-    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, cancelled_at, reason)
-    SELECT gen_random_uuid(), (SELECT id FROM fulfillment.dispatch_load ORDER BY id LIMIT 1),
-           (SELECT id FROM fulfillment.carrier ORDER BY id LIMIT 1), NOW(), '  ' $q$);
+    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, cancelled_at, reason)
+    SELECT gen_random_uuid(), (SELECT id FROM fulfillment.dispatch_load ORDER BY id LIMIT 1), NOW(), '  ' $q$);
 SELECT pg_temp.expect_fail('LB3 a load that does not exist', $q$
-    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, cancelled_at, reason)
-    SELECT gen_random_uuid(), gen_random_uuid(), (SELECT id FROM fulfillment.carrier ORDER BY id LIMIT 1), NOW(), 'x' $q$);
-SELECT pg_temp.expect_fail('LB4 no carrier: a booking always had one', $q$
-    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, carrier_id, cancelled_at, reason)
-    SELECT gen_random_uuid(), (SELECT id FROM fulfillment.dispatch_load ORDER BY id LIMIT 1), NULL, NOW(), 'x' $q$);
+    INSERT INTO fulfillment.load_booking_cancellation (id, load_id, cancelled_at, reason)
+    SELECT gen_random_uuid(), gen_random_uuid(), NOW(), 'x' $q$);
+SELECT pg_temp.expect_fail('LB4 no carrier column: a booking names none', $q$
+    SELECT carrier_id FROM fulfillment.load_booking_cancellation $q$);
 SELECT pg_temp.expect_fail('LB5 append-only: a kept booking is not rewritten', $q$
     UPDATE fulfillment.load_booking_cancellation SET reason = 'sửa lại' WHERE waybill_no = 'WB-QA-1' $q$);
 SELECT pg_temp.expect_fail('LB6 append-only: a kept booking is not deleted', $q$

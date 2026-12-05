@@ -163,7 +163,7 @@ class WaybillImportXlsxTest {
                 "0912345678"));
         assertThat(rows.get(1)).isEqualTo(new WaybillImportFile.Row(3, "LD-2", "123456789012", "1234567", "12.5",
                 "0900123456"));
-        assertThat(rows.get(2).waybillNo()).isEqualTo("007");
+        assertThat(rows.get(2).vehiclePlate()).isEqualTo("007");
     }
 
     @Test
@@ -184,9 +184,9 @@ class WaybillImportXlsxTest {
         List<WaybillImportFile.Row> rows = WaybillImportFile.parse(xlsx);
 
         assertThat(rows).singleElement().satisfies(row -> {
-            assertThat(row.waybillNo()).isEqualTo("WB-1");
-            assertThat(row.vehiclePlate()).isEqualTo("2");
-            assertThat(row.driverName()).isEqualTo("TRUE");
+            assertThat(row.vehiclePlate()).isEqualTo("WB-1");
+            assertThat(row.driverName()).isEqualTo("2");
+            assertThat(row.driverPhone()).isEqualTo("TRUE");
         });
     }
 
@@ -197,8 +197,8 @@ class WaybillImportXlsxTest {
             heading(sheet);
             Row r = sheet.createRow(1);
             text(r, 0, "LD-1");
-            text(r, 1, "WB-1");
-            r.createCell(2).setCellFormula("1+1");
+            r.createCell(1).setCellFormula("1+1");
+            text(r, 2, "Tai");
         });
 
         assertThat(WaybillImportFile.parse(xlsx)).singleElement()

@@ -67,7 +67,7 @@ class DeliveryNoteDocumentTest {
             + "margins of Nghị định 30")
     void everyWordOnThePage() throws IOException {
         byte[] pdf = DocumentSamples.keep("delivery-note-sample", document.render(facts(List.of(
-                new DeliveryNoteDocument.Vehicle("LD-20261115-0003", "Xe tải Nhanh", "51C-123.45", "Nguyễn Văn Tài",
+                new DeliveryNoteDocument.Vehicle("LD-20261115-0003", "51C-123.45", "Nguyễn Văn Tài",
                         "0912345678", "WB-778899")), Instant.parse("2026-11-15T02:05:00Z"), false)));
 
         assertThat(DocumentSamples.within(pdf, 30, 15)).as("inside the margins").isTrue();
@@ -82,7 +82,7 @@ class DeliveryNoteDocumentTest {
                 "Ly giấy 2 lớp in logo ACME - 12 oz", "Mã thùng (LPN): LPN-000001, LPN-000002", "LY16-ACME-02",
                 "Tổng cộng", "3", "140",
                 "Thông tin vận chuyển:", "Thời điểm bàn giao: 09:05 ngày 15/11/2026",
-                "Chuyến LD-20261115-0003 - Xe tải Nhanh: biển số 51C-123.45; tài xế Nguyễn Văn Tài;",
+                "Chuyến LD-20261115-0003: biển số 51C-123.45; tài xế Nguyễn Văn Tài;",
                 "mã vận đơn WB-778899",
                 "Tình trạng hàng hóa khi nhận:", "Đủ số lượng, đúng quy cách, bao bì nguyên vẹn.", "Có sai khác:",
                 "Biên bản được lập thành 02 bản", "ĐẠI DIỆN BÊN GIAO", "NGƯỜI VẬN CHUYỂN", "ĐẠI DIỆN BÊN NHẬN",
@@ -129,7 +129,7 @@ class DeliveryNoteDocumentTest {
                 "Lô C12, Đường số 3, Phường Tân Tạo, Thành phố Hồ Chí Minh", DocumentSamples.LONG_NAME,
                 "Số 12 Đường Nguyễn Huệ, Phường Sài Gòn, Thành phố Hồ Chí Minh",
                 "Trần Văn Bình - 0901234567", List.of(new DeliveryNoteDocument.Vehicle("LD-20261123-9501",
-                        "Xe tải Nhanh", "51C-123.45", "Nguyễn Văn Tài", "0912345678", "VD-WF5A-1")),
+                        "51C-123.45", "Nguyễn Văn Tài", "0912345678", "VD-WF5A-1")),
                 Instant.parse("2026-11-24T02:05:00Z"), DeliveryNoteDocument.bySku(cartons,
                         Map.of("LY12-MOC-01", "Ly giấy 2 lớp in logo Mộc - 12 oz")), LocalDate.of(2026, 11, 24));
     }
@@ -167,7 +167,7 @@ class DeliveryNoteDocumentTest {
             + "the signatures move on only when they do not fit, and then with the text before them")
     void theHandoverFollowsTheGoods() throws IOException {
         byte[] pdf = DocumentSamples.keep("delivery-note-sample", document.render(facts(List.of(
-                new DeliveryNoteDocument.Vehicle("LD-20261115-0003", "Xe tải Nhanh", "51C-123.45", "Nguyễn Văn Tài",
+                new DeliveryNoteDocument.Vehicle("LD-20261115-0003", "51C-123.45", "Nguyễn Văn Tài",
                         "0912345678", "WB-778899")), Instant.parse("2026-11-15T02:05:00Z"), false)));
 
         assertThat(DocumentSamples.pages(pdf)).as("a short note is one page, signed under its goods").isEqualTo(1);
@@ -195,7 +195,7 @@ class DeliveryNoteDocumentTest {
                 "Kho Hồ Chí Minh", "Lô C12, Đường số 3, Phường Tân Tạo, Thành phố Hồ Chí Minh",
                 DocumentSamples.LONG_NAME, "Số 12 Đường Nguyễn Huệ, Phường Sài Gòn, Thành phố Hồ Chí Minh",
                 "Trần Văn Bình - 0901234567", List.of(new DeliveryNoteDocument.Vehicle("LD-20261123-9502",
-                        "Xe tải Nhanh", "51C-123.45", "Nguyễn Văn Tài", "0912345678", "VD-WF5A-2")),
+                        "51C-123.45", "Nguyễn Văn Tài", "0912345678", "VD-WF5A-2")),
                 Instant.parse("2026-11-24T02:05:00Z"), DeliveryNoteDocument.bySku(cartons, names),
                 LocalDate.of(2026, 11, 24));
     }

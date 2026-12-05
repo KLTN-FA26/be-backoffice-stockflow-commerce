@@ -145,7 +145,7 @@ class EInvoiceController {
     }
 
     @GetMapping
-    @Operation(summary = "E-invoices: those still to issue first, nearest deadline first; filter by status, type, "
+    @Operation(summary = "E-invoices, the one changed last first; filter by status, type, "
             + "order, customer, invoice date and deadline (dueBefore: not yet issued and due before that instant), and "
             + "warning (invoices carrying that warning, e.g. ISSUED_LATE: issued after the day of their delivery). "
             + "Without einvoices-all-customers:READ only the invoices of the customers the caller acts for (owned, "

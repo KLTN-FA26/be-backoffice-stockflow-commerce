@@ -37,10 +37,6 @@ final class FulfillmentWorkResourceDeclarations {
             apiPath = "/api/v1/fulfillment/tasks", actions = {Action.UPDATE})
     static final class PackingAssignment { private PackingAssignment() { } }
 
-    @PermissionResource(code = FulfillmentResources.CARRIERS, group = "Fulfillment", label = "Carrier catalogue",
-            route = "/fulfillment/carriers", apiPath = "/api/v1/fulfillment/carriers", actions = {Action.UPDATE})
-    static final class Carriers { private Carriers() { } }
-
     @PermissionResource(code = FulfillmentResources.DISPATCH, group = "Fulfillment",
             label = "Dispatch: booking, loading and handover", route = "/fulfillment/loads",
             apiPath = "/api/v1/fulfillment/loads", actions = {Action.UPDATE})
@@ -51,13 +47,8 @@ final class FulfillmentWorkResourceDeclarations {
             apiPath = "/api/v1/fulfillment", actions = {Action.UPDATE})
     static final class ControlledCancellations { private ControlledCancellations() { } }
 
-    @PermissionResource(code = FulfillmentResources.WAYBILL_CORRECTIONS, group = "Fulfillment",
-            label = "Waybill correction after the vehicle left", route = "/fulfillment/loads",
-            apiPath = "/api/v1/fulfillment/loads", actions = {Action.UPDATE})
-    static final class WaybillCorrections { private WaybillCorrections() { } }
-
     @PermissionResource(code = FulfillmentResources.WAYBILL_IMPORTS, group = "Fulfillment",
-            label = "Waybill numbers imported from a file", route = "/fulfillment/waybill-imports",
+            label = "Vehicles booked in bulk from a file", route = "/fulfillment/waybill-imports",
             apiPath = "/api/v1/fulfillment/waybill-imports", actions = {Action.READ, Action.CREATE})
     static final class WaybillImports { private WaybillImports() { } }
 

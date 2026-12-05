@@ -54,12 +54,12 @@ class OrderNotificationListenerTest {
     @DisplayName("09 §4.1 step 3: handed over - the customer is told; READY_TO_DISPATCH says nothing")
     void handedOverTellsTheCustomer() {
         UUID customer = UUID.randomUUID();
-        listener.on(shipment(customer, "READY_TO_DISPATCH", null, "Giao Hàng Nhanh"));
+        listener.on(shipment(customer, "READY_TO_DISPATCH", null));
         verifyNoInteractions(delivery);
-        listener.on(shipment(customer, "HANDED_OVER", null, "Giao Hàng Nhanh"));
+        listener.on(shipment(customer, "HANDED_OVER", null));
         CustomerMessage message = delivered();
         assertThat(message.templateCode()).isEqualTo("shipment.handed-over");
-        assertThat(EmailTemplates.text(message.draft().write("A"))).contains("Giao Hàng Nhanh");
+        assertThat(EmailTemplates.text(message.draft().write("A"))).contains("bàn giao").doesNotContain("Giao Hàng Nhanh");
     }
 
     @Test

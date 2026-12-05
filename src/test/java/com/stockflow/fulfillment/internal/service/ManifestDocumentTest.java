@@ -47,31 +47,31 @@ class ManifestDocumentTest {
                 "1 Đường A, Phường 1, Thành phố Hồ Chí Minh", 2, new BigDecimal("26"),
                 List.of(parcel("SO-1-C1", 1, "LPN-000001", "LY12-A-01", 500, "13"),
                         parcel("SO-1-C2", 1, "LPN-000002", "LY12-A-01", 500, "13")));
-        return new Dispatching.Manifest("LD-20261204-0001", status, "Kho Hồ Chí Minh", "Lô C12, Tân Tạo", "XTN",
-                "Xe tải Nhanh", "Anh Nhanh", "0909 000 000", "51C-123.45", "Lê Văn Tài", "0912 345 678", null, null,
+        return new Dispatching.Manifest("LD-20261204-0001", status, "Kho Hồ Chí Minh", "Lô C12, Tân Tạo",
+                "51C-123.45", "Lê Văn Tài", "0912 345 678", null, null,
                 null, null, null, List.of(s1, s2, s3), 3, 4, new BigDecimal("64.5"),
-                Instant.parse("2026-12-04T03:30:00Z"), "LP-20261204-0001", 2, "TRUCK-5T", "WB-0042");
+                Instant.parse("2026-12-04T03:30:00Z"), "LP-20261204-0001", 2, "TRUCK-5T", "SFC-HCM-261204-042-5");
     }
 
     @Test
     @DisplayName("the PDF: head, orders in order-number order each with its cartons by label code and LPN, per-order and "
-            + "overall totals, three signatures; no 'loaded' column, no draft banner")
+            + "overall totals, two signature boxes; no 'loaded' column, no draft banner")
     void thePdf() throws IOException {
         byte[] pdf = DocumentSamples.keep("manifest-sample", document.render(manifest("VEHICLE_BOOKED")));
 
         assertThat(DocumentSamples.pages(pdf)).isLessThanOrEqualTo(2);
         String text = DocumentSamples.text(pdf);
-        assertThat(text).containsSubsequence("BIÊN BẢN BÀN GIAO HÀNG CHO HÃNG VẬN CHUYỂN", "Chuyến: LD-20261204-0001",
+        assertThat(text).containsSubsequence("BIÊN BẢN BÀN GIAO VẬN CHUYỂN", "Chuyến: LD-20261204-0001",
                 "Kế hoạch", "LP-20261204-0001 - xe số 2 (TRUCK-5T)", "Kho xuất hàng", "Kho Hồ Chí Minh - Lô C12",
-                "Hãng vận chuyển", "Xe tải Nhanh - Anh Nhanh, 0909 000 000", "Biển số xe", "51C-123.45", "Tài xế",
-                "Lê Văn Tài - 0912 345 678", "Mã vận đơn", "WB-0042", "In lúc",
+                "Biển số xe", "51C-123.45", "Tài xế",
+                "Lê Văn Tài - 0912 345 678", "Mã vận đơn", "SFC-HCM-261204-042-5", "In lúc",
                 "Đơn hàng SO-20261203-000001", "Lô giao", "SO-1-S1, SO-1-S2", "Người nhận", "Công ty A", "Điện thoại",
                 "Địa chỉ giao", "1 Đường A", "Mã kiện", "SO-1-C1-V1", "LPN-000001", "LY12-A-01", "500", "13",
                 "60 x 40 x 35,5", "SO-1-C2-V1", "SO-1-C3-V2", "Cộng: 3 kiện · 39 kg",
                 "Đơn hàng SO-20261203-000002", "SO-2-C1-V1", "LPN-000004", "Cộng: 1 kiện · 12,5 kg",
                 "Tổng cộng", "Số lô", "3", "Số kiện", "4", "Tổng cân nặng", "51,5 kg",
-                "ĐẠI DIỆN KHO", "ĐẠI DIỆN HÃNG VẬN CHUYỂN", "TÀI XẾ", "(Ký, ghi rõ họ tên)");
-        assertThat(text).doesNotContain("Đã lên xe", "BẢN NHÁP", "CHUYẾN ĐÃ HUỶ", "?");
+                "ĐẠI DIỆN KHO", "TÀI XẾ", "(Ký, ghi rõ họ tên)");
+        assertThat(text).doesNotContain("Đã lên xe", "BẢN NHÁP", "CHUYẾN ĐÃ HUỶ", "?", "ĐẠI DIỆN HÃNG", "Hãng vận chuyển");
     }
 
     @Test
@@ -91,7 +91,7 @@ class ManifestDocumentTest {
                 new BigDecimal("900"), many);
         Dispatching.Manifest m = manifest("VEHICLE_BOOKED");
         byte[] pdf = document.render(new Dispatching.Manifest(m.loadCode(), m.status(), m.warehouseName(),
-                m.warehouseAddress(), m.carrierCode(), m.carrierName(), m.carrierContactName(), m.carrierContactPhone(),
+                m.warehouseAddress(),
                 m.vehiclePlate(), m.driverName(), m.driverPhone(), null, null, null, null, null, List.of(big), 1, 90,
                 new BigDecimal("900"), m.printedAt(), m.loadPlanCode(), m.vehicleSeq(), m.vehicleTypeCode(),
                 m.waybillNo()));
@@ -114,8 +114,8 @@ class ManifestDocumentTest {
             assertThat(cartons).isNotNull();
             DataFormatter text = new DataFormatter();
             assertThat(text.formatCellValue(orders.getRow(0).getCell(0))).isEqualTo("Biên bản bàn giao chuyến LD-20261204-0001");
-            assertThat(text.formatCellValue(orders.getRow(1).getCell(0))).contains("Xe 51C-123.45", "Hãng Xe tải Nhanh",
-                    "Mã vận đơn WB-0042");
+            assertThat(text.formatCellValue(orders.getRow(1).getCell(0))).contains("Xe 51C-123.45",
+                    "Mã vận đơn SFC-HCM-261204-042-5").doesNotContain("Hãng");
             Row header = orders.getRow(4);
             assertThat(cells(header)).containsExactly("Mã đơn", "Lô giao", "Người nhận", "Điện thoại", "Địa chỉ giao",
                     "Số kiện", "Cân nặng (kg)");

@@ -95,7 +95,7 @@ public class ChatLifecycle {
         if (!c.alertFirstResponseOverdue(clock.instant())) {
             return false;
         }
-        writer.save(c, agent);
+        writer.flagged(c, agent);
         notifier.firstResponseOverdue(c);
         return true;
     }
@@ -107,7 +107,7 @@ public class ChatLifecycle {
         if (!c.alertResolutionOverdue(clock.instant())) {
             return false;
         }
-        writer.save(c, agent);
+        writer.flagged(c, agent);
         notifier.resolutionOverdue(c);
         return true;
     }

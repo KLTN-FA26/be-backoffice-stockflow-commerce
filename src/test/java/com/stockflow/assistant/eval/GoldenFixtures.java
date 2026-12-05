@@ -258,9 +258,9 @@ final class GoldenFixtures {
                     Identifiers.newId(), pick, line, AssistantStock.HCM_BIN, carton.lpn(), carton.reservationId());
             jdbc.update("""
                     INSERT INTO fulfillment.shipment (id, order_id, status, code, warehouse_id, package_count,
-                                                      carrier, ready_at, handed_over_at, whole_order_handover,
+                                                      ready_at, handed_over_at, whole_order_handover,
                                                       created_at, created_by)
-                    VALUES (?, ?, 'HANDED_OVER', 'SO-20991231-900002-S1', ?, 2, 'Ahamove', NOW() - INTERVAL '3 hours',
+                    VALUES (?, ?, 'HANDED_OVER', 'SO-20991231-900002-S1', ?, 2, NOW() - INTERVAL '3 hours',
                             NOW() - INTERVAL '1 hour', TRUE, NOW(), 'eval')""",
                     Identifiers.newId(), shipped, DemoData.WAREHOUSE_HCM);
         });

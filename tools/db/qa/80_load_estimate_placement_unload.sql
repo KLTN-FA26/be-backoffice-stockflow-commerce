@@ -221,12 +221,10 @@ SELECT pg_temp.expect_fail_by('U8 an unload of a parcel that does not exist', 'f
 
 -- DISPATCHED needs its own facts (ck_dispatch_load_dispatched and its neighbours), so the one thing that differs is the unload.
 CREATE FUNCTION pg_temp.dispatch_sql() RETURNS TEXT LANGUAGE sql AS $$
-    SELECT format($f$ UPDATE fulfillment.dispatch_load SET status = 'DISPATCHED', carrier_id = %L, booked_at = NOW(), loading_started_at = NOW(),
+    SELECT $f$ UPDATE fulfillment.dispatch_load SET status = 'DISPATCHED', booked_at = NOW(), loading_started_at = NOW(),
         dispatched_at = NOW(), dispatched_by = md5('demo:user:editor')::uuid, carrier_representative = 'Driver', vehicle_plate = '51C-00000',
-        waybill_no = 'WB-QA-80', shipment_count = 1, package_count = 2 WHERE id = md5('qa80:load')::uuid $f$,
-        (SELECT id FROM fulfillment.carrier ORDER BY code LIMIT 1))
+        waybill_no = 'WB-QA-80', shipment_count = 1, package_count = 2 WHERE id = md5('qa80:load')::uuid $f$
 $$;
-SELECT pg_temp.expect_true('U9 the demo seed has a carrier to dispatch with', (SELECT count(*) FROM fulfillment.carrier) > 0);
 SELECT pg_temp.expect_fail_by('U10 a load is not DISPATCHED while a parcel is still to be unloaded', 'tg_dispatch_load_unload_pending',
     pg_temp.dispatch_sql());
 SELECT pg_temp.expect_ok('U11 the parcel is unloaded', $q$

@@ -5,9 +5,7 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.fulfillment.internal.domain.LoadPlanStatus;
 import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.loadplanning.Layout;
-import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.service.LoadPlans.ParcelView;
 import com.stockflow.fulfillment.internal.service.LoadPlans.PlanDetail;
@@ -51,16 +49,14 @@ public class LoadingSheetService {
 
     private final LoadPlans plans;
     private final DispatchLoadJpaRepository loads;
-    private final CarrierJpaRepository carriers;
     private final WarehouseService warehouses;
     private final LoadingSheetDocument document;
     private final Clock clock;
 
-    LoadingSheetService(LoadPlans plans, DispatchLoadJpaRepository loads, CarrierJpaRepository carriers,
+    LoadingSheetService(LoadPlans plans, DispatchLoadJpaRepository loads,
                         WarehouseService warehouses, LoadingSheetDocument document, Clock clock) {
         this.plans = plans;
         this.loads = loads;
-        this.carriers = carriers;
         this.warehouses = warehouses;
         this.document = document;
         this.clock = clock;
@@ -86,9 +82,6 @@ public class LoadingSheetService {
         Optional<DispatchLoadJpaEntity> load = vehicle.map(VehicleSummary::load)
                 .flatMap(ref -> ref == null ? Optional.empty() : loads.findById(ref.loadId()))
                 .filter(l -> l.getStatus() != LoadStatus.CANCELLED);
-        String carrier = load.map(DispatchLoadJpaEntity::getCarrierId)
-                .flatMap(id -> id == null ? Optional.empty() : carriers.findById(id))
-                .map(CarrierJpaEntity::getName).orElse(null);
 
         Map<UUID, String> orderOfShipment = new HashMap<>();
         plan.shipments().forEach(s -> orderOfShipment.put(s.shipmentId(), s.orderNumber()));
@@ -106,7 +99,7 @@ public class LoadingSheetService {
         String warehouse = warehouses.findWarehouse(plan.warehouseId()).map(WarehouseView::name).orElse(null);
 
         LoadingSheetDocument.Facts facts = new LoadingSheetDocument.Facts(plan.code(), vehicleType,
-                warehouse, load.map(DispatchLoadJpaEntity::getCode).orElse(null), carrier,
+                warehouse, load.map(DispatchLoadJpaEntity::getCode).orElse(null),
                 load.map(DispatchLoadJpaEntity::getWaybillNo).orElse(null),
                 load.map(DispatchLoadJpaEntity::getVehiclePlate).orElse(null),
                 load.map(DispatchLoadJpaEntity::getDriverName).orElse(null),

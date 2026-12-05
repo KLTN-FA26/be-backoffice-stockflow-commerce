@@ -55,7 +55,7 @@ public interface EInvoiceQueries {
         }
     }
 
-    /** A page of invoices: those still to issue first, the nearest deadline first; then the newest. */
+    /** A page of invoices, the one changed last first (WF-05, owner decision SORT-COL-0303), under every filter. */
     List<Listing> list(Filter filter, int offset, int limit);
 
     long count(Filter filter);

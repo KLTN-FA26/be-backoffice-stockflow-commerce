@@ -6,6 +6,7 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.ShippingLabelCode;
+import com.stockflow.fulfillment.internal.domain.WaybillNumber;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
@@ -41,7 +42,7 @@ import java.util.UUID;
 @Transactional(readOnly = true)
 public class LoadScanPreviews {
 
-    /** What a code is. {@code kind}: LPN, LABEL or UNKNOWN. */
+    /** What a code is. {@code kind}: LPN, LABEL, WAYBILL (its {@code loadCode} is the load holding it) or UNKNOWN. */
     public record Preview(String kind, String code, String lpn, String labelCode, Integer scannedVersion,
                           Integer currentVersion, Boolean current, String orderNumber, Integer packageNo, String sku,
                           Integer quantity, String cartonStatus, String shipmentCode, String loadCode,
@@ -76,7 +77,8 @@ public class LoadScanPreviews {
 
     /**
      * @throws BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE} for a load of another warehouse;
-     *         {@code VALIDATION_FAILED} for a blank code or one over {@value #MAX_CODE} characters
+     *         {@code VALIDATION_FAILED} for a blank code or one over {@value #MAX_CODE} characters;
+     *         {@code WAYBILL_CHECK_DIGIT_INVALID} for a waybill number with a wrong check digit
      */
     public Preview preview(UUID loadId, String code) {
         DispatchLoadJpaEntity header = loads.findById(loadId)
@@ -86,6 +88,16 @@ public class LoadScanPreviews {
         if (typed.isEmpty() || typed.length() > MAX_CODE) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A code is 1-%d characters".formatted(MAX_CODE),
                     List.of(FieldError.of("code", "1-%d characters".formatted(MAX_CODE))));
+        }
+        if (WaybillNumber.hasShape(typed)) {
+            // NC-2c: a waybill number read in the system's layout must carry the right check digit (400 otherwise).
+            Waybills.requireCheckDigit(typed);
+            return loads.findFirstByWaybillNoAndStatusNot(typed.toUpperCase(Locale.ROOT), LoadStatus.CANCELLED)
+                    .filter(l -> WarehouseScope.restriction().map(r -> r.ids().contains(l.getWarehouseId()))
+                            .orElse(true))
+                    .map(l -> new Preview("WAYBILL", typed, null, null, null, null, null, null, null, null, null, null,
+                            null, l.getCode(), l.getId().equals(header.getId())))
+                    .orElseGet(() -> unknown(typed));
         }
         ShippingLabelCode.Parsed parsed = ShippingLabelCode.parse(typed);
         Optional<PackageJpaEntity> byLabel = packages.findByLabelCode(parsed.labelCode())

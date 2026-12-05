@@ -241,7 +241,7 @@ class StockPackageController {
 
     @GetMapping("/quarantine-returns")
     @Operation(summary = "Confirmed return receipts with cartons still in quarantine, and those cartons (WF-05)",
-            description = "One entry per return receipt, oldest first: its order, the shipment the carrier brought "
+            description = "One entry per return receipt, the one whose cartons changed last first: its order, the shipment the carrier brought "
                     + "back (with its delivery failure case) or the return request, and each of its cartons in stock "
                     + "in quarantine now with what may be done with it (AWAITING_DECISION, PUTAWAY_PENDING, "
                     + "WRITE_OFF_PENDING, REFUND_DECISION_PENDING). Read from each carton's ledger: a carton is under "
@@ -265,7 +265,7 @@ class StockPackageController {
     @GetMapping("/customer-custody")
     @Operation(summary = "Cartons held for customers (WF-05 Q-4, TH-6)",
             description = "Cartons whose return refunded nothing: out of stock (the receipt's stock-in reversed), held "
-                    + "for the customer where they stand, oldest first, in the caller's warehouses. ended=true lists "
+                    + "for the customer where they stand, changed last first, in the caller's warehouses. ended=true lists "
                     + "those handed back or destroyed instead; returnRequestId narrows to one return. choice is what the "
                     + "customer chose as Sales recorded it on the return; null means wait for it.")
     @RequiresPermission(resource = InventoryResources.STOCK_PACKAGES, action = Action.READ,

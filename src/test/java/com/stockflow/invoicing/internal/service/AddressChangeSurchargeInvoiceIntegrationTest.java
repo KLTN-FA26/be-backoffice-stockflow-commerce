@@ -302,7 +302,7 @@ class AddressChangeSurchargeInvoiceIntegrationTest {
                     Instant.now(), staff);
             publisher.publishEvent(new ShipmentStatusChanged(UUID.randomUUID(), shipment, "T-" + shipment, orderId,
                     orders.findById(orderId).orElseThrow().orderNumber(), customer, DemoData.WAREHOUSE_HCM,
-                    "DELIVERED", "DELIVERY_FAILED", "CUSTOMER_ABSENT", 1, "Truck Co", null, staff, Instant.now()));
+                    "DELIVERED", "DELIVERY_FAILED", "CUSTOMER_ABSENT", 1, null, staff, Instant.now()));
         });
         Await.until("the original reduced in full", ASYNC, () -> Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT reversed_at IS NOT NULL FROM invoicing.einvoice WHERE id = ?", Boolean.class, wrong.id())));

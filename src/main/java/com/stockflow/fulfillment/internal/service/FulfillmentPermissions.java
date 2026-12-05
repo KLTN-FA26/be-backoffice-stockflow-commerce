@@ -40,9 +40,6 @@ public final class FulfillmentPermissions {
      */
     public static final String PACKING_ASSIGNMENT = "fulfillment-packing-assignment";
 
-    /** UPDATE: add and edit carriers in the carrier catalogue. */
-    public static final String CARRIERS = "fulfillment-carriers";
-
     /** READ: the vehicle-type catalogue of load planning; UPDATE: declare and edit vehicle types (V20261022000700). */
     public static final String VEHICLE_TYPES = "fulfillment-vehicle-types";
 
@@ -67,15 +64,9 @@ public final class FulfillmentPermissions {
     public static final String CONTROLLED_CANCELLATIONS = "fulfillment-controlled-cancellations";
 
     /**
-     * UPDATE: correct a load's waybill number after the vehicle left the warehouse, with a reason (3-2; kltn-docs 09
-     * BR-24 "sau khi rời kho chỉ Quản lý kho"; V20261108001400). Before that, recording it is
-     * {@link #DISPATCH}'s. Warehouse manager and system admin only.
-     */
-    public static final String WAYBILL_CORRECTIONS = "fulfillment-waybill-corrections";
-
-    /**
-     * READ: the import template and past imports; CREATE: preview and import a file of waybill numbers (3-3; kltn-docs
-     * 09 §4.4 "Nhập hàng loạt từ file"; V20261108001500). Dispatchers, warehouse managers and the system admin.
+     * READ: the import template and past imports; CREATE: preview and import a file of vehicle bookings (3-3; kltn-docs
+     * 09 §4.4 "Nhập hàng loạt từ file"; V20261108001500; since 04/12/2026 a line books a vehicle). Dispatchers,
+     * warehouse managers and the system admin. The code keeps its old name: roles and clients know it.
      */
     public static final String WAYBILL_IMPORTS = "fulfillment-waybill-imports";
 

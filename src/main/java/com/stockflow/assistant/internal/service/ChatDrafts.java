@@ -52,7 +52,7 @@ import java.util.regex.Pattern;
  * the conversation's messages as the customer saw them (never an internal note), and the orders, quotes and contracts
  * the conversation is about - its contexts, the order it was opened from and the order numbers typed in it, each
  * checked to be <i>this</i> customer's. Of an order: its status, total, delivery batches with their windows and states
- * (the portal's own schedule, {@link DeliverySchedules}), its shipments with carrier and tracking code, and the
+ * (the portal's own schedule, {@link DeliverySchedules}), its shipments with tracking code, and the
  * instalments still open with their due dates ({@link CustomerInstallments}, what the chat's customer panel shows).
  * Never a hold's reason or note, a cancellation's typed reason, another customer, a cost or margin, or a colleague's
  * name: none of it is read. A draft order is not the customer's to see yet (17 §5.2) and is left out; an unsent quote
@@ -346,7 +346,7 @@ public class ChatDrafts {
         return found;
     }
 
-    /** What the customer may know of the order's shipments: status, carrier, tracking code and when. */
+    /** What the customer may know of the order's shipments: status, tracking code and when. */
     private static List<Map<String, Object>> shipments(OrderSummary order) {
         if (order.lifecycle() == null) {
             return List.of();
@@ -354,7 +354,6 @@ public class ChatDrafts {
         return order.lifecycle().shipments().stream().map(shipment -> {
             Map<String, Object> fact = new LinkedHashMap<>();
             fact.put("status", shipment.status() == null ? null : shipment.status().name());
-            fact.put("carrier", shipment.carriage() == null ? null : shipment.carriage().carrierName());
             fact.put("trackingCode", shipment.carriage() == null ? null : shipment.carriage().shipmentCode());
             fact.put("handedOverAt", moment(shipment.handedOverAt()));
             fact.put("deliveredOrFailedAt", moment(shipment.outcomeAt()));

@@ -6,10 +6,8 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.CustomerSummary;
 import com.stockflow.fulfillment.internal.domain.LoadStatus;
-import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository;
@@ -32,8 +30,8 @@ import java.util.stream.Collectors;
 /**
  * How the goods of a customer's own order travel, vehicle by vehicle (3-6; kltn-docs 17 BR-27, §5.2 "theo dõi giao
  * hàng"; 09 §4.5 step 9): for each vehicle that left with goods of the order - one carrying only part of a shipment too
- * (LP-3: a shipment's parcels may span vehicles), as soon as it leaves - the carrier's name, the waybill number,
- * the plate, the journey's milestones the warehouse manager recorded as the carrier told them (picked up, on its way)
+ * (LP-3: a shipment's parcels may span vehicles), as soon as it leaves - the waybill number,
+ * the plate (never a carrier's name: none is kept, decision NC-7), the journey's milestones the warehouse manager recorded as the carrier told them (picked up, on its way)
  * with their times, and each of the order's shipments on it with its outcome and when (delivered, not delivered,
  * back). A vehicle with no milestone recorded shows none: the shipments' outcomes are the journey.
  *
@@ -51,26 +49,24 @@ public class OrderShippingTracking {
     public record ShipmentProgress(String shipmentCode, String status, Instant outcomeAt) { }
 
     /** One vehicle with goods of the order. */
-    public record Vehicle(String loadCode, String carrierName, String waybillNo, String vehiclePlate,
+    public record Vehicle(String loadCode, String waybillNo, String vehiclePlate,
                           Instant handedOverAt, List<Milestone> milestones, List<ShipmentProgress> shipments) { }
 
     private final CustomerService customers;
     private final OrderService orders;
     private final ShipmentJpaRepository shipments;
     private final DispatchLoadJpaRepository loads;
-    private final CarrierJpaRepository carriers;
     private final TrackingMilestoneJpaRepository milestones;
     private final com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository loaded;
 
     public OrderShippingTracking(CustomerService customers, OrderService orders, ShipmentJpaRepository shipments,
-                                 DispatchLoadJpaRepository loads, CarrierJpaRepository carriers,
+                                 DispatchLoadJpaRepository loads,
                                  TrackingMilestoneJpaRepository milestones,
                                  com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository loaded) {
         this.customers = customers;
         this.orders = orders;
         this.shipments = shipments;
         this.loads = loads;
-        this.carriers = carriers;
         this.milestones = milestones;
         this.loaded = loaded;
     }
@@ -106,11 +102,7 @@ public class OrderShippingTracking {
         if (left.isEmpty()) {
             return List.of();
         }
-        Map<UUID, String> carrierNames = carriers.findAllById(left.stream().map(DispatchLoadJpaEntity::getCarrierId)
-                        .filter(Objects::nonNull).collect(Collectors.toSet()))
-                .stream().collect(Collectors.toMap(CarrierJpaEntity::getId, CarrierJpaEntity::getName));
-        return left.stream().map(load -> new Vehicle(load.getCode(), carrierNames.get(load.getCarrierId()),
-                load.getWaybillNo(), load.getVehiclePlate(), load.getDispatchedAt(),
+        return left.stream().map(load -> new Vehicle(load.getCode(), load.getWaybillNo(), load.getVehiclePlate(), load.getDispatchedAt(),
                 milestones.findByLoadIdOrderByCarrierReportedAtAsc(load.getId()).stream()
                         .map(m -> new Milestone(m.getMilestone(), m.getCarrierReportedAt())).toList(),
                 shipmentsByLoad.get(load.getId()).stream().map(ofOrder::get).filter(Objects::nonNull)

@@ -94,7 +94,7 @@ reshaped by the rescope (ADR-0010).
 | `order` | quotes, sales contracts, orders, delivery batches, shipping-warehouse choice and release, production orders and producers, cancellations, return requests |
 | `payment` | installments of signed contracts, payment receipts, credit position, settlements, refund records (no money ledger), credit requests (the accountant approves; approving writes the customer's credit through `customer :: api`) |
 | `invoicing` | VAT e-invoices drawn up per delivery and issued through an e-invoice provider (kltn-docs 21) |
-| `fulfillment` | pick lists, staging, carton check and labelling, shipments, load plans, dispatch, carriers (declared by hand), tracking milestones, proof of delivery |
+| `fulfillment` | pick lists, staging, carton check and labelling, shipments, load plans, dispatch (vehicles booked by hand, no carrier), tracking milestones, proof of delivery |
 | `procurement` | goods receipts against production orders and return receipts (name kept; purchasing is gone) |
 | `product`, `catalog`, `design`, `customer`, `identity`, `chat`, `notification`, `reporting` | as their `package-info` says; `chat` and `reporting` are the smallest, check before assuming a feature exists |
 | `common`, `contracts` | the shared base layer and the event records |
@@ -420,13 +420,27 @@ and makes the new shipment.
 Every order ships as a full truckload through a load plan (`LoadPlanService`: plan row → shipments → dispatch loads, in
 that order); parcel carriers, delivery-mode choice and COD are gone. **The system talks to no carrier** (owner decision
 2026-12-02, `V20270206000120`): the warehouse books a vehicle outside the system and records it on the load
-(`POST /fulfillment/loads/{id}/booking`: carrier, plate, driver, waybill number, and the agreed price excluding VAT,
-required); the waybill number is typed or imported from the template file and required before the handover (09
-BR-23). After the vehicle left, the warehouse manager types the milestones the carrier told them (`PICKED_UP`,
+(`POST /fulfillment/loads/{id}/booking`: plate, driver's name and phone and the agreed price excluding VAT, all required,
+and an optional note - **no carrier is named**: the catalogue, `carrier_id` and the carrier permissions went with
+`V20270317000100`, decisions NC-1 ... NC-6, 04/12/2026). The booking answers with the plan vehicle's type, cargo box
+(mm) and payload (`vehicle`, read-only: changed by "Đổi loại xe" in the plan). **The waybill number is the system's**
+(09 BR-23): `Waybills.issue` makes it at the booking, once - `<company>-<warehouse prefix>-<YYMMDD>-<3-digit sequence of
+that warehouse that day>-<Luhn digit of the date and sequence>`, e.g. `SFC-HAN-261204-007-7` (`WaybillNumber`; company =
+`stockflow.fulfillment.waybill.company-code`, default `SFC`) - from one counter row per (warehouse, Vietnam day) that the
+booking's `INSERT ... ON CONFLICT DO UPDATE ... RETURNING` locks until it ends (never `max() + 1`), with
+`uk_dispatch_load_waybill` (system-wide, live loads) as the last word. A booking made again keeps the number; a cancelled
+booking voids it (the cancelled booking keeps it in `load_booking_cancellation`; the counter never goes back, so it is never reused) and the next booking has a new one; there is no history of waybill changes (the `waybill_change` table is dropped, RP-VANDON); a load booked before the
+rule has none and gets one when booked again (the migration gave the live ones theirs). Nothing types or corrects it
+(no `PUT .../waybill`, no `fulfillment-waybill-corrections`); a number in this layout typed in the loads' search or read
+by "Thử quét" must carry the right check digit (400 `WAYBILL_CHECK_DIGIT_INVALID`). The template file import
+(`/fulfillment/waybill-imports`, permission code kept) books vehicles in bulk: load code, plate, driver, phone and price per
+line, no waybill column. The handover still needs the number (09 BR-23). The printed manifest is "BIÊN BẢN BÀN GIAO VẬN
+CHUYỂN" with the waybill as a barcode and the boxes of the warehouse and the driver; the 02-VT's "bộ phận" is "Xe <plate>";
+the customer sees the plate and the waybill number only. After the vehicle left, the warehouse manager types the milestones the carrier told them (`PICKED_UP`,
 `IN_TRANSIT`, once each, append-only, `fulfillment-tracking-milestones:UPDATE`) and records each shipment's outcome by
 hand. There is no carrier API, webhook, carrier event list, delivery outcome file, trip budget or overrun approval;
 old rows the integration wrote keep their historical values (`shipment_event.source` CARRIER_WEBHOOK,
-`waybill_change.source` WEBHOOK/API, POD files and milestones with no recorder).
+POD files and milestones with no recorder).
 
 **Calculating a plan that has vehicles is shown first (XEP-THU, 2026-12-04).** `POST /fulfillment/load-plans/{id}/previews`
 (and `.../vehicles/{seq}/previews`) run the planner and keep its answer in `fulfillment.load_plan_preview` without

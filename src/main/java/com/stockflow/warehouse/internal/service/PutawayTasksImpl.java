@@ -89,6 +89,18 @@ class PutawayTasksImpl implements PutawayTasks {
 
     @Override
     @Transactional(readOnly = true)
+    public List<PutawayTaskView> tasksOfReceiptUpdatedFirst(UUID goodsReceiptId) {
+        return tasks.findByReceiptUpdatedFirst(goodsReceiptId).stream().map(PutawayTasksImpl::toView).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PutawayTaskView> openTasksUpdatedFirst() {
+        return tasks.findOpenUpdatedFirst().stream().map(PutawayTasksImpl::toView).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public Map<UUID, Integer> doneQuantityByReceiptLine(UUID goodsReceiptId) {
         return tasks.doneQuantityByReceiptLine(goodsReceiptId);
     }

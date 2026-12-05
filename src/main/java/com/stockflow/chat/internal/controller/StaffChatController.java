@@ -98,7 +98,7 @@ class StaffChatController {
             + "status is given), awaitingReply (\"Khách đang chờ trả lời\": the open ones the caller answers for - "
             + "assigned to them, or of a customer they own or cover today - whose customer's last message no staff "
             + "message to the customer answered yet: unanswered, not unread, CHAT-HOP-DONG D12.1), customer or "
-            + "document; the overdue first (16 BR-09), then the most recent. D8/D12: sort PRIORITY (default) | WAITING_LONGEST | RECENT; "
+            + "document; the default order is InboxFilter.DEFAULT_SORT (UPDATED: modifiedOrCreatedAt desc). D8/D12: sort UPDATED | PRIORITY (requeued, overdue first, then the most recent) | WAITING_LONGEST | RECENT (last message); "
             + "snoozed EXCLUDE (default: the caller's snoozed ones hidden) | ONLY | INCLUDE; mentioned (a note names "
             + "the caller after their read marker); waitingOn (several, the values of the view's waitingOn); "
             + "escalatedToMe; projectId (the one conversation of that design project, design §7.0). Each row carries "

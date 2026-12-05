@@ -1,6 +1,7 @@
 package com.stockflow.fulfillment.internal.repository;
 
 import com.stockflow.common.persistence.BaseJpaRepository;
+import com.stockflow.fulfillment.internal.domain.PackageStatus;
 import com.stockflow.fulfillment.internal.domain.ShipmentStatus;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity;
 import org.springframework.data.jpa.repository.Query;
@@ -40,6 +41,34 @@ public interface DispatchLoadShipmentJpaRepository extends BaseJpaRepository<Dis
             + "where m.loadId in :loadIds and m.active = true and s.id = m.shipmentId and s.status <> :cancelled")
     List<LoadOrder> findOrdersOnLoads(@Param("loadIds") Collection<UUID> loadIds,
                                       @Param("cancelled") ShipmentStatus cancelled);
+
+    /**
+     * The parcels each of these loads carries (one query for a whole page of the load list): the shipping parcels of the
+     * shipments on the manifest now (the member is active), and - for a vehicle of a load plan - only those the plan
+     * placed on that vehicle. The same rule as the load detail's {@code expectedPackageCount}. A load with no parcel is
+     * absent from the result.
+     */
+    default List<LoadParcelCount> countParcelsOnLoads(Collection<UUID> loadIds) {
+        return countParcelsOnLoads(loadIds, List.of(PackageStatus.SEALED, PackageStatus.LABELED));
+    }
+
+    @Query("select m.loadId as loadId, count(p.id) as parcels "
+            + "from DispatchLoadShipmentJpaEntity m "
+            + "join DispatchLoadJpaEntity l on l.id = m.loadId "
+            + "join PackageJpaEntity p on p.shipmentId = m.shipmentId "
+            + "left join LoadPlacementJpaEntity lp on lp.loadPlanVehicleId = l.loadPlanVehicleId "
+            + "and lp.packageId = p.id "
+            + "where m.loadId in :loadIds and m.active = true and p.status in :shipping "
+            + "and (l.loadPlanVehicleId is null or lp.id is not null) group by m.loadId")
+    List<LoadParcelCount> countParcelsOnLoads(@Param("loadIds") Collection<UUID> loadIds,
+                                              @Param("shipping") Collection<PackageStatus> shipping);
+
+    /** The parcels on one load's manifest, read without the entities. */
+    interface LoadParcelCount {
+        UUID getLoadId();
+
+        long getParcels();
+    }
 
     /** An order on a load's manifest, read without the entities. */
     interface LoadOrder {

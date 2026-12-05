@@ -60,7 +60,7 @@ public interface FulfillmentFloorQueries {
     }
 
     /** A truck load still to be loaded and handed over: PLANNED, VEHICLE_BOOKED or LOADING. */
-    record LoadCard(UUID loadId, String code, String status, String carrierName, String vehiclePlate,
+    record LoadCard(UUID loadId, String code, String status, String vehiclePlate,
                     String driverName, int shipments, int cartons, Instant loadingStartedAt, UUID loadPlanId,
                     String loadPlanCode, Integer vehicleSeq, String waybillNo) {
     }

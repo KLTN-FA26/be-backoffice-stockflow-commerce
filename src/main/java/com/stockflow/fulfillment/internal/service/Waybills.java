@@ -1,89 +1,72 @@
 package com.stockflow.fulfillment.internal.service;
 
-import com.stockflow.common.api.FieldError;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
-import com.stockflow.common.id.Identifiers;
-import com.stockflow.common.security.WarehouseScope;
-import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
-import com.stockflow.fulfillment.internal.entity.WaybillChangeJpaEntity;
-import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
-import com.stockflow.fulfillment.internal.repository.WaybillChangeJpaRepository;
+import com.stockflow.fulfillment.internal.domain.WaybillNumber;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * What every way of setting a load's waybill number shares (kltn-docs 09 §4.4, BR-23, BR-24): the number is unique
- * within its carrier among loads not cancelled, and every change is written to the history. Runs in its caller's transaction, under the load's row lock
- * the caller holds.
+ * Where a load's waybill number comes from  (kltn-docs 09 §4.4, BR-23, BR-24; owner decisions
+ * NC-2, NC-2b, NC-2c, 04/12/2026). The number is the system's, made when the vehicle is booked:
+ * {@code <company>-<warehouse prefix>-<YYMMDD>-<3-digit sequence>-<check digit>}, see {@link WaybillNumber}. Nobody
+ * types it, so there is nothing to check for a duplicate by hand: the sequence is one counter row per warehouse and
+ * day, and {@code uk_dispatch_load_waybill} stays as the last word. Runs in its caller's transaction, under the load's
+ * row lock the caller holds.
  *
- * <p>A number is checked under a transaction-scoped advisory lock on (carrier, number), taken by every path that gives
- * a load a number: two loads given one number at once - each under its own load lock - are then checked one after the
- * other, and the second sees the first's number instead of meeting the unique index. An import takes the locks of all
- * its numbers, sorted, after its load locks; a single load takes one, after its own: no two paths can wait on each
- * other in a circle.</p>
+ * <p><b>The sequence.</b> {@link #issue} upserts the counter row ({@code INSERT ... ON CONFLICT DO UPDATE ...
+ * RETURNING}), which locks it until the booking's transaction ends: two bookings of one warehouse on one day queue up
+ * and get 1, 2, 3 ...; a booking that rolls back gives its number back; bookings of other warehouses or days do not
+ * wait for it. It is the last lock the booking takes, after the load's. Never {@code max() + 1}: that reads what two
+ * transactions cannot yet see.</p>
  */
 @Component
 class Waybills {
 
-    private final DispatchLoadJpaRepository loads;
-    private final WaybillChangeJpaRepository changes;
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
     private final jakarta.persistence.EntityManager entityManager;
+    private final String companyCode;
 
-    Waybills(DispatchLoadJpaRepository loads, WaybillChangeJpaRepository changes,
-             jakarta.persistence.EntityManager entityManager) {
-        this.loads = loads;
-        this.changes = changes;
+    Waybills(jakarta.persistence.EntityManager entityManager,
+             @Value("${stockflow.fulfillment.waybill.company-code:SFC}") String companyCode) {
         this.entityManager = entityManager;
-    }
-
-    /** A number of a carrier, as its advisory lock names it. */
-    record Number(UUID carrierId, String waybillNo) implements Comparable<Number> {
-        @Override
-        public int compareTo(Number other) {
-            int byCarrier = carrierId.compareTo(other.carrierId);
-            return byCarrier != 0 ? byCarrier : waybillNo.compareTo(other.waybillNo);
+        if (companyCode == null || !companyCode.strip().matches("[A-Za-z0-9]{1,10}")) {
+            throw new IllegalArgumentException(
+                    "stockflow.fulfillment.waybill.company-code must be 1-10 letters or digits");
         }
-    }
-
-    /** Takes the advisory locks of these numbers, in their natural order, until the transaction ends. */
-    void lock(java.util.Collection<Number> numbers) {
-        numbers.stream().distinct().sorted().forEach(n -> entityManager
-                .createNativeQuery("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))) AS locked")
-                .setParameter("key", "waybill:" + n.carrierId() + ":" + n.waybillNo())
-                .getSingleResult());
+        this.companyCode = companyCode.strip().toUpperCase(java.util.Locale.ROOT);
     }
 
     /**
-     * @throws BusinessException 409 {@code WAYBILL_DUPLICATE} when another live load of the same carrier has
-     *         {@code number} (BR-23; E19: within one carrier); the other load is named only when it is of a warehouse
-     *         the caller may see
+     * The next waybill number of a warehouse: its day is the day of {@code at} in Vietnam.
+     *
+     * @param warehousePrefix the warehouse's prefix, the "warehouse code" of the number
      */
-    void requireUnique(UUID carrierId, String number, UUID loadId) {
-        if (number == null) {
-            return;
-        }
-        lock(List.of(new Number(carrierId, number)));
-        List<DispatchLoadJpaEntity> others = loads.findLiveByCarrierAndWaybill(carrierId, number, loadId);
-        if (!others.isEmpty()) {
-            DispatchLoadJpaEntity other = others.get(0);
-            boolean visible = WarehouseScope.restriction().map(r -> r.ids().contains(other.getWarehouseId()))
-                    .orElse(true);
-            String holder = visible ? "load " + other.getCode() : "another load of this carrier";
-            throw new BusinessException(ErrorCode.WAYBILL_DUPLICATE, "Waybill %s is %s's already"
-                    .formatted(number, holder), List.of(FieldError.of("waybillNo", holder + " has it")));
-        }
+    String issue(UUID warehouseId, String warehousePrefix, Instant at) {
+        LocalDate day = at.atZone(BUSINESS_ZONE).toLocalDate();
+        Number sequence = (Number) entityManager.createNativeQuery(
+                        "INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq) "
+                                + "VALUES (:warehouse, :day, 1) "
+                                + "ON CONFLICT (warehouse_id, day) DO UPDATE "
+                                + "SET last_seq = fulfillment.waybill_counter.last_seq + 1 "
+                                + "RETURNING last_seq")
+                .setParameter("warehouse", warehouseId)
+                .setParameter("day", day)
+                .getSingleResult();
+        return WaybillNumber.make(companyCode, warehousePrefix, day, sequence.intValue());
     }
 
     /**
-     * Saves through {@code save}; two loads given the same number at once, each under its own lock, pass
-     * {@link #requireUnique} together and the second meets {@code uk_dispatch_load_waybill}: that is the same refusal,
+     * Saves through {@code save}; a number somehow given to two loads meets {@code uk_dispatch_load_waybill}: that is
      * 409 {@code WAYBILL_DUPLICATE}, not an integrity error.
      */
     <T> T saving(Supplier<T> save) {
@@ -93,20 +76,24 @@ class Waybills {
             String message = raced.getMostSpecificCause().getMessage();
             if (message != null && message.contains("\"uk_dispatch_load_waybill\"")) {
                 throw new BusinessException(ErrorCode.WAYBILL_DUPLICATE,
-                        "Another load of this carrier took the waybill number meanwhile");
+                        "Another load took the waybill number meanwhile");
             }
             throw raced;
         }
     }
 
-    /** Writes the change to the history when the number changed; the same number again writes nothing. */
-    void record(UUID loadId, String before, String after, WaybillSource source, UUID by, Instant at, String reason) {
-        if (Objects.equals(before, after)) {
-            return;
+    /**
+     * A waybill number typed or scanned (a search, a scan): when it is laid out as a number the system makes, its check
+     * digit must be right. A number of the old kind (before the system made them) has no check digit and is let through.
+     *
+     * @throws BusinessException 400 {@code WAYBILL_CHECK_DIGIT_INVALID} for a system-shaped number with a wrong digit
+     */
+    static void requireCheckDigit(String typed) {
+        if (WaybillNumber.hasShape(typed) && !WaybillNumber.isValid(typed)) {
+            throw new BusinessException(ErrorCode.WAYBILL_CHECK_DIGIT_INVALID,
+                    "The waybill number %s is mistyped or misread: its check digit does not match"
+                            .formatted(typed.strip()),
+                    List.of(com.stockflow.common.api.FieldError.of("waybillNo", "its check digit does not match")));
         }
-        String why = reason == null || reason.isBlank() ? null : reason.strip();
-        changes.saveAndFlush(new WaybillChangeJpaEntity(Identifiers.newId(), loadId, before, after, source.name(),
-                Objects.requireNonNull(by, "who changed it"), at,
-                why == null ? null : why.length() <= 500 ? why : why.substring(0, 497) + "..."));
     }
 }

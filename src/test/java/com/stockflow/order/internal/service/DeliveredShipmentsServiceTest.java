@@ -90,7 +90,7 @@ class DeliveredShipmentsServiceTest {
         UUID cups = order.lines().get(0).id();
         UUID lids = order.lines().get(1).id();
         order.recordHandover(new ShipmentHandover(S1, List.of(new ShipmentHandover.Line(cups, 6)), PLACED, STAFF,
-                new ShipmentHandover.Carriage("SO-S1", 1, "Truck Co")), BigDecimal.ZERO);
+                new ShipmentHandover.Carriage("SO-S1", 1)), BigDecimal.ZERO);
         order.recordHandover(new ShipmentHandover(S2, List.of(new ShipmentHandover.Line(cups, 4),
                 new ShipmentHandover.Line(lids, 5)), PLACED, STAFF), BigDecimal.ZERO);
 

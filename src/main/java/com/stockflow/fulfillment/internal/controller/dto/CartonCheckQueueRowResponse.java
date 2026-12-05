@@ -8,7 +8,7 @@ import java.util.UUID;
 /**
  * A picked order waiting at the check station (kltn-docs 08 §4.1 step 1).
  *
- * @param status       the check session: {@code PENDING} or {@code IN_PROGRESS} (or the status asked for)
+ * @param status       the check session: {@code PENDING}, {@code IN_PROGRESS} or, when the queue was asked for every check, {@code COMPLETED}
  * @param startedBy    who started the check; null while PENDING
  * @param cartonCount  the session's cartons, not removed (none before it starts)
  * @param checkedCount of them, scanned

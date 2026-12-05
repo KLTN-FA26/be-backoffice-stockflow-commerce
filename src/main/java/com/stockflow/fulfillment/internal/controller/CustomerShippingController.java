@@ -35,7 +35,7 @@ class CustomerShippingController {
     }
 
     @GetMapping("/{orderId}/vehicles")
-    @Operation(summary = "The vehicles of one of the signed-in customer's own orders: carrier, waybill number, plate, "
+    @Operation(summary = "The vehicles of one of the signed-in customer's own orders: waybill number, plate, "
             + "milestones and the shipments on each; someone else's order is 404")
     @RequiresPermission(resource = FulfillmentResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<List<OrderShippingTracking.Vehicle>> vehicles(@PathVariable UUID orderId,

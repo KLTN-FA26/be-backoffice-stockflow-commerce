@@ -63,7 +63,7 @@ import java.util.stream.Collectors;
  * ({@link OrderBlockers#find}): a caller limited to warehouses finds only the orders of theirs.</p>
  *
  * <p><b>Shipments.</b> When one shipment of a split order fails while other units are still to ship, the order stays
- * PARTIALLY_FULFILLED and its history has no reason, so every shipment's outcome is returned, with the carrier and
+ * PARTIALLY_FULFILLED and its history has no reason, so every shipment's outcome is returned, with the
  * shipment code it was handed over with.</p>
  *
  * <p><b>The pick task, for whoever may also see it.</b> The question asked most about an order, why it is held and
@@ -95,7 +95,7 @@ class FindOrderTool implements AssistantTool {
                     + "status before the hold; blockers, why a live order does not move on; its money (payment); "
                     + "whether it may ship in parts; its lines (SKU, units ordered, shipped, delivered and closed - an "
                     + "order may ship in parts, and units still to come are ordered minus shipped minus closed); its "
-                    + "shipments (status, failure reason, carrier and shipment code, when handed over and when "
+                    + "shipments (status, failure reason, shipment code, when handed over and when "
                     + "delivered or failed, units per line); the dates it was placed, released, packed, first "
                     + "labelled, shipped, delivered, completed or closed; and its status history with reasons. "
                     + "blockers.reasons, each with a code. Before signing, one reason from the live contract, naming "
@@ -399,16 +399,15 @@ class FindOrderTool implements AssistantTool {
      *
      * @param status        HANDED_OVER (with the carrier), DELIVERED, DELIVERY_FAILED or RETURNED
      * @param failureReason why the carrier could not deliver it; null unless that happened
-     * @param carrierName   the carrier it was handed to, and {@code shipmentCode} its code; null before the handover
+     * @param shipmentCode  its code; null before the handover
      * @param outcomeAt     when it was delivered, failed or came back
      */
-    record Shipment(String status, String failureReason, String carrierName, String shipmentCode,
+    record Shipment(String status, String failureReason, String shipmentCode,
                     Instant handedOverAt, Instant outcomeAt, List<ShipmentLine> lines) {
 
         static Shipment of(OrderSummary.Shipment shipment, Map<UUID, String> skus) {
             return new Shipment(shipment.status().name(),
                     shipment.failureReason() == null ? null : shipment.failureReason().name(),
-                    shipment.carriage() == null ? null : shipment.carriage().carrierName(),
                     shipment.carriage() == null ? null : shipment.carriage().shipmentCode(),
                     shipment.handedOverAt(), shipment.outcomeAt(),
                     shipment.lines().stream()

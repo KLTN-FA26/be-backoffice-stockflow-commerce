@@ -34,7 +34,7 @@ public interface ProductionScheduleQuery {
     }
 
     /**
-     * The production orders still open (DRAFT to PARTIALLY_RECEIVED), by need-by day then code, at most {@code limit}.
+     * The production orders still open (DRAFT to PARTIALLY_RECEIVED), the one changed last first (SORT-COL-0303), at most {@code limit}.
      * Every filter null means "any"; {@code from} / {@code to} bound the need-by day, both included; {@code warehouses}
      * not null: only those received at one of them (a warehouse-bound caller's); {@code alertsOnly}: only those with an
      * open alert of their own or a DELIVERY_LATE on their batch.
@@ -54,8 +54,8 @@ public interface ProductionScheduleQuery {
     Map<UUID, LocalDate> expectedCompletionDates(UUID salesOrderId);
 
     /**
-     * The orders in one of {@code statuses} with a signed contract that may have a batch to show, by their earliest such
-     * batch's window, at most {@code limit}: a batch whose window starts within {@code from} / {@code to} (both
+     * The orders in one of {@code statuses} with a signed contract that may have a batch to show, the one changed last first
+     * (SORT-COL-0303), at most {@code limit}: a batch whose window starts within {@code from} / {@code to} (both
      * included, null for open-ended; a batch with no window passes only when neither is given) and, with
      * {@code alertsOnly}, that carries an open alert. {@code warehouseId} and {@code warehouses} as for
      * {@link #openProductionOrders}, on the order's shipping warehouse (an order with none passes neither). A candidate

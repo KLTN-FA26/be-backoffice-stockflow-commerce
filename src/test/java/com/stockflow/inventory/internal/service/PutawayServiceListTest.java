@@ -69,7 +69,7 @@ class PutawayServiceListTest {
             when(carton.id()).thenReturn(healthyCarton);
             when(carton.lpn()).thenReturn("LPN-1");
             when(carton.location()).thenReturn(new LocationId(RCV));
-            when(tasks.openTasks()).thenReturn(List.of(healthy, broken));
+            when(tasks.openTasksUpdatedFirst()).thenReturn(List.of(healthy, broken));
             when(stockPackages.findAllById(any())).thenReturn(List.of(carton));
             StorageLocationView location = mock(StorageLocationView.class);
             when(location.locationCode()).thenReturn(RCV);

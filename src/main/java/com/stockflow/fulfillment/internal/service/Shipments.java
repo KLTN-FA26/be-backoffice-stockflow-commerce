@@ -21,17 +21,12 @@ public interface Shipments {
 
     /**
      * @param taskId    the fulfillment task it was packed in (where its label is reprinted); null for none
-     * @param carrierId the carrier it was handed to; null before the handover
-     * @param carrierName the carrier it was handed to, else the one booked on its live
-     *                    (non-cancelled) load; null for neither
-     * @param carrierCode that carrier's code
      * @param loadCode  the open or dispatched load it is on; null when on none
      * @param loadPlanId   the live load plan holding its parcels; null when in none (the order page links to it)
      * @param loadPlanCode that plan's code
      */
     record ShipmentRow(UUID shipmentId, String code, UUID orderId, String orderNumber, UUID taskId, UUID warehouseId,
-                       String status, int packageCount, UUID carrierId, String carrierName,
-                       String carrierCode,
+                       String status, int packageCount,
                        UUID loadId, String loadCode, boolean partial, Instant readyAt, Instant handedOverAt,
                        Instant outcomeAt, String failureReason, boolean wholeOrderHandover, long version,
                        UUID loadPlanId, String loadPlanCode) { }
@@ -77,14 +72,14 @@ public interface Shipments {
     }
 
     /** The one changed last first (SORT-COL-0303); every filter optional ({@code search}: shipment code). */
-    PageResponse<ShipmentRow> list(UUID warehouseId, String status, UUID orderId, UUID carrierId, String search,
+    PageResponse<ShipmentRow> list(UUID warehouseId, String status, UUID orderId, String search,
                                    int page, int size);
 
     /**
      * As {@link #list}, the oldest ready first with {@code oldestFirst}: a queue (waiting for dispatch, delivery failed)
      * is worked from its head, which the changed-last-first page would cut when the queue is longer than a page.
      */
-    PageResponse<ShipmentRow> list(UUID warehouseId, String status, UUID orderId, UUID carrierId, String search,
+    PageResponse<ShipmentRow> list(UUID warehouseId, String status, UUID orderId, String search,
                                    int page, int size, boolean oldestFirst);
 
     /** @throws com.stockflow.common.error.BusinessException {@code SHIPMENT_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE} */

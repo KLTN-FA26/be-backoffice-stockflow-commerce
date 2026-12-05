@@ -60,7 +60,7 @@ import java.util.UUID;
  * from ({@link ProductionOrderService#shortages}, counted as {@link ProductionOrderService#shortage} counts one), so
  * the screen and the draw-up never disagree. That count reads every candidate at once, in a fixed number of statements
  * (#525), and runs only for candidates SQL already narrowed (a batch in the range of days, with an
- * alert when only those are asked for), the most urgent first, and at most {@code limit} of them; the open production
+ * alert when only those are asked for), the one changed last first, and at most {@code limit} of them; the open production
  * orders are cut at {@code limit} too. Every day shown or filtered on is a batch's window in force (17 BR-28), the one
  * draw-up takes the need-by day from, not the window signed. {@link Schedule#truncated} says a list was cut, so the screen asks to narrow the
  * filters rather than showing a partial list as whole.</p>
@@ -104,7 +104,7 @@ public class ProductionScheduleService {
                              List<Flag> alerts, String holdReason) {
     }
 
-    /** The schedule: open production orders by need-by day, then the short batches by window; truncated when cut. */
+    /** The schedule: open production orders and short batches, each the one changed last first; truncated when cut. */
     public record Schedule(List<Entry> productionOrders, List<ShortBatch> shortBatches, boolean truncated) {
     }
 
@@ -280,8 +280,9 @@ public class ProductionScheduleService {
     }
 
     /**
-     * The short batches of the followed orders of a contract in scope, by window in force (none last), order, number:
-     * counted for at most {@code limit} candidate orders, the most urgent first, and cut at {@code limit} batches.
+     * The short batches of the followed orders of a contract in scope, the order changed last first (a batch has no
+     * stamp of its own; SORT-COL-0303), then by number: counted for at most {@code limit} candidate orders and cut at
+     * {@code limit} batches.
      */
     private Cut<Counted> shortBatches(UUID warehouseId, LocalDate from, LocalDate to, Collection<UUID> scope,
                                       boolean alertsOnly, int limit) {
@@ -305,9 +306,13 @@ public class ProductionScheduleService {
                 }
             }
         }
-        found.sort(Comparator.comparing((Counted c) -> c.window().start(),
-                        Comparator.nullsLast(Comparator.naturalOrder()))
-                .thenComparing(c -> c.followed().orderNumber()).thenComparingInt(c -> c.batch().seq()));
+        // The order the candidates came in is the order each last changed (SORT-COL-0303); one order's batches by number.
+        Map<UUID, Integer> rank = new HashMap<>();
+        for (int i = 0; i < asked.size(); i++) {
+            rank.put(asked.get(i).salesOrderId(), i);
+        }
+        found.sort(Comparator.comparingInt((Counted c) -> rank.get(c.followed().salesOrderId()))
+                .thenComparingInt(c -> c.batch().seq()));
         if (found.size() > limit) {
             return new Cut<>(List.copyOf(found.subList(0, limit)), true);
         }

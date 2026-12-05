@@ -9,7 +9,7 @@ The business it describes is the one after the rescope (kltn-docs, November 2026
 printed to its customers' designs by outside producers. A quote becomes an order, the order a contract with delivery
 batches and installments, each batch a production order at a producer; the printed goods arrive in LPN cartons, are
 received against their production order (the lot is its code), put away, held for the order, picked by carton, checked
-and labelled at the carton check station, planned onto a truck and handed to a carrier.
+and labelled at the carton check station, planned onto a truck and handed over.
 
 Why a generator and not a hand-written file: the rows have to agree with each other the way the application leaves
 them, and the database checks most of that itself (CHECKs, triggers, deferred constraint triggers). The generator
@@ -21,9 +21,10 @@ would see in production. Nothing here turns a trigger off.
 Everything is deterministic (fixed dates, md5-derived ids), so regenerating gives the same file.
 Ids are md5('seed:' || key)::uuid, the same scheme as db/demo with another namespace.
 
-Shipping is declared by hand (owner decision 2026-12-02): every carrier, Ahamove included, is a catalogue entry; a
-vehicle is booked outside the system and the load carries the typed waybill number and the agreed price (excluding VAT),
-and the journey milestones and delivery outcomes are typed by the warehouse manager.
+Shipping is declared by hand (owner decisions 2026-12-02 and 04/12/2026): no carrier is named; a vehicle is booked
+outside the system with its plate, driver and the agreed price (excluding VAT), the system makes the waybill number
+(SFC-<warehouse>-<YYMMDD>-<sequence>-<check digit>), and the journey milestones and delivery outcomes are typed by the
+warehouse manager.
 """
 
 import hashlib
@@ -620,14 +621,6 @@ ins("design.design_decision", at(date(2026, 11, 7), 9), id=uid("dec:d:" + KTH_LY
 ins("design.design_project_event", at(date(2026, 11, 7), 9), id=uid("pev:kemtuoi:quote-requested"),
     project_id=DEFAULT_PROJECT["kemtuoi"], actor_id=CUST["kemtuoi"]["user"], event="PROJECT_QUOTE_REQUESTED",
     notes=f"Request {KTH_REQUEST}: {uid('design:d:' + KTH_LY8)} x20; delivery by 2026-12-15")
-
-# ============================================================================ 7. carriers
-section("7. carriers: a truck hirer and Ahamove, both booked outside the system and declared by hand")
-CARRIER = {"XT-NAMBAC": uid("carrier:XT-NAMBAC"), "AHAMOVE": uid("carrier:AHAMOVE")}
-ins("fulfillment.carrier", at(date(2026, 8, 21), 9), id=CARRIER["XT-NAMBAC"], code="XT-NAMBAC",
-    name="Vận tải Nam Bắc", contact_name="Điều phối Nam Bắc", contact_phone="0909111222", status="ACTIVE")
-ins("fulfillment.carrier", at(date(2026, 8, 21), 9), id=CARRIER["AHAMOVE"], code="AHAMOVE", name="Ahamove",
-    contact_name="Ahamove Partner Support", contact_phone="1900545411", status="ACTIVE")
 
 # ============================================================================ 8. the sales cycle
 # Seller block of every contract (kltn-docs 18 BR-05).
@@ -1332,16 +1325,40 @@ class Pick:
 VEHICLE = {  # preset vehicle types: kind, inner length, width, height (mm), payload (kg)
     "TRUCK-1T25": ("TRUCK", 3100, 1600, 1600, 1250), "TRUCK-2T5": ("TRUCK", 4300, 1800, 1800, 2500),
 }
-VEHICLE_PRICE = {"TRUCK-1T25": 1_450_000, "TRUCK-2T5": 2_150_000}  # agreed with the carrier, VND excluding VAT
+VEHICLE_PRICE = {"TRUCK-1T25": 1_450_000, "TRUCK-2T5": 2_150_000}  # agreed for the vehicle, VND excluding VAT
+WAYBILL_SEQ = {}  # (warehouse prefix, business day) -> last sequence, written out as fulfillment.waybill_counter
+
+
+def luhn_digit(digits):
+    """The Luhn check digit of `digits` (the rightmost doubled first)."""
+    total = 0
+    for k, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if k % 2 == 0:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return (10 - total % 10) % 10
+
+
+def make_waybill(p, when):
+    """The waybill number the system makes at a booking: SFC-<warehouse>-<YYMMDD>-<sequence>-<check digit>, the
+    sequence counted per warehouse and Vietnam day (WaybillNumber, V20270317000100)."""
+    d = when.astimezone(VN).date()
+    WAYBILL_SEQ[(p, d)] = WAYBILL_SEQ.get((p, d), 0) + 1
+    date_part = d.strftime("%y%m%d")
+    seq = f"{WAYBILL_SEQ[(p, d)]:03d}"
+    return f"SFC-{p}-{date_part}-{seq}-{luhn_digit(date_part + seq)}"
 TRIPS = []
 
 
 class Trip:
     """A full-truckload trip (kltn-docs 09): a load plan with one vehicle for the shipments, the load (manifest) booked
-    with a carrier, loaded carton by carton and handed over with a waybill number."""
+    booked outside the system, loaded carton by carton and handed over with its waybill number."""
 
-    def __init__(self, key, p, shipments, when, carrier, vehicle="TRUCK-2T5", plan_status="CONFIRMED"):
-        self.key, self.p, self.shipments, self.carrier = key, p, shipments, carrier
+    def __init__(self, key, p, shipments, when, vehicle="TRUCK-2T5", plan_status="CONFIRMED"):
+        self.key, self.p, self.shipments = key, p, shipments
         self.vehicle_code = vehicle
         manager = U[STAFF_OF[p][0]]
         self.manager, self.staff = manager, U[STAFF_OF[p][1]]
@@ -1388,7 +1405,7 @@ class Trip:
         self.load = uid("load:" + self.key)
         self.code = next_no("LD", when.date(), "LD-{d}-{n:04d}")
         ins("fulfillment.dispatch_load", when, id=self.load, code=self.code, request_id=uid("load-req:" + self.key),
-            warehouse_id=WID[self.p], carrier_id=CARRIER[self.carrier], load_plan_vehicle_id=self.vehicle,
+            warehouse_id=WID[self.p], load_plan_vehicle_id=self.vehicle,
             status="PLANNED")
         for sh in self.shipments:
             ins("fulfillment.dispatch_load_shipment", when, id=uid(f"load-ship:{self.key}:{sh['id']}"),
@@ -1397,21 +1414,13 @@ class Trip:
         commit()
 
     def book(self, when, plate, driver, phone):
-        """The vehicle booked outside the system (09 §4.2 step 6): the plate and driver, and the price agreed with the
-        carrier, whole VND excluding VAT, which every booking records (VC-11)."""
+        """The vehicle booked outside the system (09 §4.2 step 6): the plate and driver, and the price agreed,
+        whole VND excluding VAT, which every booking records (VC-11); the system makes the waybill number."""
+        self.waybill = make_waybill(self.p, when)
         upd("fulfillment.dispatch_load", self.load, status="VEHICLE_BOOKED", booked_at=when, booked_by=self.manager,
             vehicle_plate=plate, driver_name=driver, driver_phone=phone, booked_price=VEHICLE_PRICE[self.vehicle_code],
-            booked_price_at=when)
+            booked_price_at=when, waybill_no=self.waybill)
         self.status = "VEHICLE_BOOKED"
-        commit()
-
-    def ahamove_booking(self, when, order_no):
-        """The manager booked the truck in Ahamove's own app and typed its order number as the waybill number."""
-        ins("fulfillment.waybill_change", when, id=uid(f"waybill:{self.key}"), load_id=self.load,
-            old_waybill_no=None, new_waybill_no=order_no, source="MANUAL", changed_by=self.manager,
-            changed_at=when + timedelta(seconds=2))
-        self.waybill = order_no
-        upd("fulfillment.dispatch_load", self.load, waybill_no=order_no)
         commit()
 
     def load_cartons(self, when, count=None):
@@ -1425,25 +1434,18 @@ class Trip:
                 loaded_at=when + timedelta(minutes=k), loaded_by=self.staff, active=True)
         commit()
 
-    def dispatch(self, when, waybill=None, representative="Tài xế"):
+    def dispatch(self, when, representative="Tài xế"):
         """Handed over (09 §4.2 step 10): the load leaves with its waybill, every shipment HANDED_OVER, the order
         SHIPPED and its ordering-side shipment recorded against the delivery batch."""
-        if waybill:
-            ins("fulfillment.waybill_change", when, id=uid(f"waybill:{self.key}:manual"), load_id=self.load,
-                old_waybill_no=None, new_waybill_no=waybill, source="MANUAL", changed_by=self.manager,
-                changed_at=when - timedelta(minutes=10))
-            self.waybill = waybill
         upd("fulfillment.dispatch_load", self.load, status="DISPATCHED", dispatched_at=when, dispatched_by=self.manager,
             carrier_representative=representative, signature_ref=f"sign-{self.key}", shipment_count=len(self.shipments),
             package_count=len(self.packages), waybill_no=self.waybill)
         self.status = "DISPATCHED"
-        carrier_name = {"XT-NAMBAC": "Vận tải Nam Bắc", "AHAMOVE": "Ahamove"}[self.carrier]
         for sh in self.shipments:
             o = sh["order"]
             upd("fulfillment.shipment", sh["id"], status="HANDED_OVER", handed_over_at=when,
                 handed_over_by=self.manager,
-                load_id=self.load, carrier_id=CARRIER[self.carrier], carrier=carrier_name,
-                tracking_number=self.waybill, dispatched_at=when)
+                load_id=self.load, tracking_number=self.waybill, dispatched_at=when)
             sh["status"] = "HANDED_OVER"
             for k, (status, t) in enumerate((("READY_TO_DISPATCH", sh["ready"]), ("HANDED_OVER", when))):
                 ins("fulfillment.shipment_event", t, id=uid(f"sev:{sh['id']}:{k}"), shipment_id=sh["id"],
@@ -1460,7 +1462,7 @@ class Trip:
             sh["order_shipment"] = sh["id"]
             ins("ordering.order_shipment", when, id=sh["order_shipment"], order_id=o.id, status="HANDED_OVER",
                 amount=amount, handed_over_at=when, handed_over_by=self.manager, shipment_code=sh["code"],
-                package_count=len(sh["packages"]), carrier_name=carrier_name, delivery_batch_id=sh["batch"]["id"])
+                package_count=len(sh["packages"]), delivery_batch_id=sh["batch"]["id"])
             for lid, qty in per_line.items():
                 ins("ordering.order_shipment_line", shipment_id=sh["order_shipment"], order_line_id=lid, quantity=qty)
             if o.status == "PACKED":
@@ -1511,8 +1513,8 @@ def complete(o, when):
     o.move("COMPLETED", when, U[o.sales], "Hoàn tất đơn hàng", completed_at=when)
 
 
-def full_cycle(o, received, released, picked, checked, trip_key, dispatched, carrier="XT-NAMBAC", plate="29C-123.45",
-               driver="Nguyễn Văn Tài", staging=False, ahamove=None):
+def full_cycle(o, received, released, picked, checked, trip_key, dispatched, plate="29C-123.45",
+               driver="Nguyễn Văn Tài", staging=False):
     """Batch 1 of `o` from production to the truck: produced, received, held, released, picked, checked, loaded and
     handed over. Returns the trip."""
     po = o.production(o.key + ":1", 1, "INHN" if o.p == "HAN" else "INSG", received - timedelta(days=12),
@@ -1530,14 +1532,11 @@ def full_cycle(o, received, released, picked, checked, trip_key, dispatched, car
     else:
         pick.done(picked + timedelta(hours=1))
     sh = pick.check(checked)
-    trip = Trip(trip_key, o.p, [sh], checked + timedelta(hours=1), carrier)
+    trip = Trip(trip_key, o.p, [sh], checked + timedelta(hours=1))
     trip.open_load(checked + timedelta(hours=2))
-    if ahamove:
-        trip.ahamove_booking(checked + timedelta(hours=2, minutes=10), ahamove)
     trip.book(checked + timedelta(hours=3), plate, driver, "0912345678")
     trip.load_cartons(dispatched - timedelta(hours=1))
-    trip.dispatch(dispatched, waybill=None if ahamove else f"NB-{dispatched:%m%d}-{len(TRIPS):03d}",
-                  representative=driver)
+    trip.dispatch(dispatched, representative=driver)
     return trip
 
 
@@ -1688,7 +1687,7 @@ return_request(RETURNED, "S16", T(10, 20, 10), "PRINT_DEFECT", "RECEIVED", carto
                note="2 thùng hộp in lệch màu logo")
 return_request(ORDERS[1], "S18", T(10, 1, 10), "PRINT_DEFECT", "REJECTED", note="Khách báo ly in mờ")
 
-# ---- delivery failed, typed by the warehouse manager from what Ahamove told them
+# ---- delivery failed, typed by the warehouse manager from what the driver told them
 o = Order("S15", "trasuamay", [(TSM_PET22, 4, 1350)], T(10, 1, 10), "HAN")
 o.draw_up(T(10, 1, 15), [(date(2026, 10, 24), date(2026, 10, 28), [4])],
           [("Đặt cọc khi ký", "ON_SIGNING", 30, 7, None), ("Thanh toán sau giao hàng", "AFTER_DELIVERY", 70, 30, 1)])
@@ -1697,13 +1696,12 @@ o.sign(T(10, 3, 15))
 o.pay(1, o.plan[0]["amount"], T(10, 4, 10), "FT26277TSM0001")
 o.confirm(T(10, 4, 10, 30))
 o.ship_from(T(10, 4, 11))
-trip = full_cycle(o, T(10, 22, 8), T(10, 24, 8), T(10, 24, 9), T(10, 24, 14), "trip:S15", T(10, 25, 8),
-                  carrier="AHAMOVE", plate="30H-456.78", driver="Lê Văn Hùng", ahamove="AHM-26102501")
+trip = full_cycle(o, T(10, 22, 8), T(10, 24, 8), T(10, 24, 9), T(10, 24, 14), "trip:S15", T(10, 25, 8), plate="30H-456.78", driver="Lê Văn Hùng")
 trip.milestone("PICKED_UP", T(10, 25, 8, 20))
 trip.milestone("IN_TRANSIT", T(10, 25, 9, 0))
 deliver(o.shipments[0], T(10, 25, 15, 0), U["quanly.hn"], failure="CUSTOMER_ABSENT")
 
-# ---- delivered by Ahamove, the milestones and the outcome typed by the warehouse manager
+# ---- delivered, the milestones and the outcome typed by the warehouse manager
 o = Order("S13", "trasuamay", [(TSM_TUI, 5, 2900)], T(10, 10, 10), "HAN", sales="sales2")
 o.draw_up(T(10, 10, 15), [(date(2026, 11, 3), date(2026, 11, 6), [5])],
           [("Đặt cọc khi ký", "ON_SIGNING", 30, 7, None), ("Thanh toán sau giao hàng", "AFTER_DELIVERY", 70, 30, 1)])
@@ -1712,8 +1710,7 @@ o.sign(T(10, 12, 15))
 o.pay(1, o.plan[0]["amount"], T(10, 13, 10), "FT26286TSM0002")
 o.confirm(T(10, 13, 10, 30))
 o.ship_from(T(10, 13, 11), "sales2")
-trip = full_cycle(o, T(11, 1, 8), T(11, 3, 8), T(11, 3, 9), T(11, 3, 14), "trip:S13", T(11, 4, 8),
-                  carrier="AHAMOVE", plate="30H-111.22", driver="Phạm Quốc Toản", ahamove="AHM-26110401")
+trip = full_cycle(o, T(11, 1, 8), T(11, 3, 8), T(11, 3, 9), T(11, 3, 14), "trip:S13", T(11, 4, 8), plate="30H-111.22", driver="Phạm Quốc Toản")
 for kind, t in (("PICKED_UP", T(11, 4, 8, 15)), ("IN_TRANSIT", T(11, 4, 9, 0))):
     trip.milestone(kind, t)
 deliver(o.shipments[0], T(11, 4, 14, 0), U["quanly.hn"])
@@ -1722,7 +1719,7 @@ return_request(o, "S13", T(11, 6, 10), "DAMAGED_IN_TRANSIT", "REQUESTED", channe
                note="Khách báo 1 thùng móp khi nhận")
 
 section("10. orders on their way: shipped, packed, picking, released")
-# ---- shipped by Ahamove, in transit
+# ---- shipped, in transit
 o = Order("S12", "caphemoc", [(CPM_LY12, 6, 420)], T(10, 15, 10), "BDG")
 o.draw_up(T(10, 15, 15), [(date(2026, 11, 7), date(2026, 11, 12), [6])],
           [("Đặt cọc khi ký", "ON_SIGNING", 30, 7, None), ("Thanh toán sau giao hàng", "AFTER_DELIVERY", 70, 30, 1)])
@@ -1731,11 +1728,10 @@ o.sign(T(10, 17, 15))
 o.pay(1, o.plan[0]["amount"], T(10, 18, 10), "FT26291CPM0001")
 o.confirm(T(10, 18, 10, 30))
 o.ship_from(T(10, 18, 11))
-trip = full_cycle(o, T(11, 5, 8), T(11, 7, 8), T(11, 7, 9), T(11, 7, 14), "trip:S12", T(11, 9, 8),
-                  carrier="AHAMOVE", plate="51D-789.01", driver="Trần Văn Bình", ahamove="AHM-26110901")
+trip = full_cycle(o, T(11, 5, 8), T(11, 7, 8), T(11, 7, 9), T(11, 7, 14), "trip:S12", T(11, 9, 8), plate="51D-789.01", driver="Trần Văn Bình")
 trip.milestone("PICKED_UP", T(11, 9, 8, 30))
 
-# ---- shipped with a hired truck, the waybill typed by hand
+# ---- shipped with a hired truck
 o = Order("S11", "banhmiviet", [(BMV_HOP, 8, 2300)], T(10, 14, 10), "BDG", sales="sales2")
 o.draw_up(T(10, 14, 15), [(date(2026, 11, 6), date(2026, 11, 10), [8])],
           [("Thanh toán khi ký", "ON_SIGNING", 50, 7, None), ("Thanh toán trước giao", "BEFORE_DELIVERY", 50, None, 1)])
@@ -1749,7 +1745,7 @@ trip = full_cycle(o, T(11, 4, 8), T(11, 6, 10), T(11, 6, 11), T(11, 6, 15), "tri
                   plate="51C-246.80", driver="Võ Văn Đức")
 trip.milestone("PICKED_UP", T(11, 8, 8, 30))
 
-# ---- packed, on a confirmed load plan, the truck booked with Ahamove
+# ---- packed, on a confirmed load plan, the truck booked
 o = Order("S10", "comtamsg", [(CTS_HOP, 6, 2200)], T(10, 20, 10), "BDG", sales="sales2")
 o.draw_up(T(10, 20, 15), [(date(2026, 11, 10), date(2026, 11, 14), [6])],
           [("Thanh toán khi ký", "ON_SIGNING", 50, 7, None), ("Thanh toán trước giao", "BEFORE_DELIVERY", 50, None, 1)])
@@ -1768,9 +1764,8 @@ pick.start(T(11, 9, 9))
 pick.pick(T(11, 9, 9))
 pick.done(T(11, 9, 10))
 sh = pick.check(T(11, 9, 14))
-trip = Trip("trip:S10", "BDG", [sh], T(11, 9, 16), "AHAMOVE")
+trip = Trip("trip:S10", "BDG", [sh], T(11, 9, 16))
 trip.open_load(T(11, 10, 8))
-trip.ahamove_booking(T(11, 10, 8, 30), "AHM-26111001")
 trip.book(T(11, 10, 8, 40), "51D-135.79", "Nguyễn Hữu Phước", "0933444555")
 
 # ---- picking: the cartons go to the staging area first; four of six there
@@ -2004,7 +1999,7 @@ HEADER = r"""--
 -- delivery batches, installments in every state and the receipts that paid them; production orders in every state
 -- with print-sample rounds; receipts against production orders (the lot is the production order's code) into LPN
 -- cartons, put away and held for their orders; pick tasks (to dispatch and to the staging area), carton check sessions,
--- load plans and trips with typed waybill numbers and agreed prices (Ahamove's included), journey milestones and outcomes
+-- load plans and trips with system-made waybill numbers and agreed prices, journey milestones and outcomes
 -- typed by the warehouse manager (failures included), and returned
 -- cartons received back into quarantine.
 -- Not in it: cycle counts, stock adjustments, move tasks, chat, notifications, load estimates, delay alerts and the
@@ -2026,6 +2021,10 @@ def epilogue():
             lines.append(f"INSERT INTO platform.document_sequence (document_type, sequence_date, last_value) "
                          f"VALUES ({q(kind)}, {q(d)}, {last}) ON CONFLICT (document_type, sequence_date) DO UPDATE "
                          f"SET last_value = GREATEST(platform.document_sequence.last_value, EXCLUDED.last_value);")
+    for (p, d), last in sorted(WAYBILL_SEQ.items()):
+        lines.append(f"INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq) "
+                     f"VALUES ({q(WID[p])}, {q(d)}, {last}) ON CONFLICT (warehouse_id, day) DO UPDATE "
+                     f"SET last_seq = GREATEST(fulfillment.waybill_counter.last_seq, EXCLUDED.last_seq);")
     lines += ["", "COMMIT;", ""]
     return chr(10).join(lines)
 

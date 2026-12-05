@@ -385,7 +385,7 @@ class CustomerOrdersService implements CustomerOrders {
         if (lifecycle.shipments().isEmpty()) {
             OrderShipmentStatus whole = wholeOrderShipmentStatus(summary.status());
             return whole == null || lifecycle.shippedAt() == null ? List.of()
-                    : List.of(new Shipment(null, null, whole, 0, null, lifecycle.shippedAt(),
+                    : List.of(new Shipment(null, null, whole, 0, lifecycle.shippedAt(),
                     whole == OrderShipmentStatus.HANDED_OVER ? null
                             : whole == OrderShipmentStatus.DELIVERED ? lifecycle.deliveredAt()
                             : null,
@@ -396,8 +396,7 @@ class CustomerOrdersService implements CustomerOrders {
                 .map(s -> {
                     var carriage = s.carriage();
                     return new Shipment(s.shipmentId(), carriage == null ? null : carriage.shipmentCode(), s.status(),
-                            carriage == null ? 0 : carriage.packageCount(),
-                            carriage == null ? null : carriage.carrierName(), s.handedOverAt(), s.outcomeAt(),
+                            carriage == null ? 0 : carriage.packageCount(), s.handedOverAt(), s.outcomeAt(),
                             s.failureReason(), lines(claimable.of(s.shipmentId())));
                 })
                 .toList();

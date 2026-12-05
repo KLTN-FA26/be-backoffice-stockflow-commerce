@@ -16,9 +16,9 @@ import java.util.UUID;
  * parcel belongs to one order only (08 BR-04).
  *
  * <p>Born READY_TO_DISPATCH when packing completes (G4-5); the handover on a signed manifest (a {@link DispatchLoad}:
- * a load plan's vehicle, booked with one carrier) and the outcomes staff record (09 §4.3, BR-02) move it on through
+ * a load plan's vehicle, booked outside the system) and the outcomes staff record (09 §4.3, BR-02) move it on through
  * {@link ShipmentStatus}. Every order ships as a full truckload and nothing is collected on delivery (09 BR-08,
- * 2026-11-05): it is handed over with its load and that load's carrier, and carries no amount.
+ * 2026-11-05): it is handed over with its load, and carries no amount.
  * {@code wholeOrderHandover}: the order knows the shipment only as the whole order - handed over before loads existed,
  * or packed before parcels recorded their contents - so its outcomes are the order's own.
  * Every step names who took it and when, and is
@@ -37,10 +37,10 @@ public final class Shipment {
                            int packageCount, boolean partial, String partialNote, ShipmentStatus status,
                            Instant readyAt, UUID readyBy, Instant handedOverAt, UUID handedOverBy, Instant outcomeAt,
                            UUID outcomeBy, DeliveryFailureReason failureReason, String failureNote,
-                           Instant cancelledAt, String cancelReason, UUID carrierId, UUID loadId,
+                           Instant cancelledAt, String cancelReason, UUID loadId,
                            boolean wholeOrderHandover) {
 
-        /** Without carrier and load (shipments as G4-5 made them). */
+        /** Without a load (shipments as G4-5 made them). */
         public Snapshot(UUID id, String code, UUID orderId, UUID packId, UUID warehouseId, UUID requestId,
                         int packageCount, boolean partial, String partialNote, ShipmentStatus status,
                         Instant readyAt, UUID readyBy, Instant handedOverAt, UUID handedOverBy, Instant outcomeAt,
@@ -48,7 +48,7 @@ public final class Shipment {
                         Instant cancelledAt, String cancelReason) {
             this(id, code, orderId, packId, warehouseId, requestId, packageCount, partial, partialNote, status,
                     readyAt, readyBy, handedOverAt, handedOverBy, outcomeAt, outcomeBy, failureReason, failureNote,
-                    cancelledAt, cancelReason, null, null, false);
+                    cancelledAt, cancelReason, null, false);
         }
     }
 
@@ -72,7 +72,6 @@ public final class Shipment {
     private String failureNote;
     private Instant cancelledAt;
     private String cancelReason;
-    private UUID carrierId;
     private UUID loadId;
     private boolean wholeOrderHandover;
     private final List<Step> recorded = new ArrayList<>();
@@ -98,7 +97,6 @@ public final class Shipment {
         this.failureNote = s.failureNote();
         this.cancelledAt = s.cancelledAt();
         this.cancelReason = s.cancelReason();
-        this.carrierId = s.carrierId();
         this.loadId = s.loadId();
         this.wholeOrderHandover = s.wholeOrderHandover();
     }
@@ -127,14 +125,13 @@ public final class Shipment {
     }
 
     /**
-     * Handed to the carrier its vehicle was booked with, on the signed manifest of {@code loadId} (09 §4.2 step 5).
+     * Handed over on the signed manifest of {@code loadId}, the vehicle it was booked on (09 §4.2 step 5).
      * Again: nothing changes.
      *
      * @param wholeOrder the order took it as the whole order (it records no shipment of it)
      */
-    public boolean handOver(UUID loadId, UUID carrierId, boolean wholeOrder, UUID by, Instant at) {
+    public boolean handOver(UUID loadId, boolean wholeOrder, UUID by, Instant at) {
         Objects.requireNonNull(loadId, "the manifest it leaves on");
-        Objects.requireNonNull(carrierId, "the carrier it is handed to");
         if (status == ShipmentStatus.HANDED_OVER && loadId.equals(this.loadId)) {
             return false;
         }
@@ -144,7 +141,6 @@ public final class Shipment {
         }
         this.wholeOrderHandover = this.wholeOrderHandover || wholeOrder;
         this.loadId = loadId;
-        this.carrierId = carrierId;
         handedOverAt = at;
         handedOverBy = by;
         recorded.add(new Step(status, at, by, null));
@@ -367,7 +363,7 @@ public final class Shipment {
     public Snapshot snapshot() {
         return new Snapshot(id, code, orderId, packId, warehouseId, requestId, packageCount, partial, partialNote,
                 status, readyAt, readyBy, handedOverAt, handedOverBy, outcomeAt, outcomeBy, failureReason, failureNote,
-                cancelledAt, cancelReason, carrierId, loadId, wholeOrderHandover);
+                cancelledAt, cancelReason, loadId, wholeOrderHandover);
     }
 
     public UUID id() { return id; }
@@ -378,7 +374,6 @@ public final class Shipment {
     public boolean partial() { return partial; }
     public UUID warehouseId() { return warehouseId; }
     public Instant readyAt() { return readyAt; }
-    public UUID carrierId() { return carrierId; }
     public UUID loadId() { return loadId; }
     public boolean wholeOrderHandover() { return wholeOrderHandover; }
     public DeliveryFailureReason failureReason() { return failureReason; }

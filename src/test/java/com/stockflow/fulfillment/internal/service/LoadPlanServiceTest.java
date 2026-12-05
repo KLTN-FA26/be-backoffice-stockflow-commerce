@@ -1,5 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
+import com.stockflow.support.Bookings;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
@@ -921,7 +922,7 @@ class LoadPlanServiceTest {
             when(loads.findByLoadPlanVehicleIdIn(any())).thenReturn(List.of(loadHeader));
             DispatchLoad load = DispatchLoad.planFullTruckload(UUID.randomUUID(), "LD-V1", UUID.randomUUID(), WAREHOUSE,
                     plan.vehicles().getFirst().id());
-            load.book(UUID.randomUUID(), "51C", null, null, actor.userId(), NOW);
+            Bookings.book(load, "51C", null, null, actor.userId(), NOW);
             when(loads.lockById(loadHeader.getId())).thenReturn(Optional.of(loadHeader));
             when(loadStore.load(loadHeader)).thenReturn(load);
 

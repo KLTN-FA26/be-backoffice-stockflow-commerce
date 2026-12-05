@@ -29,7 +29,11 @@ public class PickingFloorReads {
         this.jdbc = jdbc;
     }
 
-    /** Every open (PENDING or PICKING) task of {@code userId} in {@code warehouseId}, at most {@code cap}. */
+    /**
+     * Every open (PENDING or PICKING) task of {@code userId} in {@code warehouseId}, at most {@code cap}: the task changed
+     * last first, like every list (owner decision SORT-COL-0303, WF04: also "the tasks assigned to me"). A scan, a short
+     * report or the start of picking touches its task, so the one being worked is on top.
+     */
     public List<OpenTask> openTasksOf(UUID userId, UUID warehouseId, int cap) {
         return jdbc.query("""
                 SELECT p.id, p.task_number, p.order_id, p.order_number, p.status, p.destination,
@@ -43,7 +47,7 @@ public class PickingFloorReads {
                  WHERE p.assigned_user_id = :user AND p.warehouse_id = :warehouse
                    AND p.status IN ('PENDING', 'PICKING')
                  GROUP BY p.id
-                 ORDER BY p.assigned_at, p.id
+                 ORDER BY coalesce(p.last_modified_at, p.created_at) DESC, p.id DESC
                  LIMIT :cap""", new MapSqlParameterSource("user", userId).addValue("warehouse", warehouseId)
                 .addValue("cap", cap), (rs, n) -> new OpenTask(rs.getObject("id", UUID.class),
                 rs.getString("task_number"), rs.getObject("order_id", UUID.class), rs.getString("order_number"),

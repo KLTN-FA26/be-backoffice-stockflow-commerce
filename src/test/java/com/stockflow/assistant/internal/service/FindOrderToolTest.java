@@ -163,7 +163,6 @@ class FindOrderToolTest {
         assertThat(last.failureReason()).isEqualTo("CUSTOMER_ABSENT");
         assertThat(last.lines()).containsExactly(new FindOrderTool.ShipmentLine("LID-90", 40));
         assertThat(answer.shipmentsTruncated()).isFalse();
-        assertThat(last.carrierName()).isEqualTo("Ahamove");
         assertThat(last.shipmentCode()).isEqualTo("GHN-222");
         assertThat(answer.allowPartialShipment()).isTrue();
         assertThat(JSON.writeValueAsString(answer)).doesNotContain("Nguyễn Văn A", "0903123456", "12 Lê Lợi");
@@ -680,7 +679,7 @@ class FindOrderToolTest {
                                                   Instant handedOver, UUID line, int units, String code) {
         return new OrderSummary.Shipment(UUID.randomUUID(), status, BigDecimal.valueOf(500_000), handedOver,
                 status == OrderShipmentStatus.HANDED_OVER ? null : handedOver.plusSeconds(3_600), reason,
-                List.of(new OrderSummary.ShipmentLine(line, units)), new ShipmentHandover.Carriage(code, 1, "Ahamove"));
+                List.of(new OrderSummary.ShipmentLine(line, units)), new ShipmentHandover.Carriage(code, 1));
     }
 
     /** Paid, then held for stock because the picker came up short; the note names no lot. */

@@ -14,7 +14,7 @@ public interface RefundSearch {
     Page<RefundRecord> records(UUID customerId, UUID orderId, RefundRecord.Status status, Pageable pageable);
 
     /**
-     * Orders with something refundable, most recently settled first; {@code outstanding} true keeps the ones not yet
+     * Orders with something refundable, the one whose refund (settlement, record, fee item) changed last first; {@code outstanding} true keeps the ones not yet
      * refunded in full, false those refunded in full, null all of them.
      */
     default Page<OrderRefund> orderRefunds(UUID customerId, Boolean outstanding, Pageable pageable) {

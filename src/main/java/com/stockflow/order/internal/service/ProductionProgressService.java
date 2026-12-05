@@ -234,9 +234,9 @@ public class ProductionProgressService {
                 query.view() == View.AT_RISK ? alertTypes : null));
 
         List<Match> matches = matches(candidates, query.view());
-        matches.sort(Comparator.comparing((Match m) -> m.batch().windowStart(),
-                        Comparator.nullsLast(Comparator.naturalOrder()))
-                .thenComparing(m -> m.order().orderNumber())
+        // The row changed last first (SORT-COL-0303), whatever the view; one order's batches by number.
+        matches.sort(Comparator.comparing((Match m) -> m.order().touchedAt()).reversed()
+                .thenComparing(m -> m.order().orderId(), Comparator.reverseOrder())
                 .thenComparingInt(m -> m.batch().seq()));
         long orderCount = matches.stream().map(m -> m.order().orderId()).distinct().count();
         int from = (int) Math.min((long) query.page() * query.size(), matches.size());

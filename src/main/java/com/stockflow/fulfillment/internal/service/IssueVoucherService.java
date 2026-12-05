@@ -5,10 +5,8 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
-import com.stockflow.fulfillment.internal.entity.CarrierJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
-import com.stockflow.fulfillment.internal.repository.CarrierJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.ParcelContents;
 import com.stockflow.identity.api.IdentityService;
@@ -60,7 +58,6 @@ public class IssueVoucherService {
     private final com.stockflow.fulfillment.internal.repository.DispatchLoadStore store;
     private final HandoverDocuments documents;
     private final DeliveryNoteService deliveryNotes;
-    private final CarrierJpaRepository carriers;
     private final WarehouseService warehouses;
     private final ProductService products;
     private final ParcelContents contents;
@@ -71,7 +68,7 @@ public class IssueVoucherService {
     @SuppressWarnings("java:S107")
     IssueVoucherService(DispatchLoadJpaRepository loads, PlanVehicles planVehicles,
                         com.stockflow.fulfillment.internal.repository.DispatchLoadStore store,
-                        HandoverDocuments documents, DeliveryNoteService deliveryNotes, CarrierJpaRepository carriers,
+                        HandoverDocuments documents, DeliveryNoteService deliveryNotes,
                         WarehouseService warehouses, ProductService products, ParcelContents contents,
                         IdentityService identities, IssueVoucherDocument document, Clock clock) {
         this.loads = loads;
@@ -79,7 +76,6 @@ public class IssueVoucherService {
         this.store = store;
         this.documents = documents;
         this.deliveryNotes = deliveryNotes;
-        this.carriers = carriers;
         this.warehouses = warehouses;
         this.products = products;
         this.contents = contents;
@@ -138,15 +134,14 @@ public class IssueVoucherService {
             lines.add(new IssueVoucherDocument.Line(DocumentParts.filled(names.get(sku)) ? names.get(sku) : sku, sku,
                     unit, ofSku.stream().mapToLong(ParcelContents.Carton::units).sum(), details));
         });
-        CarrierJpaEntity carrier = header.getCarrierId() == null ? null
-                : carriers.findById(header.getCarrierId()).orElse(null);
         WarehouseView warehouse = warehouses.findWarehouse(header.getWarehouseId()).orElse(null);
         List<String> attachments = List.of(
                 t.getString("issue-voucher.pdf.attachment.deliveryNote").formatted(ofOrder.stream()
                         .map(s -> s.shipment().getCode()).collect(Collectors.joining(", "))),
                 t.getString("issue-voucher.pdf.attachment.manifest").formatted(header.getCode()));
-        String department = java.util.stream.Stream.of(carrier == null ? null : carrier.getName(),
-                        header.getVehiclePlate()).filter(DocumentParts::filled).collect(Collectors.joining(" - "));
+        // NC-4: the 02-VT "bộ phận" is the vehicle: "Xe <plate>".
+        String department = DocumentParts.filled(header.getVehiclePlate())
+                ? t.getString("issue-voucher.pdf.department").formatted(header.getVehiclePlate()) : "";
         return document.render(new IssueVoucherDocument.Facts(HandoverDocuments.voucherNumber(header.getCode(), order),
                 printedOn, header.getDriverName(), department, reason(t, order, ofOrder), warehouse == null ? ""
                 : warehouse.name(), warehouse == null ? null : warehouse.address(), lines, attachments, preparedBy));

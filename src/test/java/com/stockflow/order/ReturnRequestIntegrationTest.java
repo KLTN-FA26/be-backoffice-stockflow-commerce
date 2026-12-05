@@ -542,7 +542,7 @@ class ReturnRequestIntegrationTest {
 
     @Test
     @DisplayName("TT-4 / BR-05: a refund voided after the order closed leaves it CLOSED; the debt stays on the "
-            + "accountant's list with what remains, the oldest debt first")
+            + "accountant's list with what remains, the order that moved last first")
     void aVoidAfterClosingShowsOnlyOnTheAccountantsList() {
         Delivered older = delivered(20, true);
         returnedInFull(older);
@@ -563,7 +563,8 @@ class ReturnRequestIntegrationTest {
 
         var outstanding = refunds.orderRefunds(customerId, true, 0, 20).items();
         assertThat(outstanding).extracting(com.stockflow.payment.internal.domain.OrderRefund::orderId)
-                .as("oldest debt first").containsExactly(older.orderId(), newer.orderId());
+                .as("the order whose refund moved last first (WF-05, SORT-COL-0303): the newer debt was settled after "
+                        + "the older one's refund was voided").containsExactly(newer.orderId(), older.orderId());
         assertThat(outstanding).allSatisfy(row -> {
             assertThat(row.refunded()).isEqualByComparingTo("0");
             assertThat(row.remaining()).isEqualByComparingTo("2200000");

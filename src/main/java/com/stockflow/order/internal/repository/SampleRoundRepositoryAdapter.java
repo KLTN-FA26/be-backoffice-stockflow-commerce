@@ -123,6 +123,14 @@ class SampleRoundRepositoryAdapter implements SampleRoundRepository {
         return new IdPage(ids, total);
     }
 
+    /**
+     * When a queue row last moved (SORT-COL-0303): its production order's stamp, or the latest thing done in its sample
+     * rounds - a round opened, answered or given photos, none of which writes the production order's own row (only
+     * round 1 does). {@code GREATEST} skips the nulls.
+     */
+    private static final String LAST_TOUCHED =
+            "GREATEST(COALESCE(p.last_modified_at, p.created_at), l.opened_at, l.answered_at, l.media_at)";
+
     @Override
     public IdPage queue(String state, UUID producerId, UUID customerId, Collection<UUID> warehouseIds, int page,
                         int size) {
@@ -152,6 +160,9 @@ class SampleRoundRepositoryAdapter implements SampleRoundRepository {
         String from = """
                   FROM ordering.production_order p
                   LEFT JOIN (SELECT DISTINCT ON (r.production_order_id) r.production_order_id, r.result,
+                                    r.opened_at, r.answered_at,
+                                    (SELECT max(m.uploaded_at) FROM ordering.production_order_sample_media m
+                                      WHERE m.sample_round_id = r.id) AS media_at,
                                     EXISTS (SELECT 1 FROM ordering.production_order_sample_round_line rl
                                              WHERE rl.sample_round_id = r.id AND rl.result IS NULL
                                                AND NOT EXISTS (""" + SHOWN_BY_MEDIA + """
@@ -159,7 +170,7 @@ class SampleRoundRepositoryAdapter implements SampleRoundRepository {
                                FROM ordering.production_order_sample_round r
                               ORDER BY r.production_order_id, r.round_no DESC) l ON l.production_order_id = p.id""";
         var ids = entityManager.createNativeQuery("SELECT p.id\n" + from + "\n" + where
-                + " ORDER BY p.need_by_date, p.code, p.id LIMIT :size OFFSET :offset");
+                + " ORDER BY " + LAST_TOUCHED + " DESC, p.id DESC LIMIT :size OFFSET :offset");
         var count = entityManager.createNativeQuery("SELECT count(*)\n" + from + "\n" + where);
         for (var query : List.of(ids, count)) {
             if (producerId != null) {

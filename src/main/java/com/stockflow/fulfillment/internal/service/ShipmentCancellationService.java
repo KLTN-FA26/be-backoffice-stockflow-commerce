@@ -121,7 +121,7 @@ class ShipmentCancellationService implements ShipmentCancellations {
         row.apply(shipment);
         shipments.saveAndFlush(row);
         cartonChecks.removeCancelledShipment(pick, pack, order, row, damaged, reason, actor);
-        timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, order, null, null, null);
+        timeline.record(shipment, ShipmentStatus.READY_TO_DISPATCH, order, null, null);
         log.info("Shipment {} of order {} cancelled before dispatch by {}: {} carton(s), {} damaged", row.getCode(),
                 order.orderNumber(), actor.userId(), parcels.size(), damaged.size());
         return row.getId();

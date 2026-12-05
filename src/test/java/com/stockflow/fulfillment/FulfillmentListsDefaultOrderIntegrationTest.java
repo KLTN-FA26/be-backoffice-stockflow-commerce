@@ -7,7 +7,6 @@ import com.stockflow.common.security.Role;
 import com.stockflow.fulfillment.api.FulfillmentService;
 import com.stockflow.fulfillment.api.FulfillmentTaskQuery;
 import com.stockflow.fulfillment.internal.service.CartonChecks;
-import com.stockflow.fulfillment.internal.service.Carriers;
 import com.stockflow.fulfillment.internal.service.VehicleTypes;
 import com.stockflow.fulfillment.internal.service.FulfillmentPermissions;
 import com.stockflow.fulfillment.internal.service.Dispatching;
@@ -52,7 +51,6 @@ class FulfillmentListsDefaultOrderIntegrationTest {
     @Autowired Shipments shipments;
     @Autowired WaybillImports waybillImports;
     @Autowired CartonChecks packingQueue;
-    @Autowired Carriers carriers;
     @Autowired VehicleTypes vehicleTypes;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
@@ -73,7 +71,7 @@ class FulfillmentListsDefaultOrderIntegrationTest {
     void lists() {
         SqlLog.assertUpdatedFirst("fulfillment.pick", () -> asAdmin(() -> tasks.listTasks(overseer(),
                 new FulfillmentTaskQuery(null, null, null, 0, 20))));
-        SqlLog.assertUpdatedFirst("fulfillment.dispatch_load", () -> asAdmin(() -> loads.list(null, null, null, null, 0,
+        SqlLog.assertUpdatedFirst("fulfillment.dispatch_load", () -> asAdmin(() -> loads.list(null, null, null, 0,
                 20)));
         SqlLog.assertUpdatedFirst("fulfillment.load_plan", () -> asAdmin(() -> loadPlans.list(null, null, null, 0, 20)));
         SqlLog.assertUpdatedFirst("fulfillment.waybill_import", () -> asAdmin(() -> waybillImports.list(0, 20,
@@ -81,19 +79,33 @@ class FulfillmentListsDefaultOrderIntegrationTest {
     }
 
     @Test
+    @DisplayName("GET /fulfillment/tasks of a picker (only the tasks assigned to them) or filtered to one assignee: "
+            + "changed last first")
+    void tasksAssignedToMe() {
+        CurrentUser picker = TestUsers.builder().role(Role.WAREHOUSE_STAFF).scope(DataScope.ALL)
+                .can(FulfillmentPermissions.PICK_LISTS, Action.READ).build();
+        SqlLog.assertUpdatedFirst("fulfillment.pick", () -> asAdmin(() -> tasks.listTasks(picker,
+                new FulfillmentTaskQuery(null, null, null, 0, 20))));
+        SqlLog.assertUpdatedFirst("fulfillment.pick", () -> asAdmin(() -> tasks.listTasks(overseer(),
+                new FulfillmentTaskQuery(null, null, picker.userId(), null, null, 0, 20))));
+    }
+
+    @Test
     @DisplayName("GET /shipments: changed last first; oldestFirst, a queue worked from its head, asks for readyAt ascending")
     void shipmentList() {
-        SqlLog.assertUpdatedFirst("fulfillment.shipment", () -> asAdmin(() -> shipments.list(null, null, null, null,
+        SqlLog.assertUpdatedFirst("fulfillment.shipment", () -> asAdmin(() -> shipments.list(null, null, null,
                 null, 0, 20, false)));
-        SqlLog.assertOrder("fulfillment.shipment", () -> asAdmin(() -> shipments.list(null, null, null, null, null, 0, 20,
+        SqlLog.assertOrder("fulfillment.shipment", () -> asAdmin(() -> shipments.list(null, null, null, null, 0, 20,
                 true)), SqlLog.ascendingBy("ready_at"));
     }
 
     @Test
-    @DisplayName("GET /packing-queue: changed last first")
+    @DisplayName("GET /packing-queue: changed last first, whatever the status asked for (none, QUEUED, ALL, one status)")
     void packingQueueList() {
-        SqlLog.assertUpdatedFirst("fulfillment.pick", () -> asAdmin(() -> packingQueue.queue(null, null, 0, 20,
-                overseer())));
+        for (String status : new String[] {null, "QUEUED", "ALL", "COMPLETED"}) {
+            SqlLog.assertUpdatedFirst("fulfillment.pick", () -> asAdmin(() -> packingQueue.queue(null, status, 0, 20,
+                    overseer())));
+        }
     }
 
     @Test
@@ -109,7 +121,7 @@ class FulfillmentListsDefaultOrderIntegrationTest {
                 for (int page = 0; ; page++) {
                     final int number = page;
                     var items = WithCurrentUser.call(TestUsers.admin(), DataScope.ALL, () -> shipments.list(null, null,
-                            null, null, null, number, 200, oldestFirst)).items();
+                            null, null, number, 200, oldestFirst)).items();
                     if (items.isEmpty()) {
                         return found;
                     }
@@ -124,12 +136,9 @@ class FulfillmentListsDefaultOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("GET /fulfillment/carriers and /vehicle-types (catalogs, SORT-DM-0303): changed last first; a picker asks "
+    @DisplayName("GET /fulfillment/vehicle-types (catalog, SORT-DM-0303): changed last first; a picker asks "
             + "for name,asc")
     void catalogs() {
-        SqlLog.assertUpdatedFirst("fulfillment.carrier", () -> asAdmin(() -> carriers.list(null, null, 0, 20)));
-        SqlLog.assertOrder("fulfillment.carrier", () -> asAdmin(() -> carriers.list(null, null, 0, 20, "name,asc")),
-                SqlLog.ascendingBy("name"));
         SqlLog.assertUpdatedFirst("fulfillment.vehicle_type", () -> asAdmin(() -> vehicleTypes.list(null, null, 0, 20)));
         SqlLog.assertOrder("fulfillment.vehicle_type", () -> asAdmin(() -> vehicleTypes.list(null, null, 0, 20,
                 "name,asc")), SqlLog.ascendingBy("name"));

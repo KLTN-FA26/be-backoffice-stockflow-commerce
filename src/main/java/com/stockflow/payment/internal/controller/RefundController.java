@@ -69,16 +69,16 @@ class RefundController {
 
     /**
      * The accountant's work list: orders with something to refund ({@code outstanding=true}: not refunded in full), the
-     * oldest debt first (by the first settlement that made something refundable), each with what is still to refund
-     * ({@code remaining}). An order is not closed while it is on the outstanding list (TT-4); one closed before a
+     * the order whose refund moved last first (a settlement, a refund recorded or voided, a fee item - SORT-COL-0303),
+     * each with what is still to refund ({@code remaining}). An order is not closed while it is on the outstanding list (TT-4); one closed before a
      * refund of it was voided stays on it until the refund is recorded again.
      */
     @GetMapping
-    @Operation(summary = "Orders with money to refund, oldest debt first",
+    @Operation(summary = "Orders with money to refund, the one whose refund moved last first",
             description = "outstanding=true: only orders not refunded in full. responsibleToMe=true: only the orders "
                     + "of the customers the caller owns or covers today (none for a caller who owns or covers "
-                    + "none). Sorted by the first settlement that made something refundable, "
-                    + "oldest first; remaining = refundable - refunded (never below zero) is what is still owed.")
+                    + "none). Sorted by the last change of the order's refund (a settlement, "
+                    + "a refund recorded or voided, a fee item), newest first; remaining = refundable - refunded (never below zero) is what is still owed.")
     @RequiresPermission(resource = PaymentResources.REFUNDS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<OrderRefundResponse>> list(
             @RequestParam(required = false) UUID customerId,
