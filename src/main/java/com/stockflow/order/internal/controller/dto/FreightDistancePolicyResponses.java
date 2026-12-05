@@ -48,24 +48,4 @@ public final class FreightDistancePolicyResponses {
             @Schema(description = "Sum of the batches' fees; null when there is no estimate", nullable = true)
             BigDecimal total) {
     }
-
-    @Schema(name = "FreightOriginResponse", description = "A warehouse in use and where its trucks leave from")
-    public record Origin(UUID warehouseId, String warehouseCode, String warehouseName,
-                         @Schema(nullable = true) String address, @Schema(nullable = true) BigDecimal latitude,
-                         @Schema(nullable = true) BigDecimal longitude, @Schema(nullable = true) String geoSource,
-                         @Schema(nullable = true) Long version, @Schema(nullable = true) Instant updatedAt,
-                         @Schema(nullable = true) String updatedByName) {
-    }
-
-    /**
-     * Pricing round 2 item 9: a warehouse's departure point set, before (null for a first set, the only kind now) and
-     * after.
-     */
-    public record OriginChange(UUID warehouseId, @Schema(nullable = true) String addressBefore,
-                               @Schema(nullable = true) BigDecimal latitudeBefore,
-                               @Schema(nullable = true) BigDecimal longitudeBefore,
-                               @Schema(nullable = true) String addressAfter, BigDecimal latitudeAfter,
-                               BigDecimal longitudeAfter, UUID changedBy, @Schema(nullable = true) String changedByName,
-                               Instant changedAt) {
-    }
 }

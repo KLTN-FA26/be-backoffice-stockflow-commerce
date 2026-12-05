@@ -23,6 +23,22 @@ public final class ReferenceRows {
     }
 
     /**
+     * A warehouse address's point as the Goong picker gives it (D146): inside Vietnam, at the scale every point is kept
+     * ({@code numeric(9,6)}), from a suggestion. What a test registering a warehouse, or setting its address once,
+     * sends; the demo warehouses have none.
+     */
+    public static final com.stockflow.common.domain.GeoPoint WAREHOUSE_POINT = new com.stockflow.common.domain.GeoPoint(
+            new java.math.BigDecimal("10.800000"), new java.math.BigDecimal("106.650000"),
+            com.stockflow.common.domain.GeoPoint.Source.GOONG);
+
+    /** {@link #WAREHOUSE_POINT} as the JSON fields of a warehouse request body, without braces. */
+    public static String warehousePointJson() {
+        return "\"latitude\":%s,\"longitude\":%s,\"geoSource\":\"%s\"".formatted(
+                WAREHOUSE_POINT.latitude().toPlainString(), WAREHOUSE_POINT.longitude().toPlainString(),
+                WAREHOUSE_POINT.source().name());
+    }
+
+    /**
      * A warehouse prefix no other test's warehouse has: {@code lead}, then random hex up to the ten characters
      * {@code ck_warehouse_prefix} allows (nine digits after "E", about 7e10 values). Every test shares one database,
      * and the "elsewhere" warehouses used to be "E" and five hex digits - a million values for every warehouse those

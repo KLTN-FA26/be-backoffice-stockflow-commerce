@@ -2128,6 +2128,9 @@ Table warehouse.warehouse [headercolor: #8E6C3A] {
   map_width          decimal(10,3) [not null]
   map_height         decimal(10,3) [not null]
   utilization_factor decimal(5,4) [not null, default: 1]
+  latitude           decimal(9,6)
+  longitude          decimal(9,6)
+  geo_source         varchar(16)
 }
 
 Table warehouse.zone [headercolor: #8E6C3A] {
@@ -2587,33 +2590,6 @@ Table ordering.freight_distance_policy [headercolor: #C0392B] {
   indexes {
     (id, version_no) [unique]
   }
-}
-
-Table ordering.freight_origin [headercolor: #C0392B] {
-  warehouse_id     uuid [pk]
-  address          varchar(500)
-  latitude         decimal(9,6) [not null]
-  longitude        decimal(9,6) [not null]
-  geo_source       varchar(16) [not null]
-  updated_by       uuid [not null]
-  version          bigint [not null, default: 0]
-  created_at       timestamptz [not null, default: `now()`]
-  created_by       varchar(100)
-  last_modified_at timestamptz
-  last_modified_by varchar(100)
-}
-
-Table ordering.freight_origin_change [headercolor: #C0392B] {
-  id               uuid [pk]
-  warehouse_id     uuid [not null]
-  address_before   varchar(500)
-  latitude_before  decimal(9,6)
-  longitude_before decimal(9,6)
-  address_after    varchar(500)
-  latitude_after   decimal(9,6) [not null]
-  longitude_after  decimal(9,6) [not null]
-  changed_by       uuid [not null]
-  changed_at       timestamptz [not null]
 }
 
 Table ordering.freight_road_distance [headercolor: #C0392B] {
@@ -6347,10 +6323,6 @@ Ref: ordering.delivery_failure_fee_refund_void.refund_id > ordering.delivery_fai
 Ref: ordering.delivery_failure_fee_refund_void.voided_by > identity.app_user.id
 Ref: ordering.freight_distance_band.policy_id > ordering.freight_distance_policy.id
 Ref: ordering.freight_distance_policy.saved_by > identity.app_user.id
-Ref: ordering.freight_origin.updated_by > identity.app_user.id
-Ref: ordering.freight_origin.warehouse_id > warehouse.warehouse.id
-Ref: ordering.freight_origin_change.changed_by > identity.app_user.id
-Ref: ordering.freight_origin_change.warehouse_id > warehouse.warehouse.id
 Ref: ordering.order_address_change.changed_by > identity.app_user.id
 Ref: ordering.order_address_change.evidence_message_id > chat.message.id [delete: restrict]
 Ref: ordering.order_address_change.fee_installment_id > payment.installment.id

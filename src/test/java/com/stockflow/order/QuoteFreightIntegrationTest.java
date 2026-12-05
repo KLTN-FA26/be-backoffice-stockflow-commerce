@@ -353,4 +353,56 @@ class QuoteFreightIntegrationTest {
                 + "AND kind = 'CARTON_SURCHARGE'", BigDecimal.class, orderId)).isEqualByComparingTo("40000");
 
     }
+
+    /**
+     * D146: the fee starts from the point of the warehouse's address. A quote sent while the warehouse had none keeps
+     * its SENT figures when the address is set once afterwards; an estimate asked before the setting (origin key
+     * {@code none}) is the one case that goes stale, and estimated again it carries the warehouse's point as its key.
+     */
+    @Test
+    @DisplayName("D146: setting a warehouse's address once changes no sent figure; only an estimate asked before it is "
+            + "estimated again")
+    void settingTheWarehouseAddressKeepsSentFigures() {
+        UUID warehouse = new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager).otherWarehouse().id();
+        Quotes.QuoteView first = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
+                UUID.randomUUID(), customerId, draftFrom(warehouse)));
+        var firstEstimate = budgets.estimate(sales, estimate(first));
+        Quotes.QuoteView sent = quotes.send(sales, first.id(), quotes.get(sales, first.id()).version());
+        Quotes.QuoteView second = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
+                UUID.randomUUID(), customerId, draftFrom(warehouse)));
+        budgets.estimate(sales, estimate(second));
+        String sentBefore = sentRow(sent.id());
+        assertThat(jdbc.queryForObject("SELECT freight_origin_key FROM ordering.quote_shipping_estimate WHERE id = ?",
+                String.class, firstEstimate.estimateId())).isEqualTo("none");
+
+        // The one-time setting, as POST /warehouses/{id}/address writes it (tg_warehouse_address_set_once lets it by).
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE warehouse.warehouse SET address = '12 Đường Goong', "
+                + "latitude = ?, longitude = ?, geo_source = 'GOONG' WHERE id = ?",
+                ReferenceRows.WAREHOUSE_POINT.latitude(), ReferenceRows.WAREHOUSE_POINT.longitude(), warehouse));
+
+        assertThat(sentRow(sent.id())).as("the SENT snapshot is not touched").isEqualTo(sentBefore);
+        assertThat(quotes.get(portal, sent.id()).fees()).filteredOn(f -> f.kind() == FeeKind.SHIPPING_FEE)
+                .singleElement().satisfies(f -> assertThat(f.amount()).isEqualByComparingTo("100000"));
+        assertThatThrownBy(() -> quotes.send(sales, second.id(), quotes.get(sales, second.id()).version()))
+                .extracting(QuoteFreightIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
+        var again = budgets.estimate(sales, estimate(second));
+        assertThat(jdbc.queryForObject("SELECT freight_origin_key FROM ordering.quote_shipping_estimate WHERE id = ?",
+                String.class, again.estimateId())).isEqualTo("10.800000,106.650000");
+        assertThat(quotes.send(sales, second.id(), quotes.get(sales, second.id()).version()).status())
+                .isEqualTo(QuoteStatus.SENT);
+    }
+
+    private Quotes.Draft draftFrom(UUID warehouse) {
+        return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 20,
+                List.of(new Quotes.Tier(2, new BigDecimal("3000"))), false, null, new BigDecimal("5000"))), null,
+                List.of(), 2, null, null, addressId, warehouse);
+    }
+
+    private String sentRow(UUID quoteId) {
+        return String.join("|", jdbc.queryForList("""
+                SELECT concat_ws('|', id, shipping_fee, freight_status, freight_km, freight_band_code, freight_fee,
+                                 freight_origin_key, freight_batches::text, lines_fingerprint)
+                  FROM ordering.quote_shipping_estimate WHERE quote_id = ? AND kind = 'SENT' ORDER BY id""",
+                String.class, quoteId));
+    }
 }

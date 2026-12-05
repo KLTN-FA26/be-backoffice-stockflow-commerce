@@ -8,8 +8,8 @@
 --   - across a version's bands (deferred to the commit): at least one, numbered 1..n, from 0, each starting where the
 --     previous ended, only the last open;
 --   - versions and bands are append-only (the versions are the change log);
---   - a departure point is a Goong point inside Vietnam for a warehouse that exists; a kept road distance is one per
---     point pair, 0..3,000 km, from Goong.
+--   - a kept road distance is one per point pair, 0..3,000 km, from Goong (the point it starts from is the
+--     warehouse's address, D146: 99_warehouse_address_set_once).
 -- Each rule is attacked by the statement that breaks only it (expect_fail_by names the rule). Needs a user and the
 -- HCM warehouse. Rolled back at the end.
 -- =============================================================================
@@ -155,24 +155,7 @@ SELECT pg_temp.expect_fail_by('V15 a band updated', 'append-only', $q$
 SELECT pg_temp.expect_fail_by('V16 a version deleted', 'append-only', $q$
     DELETE FROM ordering.freight_distance_policy WHERE id = md5('freight-distance-policy:1')::uuid $q$);
 
--- ---- departure points and kept distances ------------------------------------------------------------------------------
-
-SELECT pg_temp.expect_fail_by('O1 a departure point outside Vietnam', 'ck_freight_origin_geo', $q$
-    INSERT INTO ordering.freight_origin (warehouse_id, latitude, longitude, geo_source, updated_by)
-    SELECT warehouse_id, 48.85, 2.35, 'GOONG', user_id FROM qa_ref $q$);
-SELECT pg_temp.expect_fail_by('O2 a departure point typed by hand', 'ck_freight_origin_geo', $q$
-    INSERT INTO ordering.freight_origin (warehouse_id, latitude, longitude, geo_source, updated_by)
-    SELECT warehouse_id, 10.8, 106.65, 'MANUAL', user_id FROM qa_ref $q$);
-SELECT pg_temp.expect_fail_by('O3 a warehouse that does not exist', 'fk_freight_origin_warehouse', $q$
-    INSERT INTO ordering.freight_origin (warehouse_id, latitude, longitude, geo_source, updated_by)
-    SELECT gen_random_uuid(), 10.8, 106.65, 'GOONG', user_id FROM qa_ref $q$);
-SELECT pg_temp.expect_fail_by('O4 a blank address', 'ck_freight_origin_address', $q$
-    INSERT INTO ordering.freight_origin (warehouse_id, address, latitude, longitude, geo_source, updated_by)
-    SELECT warehouse_id, '  ', 10.8, 106.65, 'GOONG', user_id FROM qa_ref $q$);
-SELECT pg_temp.expect_ok('O5 a Goong point for the HCM warehouse', $q$
-    DELETE FROM ordering.freight_origin WHERE warehouse_id = (SELECT warehouse_id FROM qa_ref);
-    INSERT INTO ordering.freight_origin (warehouse_id, address, latitude, longitude, geo_source, updated_by)
-    SELECT warehouse_id, 'Kho HCM', 10.8, 106.65, 'GOONG', user_id FROM qa_ref $q$);
+-- ---- kept distances (the warehouse's point: 99_warehouse_address_set_once) ------------------------------------------------------------------------------
 
 SELECT pg_temp.expect_ok('R1 a kept distance', $q$
     INSERT INTO ordering.freight_road_distance (id, origin_latitude, origin_longitude, destination_latitude,

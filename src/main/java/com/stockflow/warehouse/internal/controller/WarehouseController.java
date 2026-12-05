@@ -7,6 +7,7 @@ import com.stockflow.common.security.Action;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.warehouse.internal.controller.dto.RegisterWarehouseRequest;
+import com.stockflow.warehouse.internal.controller.dto.SetWarehouseAddressRequest;
 import com.stockflow.warehouse.internal.controller.dto.UpdateWarehouseRequest;
 import com.stockflow.warehouse.internal.controller.dto.WarehouseResponse;
 import com.stockflow.warehouse.internal.domain.WarehouseStatus;
@@ -51,7 +52,10 @@ class WarehouseController {
     @PostMapping
     @Operation(summary = "Register a warehouse",
             description = "prefix is upper-cased and never changes: it starts every location code (BR-10). "
-                + "A prefix in use answers 409 WAREHOUSE_PREFIX_ALREADY_EXISTS.")
+                + "A prefix in use answers 409 WAREHOUSE_PREFIX_ALREADY_EXISTS. The address comes with the point "
+                + "picked with Goong (latitude, longitude, geoSource GOONG or PIN): without one 400 "
+                + "WAREHOUSE_ADDRESS_POINT_REQUIRED, half a point or one outside Vietnam 400 VALIDATION_FAILED. The "
+                + "address and its point never change afterwards (D146).")
     @ResponseStatus(HttpStatus.CREATED)
     @RequiresPermission(resource = WarehouseResources.WAREHOUSES, action = Action.CREATE)
     public ApiResponse<WarehouseResponse> register(@Valid @RequestBody RegisterWarehouseRequest request) {
@@ -82,13 +86,29 @@ class WarehouseController {
     /** Shrinking the map below what is on it is a {@code 409 LAYOUT_OUT_OF_BOUNDS} (BR-06). */
     @PutMapping("/{warehouseId}")
     @Operation(summary = "Edit a warehouse and resize its map",
-            description = "A full replacement. prefix and mapUnit cannot change. Shrinking the map below "
-                + "anything on it answers 409 LAYOUT_OUT_OF_BOUNDS (BR-06). Send the version from "
+            description = "A full replacement. prefix and mapUnit cannot change, nor the address (D146): leave "
+                + "it out or send it unchanged, another one answers 409 WAREHOUSE_ADDRESS_LOCKED. Shrinking the map "
+                + "below anything on it answers 409 LAYOUT_OUT_OF_BOUNDS (BR-06). Send the version from "
                 + "the last read; a stale one answers 409 OPTIMISTIC_LOCK.")
     @RequiresPermission(resource = WarehouseResources.WAREHOUSES, action = Action.UPDATE)
     public ApiResponse<WarehouseResponse> update(@PathVariable UUID warehouseId,
                                                  @Valid @RequestBody UpdateWarehouseRequest request) {
         return ApiResponse.ok(mapper.toResponse(layout.update(mapper.toCommand(warehouseId, request))));
+    }
+
+    /**
+     * D146: the one way to give a warehouse registered before with no point its address - once, text and point
+     * together, under the same permission as editing the warehouse.
+     */
+    @PostMapping("/{warehouseId}/address")
+    @Operation(summary = "Set, once, the address of a warehouse that has no point",
+            description = "The address text and the point picked with Goong (geoSource GOONG or PIN). Only while the "
+                + "warehouse has no point: afterwards 409 WAREHOUSE_ADDRESS_LOCKED. 400 "
+                + "WAREHOUSE_ADDRESS_POINT_REQUIRED without a point, 409 OPTIMISTIC_LOCK on a stale version.")
+    @RequiresPermission(resource = WarehouseResources.WAREHOUSES, action = Action.UPDATE)
+    public ApiResponse<WarehouseResponse> setAddress(@PathVariable UUID warehouseId,
+                                                     @Valid @RequestBody SetWarehouseAddressRequest request) {
+        return ApiResponse.ok(mapper.toResponse(layout.setAddress(mapper.toCommand(warehouseId, request))));
     }
 
     @PostMapping("/{warehouseId}/activation")

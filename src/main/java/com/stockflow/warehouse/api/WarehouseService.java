@@ -88,6 +88,14 @@ public interface WarehouseService {
      */
     java.util.Map<String, UUID> pickableLocations(java.util.Collection<String> locationCodes);
 
+    /**
+     * The point of a warehouse's address (D146): where the road distance of a shipping fee starts. Set once with the
+     * address and never moved, so a distance or an estimate priced from it stays true.
+     *
+     * @return empty for an unknown warehouse, or one registered before whose address has not been set once yet
+     */
+    Optional<com.stockflow.common.domain.GeoPoint> addressPoint(UUID warehouseId);
+
     /** @return empty when no warehouse has this id; a goods receipt receives into one (SCRUM-390) */
     Optional<WarehouseView> findWarehouse(UUID warehouseId);
 

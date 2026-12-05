@@ -1,7 +1,9 @@
 package com.stockflow.warehouse.internal.domain;
 
 import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.support.ReferenceRows;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -14,9 +16,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WarehouseTest {
 
     private static final UUID ID = UUID.fromString("0190a000-0000-7000-8000-000000000001");
+    private static final GeoPoint POINT = ReferenceRows.WAREHOUSE_POINT;
 
     private static Warehouse hanoi() {
-        return Warehouse.register(ID, "hn", "Kho Hà Nội", "1 Phố Huế", null, MapUnit.M,
+        return Warehouse.register(ID, "hn", "Kho Hà Nội", "1 Phố Huế", POINT, null, MapUnit.M,
                 new BigDecimal("40"), new BigDecimal("25"));
     }
 
@@ -46,34 +49,42 @@ class WarehouseTest {
         @Test
         @DisplayName("refuses a prefix that could not be part of a location code")
         void refusesBadPrefix() {
-            assertThat(errorOf(() -> Warehouse.register(ID, "H-N", "Kho", "1 Phố Huế", null,
+            assertThat(errorOf(() -> Warehouse.register(ID, "H-N", "Kho", "1 Phố Huế", POINT, null,
                     MapUnit.M, BigDecimal.TEN, BigDecimal.TEN))).isEqualTo(ErrorCode.VALIDATION_FAILED);
-            assertThat(errorOf(() -> Warehouse.register(ID, "ABCDEFGHIJK", "Kho", "1 Phố Huế", null,
+            assertThat(errorOf(() -> Warehouse.register(ID, "ABCDEFGHIJK", "Kho", "1 Phố Huế", POINT, null,
                     MapUnit.M, BigDecimal.TEN, BigDecimal.TEN))).isEqualTo(ErrorCode.VALIDATION_FAILED);
         }
 
         @Test
         @DisplayName("refuses a blank name or address")
         void refusesBlankText() {
-            assertThat(errorOf(() -> Warehouse.register(ID, "HN", " ", "1 Phố Huế", null,
+            assertThat(errorOf(() -> Warehouse.register(ID, "HN", " ", "1 Phố Huế", POINT, null,
                     MapUnit.M, BigDecimal.TEN, BigDecimal.TEN))).isEqualTo(ErrorCode.VALIDATION_FAILED);
-            assertThat(errorOf(() -> Warehouse.register(ID, "HN", "Kho", "", null,
+            assertThat(errorOf(() -> Warehouse.register(ID, "HN", "Kho", "", POINT, null,
                     MapUnit.M, BigDecimal.TEN, BigDecimal.TEN))).isEqualTo(ErrorCode.VALIDATION_FAILED);
         }
 
         @Test
         @DisplayName("refuses a map without a positive size or a unit")
         void refusesBadMap() {
-            assertThat(errorOf(() -> Warehouse.register(ID, "HN", "Kho", "1 Phố Huế", null,
+            assertThat(errorOf(() -> Warehouse.register(ID, "HN", "Kho", "1 Phố Huế", POINT, null,
                     MapUnit.M, BigDecimal.ZERO, BigDecimal.TEN))).isEqualTo(ErrorCode.VALIDATION_FAILED);
-            assertThat(errorOf(() -> Warehouse.register(ID, "HN", "Kho", "1 Phố Huế", null,
+            assertThat(errorOf(() -> Warehouse.register(ID, "HN", "Kho", "1 Phố Huế", POINT, null,
                     null, BigDecimal.TEN, BigDecimal.TEN))).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        }
+
+        @Test
+        @DisplayName("D146: keeps the address's point, and refuses a warehouse without one")
+        void needsThePoint() {
+            assertThat(hanoi().point()).isEqualTo(POINT);
+            assertThat(errorOf(() -> Warehouse.register(ID, "HN", "Kho", "1 Phố Huế", null, null,
+                    MapUnit.M, BigDecimal.TEN, BigDecimal.TEN))).isEqualTo(ErrorCode.WAREHOUSE_ADDRESS_POINT_REQUIRED);
         }
 
         @Test
         @DisplayName("treats a blank return address as none")
         void blankReturnAddressIsNone() {
-            Warehouse warehouse = Warehouse.register(ID, "HN", "Kho", "1 Phố Huế", "  ", MapUnit.M,
+            Warehouse warehouse = Warehouse.register(ID, "HN", "Kho", "1 Phố Huế", POINT, "  ", MapUnit.M,
                     BigDecimal.TEN, BigDecimal.TEN);
 
             assertThat(warehouse.returnAddress()).isNull();
@@ -89,11 +100,50 @@ class WarehouseTest {
         void updatesDetails() {
             Warehouse warehouse = hanoi();
 
-            warehouse.updateDetails("Kho Hà Nội 2", "2 Phố Huế", "Kho trả hàng", 0L);
+            warehouse.updateDetails("Kho Hà Nội 2", "1 Phố Huế", "Kho trả hàng", 0L);
 
             assertThat(warehouse.name()).isEqualTo("Kho Hà Nội 2");
-            assertThat(warehouse.address()).isEqualTo("2 Phố Huế");
+            assertThat(warehouse.address()).isEqualTo("1 Phố Huế");
             assertThat(warehouse.returnAddress()).isEqualTo("Kho trả hàng");
+
+            // Left out, the address stays too: a client that only renames does not have to send it.
+            warehouse.updateDetails("Kho Hà Nội 3", null, null, 0L);
+            assertThat(warehouse.address()).isEqualTo("1 Phố Huế");
+            assertThat(warehouse.point()).isEqualTo(POINT);
+        }
+
+        @Test
+        @DisplayName("D146: the address is set once - another text is refused and nothing changes")
+        void addressIsLocked() {
+            Warehouse warehouse = hanoi();
+
+            assertThat(errorOf(() -> warehouse.updateDetails("Kho mới", "2 Phố Huế", null, 0L)))
+                    .isEqualTo(ErrorCode.WAREHOUSE_ADDRESS_LOCKED);
+            assertThat(errorOf(() -> warehouse.setAddressOnce("2 Phố Huế", POINT, 0L)))
+                    .isEqualTo(ErrorCode.WAREHOUSE_ADDRESS_LOCKED);
+            assertThat(warehouse.name()).isEqualTo("Kho Hà Nội");
+            assertThat(warehouse.address()).isEqualTo("1 Phố Huế");
+        }
+
+        @Test
+        @DisplayName("D146: a warehouse registered before with no point has its address set once, text and point")
+        void addressOfAnOldWarehouseIsSetOnce() {
+            Warehouse old = new Warehouse(ID, "HN", "Kho", "Số 10 cũ", null, null, MapUnit.M, BigDecimal.TEN,
+                    BigDecimal.TEN, WarehouseStatus.ACTIVE, BigDecimal.ONE, 4L, null);
+
+            assertThat(errorOf(() -> old.updateDetails("Kho", "Số 10 mới", null, 4L)))
+                    .as("the text alone, not through the one-time setting").isEqualTo(ErrorCode.WAREHOUSE_ADDRESS_LOCKED);
+            assertThat(errorOf(() -> old.setAddressOnce("Số 10 mới", null, 4L)))
+                    .isEqualTo(ErrorCode.WAREHOUSE_ADDRESS_POINT_REQUIRED);
+            assertThat(errorOf(() -> old.setAddressOnce("Số 10 mới", POINT, 3L))).isEqualTo(ErrorCode.OPTIMISTIC_LOCK);
+            assertThat(errorOf(() -> old.setAddressOnce(" ", POINT, 4L))).isEqualTo(ErrorCode.VALIDATION_FAILED);
+            assertThat(old.point()).as("a refused setting changes nothing").isNull();
+
+            old.setAddressOnce(" Số 10 mới ", POINT, 4L);
+            assertThat(old.address()).isEqualTo("Số 10 mới");
+            assertThat(old.point()).isEqualTo(POINT);
+            assertThat(errorOf(() -> old.setAddressOnce("Số 10 mới", POINT, 4L)))
+                    .as("once").isEqualTo(ErrorCode.WAREHOUSE_ADDRESS_LOCKED);
         }
 
         @Test
