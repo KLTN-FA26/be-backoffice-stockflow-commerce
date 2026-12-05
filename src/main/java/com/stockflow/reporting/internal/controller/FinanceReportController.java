@@ -59,8 +59,9 @@ class FinanceReportController {
     @GetMapping("/overview")
     @Operation(summary = "The finance overview of a period",
             description = "Needs reporting-finance:READ. received, receivedByDay, revenue, einvoices.issued and "
-                    + "issuedLate, and vehicleCost are of the period; every installment figure, unmatched, stuck, "
-                    + "rejected and signatureInvalid are as of now. " + PERIOD)
+                    + "issuedLate, vehicleCost and dso.raised are of the period; every installment figure, unmatched, "
+                    + "stuck, rejected and signatureInvalid are as of now. dso.days is open over raised, for a period "
+                    + "ending today only. " + PERIOD)
     @RequiresPermission(resource = ReportingResources.FINANCE, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<FinanceReportResponses.Overview> overview(
             @Parameter(description = "First day") @RequestParam(required = false)
@@ -88,12 +89,18 @@ class FinanceReportController {
                 new FinanceReportResponses.EInvoices(o.einvoices().issued(), o.einvoices().stuck(),
                         o.einvoices().stuckSince(), o.einvoices().rejected(), o.einvoices().issuedLate(),
                         o.einvoices().signatureInvalid()),
-                new FinanceReportResponses.VehicleCost(o.vehicleCost().amount(), o.vehicleCost().trips())));
+                new FinanceReportResponses.VehicleCost(o.vehicleCost().amount(), o.vehicleCost().trips()),
+                new FinanceReportResponses.DueSoon(o.dueNext30().amount(), o.dueNext30().items(),
+                        o.dueNext30().customers(), FinanceFigures.EXPECTED_DAYS),
+                figure(o.dueOrOverdue()),
+                new FinanceReportResponses.Dso(o.dso(), new FinanceReportResponses.MoneyCount(o.raised().amount(),
+                        o.raised().count()), java.time.temporal.ChronoUnit.DAYS.between(o.from(), o.to()) + 1)));
     }
 
     @GetMapping("/installments")
     @Operation(summary = "The open installments behind one figure, as of now",
-            description = "Needs reporting-finance:READ. set: OPEN, OVERDUE, DUE_SOON, OVERDUE_RECEIVABLE or an aging "
+            description = "Needs reporting-finance:READ. set: OPEN, OVERDUE, DUE_SOON, DUE_30, DUE_OR_OVERDUE, "
+                    + "OVERDUE_RECEIVABLE or an aging "
                     + "bucket (NOT_YET_DUE, OVERDUE_1_30, OVERDUE_31_60, OVERDUE_61_90, OVERDUE_OVER_90): the same "
                     + "predicate as the overview's figure, so totals equal it (for the same customer/contract filter). "
                     + "The rows touched last first by default.")

@@ -197,6 +197,56 @@ class FinanceReportIntegrationTest {
         });
     }
 
+    @Test
+    @DisplayName("option A: expected in 30 days is due soon over 30 days; due-or-overdue nests the overdue count; "
+            + "raised is what was created in the period")
+    void addedFiguresOfOneCustomer() {
+        // Fixture: on signing 3 days late, before delivery reached, after delivery 45 days late.
+        is(totals(InstallmentSet.DUE_30), beforeDelivery, 1);
+        is(totals(InstallmentSet.DUE_OR_OVERDUE), onSigning.add(beforeDelivery).add(afterDelivery), 3);
+        assertThat(totals(InstallmentSet.OVERDUE).items()).as("y of \"x (y overdue)\"")
+                .isLessThanOrEqualTo(totals(InstallmentSet.DUE_OR_OVERDUE).items());
+
+        // After delivery due on the 30th day ahead: expected, not due soon, not overdue.
+        moveDueDate(signed.seq(3), today.plusDays(30));
+        is(totals(InstallmentSet.DUE_30), beforeDelivery.add(afterDelivery), 2);
+        is(totals(InstallmentSet.DUE_SOON), beforeDelivery, 1);
+        is(totals(InstallmentSet.DUE_OR_OVERDUE), onSigning.add(beforeDelivery), 2);
+        is(totals(InstallmentSet.OVERDUE), onSigning, 1);
+        // The 31st day is outside the window; the 7th is due soon, so due-or-overdue too.
+        moveDueDate(signed.seq(3), today.plusDays(31));
+        is(totals(InstallmentSet.DUE_30), beforeDelivery, 1);
+        moveDueDate(signed.seq(3), today.plusDays(FinanceFigures.DUE_SOON_DAYS));
+        is(totals(InstallmentSet.DUE_OR_OVERDUE), onSigning.add(beforeDelivery).add(afterDelivery), 3);
+        is(totals(InstallmentSet.DUE_30), beforeDelivery.add(afterDelivery), 2);
+
+        // The rows of each added set add up to it.
+        for (InstallmentSet set : List.of(InstallmentSet.DUE_30, InstallmentSet.DUE_OR_OVERDUE)) {
+            assertThat(figures.items(set, today, customer, null, 0, 50, null).totals()).as(set.name())
+                    .isEqualTo(totals(set));
+        }
+
+        // Raised: every installment of the contract signed today counts at its full amount, paid or not.
+        BigDecimal value = onSigning.add(beforeDelivery).add(afterDelivery);
+        FinanceFigures.MoneyCount raisedToday = figures.raised(today, today);
+        assertThat(raisedToday.amount()).isGreaterThanOrEqualTo(value);
+        assertThat(raisedToday.count()).isGreaterThanOrEqualTo(3);
+        orders.pay(customer, signed.seq(1), new BigDecimal("100000"));
+        assertThat(figures.raised(today, today).amount()).as("a payment raises nothing")
+                .isEqualByComparingTo(raisedToday.amount());
+        long ours = jdbc.queryForObject("""
+                SELECT count(*) FROM payment.installment WHERE contract_id = ?
+                   AND CAST(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date) = ?""", Long.class, contractId, today);
+        assertThat(ours).as("created today, so raised today and not on another day").isEqualTo(3);
+    }
+
+    private void moveDueDate(UUID installment, LocalDate due) {
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("UPDATE payment.installment SET due_date = ? WHERE id = ?", due, installment);
+        });
+    }
+
     private Object read(MockHttpServletRequestBuilder request, String path) throws Exception {
         String body = mvc.asRole(Role.ACCOUNTANT, accountant, request).andExpect(status().isOk()).andReturn()
                 .getResponse().getContentAsString();
@@ -225,6 +275,30 @@ class FinanceReportIntegrationTest {
                     "$.data.totals.amount");
             assertThat(money(listed)).as(set.getKey()).isEqualByComparingTo(money(figure.get("amount")));
         }
+        // Option A's added figures open the same way.
+        Map<String, String> added = Map.of("dueNext30", "DUE_30", "dueOrOverdue", "DUE_OR_OVERDUE");
+        for (var set : added.entrySet()) {
+            Map<String, Object> figure = cast(o.get(set.getKey()));
+            Object listed = read(get("/api/v1/reports/finance/installments").param("set", set.getValue()),
+                    "$.data.totals.amount");
+            assertThat(money(listed)).as(set.getKey()).isEqualByComparingTo(money(figure.get("amount")));
+        }
+        Map<String, Object> next30 = cast(o.get("dueNext30"));
+        assertThat(((Number) next30.get("days")).intValue()).isEqualTo(FinanceFigures.EXPECTED_DAYS);
+        Map<String, Object> dso = cast(o.get("dso"));
+        Map<String, Object> raised = cast(dso.get("raised"));
+        assertThat(((Number) dso.get("periodDays")).longValue()).isEqualTo(7);
+        assertThat(money(raised.get("amount"))).isPositive();
+        Map<String, Object> openFigure = cast(o.get("open"));
+        BigDecimal open = money(openFigure.get("amount"));
+        assertThat(money(dso.get("days"))).isEqualByComparingTo(open.multiply(BigDecimal.valueOf(7))
+                .divide(money(raised.get("amount")), 1, java.math.RoundingMode.HALF_UP));
+        // A period ending before today has no DSO: what is open is today's.
+        Map<String, Object> past = cast(read(get("/api/v1/reports/finance/overview")
+                .param("from", from.minusDays(1).toString()).param("to", today.minusDays(1).toString()), "$.data"));
+        Map<String, Object> pastDso = cast(past.get("dso"));
+        assertThat(pastDso.get("days")).isNull();
+
         Map<String, Object> aging = cast(o.get("aging"));
         Object bucket = read(get("/api/v1/reports/finance/installments").param("set", "OVERDUE_31_60"),
                 "$.data.totals.amount");

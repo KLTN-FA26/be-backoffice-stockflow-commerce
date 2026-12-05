@@ -73,7 +73,22 @@ public final class FinanceReportResponses {
             @Schema(description = "Bank feed transactions RECEIVED or NEEDS_REVIEW, now") MoneyCount unmatched,
             @Schema(description = "RECORDED receipts received in the period") MoneyCount received,
             @Schema(description = "Every day of the period, zeros included") List<Day> receivedByDay,
-            Revenue revenue, EInvoices einvoices, VehicleCost vehicleCost) {
+            Revenue revenue, EInvoices einvoices, VehicleCost vehicleCost,
+            @Schema(description = "Expected to collect: dueSoon's condition over `days` (30) days; its rows are "
+                    + "/installments?set=DUE_30") DueSoon dueNext30,
+            @Schema(description = "Overdue or due soon, one row once: \"x đến hạn (y quá hạn)\" is "
+                    + "dueOrOverdue.items (overdue.items); its rows are /installments?set=DUE_OR_OVERDUE")
+            Figure dueOrOverdue,
+            Dso dso) {
+    }
+
+    @Schema(name = "FinanceDso", description = "Days sales outstanding: open.amount x periodDays / raised.amount")
+    public record Dso(
+            @Schema(nullable = true, description = "One decimal; null when nothing became owed in the period or the "
+                    + "period does not end today (open is today's, there is no balance on a past day, 15 BR-20)")
+            BigDecimal days,
+            @Schema(description = "Installments and fee items created in the period, full amount") MoneyCount raised,
+            long periodDays) {
     }
 
     @Schema(name = "FinanceInstallmentRow")
