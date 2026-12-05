@@ -6,6 +6,7 @@ import com.stockflow.common.storage.DownloadLink;
 import com.stockflow.common.storage.FileStorage;
 import com.stockflow.common.storage.FileTransfers;
 import com.stockflow.common.storage.ObjectStat;
+import com.stockflow.common.storage.StorageException;
 import com.stockflow.common.storage.StoredFile;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.internal.entity.DesignArtifactJpaEntity;
@@ -284,5 +285,101 @@ class DesignIntegrityHashTest {
                 .extracting(ex -> ((BusinessException) ex).errorCode())
                 .isEqualTo(com.stockflow.common.error.ErrorCode.NOT_FOUND);
         verifyNoInteractions(files);
+    }
+
+    // ---------------------------------------------------------------- a file gone is not an outage (12 BR-10)
+
+    /** The store has no object under {@code key}: reading it fails, and asking whether it exists says no. */
+    private void gone(String key) {
+        when(storage.stat(key)).thenThrow(new StorageException("No stored file with key " + key));
+        when(storage.download(key)).thenThrow(new StorageException("No stored file with key " + key));
+        when(storage.exists(key)).thenReturn(false);
+    }
+
+    @Test
+    void printingNamesAPrintFileTheStoreNoLongerHolds() {
+        var snapshot = bundle();
+        gone(PRINT_KEY);
+        when(storage.download(PREVIEW_KEY)).thenAnswer(call -> new ByteArrayInputStream(PREVIEW));
+
+        var result = service.verifyForPrinting(snapshot.getId(), snapshot.getChecksum());
+
+        assertThat(result.matching()).isFalse();
+        assertThat(result.anyMissing()).isTrue();
+        assertThat(result.missingFiles()).containsExactly(DesignArtifactRole.PRINT_READY);
+        assertThat(result.missingImages()).isEmpty();
+        assertThat(result.actualChecksum()).isNull();
+    }
+
+    @Test
+    void theMetadataCheckNamesAFileTheStoreNoLongerHolds() {
+        var snapshot = bundle();
+        recorded(PRINT_KEY, PRINT);
+        gone(PREVIEW_KEY);
+
+        var result = service.verifyForFulfillment(snapshot.getId(), snapshot.getChecksum());
+
+        assertThat(result.matching()).isFalse();
+        assertThat(result.missingFiles()).containsExactly(DesignArtifactRole.CUSTOMER_PREVIEW);
+    }
+
+    @Test
+    void aCustomersOriginalImageTheStoreNoLongerHoldsIsNamed() {
+        var snapshot = approvedWithLogo(UUID.randomUUID());
+        recorded(PRINT_KEY, PRINT);
+        recorded(PREVIEW_KEY, PREVIEW);
+        gone(LOGO_KEY);
+
+        var result = service.verifyForFulfillment(snapshot.getId(), snapshot.getChecksum());
+
+        assertThat(result.matching()).isFalse();
+        assertThat(result.missingFiles()).isEmpty();
+        assertThat(result.missingImages()).containsExactly("logo quán A.png");
+    }
+
+    @Test
+    void aLegacySnapshotWhoseOneFileIsGoneMissesItsPrintFile() {
+        var snapshot = legacy(Checksums.sha256Hex(PRINT));
+        gone(PRINT_KEY);
+
+        var result = service.verifyForPrinting(snapshot.getId(), snapshot.getChecksum());
+
+        assertThat(result.matching()).isFalse();
+        assertThat(result.missingFiles()).containsExactly(DesignArtifactRole.PRINT_READY);
+    }
+
+    @Test
+    void aStoreThatCannotBeReachedIsStillAStorageErrorNotAMissingFile() {
+        var snapshot = bundle();
+        when(storage.download(PREVIEW_KEY)).thenAnswer(call -> new ByteArrayInputStream(PREVIEW));
+        when(storage.download(PRINT_KEY)).thenThrow(new StorageException("Object store could not serve " + PRINT_KEY));
+        when(storage.exists(PRINT_KEY)).thenThrow(new StorageException("Object store could not be reached"));
+
+        assertThatThrownBy(() -> service.verifyForPrinting(snapshot.getId(), snapshot.getChecksum()))
+                .isInstanceOf(StorageException.class)
+                .extracting(ex -> ((BusinessException) ex).errorCode())
+                .isEqualTo(com.stockflow.common.error.ErrorCode.STORAGE_ERROR);
+    }
+
+    @Test
+    void aFileThatIsThereButCouldNotBeReadIsAStorageErrorNotAMissingFile() {
+        var snapshot = bundle();
+        when(storage.download(PREVIEW_KEY)).thenAnswer(call -> new ByteArrayInputStream(PREVIEW));
+        var failure = new StorageException("Object store could not serve " + PRINT_KEY);
+        when(storage.download(PRINT_KEY)).thenThrow(failure);
+        when(storage.exists(PRINT_KEY)).thenReturn(true);
+
+        assertThatThrownBy(() -> service.verifyForPrinting(snapshot.getId(), snapshot.getChecksum()))
+                .isSameAs(failure);
+    }
+
+    @Test
+    void aBundleFullyStoredNeverAsksWhetherAFileExists() {
+        var snapshot = bundle();
+        recorded(PRINT_KEY, PRINT);
+        recorded(PREVIEW_KEY, PREVIEW);
+
+        assertThat(service.verifyForFulfillment(snapshot.getId(), snapshot.getChecksum()).anyMissing()).isFalse();
+        verify(storage, never()).exists(anyString());
     }
 }

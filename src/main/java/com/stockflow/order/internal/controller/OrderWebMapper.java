@@ -140,7 +140,8 @@ final class OrderWebMapper {
                                         .toList(),
                                 // Order.closeLostShipment refuses a cancelled or closed order too.
                                 shipment.lostClosable() && summary.status() != com.stockflow.order.api.OrderStatus.CANCELLED
-                                        && summary.status() != com.stockflow.order.api.OrderStatus.CLOSED))
+                                        && summary.status() != com.stockflow.order.api.OrderStatus.CLOSED,
+                                shipment.deliveryBatchId()))
                         .toList(),
                 lifecycle == null ? null : lifecycle.allowPartialShipment(),
                 // Printing is outside the system: whatever an order holds is in stock, so the goods are ready.
