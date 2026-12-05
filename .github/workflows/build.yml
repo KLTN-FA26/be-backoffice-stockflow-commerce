@@ -160,6 +160,10 @@ jobs:
           java-version: '21'
           cache: maven
 
+      # Six shards start together and each fetches the plugins `verify` needs that the cache lacks (the
+      # cache is saved once per pom hash, by whichever job finished first). Maven Central then answers
+      # some of them 429 Too Many Requests and the shard dies before compiling. .mvn/maven.config makes
+      # the resolver wait and retry on 429/503 instead.
       - name: Unit and integration tests (shard ${{ matrix.shard }} of 6)
         run: >-
           mvn -B -ntp verify
