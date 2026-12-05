@@ -47,7 +47,7 @@ import java.util.UUID;
  * CANCELLED is final); a RETURNED order the standing shows refunded in full moves on to REFUNDED / PARTIALLY_REFUNDED
  * in the order module (4D-3), and a void takes a REFUNDED / PARTIALLY_REFUNDED one back to RETURNED there, waiting for
  * its refund again (TT-4) - the order is not closed while a refund is owed. A CLOSED order is not reopened: what a void
- * leaves owed on it shows here, on {@link #orderRefunds} with {@code outstanding}, oldest first.</p>
+ * leaves owed on it shows here, on {@link #orderRefunds} with {@code outstanding}.</p>
  */
 @Service
 @Transactional
@@ -191,9 +191,9 @@ public class RefundService {
     }
 
     /**
-     * Orders with something to refund (the accountant's work list), the oldest debt first: ordered by the first of the
-     * order's settlements that made something refundable, so a refund owed longest - one never made, or made and voided
-     * since, the order perhaps CLOSED by then (TT-4) - is on top rather than behind every newer one.
+     * Orders with something to refund (the accountant's work list), the one whose refund moved last first (WF-05, owner
+     * decision SORT-COL-0303): a settlement made, a refund recorded or voided, a fee item of the order changed - so the
+     * refund the accountant just recorded, or the one a void put back (TT-4), is on top of the list it was made from.
      */
     @Transactional(readOnly = true)
     public PageResponse<com.stockflow.payment.internal.domain.OrderRefund> orderRefunds(UUID customerId, Boolean outstanding, int page,

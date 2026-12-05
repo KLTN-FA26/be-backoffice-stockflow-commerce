@@ -217,4 +217,42 @@ class DelayAlertAndFailureCaseOrderIntegrationTest {
         assertThat(jdbc.queryForMap("SELECT last_modified_at, last_modified_by FROM ordering.delivery_failure_case "
                 + "WHERE id = ?", older)).as("the update wrote the stamp and who made it").doesNotContainValue(null);
     }
+
+    @Test
+    @DisplayName("WF-05 (SORT-COL-0303): cartons a later receipt brings to a case raise it, though no column of its own "
+            + "row moves; the screen's filters (status, the customer's) keep the same order")
+    void aLaterReceiptRaisesTheCase() {
+        UUID owner = tx.execute(s -> ReferenceRows.user(entityManager));
+        UUID order = anOrder();
+        UUID older = openCase(order, owner);
+        later();
+        UUID newer = openCase(order, owner);
+        assertThat(listedCases().indexOf(newer)).as("a new case is on top").isLessThan(listedCases().indexOf(older));
+
+        later();
+        int added = tx.execute(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            return cases.appendCartons(older, List.of(new com.stockflow.order.internal.domain.DeliveryFailureCase.Carton(
+                    "LPN-LATE-" + older.toString().substring(24), "SKU-LATE", null, 5, null)));
+        });
+        assertThat(added).isEqualTo(1);
+        assertThat(listedCases().indexOf(older)).as("a later receipt is a change").isLessThan(listedCases().indexOf(newer));
+        later();
+        added = tx.execute(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            return cases.appendCartons(older, List.of(new com.stockflow.order.internal.domain.DeliveryFailureCase.Carton(
+                    "LPN-LATE-" + older.toString().substring(24), "SKU-LATE", null, 5, null)));
+        });
+        assertThat(added).as("the same carton again adds nothing").isZero();
+
+        UUID customer = jdbc.queryForObject("SELECT customer_id FROM ordering.customer_order WHERE id = ?", UUID.class,
+                order);
+        for (var status : new com.stockflow.order.internal.domain.DeliveryFailureCase.Status[]{null,
+                com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN}) {
+            List<UUID> mine = WithCurrentUser.call(TestUsers.admin(), DataScope.ALL, () -> deliveryFailures.list(status,
+                    null, java.util.Set.of(customer), 200)).stream().map(view -> view.failure().id()).toList();
+            assertThat(mine.indexOf(older)).as("the customer's own cases, status " + status)
+                    .isLessThan(mine.indexOf(newer));
+        }
+    }
 }

@@ -222,6 +222,14 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                     .setParameter("condition", carton.condition())
                     .executeUpdate();
         }
+        if (added > 0) {
+            // A later receipt of the same shipment brings cartons to a case without writing its row (WF-05, owner
+            // decision SORT-COL-0303: the list is the case changed last first). The database clock at this statement:
+            // NOW() is the start of the transaction, and would tie with the stamp of a save made a moment before in it.
+            entityManager.createNativeQuery("UPDATE ordering.delivery_failure_case SET "
+                            + "last_modified_at = clock_timestamp() WHERE id = :id")
+                    .setParameter("id", caseId).executeUpdate();
+        }
         return added;
     }
 
@@ -273,7 +281,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                     + "(:customers))");
             parameters.put("customers", customers);
         }
-        return query(where + " ORDER BY c.redelivered_at DESC, c.id DESC", parameters, limit);
+        return query(where + " ORDER BY coalesce(c.last_modified_at, c.created_at) DESC, c.id DESC", parameters, limit);
     }
 
     @Override

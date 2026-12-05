@@ -361,6 +361,14 @@ class BankFeedIntegrationTest {
         assertThat(row.get("review_reason")).isEqualTo("NO_INSTALLMENT_NAMED");
         UUID id = (UUID) row.get("id");
 
+        // WF-05 (owner decision SORT-COL-0303): a newer transfer waits too and is on top of the list, whatever the tab.
+        String newer = reference();
+        webhook(body(SEPAY_IDS.incrementAndGet(), ACCOUNT, 110_000, "CONG TY CK chuyen khoan khac", newer))
+                .andExpect(status().isOk());
+        asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/bank-transactions").param("size", "5"))
+                .andExpect(jsonPath("$.data.items[0].id").value(transactionOf(newer).get("id").toString()));
+
         asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                 .get("/api/v1/bank-transactions").param("status", "NEEDS_REVIEW").param("size", "200"))
                 .andExpect(status().isOk())
@@ -382,6 +390,14 @@ class BankFeedIntegrationTest {
                 .andExpect(jsonPath("$.data.status").value("APPLIED"))
                 .andExpect(jsonPath("$.data.automatic").value(false))
                 .andExpect(jsonPath("$.data.reviewedBy").value(accountant.toString()));
+        // Matched to a receipt, the transfer is what changed last: it rises above the newer one still waiting, under
+        // "Tất cả" and under the tab of the transfers that were reviewed.
+        asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/bank-transactions").param("size", "5"))
+                .andExpect(jsonPath("$.data.items[0].id").value(id.toString()));
+        asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/bank-transactions").param("status", "APPLIED,NEEDS_REVIEW").param("size", "5"))
+                .andExpect(jsonPath("$.data.items[0].id").value(id.toString()));
         Map<String, Object> receipt = jdbc.queryForMap("SELECT * FROM payment.payment_receipt WHERE id = ?",
                 transactionOf(ref).get("receipt_id"));
         assertThat(receipt.get("recorded_by")).isEqualTo(accountant);

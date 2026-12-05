@@ -699,4 +699,51 @@ class CancellationRefundIntegrationTest {
             this.feeOwed = s.feeOwed();
         }
     }
+
+    /** Waits a moment on the clock, so that the stamp of what follows is later than every stamp before it. */
+    private static void later() {
+        Instant start = Instant.now();
+        while (!Instant.now().isAfter(start.plusMillis(5))) {
+            Thread.onSpinWait();
+        }
+    }
+
+    private List<UUID> refundList(Boolean outstanding) {
+        return refunds.orderRefunds(customerId, outstanding, 0, 50).items().stream()
+                .map(com.stockflow.payment.internal.domain.OrderRefund::orderId).toList();
+    }
+
+    @Test
+    @DisplayName("WF-05 (owner decision SORT-COL-0303): the refund list is the order whose refund moved last first - "
+            + "a settlement, a refund recorded, a refund voided - under every filter, not the oldest debt")
+    void refundListHasTheOrderThatMovedLastFirst() {
+        Signed older = signed();
+        pay(older.seq(1), 660_000);
+        awaitConfirmed(older.orderId());
+        cancel(older.orderId(), null, null);
+        later();
+        Signed newer = signed();
+        pay(newer.seq(1), 660_000);
+        awaitConfirmed(newer.orderId());
+        cancel(newer.orderId(), null, null);
+
+        assertThat(refundList(null)).as("the settlement made last").containsExactly(newer.orderId(), older.orderId());
+
+        later();
+        RefundService.OrderRefundDetail recorded = recordRefund(older.orderId(), 100_000, reference());
+        assertThat(refundList(null)).as("a refund recorded is the move").containsExactly(older.orderId(),
+                newer.orderId());
+        assertThat(refundList(true)).as("under the outstanding filter too").containsExactly(older.orderId(),
+                newer.orderId());
+
+        later();
+        recordRefund(newer.orderId(), 660_000, reference());
+        assertThat(refundList(null)).containsExactly(newer.orderId(), older.orderId());
+        assertThat(refundList(true)).as("refunded in full: out of the outstanding list").containsExactly(older.orderId());
+        assertThat(refundList(false)).containsExactly(newer.orderId());
+
+        later();
+        refunds.voidRecord(recorded.records().getLast().id(), "Sent to the wrong account", accountant);
+        assertThat(refundList(null)).as("a void is a move too").containsExactly(older.orderId(), newer.orderId());
+    }
 }
