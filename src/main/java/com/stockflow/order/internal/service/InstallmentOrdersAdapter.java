@@ -34,12 +34,31 @@ class InstallmentOrdersAdapter implements InstallmentOrders {
     private final OrderRepository orders;
     private final DeliveryBatchService batches;
     private final OrderHistoryNotes notes;
+    private final com.stockflow.order.internal.domain.SalesContractRepository contracts;
+    private final com.stockflow.order.internal.repository.DeliveryBatchLabelsQuery batchLabels;
 
     InstallmentOrdersAdapter(OrderRepository orders, DeliveryBatchService batches,
-                             OrderHistoryNotes notes) {
+                             OrderHistoryNotes notes, com.stockflow.order.internal.domain.SalesContractRepository contracts,
+                             com.stockflow.order.internal.repository.DeliveryBatchLabelsQuery batchLabels) {
+        this.contracts = contracts;
+        this.batchLabels = batchLabels;
         this.orders = orders;
         this.batches = batches;
         this.notes = notes;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean hasPaymentBatch(UUID orderId, UUID batchId) {
+        return contracts.findLiveByOrderId(orderId)
+                .filter(c -> c.status() == com.stockflow.order.internal.domain.SalesContractStatus.SIGNED)
+                .map(c -> c.schedule().stream().anyMatch(b -> b.id().equals(batchId))).orElse(false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, DeliveryBatchLabel> deliveryBatchLabels(java.util.Collection<UUID> deliveryBatchIds) {
+        return batchLabels.of(deliveryBatchIds);
     }
 
     @Override

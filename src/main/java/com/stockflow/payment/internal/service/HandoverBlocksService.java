@@ -1,6 +1,7 @@
 package com.stockflow.payment.internal.service;
 
 import com.stockflow.payment.api.HandoverBlocks;
+import com.stockflow.payment.internal.repository.HandoverGrantRepository;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentBook;
 import org.springframework.stereotype.Service;
@@ -25,8 +26,10 @@ import java.util.UUID;
 public class HandoverBlocksService implements HandoverBlocks {
 
     private final InstallmentBook book;
+    private final HandoverGrantRepository handoverGrants;
 
-    HandoverBlocksService(InstallmentBook book) {
+    HandoverBlocksService(InstallmentBook book, HandoverGrantRepository handoverGrants) {
+        this.handoverGrants = handoverGrants;
         this.book = book;
     }
 
@@ -36,18 +39,26 @@ public class HandoverBlocksService implements HandoverBlocks {
         if (ofOrder.isEmpty() || deliveryBatchIds == null) {
             return Map.of();
         }
+        Map<UUID, UUID> granted = handoverGrants.liveGrantIds(orderId);
         String currency = ofOrder.getFirst().currency();
         Map<UUID, HandoverBlock> blocks = new LinkedHashMap<>();
         for (UUID batchId : deliveryBatchIds) {
             List<Installment> holding = ofOrder.stream()
                     .filter(i -> InstallmentService.holdsHandoverBack(i, batchId))
                     .sorted(Comparator.comparingInt(Installment::seq)).toList();
-            BigDecimal due = holding.stream().map(Installment::outstanding).reduce(BigDecimal.ZERO, BigDecimal::add);
-            blocks.put(batchId, new HandoverBlock(batchId, due, currency, holding.stream()
-                    .filter(i -> i.outstanding().signum() > 0)
-                    .map(i -> new BlockingInstallment(i.id(), i.seq(), i.milestone().name(), i.deliveryBatchId(),
-                            i.outstanding(), i.dueDate(), i.status().name()))
-                    .toList()));
+            List<Installment> owing = holding.stream().filter(i -> i.outstanding().signum() > 0).toList();
+            UUID grant = granted.get(batchId);
+            // The same sum dueBeforeHandover answers: under a live grant, without the batch's own before-delivery money.
+            BigDecimal due = owing.stream()
+                    .filter(i -> grant == null || !InstallmentService.liftedByGrant(i, batchId))
+                    .map(Installment::outstanding).reduce(BigDecimal.ZERO, BigDecimal::add);
+            // A grant would open the batch only if everything holding it back is the batch's own money before delivery.
+            boolean grantable = !owing.isEmpty()
+                    && owing.stream().allMatch(i -> InstallmentService.liftedByGrant(i, batchId));
+            blocks.put(batchId, new HandoverBlock(batchId, due, currency,
+                    owing.stream().map(i -> new BlockingInstallment(i.id(), i.seq(), i.milestone().name(),
+                                    i.deliveryBatchId(), i.outstanding(), i.dueDate(), i.status().name()))
+                            .toList(), grant, grantable));
         }
         return blocks;
     }

@@ -326,9 +326,17 @@ class PaymentReportsIntegrationTest {
         customerId = customer("Cong ty Chi Coc");
         sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 50, "STANDARD", true);
         Signed onlyDeposit = signed(share("All on signing", "ON_SIGNING", "100", 0));
-        assertThat(receivables.receivables(today, customerId)).as("due today: owes nothing overdue, no row").isEmpty();
+        // K3 (accounting batch, 2026-12-05): the total owed counts every unpaid installment on signing, so the
+        // customer has a row before it is overdue too - owing it, nothing of it overdue yet.
+        assertThat(receivables.receivables(today, customerId)).as("due today: owed, not overdue").singleElement()
+                .satisfies(due -> {
+                    assertThat(due.signingUnpaid()).isEqualByComparingTo(dong(2_200_000));
+                    assertThat(due.signingOverdue()).isEqualByComparingTo(BigDecimal.ZERO);
+                    assertThat(due.receivable()).isEqualByComparingTo(BigDecimal.ZERO);
+                });
         assertThat(receivables.receivables(today.plusDays(1), customerId)).singleElement().satisfies(only -> {
             assertThat(only.signingOverdue()).isEqualByComparingTo(dong(2_200_000));
+            assertThat(only.signingUnpaid()).isEqualByComparingTo(dong(2_200_000));
             assertThat(only.receivable()).isEqualByComparingTo(BigDecimal.ZERO);
             assertThat(only.committedNotReached()).isEqualByComparingTo(BigDecimal.ZERO);
         });

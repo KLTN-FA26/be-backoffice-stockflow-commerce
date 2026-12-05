@@ -148,6 +148,7 @@ class BankLedgerIntegrationTest {
     @Autowired BankTransactionService bankTransactions;
     @Autowired FinanceFigures figures;
     @Autowired PaymentQueues queues;
+    @Autowired com.stockflow.payment.internal.service.BankEvidenceService evidence;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
@@ -337,6 +338,43 @@ class BankLedgerIntegrationTest {
         assertThat(kept.get("receipt_id")).as("never a receipt").isNull();
         assertThat(kept.get("review_reason")).isNull();
         assertThat(new BigDecimal(kept.get("balance_after").toString())).isEqualByComparingTo("4800000");
+    }
+
+    @Test
+    @DisplayName("K2/K10: money out matched to a refund is no receipt's evidence: no receipt, no installment, out of "
+            + "the money-in total and never one of the customer's own transfers")
+    void refundMatchedOutgoingIsNoReceiptEvidence() throws Exception {
+        UUID order = refundableOrder();
+        String ref = reference();
+        recordRefund(order, 70_000, ref);
+        hook(body(SEPAY_IDS.incrementAndGet(), "out", "2026-03-10 10:00:00", ACCOUNT, 70_000, "hoan tien", ref, null));
+        Map<String, Object> kept = row(ref);
+        assertThat(kept.get("status")).isEqualTo("APPLIED");
+        assertThat(kept.get("receipt_id")).isNull();
+        UUID id = (UUID) kept.get("id");
+
+        asAccountant(getOf("/api/v1/bank-transactions/" + id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.direction").value("OUT"))
+                .andExpect(jsonPath("$.data.receiptNumber").doesNotExist())
+                .andExpect(jsonPath("$.data.matchedInstallments").isEmpty())
+                .andExpect(jsonPath("$.data.raw").exists());
+
+        // The total takes the list's direction: IN by default, so "money in" leaves the refund paid out.
+        String day = "2026-03-10";
+        asAccountant(getOf("/api/v1/bank-transactions/summary").param("from", day).param("to", day))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.count").value(0));
+        asAccountant(getOf("/api/v1/bank-transactions/summary").param("from", day).param("to", day)
+                .param("direction", "OUT")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.count").value(1)).andExpect(jsonPath("$.data.totalAmount").value(70000));
+        asAccountant(getOf("/api/v1/bank-transactions/summary").param("from", day).param("to", day)
+                .param("direction", "ALL")).andExpect(status().isOk()).andExpect(jsonPath("$.data.count").value(1));
+        asAccountant(getOf("/api/v1/bank-transactions/summary").param("direction", "SIDEWAYS"))
+                .andExpect(status().isBadRequest());
+
+        // The customer's own transfers (K10) are money in recorded as their receipt: the refund is never one.
+        assertThat(evidence.mine(customerId, null, null, 0, 200).items())
+                .extracting(com.stockflow.payment.internal.domain.BankEvidence.CustomerTransfer::id)
+                .doesNotContain(id);
     }
 
     @Test

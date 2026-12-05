@@ -28,7 +28,8 @@ class PackingCustomerPaymentListenerTest {
         InstallmentBook book = mock(InstallmentBook.class);
         when(book.ofOrder(order)).thenReturn(List.of(ready, later));
         List<Object> published = new ArrayList<>();
-        var listener = new PackingCustomerPaymentListener(book, published::add);
+        var listener = new PackingCustomerPaymentListener(book, published::add,
+                mock(com.stockflow.payment.internal.repository.HandoverGrantRepository.class));
         var event = new PaymentDueAtPacking(UUID.randomUUID(), order, "SO-TEST", UUID.randomUUID(), "SHIP-TEST",
                 UUID.randomUUID(), null, BigDecimal.TEN, "VND", Instant.parse("2026-12-05T03:00:00Z"), batch);
         listener.on(event);
@@ -52,11 +53,34 @@ class PackingCustomerPaymentListenerTest {
         InstallmentBook book = mock(InstallmentBook.class);
         when(book.ofOrder(order)).thenReturn(List.of(whole, batched));
         List<Object> published = new ArrayList<>();
-        var listener = new PackingCustomerPaymentListener(book, published::add);
+        var listener = new PackingCustomerPaymentListener(book, published::add,
+                mock(com.stockflow.payment.internal.repository.HandoverGrantRepository.class));
         listener.on(new PaymentDueAtPacking(UUID.randomUUID(), order, "SO-TEST", UUID.randomUUID(), "SHIP-TEST",
                 UUID.randomUUID(), null, BigDecimal.TEN, "VND", Instant.parse("2026-12-05T03:00:00Z"), null));
         assertThat(published).singleElement()
                 .extracting(e -> ((InstallmentReminderDue) e).installmentId()).isEqualTo(whole.id());
+    }
+
+    @Test
+    void aGrantedBatchWordsOnlyItsOwnInstallmentsAsDeliverableBeforePayment() {
+        UUID order = UUID.randomUUID();
+        UUID customer = UUID.randomUUID();
+        UUID batch = UUID.randomUUID();
+        Installment own = before(order, customer, batch, 1);
+        Installment wholeOrder = before(order, customer, null, 2);
+        InstallmentBook book = mock(InstallmentBook.class);
+        when(book.ofOrder(order)).thenReturn(List.of(own, wholeOrder));
+        var grants = mock(com.stockflow.payment.internal.repository.HandoverGrantRepository.class);
+        when(grants.liveBatches(order)).thenReturn(java.util.Set.of(batch));
+        List<Object> published = new ArrayList<>();
+        new PackingCustomerPaymentListener(book, published::add, grants).on(new PaymentDueAtPacking(UUID.randomUUID(),
+                order, "SO-TEST", UUID.randomUUID(), "SHIP-TEST", UUID.randomUUID(), null, BigDecimal.TEN, "VND",
+                Instant.parse("2026-12-05T03:00:00Z"), batch));
+        assertThat(published).hasSize(2);
+        var byId = published.stream().map(e -> (InstallmentReminderDue) e)
+                .collect(java.util.stream.Collectors.toMap(InstallmentReminderDue::installmentId, e -> e));
+        assertThat(byId.get(own.id()).handoverGranted()).isTrue();
+        assertThat(byId.get(wholeOrder.id()).handoverGranted()).isFalse();
     }
 
     private static Installment before(UUID order, UUID customer, UUID batch, int seq) {

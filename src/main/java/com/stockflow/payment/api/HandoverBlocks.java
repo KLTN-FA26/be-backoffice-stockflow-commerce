@@ -22,15 +22,33 @@ public interface HandoverBlocks {
      * Each of {@code deliveryBatchIds} with what holds it back; {@code amountDue} is exactly
      * {@link PaymentService#dueBeforeHandover} of the batch. Every batch asked is a key, with zero due and no installment
      * when nothing holds it. Empty for an order without installments - one not paid by contract.
+     * With a live batch grant the amount leaves out the batch's own before-delivery money, which stays in the list.
      */
     Map<UUID, HandoverBlock> ofOrder(UUID orderId, Collection<UUID> deliveryBatchIds);
 
     /**
-     * @param amountDue    what must be paid before the batch's goods leave; zero when nothing
-     * @param installments the installments it is owed on, by seq
+     * @param amountDue        what must be paid before the batch's goods leave; zero when nothing. Under a live
+     *                         handover grant, without the batch's own installments before delivery (what the grant
+     *                         lifts); one on signing or one tied to no batch still counts
+     * @param installments     the unpaid installments behind the block, by seq - still listed under a grant: a grant
+     *                         changes permission to leave, never the debt
+     * @param handoverGrantId  the live handover grant of the batch; null when none
+     * @param grantable        everything holding the batch back is its own money before delivery, so a grant would let
+     *                         it leave: the only case Sales are offered "Cho giao trước" (and the only one the grant
+     *                         itself accepts)
      */
     record HandoverBlock(UUID deliveryBatchId, BigDecimal amountDue, String currency,
-                         List<BlockingInstallment> installments) {
+                         List<BlockingInstallment> installments, UUID handoverGrantId, boolean grantable) {
+
+        /** A batch no grant opened, and that a grant could not open. */
+        public HandoverBlock(UUID deliveryBatchId, BigDecimal amountDue, String currency,
+                             List<BlockingInstallment> installments) {
+            this(deliveryBatchId, amountDue, currency, installments, null, false);
+        }
+
+        public boolean handoverGranted() {
+            return handoverGrantId != null;
+        }
     }
 
     /**

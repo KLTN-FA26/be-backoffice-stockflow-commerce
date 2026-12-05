@@ -101,13 +101,13 @@ class ReceivablesReportController {
                 line.currency(), line.receivable(), line.notYetDue(), line.overdue1To30(), line.overdue31To60(),
                 line.overdue61To90(), line.overdueOver90(), line.overdue(), line.committedNotReached(),
                 line.exposure(), line.signingOverdue(), line.creditLimit(), line.creditTermDays(), line.available(),
-                line.oldestDueDate(), line.openItems());
+                line.oldestDueDate(), line.openItems(), line.signingUnpaid(), line.totalOwed(), line.creditUsed(), line.overdueForCreditCheck());
     }
 
     private static ReceivablesReportResponse.Totals toTotals(ReceivableTotals totals) {
         return new ReceivablesReportResponse.Totals(totals.currency(), totals.customers(), totals.receivable(),
                 totals.notYetDue(), totals.overdue1To30(), totals.overdue31To60(), totals.overdue61To90(),
                 totals.overdueOver90(), totals.overdue(), totals.committedNotReached(), totals.exposure(),
-                totals.signingOverdue());
+                totals.signingOverdue(), totals.signingUnpaid(), totals.totalOwed(), totals.overdueForCreditCheck());
     }
 }

@@ -33,8 +33,19 @@ import java.util.UUID;
 public record CustomerReceivable(UUID customerId, String currency, BigDecimal receivable, BigDecimal notYetDue,
                                  BigDecimal overdue1To30, BigDecimal overdue31To60, BigDecimal overdue61To90,
                                  BigDecimal overdueOver90, BigDecimal committedNotReached, BigDecimal signingOverdue,
-                                 LocalDate oldestDueDate, int openItems) {
+                                 LocalDate oldestDueDate, int openItems, BigDecimal signingUnpaid) {
 
+    public CustomerReceivable(UUID customerId, String currency, BigDecimal receivable, BigDecimal notYetDue,
+            BigDecimal overdue1To30, BigDecimal overdue31To60, BigDecimal overdue61To90, BigDecimal overdueOver90,
+            BigDecimal committedNotReached, BigDecimal signingOverdue, LocalDate oldestDueDate, int openItems) {
+        this(customerId, currency, receivable, notYetDue, overdue1To30, overdue31To60, overdue61To90, overdueOver90,
+                committedNotReached, signingOverdue, oldestDueDate, openItems, signingOverdue);
+    }
+
+    /** Receivable plus every unpaid signing installment, including those not yet overdue. */
+    public BigDecimal totalOwed() { return receivable.add(signingUnpaid); }
+
+    public BigDecimal overdueForCreditCheck() { return overdue().add(signingOverdue); }
     /** Everything receivable that is overdue, whatever its age (15 §4.3: {@code signingOverdue} is not in it). */
     public BigDecimal overdue() {
         return overdue1To30.add(overdue31To60).add(overdue61To90).add(overdueOver90);

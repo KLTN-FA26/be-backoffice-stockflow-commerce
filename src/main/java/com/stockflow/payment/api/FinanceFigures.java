@@ -30,6 +30,9 @@ public interface FinanceFigures {
     /** How many days ahead "due soon" looks (the mock's "Đến hạn 7 ngày tới"). */
     int DUE_SOON_DAYS = 7;
 
+    /** How many days ahead "expected to collect" looks (owner decision 2026-12-05, option A: "Dự kiến thu 30 ngày"). */
+    int EXPECTED_DAYS = 30;
+
     /**
      * The sets of open installments (and fee items) a figure is made of. "Open" is not PAID and not CANCELLED with
      * something still owed (amount less paid less reduced).
@@ -55,7 +58,19 @@ public interface FinanceFigures {
         /** Receivable, 61 to 90 days past its due day. */
         OVERDUE_61_90,
         /** Receivable, more than 90 days past its due day. */
-        OVERDUE_OVER_90
+        OVERDUE_OVER_90,
+        /**
+         * "Dự kiến thu 30 ngày" (owner decision 2026-12-05, option A): {@link #DUE_SOON}'s condition over
+         * {@link #EXPECTED_DAYS} days instead of {@link #DUE_SOON_DAYS} - due from today to 30 days ahead, plus the
+         * installments before delivery whose milestone came. Every row of DUE_SOON is one of these.
+         */
+        DUE_30,
+        /**
+         * "x đến hạn (y quá hạn)" (owner decision 2026-12-05, option A): {@link #OVERDUE} or {@link #DUE_SOON}, one row
+         * once. Its count is x; {@code OVERDUE}'s count is y, which never exceeds x because every OVERDUE row is one of
+         * these.
+         */
+        DUE_OR_OVERDUE
     }
 
     /**
@@ -137,6 +152,14 @@ public interface FinanceFigures {
      * absent.
      */
     List<DayTotal> receivedByDay(LocalDate from, LocalDate to, UUID customerIdOrNull);
+
+    /**
+     * What became owed in the period, the flow into {@link InstallmentSet#OPEN}: every installment and fee item (VND)
+     * created on an Asia/Ho_Chi_Minh day from {@code from} to {@code to}, both inclusive, at its full amount, whatever
+     * became of it since - paid, reduced or cancelled money still was owed. An installment is created when its contract
+     * is signed, a fee item when it is charged. The denominator of DSO (owner decision 2026-12-05, option A).
+     */
+    MoneyCount raised(LocalDate from, LocalDate to);
 
     /** Where these contracts' money stands as of {@code today}; a contract without installments is absent. */
     List<ContractStanding> contracts(Collection<UUID> contractIds, LocalDate today);

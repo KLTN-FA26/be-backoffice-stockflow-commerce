@@ -67,7 +67,7 @@ final class PaymentWebMapper {
                                 r.receiptId(), r.reference(), r.receivedOn(), r.amount(), r.status().name(),
                                 r.recordedAt())).toList(), i.daysOverdue(today), i.deliveryBatchId(),
                 batch == null ? null : batch.deliveredAt(),
-                i.deliveryBatchId() == null ? null : batch != null && batch.closed(), null);
+                i.deliveryBatchId() == null ? null : batch != null && batch.closed(), null, null);
     }
 
     static OrderInstallmentsResponse toResponse(

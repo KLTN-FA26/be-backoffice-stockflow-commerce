@@ -74,6 +74,8 @@ class FullTruckloadOnCreditIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
+    @Autowired com.stockflow.payment.internal.service.HandoverGrantService grants;
+    @Autowired com.stockflow.payment.internal.domain.InstallmentBook installments;
 
     private ConfirmedOrders confirmedOrders;
     private UUID customer;
@@ -182,5 +184,36 @@ class FullTruckloadOnCreditIntegrationTest {
         confirmedOrders.pay(customer, signed.seq(2), new BigDecimal("7000000"));
         assertThat(payments.installmentStanding(signed.orderId()).dueBeforeHandover()).isZero();
         assertThat(handOver(reload(signed.orderId())).status()).isEqualTo(OrderStatus.SHIPPED);
+    }
+
+    /**
+     * A grant lifts the batch's own installment before delivery (tied to batch 1): money before delivery of the whole
+     * order, or on signing, is never lifted by one (HandoverBlocksServiceTest, AccountingEvidenceIntegrationTest).
+     */
+    @Test
+    void salesGrantLetsAnUnpaidBatchActuallyLeaveAndCannotBeRevokedAfterwards() {
+        var signed = signed(2, new SalesContracts.Installment("Before delivery", "BEFORE_DELIVERY", null,
+                new BigDecimal("100"), null, 1));
+        packed(signed.orderId());
+        UUID batch = jdbc.queryForObject("""
+                SELECT delivery_batch_id FROM ordering.delivery_batch_release WHERE order_id = ?
+                """, UUID.class, signed.orderId());
+        var sales = new com.stockflow.common.security.CurrentUser(staff, "sales",
+                java.util.Set.of(com.stockflow.common.security.Role.SALES_STAFF), java.util.Set.of(
+                com.stockflow.common.security.PermissionCode.of("sales-contracts",
+                        com.stockflow.common.security.Action.UPDATE)), DataScope.ALL, java.util.Set.of());
+        var before = installments.find(signed.seq(1)).orElseThrow();
+        assertThat(catchThrowable(() -> handOver(reload(signed.orderId()))))
+                .isInstanceOf(BusinessException.class);
+        grants.grant(signed.orderId(), batch, "Customer promised payment tomorrow", sales);
+        assertThat(handOver(reload(signed.orderId())).status()).isEqualTo(OrderStatus.SHIPPED);
+        var after = installments.find(signed.seq(1)).orElseThrow();
+        assertThat(after.outstanding()).isEqualByComparingTo(before.outstanding());
+        assertThat(after.paidAmount()).isZero();
+        assertThat(after.dueDate()).isEqualTo(before.dueDate());
+        assertThat(after.status()).isEqualTo(before.status());
+        var refused = catchThrowable(() -> grants.revoke(signed.orderId(), batch, sales));
+        assertThat(refused).isInstanceOf(BusinessException.class);
+        assertThat(((BusinessException) refused).errorCode()).isEqualTo(ErrorCode.HANDOVER_GRANT_CONFLICT);
     }
 }

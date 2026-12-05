@@ -38,7 +38,8 @@ class MyInstallmentsSortTest {
     private final CustomerService customers = mock(CustomerService.class);
     private final InstallmentController controller = new InstallmentController(installments, customers,
             mock(CustomerSearch.class), mock(SalesReach.class), mock(BatchDeliveries.class),
-            mock(com.stockflow.payment.internal.service.RefundService.class));
+            mock(com.stockflow.payment.internal.service.RefundService.class),
+            mock(com.stockflow.payment.internal.service.HandoverGrantService.class));
     private final CurrentUser customer = new CurrentUser(UUID.randomUUID(), "customer", Set.of(Role.CUSTOMER),
             Set.of(), DataScope.OWN, Set.of(), Set.of());
 
