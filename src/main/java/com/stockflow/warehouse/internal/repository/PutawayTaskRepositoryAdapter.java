@@ -1,5 +1,6 @@
 package com.stockflow.warehouse.internal.repository;
 
+import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.warehouse.internal.domain.PutawayStatus;
 import com.stockflow.warehouse.internal.domain.PutawayTask;
 import com.stockflow.warehouse.internal.domain.PutawayTaskRepository;
@@ -79,6 +80,18 @@ class PutawayTaskRepositoryAdapter implements PutawayTaskRepository {
     @Override
     public List<PutawayTask> findByReceipt(UUID goodsReceiptId) {
         return jpa.findByGoodsReceiptIdOrderByIdAsc(goodsReceiptId).stream()
+                .map(PutawayTaskRepositoryAdapter::toDomain).toList();
+    }
+
+    @Override
+    public List<PutawayTask> findByReceiptUpdatedFirst(UUID goodsReceiptId) {
+        return jpa.findByGoodsReceiptId(goodsReceiptId, SortWhitelist.updatedFirst()).stream()
+                .map(PutawayTaskRepositoryAdapter::toDomain).toList();
+    }
+
+    @Override
+    public List<PutawayTask> findOpenUpdatedFirst() {
+        return jpa.findByStatusIn(OPEN, SortWhitelist.updatedFirst()).stream()
                 .map(PutawayTaskRepositoryAdapter::toDomain).toList();
     }
 

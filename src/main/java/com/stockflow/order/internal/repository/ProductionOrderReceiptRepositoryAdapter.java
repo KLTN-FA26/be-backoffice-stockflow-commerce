@@ -17,9 +17,11 @@ import java.util.UUID;
 class ProductionOrderReceiptRepositoryAdapter implements ProductionOrderReceiptRepository {
 
     private final EntityManager entityManager;
+    private final ProductionOrderTouch touch;
 
-    ProductionOrderReceiptRepositoryAdapter(EntityManager entityManager) {
+    ProductionOrderReceiptRepositoryAdapter(EntityManager entityManager, ProductionOrderTouch touch) {
         this.entityManager = entityManager;
+        this.touch = touch;
     }
 
     @Override
@@ -46,6 +48,8 @@ class ProductionOrderReceiptRepositoryAdapter implements ProductionOrderReceiptR
                 .setParameter("number", receiptNumber)
                 .setParameter("at", at)
                 .executeUpdate();
+        // A draft receipt against the order is news about it: the warehouse list and this one move together.
+        touch.touch(productionOrderId);
     }
 
     @Override
@@ -66,6 +70,7 @@ class ProductionOrderReceiptRepositoryAdapter implements ProductionOrderReceiptR
             throw new IllegalStateException("Receipt %s of production order %s is not a registered draft"
                     .formatted(receiptId, productionOrderId));
         }
+        touch.touch(productionOrderId);
     }
 
     @Override

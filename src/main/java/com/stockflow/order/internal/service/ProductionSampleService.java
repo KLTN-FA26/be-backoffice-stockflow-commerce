@@ -349,7 +349,8 @@ public class ProductionSampleService {
 
     /**
      * The coordinator's queue of print sample work (D137): production orders with a round to open, waiting for the
-     * customer, or with SKUs sent back, by their batch's need date. A warehouse-bound caller sees those received at
+     * customer, or with SKUs sent back, the one touched last first (SORT-COL-0303).
+     * The row's need-by date is shown, not ordered by. A warehouse-bound caller sees those received at
      * their warehouses, as on the production-order list.
      *
      * @param state null for all three

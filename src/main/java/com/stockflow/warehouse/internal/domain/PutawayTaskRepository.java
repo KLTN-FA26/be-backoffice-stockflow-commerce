@@ -28,6 +28,12 @@ public interface PutawayTaskRepository extends AggregateRepository<PutawayTask, 
     /** PENDING and IN_PROGRESS, oldest first. */
     List<PutawayTask> findOpen();
 
+    /** {@link #findByReceipt}, the task changed last first (SORT-COL-0303). */
+    List<PutawayTask> findByReceiptUpdatedFirst(UUID goodsReceiptId);
+
+    /** {@link #findOpen}, the task changed last first (SORT-COL-0303). */
+    List<PutawayTask> findOpenUpdatedFirst();
+
     /** Units of DONE tasks, summed per receipt line; a line with none is absent. */
     Map<UUID, Integer> doneQuantityByReceiptLine(UUID goodsReceiptId);
 }

@@ -170,7 +170,7 @@ class ProductionScheduleController {
                     + "until the hold is resolved. total - awaitingShippingWarehouse - onHold can be drawn up now")
             int onHold,
             boolean truncated,
-            @Schema(description = "The first limit of them, most urgent window first - the rows of GET "
+            @Schema(description = "The first limit of them, the one changed last first - the rows of GET "
                     + "/production-schedule's shortBatches")
             List<ShortBatchResponse> items) {
     }
@@ -189,7 +189,7 @@ class ProductionScheduleController {
 
     @GetMapping("/short-batches")
     @Operation(summary = "Flow audit L5, the coordinator's work row: the delivery batches still short with no production "
-            + "order covering them - the schedule's shortBatches, most urgent window first - counted (total, of which "
+            + "order covering them - the schedule's shortBatches, the order changed last first - counted (total, of which "
             + "awaitingShippingWarehouse wait for Sales to choose the warehouse) and the first limit of them (default "
             + "20, at most 200). A warehouse-bound caller counts only their warehouses, as on the schedule")
     @RequiresPermission(resource = OrderResources.PRODUCTION_SCHEDULE, action = Action.READ, scope = DataScope.ALL)
@@ -202,7 +202,7 @@ class ProductionScheduleController {
     }
 
     @GetMapping
-    @Operation(summary = "Open production orders by need-by day, and delivery batches still short with no production "
+    @Operation(summary = "Open production orders, and delivery batches still short with no production "
             + "order covering them; filters: producer, warehouse, a range of days (need-by day / window start), only "
             + "what carries an open delay alert; each list holds at most limit rows (default 100, at most 200), truncated "
             + "says one was cut. The producer of each production order, and the producer filter, want "
