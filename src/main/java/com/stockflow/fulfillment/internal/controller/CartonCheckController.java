@@ -82,16 +82,19 @@ class CartonCheckController {
      * The orders at the check station, the task touched last first (08 §4.1 step 1; SORT-FIFO-0303, SORT-COL-0303).
      * {@code status}: none or {@code QUEUED} the checks still to do (pending, in progress), {@code ALL} every check -
      * finished ones too - or one of {@code PENDING}, {@code IN_PROGRESS}, {@code COMPLETED}, {@code CANCELLED}.
+     * {@code search}: a part of the task number, the order number, or the LPN or label code of one of the check's
+     * cartons, in any case; with the status and the warehouse, not instead of them.
      */
     @GetMapping("/packing-queue")
     @RequiresPermission(resource = FulfillmentResources.PACKAGES, action = Action.READ)
     public ApiResponse<PageResponse<CartonCheckQueueRowResponse>> queue(@AuthenticatedUser CurrentUser actor,
             @RequestParam(required = false) UUID warehouseId,
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) String search,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(checks.queue(warehouseId, status, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size,
-                actor).map(mapper::toResponse));
+        return ApiResponse.ok(checks.queue(warehouseId, status, search, page,
+                size == null ? Pages.DEFAULT_PAGE_SIZE : size, actor).map(mapper::toResponse));
     }
 
     /**

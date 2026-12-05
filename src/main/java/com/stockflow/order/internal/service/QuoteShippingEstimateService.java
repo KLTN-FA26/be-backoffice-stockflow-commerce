@@ -608,7 +608,7 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots, Quo
      * appends a SENT DISTANCE row copying it, with the fee sent and each line's surcharge (HOP-DONG-API §1.8). No age
      * limit (O-12). A BUDGET row matched gives its lines as this service reads them - the vehicle budget's figures in
      * its JSON are not copied - and its fee by distance, or nothing when it was estimated before that fee
-     * (V20270319000200).</p>
+     * (V20270323000200).</p>
      */
     @Override
     @Transactional

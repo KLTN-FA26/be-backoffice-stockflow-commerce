@@ -6,7 +6,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.util.UUID;
 
 /**
- * A quote's shipping estimates as the vehicle budget wrote them until 2026-12-05 (V20270204000220 - V20270319000100):
+ * A quote's shipping estimates as the vehicle budget wrote them until 2026-12-05 (V20270204000220 - V20270323000100):
  * every estimate row of the quote rewritten as a BUDGET row of the same offer - the route, the contingency, the budget
  * and each line's budget per carton in its JSON - and no DISTANCE row left. For the tests of a quote estimated, waiting
  * or sent before the vehicle budget went (owner rule: never block the quote flow).

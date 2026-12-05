@@ -2,7 +2,7 @@
 -- Adversarial checks of the freight settings (V20270204000100, V20270204000110; HOP-DONG-API §2.1).
 -- (The per-carton budget of an order line, V20270204000120, went with the trip budget: V20270206000130. The
 -- overrun threshold went with the over-budget approval, V20270206000130. The contingency of the vehicle budget and its
--- change log went with the vehicle budget: V20270319000100.)
+-- change log went with the vehicle budget: V20270323000100.)
 --   - the consolidation switch holds exactly one row, id 1, seeded off (VC-13);
 --   - a change log row records a real change with a note that is absent or not blank, and is never updated nor deleted;
 -- Each rule is attacked by the statement that breaks only it (expect_fail_by names the rule). Needs the demo seed's
@@ -54,7 +54,7 @@ $$;
 SELECT pg_temp.expect_true('F0 the demo seed has the editor to change with',
     EXISTS (SELECT 1 FROM identity.app_user WHERE id = md5('demo:user:editor')::uuid));
 
-\echo '--- the vehicle budget parameters are gone (V20270319000100, owner decision 2026-12-05)'
+\echo '--- the vehicle budget parameters are gone (V20270323000100, owner decision 2026-12-05)'
 SELECT pg_temp.expect_true('S1 no contingency table and no change log of it', NOT EXISTS (
     SELECT 1 FROM information_schema.tables WHERE table_schema = 'ordering'
        AND table_name IN ('freight_budget_setting', 'freight_budget_setting_change')));

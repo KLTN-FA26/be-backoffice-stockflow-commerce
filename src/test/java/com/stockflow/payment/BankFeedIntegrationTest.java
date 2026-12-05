@@ -229,6 +229,10 @@ class BankFeedIntegrationTest {
                 .header("X-SePay-Signature", sign(now, body)).header("X-SePay-Timestamp", String.valueOf(now)));
     }
 
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder http(String url) {
+        return org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(url);
+    }
+
     private ResultActions asAccountant(org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder
                                                request) throws Exception {
         return mvc.perform(request.header("Authorization", TestTokens.bearer(decoder, accountant, Role.ACCOUNTANT)));
@@ -305,12 +309,51 @@ class BankFeedIntegrationTest {
     }
 
     @Test
-    @DisplayName("money going out is answered success and not kept")
-    void outgoingIsNotKept() throws Exception {
+    @DisplayName("owner decision 2026-12-05: a transfer's detail carries what SePay sent and its bank; the receipt "
+            + "recorded from it names the transfer, on its detail and in the list")
+    void detailAndReceiptCarrySepayData() throws Exception {
+        Signed signed = signed();
+        String ref = reference();
+        long sepayId = SEPAY_IDS.incrementAndGet();
+        webhook(body(sepayId, ACCOUNT, 660_000, signed.contractNumber() + " DOT1", ref)).andExpect(status().isOk());
+        Map<String, Object> row = transactionOf(ref);
+
+        asAccountant(http("/api/v1/bank-transactions/" + row.get("id"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.gateway").value("Vietcombank"))
+                .andExpect(jsonPath("$.data.raw").value(org.hamcrest.Matchers.containsString("\"referenceCode\"")))
+                .andExpect(jsonPath("$.data.raw").value(org.hamcrest.Matchers.containsString(ref)));
+
+        asAccountant(http("/api/v1/payment-receipts/" + row.get("receipt_id"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.bankTransaction.id").value(row.get("id").toString()))
+                .andExpect(jsonPath("$.data.bankTransaction.providerTransactionId").value(String.valueOf(sepayId)))
+                .andExpect(jsonPath("$.data.bankTransaction.bankReference").value(ref))
+                .andExpect(jsonPath("$.data.bankTransaction.gateway").value("Vietcombank"));
+        asAccountant(http("/api/v1/payment-receipts").param("customerId", customerId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].bankTransaction.bankReference").value(ref));
+    }
+
+    @Test
+    @DisplayName("bank ledger (owner decision 2026-12-05): money going out is kept as OUT, matches no refund so it waits "
+            + "for one, never enters the incoming queue and never becomes a receipt")
+    void outgoingIsKeptForTheLedgerNotForTheQueue() throws Exception {
         String ref = reference();
         webhook(body(SEPAY_IDS.incrementAndGet(), ACCOUNT, 50_000, "phi dich vu", ref).replace("\"in\"", "\"out\""))
                 .andExpect(status().isOk()).andExpect(content().json("{\"success\":true}", true));
-        assertThat(transactionsOf(ref)).isZero();
+
+        Map<String, Object> row = transactionOf(ref);
+        assertThat(row.get("direction")).isEqualTo("OUT");
+        assertThat(row.get("status")).isEqualTo("NEEDS_REVIEW");
+        assertThat(row.get("review_reason")).isEqualTo("NO_REFUND_MATCHED");
+        assertThat(row.get("receipt_id")).as("no receipt: it is no customer's payment").isNull();
+        assertThat(row.get("installment_id")).isNull();
+
+        String queue = asAccountant(http("/api/v1/bank-transactions").param("status", "NEEDS_REVIEW")
+                .param("size", "200")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat((List<String>) com.jayway.jsonpath.JsonPath.read(queue, "$.data.items[*].id"))
+                .doesNotContain(row.get("id").toString());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.payment_receipt WHERE reference = ?",
+                Long.class, ref)).isZero();
     }
 
     @Test

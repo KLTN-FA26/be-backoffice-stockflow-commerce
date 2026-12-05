@@ -50,7 +50,7 @@ class ReceivablesReportController {
     private static final String SEARCH = "R5-11: only the customers whose name or tax code contains this, case and "
             + "Vietnamese accents aside; 400 VALIDATION_FAILED when it matches more than 1,000 customers";
     private static final String SORT = "overdue (default, most first: overdue plus signingOverdue, what the credit "
-            + "check counts), receivable, customerName or oldestDueDate, with ,asc or ,desc";
+            + "check counts), receivable, exposure, customerName or oldestDueDate, with ,asc or ,desc";
     private static final String AS_OF_TODAY = "Figures of today (Asia/Ho_Chi_Minh): what each installment still owes "
             + "now, aged against today. No other day can be asked for - the system keeps no ledger of payments (15 §0). ";
 

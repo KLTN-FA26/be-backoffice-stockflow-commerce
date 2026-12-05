@@ -884,6 +884,13 @@ public enum ErrorCode {
     BANK_TRANSACTION_NOT_OPEN("This bank transfer was already dealt with", 409),
     /** Part C, 15 BR-05: the installments a transfer is assigned to are paid no more than the transfer brought. */
     BANK_TRANSACTION_OVER_ASSIGNED("The installments are assigned more than this transfer brought", 409),
+    /**
+     * Bank ledger (owner decision 2026-12-05): money going out is matched to refunds by the system, never assigned to
+     * installments.
+     */
+    BANK_TRANSACTION_OUTGOING("Money going out is not assigned to installments", 409),
+    /** Bank ledger: no company account is configured, so there is no account to hold an opening balance for. */
+    BANK_LEDGER_ACCOUNT_NOT_CONFIGURED("The company bank account is not configured", 409),
     /** 4B-9, 15 BR-14: a refund recorded is never more than what the order still has to refund. */
     REFUND_EXCEEDS_REFUNDABLE("This refund is more than the order still has to refund", 409),
     /** 4B-9: no refund record with that id. */
