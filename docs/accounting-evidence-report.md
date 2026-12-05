@@ -31,7 +31,7 @@ has one computation. What this branch had that duplicated them is gone:
     nothing was raised or when the period does not end today (OPEN is today's; BR-20). Overview field
     `dso { days, raised, periodDays }`.
   - "Đến hạn 7 ngày" stays Tú's `DUE_SOON` (today .. today+7); "Còn phải thu" stays Tú's `OPEN`.
-- **Sales Manager reads the finance overview:** `V20270322000100` grants `reporting-finance:VIEW_PAGE` and `READ` to
+- **Sales Manager reads the finance overview:** `V20270325000400` grants `reporting-finance:VIEW_PAGE` and `READ` to
   `SALES_MANAGER` and advances its `app_role.version` in the same statement. This widens Tú's screen to the Sales
   Manager by owner decision. The bank ledger (`payment-bank-ledger`) stays the Accountant's and the System Admin's.
 
@@ -84,7 +84,7 @@ The reported arithmetic is `113,689,450 - (90,162,450 + 22,518,000) = 1,009,000`
 
 ## Evidence metadata correction
 
-Previously both automatic and manual application called `BankTransaction.applied` without recording the successful customer/installment. APPLIED rows could retain null or stale review hints, which would make `customer_id = me` omit real customer payments. Successful application now records these evidence links; migration `V20270318005200` repairs existing APPLIED rows from their receipt customer and receipt lines (one installment only when unambiguous). Amounts, receipts, installments and order states are untouched.
+Previously both automatic and manual application called `BankTransaction.applied` without recording the successful customer/installment. APPLIED rows could retain null or stale review hints, which would make `customer_id = me` omit real customer payments. Successful application now records these evidence links; migration `V20270325000200` repairs existing APPLIED rows from their receipt customer and receipt lines (one installment only when unambiguous). Amounts, receipts, installments and order states are untouched.
 
 Money going out (develop's `V20270318004200`) is APPLIED to a refund record with `receipt_id` NULL. The migration and every read here guard on it (`direction = 'IN' AND receipt_id IS NOT NULL`), so a refund paid back is never given a receipt, an installment or a place in a customer's own transfers. `BankMatchedEvidenceMigrationUpgradeTest` writes such a row and checks the migration leaves it alone; `BankLedgerIntegrationTest.refundMatchedOutgoingIsNoReceiptEvidence` checks the detail, the summary and K10 over HTTP.
 
@@ -92,7 +92,7 @@ Receipt to transfer has one computation, develop's `bank_transaction.receipt_id`
 
 ## Changed files and validation (first round, before Option A)
 
-Main changes are in payment controllers/response records, `BankEvidenceService` and its two payment-only queries, `HandoverGrantService`/repository/domain/controller, installment gate/schedule services, `ReceivablesAdapter`, `CustomerReceivable`, reporting rows/totals/response mapping, and the order implementation of the existing payment named interface. EN/VI bundles include the new conflict error and corrected packing wording. Two new migrations are above the previous newest `V20270317000200`. Adversarial SQL is `tools/db/qa/99_payment_handover_grant.sql`.
+Main changes are in payment controllers/response records, `BankEvidenceService` and its two payment-only queries, `HandoverGrantService`/repository/domain/controller, installment gate/schedule services, `ReceivablesAdapter`, `CustomerReceivable`, reporting rows/totals/response mapping, and the order implementation of the existing payment named interface. EN/VI bundles include the new conflict error and corrected packing wording. The migrations of this branch were renumbered on 2026-12-05 to `V20270325000100`..`V20270325000400` (see the Option A round). Adversarial SQL is `tools/db/qa/99_payment_handover_grant.sql`.
 
 Tests added/updated: `AccountingEvidenceIntegrationTest`, `BankMatchedEvidenceMigrationUpgradeTest`, `BankFeedIntegrationTest`, `FullTruckloadOnCreditIntegrationTest`, `OrderEventListenersTest`, `HandoverBlocksServiceTest`, `HandoverGrantServiceTest`, `BankEvidenceServiceTest`, `BankEvidenceControllerTest`, `HandoverGrantTest`, `BankTransactionTest`, `AccountingReceivableTest`, and the permission matrix's own-data endpoint catalogue.
 
@@ -140,8 +140,8 @@ No frontend work, financial formula changes, status/hold bypasses, or full-suite
 - `src/main/java/com/stockflow/reporting/internal/domain/ReceivableLine.java`
 - `src/main/java/com/stockflow/reporting/internal/domain/ReceivableTotals.java`
 - `src/main/java/com/stockflow/reporting/internal/service/ReceivablesReportService.java`
-- `src/main/resources/db/migration/V20270318005100__payment_handover_grants.sql`
-- `src/main/resources/db/migration/V20270318005200__payment_bank_matched_evidence.sql`
+- `src/main/resources/db/migration/V20270325000100__payment_handover_grants.sql`
+- `src/main/resources/db/migration/V20270325000200__payment_bank_matched_evidence.sql`
 - `src/main/resources/i18n/messages.properties`
 - `src/main/resources/i18n/messages_vi.properties`
 - `src/test/java/com/stockflow/BankMatchedEvidenceMigrationUpgradeTest.java`
@@ -172,17 +172,23 @@ keeping this branch's additions on top (the direction filter and the evidence fi
   (`AccountingReportsIntegrationTest`, `AccountingReportServiceTest`, `AccountingLedgerTest`), `ReportingResources.ACCOUNTING`,
   `ReceivablesReportService.accountingAgeing`, `BankEvidence.Origin` and `BankEvidenceService.origins`,
   `GET /bank-transactions/{id}/raw`, `V20270318005400__identity_reporting_accounting_permissions.sql` and
-  `tools/db/qa/99_reporting_accounting_permissions.sql`. `V20270318005200` (unmerged) no longer creates
+  `tools/db/qa/99_reporting_accounting_permissions.sql`. `V20270325000200` (unmerged) no longer creates
   `payment.bank_receipt_origin`; it only fills the evidence fields, guarded `direction = 'IN' AND receipt_id IS NOT NULL`.
 - **Added:** `FinanceFigures.EXPECTED_DAYS`, `InstallmentSet.DUE_30` and `DUE_OR_OVERDUE`, `FinanceFigures.raised`;
   `FinanceReportService.dso`; the overview fields `dueNext30`, `dueOrOverdue`, `dso`;
-  `V20270322000100__identity_sales_manager_finance_overview.sql` (above `V20270321000200`, the newest migration on any
-  remote branch when it was written); `FinanceReportServiceDsoTest`; `FinanceReportIntegrationTest` cases for the added
+  `V20270325000400__identity_sales_manager_finance_overview.sql`; `FinanceReportServiceDsoTest`; `FinanceReportIntegrationTest` cases for the added
   figures, the null DSO of a past period and the Sales Manager's access; `PermissionMatrixTest` holders of
   `reporting-finance`; `BankLedgerIntegrationTest.refundMatchedOutgoingIsNoReceiptEvidence`.
 - **Fixed (K2):** (a) every read of receipt evidence joins only `receipt_id IS NOT NULL` rows going in, the migration
   included; (b) `GET /bank-transactions/summary` takes `direction` like the list, IN by default, so "tiền về" never adds
   a transfer going out.
+
+- **Migrations renumbered (merge order #649, #648, #647, #655, then #646 last):** Flyway runs without `outOfOrder`, so
+  every migration of this branch must be above the `V20270321*` / `V20270323*` / `V20270324*` ones merged before it, and
+  `V20270322000100` collided with #655. Old → new, descriptions kept: `V20270318005100` → `V20270325000100`
+  (handover grants), `V20270318005200` → `V20270325000200` (bank matched evidence), `V20270318005300` →
+  `V20270325000300` (grant batch of order), `V20270322000100` → `V20270325000400` (Sales Manager finance grant).
+  Nothing on `develop` or on any open BE branch uses `V20270325*`.
 
 Validation:
 
@@ -191,6 +197,7 @@ Validation:
   `*Bank*Test`, `*Receivabl*Test`, `*Installment*Test`, `FullTruckloadOnCreditIntegrationTest`,
   `OrderEventListenersTest`, `ModularityTest`, `ArchitectureTest`, `PermissionMatrixTest`, `MessageBundleTest`,
   `RepositorySqlQaTest`: **571 tests, 0 failures, 0 errors, 17 skipped** (Testcontainers ran; `BUILD SUCCESS`).
+- After the renumbering: `verify.py` passed (4,623 Java files); every `*MigrationUpgradeTest`, `PermissionMatrixTest`, `RepositorySqlQaTest` and `FinanceReportIntegrationTest`: 97 tests, 0 failures.
 - The full suite is left to CI.
 
 ## Handover grants: readable list and the lifted gate (follow-up)
@@ -240,7 +247,7 @@ Read-only additions, no amount changed.
 - **Whole-order handover.** `markShipped` and `installmentStanding().dueBeforeHandover()` know no batch, so no grant
   applies there (javadoc on `OrderServiceImpl.installmentsDue` and `HandoverGrantService`). The batch paths
   (`recordHandover` and the goods-left checks) honour it.
-- **Batch belongs to the order.** `V20270318005300` adds the trigger `tg_handover_grant_batch_of_order`, which raises
+- **Batch belongs to the order.** `V20270325000300` adds the trigger `tg_handover_grant_batch_of_order`, which raises
   `ck_handover_grant_batch_of_order`. A trigger is used rather than a composite FK because `ordering.delivery_batch` has
   no `order_id`: the order is reached through its contract. The QA SQL covers insert and update.
 - **Receivables count.** `ReceivableTotals.customers` counts every row, including a customer whose only debt is unpaid

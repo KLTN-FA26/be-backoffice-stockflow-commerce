@@ -364,7 +364,7 @@ class FinanceReportIntegrationTest {
         UUID manager = staff("WAREHOUSE_MANAGER");
         mvc.asRole(Role.SYSTEM_ADMIN, admin, get(overview).param("from", today.toString())
                 .param("to", today.toString())).andExpect(status().isOk());
-        // The Sales Manager reads it too (V20270322000100, owner decision 2026-12-05).
+        // The Sales Manager reads it too (V20270325000400, owner decision 2026-12-05).
         UUID salesManager = staff("SALES_MANAGER");
         mvc.asRole(Role.SALES_MANAGER, salesManager, get(overview).param("from", today.toString())
                 .param("to", today.toString())).andExpect(status().isOk());

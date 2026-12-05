@@ -1,4 +1,4 @@
--- Adversarial constraints for V20270318005100 and V20270318005300. Uses real demo references and rolls everything back.
+-- Adversarial constraints for V20270325000100 and V20270325000300. Uses real demo references and rolls everything back.
 \set ON_ERROR_STOP on
 BEGIN;
 DO $$
@@ -58,7 +58,7 @@ BEGIN
         GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
         ASSERT violated = 'uk_handover_grant_live_batch';
     END;
-    -- V20270318005300: the batch must be one of the order's own.
+    -- V20270325000300: the batch must be one of the order's own.
     BEGIN
         INSERT INTO payment.handover_grant(id, order_id, batch_id, reason, granted_by, granted_at)
         SELECT gen_random_uuid(), o2.id, b, 'batch of another order', u, now()

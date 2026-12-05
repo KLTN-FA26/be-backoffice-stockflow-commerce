@@ -478,7 +478,7 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("reporting-receivables:EXPORT", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             // The finance overview (V20270318004100) is the accountant's; the Sales Manager reads it too
-            // (V20270322000100, owner decision 2026-12-05, option A). Sales staff do not.
+            // (V20270325000400, owner decision 2026-12-05, option A). Sales staff do not.
             Map.entry("reporting-finance:VIEW_PAGE", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("reporting-finance:READ", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             // BE2-C (20 §4.7): the stock summary is read by the warehouse manager (their warehouses), the Sales Manager
@@ -1237,7 +1237,7 @@ class PermissionMatrixTest {
 
     /**
      * The finance overview and the lists behind it read with {@code reporting-finance:READ}, scope ALL: the accountant's,
-     * the administrator's and, by owner decision 2026-12-05 (V20270322000100), the Sales Manager's; never Sales staff's
+     * the administrator's and, by owner decision 2026-12-05 (V20270325000400), the Sales Manager's; never Sales staff's
      * or the warehouse's.
      */
     @Test
