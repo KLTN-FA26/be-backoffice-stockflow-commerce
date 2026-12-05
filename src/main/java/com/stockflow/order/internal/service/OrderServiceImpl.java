@@ -2024,7 +2024,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                         s.outcomeAt(), s.failureReason(),
                         s.quantities().entrySet().stream()
                                 .map(e -> new OrderSummary.ShipmentLine(e.getKey(), e.getValue())).toList(),
-                        s.carriage(), s.unitsClosedAt()))
+                        s.carriage(), s.unitsClosedAt(), s.deliveryBatchId()))
                 .toList();
         return new OrderSummary.Lifecycle(order.holdReason(), order.statusBeforeHold(), order.holdNote(),
                 order.packedAt(), order.shippedAt(), order.deliveredAt(), order.deliveryFailureReason(), order.completedAt(),

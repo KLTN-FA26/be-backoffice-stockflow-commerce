@@ -11,10 +11,11 @@ import java.util.UUID;
  * @param wholeOrderHandover handed over before loads existed (no manifest names it)
  * @param loadPlanId     the live load plan holding its parcels; absent when it is in none
  * @param loadPlanCode   that plan's code
+ * @param deliveryBatchId the delivery batch (Dợt) of the order whose goods it carries; null when unknown
  */
 public record ShipmentRowResponse(UUID shipmentId, String code, UUID orderId, String orderNumber, UUID taskId,
                                   UUID warehouseId, String status, int packageCount, UUID loadId, String loadCode, boolean partial,
                                   Instant readyAt, Instant handedOverAt, Instant outcomeAt, String failureReason,
                                   boolean wholeOrderHandover, long version,
-                                  UUID loadPlanId, String loadPlanCode) {
+                                  UUID loadPlanId, String loadPlanCode, UUID deliveryBatchId) {
 }
