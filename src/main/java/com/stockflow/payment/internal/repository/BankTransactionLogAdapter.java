@@ -21,7 +21,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * {@link BankTransactionLog} over {@code payment.bank_transaction}.
+ * {@link BankTransactionLog} over {@code payment.bank_transaction}, money in and money out.
  *
  * <p>A transfer is inserted with SQL and {@code ON CONFLICT DO NOTHING}: SePay sends one call again when it saw no
  * answer, and two webhooks pointed at one URL send it twice at once, so a repeat must be told apart by the unique
@@ -44,16 +44,19 @@ class BankTransactionLogAdapter implements BankTransactionLog {
         BankTransfer transfer = t.transfer();
         int inserted = entityManager.createNativeQuery("""
                 INSERT INTO payment.bank_transaction (id, provider, provider_transaction_id, source, dedupe_key,
-                    account_number, amount, content, bank_reference, payment_code, transaction_at, received_at, raw,
-                    status, version, created_at, created_by)
-                VALUES (:id, :provider, :providerId, :source, :dedupeKey, :account, :amount, :content, :reference,
-                    :code, :transactionAt, :receivedAt, CAST(:raw AS jsonb), 'RECEIVED', 0, :receivedAt, 'bank-feed')
+                    direction, balance_after, account_number, amount, content, bank_reference, payment_code,
+                    transaction_at, received_at, raw, status, version, created_at, created_by)
+                VALUES (:id, :provider, :providerId, :source, :dedupeKey, :direction,
+                    CAST(:balanceAfter AS numeric), :account, :amount, :content, :reference, :code, :transactionAt,
+                    :receivedAt, CAST(:raw AS jsonb), 'RECEIVED', 0, :receivedAt, 'bank-feed')
                 ON CONFLICT DO NOTHING""")
                 .setParameter("id", t.id())
                 .setParameter("provider", t.provider().name())
                 .setParameter("providerId", transfer.providerTransactionId())
                 .setParameter("source", t.source().name())
                 .setParameter("dedupeKey", transfer.dedupeKey())
+                .setParameter("direction", transfer.direction().name())
+                .setParameter("balanceAfter", transfer.balanceAfter())
                 .setParameter("account", transfer.accountNumber())
                 .setParameter("amount", transfer.amount())
                 .setParameter("content", transfer.content())
@@ -89,6 +92,17 @@ class BankTransactionLogAdapter implements BankTransactionLog {
         return transactions.findByReceiptId(receiptId).map(this::locked);
     }
 
+    @Override
+    public Optional<BankTransaction> lockByRefundRecord(UUID refundRecordId) {
+        return transactions.findByRefundRecordId(refundRecordId).map(this::locked);
+    }
+
+    @Override
+    public List<UUID> unmatchedOutgoing() {
+        return transactions.findByDirectionAndStatusOrderByReceivedAtAsc(BankTransfer.Direction.OUT.name(),
+                BankTransactionStatus.NEEDS_REVIEW).stream().map(BankTransactionJpaEntity::getId).toList();
+    }
+
     private BankTransaction locked(BankTransactionJpaEntity entity) {
         entityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE);
         return toDomain(entity);
@@ -99,8 +113,8 @@ class BankTransactionLogAdapter implements BankTransactionLog {
         BankTransactionJpaEntity entity = transactions.findById(t.id())
                 .orElseThrow(() -> new IllegalStateException("Bank transaction %s was never kept".formatted(t.id())));
         entity.decide(t.status(), t.reviewReason() == null ? null : t.reviewReason().name(), t.reviewNote(),
-                t.customerId(), t.installmentId(), t.receiptId(), t.decidedAt(), t.reviewedBy(), t.reviewedAt(),
-                t.ignoreReason());
+                t.customerId(), t.installmentId(), t.receiptId(), t.refundRecordId(), t.decidedAt(), t.reviewedBy(),
+                t.reviewedAt(), t.ignoreReason());
         return toDomain(transactions.saveAndFlush(entity));
     }
 
@@ -110,18 +124,52 @@ class BankTransactionLogAdapter implements BankTransactionLog {
     }
 
     @Override
+    public java.util.Map<UUID, ReceiptTransfer> transfersOfReceipts(Collection<UUID> receiptIds) {
+        java.util.Map<UUID, ReceiptTransfer> found = new java.util.HashMap<>();
+        if (receiptIds == null || receiptIds.isEmpty()) {
+            return found;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                SELECT receipt_id, id, provider_transaction_id, bank_reference, raw ->> 'gateway', transaction_at
+                  FROM payment.bank_transaction
+                 WHERE receipt_id IN (:receipts)""")
+                .setParameter("receipts", List.copyOf(receiptIds))
+                .getResultList();
+        for (Object[] row : rows) {
+            UUID receipt = (UUID) row[0];
+            String gateway = row[4] == null || ((String) row[4]).isBlank() ? null : (String) row[4];
+            found.put(receipt, new ReceiptTransfer(receipt, (UUID) row[1], (String) row[2], (String) row[3], gateway,
+                    instant(row[5])));
+        }
+        return found;
+    }
+
+    private static Instant instant(Object value) {
+        return switch (value) {
+            case Instant i -> i;
+            case java.sql.Timestamp t -> t.toInstant();
+            case java.time.OffsetDateTime o -> o.toInstant();
+            default -> throw new IllegalStateException("Not an instant: " + value);
+        };
+    }
+
+    @Override
     public List<UUID> stranded(Instant before) {
         return transactions.findByStatusAndReceivedAtBeforeOrderByReceivedAtAsc(BankTransactionStatus.RECEIVED, before)
                 .stream().map(BankTransactionJpaEntity::getId).toList();
     }
 
     @Override
-    public Page search(Collection<BankTransactionStatus> statuses, Instant from, Instant to,
-                       java.math.BigDecimal amount, int page, int size) {
+    public Page search(Collection<BankTransactionStatus> statuses, BankTransfer.Direction direction, Instant from,
+                       Instant to, java.math.BigDecimal amount, int page, int size) {
         Specification<BankTransactionJpaEntity> spec = (root, query, cb) -> {
             List<Predicate> all = new ArrayList<>();
             if (statuses != null && !statuses.isEmpty()) {
                 all.add(root.get("status").in(statuses));
+            }
+            if (direction != null) {
+                all.add(cb.equal(root.get("direction"), direction.name()));
             }
             if (from != null) {
                 all.add(cb.greaterThanOrEqualTo(root.get("transactionAt"), from));
@@ -158,11 +206,12 @@ class BankTransactionLogAdapter implements BankTransactionLog {
 
     private static BankTransaction toDomain(BankTransactionJpaEntity e) {
         BankTransfer transfer = new BankTransfer(e.getProviderTransactionId(), e.getAccountNumber(), e.getAmount(),
-                e.getContent(), e.getBankReference(), e.getPaymentCode(), e.getTransactionAt(), e.getRaw());
+                e.getContent(), e.getBankReference(), e.getPaymentCode(), e.getTransactionAt(), e.getRaw(),
+                BankTransfer.Direction.valueOf(e.getDirection()), e.getBalanceAfter());
         return new BankTransaction(e.getId(), BankTransaction.Provider.valueOf(e.getProvider()),
                 BankTransaction.Source.valueOf(e.getSource()), transfer, e.getReceivedAt(), e.getStatus(),
                 e.getReviewReason() == null ? null : BankTransaction.ReviewReason.valueOf(e.getReviewReason()),
-                e.getReviewNote(), e.getCustomerId(), e.getInstallmentId(), e.getReceiptId(), e.getDecidedAt(),
-                e.getReviewedBy(), e.getReviewedAt(), e.getIgnoreReason(), e.getVersion());
+                e.getReviewNote(), e.getCustomerId(), e.getInstallmentId(), e.getReceiptId(), e.getRefundRecordId(),
+                e.getDecidedAt(), e.getReviewedBy(), e.getReviewedAt(), e.getIgnoreReason(), e.getVersion());
     }
 }

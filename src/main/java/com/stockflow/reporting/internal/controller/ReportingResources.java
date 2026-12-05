@@ -16,6 +16,12 @@ final class ReportingResources {
      */
     static final String FREIGHT_PNL = "reporting-freight-pnl";
 
+    /**
+     * The accountant's finance screens (owner decision 2026-12-05, "Duyệt màn tài chính"): the overview, the rows behind
+     * each figure, the vehicles handed over and the contracts signed; seeded by V20270318004100.
+     */
+    static final String FINANCE = "reporting-finance";
+
     /** The warehouse floor dashboard: one person's work in one warehouse; seeded by V20270202000900. */
     static final String WAREHOUSE_FLOOR = "reporting-warehouse-floor";
 

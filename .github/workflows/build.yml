@@ -71,6 +71,24 @@ jobs:
           MIGRATION_BASE: ${{ github.event_name == 'push' && github.event.before || format('origin/{0}', github.base_ref) }}
         run: python3 tools/verify.py
 
+      # The image's build stage packs docs/kltn-snapshot into the jar as the assistant's knowledge corpus,
+      # and the Dockerfile fails the build when BOOT-INF/classes/knowledge/index.txt is not in the jar.
+      # That guard only runs inside a Docker build, which otherwise happens after merge (the docker job
+      # below), so a .dockerignore or Dockerfile edit that drops the corpus would reach develop first.
+      # Build just that stage when the PR touches what decides it.
+      - name: Docker build stage packs the knowledge corpus
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          BASE=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
+          CHANGED=$(git diff --name-only "$BASE" HEAD -- Dockerfile .dockerignore pom.xml docs/kltn-snapshot)
+          if [ -z "$CHANGED" ]; then
+            echo "Nothing that feeds the image's corpus changed."
+            exit 0
+          fi
+          echo "$CHANGED"
+          docker build --target build --tag knowledge-corpus-check .
+
       # A compile error should fail in thirty seconds with a clear message.
       - name: Compile
         run: mvn -B -ntp clean compile

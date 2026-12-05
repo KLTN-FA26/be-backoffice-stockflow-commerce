@@ -28,11 +28,49 @@ a receipt recorded from a transfer is voided ─► the transfer goes back to NE
 - Review reasons, for the screen to translate: `NO_INSTALLMENT_NAMED`, `SEVERAL_INSTALLMENTS`, `INSTALLMENT_NOT_FOUND`,
   `NOT_PAYABLE`, `OVERPAYMENT`, `OTHER_ACCOUNT`, `REFUSED`, `RECEIPT_VOIDED`.
 
+## Money going out, and the bank ledger
+
+Owner decision 2026-12-05 ("Sổ dòng tiền"): SePay's webhook and the nightly list also report money **going out** of the
+account. It is kept as `payment.bank_transaction` with `direction = OUT` (the webhook's `transferType: "out"`; the list's
+`transfer_type=out` with `amount_out`), with SePay's balance after it (`accumulated` -> `balance_after`), for the bank
+ledger. It is no customer's payment, so it never takes the steps above:
+
+```
+OUT transfer kept (RECEIVED) ─► a refund the Accountant recorded has the same reference and amount ─► APPLIED, refund_record_id set
+                              └► none ─► NEEDS_REVIEW, reason NO_REFUND_MATCHED ─► the Accountant may ignore it (with a reason)
+a refund is recorded after the transfer arrived ─► the transfer is matched in the same transaction
+a refund record is voided ─► its transfer goes back to NEEDS_REVIEW / NO_REFUND_MATCHED
+nightly catch-up ─► tries the NO_REFUND_MATCHED ones against the refunds recorded since
+```
+
+- **The match** is the refund's statement reference equal to the transfer's bank reference, spelled as 15 BR-03 compares
+  references (case and whitespace aside), and the same amount; never the content. One refund is matched to one transfer
+  (`uk_bank_transaction_refund_record`). `RefundMatch` states it; `BankRefundMatcher` links and releases.
+- **Outgoing never enters** the incoming list (`GET /bank-transactions` is `direction=IN` unless asked), the review queue,
+  the work cards, "Tiền về chưa gán" (`FinanceFigures.unmatchedTransfers`) or an assignment to installments
+  (`POST /{id}/assignment` on an OUT transfer is 409 `BANK_TRANSACTION_OUTGOING`). No review notice is sent for it.
+- **Locks**: the bank-feed transaction row first, as before; a refund's record and void take the transfer's row before the
+  order's (`RefundService`), and a transfer arriving after its refund locks the refund record row, never an order.
+- The ledger itself (`payment-bank-ledger`, Accountant and System Admin):
+
+| | |
+|---|---|
+| `GET /api/v1/bank-ledger?from&to` | opening, in, out, closing, every transaction with its balance and match, four checks (period of at most 366 days, at most 5,000 transactions) |
+| `GET /api/v1/bank-ledger/manual-receipts?from&to` | the list behind check 4: receipts recorded by hand, with no transfer behind them |
+| `GET /api/v1/bank-ledger/openings` | the balances the Accountant typed, newest first |
+| `PUT /api/v1/bank-ledger/openings/{day}` | `{balance, note?, version}`: the balance at the START of the day, from the bank statement (needs `UPDATE`) |
+| `GET /api/v1/bank-ledger/export?from&to` | the ledger as XLSX (needs `EXPORT`; audited) |
+
+  The balance is the bank's movements added to the typed figure, never a sum of receipts. A period opens at the latest
+  figure typed on or before its first day, moved forward by the account's transactions since that day began; with none
+  typed there is no opening, no closing and no running balance, and the rows are listed all the same. The company account
+  is `BANK_FEED_ACCOUNT_NUMBER` (else `COMPANY_BANK_ACCOUNT_NUMBER`); a transaction SePay gave no account for counts as its.
+
 The Accountant's endpoints (`payment-bank-transactions`, Accountant and System Admin):
 
 | | |
 |---|---|
-| `GET /api/v1/bank-transactions?status=NEEDS_REVIEW` | the queue; `status` takes several, comma-separated |
+| `GET /api/v1/bank-transactions?status=NEEDS_REVIEW` | the queue; `status` takes several, comma-separated; `direction` is `IN` (default), `OUT` or `ALL` |
 | `GET /api/v1/bank-transactions/{id}` | one transfer |
 | `POST /api/v1/bank-transactions/{id}/assignment` | `{customerId, lines: [{installmentId, amount}], note?}`: records the receipt |
 | `POST /api/v1/bank-transactions/{id}/ignore` | `{reason}` |
@@ -58,7 +96,7 @@ Put real values only in the server's `.env` (or the laptop's), never in git.
    Set `COMPANY_BANK_ACCOUNT_NUMBER` (or `BANK_FEED_ACCOUNT_NUMBER`) to that number, so the transfer card's VietQR code
    and the feed name the same account.
 2. **Webhook** (SePay's webhook page; menu names may differ slightly):
-   - For the bank account above. Money going out is answered success and not kept, so no filter is needed for it.
+   - For the bank account above. Money going out is reported too and kept for the bank ledger, so send both directions.
    - URL: `https://<public host>/api/v1/bank-transactions/webhooks/sepay`.
    - Authentication: **HMAC-SHA256**; copy the secret key into `BANK_FEED_WEBHOOK_HMAC_SECRET`. (Or API Key into
      `BANK_FEED_WEBHOOK_API_KEY`.)
@@ -103,6 +141,8 @@ SePay account:
 
 - that the webhook's `referenceCode` and the API's `reference_number` are the same for one transfer (the catch-up
   relies on it to recognise a transfer the webhook delivered);
+- that the API v2 list accepts `transfer_type=out` and carries `amount_out` and `accumulated` (the catch-up reads money
+  out with a second pass over the list; a SePay that refuses it is logged and costs only the outgoing catch-up);
 - the API v2 date filter format (`transaction_date_from=yyyy-MM-dd HH:mm:ss`, Vietnam time);
 - how each bank rewrites the transfer content (the reader takes the common changes; anything it cannot read waits for
   review, never a wrong receipt).

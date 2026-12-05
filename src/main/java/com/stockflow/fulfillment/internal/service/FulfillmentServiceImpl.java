@@ -18,6 +18,7 @@ import com.stockflow.fulfillment.internal.domain.PackStatus;
 import com.stockflow.fulfillment.internal.domain.PickStatus;
 import com.stockflow.fulfillment.internal.entity.PackJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PickJpaEntity;
+import com.stockflow.fulfillment.internal.entity.PickLineJpaEntity;
 import com.stockflow.fulfillment.internal.repository.PackJpaRepository;
 import com.stockflow.fulfillment.internal.repository.PickJpaRepository;
 import com.stockflow.fulfillment.internal.repository.PickNumbers;
@@ -317,7 +318,7 @@ class FulfillmentServiceImpl implements FulfillmentService {
         }
         if (query.search() != null && !query.search().isBlank()) {
             filters.add(Specs.<PickJpaEntity>contains("taskNumber", query.search())
-                    .or(Specs.contains("orderNumber", query.search())));
+                    .or(Specs.contains("orderNumber", query.search())).or(pickedLpnMatching(query.search())));
         }
         // Whose tasks (data scope, not access - the endpoint's permission decided that): every task of the caller's
         // warehouses with oversight, otherwise the caller's own.
@@ -557,6 +558,18 @@ class FulfillmentServiceImpl implements FulfillmentService {
                 .map(line -> new FulfillmentTask.Line(line.lineId(), line.sku(), line.quantity(),
                         line.designSnapshotId(), line.designSnapshotId() != null))
                 .toList();
+    }
+
+    /** The picks one of whose lines holds the stock carton (LPN) {@code term}, in any case - a carton scanned or read off. */
+    private static Specification<PickJpaEntity> pickedLpnMatching(String term) {
+        Specification<PickLineJpaEntity> line = Specs.contains("lpn", term);
+        return (root, q, cb) -> {
+            var lines = q.subquery(UUID.class);
+            var one = lines.from(PickLineJpaEntity.class);
+            lines.select(one.get("id")).where(cb.equal(one.get("pickId"), root.get("id")),
+                    line.toPredicate(one, q, cb));
+            return cb.exists(lines);
+        };
     }
 
     private static PickStatus parseStatus(String status) {
