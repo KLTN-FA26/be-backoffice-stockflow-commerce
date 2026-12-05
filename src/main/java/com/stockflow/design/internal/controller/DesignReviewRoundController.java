@@ -9,6 +9,7 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.design.internal.controller.dto.DesignReviewRoundResponse;
 import com.stockflow.design.internal.controller.dto.DesignRoundApprovalResponse;
+import com.stockflow.design.internal.domain.ReviewRoundStatus;
 import com.stockflow.design.internal.service.DesignBatchSubmissionService;
 import com.stockflow.design.internal.service.DesignReviewRoundService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -54,11 +55,12 @@ class DesignReviewRoundController {
     }
 
     @GetMapping
-    @Operation(summary = "Projects' review rounds waiting, changed last first")
+    @Operation(summary = "Projects' review rounds, changed last first; status WAITING or DECIDED narrows them, none reads all")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.APPROVE)
     public ApiResponse<PageResponse<DesignReviewRoundResponse>> queue(@RequestParam(defaultValue = "0") int page,
-                                                                      @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(Pages.toResponse(rounds.queue(Pages.of(page,
+                                                                      @RequestParam(required = false) Integer size,
+                                                                      @RequestParam(required = false) ReviewRoundStatus status) {
+        return ApiResponse.ok(Pages.toResponse(rounds.queue(status, Pages.of(page,
                 size == null ? Pages.DEFAULT_PAGE_SIZE : size)).map(this::toResponse)));
     }
 

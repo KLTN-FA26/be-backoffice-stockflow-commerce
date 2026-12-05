@@ -8,6 +8,7 @@ import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.i18n.Messages;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.design.internal.domain.DesignStatus;
+import com.stockflow.design.internal.domain.ReviewRoundStatus;
 import com.stockflow.design.internal.entity.DesignProjectJpaEntity;
 import com.stockflow.design.internal.entity.DesignReviewRoundDesignJpaEntity;
 import com.stockflow.design.internal.entity.DesignReviewRoundJpaEntity;
@@ -89,9 +90,13 @@ public class DesignReviewRoundService {
     public record ApprovalOutcome(UUID designId, String outcome, String errorCode, String message) {
     }
 
-    /** The rounds waiting, the longest waiting first. */
-    public Page<RoundView> queue(Pageable page) {
-        Page<DesignReviewRoundJpaEntity> found = rounds.open(Pages.of(page.getPageNumber(), page.getPageSize()));
+    /**
+     * The rounds, the one changed last first: the waiting ones, the decided ones, or both when {@code status} is null.
+     * A decision on any design of a round counts as a change to it ({@link DesignReviewRounds#decided}).
+     */
+    public Page<RoundView> queue(ReviewRoundStatus status, Pageable page) {
+        Page<DesignReviewRoundJpaEntity> found = rounds.list(status == null ? null : status == ReviewRoundStatus.DECIDED,
+                Pages.of(page.getPageNumber(), page.getPageSize()));
         return new PageImpl<>(views(found.getContent()), found.getPageable(), found.getTotalElements());
     }
 
