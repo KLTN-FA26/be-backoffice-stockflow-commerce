@@ -28,7 +28,8 @@ import java.util.UUID;
 /**
  * The accountant's finance screens (owner decision 2026-12-05, "Duyệt màn tài chính"): the overview of a period, the
  * rows behind each installment figure, the vehicles handed over and the contracts signed. {@code reporting-finance:READ},
- * the accountant's and the administrator's (seeded by V20270318004100). Scope ALL: the money is the business's.
+ * the accountant's and the administrator's (seeded by V20270318004100), and the Sales Manager's (V20270322000100, owner
+ * decision 2026-12-05). Scope ALL: the money is the business's.
  *
  * <p>Every figure here has its rows one click away, read with the figure's own predicate: the installment figures
  * through {@code /installments?set=}, the vehicle cost through {@code /vehicle-costs}; receipts, bank transactions and

@@ -1,15 +1,48 @@
-# Accounting evidence: K2, K3, K5 and K10
+# Accounting evidence: K2, K3, K5 and K10, on top of the finance screens
 
-Working tree only, branch `feat/accounting-evidence`. No commit, push or stash.
+Branch `feat/accounting-evidence` (PR #646), merged with `develop` after Tú's finance screens (#645, #650).
+
+## Option A (owner decision 2026-12-05)
+
+Tú's finance screens are the single finance screens: `GET /api/v1/reports/finance/overview` with the lists behind each
+figure (`/reports/finance/installments?set=`), `FinanceFigures`, and the back office's `FinanceHomeBlocks`. Each figure
+has one computation. What this branch had that duplicated them is gone:
+
+- **Removed:** the cash-flow home (`/reports/accounting/home`, `AccountingHomeResponse`); the ageing and receipts-book
+  reports and their exports (the receivables report and `/payment-receipts` with its summary and export already answer
+  them); `GET /bank-transactions/{id}/raw` (the transfer's detail returns `raw` and `gateway`); the three flat bank
+  fields on a receipt (`bankTransactionId`, `providerTransactionId`, `bankReference`: develop's nested
+  `bankTransaction` replaces them); `payment.bank_receipt_origin`; the `reporting-accounting` permission and its
+  unmerged migration `V20270318005400` with its QA file.
+- **Customer ledger dropped** (owner decision: kltn-docs 15 BR-20 stays, there is no opening or closing debt balance).
+  `/reports/accounting/customer-ledger` and its export, its service, domain projection and payment read model are
+  removed. Nothing is left under `/reports/accounting`, so the controller is gone too. One customer's debt is Tú's
+  "Công nợ một khách" screen (`/payment/receivables/{customerId}`).
+- **Added to Tú's overview** (additions only; no existing figure changed), each with its own predicate:
+  - `InstallmentSet.DUE_30`, "Dự kiến thu 30 ngày": `DUE_SOON`'s condition over `FinanceFigures.EXPECTED_DAYS` = 30
+    days (due today .. today+30, plus the installments before delivery whose milestone came). Overview field
+    `dueNext30`; rows `/reports/finance/installments?set=DUE_30`.
+  - `InstallmentSet.DUE_OR_OVERDUE`, "x đến hạn (y quá hạn)": `OVERDUE`'s test or `DUE_SOON`'s test, one row once.
+    x = `dueOrOverdue.items`, y = `overdue.items`; every OVERDUE row is a DUE_OR_OVERDUE row. Rows
+    `?set=DUE_OR_OVERDUE`.
+  - `FinanceFigures.raised(from, to)`: installments and fee items created in the period at their full amount, the
+    flow into `OPEN`.
+  - DSO = `OPEN` ("Phải thu còn lại", the overview's own figure) x period days / `raised`, one decimal; null when
+    nothing was raised or when the period does not end today (OPEN is today's; BR-20). Overview field
+    `dso { days, raised, periodDays }`.
+  - "Đến hạn 7 ngày" stays Tú's `DUE_SOON` (today .. today+7); "Còn phải thu" stays Tú's `OPEN`.
+- **Sales Manager reads the finance overview:** `V20270322000100` grants `reporting-finance:VIEW_PAGE` and `READ` to
+  `SALES_MANAGER` and advances its `app_role.version` in the same statement. This widens Tú's screen to the Sales
+  Manager by owner decision. The bank ledger (`payment-bank-ledger`) stays the Accountant's and the System Admin's.
 
 ## Endpoints and fields
 
 | Endpoint | Additions |
 | --- | --- |
 | `GET /api/v1/bank-transactions`, `GET /api/v1/bank-transactions/{id}` | Existing SePay id (`providerTransactionId`), reference, account, time and source retained. Added `matchedInstallments[]` (`installmentId`, `installmentSeq`, `installmentName`, `contractNumber`, `orderId`, `orderNumber`, `customerId`), `receiptNumber`, and singular `installmentSeq`, `installmentName`, `contractNumber`, `orderId`, `orderNumber` when exactly one installment matched. Customer labels resolve from the successful match, falling back to the original hint. Existing fields retained. |
-| `GET /api/v1/bank-transactions/summary` | Same `status`, `from`, `to`, `amount` filters as list; returns `count`, `totalAmount`, `currency` over all matching rows. Both list and summary accept ISO dates: inclusive Vietnam business days; existing ISO instant syntax retains an exclusive upper bound. Existing list order retained. |
-| `GET /api/v1/bank-transactions/{id}/raw` | Original SePay JSON; existing bank transaction READ permission plus back-office guard. |
-| Existing payment receipt responses | Added `bankTransactionId`, `providerTransactionId`, `bankReference`; null for a manual receipt. |
+| `GET /api/v1/bank-transactions/summary` | Same `status`, `direction`, `from`, `to`, `amount` filters as the list, the same condition; returns `count`, `totalAmount`, `currency`. `direction` is IN by default (as the list's), so the total of money in never adds a transfer going out; OUT and ALL on request. Both list and summary accept ISO dates: inclusive Vietnam business days; ISO instants keep an exclusive upper bound. |
+| `GET /api/v1/bank-transactions/{id}` | develop's `raw` and `gateway` (no separate `/raw` endpoint). |
+| Payment receipt responses | develop's nested `bankTransaction` (`id`, `providerTransactionId`, `bankReference`, `gateway`, `transactionAt`), read through `bank_transaction.receipt_id`; null for a manual receipt and for a voided one. |
 | `GET /api/v1/reports/receivables` | Rows add `signingUnpaid`, `totalOwed = receivable + signingUnpaid`, `creditUsed = exposure`, `overdueForCreditCheck = overdue + signingOverdue`. Totals add `signingUnpaid`, `totalOwed`, `overdueForCreditCheck`. Existing `creditLimit`, exposure, buckets, available credit and signing-overdue meanings remain unchanged; `committedNotReached` remains separate from `totalOwed`. |
 | `POST /api/v1/orders/{orderId}/delivery-batches/{batchId}/handover-grants` | Body `{ "reason": "..." }`, 1–500 nonblank characters. Reuses `sales-contracts:UPDATE`, the Sales permission already used to change batch windows. |
 | `POST /api/v1/orders/{orderId}/delivery-batches/{batchId}/handover-grants/revocation` | Revokes the live grant before any handover of that batch. |
@@ -51,7 +84,11 @@ The reported arithmetic is `113,689,450 - (90,162,450 + 22,518,000) = 1,009,000`
 
 ## Evidence metadata correction
 
-Previously both automatic and manual application called `BankTransaction.applied` without recording the successful customer/installment. APPLIED rows could retain null or stale review hints, which would make `customer_id = me` omit real customer payments. Successful application now records these evidence links; migration `V20270318005200` repairs existing APPLIED rows from their receipt customer and receipt lines (one installment only when unambiguous). It also adds `payment.bank_receipt_origin`, an append-only receipt-to-bank link, so a later void/reassignment does not erase the receipt's provenance. Existing APPLIED origins are backfilled; historical voided receipts whose link was already cleared before the migration cannot be linked with certainty and are not guessed from matching text. Amounts, receipts, installments and order states are untouched. Upgrade coverage is `BankMatchedEvidenceMigrationUpgradeTest`.
+Previously both automatic and manual application called `BankTransaction.applied` without recording the successful customer/installment. APPLIED rows could retain null or stale review hints, which would make `customer_id = me` omit real customer payments. Successful application now records these evidence links; migration `V20270318005200` repairs existing APPLIED rows from their receipt customer and receipt lines (one installment only when unambiguous). Amounts, receipts, installments and order states are untouched.
+
+Money going out (develop's `V20270318004200`) is APPLIED to a refund record with `receipt_id` NULL. The migration and every read here guard on it (`direction = 'IN' AND receipt_id IS NOT NULL`), so a refund paid back is never given a receipt, an installment or a place in a customer's own transfers. `BankMatchedEvidenceMigrationUpgradeTest` writes such a row and checks the migration leaves it alone; `BankLedgerIntegrationTest.refundMatchedOutgoingIsNoReceiptEvidence` checks the detail, the summary and K10 over HTTP.
+
+Receipt to transfer has one computation, develop's `bank_transaction.receipt_id` (`BankTransactionLog.transfersOfReceipts`). The append-only `bank_receipt_origin` this branch had is dropped: it gave the same answer for every live receipt and differed only for a voided one, whose transfer goes back to the queue with `receipt_id` cleared. A voided receipt is still found from its transfer by its reference, which is the transfer's statement reference (BR-03).
 
 ## Changed files and validation
 
@@ -123,52 +160,6 @@ No frontend work, financial formula changes, status/hold bypasses, or full-suite
 - `tools/db/accounting-evidence-diagnostic.sql`
 - `tools/db/qa/99_payment_handover_grant.sql`
 
-## K6/K7: báo cáo kế toán chỉ đọc
-
-Không ghi gì mới, không đổi cách tính số tiền nào hiện có. Quyền: `reporting-accounting` VIEW_PAGE (mở màn) / READ
-(JSON) / EXPORT (xlsx), scope ALL — chỉ Kế toán, Sales Manager (và System Admin giữ mọi quyền); Sales staff không có
-(quyết định chủ dự án 2026-12-05; `V20270318005400`, `tools/db/qa/99_reporting_accounting_permissions.sql`,
-`PermissionMatrixTest.accountingReportsNeedTheirOwnPermissionNotSalesStaffs`). Màn công nợ `/reports/receivables` giữ
-nguyên `reporting-receivables` (Sales staff vẫn đọc). `@PermissionResource` route gợi ý: `/reports/accounting`.
-Kỳ: `from`/`to` là ngày nghiệp vụ (Asia/Ho_Chi_Minh), tính cả hai đầu, mặc định từ ngày 1 tháng này đến hôm nay, tối đa
-366 ngày, không sau hôm nay.
-
-| Endpoint | Trường chính |
-| --- | --- |
-| `GET /api/v1/reports/accounting/home?from&to` | `from`, `to`, `asOf`; `cashFlow[]` theo tiền tệ: `collected`, `collectedCount` (phiếu RECORDED theo `received_on`), `expectedNext7Days` / `expectedNext30Days` (còn nợ của đợt đã đến mốc, hạn trong [hôm nay, +6] / [hôm nay, +29]), `beforeDeliveryWaiting` (đợt trước giao, chưa có hạn), `dueCounts.dueIncludingOverdue` / `dueCounts.overdueSubset` ("65 (38 quá hạn)"), `periodEndTotalOwed`, `reachedInPeriod`, `dso`; `overdueBuckets[]` = đúng `totals` của `/reports/receivables` (cùng code) |
-| `GET /api/v1/reports/accounting/receipts-book?from&to&customerId&status&page&size` + `/export` | `rows[]`: `receivedOn`, `reference`, `customerCode`, `customerName`, `amount`, `currency`, `source` (SEPAY / UNSPECIFIED), `sepayId`, `bankReference` (từ `bank_receipt_origin` của K2), `lines[]` (`seq`, `name`, `contractNumber`, `orderNumber`, `amount`), `recordedByName`, `status`, `voidedAt`; `totals[]` theo tiền tệ chỉ tính RECORDED |
-| `GET /api/v1/reports/accounting/customer-ledger?customerId&from&to&page&size` + `/export` | `rows[]` (`evidence` = ngày, loại, chứng từ, hợp đồng, đơn, đợt, số tiền, ghi chú; `debit`, `credit`, `runningBalance`), `balances[]` (`opening`, `debits`, `credits`, `closing` theo tiền tệ), `undatedEvidence[]`, `notes[]` |
-| `GET /api/v1/reports/accounting/ageing?customerId&page&size` + `/export` | `rows[]`: 5 nhóm tuổi như báo cáo công nợ, `signingUnpaid`, `signingOverdue`, `totalOwed` (K3); `totals[]` |
-
-Cột Excel (cùng bộ lọc, cùng thứ tự với JSON; tiền là ô số, ngày là ô ngày):
-- Sổ thu tiền: Ngày thu, Số phiếu thu, Mã khách, Khách hàng, Số tiền, Tiền tệ, Nguồn, SePay ID, Tham chiếu ngân hàng,
-  Đợt, Tên đợt, Hợp đồng, Đơn hàng (nhiều dòng trả thì xuống dòng trong ô), Người ghi nhận, Trạng thái, Ngày hủy; cuối
-  bảng một dòng TOTAL mỗi tiền tệ (chỉ phiếu RECORDED).
-- Sổ chi tiết công nợ: Ngày, Loại, Tên đợt, Tham chiếu, Hợp đồng, Đơn hàng, Đợt, Tiền tệ, Số tiền chứng từ, Phát sinh
-  nợ, Phát sinh có, Dư nợ, Ghi chú; dòng OPENING đầu, CLOSING cuối, chứng từ không có ngày liệt kê riêng (không số dư).
-- Tuổi nợ: Mã khách, Khách hàng, Tiền tệ, Chưa quá hạn, Quá hạn 1-30 / 31-60 / 61-90 / trên 90 ngày, Nợ đợt ký, Quá
-  hạn đợt ký, Tổng khách đang nợ; dòng TOTAL mỗi tiền tệ.
-
-Công thức:
-- **DSO** = nợ phải thu cuối kỳ / số tiền các đợt đến mốc trong kỳ × số ngày của kỳ (tính cả hai đầu). Nợ cuối kỳ =
-  `totalOwed` K3 khi kỳ kết thúc hôm nay, nếu không thì số dư cuối kỳ của sổ công nợ. Mẫu số = tổng `amount` của đợt
-  ký / sau giao / phí có `reached_at` trong kỳ (cùng phạm vi K3, đợt trước giao không tính). Mẫu số 0 → `dso = null`.
-- **Sổ công nợ**: mỗi đợt trong phạm vi K3 chỉ tạo nợ từ ngày đến mốc; nợ của đợt = max(số tiền − đã trả − đã giảm, 0),
-  bằng 0 khi đợt bị hủy. Mỗi chứng từ (đến mốc, phiếu thu, hủy phiếu, giảm trừ, hủy đợt) ghi đúng phần nợ nó làm đổi:
-  nợ = tăng, có = giảm. Đầu kỳ + Σ(nợ − có) = cuối kỳ; khi kỳ kết thúc hôm nay, cuối kỳ = `totalOwed` của K3 (test trên
-  khách demo CPS). Quyết toán và hoàn tiền hiện ra với nợ/có = 0 (tiền hoàn trả không phải nợ đợt; phần làm đổi nợ là
-  giảm trừ và đợt phí).
-- **Tuổi nợ** đọc lại đúng `ReceivablesReportService` (cùng hàm, cùng thứ tự), không có công thức thứ hai.
-
-Bỏ qua / cần chủ dự án xem:
-- Ngày lịch sử: đợt bị rút mốc (`withdrawMilestone`) hoặc dời mốc (`redate`) chỉ còn `reached_at` hiện tại, nên số dư
-  của một kỳ đã qua dùng ngày hiện tại; báo cáo ghi rõ trong `notes`, không tự bịa ngày.
-- Phiếu thu nhập tay không lưu phương thức thanh toán: `source = UNSPECIFIED`.
-- Sổ công nợ K7 (phạm vi K3, khớp `totalOwed`) khác phạm vi biên bản đối chiếu công nợ PDF hiện có
-  (`PaymentPaperService.debtReconciliation`, gồm cả đợt trước giao, quyết toán và hoàn tiền như phát sinh): hai số dư
-  cuối kỳ có thể khác nhau. Chưa hợp nhất — cần chủ dự án quyết.
-- `dueCounts` đếm cả đợt ký quá hạn (như kiểm tra tín dụng), còn `overdueBuckets` không gồm đợt ký (như báo cáo công nợ).
-
 ## Handover grants: readable list and the lifted gate (follow-up)
 
 Read-only additions, no amount changed.
@@ -197,8 +188,9 @@ Read-only additions, no amount changed.
   by the new keys `inbox.installment.packing.body.granted` and `inbox.packing.payment-due.body.granted`. The events
   `InstallmentReminderDue` and `PaymentDueAtPacking` carry a new last field `handoverGranted` (Boolean; null from older
   publications = not granted).
-- **K10 is RECORDED only.** `GET /installments/me/bank-transactions` lists APPLIED transactions whose receipt is RECORDED
-  and belongs to the caller. `status` is always `RECORDED`; a review hint is never shown, and a transfer assigned to the
+- **K10 is RECORDED only.** `GET /installments/me/bank-transactions` lists APPLIED transactions going in
+  (`direction = 'IN'`, `receipt_id` not null) whose receipt is RECORDED and belongs to the caller; a transfer going out
+  is never one of them. `status` is always `RECORDED`; a review hint is never shown, and a transfer assigned to the
   wrong customer and then voided disappears (`AccountingEvidenceIntegrationTest.customerSeesOnly…`).
 - **What a grant lifts.** Only the batch's own BEFORE_DELIVERY installments (`InstallmentService.liftedByGrant`).
   ON_SIGNING and order-wide BEFORE_DELIVERY (no batch) installments still hold the batch back. A grant is refused

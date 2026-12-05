@@ -355,7 +355,8 @@ class FinanceReportIntegrationTest {
     }
 
     @Test
-    @DisplayName("reporting-finance:READ is the accountant's and the administrator's; a bad period or set is a 400")
+    @DisplayName("reporting-finance:READ is the accountant's, the Sales Manager's and the administrator's; a bad period "
+            + "or set is a 400")
     void permissionsAndRefusals() throws Exception {
         String overview = "/api/v1/reports/finance/overview";
         UUID admin = staff("SYSTEM_ADMIN");
@@ -363,6 +364,12 @@ class FinanceReportIntegrationTest {
         UUID manager = staff("WAREHOUSE_MANAGER");
         mvc.asRole(Role.SYSTEM_ADMIN, admin, get(overview).param("from", today.toString())
                 .param("to", today.toString())).andExpect(status().isOk());
+        // The Sales Manager reads it too (V20270322000100, owner decision 2026-12-05).
+        UUID salesManager = staff("SALES_MANAGER");
+        mvc.asRole(Role.SALES_MANAGER, salesManager, get(overview).param("from", today.toString())
+                .param("to", today.toString())).andExpect(status().isOk());
+        mvc.asRole(Role.SALES_MANAGER, salesManager, get("/api/v1/reports/finance/installments")
+                .param("set", "DUE_OR_OVERDUE")).andExpect(status().isOk());
         for (var who : List.of(Map.entry(Role.SALES_STAFF, sales), Map.entry(Role.WAREHOUSE_MANAGER, manager))) {
             mvc.asRole(who.getKey(), who.getValue(), get(overview).param("from", today.toString())
                     .param("to", today.toString())).andExpect(status().isForbidden());
