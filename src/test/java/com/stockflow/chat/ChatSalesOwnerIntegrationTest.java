@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -44,6 +45,8 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -81,6 +84,8 @@ class ChatSalesOwnerIntegrationTest {
     @Autowired ConversationReassignment reassignment;
     @Autowired ConversationWriter writer;
     @Autowired Clock clock;
+    /** The executor the after-commit listeners run on (one thread in tests). */
+    @Autowired @Qualifier("applicationTaskExecutor") Executor async;
 
     private SecuredMvc http;
     private StaffFixtures people;
@@ -486,6 +491,40 @@ class ChatSalesOwnerIntegrationTest {
         assertThat(moved).isZero();
         assertThat(agentOf(active)).as("the owner now is C").isEqualTo(third);
         assertThat(salesOwner(alice)).isEqualTo(third);
+    }
+
+    @Test
+    @DisplayName("BR-S06 / D6.3: a supervisor who took a conversation over before the owner change reached the chat "
+            + "keeps it - the late change does not hand it back to the owner")
+    void aChangeAppliedAfterATakeOverLeavesItWithTheSupervisor() throws Exception {
+        Portal alice = portal();
+        own(alice, owner);
+        UUID active = open(alice, "Hoi");
+        reply(owner, active, "Em day").andExpect(status().isCreated());
+        // The after-commit listeners run on one thread here (application-test.yml): held, the change waits behind it,
+        // as it did behind another test's e-mail on CI (ChatCardsIntegrationTest#quoteRequestCardNeedsQuoteCreate).
+        CountDownLatch release = new CountDownLatch(1);
+        async.execute(() -> {
+            try {
+                release.await(60, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        long before = applied(alice);
+        try {
+            ownership.assign(new AssignSalesOwnerCommand(alice.customer(), otherSales,
+                    SalesOwnerChangeReason.WORKLOAD, "test change", false, version(alice), manager));
+            staff(Role.SALES_MANAGER, manager, post(STAFF + "/" + active + "/assignment")
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"agentId\":\"" + manager + "\"}"))
+                    .andExpect(status().isOk());
+        } finally {
+            release.countDown();
+        }
+        Await.until("the change reaches the chat", WAIT, () -> applied(alice) > before);
+
+        assertThat(agentOf(active)).as("the supervisor's take-over is the newer decision").isEqualTo(manager);
+        assertThat(salesOwner(alice)).isEqualTo(otherSales);
     }
 
     @Test

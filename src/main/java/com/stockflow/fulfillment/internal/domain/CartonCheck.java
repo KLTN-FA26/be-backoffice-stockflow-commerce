@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -48,10 +49,12 @@ import java.util.stream.Collectors;
  *   <li>Nobody scans a carton to check it (XUAT3-KT, 04/12/2026): the session's labels print as ONE set
  *       ({@link #printSet}), a lone label prints again on its own ({@link #markPrinted}), and what was printed is the
  *       carton's {@code labelPrintedVersion}. A reprint or an address change raises the label's version past it, so the
- *       carton needs its label printed again.</li>
+ *       carton needs its label printed again. The set is printed again as often as wanted, after the check too, until
+ *       the cartons are handed over, with no new label version (owner decision 05/12/2026).</li>
  *   <li>Completing - "Đã kiểm thùng" - checks, in this order (08 §4.4 step 8): the session is IN_PROGRESS; its set was
  *       printed once; every carton not removed and in no shipment has a label of which the current version was printed
- *       (none labelled the old way); at least one such carton; the units they hold cover what the order still wants, or
+ *       (none labelled the old way); the set is not out of date (no carton added, removed or given a new label version
+ *       since it was last made, owner decision 05/12/2026); at least one such carton; the units they hold cover what the order still wants, or
  *       a partial completion with a note that the order allows (BR-01). The cartons are then LABELED, {@code checked_at}
  *       and {@code checked_by} set when no scan set them.</li>
  * </ul>
@@ -164,7 +167,10 @@ public final class CartonCheck {
     private int lastPackageNo;
     private final Set<UUID> changed = new LinkedHashSet<>();
     private final List<LabelPrint> prints = new ArrayList<>();
-    private PrintSet lastPrintSet;
+    /** Every print of the session's set, oldest first. */
+    private final List<PrintSet> printSets;
+    /** When the label version each carton carries now was issued (its first label, or the reprint that made it). */
+    private final Map<UUID, Instant> labelIssuedAt;
     private PrintSet printSetMade;
     private boolean sessionChanged;
 
@@ -185,7 +191,22 @@ public final class CartonCheck {
     public CartonCheck(UUID sessionId, String orderNumber, PackStatus status, Instant startedAt, UUID startedBy,
                        Instant completedAt, UUID completedBy, List<Carton> cartons, int lastPackageNo,
                        PrintSet lastPrintSet) {
-        this.lastPrintSet = lastPrintSet;
+        this(sessionId, orderNumber, status, startedAt, startedBy, completedAt, completedBy, cartons, lastPackageNo,
+                lastPrintSet == null ? List.of() : List.of(lastPrintSet), Map.of());
+    }
+
+    /**
+     * @param printSets     every print of the session's set, oldest first; none while it was never printed
+     * @param labelIssuedAt by carton id, when the label version the carton carries now was issued - its first label, or
+     *                      the reprint (an address change's included) that made it; what tells a set made before it
+     *                      from one made after ({@link #printSetStale()}). A carton missing here counts as issued
+     *                      before every print
+     */
+    public CartonCheck(UUID sessionId, String orderNumber, PackStatus status, Instant startedAt, UUID startedBy,
+                       Instant completedAt, UUID completedBy, List<Carton> cartons, int lastPackageNo,
+                       List<PrintSet> printSets, Map<UUID, Instant> labelIssuedAt) {
+        this.printSets = new ArrayList<>(printSets);
+        this.labelIssuedAt = new HashMap<>(labelIssuedAt);
         this.sessionId = Objects.requireNonNull(sessionId, "sessionId");
         this.orderNumber = Objects.requireNonNull(orderNumber, "orderNumber");
         this.status = Objects.requireNonNull(status, "status");
@@ -430,6 +451,7 @@ public final class CartonCheck {
             carton.labelVersion = 1;
             carton.labeledAt = now;
             carton.labeledBy = Objects.requireNonNull(actor, "actor");
+            labelIssuedAt.put(carton.id, now);
             changed.add(carton.id);
             prints.add(new LabelPrint(carton.id, carton.labelCode, 1, PrintKind.FIRST, null, actor, now));
         }
@@ -549,6 +571,7 @@ public final class CartonCheck {
         }
         carton.labelVersion++;
         carton.legacyLabel = false;
+        labelIssuedAt.put(carton.id, now);
         changed.add(carton.id);
         prints.add(new LabelPrint(carton.id, carton.labelCode, carton.labelVersion, PrintKind.REPRINT, reason, actor,
                 now));
@@ -577,23 +600,35 @@ public final class CartonCheck {
 
     // ------------------------------------------------------------------ printing
 
+    /** As {@link #printSet(UUID, Instant, Set)} for a session none of whose shipments waits at dispatch. */
+    public List<Carton> printSet(UUID actor, Instant now) {
+        return printSet(actor, now, Set.of());
+    }
+
     /**
-     * The session's set is printed (XUAT3-KT): the labels of every carton that is not removed and in no shipment, at the
-     * version each has now, and the print-all sheet. Each of those cartons now has its current label version printed
-     * (who, when) and the session has a print of its set on record - what completing asks for. Printed again, it is
-     * another print of the same set; the cartons added since are included, and a carton whose label was printed again
-     * is printed at its new version.
+     * The session's set is printed (XUAT3-KT): the labels of every carton that is not removed and not handed over - in
+     * no shipment, or in one still waiting at dispatch - at the version each has now, and the print-all sheet. Each of
+     * those cartons now has its current label version printed (who, when) and the session has a print of its set on
+     * record - what completing asks for. Printed again, it is another print of the same set, as many times as wanted
+     * until the cartons are handed over, "Đã kiểm thùng" done or not (owner decision 05/12/2026): no label version goes
+     * up and no label is voided, the print is only recorded. The cartons added since are included, a carton whose label
+     * was printed again is printed at its new version, and a carton removed since is left out - which is what makes a
+     * set that is out of date ({@link #printSetStale()}) current again.
      *
      * <p>The labels are issued first ({@link #label}, with no carton named): a carton with no label cannot be printed.</p>
      *
+     * @param waitingShipments the session's shipments still waiting at dispatch (READY_TO_DISPATCH): their cartons are
+     *                         not handed over yet, so their labels print with the set (LC-INALL2)
      * @return the cartons printed, in carton order
      * @throws BusinessException {@code PACK_STATE_CONFLICT} while PENDING or once CANCELLED; {@code LABEL_NOT_PRINTED}
-     *         when no carton qualifies
+     *         when no carton qualifies (every one handed over, say)
      */
-    public List<Carton> printSet(UUID actor, Instant now) {
+    public List<Carton> printSet(UUID actor, Instant now, Set<UUID> waitingShipments) {
         requirePrintable();
+        Objects.requireNonNull(waitingShipments, "waitingShipments");
         List<Carton> toPrint = cartons.stream()
-                .filter(c -> c.status != PackageStatus.REMOVED && c.shipmentId == null && c.labelVersion > 0)
+                .filter(c -> c.status != PackageStatus.REMOVED && c.labelVersion > 0
+                        && (c.shipmentId == null || waitingShipments.contains(c.shipmentId)))
                 .sorted(java.util.Comparator.comparingInt(Carton::packageNo)).toList();
         if (toPrint.isEmpty()) {
             throw new BusinessException(ErrorCode.LABEL_NOT_PRINTED,
@@ -601,7 +636,7 @@ public final class CartonCheck {
         }
         markPrinted(toPrint, actor, now);
         printSetMade = new PrintSet(now, Objects.requireNonNull(actor, "actor"), toPrint.size());
-        lastPrintSet = printSetMade;
+        printSets.add(printSetMade);
         return toPrint;
     }
 
@@ -647,7 +682,7 @@ public final class CartonCheck {
             throw new BusinessException(ErrorCode.PACK_STATE_CONFLICT, "The check of order %s is %s"
                     .formatted(orderNumber, status));
         }
-        if (lastPrintSet == null) {
+        if (printSets.isEmpty()) {
             throw new BusinessException(ErrorCode.PACK_PRINT_SET_NOT_PRINTED,
                     "Print the set of labels of order %s first".formatted(orderNumber));
         }
@@ -668,6 +703,13 @@ public final class CartonCheck {
                     .formatted(unprinted.size(), unprinted.stream().map(Carton::lpn).collect(Collectors.joining(", "))),
                     unprinted.stream().map(c -> new FieldError("cartons[" + c.lpn + "]", c.status.name(),
                             "LabelReprintNeeded")).toList());
+        }
+        if (printSetStale()) {
+            // A carton added, removed or given a new label version since the set was made: the set is made again before
+            // the check is done (owner decision 05/12/2026), so the sheet and the labels match the cartons that ship.
+            throw new BusinessException(ErrorCode.PACK_PRINT_SET_STALE, ("The set of labels of order %s is out of "
+                    + "date: a carton was added, removed or given a new label since it was made; make it again")
+                    .formatted(orderNumber));
         }
         if (toShip.isEmpty()) {
             throw new BusinessException(ErrorCode.PACK_NOTHING_TO_SHIP,
@@ -895,7 +937,54 @@ public final class CartonCheck {
     }
 
     /** The latest print of the session's set, or null when it was never printed. */
-    public PrintSet lastPrintSet() { return lastPrintSet; }
+    public PrintSet lastPrintSet() { return printSets.isEmpty() ? null : printSets.get(printSets.size() - 1); }
+
+    /** Every print of the session's set, oldest first: who printed it, when, how many labels (append-only). */
+    public List<PrintSet> printSets() { return List.copyOf(printSets); }
+
+    /**
+     * The set is out of date (owner decision 05/12/2026, derived, nothing stored): it was printed, and since its latest
+     * print a carton was added (it has no label yet, or its first label was issued later), a carton was removed (damaged,
+     * or its shipment cancelled), or a carton's label was printed again to a new version (a reprint or an address
+     * change). It is made again by printing it ({@link #printSet}); "Đã kiểm thùng" waits for that.
+     */
+    public boolean printSetStale() {
+        PrintSet last = lastPrintSet();
+        if (last == null) {
+            return false;
+        }
+        if (cartons.stream().anyMatch(c -> c.status != PackageStatus.REMOVED && c.labelVersion == 0)) {
+            return true;
+        }
+        Instant change = lastChange();
+        return change != null && change.isAfter(last.printedAt());
+    }
+
+    /**
+     * The print that made the current set: the first print at or after the last change to the session's cartons
+     * ({@link #printSetStale()}). Null when the set was never printed or is out of date. The prints after it are the
+     * same set printed again.
+     */
+    public PrintSet currentPrintSet() {
+        if (printSets.isEmpty() || printSetStale()) {
+            return null;
+        }
+        Instant change = lastChange();
+        return printSets.stream().filter(p -> change == null || !p.printedAt().isBefore(change)).findFirst()
+                .orElse(null);
+    }
+
+    /** The latest of: a live carton's current label version issued, a carton removed. Null when nothing happened. */
+    private Instant lastChange() {
+        Instant latest = null;
+        for (Carton carton : cartons) {
+            Instant at = carton.status == PackageStatus.REMOVED ? carton.removedAt : labelIssuedAt.get(carton.id);
+            if (at != null && (latest == null || at.isAfter(latest))) {
+                latest = at;
+            }
+        }
+        return latest;
+    }
 
     /** The print of the set made since the session was loaded, for the store to keep; null when none was. */
     public PrintSet printSetMade() { return printSetMade; }

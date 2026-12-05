@@ -11,5 +11,8 @@ public interface PackageLabelPrintJpaRepository extends BaseJpaRepository<Packag
 
     List<PackageLabelPrintJpaEntity> findByPackageIdOrderByLabelVersionAsc(UUID packageId);
 
+    /** Every version issued of these cartons' labels: when each version was issued (one row per version). */
+    List<PackageLabelPrintJpaEntity> findByPackageIdIn(java.util.Collection<UUID> packageIds);
+
     List<PackageLabelPrintJpaEntity> findByPackageIdInAndReason(java.util.Collection<UUID> packageIds, String reason);
 }

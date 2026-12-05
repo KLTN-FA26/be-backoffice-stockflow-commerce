@@ -130,6 +130,7 @@ class ProductionOrderIntegrationTest {
     @Autowired OrderRepository orderRepository;
     @Autowired ShippingWarehouseService shippingWarehouses;
     @Autowired FileStorage storage;
+    @Autowired com.stockflow.common.i18n.Messages messages;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
@@ -428,6 +429,17 @@ class ProductionOrderIntegrationTest {
 
     private void sql(String statement, Object... args) {
         tx.executeWithoutResult(s -> jdbc.update(statement, args));
+    }
+
+    /** The refusal as the back office reads it in Vietnamese ({@code GlobalExceptionHandler}). */
+    private String vietnamese(BusinessException refused) {
+        Locale before = org.springframework.context.i18n.LocaleContextHolder.getLocale();
+        org.springframework.context.i18n.LocaleContextHolder.setLocale(Locale.forLanguageTag("vi"));
+        try {
+            return messages.refusal(refused.messageKey(), refused.getMessage(), refused.messageArguments());
+        } finally {
+            org.springframework.context.i18n.LocaleContextHolder.setLocale(before);
+        }
     }
 
     private static ErrorCode code(Throwable e) {
@@ -815,6 +827,57 @@ class ProductionOrderIntegrationTest {
                 .isEqualTo(ErrorCode.PRINT_FILE_MISMATCH);
         assertNotSent(draft.id());
         assertThat(status(orderId)).isEqualTo(OrderStatus.CONFIRMED);
+    }
+
+    @Test
+    @DisplayName("12 BR-10: a print file gone from the store is PRINT_FILE_MISSING when sending - 409 naming the SKU, "
+            + "not the 503 of a store that cannot be reached - and nothing is sent")
+    void sendingRefusesAPrintFileGoneFromTheStore() {
+        UUID orderId = confirmedOrder();
+        choose(orderId, a);
+        ProductionOrder draft = drawUp(orderId, 1);
+        storage.delete(sku.printFileKey());
+
+        assertThatThrownBy(() -> sent(draft)).isInstanceOfSatisfying(BusinessException.class, refused -> {
+            assertThat(refused.errorCode()).isEqualTo(ErrorCode.PRINT_FILE_MISSING);
+            assertThat(refused.errorCode().httpStatus()).isEqualTo(409);
+            assertThat(refused.details()).containsEntry("sku", sku.sku())
+                    .containsEntry("missingFiles", List.of("PRINT_READY"));
+            assertThat(vietnamese(refused)).startsWith("SKU " + sku.sku() + ": kho lưu trữ tệp không còn file mô tả "
+                    + "thiết kế của bản thiết kế đã duyệt.").contains("khách tạo bản sửa thiết kế");
+        });
+        assertNotSent(draft.id());
+        assertThat(status(orderId)).isEqualTo(OrderStatus.CONFIRMED);
+    }
+
+    @Test
+    @DisplayName("12 §4.6 step 20, BR-10: a production order is not drawn up on a design whose print file is gone - "
+            + "the coordinator learns it before sending")
+    void drawingUpRefusesAPrintFileGoneFromTheStore() {
+        UUID orderId = confirmedOrder();
+        choose(orderId, a);
+        storage.delete(sku.printFileKey());
+
+        assertThatThrownBy(() -> drawUp(orderId, 1)).isInstanceOfSatisfying(BusinessException.class, refused -> {
+            assertThat(refused.errorCode()).isEqualTo(ErrorCode.PRINT_FILE_MISSING);
+            assertThat(refused.details()).containsEntry("sku", sku.sku());
+        });
+        assertThat(productionOrders.ofSalesOrder(orderId)).as("nothing drawn up").isEmpty();
+    }
+
+    @Test
+    @DisplayName("12 BR-10: a production order is not drawn up on a design whose print file changed: PRINT_FILE_MISMATCH")
+    void drawingUpRefusesAChangedPrintFile() {
+        UUID orderId = confirmedOrder();
+        choose(orderId, a);
+        changePrintFile();
+
+        assertThatThrownBy(() -> drawUp(orderId, 1)).isInstanceOfSatisfying(BusinessException.class, refused -> {
+            assertThat(refused.errorCode()).isEqualTo(ErrorCode.PRINT_FILE_MISMATCH);
+            assertThat(vietnamese(refused)).startsWith("SKU " + sku.sku() + ": file của bản thiết kế đã duyệt không "
+                    + "còn khớp mã kiểm tra");
+        });
+        assertThat(productionOrders.ofSalesOrder(orderId)).as("nothing drawn up").isEmpty();
     }
 
     @Test
