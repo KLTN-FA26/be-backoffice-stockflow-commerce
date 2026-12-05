@@ -9,6 +9,7 @@ import com.stockflow.common.persistence.Pages;
 import com.stockflow.contracts.OrderRefundRecorded;
 import com.stockflow.payment.api.InstallmentOrders;
 import com.stockflow.payment.api.InstallmentOrder;
+import com.stockflow.payment.internal.domain.BankTransaction;
 import com.stockflow.payment.internal.domain.OrderSettlement;
 import com.stockflow.payment.internal.domain.RefundRecord;
 import com.stockflow.payment.internal.domain.RefundStanding;
@@ -26,6 +27,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -40,7 +42,13 @@ import java.util.UUID;
  *
  * <p>Locks: the order first ({@link InstallmentOrders#lockForPayment}, as every money movement takes it), so two records
  * for one order are decided one after the other against the same settlements; {@code tg_refund_record_total} says the
- * cap again at commit.</p>
+ * cap again at commit. Before the order, the bank-feed transfer the record is matched to (owner decision 2026-12-05, the
+ * bank ledger): the module takes a bank transaction's row first, so a record and a void lock the transfer waiting for
+ * the refund, or the one matched to it, before anything else ({@link BankRefundMatcher}).</p>
+ *
+ * <p>Money that went out of the bank account is matched to the record in the same transaction: recording a refund
+ * links the outgoing transfer that carries its reference and amount when it arrived first, voiding one releases the
+ * transfer ("chưa khớp" again); the ledger shows no reversing line.</p>
  *
  * <p>The refund's standing is computed ({@link RefundStanding}), and every record or void announces it
  * ({@link OrderRefundRecorded}; a void names the record voided). A cancelled order stays CANCELLED (17 §5.1 -
@@ -76,11 +84,13 @@ public class RefundService {
     private final ApplicationEventPublisher events;
     private final Clock clock;
     private final com.stockflow.customer.api.CustomerLegalProfiles legalProfiles;
+    private final BankRefundMatcher bankMatcher;
 
     RefundService(SettlementBook book, com.stockflow.payment.internal.domain.InstallmentBook installments,
                   RefundSearch search, InstallmentOrders orders, ApplicationEventPublisher events, Clock clock,
-                  com.stockflow.customer.api.CustomerLegalProfiles legalProfiles) {
+                  com.stockflow.customer.api.CustomerLegalProfiles legalProfiles, BankRefundMatcher bankMatcher) {
         this.legalProfiles = legalProfiles;
+        this.bankMatcher = bankMatcher;
         this.book = book;
         this.installments = installments;
         this.search = search;
@@ -97,6 +107,10 @@ public class RefundService {
     @Auditable(action = AuditAction.CREATE, resourceType = "refund-record",
             resourceId = "#result?.records()?.getLast()?.id()")
     public OrderRefundDetail record(RecordRefundCommand command) {
+        // The bank feed's row first (the module's lock order): the outgoing transfer waiting for this refund, if the
+        // money left before the record was made.
+        Optional<BankTransaction> transfer = command.reference() == null ? Optional.empty()
+                : bankMatcher.lockWaitingFor(command.reference().strip(), command.amount());
         InstallmentOrder order = orders.lockForPayment(command.orderId())
                 .orElseThrow(() -> orderNotFound(command.orderId()));
         Instant now = clock.instant();
@@ -130,6 +144,7 @@ public class RefundService {
             }
             throw raced;
         }
+        transfer.ifPresent(t -> bankMatcher.link(t, record));
         log.info("Order {}: refund {} of {} {} recorded", order.orderNumber(), record.reference(), record.amount(),
                 record.currency());
         return announced(detail(order.orderId(), null), order.orderId(), command.recordedBy(), now, null);
@@ -142,10 +157,15 @@ public class RefundService {
     @Auditable(action = AuditAction.UPDATE, resourceType = "refund-record", resourceId = "#recordId")
     public OrderRefundDetail voidRecord(UUID recordId, String reason, UUID voidedBy) {
         RefundRecord unlocked = book.findRecord(recordId).orElseThrow(() -> notFound(recordId));
+        // The bank feed's row first: the transfer this record was matched to goes back to "not matched".
+        Optional<BankTransaction> matched = bankMatcher.lockLinkedTo(recordId);
         orders.lockForPayment(unlocked.orderId());
         RefundRecord record = book.lockRecord(recordId).orElseThrow(() -> notFound(recordId));
         record.voidRecord(reason, voidedBy, clock.instant());
         book.saveVoided(record);
+        // A transfer matched to it while we waited for the record's lock (nothing was linked when we looked first).
+        (matched.isPresent() ? matched : bankMatcher.lockLinkedTo(recordId))
+                .ifPresent(t -> bankMatcher.release(t, record));
         log.info("Order {}: refund {} voided", record.orderNumber(), record.reference());
         return announced(detail(record.orderId(), null), record.orderId(), voidedBy, clock.instant(), record);
     }

@@ -69,11 +69,14 @@ class PaymentReceiptController {
     private final CustomerService customers;
     private final CustomerSearch customerSearch;
     private final com.stockflow.identity.api.IdentityService identities;
+    private final com.stockflow.payment.internal.service.BankTransactionService bankTransfers;
 
     PaymentReceiptController(PaymentReceiptService receipts, PaymentReceiptExportService exports,
                              CustomerService customers, CustomerSearch customerSearch,
-                             com.stockflow.identity.api.IdentityService identities) {
+                             com.stockflow.identity.api.IdentityService identities,
+                             com.stockflow.payment.internal.service.BankTransactionService bankTransfers) {
         this.identities = identities;
+        this.bankTransfers = bankTransfers;
         this.customerSearch = customerSearch;
         this.receipts = receipts;
         this.exports = exports;
@@ -120,7 +123,10 @@ class PaymentReceiptController {
         var labels = customers.labels(found.items().stream().map(r -> r.customerId()).toList());
         var names = namesOf(found.items());
         var paid = receipts.installmentsOf(found.items());
-        return ApiResponse.ok(found.map(r -> PaymentWebMapper.toResponse(r, paid, labels, names, null, null)));
+        // And one for the bank transfers they were recorded from (owner decision 2026-12-05).
+        var transfers = bankTransfers.transfersOfReceipts(found.items().stream().map(PaymentReceipt::id).toList());
+        return ApiResponse.ok(found.map(r -> PaymentWebMapper.toResponse(r, paid, labels, names, null, null)
+                .withBankTransaction(transferOf(transfers.get(r.id())))));
     }
 
     @GetMapping("/summary")
@@ -208,8 +214,16 @@ class PaymentReceiptController {
 
     /** One receipt with its customer and the names of who recorded and voided it. */
     private PaymentReceiptResponse toResponse(PaymentReceiptService.ReceiptDetail detail) {
+        UUID id = detail.receipt().id();
         return PaymentWebMapper.toResponse(detail.receipt(), detail.installments(), labelOf(detail.receipt()),
-                namesOf(java.util.List.of(detail.receipt())), detail.voidable(), detail.voidBlockedBy());
+                namesOf(java.util.List.of(detail.receipt())), detail.voidable(), detail.voidBlockedBy())
+                .withBankTransaction(transferOf(bankTransfers.transfersOfReceipts(java.util.List.of(id)).get(id)));
+    }
+
+    private static PaymentReceiptResponse.BankTransfer transferOf(
+            com.stockflow.payment.internal.domain.BankTransactionLog.ReceiptTransfer t) {
+        return t == null ? null : new PaymentReceiptResponse.BankTransfer(t.transactionId(), t.providerTransactionId(),
+                t.bankReference(), t.gateway(), t.transactionAt());
     }
 
     /** R5-8: who recorded and voided each receipt, by name, in one read for the whole page. */

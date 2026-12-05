@@ -142,6 +142,10 @@ class EInvoiceQueriesAdapter implements EInvoiceQueries {
             predicates.add("status IN ('DRAFT', 'REJECTED', 'SUBMITTING') AND issue_due_at < ?");
             arguments.add(Timestamp.from(filter.dueBefore()));
         }
+        if (filter.submittedBefore() != null) {
+            predicates.add("status = 'SUBMITTING' AND submitted_at < ?");
+            arguments.add(Timestamp.from(filter.submittedBefore()));
+        }
         if (filter.customerIn() != null) {
             // The reader's reach (role screens C-I). An empty one matches nothing - never "no restriction" - though the
             // service answers it with an empty page before asking.

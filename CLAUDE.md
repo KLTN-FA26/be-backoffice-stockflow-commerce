@@ -220,7 +220,11 @@ incoming transfer SePay's webhook reports (`payment.bank_transaction`, once per 
 short transactions, records a receipt through `PaymentReceiptService.record` when the content
 names exactly one payable installment for no more than it owes; anything else waits for the Accountant (`NEEDS_REVIEW`).
 Lock order: the transfer's row, then what `record` takes. The receipt's recorder is the DISABLED system user
-`BankFeedUser`; a nightly catch-up reads SePay's API v2 for what the webhook missed.
+`BankFeedUser`; a nightly catch-up reads SePay's API v2 for what the webhook missed. Money going out is kept too (owner
+decision 2026-12-05, the bank ledger `Sổ dòng tiền`, `docs/bank-feed-sepay.md`): `direction = OUT`, matched by
+`BankRefundMatcher` to the refund record with the same reference (BR-03 spelling) and amount, else NEEDS_REVIEW /
+`NO_REFUND_MATCHED`; every reading of incoming money asks for direction IN, and a refund's record and void lock the
+matching transfer's row before the order. `BankLedger` (pure) works the balance from the opening the Accountant types.
 
 ### Holding an order's stock — what still justifies the single transaction
 

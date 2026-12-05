@@ -743,6 +743,11 @@ Enum customer.sales_owner_transfer_item_skip_reason {
   MOVED_ON
 }
 
+Enum payment.bank_transaction_direction {
+  IN
+  OUT
+}
+
 Enum payment.bank_transaction_review_reason {
   NO_INSTALLMENT_NAMED
   SEVERAL_INSTALLMENTS
@@ -752,6 +757,7 @@ Enum payment.bank_transaction_review_reason {
   OTHER_ACCOUNT
   REFUSED
   RECEIPT_VOIDED
+  NO_REFUND_MATCHED
 }
 
 Enum payment.bank_transaction_source {
@@ -3991,6 +3997,24 @@ Table customer.segment [headercolor: #D68910] {
 // SCHEMA: payment
 // =============================================================================
 
+Table payment.bank_opening_balance [headercolor: #B8860B] {
+  id               uuid [pk]
+  account_number   varchar(32) [not null]
+  balance_on       date [not null]
+  balance          decimal(19,4) [not null]
+  note             varchar(500)
+  entered_by       uuid [not null]
+  entered_at       timestamptz [not null]
+  version          bigint [not null, default: 0]
+  created_at       timestamptz [not null]
+  created_by       varchar(100)
+  last_modified_at timestamptz
+  last_modified_by varchar(100)
+  indexes {
+    (account_number, balance_on) [unique]
+  }
+}
+
 Table payment.bank_transaction [headercolor: #B8860B] {
   id                      uuid [pk]
   provider                varchar(16) [not null]
@@ -4020,6 +4044,9 @@ Table payment.bank_transaction [headercolor: #B8860B] {
   created_by              varchar(100)
   last_modified_at        timestamptz
   last_modified_by        varchar(100)
+  direction               payment.bank_transaction_direction [not null, default: 'IN']
+  balance_after           decimal(19,4)
+  refund_record_id        uuid
   indexes {
     (provider, dedupe_key) [unique]
     (provider, provider_transaction_id) [unique]
@@ -6538,9 +6565,11 @@ Ref: customer.sales_owner_transfer_batch.returns_batch_id > customer.sales_owner
 Ref: customer.sales_owner_transfer_item.batch_id > customer.sales_owner_transfer_batch.id [delete: cascade]
 Ref: customer.sales_owner_transfer_item.customer_id > customer.customer.id [delete: cascade]
 Ref: customer.sales_owner_transfer_item.to_user_id > identity.app_user.id
+Ref: payment.bank_opening_balance.entered_by > identity.app_user.id
 Ref: payment.bank_transaction.customer_id > customer.customer.id
 Ref: payment.bank_transaction.installment_id > payment.installment.id
 Ref: payment.bank_transaction.receipt_id > payment.payment_receipt.id
+Ref: payment.bank_transaction.refund_record_id > payment.refund_record.id
 Ref: payment.bank_transaction.reviewed_by > identity.app_user.id
 Ref: payment.credit_request.customer_id > customer.customer.id
 Ref: payment.credit_request.decided_by > identity.app_user.id
@@ -7004,6 +7033,7 @@ TableGroup customer_group [color: #D68910] {
 }
 
 TableGroup payment_group [color: #B8860B] {
+  payment.bank_opening_balance
   payment.bank_transaction
   payment.credit_request
   payment.credit_request_file
