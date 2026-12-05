@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -721,6 +722,102 @@ class CartonCheckTest {
         }
 
         @Test
+        @DisplayName("printed again after \"Đã kiểm thùng\": the cartons of the shipment waiting at dispatch, at the "
+                + "label version they have - none goes up, none is voided; once handed over there is nothing to print")
+        void printedAgainAfterTheCheckUntilHandover() {
+            CartonCheck check = started();
+            check.label(null, specs(), DIVISOR, WORKER, NOW);
+            check.printSet(WORKER, NOW);
+            UUID shipment = UUID.randomUUID();
+            check.ship(check.complete(false, null, false, wanted(20, 5), skus()), shipment, WORKER, NOW);
+            assertThat(check.status()).isEqualTo(PackStatus.COMPLETED);
+            check.saved();
+
+            Instant later = NOW.plusSeconds(600);
+            List<Carton> printed = check.printSet(OTHER, later, Set.of(shipment));
+
+            assertThat(printed).extracting(Carton::lpn).containsExactly("LPN-A1", "LPN-A2", "LPN-B1");
+            assertThat(printed).allSatisfy(c -> {
+                assertThat(c.labelVersion()).as("no new version").isEqualTo(1);
+                assertThat(c.labelPrintedVersion()).isEqualTo(1);
+                assertThat(c.labelPrintedAt()).isEqualTo(later);
+                assertThat(c.status()).isEqualTo(PackageStatus.LABELED);
+            });
+            assertThat(check.printsMade()).as("no label history row: nothing was reissued").isEmpty();
+            assertThat(check.printSets()).extracting(CartonCheck.PrintSet::printedAt).containsExactly(NOW, later);
+            assertThat(check.printSetStale()).isFalse();
+            assertThat(check.currentPrintSet().printedAt()).as("the same set, printed again").isEqualTo(NOW);
+            assertCode(() -> check.printSet(OTHER, later, Set.of()), ErrorCode.LABEL_NOT_PRINTED);
+        }
+
+        @Test
+        @DisplayName("stale: never printed is not stale; printed again is the same set; a label printed again to a new "
+                + "version, a carton removed or a carton received since makes it stale until it is printed again")
+        void staleness() {
+            CartonCheck check = started();
+            check.label(null, specs(), DIVISOR, WORKER, NOW);
+            assertThat(check.printSetStale()).isFalse();
+            assertThat(check.currentPrintSet()).isNull();
+
+            Instant t1 = NOW.plusSeconds(10);
+            check.printSet(WORKER, t1);
+            check.printSet(OTHER, t1.plusSeconds(5));
+            assertThat(check.printSetStale()).isFalse();
+            assertThat(check.currentPrintSet()).isEqualTo(new CartonCheck.PrintSet(t1, WORKER, 3));
+
+            // A label printed again (V2), and that label printed on its own: still stale, the set predates it.
+            Instant t2 = t1.plusSeconds(60);
+            check.reprint("LPN-A1", CartonCheck.ReprintReason.TORN, SPEC, DIVISOR, false, null, WORKER, t2);
+            check.markPrinted(List.of(check.carton("LPN-A1").orElseThrow()), WORKER, t2);
+            assertThat(check.printSetStale()).isTrue();
+            assertThat(check.currentPrintSet()).isNull();
+            assertCode(() -> check.complete(false, null, false, wanted(20, 5), skus()), ErrorCode.PACK_PRINT_SET_STALE);
+
+            Instant t3 = t2.plusSeconds(60);
+            check.printSet(WORKER, t3);
+            assertThat(check.printSetStale()).isFalse();
+            assertThat(check.currentPrintSet().printedAt()).as("made again").isEqualTo(t3);
+            assertThat(check.carton("LPN-A1").orElseThrow().labelVersion()).isEqualTo(2);
+
+            // A carton removed since.
+            check.remove("LPN-B1", "dented", WORKER, t3.plusSeconds(1));
+            assertThat(check.printSetStale()).isTrue();
+            check.printSet(WORKER, t3.plusSeconds(2));
+            assertThat(check.printSetStale()).isFalse();
+
+            // A carton received since: stale with no label, and still once it has one.
+            check.receive(List.of(picked("LPN-A3", LINE_A, "SKU-A", 10)), UUID::randomUUID);
+            assertThat(check.printSetStale()).isTrue();
+            check.label(List.of("LPN-A3"), specs(), DIVISOR, WORKER, t3.plusSeconds(3));
+            check.markPrinted(List.of(check.carton("LPN-A3").orElseThrow()), WORKER, t3.plusSeconds(3));
+            assertThat(check.printSetStale()).isTrue();
+            check.printSet(WORKER, t3.plusSeconds(4));
+            assertThat(check.printSetStale()).isFalse();
+            assertThat(check.printSets()).hasSize(5);
+        }
+
+        @Test
+        @DisplayName("stale as read back: the issue time of each carton's current label version against the latest print")
+        void staleAsStored() {
+            UUID id = UUID.randomUUID();
+            Carton carton = new Carton(id, 1, "SO-1-C1", picked("LPN-A1", LINE_A, "SKU-A", 10), PackageStatus.TO_CHECK,
+                    null, null, NOW, WORKER, 2, null, null, null, false, 2, NOW.plusSeconds(90), WORKER,
+                    new BigDecimal("60"), new BigDecimal("40"), new BigDecimal("40"), new BigDecimal("12.5"),
+                    new BigDecimal("16"), true, null, null, null, null, null);
+            List<CartonCheck.PrintSet> sets = List.of(new CartonCheck.PrintSet(NOW, WORKER, 1),
+                    new CartonCheck.PrintSet(NOW.plusSeconds(30), OTHER, 1));
+            CartonCheck stale = new CartonCheck(UUID.randomUUID(), "SO-1", PackStatus.IN_PROGRESS, NOW, WORKER, null,
+                    null, List.of(carton), 1, sets, Map.of(id, NOW.plusSeconds(60)));
+            assertThat(stale.printSetStale()).as("version 2 issued after the latest print").isTrue();
+            assertThat(stale.lastPrintSet()).isEqualTo(sets.get(1));
+
+            CartonCheck current = new CartonCheck(UUID.randomUUID(), "SO-1", PackStatus.IN_PROGRESS, NOW, WORKER, null,
+                    null, List.of(carton), 1, sets, Map.of(id, NOW.plusSeconds(20)));
+            assertThat(current.printSetStale()).isFalse();
+            assertThat(current.currentPrintSet()).as("the first print after version 2").isEqualTo(sets.get(1));
+        }
+
+        @Test
         @DisplayName("PENDING or CANCELLED: PACK_STATE_CONFLICT; a session with no label to print: LABEL_NOT_PRINTED")
         void refusals() {
             assertCode(() -> pending().printSet(WORKER, NOW), ErrorCode.PACK_STATE_CONFLICT);
@@ -992,6 +1089,10 @@ class CartonCheckTest {
             });
             assertThat(check.carton("LPN-A1").orElseThrow().status()).isEqualTo(PackageStatus.LABELED);
             assertThat(check.status()).isEqualTo(PackStatus.IN_PROGRESS);
+            // Cartons removed since the set was made: it is made again before "Đã kiểm thùng" (owner decision 05/12/2026).
+            assertThat(check.printSetStale()).isTrue();
+            assertCode(() -> check.complete(false, null, false, wanted(10, 0), skus()), ErrorCode.PACK_PRINT_SET_STALE);
+            check.printSet(WORKER, NOW.plusSeconds(2));
             Completion rest = check.complete(false, null, false, wanted(10, 0), skus());
             assertThat(rest.partial()).as("the labelled carton is all the order still wants").isFalse();
             assertThat(rest.cartons()).extracting(Carton::lpn).containsExactly("LPN-A1");

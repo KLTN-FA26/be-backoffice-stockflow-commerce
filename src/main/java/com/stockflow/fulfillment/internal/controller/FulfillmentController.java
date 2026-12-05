@@ -291,7 +291,9 @@ class FulfillmentController {
      * order not on hold; the session's set of labels printed once ({@code print-set}, else 409
      * PACK_PRINT_SET_NOT_PRINTED); every carton not removed and in no shipment has a label (409 LABEL_NOT_PRINTED) of which
      * the current version was printed - none labelled the old way, none whose label a reprint or an address change
-     * replaced and nobody printed (409 LABEL_REPRINT_NEEDED); at least one such carton (409 PACK_NOTHING_TO_SHIP); and a
+     * replaced and nobody printed (409 LABEL_REPRINT_NEEDED); the set not out of date - no carton added, removed or given
+     * a new label version since it was last made (409 PACK_PRINT_SET_STALE, owner decision 05/12/2026); at least one such
+     * carton (409 PACK_NOTHING_TO_SHIP); and a
      * shortfall against what the task's delivery batch wants only with {@code partial} and a note on an order Sales
      * allowed to ship in parts (409 PACKING_INCOMPLETE otherwise). Those cartons are then LABELED - checked, the print
      * being the check - and become one shipment READY_TO_DISPATCH ({@code shipmentId} in the answer); an installment
