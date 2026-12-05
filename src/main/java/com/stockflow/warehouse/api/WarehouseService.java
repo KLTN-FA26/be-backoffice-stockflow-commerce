@@ -37,6 +37,14 @@ public interface WarehouseService {
     /** @return empty when no location has this id */
     Optional<StorageLocationView> findLocation(UUID locationId);
 
+    /**
+     * The locations with these ids, whatever their status, in one query - for a caller holding many ids (the trip
+     * holds of a warehouse), which must not look them up one by one.
+     *
+     * @return one view per known id; an unknown id is absent
+     */
+    java.util.List<StorageLocationView> findLocationsById(java.util.Collection<UUID> locationIds);
+
     /** The storage areas of {@code type} in a warehouse, by location code. */
     java.util.List<StorageLocationView> areasOf(UUID warehouseId, StorageLocationView.AreaType type);
 

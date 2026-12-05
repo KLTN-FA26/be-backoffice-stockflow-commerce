@@ -143,6 +143,15 @@ class WarehouseServiceImpl implements WarehouseService {
     }
 
     @Override
+    public java.util.List<StorageLocationView> findLocationsById(java.util.Collection<UUID> locationIds) {
+        if (locationIds == null || locationIds.isEmpty()) {
+            return java.util.List.of();
+        }
+        return locations.findByIds(java.util.Set.copyOf(locationIds)).stream()
+                .map(WarehouseServiceImpl::toView).toList();
+    }
+
+    @Override
     public java.util.List<PutawayCandidate> putawayCandidates(UUID warehouseId) {
         if (warehouseId == null) {
             return java.util.List.of();

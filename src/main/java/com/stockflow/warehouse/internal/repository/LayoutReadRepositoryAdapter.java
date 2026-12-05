@@ -227,6 +227,27 @@ class LayoutReadRepositoryAdapter implements LayoutReadRepository, LocationLooku
     }
 
     @Override
+    public java.util.List<LocationRow> findByIds(java.util.Collection<UUID> locationIds) {
+        if (locationIds.isEmpty()) {
+            return java.util.List.of();
+        }
+        return entityManager.createQuery("""
+                        select loc.id, loc.kind, loc.warehouseId, loc.locationCode,
+                               loc.status, w.status, s.status, a.type, b.width, b.length, l.usableHeight
+                        from StorageLocationJpaEntity loc
+                        join WarehouseJpaEntity w on w.id = loc.warehouseId
+                        left join BinJpaEntity b on b.location = loc
+                        left join b.level l
+                        left join l.shelf s
+                        left join AreaJpaEntity a on a.location = loc
+                        where loc.id in :ids
+                        order by loc.locationCode
+                        """, LocationRow.class)
+                .setParameter("ids", locationIds)
+                .getResultList();
+    }
+
+    @Override
     public java.util.List<LocationRow> findByLocationCodes(java.util.Collection<String> locationCodes) {
         if (locationCodes.isEmpty()) {
             return java.util.List.of();

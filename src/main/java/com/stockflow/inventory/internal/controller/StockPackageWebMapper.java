@@ -11,6 +11,8 @@ import com.stockflow.inventory.internal.domain.StockPackageBalance;
 import com.stockflow.inventory.internal.service.BinPackingService;
 import com.stockflow.inventory.internal.service.MoveSuggestionService;
 import org.mapstruct.Mapper;
+
+import java.util.List;
 import org.mapstruct.Mapping;
 import org.mapstruct.ReportingPolicy;
 
@@ -39,6 +41,8 @@ interface StockPackageWebMapper {
     PutawaySuggestionResponse toResponse(PutawayRanker.Suggestion suggestion);
 
     BinPackingResponse toResponse(BinPackingService.BinPackingView packing);
+
+    List<BinPackingResponse> toBinPackingResponses(List<BinPackingService.BinPackingView> packings);
 
     BinPackingResponse.PlacedCarton toResponse(BinPackingService.PlacedCarton carton);
 

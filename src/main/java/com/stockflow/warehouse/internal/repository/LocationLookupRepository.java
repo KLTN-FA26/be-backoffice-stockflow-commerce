@@ -18,6 +18,9 @@ public interface LocationLookupRepository {
 
     Optional<LocationRow> findById(UUID locationId);
 
+    /** The locations with these ids, whatever their status or flags; unknown ids are absent. */
+    java.util.List<LocationRow> findByIds(java.util.Collection<UUID> locationIds);
+
     java.util.List<LocationRow> findAreas(UUID warehouseId, com.stockflow.warehouse.internal.domain.AreaType type);
 
     /** The location codes of every area of {@code type}, in every warehouse, whatever their status. */
