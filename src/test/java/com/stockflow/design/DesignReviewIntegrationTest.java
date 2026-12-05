@@ -8,7 +8,9 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.CurrentUserProvider;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionCode;
+import com.stockflow.common.storage.DownloadLink;
 import com.stockflow.common.storage.FileStorage;
+import com.stockflow.common.storage.FileTransfers;
 import com.stockflow.common.storage.UploadInspection;
 import com.stockflow.contracts.DesignReviewed;
 import com.stockflow.design.api.DesignService;
@@ -47,12 +49,15 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -86,6 +91,8 @@ class DesignReviewIntegrationTest {
     @Autowired RecordedEvents.Recorder recorded;
     @MockitoBean UploadInspection inspection;
     @MockitoBean CurrentUserProvider users;
+    /** The test store is local and signs no browser link; the view link is stubbed where it is asked for. */
+    @MockitoSpyBean FileTransfers files;
 
     /** The cup template the design is drawn on; {@code CUP12-OTHER} names a second one on the same variant. */
     private static final String TEMPLATE = "{\"code\":\"CUP12-BODY\",\"name\":\"Ly 12oz\","
@@ -238,8 +245,11 @@ class DesignReviewIntegrationTest {
         String artifact = data(mvc.perform(get(base + "/artifacts")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(3))).get(0).get("artifactId").asText();
         // "Xem" opens the file in a tab: a link of its own, given to whoever may read the design.
+        doReturn(new DownloadLink("https://storage.example/inline", java.time.Instant.now().plusSeconds(300)))
+                .when(files).viewLink(anyString());
         mvc.perform(get(base + "/artifacts/" + artifact + "/view-url")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.url").isNotEmpty()).andExpect(jsonPath("$.data.expiresAt").exists());
+                .andExpect(jsonPath("$.data.url").value("https://storage.example/inline"))
+                .andExpect(jsonPath("$.data.expiresAt").exists());
         mvc.perform(get(base + "/artifacts/" + UUID.randomUUID() + "/view-url")).andExpect(status().isNotFound());
         mvc.perform(get(base + "/history")).andExpect(status().isOk());
 
