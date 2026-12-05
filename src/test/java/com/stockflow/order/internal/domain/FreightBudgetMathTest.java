@@ -43,12 +43,10 @@ class FreightBudgetMathTest {
         assertThat(result.suggestedFee()).isEqualByComparingTo("3300200");
         assertThat(result.suggestedDifference()).isEqualByComparingTo("200");
 
-        // Sales lower B's surcharge to 10 000: F = 3 200 200, D = -99 800, D% = -3.02.
+        // Sales lower B's surcharge to 10 000: F = 3 200 200.
         BigDecimal fee = FreightBudgetMath.fee(List.of(new FreightBudgetMath.Surcharge(300, d("7334")),
                 new FreightBudgetMath.Surcharge(100, d("10000"))));
         assertThat(fee).isEqualByComparingTo("3200200");
-        assertThat(FreightBudgetMath.difference(fee, result.budget())).isEqualByComparingTo("-99800");
-        assertThat(FreightBudgetMath.differencePercent(fee, result.budget())).isEqualTo(d("-3.02"));
     }
 
     @Test
@@ -77,9 +75,6 @@ class FreightBudgetMathTest {
             assertThat(line.suggestedSurchargePerCarton()).isNull();
             assertThat(line.estimable()).isTrue();
         });
-        assertThat(FreightBudgetMath.difference(d("5"), null)).isNull();
-        assertThat(FreightBudgetMath.differencePercent(d("5"), null)).isNull();
-        assertThat(FreightBudgetMath.differencePercent(d("5"), BigDecimal.ZERO)).as("zero budget").isNull();
     }
 
     @Test

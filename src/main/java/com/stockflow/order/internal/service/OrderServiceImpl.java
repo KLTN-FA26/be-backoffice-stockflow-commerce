@@ -1065,7 +1065,8 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      * 4B-6 (15 BR-07, BR-08): what an order of a contract still owes on its installments before delivery and on signing,
      * read under the order's lock (taken by the caller) - a receipt's void locks the order first, so one voided a moment
      * ago is seen here, before the hold it calls for has arrived. Null for an order without a contract: nothing of it is
-     * paid through the system since the money ledger went (4B-10).
+     * paid through the system since the money ledger went (4B-10). The whole order, with no batch named, so no handover
+     * grant applies here: a grant lifts one batch's own installments and is honoured only where the batch is known.
      */
     private java.math.BigDecimal installmentsDue(Order order) {
         return order.paidByContract() ? paymentService.installmentStanding(order.id().value()).dueBeforeHandover()
@@ -1074,7 +1075,8 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
 
     /**
      * 4B-8 (15 BR-08, 09 BR-18): for the delivery batch on its way out, only what it waits for - the installments on
-     * signing, and those before delivery tied to it or to no batch.
+     * signing, and those before delivery tied to it or to no batch; a live handover grant of that batch lifts its own
+     * before-delivery installments and nothing else ({@code PaymentService.dueBeforeHandover}).
      */
     private java.math.BigDecimal installmentsDue(Order order,
                                                  java.util.Optional<com.stockflow.order.internal.domain.BatchInFlight> batch) {

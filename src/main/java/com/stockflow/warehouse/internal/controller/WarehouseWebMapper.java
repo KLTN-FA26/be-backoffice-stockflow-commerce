@@ -2,12 +2,14 @@ package com.stockflow.warehouse.internal.controller;
 
 import com.stockflow.warehouse.internal.controller.dto.CreateZoneRequest;
 import com.stockflow.warehouse.internal.controller.dto.RegisterWarehouseRequest;
+import com.stockflow.warehouse.internal.controller.dto.SetWarehouseAddressRequest;
 import com.stockflow.warehouse.internal.controller.dto.UpdateWarehouseRequest;
 import com.stockflow.warehouse.internal.controller.dto.UpdateZoneRequest;
 import com.stockflow.warehouse.internal.controller.dto.WarehouseResponse;
 import com.stockflow.warehouse.internal.controller.dto.ZoneResponse;
 import com.stockflow.warehouse.internal.service.CreateZoneCommand;
 import com.stockflow.warehouse.internal.service.RegisterWarehouseCommand;
+import com.stockflow.warehouse.internal.service.SetWarehouseAddressCommand;
 import com.stockflow.warehouse.internal.service.UpdateWarehouseCommand;
 import com.stockflow.warehouse.internal.service.UpdateZoneCommand;
 import com.stockflow.warehouse.internal.service.WarehouseSummary;
@@ -31,6 +33,9 @@ interface WarehouseWebMapper {
 
     @Mapping(target = "expectedVersion", source = "request.version")
     UpdateWarehouseCommand toCommand(UUID warehouseId, UpdateWarehouseRequest request);
+
+    @Mapping(target = "expectedVersion", source = "request.version")
+    SetWarehouseAddressCommand toCommand(UUID warehouseId, SetWarehouseAddressRequest request);
 
     CreateZoneCommand toCommand(UUID warehouseId, CreateZoneRequest request);
 

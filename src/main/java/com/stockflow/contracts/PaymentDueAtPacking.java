@@ -20,10 +20,21 @@ import java.util.UUID;
  * @param salesUserId  the Sales account that answers for the order (who sent the quote it came from); null when none
  *                     is known
  * @param amountDue    what the installments due before delivery still owe
+ * @param deliveryBatchId the delivery batch the shipment carries; null when none is known
+ * @param handoverGranted a live deliver-before-payment grant lets this batch leave with nothing else holding it back:
+ *                        the money is still owed but the handover is not blocked; null or false otherwise (an event
+ *                        published before the field existed reads as false)
  */
 public record PaymentDueAtPacking(UUID eventId, UUID orderId, String orderNumber, UUID shipmentId, String shipmentCode,
                                   UUID warehouseId, UUID salesUserId, BigDecimal amountDue, String currency,
-                                  Instant completedAt, UUID deliveryBatchId) {
+                                  Instant completedAt, UUID deliveryBatchId, Boolean handoverGranted) {
+    public PaymentDueAtPacking(UUID eventId, UUID orderId, String orderNumber, UUID shipmentId, String shipmentCode,
+                                UUID warehouseId, UUID salesUserId, BigDecimal amountDue, String currency,
+                                Instant completedAt, UUID deliveryBatchId) {
+        this(eventId, orderId, orderNumber, shipmentId, shipmentCode, warehouseId, salesUserId, amountDue, currency,
+                completedAt, deliveryBatchId, null);
+    }
+
     public PaymentDueAtPacking(UUID eventId, UUID orderId, String orderNumber, UUID shipmentId, String shipmentCode,
                                 UUID warehouseId, UUID salesUserId, BigDecimal amountDue, String currency,
                                 Instant completedAt) {

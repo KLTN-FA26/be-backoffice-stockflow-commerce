@@ -117,19 +117,22 @@ class DispatchController {
 
     @GetMapping(value = "/{loadId}/manifest.pdf", produces = MediaType.APPLICATION_PDF_VALUE)
     @Operation(summary = "The vehicle's manifest - BIÊN BẢN BÀN GIAO VẬN CHUYỂN - as a PDF (09 BR-39): trip, "
-            + "plan and vehicle, warehouse, plate, driver, waybill (with its barcode); the cartons grouped by order with "
-            + "the code their label carries, SKU, pieces, weight and size; totals; the signature boxes of the warehouse "
-            + "and the driver. A cancelled trip says so. 404 LOAD_NOT_FOUND; 403 for another warehouse's load")
+            + "plan and vehicle (type, cargo box, payload), warehouse, plate, driver, waybill (with its barcode); part 1 the "
+            + "orders on the vehicle with cartons, pieces, gross kg and m3; part 2 one row per carton type (the SKU "
+            + "with its packing) of each order with a subtotal; the vehicle's total and the weight the warehouse "
+            + "confirms; the signature boxes of the warehouse and the driver; page 2 the cartons by LPN and label "
+            + "code. A cancelled trip says so. 404 LOAD_NOT_FOUND; 403 for another warehouse's load")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
-    public ResponseEntity<byte[]> manifestPdf(@PathVariable UUID loadId) {
-        ManifestFiles.File file = manifestFiles.pdf(loadId);
+    public ResponseEntity<byte[]> manifestPdf(@PathVariable UUID loadId, @AuthenticatedUser CurrentUser actor) {
+        ManifestFiles.File file = manifestFiles.pdf(loadId, actor.userId());
         return pdf(file.fileName(), file.content());
     }
 
     @GetMapping("/{loadId}/manifest.xlsx")
     @Operation(summary = "The vehicle's manifest as a workbook (09 BR-39; only the trip's handover record has an Excel): "
-            + "sheet 'Theo đơn' (order, lots, recipient, phone, address, cartons, weight) and 'Chi tiết kiện' (every "
-            + "carton by order, lot and number). 404 LOAD_NOT_FOUND; 403 for another warehouse's load")
+            + "sheet 'Theo đơn' (order, lots, buyer, recipient, phone, address, cartons, pieces, gross kg, m3), 'Theo loại "
+            + "thùng' (one row per carton type of each order) and 'Chi tiết kiện' (every carton by order, lot and "
+            + "number). 404 LOAD_NOT_FOUND; 403 for another warehouse's load")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
     public ResponseEntity<byte[]> manifestXlsx(@PathVariable UUID loadId) {
         ManifestFiles.File file = manifestFiles.xlsx(loadId);

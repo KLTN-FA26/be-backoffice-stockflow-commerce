@@ -32,7 +32,6 @@ class InvoicingModuleTest {
     // slice must not boot more.
     // order's quote shipping estimate: its SPI is implemented by fulfillment, which is not booted here.
     @MockitoBean com.stockflow.order.spi.QuoteShippingEstimator quoteShippingEstimatorMock;
-    @MockitoBean com.stockflow.order.spi.QuoteFreightPricing quoteFreightPricingMock;
     @MockitoBean com.stockflow.inventory.api.InventoryService inventoryServiceMock;
     @MockitoBean com.stockflow.inventory.api.UomConversionService uomConversionServiceMock;
     @MockitoBean com.stockflow.inventory.api.PackagingSpecResolver packagingSpecResolverMock;

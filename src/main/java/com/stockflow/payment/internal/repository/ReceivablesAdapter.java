@@ -29,7 +29,7 @@ import java.util.UUID;
  * {@code payment.installment_is_overdue} ("past its due day and still owing"). A receivable item with no due day,
  * which the CHECKs do not allow, would count as not yet due rather than vanish from the buckets.</p>
  *
- * <p>Installments due on signing are read too, but only those past their due day, and only into
+ * <p>All unpaid installments due on signing are read into {@code signing_unpaid}; only those past their due day enter
  * {@code signing_overdue}: never receivable, never committed, so the 15 §4.3 figures above are as they were. They are
  * there because {@code InstallmentBookAdapter.overdue} - the credit check - counts them; a customer owing nothing else
  * gets a row of its own for them.</p>
@@ -63,7 +63,8 @@ class ReceivablesAdapter implements Receivables {
                        COALESCE(SUM(owed) FILTER (WHERE receivable AND age > 90), 0) AS overdue_over_90,
                        COALESCE(SUM(owed) FILTER (WHERE NOT signing AND NOT receivable), 0)
                            AS committed_not_reached,
-                       COALESCE(SUM(owed) FILTER (WHERE signing), 0) AS signing_overdue,
+                       COALESCE(SUM(owed) FILTER (WHERE signing AND age > 0), 0) AS signing_overdue,
+                       COALESCE(SUM(owed) FILTER (WHERE signing), 0) AS signing_unpaid,
                        MIN(due_date) FILTER (WHERE receivable) AS oldest_due_date,
                        COUNT(*) FILTER (WHERE receivable) AS open_items
                   FROM (SELECT customer_id, currency, due_date,
@@ -75,7 +76,7 @@ class ReceivablesAdapter implements Receivables {
                           FROM payment.installment
                          WHERE (milestone IN ('AFTER_DELIVERY', 'CANCELLATION_FEE', 'FAILED_TRIP_FEE',
                                               'ADDRESS_CHANGE_FEE')
-                                OR (milestone = 'ON_SIGNING' AND due_date < CAST(:today AS date)))
+                                OR milestone = 'ON_SIGNING')
                            AND status NOT IN ('PAID', 'CANCELLED')
                            %s) owing
                  GROUP BY customer_id, currency
@@ -84,6 +85,6 @@ class ReceivablesAdapter implements Receivables {
                 rs.getBigDecimal("not_yet_due"), rs.getBigDecimal("overdue_1_30"), rs.getBigDecimal("overdue_31_60"),
                 rs.getBigDecimal("overdue_61_90"), rs.getBigDecimal("overdue_over_90"),
                 rs.getBigDecimal("committed_not_reached"), rs.getBigDecimal("signing_overdue"),
-                rs.getObject("oldest_due_date", LocalDate.class), rs.getInt("open_items")));
+                rs.getObject("oldest_due_date", LocalDate.class), rs.getInt("open_items"), rs.getBigDecimal("signing_unpaid")));
     }
 }

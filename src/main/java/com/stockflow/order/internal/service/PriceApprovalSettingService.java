@@ -35,7 +35,7 @@ import java.util.stream.Collectors;
  * the threshold it was decided at).
  *
  * <p>An update locks the one row first, compares the version the screen read, then writes the row and one log row in one
- * transaction, as {@link FreightBudgetSettingService}: of two managers saving at once the second is refused with
+ * transaction: of two managers saving at once the second is refused with
  * {@code OPTIMISTIC_LOCK} instead of both logging from the same "before". A save that changes nothing writes nothing.</p>
  */
 @Service

@@ -14,7 +14,7 @@ import java.util.UUID;
  * {@code ordering.price_approval_setting} (V20270303000100; 14 BR-10, pricing plan 2026-12-03 Q6): the one row of the
  * price-approval threshold. Not a {@code BaseEntity}: its key is the constant 1 ({@code ck_price_approval_setting_single})
  * and the migration seeds the row, so the application only loads and updates it and Spring Data's new-or-not question
- * never arises (as {@link FreightBudgetSettingJpaEntity}).
+ * never arises.
  *
  * <p>The version is the optimistic lock the update names; {@code last_modified_at} is when it last changed.</p>
  */

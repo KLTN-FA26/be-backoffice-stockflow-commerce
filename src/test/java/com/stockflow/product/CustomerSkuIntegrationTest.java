@@ -113,9 +113,10 @@ class CustomerSkuIntegrationTest {
         return snapshot;
     }
 
-    private CustomerSku issue(UUID snapshot, String code) {
-        return tx.execute(s -> customerSkus.issue(new IssueCustomerSkuCommand(snapshot, customerId, code, sourceSku,
-                "Ly quán Cà phê A")));
+    /** Issues the SKU the Production Coordinator typed: the source variant's SKU, a hyphen and {@code suffix}. */
+    private CustomerSku issue(UUID snapshot, String suffix) {
+        return tx.execute(s -> customerSkus.issue(new IssueCustomerSkuCommand(snapshot, customerId,
+                sourceSku + "-" + suffix, sourceSku, "Ly quán Cà phê A")));
     }
 
     @Test
@@ -137,7 +138,8 @@ class CustomerSkuIntegrationTest {
         assertThat(customerSkus.findById(sku.id())).contains(sku);
         assertThat(customerSkus.find(sku.sku())).contains(sku);
 
-        assertThat(sku.sku()).isEqualTo(productCode + "-0312345678-01");
+        // The code typed, as typed (kltn-docs 12 §4.5, chốt lại 2026-12-05): no longer generated.
+        assertThat(sku.sku()).isEqualTo(sourceSku + "-0312345678");
         assertThat(sku.status()).isEqualTo("ACTIVE");
         assertThat(sku.ownerCustomerId()).isEqualTo(customerId);
         assertThat(sku.sourceSku()).isEqualTo(sourceSku);
@@ -168,13 +170,13 @@ class CustomerSkuIntegrationTest {
     }
 
     @Test
-    void issuingAgainForTheSameSnapshotReturnsTheSameSkuAndARevisionNumbersOn() {
+    void issuingAgainForTheSameSnapshotReturnsTheSameSkuAndARevisionGetsTheCodeTypedForIt() {
         UUID first = snapshot();
-        CustomerSku issued = issue(first, "0312345678");
+        CustomerSku issued = issue(first, "TRASEN01");
 
-        assertThat(issue(first, "0312345678")).isEqualTo(issued);
-        CustomerSku revision = issue(snapshot(), "0312345678");
-        assertThat(revision.sku()).isEqualTo(productCode + "-0312345678-02");
+        assertThat(issue(first, "TRASEN01")).isEqualTo(issued);
+        CustomerSku revision = issue(snapshot(), "TRASEN02");
+        assertThat(revision.sku()).isEqualTo(sourceSku + "-TRASEN02");
         assertThat(customerSkus.ownedBy(customerId, productId)).extracting(CustomerSku::sku)
                 .containsExactly(issued.sku(), revision.sku());
         // The old SKU stays ACTIVE when a revision is approved (kltn-docs 12 BR-12).
@@ -263,6 +265,35 @@ class CustomerSkuIntegrationTest {
                 other, "KH00000001", sourceSku, null))))
                 .extracting(ex -> ((BusinessException) ex).errorCode())
                 .isEqualTo(ErrorCode.CONFLICT);
+    }
+
+    /** kltn-docs 12 §4.5 (chốt lại 2026-12-05): the typed code follows the SKU rules and the source's prefix. */
+    @Test
+    void theTypedCodeStartsWithTheSourceSkuAndIsHeldByNothingElse() {
+        // Stored as every SKU is: stripped, in capitals.
+        assertThat(customerSkus.checkSku(sourceSku, "  " + sourceSku.toLowerCase() + "-trasen01 "))
+                .isEqualTo(sourceSku + "-TRASEN01");
+        for (String refused : new String[] {null, " ", "TRASEN01", sourceSku, sourceSku + "-", sourceSku + "-A B",
+                sourceSku + "-" + "X".repeat(64)}) {
+            assertThatThrownBy(() -> customerSkus.checkSku(sourceSku, refused)).as(String.valueOf(refused))
+                    .extracting(ex -> ((BusinessException) ex).errorCode())
+                    .isEqualTo(ErrorCode.CUSTOMER_SKU_INVALID);
+        }
+
+        CustomerSku issued = issue(snapshot(), "TRASEN01");
+        // Taken: by a customer's SKU (whosever it is), checked, claimed or issued again on another snapshot.
+        assertThatThrownBy(() -> customerSkus.checkSku(sourceSku, issued.sku()))
+                .extracting(ex -> ((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.CUSTOMER_SKU_TAKEN);
+        assertThatThrownBy(() -> tx.execute(s -> customerSkus.claimSku(sourceSku, issued.sku().toLowerCase())))
+                .extracting(ex -> ((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.CUSTOMER_SKU_TAKEN);
+        UUID next = snapshot();
+        assertThatThrownBy(() -> issue(next, "TRASEN01"))
+                .extracting(ex -> ((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.CUSTOMER_SKU_TAKEN);
+        assertThatThrownBy(() -> tx.execute(s -> customerSkus.issue(new IssueCustomerSkuCommand(next, customerId,
+                "OTHER-01", sourceSku, null))))
+                .extracting(ex -> ((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.CUSTOMER_SKU_INVALID);
+        String claimed = tx.execute(s -> customerSkus.claimSku(sourceSku, sourceSku + "-TRASEN02"));
+        assertThat(claimed).isEqualTo(sourceSku + "-TRASEN02");
     }
 
     @Test

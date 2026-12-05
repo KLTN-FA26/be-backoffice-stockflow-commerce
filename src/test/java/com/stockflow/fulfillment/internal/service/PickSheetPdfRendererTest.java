@@ -125,7 +125,7 @@ class PickSheetPdfRendererTest {
             assertThat(text(doc, 1, 1)).contains("CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT", "PHIẾU LẤY HÀNG", "Ngày 01 tháng 12 năm 2026", "PK-20261201-0007",
                     "01/12/2026 14:30", "SF-KHO-04", "MST: 0312345678", "SO-20261128-0042",
                     "Kho thành phẩm Bình Tân", "Xuất thẳng (DISPATCH)", "Nguyễn Văn An", "Trần Thị Bình",
-                    "9 thùng", "3 bin", "9.000 sản phẩm", "ĐIỂM 1", "ĐIỂM 2", "3 thùng", "5 thùng",
+                    "9 thùng", "3 bin", "9.000 cái", "ĐIỂM 1", "ĐIỂM 2", "3 thùng", "5 thùng",
                     "LYG12-MOC-01", "LOT-2026-11-0007", "Trang 1 / 2");
             assertThat(text(doc, 2, 2)).contains("(tiếp theo)", "(tiếp)", "ĐIỂM 3", "TỔNG CỘNG", "NGƯỜI LẬP PHIẾU",
                     "NGƯỜI LẤY HÀNG", "THỦ KHO", "(Ký, ghi rõ họ tên)", "Trang 2 / 2");
@@ -139,7 +139,19 @@ class PickSheetPdfRendererTest {
         try (PDDocument doc = Loader.loadPDF(renderer.render(content, "Trần Thị Bình"))) {
             assertThat(doc.getNumberOfPages()).isEqualTo(1);
             assertThat(text(doc, 1, 1)).contains("Khu tập kết HCM-STG-01", "(chưa giao)", "CHƯA CÓ VỊ TRÍ",
-                    "2 thùng", "2 bin", "1.000 sản phẩm", "TỔNG CỘNG", "Trang 1 / 1");
+                    "2 thùng", "2 bin", "1.000 cái", "TỔNG CỘNG", "Trang 1 / 1");
+        }
+    }
+
+    @Test
+    void theCountColumnIsSoCaiPerThungAndTheFullSkuIsWrappedNotCut() throws IOException {
+        String sku = "LYGIAY12-T1203-0316482915-02-MAU-XANH-DAC-BIET-2026";
+        PickSheets.Content content = new PickSheets.Content(task(PickDestination.DISPATCH, null, null),
+                List.of(new PickSheets.Carton("HCM-A01-1-A", "LPN-20261201-000001", sku, "Ly giấy", "LOT-1", 1000)));
+        try (PDDocument doc = Loader.loadPDF(renderer.render(content, "Trần Thị Bình"))) {
+            String text = text(doc, 1, 1);
+            assertThat(text).contains("Số cái/").contains("thùng").doesNotContain("sản phẩm");
+            assertThat(text.replaceAll("\\s+", "")).contains(sku);
         }
     }
 

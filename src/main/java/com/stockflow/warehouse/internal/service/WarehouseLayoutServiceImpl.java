@@ -3,6 +3,7 @@ package com.stockflow.warehouse.internal.service;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
+import com.stockflow.common.domain.GeoPoint;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ConflictException;
 import com.stockflow.common.error.ErrorCode;
@@ -67,6 +68,7 @@ class WarehouseLayoutServiceImpl implements WarehouseLayoutService {
     @Auditable(action = AuditAction.CREATE, resourceType = "warehouse",
             resourceId = "#command.prefix()?.toUpperCase(T(java.util.Locale).ROOT)",
             details = "{warehouseId: #result?.id(), name: #command.name(), address: #command.address(), "
+                    + "latitude: #result?.latitude(), longitude: #result?.longitude(), geoSource: #result?.geoSource(), "
                     + "returnAddress: #command.returnAddress(), mapUnit: #command.mapUnit(), "
                     + "mapWidth: #command.mapWidth(), mapHeight: #command.mapHeight()}")
     public WarehouseSummary register(RegisterWarehouseCommand command) {
@@ -76,8 +78,24 @@ class WarehouseLayoutServiceImpl implements WarehouseLayoutService {
                     "Prefix " + prefix + " is already used by another warehouse");
         }
         Warehouse warehouse = Warehouse.register(Identifiers.newId(), prefix, command.name(),
-                command.address(), command.returnAddress(), command.mapUnit(), command.mapWidth(),
-                command.mapHeight());
+                command.address(), point(command.latitude(), command.longitude(), command.geoSource()),
+                command.returnAddress(), command.mapUnit(), command.mapWidth(), command.mapHeight());
+        return toSummary(warehouses.save(warehouse));
+    }
+
+    /**
+     * Under the warehouse lock, as every write of the row. Two people setting it at once: the lock serialises them and
+     * the second finds the point set (409 WAREHOUSE_ADDRESS_LOCKED, or OPTIMISTIC_LOCK on its stale version);
+     * {@code tg_warehouse_address_set_once} is the last defence.
+     */
+    @Override
+    @Auditable(action = AuditAction.UPDATE, resourceType = "warehouse", resourceId = "#command.warehouseId()",
+            details = "{prefix: #result?.prefix(), address: #result?.address(), latitude: #result?.latitude(), "
+                    + "longitude: #result?.longitude(), geoSource: #result?.geoSource()}")
+    public WarehouseSummary setAddress(SetWarehouseAddressCommand command) {
+        Warehouse warehouse = WarehouseLocks.lock(warehouses, command.warehouseId());
+        warehouse.setAddressOnce(command.address(),
+                point(command.latitude(), command.longitude(), command.geoSource()), command.expectedVersion());
         return toSummary(warehouses.save(warehouse));
     }
 
@@ -215,6 +233,15 @@ class WarehouseLayoutServiceImpl implements WarehouseLayoutService {
                 });
     }
 
+    /** Null when all three are absent; a half point, one outside Vietnam or another source is a 400. */
+    private static GeoPoint point(java.math.BigDecimal latitude, java.math.BigDecimal longitude, String geoSource) {
+        try {
+            return GeoPoint.ofNullable(latitude, longitude, geoSource);
+        } catch (IllegalArgumentException invalid) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, invalid.getMessage());
+        }
+    }
+
     private Warehouse require(UUID warehouseId) {
         return warehouses.findById(warehouseId).orElseThrow(() -> warehouseNotFound(warehouseId));
     }
@@ -229,7 +256,8 @@ class WarehouseLayoutServiceImpl implements WarehouseLayoutService {
 
     private static WarehouseSummary toSummary(Warehouse warehouse) {
         return new WarehouseSummary(warehouse.id(), warehouse.prefix(), warehouse.name(),
-                warehouse.address(), warehouse.returnAddress(), warehouse.mapUnit(),
+                warehouse.address(), GeoPoint.latitudeOf(warehouse.point()), GeoPoint.longitudeOf(warehouse.point()),
+                GeoPoint.sourceOf(warehouse.point()), warehouse.returnAddress(), warehouse.mapUnit(),
                 warehouse.mapWidth(), warehouse.mapHeight(), warehouse.status(), warehouse.utilizationFactor(),
                 warehouse.version(), warehouse.createdAt());
     }

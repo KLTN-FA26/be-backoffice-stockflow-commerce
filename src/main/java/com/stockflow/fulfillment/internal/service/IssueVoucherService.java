@@ -130,30 +130,34 @@ public class IssueVoucherService {
         List<PackageJpaEntity> parcels = ofOrder.stream().flatMap(s -> s.parcels().stream()).toList();
         Map<UUID, ParcelContents.Carton> cartons = contents.cartons(parcels.stream().map(PackageJpaEntity::getId)
                 .toList());
-        // One line per SKU, in code order; the cartons and lots under its name.
-        Map<String, List<ParcelContents.Carton>> bySku = new TreeMap<>();
+        // One line per SKU, in code order; its carton specification and lots under its name (WF04: no per-carton
+        // detail, the paper says how many cartons of what, and the total under the table).
+        List<CartonTypes.Carton> held = new ArrayList<>();
         parcels.forEach(p -> {
             ParcelContents.Carton carton = cartons.get(p.getId());
             if (carton != null) {
-                bySku.computeIfAbsent(carton.sku(), sku -> new ArrayList<>()).add(carton);
+                held.add(new CartonTypes.Carton(carton.sku(), carton.lot(), carton.units(), p.getWeightKg(),
+                        p.getLengthCm(), p.getWidthCm(), p.getHeightCm()));
             }
         });
+        List<CartonTypes.Type> types = CartonTypes.group(held);
+        Map<String, List<CartonTypes.Type>> bySku = new TreeMap<>();
+        types.forEach(type -> bySku.computeIfAbsent(type.sku(), sku -> new ArrayList<>()).add(type));
         Map<String, BigDecimal> prices = withPrice ? pricesOf(order) : Map.of();
         Map<String, String> names = bySku.isEmpty() ? Map.of() : products.variantNamesOf(bySku.keySet());
         String unit = t.getString("document.unit.piece");
         List<IssueVoucherDocument.Line> lines = new ArrayList<>();
         bySku.forEach((sku, ofSku) -> {
-            Set<String> lots = new LinkedHashSet<>();
-            ofSku.stream().map(ParcelContents.Carton::lot).filter(DocumentParts::filled).sorted().forEach(lots::add);
-            List<String> details = new ArrayList<>();
-            String detail = t.getString("issue-voucher.pdf.cartons").formatted(ofSku.size());
+            Set<String> lots = new java.util.TreeSet<>();
+            ofSku.forEach(type -> lots.addAll(type.lots()));
+            String spec = t.getString("issue-voucher.pdf.spec").formatted(CartonTypes.packed(t, ofSku));
             if (!lots.isEmpty()) {
-                detail += "; " + t.getString("issue-voucher.pdf.lot").formatted(String.join(", ", lots));
+                spec += "; " + t.getString("issue-voucher.pdf.lot").formatted(String.join(", ", lots));
             }
-            details.add(detail);
             lines.add(new IssueVoucherDocument.Line(DocumentParts.filled(names.get(sku)) ? names.get(sku) : sku, sku,
-                    unit, ofSku.stream().mapToLong(ParcelContents.Carton::units).sum(), details, prices.get(sku)));
+                    unit, ofSku.stream().mapToLong(CartonTypes.Type::units).sum(), List.of(spec), prices.get(sku)));
         });
+        CartonTypes.Totals totals = CartonTypes.total(types);
         WarehouseView warehouse = warehouses.findWarehouse(header.getWarehouseId()).orElse(null);
         List<String> attachments = List.of(
                 t.getString("issue-voucher.pdf.attachment.deliveryNote").formatted(ofOrder.stream()
@@ -164,7 +168,8 @@ public class IssueVoucherService {
                 ? t.getString("issue-voucher.pdf.department").formatted(header.getVehiclePlate()) : "";
         return document.render(new IssueVoucherDocument.Facts(HandoverDocuments.voucherNumber(header.getCode(), order),
                 printedOn, header.getDriverName(), department, reason(t, order, ofOrder), warehouse == null ? ""
-                : warehouse.name(), warehouse == null ? null : warehouse.address(), lines, attachments, preparedBy));
+                : warehouse.name(), warehouse == null ? null : warehouse.address(), lines, attachments, preparedBy,
+                totals.cartons(), totals.kg()));
     }
 
     /**

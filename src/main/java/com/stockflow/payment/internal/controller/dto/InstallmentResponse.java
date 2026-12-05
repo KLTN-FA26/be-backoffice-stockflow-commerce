@@ -75,14 +75,30 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
                                           + "\"Đợt giao N: đã đóng\", not \"chưa giao\"; null when tied to none")
                                   Boolean deliveryBatchClosed,
                                   @Schema(description = "Received in queued transfers with an unambiguous installment reference; not a receipt")
-                                  BigDecimal receivedUnderReview) {
+                                  BigDecimal receivedUnderReview,
+                                  @Schema(description = "The live handover grant of the delivery batch it is tied to: "
+                                          + "Sales let that batch leave before this installment is paid, so it no "
+                                          + "longer holds the batch's handover back (it is still owed, reminded and "
+                                          + "overdue as before). Null when no grant is live, when it is tied to no "
+                                          + "batch, and on the customer's own views", nullable = true)
+                                  UUID handoverGrantId) {
 
     public InstallmentResponse withReceivedUnderReview(BigDecimal received) {
         return new InstallmentResponse(installmentId, contractId, contractNumber, orderId, orderNumber, customerId,
                 customerName, customerCode, seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount,
                 outstanding, currency, dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt,
                 transferReference, receipts, daysOverdue, deliveryBatchId, deliveryBatchDeliveredAt,
-                deliveryBatchClosed, received);
+                deliveryBatchClosed, received, handoverGrantId);
+    }
+
+    /** With the live grant of its batch, from {@code liveGrantByBatch} (batch id to grant id) read once per answer. */
+    public InstallmentResponse withHandoverGrant(java.util.Map<UUID, UUID> liveGrantByBatch) {
+        UUID grant = deliveryBatchId == null ? null : liveGrantByBatch.get(deliveryBatchId);
+        return new InstallmentResponse(installmentId, contractId, contractNumber, orderId, orderNumber, customerId,
+                customerName, customerCode, seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount,
+                outstanding, currency, dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt,
+                transferReference, receipts, daysOverdue, deliveryBatchId, deliveryBatchDeliveredAt,
+                deliveryBatchClosed, receivedUnderReview, grant);
     }
 
     /** Without the delivery batch's id and delivery: a reader that does not show them. */
@@ -96,7 +112,7 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
         this(installmentId, contractId, contractNumber, orderId, orderNumber, customerId, customerName, customerCode,
                 seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount, outstanding, currency,
                 dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt, transferReference, receipts,
-                daysOverdue, null, null, null, BigDecimal.ZERO);
+                daysOverdue, null, null, null, BigDecimal.ZERO, null);
     }
 
     /** A receipt with a line paying it. */

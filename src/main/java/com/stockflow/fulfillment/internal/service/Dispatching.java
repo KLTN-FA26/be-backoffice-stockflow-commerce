@@ -197,17 +197,48 @@ public interface Dispatching {
      */
     record ControlledCancelResult(LoadDetail cancelled, LoadDetail replacement) { }
 
-    /** The printable manifest (09 §3 Output "Biên bản bàn giao"): what both sides sign. */
+    /**
+     * The printable manifest (09 §3 Output "Biên bản bàn giao"): what both sides sign.
+     *
+     * @param vehicle the plan vehicle's type, cargo box and payload as the booking shows them; null for a load of no plan
+     */
     record Manifest(String loadCode, String status, String warehouseName, String warehouseAddress,
                     String vehiclePlate, String driverName, String driverPhone, String carrierRepresentative,
                     String signatureRef,
                     String handoverNote, Instant dispatchedAt, String dispatchedByName, List<ManifestShipment> shipments,
                     int shipmentCount, int packageCount, BigDecimal totalWeightKg, Instant printedAt,
-                    String loadPlanCode, Integer vehicleSeq, String vehicleTypeCode, String waybillNo) { }
+                    String loadPlanCode, Integer vehicleSeq, String vehicleTypeCode, String waybillNo,
+                    VehicleView vehicle) {
 
+        /** Without the vehicle's type and box. */
+        public Manifest(String loadCode, String status, String warehouseName, String warehouseAddress,
+                        String vehiclePlate, String driverName, String driverPhone, String carrierRepresentative,
+                        String signatureRef, String handoverNote, Instant dispatchedAt, String dispatchedByName,
+                        List<ManifestShipment> shipments, int shipmentCount, int packageCount,
+                        BigDecimal totalWeightKg, Instant printedAt, String loadPlanCode, Integer vehicleSeq,
+                        String vehicleTypeCode, String waybillNo) {
+            this(loadCode, status, warehouseName, warehouseAddress, vehiclePlate, driverName, driverPhone,
+                    carrierRepresentative, signatureRef, handoverNote, dispatchedAt, dispatchedByName, shipments,
+                    shipmentCount, packageCount, totalWeightKg, printedAt, loadPlanCode, vehicleSeq, vehicleTypeCode,
+                    waybillNo, null);
+        }
+    }
+
+    /**
+     * @param customerId the order's customer: the papers name the company the goods are for
+     */
     record ManifestShipment(String shipmentCode, String orderNumber, String recipientName, String recipientPhone,
                             String deliveryAddress, int packageCount, BigDecimal weightKg,
-                            List<ManifestParcel> packages) { }
+                            List<ManifestParcel> packages, UUID customerId) {
+
+        /** Without the customer. */
+        public ManifestShipment(String shipmentCode, String orderNumber, String recipientName, String recipientPhone,
+                                String deliveryAddress, int packageCount, BigDecimal weightKg,
+                                List<ManifestParcel> packages) {
+            this(shipmentCode, orderNumber, recipientName, recipientPhone, deliveryAddress, packageCount, weightKg,
+                    packages, null);
+        }
+    }
 
     /**
      * @param labelBarcode the code its label carries, {@code <label code>-V<version>}; null while it has no label

@@ -109,7 +109,7 @@ class Wf02SalesFlowIntegrationTest {
     private long thirtyCups;
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
@@ -117,6 +117,7 @@ class Wf02SalesFlowIntegrationTest {
     @Autowired PaymentReceiptService receipts;
     @Autowired CustomerService customers;
     @Autowired com.stockflow.order.internal.service.CreditHoldService creditHolds;
+    @Autowired com.stockflow.order.internal.service.ShippingWarehouseService shippingWarehouses;
     @Autowired com.stockflow.common.web.GlobalExceptionHandler errors;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
@@ -258,6 +259,11 @@ class Wf02SalesFlowIntegrationTest {
 
     private OrderStatus status(UUID orderId) {
         return orders.findById(orderId).orElseThrow().status();
+    }
+
+    private UUID warehouseOf(UUID orderId) {
+        return jdbc.queryForObject("SELECT shipping_warehouse_id FROM ordering.customer_order WHERE id = ?",
+                UUID.class, orderId);
     }
 
     private long reservations(UUID orderId) {
@@ -413,7 +419,13 @@ class Wf02SalesFlowIntegrationTest {
                 .isEqualByComparingTo(BigDecimal.valueOf(half));
         assertThat(payments.dueBeforeHandover(orderId, batch2)).as("batch 2 is not held by batch 1's money")
                 .isEqualByComparingTo("0");
-        assertThat(reservations(orderId)).as("held once Sales chooses its shipping warehouse, not before").isZero();
+        // Owner decision 2026-12-06: confirmed, it ships from its quote's warehouse, chosen by the system - and held
+        // there batch by batch, as Sales' choice would (QuoteWarehouseChoiceIntegrationTest has the rest).
+        Await.until("the quote's warehouse chosen", ASYNC, () -> warehouseOf(orderId) != null);
+        assertThat(warehouseOf(orderId)).isEqualTo(com.stockflow.support.DemoData.WAREHOUSE_HCM);
+        Await.until("both batches held", ASYNC, () -> shippingWarehouses.coverage(orderId).batches().stream()
+                .allMatch(com.stockflow.order.internal.service.ShippingWarehouseService.BatchCoverage::fullyHeld));
+        assertThat(reservations(orderId)).isPositive();
         assertThat(jdbc.queryForList("SELECT to_status FROM ordering.order_status_history WHERE order_id = ? "
                 + "ORDER BY occurred_at, created_at", String.class, orderId))
                 .containsSubsequence("PENDING_CONTRACT", "PENDING_PAYMENT", "CONFIRMED");
@@ -640,11 +652,14 @@ class Wf02SalesFlowIntegrationTest {
         assertThat(latestCreditOutcome(orderId)).isEqualTo("APPROVED");
         assertThat(creditHolds.heldOrders(0, 200).items()).doesNotContain(orderId);
         assertThat(reservations(orderId)).as("still nothing held").isZero();
+        assertThat(warehouseOf(orderId)).as("2026-12-06: no warehouse chosen before it is CONFIRMED").isNull();
 
         UUID onSigning = jdbc.queryForObject("SELECT id FROM payment.installment WHERE order_id = ? AND milestone = "
                 + "'ON_SIGNING'", UUID.class, orderId);
         pay(onSigning, deposit);
         Await.until("confirmed by its deposit", ASYNC, () -> status(orderId) == OrderStatus.CONFIRMED);
+        Await.until("its quote's warehouse chosen once confirmed", ASYNC, () -> warehouseOf(orderId) != null);
+        assertThat(warehouseOf(orderId)).isEqualTo(com.stockflow.support.DemoData.WAREHOUSE_HCM);
         assertThat(jdbc.queryForList("SELECT to_status FROM ordering.order_status_history WHERE order_id = ? "
                 + "ORDER BY occurred_at, created_at", String.class, orderId))
                 .containsSubsequence("PENDING_CONTRACT", "ON_HOLD", "PENDING_PAYMENT", "CONFIRMED");

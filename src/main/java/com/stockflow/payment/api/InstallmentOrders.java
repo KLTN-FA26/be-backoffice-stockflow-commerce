@@ -28,6 +28,9 @@ public interface InstallmentOrders {
     /** The same without a lock, for reading. */
     Optional<InstallmentOrder> find(UUID orderId);
 
+    /** A batch on the order's signed contract, validated before a handover exception is recorded. */
+    boolean hasPaymentBatch(UUID orderId, UUID batchId);
+
     /**
      * 4B-6 (15 BR-09, D23): when the order was delivered in full - its last delivery, or the rest closed after it -
      * once it is; empty while goods are still to be delivered (or for no such order). The day a contract's
@@ -69,4 +72,16 @@ public interface InstallmentOrders {
      * or none handed over. Read in the caller's transaction, after {@link #lockForPayment}.
      */
     HandedOverGoods handedOverGoods(UUID orderId);
+
+    /**
+     * The order number, the batch number and the window in force of each of {@code deliveryBatchIds}, read in one
+     * statement, so a list of handover grants can name what each grant opened without a call per row. Ids that are not
+     * a delivery batch are absent.
+     */
+    java.util.Map<UUID, DeliveryBatchLabel> deliveryBatchLabels(java.util.Collection<UUID> deliveryBatchIds);
+
+    /** A delivery batch as a person reads it: "SO-... đợt {@code seq}", its window in force; window null when none. */
+    record DeliveryBatchLabel(UUID batchId, UUID orderId, String orderNumber, int seq, java.time.LocalDate windowStart,
+                              java.time.LocalDate windowEnd) {
+    }
 }

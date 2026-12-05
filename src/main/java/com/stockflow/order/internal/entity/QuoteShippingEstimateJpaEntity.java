@@ -37,8 +37,16 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
     public static final String SENT = "SENT";
     /** Migration ordering_quote_shipping_budget_estimate: the vehicle estimate of role screens wave 2 (every row before), whole quote and even batch. */
     public static final String VEHICLES = "VEHICLES";
-    /** Migration ordering_quote_shipping_budget_estimate (VC-4, VC-5): the per-batch budget estimate a quote is sent with. */
+    /**
+     * Migration ordering_quote_shipping_budget_estimate (VC-4, VC-5): the per-batch vehicle budget estimate a quote was
+     * sent with until 2026-12-05. Read only: rows of it stay as history, none is written any more.
+     */
     public static final String BUDGET = "BUDGET";
+    /**
+     * Migration ordering_drop_vehicle_budget (owner decision 2026-12-05): the estimate a quote is sent with since - the
+     * cartons per batch and the shipping fee by distance band x m3, no vehicle and no budget.
+     */
+    public static final String DISTANCE = "DISTANCE";
 
     @Id
     @Column(name = "id", nullable = false, updatable = false)
@@ -67,16 +75,9 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
     @Column(name = "method", nullable = false, updatable = false, length = 16) private String method = VEHICLES;
     @Column(name = "origin_warehouse_id", updatable = false) private UUID originWarehouseId;
     @Column(name = "delivery_province_code", updatable = false, length = 20) private String deliveryProvinceCode;
-    @Column(name = "route_kind", updatable = false, length = 16) private String routeKind;
-    @Column(name = "contingency_percent", updatable = false, precision = 5, scale = 2)
-    private BigDecimal contingencyPercent;
-    @Column(name = "status", updatable = false, length = 16) private String status;
-    @Column(name = "not_priced_reason", updatable = false, length = 32) private String notPricedReason;
-    @Column(name = "estimated_cost", updatable = false, precision = 19, scale = 4) private BigDecimal estimatedCost;
-    @Column(name = "budget", updatable = false, precision = 19, scale = 4) private BigDecimal budget;
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "batches", updatable = false, columnDefinition = "jsonb")
-    private JsonNode batches;
+    // route_kind, contingency_percent, status, not_priced_reason, estimated_cost, budget and batches are the vehicle
+    // budget's: only BUDGET rows written before 2026-12-05 hold them, nothing reads them, and a row written now leaves
+    // them null (ck_quote_shipping_estimate_budget_shape), so they are not mapped.
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "line_budgets", updatable = false, columnDefinition = "jsonb")
     private JsonNode lineBudgets;
@@ -117,26 +118,18 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
     }
 
     /**
-     * The budget part of a {@link #BUDGET} row (VC-4, VC-5, VC-14), set once, before the row is written; the row is
-     * append-only. {@code shippingFee} and {@code surcharges} only on a SENT row.
+     * The route and lines of a {@link #DISTANCE} row, set once, before the row is written; the row is append-only.
+     * {@code shippingFee} and {@code surcharges} only on a SENT row. The vehicle budget's columns stay null
+     * ({@code ck_quote_shipping_estimate_budget_shape}).
      */
-    public QuoteShippingEstimateJpaEntity budget(UUID originWarehouseId, String deliveryProvinceCode, String routeKind,
-                                                 BigDecimal contingencyPercent, String status, String notPricedReason,
-                                                 BigDecimal estimatedCost, BigDecimal budget, JsonNode batches,
-                                                 JsonNode lineBudgets, BigDecimal shippingFee, JsonNode surcharges) {
+    public QuoteShippingEstimateJpaEntity distance(UUID originWarehouseId, String deliveryProvinceCode,
+                                                   JsonNode lineBudgets, BigDecimal shippingFee, JsonNode surcharges) {
         if (!fresh) {
             throw new IllegalStateException("An estimate row is written once");
         }
-        this.method = BUDGET;
+        this.method = DISTANCE;
         this.originWarehouseId = originWarehouseId;
         this.deliveryProvinceCode = deliveryProvinceCode;
-        this.routeKind = routeKind;
-        this.contingencyPercent = contingencyPercent;
-        this.status = status;
-        this.notPricedReason = notPricedReason;
-        this.estimatedCost = estimatedCost;
-        this.budget = budget;
-        this.batches = batches;
         this.lineBudgets = lineBudgets;
         this.shippingFee = shippingFee;
         this.surcharges = surcharges;
@@ -144,9 +137,9 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
     }
 
     /**
-     * The shipping fee by distance of a {@link #BUDGET} row (pricing plan 2026-12-03 section 2): the policy version it
-     * was priced under, why not when it was not, the km, the band, the batches and their fee. Set once, before the row is
-     * written, as {@link #budget} is.
+     * The shipping fee by distance of a {@link #DISTANCE} row (pricing plan 2026-12-03 section 2; a {@link #BUDGET} row
+     * written before kept it too): the policy version it was priced under, why not when it was not, the km, the band,
+     * the batches and their fee. Set once, before the row is written, as {@link #distance} is.
      */
     public QuoteShippingEstimateJpaEntity freight(UUID policyId, Integer policyVersion, String status, BigDecimal km,
                                                   String bandCode, JsonNode batches, BigDecimal fee) {
@@ -229,13 +222,6 @@ public class QuoteShippingEstimateJpaEntity implements Persistable<UUID> {
     public String getMethod() { return method; }
     public UUID getOriginWarehouseId() { return originWarehouseId; }
     public String getDeliveryProvinceCode() { return deliveryProvinceCode; }
-    public String getRouteKind() { return routeKind; }
-    public BigDecimal getContingencyPercent() { return contingencyPercent; }
-    public String getStatus() { return status; }
-    public String getNotPricedReason() { return notPricedReason; }
-    public BigDecimal getEstimatedCost() { return estimatedCost; }
-    public BigDecimal getBudget() { return budget; }
-    public JsonNode getBatches() { return batches; }
     public JsonNode getLineBudgets() { return lineBudgets; }
     public BigDecimal getShippingFee() { return shippingFee; }
     public JsonNode getSurcharges() { return surcharges; }

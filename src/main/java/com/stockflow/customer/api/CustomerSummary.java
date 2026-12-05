@@ -19,9 +19,10 @@ public record CustomerSummary(
 ) {
 
     /**
-     * The customer as a document code spells them - a customer's own SKU is "product - customer - number" (kltn-docs 12
-     * §4.5, B20): the tax code a B2B customer is known by, or {@code KH} and eight characters of the id for a customer
-     * created before tax codes were kept. Capitals, digits and hyphens only, at most 20 characters.
+     * The customer as a document code spells them (reports, payment queues, labels): the tax code a B2B customer is
+     * known by, or {@code KH} and eight characters of the id for a customer created before tax codes were kept.
+     * Capitals, digits and hyphens only, at most 20 characters. A customer's own SKU no longer carries it: its code is
+     * typed at approval (kltn-docs 12 §4.5, chốt lại 2026-12-05).
      */
     public String code() {
         return codeOf(customerId, taxCode);

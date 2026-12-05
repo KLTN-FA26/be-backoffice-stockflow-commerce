@@ -892,6 +892,12 @@ public enum ErrorCode {
     BANK_TRANSACTION_NOT_FOUND("Bank transfer not found", 404),
     /** Part C: only a transfer waiting for review is assigned or ignored; it was applied or ignored already. */
     BANK_TRANSACTION_NOT_OPEN("This bank transfer was already dealt with", 409),
+    /**
+     * A deliver-before-payment grant (owner decision 2026-12-05) cannot be given or revoked now: the batch already has a
+     * live grant, has none to revoke, is held back by more than its own installments before delivery, has left, or its
+     * order has ended.
+     */
+    HANDOVER_GRANT_CONFLICT("The batch cannot be granted or revoked in its current state", 409),
     /** Part C, 15 BR-05: the installments a transfer is assigned to are paid no more than the transfer brought. */
     BANK_TRANSACTION_OVER_ASSIGNED("The installments are assigned more than this transfer brought", 409),
     /**
@@ -1247,11 +1253,6 @@ public enum ErrorCode {
     /** Section 3: one default per product (or every product) and number of colours (or any). */
     PLATE_FEE_DEFAULT_DUPLICATE("A default plate fee for this product and number of colours already exists; change it",
             409),
-    /**
-     * Owner decision 2026-12-04: a warehouse's freight origin is set once and never changed, so every road distance
-     * priced from it stays true. Stated again by {@code ordering.tg_freight_origin_set_once}.
-     */
-    FREIGHT_ORIGIN_LOCKED("This warehouse's freight origin is already set and cannot be changed", 409),
     /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
     LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
             + "one address", 409),
@@ -1409,6 +1410,13 @@ public enum ErrorCode {
     PRINT_CONFIG_SURFACES_INVALID("The 3D model's surfaces do not match the template's print areas", 422),
     /** A customer SKU is issued only from an ordinary ACTIVE variant of an approved or published product (B20). */
     CUSTOMER_SKU_SOURCE_UNAVAILABLE("This variant cannot have customer SKUs now", 409),
+    /**
+     * The customer SKU typed at approval is missing, is not a SKU, or does not start with the source variant's SKU and a
+     * hyphen (kltn-docs 12 §4.5, chốt lại 2026-12-05); the message says which.
+     */
+    CUSTOMER_SKU_INVALID("This customer SKU is not valid", 400),
+    /** The customer SKU typed at approval is already another customer's SKU or a catalogue variant's (12 §4.5). */
+    CUSTOMER_SKU_TAKEN("This SKU is already in use", 409),
     /** No customer's own SKU has this id ({@code product.customer_skus}, V20270105000100). */
     CUSTOMER_SKU_NOT_FOUND("Customer SKU not found", 404),
     /**
@@ -1589,6 +1597,13 @@ public enum ErrorCode {
     PORTAL_ACCOUNT_ALREADY_ACTIVE("This customer has already activated their portal account", 409),
     /** The prefix starts every location code of the warehouse, so it is unique system-wide. */
     WAREHOUSE_PREFIX_ALREADY_EXISTS("A warehouse with this prefix already exists", 409),
+    /**
+     * D146 (2026-12-05): a warehouse's address - text and point - is set once and never changed, so every road distance
+     * priced from it stays true. Stated again by {@code warehouse.tg_warehouse_address_set_once}.
+     */
+    WAREHOUSE_ADDRESS_LOCKED("This warehouse's address is already set and cannot be changed", 409),
+    /** D146: a warehouse is registered, or its address set, with the point picked with Goong. */
+    WAREHOUSE_ADDRESS_POINT_REQUIRED("Pick the warehouse's address on the Goong map", 400),
     ZONE_NAME_ALREADY_EXISTS("This warehouse already has a zone with this name", 409),
     /** BR-06: something would end up outside the warehouse map. */
     LAYOUT_OUT_OF_BOUNDS("This would leave part of the layout outside the warehouse map", 409),

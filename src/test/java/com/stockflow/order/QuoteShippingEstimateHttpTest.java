@@ -230,18 +230,19 @@ class QuoteShippingEstimateHttpTest {
     @Autowired com.stockflow.order.internal.repository.QuoteShippingEstimateJpaRepository estimateRows;
 
     /**
-     * A snapshot kept at a send, as the table holds it: a BUDGET row of the shipping fee plan (VC-14), its fee and
-     * surcharges, named by whoever sent it.
+     * A snapshot kept at a send, as the table holds it: a DISTANCE row (the fee by distance, since 2026-12-05), its fee
+     * and surcharges, named by whoever sent it; not priced (no departure point) under the demo policy in force.
      */
     private void sentSnapshot(UUID sender, int cartons) {
+        UUID policy = jdbc.queryForObject("SELECT id FROM ordering.freight_distance_policy WHERE version_no = 1",
+                UUID.class);
         tx.executeWithoutResult(s -> estimateRows.saveAndFlush(new com.stockflow.order.internal.entity
                 .QuoteShippingEstimateJpaEntity(com.stockflow.common.id.Identifiers.newId(), quote, 1, "SENT",
                 "a".repeat(64), 1, cartons, new java.math.BigDecimal("0.120"), new java.math.BigDecimal("13.0"),
                 json.valueToTree(List.of()), null, null, sender, java.time.Instant.now())
-                .budget(com.stockflow.support.DemoData.WAREHOUSE_HCM, "79", "PROVINCE_ONLY",
-                        new java.math.BigDecimal("10.00"), "PRICED", null, new java.math.BigDecimal("1000000"),
-                        new java.math.BigDecimal("1100000"), json.valueToTree(List.of()), json.valueToTree(List.of()),
-                        java.math.BigDecimal.ZERO, json.valueToTree(List.of()))));
+                .distance(com.stockflow.support.DemoData.WAREHOUSE_HCM, "79", json.valueToTree(List.of()),
+                        java.math.BigDecimal.ZERO, json.valueToTree(List.of()))
+                .freight(policy, 1, "NO_ORIGIN", null, null, null, null)));
     }
 
     /**
@@ -299,7 +300,8 @@ class QuoteShippingEstimateHttpTest {
 
         as(Role.SALES_STAFF, owner, posted(VEHICLES, body)).andExpect(status().isOk());
         as(Role.SALES_STAFF, owner, posted(BUDGET, budget)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.routeKind").value("PROVINCE_ONLY"))
+                .andExpect(jsonPath("$.data.deliveryProvinceCode").value("79"))
+                .andExpect(jsonPath("$.data.routeKind").doesNotExist())
                 .andExpect(jsonPath("$.data.estimateId").isNotEmpty());
         as(Role.SALES_STAFF, owner, get(read)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.latestOnDemand.estimateId").isNotEmpty());

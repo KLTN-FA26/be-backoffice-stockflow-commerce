@@ -7,7 +7,7 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.service.QuoteShippingBudgetService;
+import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
@@ -47,7 +47,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 class QuoteWithdrawalIntegrationTest {
 
     @Autowired Quotes quotes;
-    @Autowired QuoteShippingBudgetService budgets;
+    @Autowired QuoteShippingFeeEstimateService budgets;
     @Autowired CustomerService customers;
     @Autowired ApplicationContext context;
     @Autowired JdbcTemplate jdbc;

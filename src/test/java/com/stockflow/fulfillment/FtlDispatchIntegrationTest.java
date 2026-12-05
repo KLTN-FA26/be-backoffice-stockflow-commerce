@@ -4327,8 +4327,16 @@ class FtlDispatchIntegrationTest {
         assertThat(before).contains("BIÊN BẢN GIAO NHẬN HÀNG HÓA", "Số: " + code,
                 "Căn cứ Đơn đặt hàng số " + order.orderNumber(),
                 "Căn cứ Hợp đồng mua bán hàng hóa số " + contract, "(Giao hàng đợt 1)",
-                "Xe: biển số ......", "Thời điểm bàn giao: ......", lpns.getFirst(),
-                (String) skuNamed.get("name"), "Tổng cộng");
+                "Hôm nay, ngày ...... tháng ...... năm 20....., lúc ...... giờ ...... phút",
+                "Xe: biển số ......", "Quy cách đóng gói", "cái/thùng", "Thực nhận (thùng)",
+                (String) skuNamed.get("name"), "Tổng cộng", "Đủ " + lpns.size() + " thùng");
+        // WF04 (05/12/2026): one row per carton type - no LPN list, no carton number; the buyer's tax code is on it.
+        assertThat(before).doesNotContain(lpns.getFirst(), "Thùng số", "Thời điểm bàn giao");
+        String taxCode = jdbc.queryForObject("SELECT tax_code FROM customer.customer WHERE id = ?", String.class,
+                order.customerId());
+        if (taxCode != null && !taxCode.isBlank()) {
+            assertThat(before).containsSubsequence("BÊN NHẬN (BÊN B):", "Mã số thuế", taxCode, "Địa chỉ giao hàng");
+        }
         // A SKU longer than its column is broken over two lines of the cell, so it is looked for without the break.
         assertThat(before.replace(" ", "")).contains((String) skuNamed.get("sku"));
 
@@ -4340,7 +4348,10 @@ class FtlDispatchIntegrationTest {
         String after = pdfText(dispatch(get(note)).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsByteArray());
         assertThat(after).contains("Chuyến " + loadCode + ": biển số 51C-246.80; tài xế Tai",
-                "mã vận đơn " + waybillOf(loadId), lpns.getLast()).doesNotContain("Thời điểm bàn giao: ......");
+                "mã vận đơn " + waybillOf(loadId))
+                .as("the day and hour of the delivery stay a line to write on, printed before or after the handover")
+                .contains("Hôm nay, ngày ...... tháng ...... năm 20....., lúc ...... giờ ...... phút")
+                .doesNotContain("Thời điểm bàn giao", lpns.getLast());
 
         // Limited to the caller's warehouses, as every shipment read is.
         as(dispatcherElsewhere, "WAREHOUSE_STAFF", get(note)).andExpect(status().isForbidden());
@@ -4624,8 +4635,12 @@ class FtlDispatchIntegrationTest {
                         + orderA.orderNumber(), "Họ và tên người nhận hàng: Tai", "Xe 51C-222.22",
                 "Lý do xuất kho: Xuất bán theo đơn hàng " + orderA.orderNumber() + ", hợp đồng số " + contract
                         + ", đợt giao 1", "Xuất tại kho (ngăn lô):", (String) carton.get("name"), "Cái",
-                "Cộng", "Số chứng từ gốc kèm theo:", "Người lập phiếu", "test-" + dispatcher, "Người nhận hàng", "Tai",
-                "Thủ kho", "Kế toán trưởng", "Giám đốc");
+                "Cộng", "Tổng số thùng: 1 thùng", "Số chứng từ gốc kèm theo:", "Người lập phiếu", "test-" + dispatcher,
+                "Người nhận hàng", "Tai", "Thủ kho", "Kế toán trưởng", "Giám đốc");
+        // WF04 (05/12/2026): column B says the packing in normal text - "Quy cách: <pieces> cái/thùng × 1 thùng" - and
+        // the line under the table counts the cartons (here one) and their gross weight.
+        assertThat(text).contains("Quy cách: " + com.stockflow.common.document.DocumentFormats.number(
+                ((Number) carton.get("picked_qty")).longValue()) + " cái/thùng × 1 thùng");
         assertThat(text.replace(" ", "")).contains((String) carton.get("sku"));
         assertThat(text).as("only this order's goods").doesNotContain(orderB.orderNumber());
         // 09 BR-38 (05/12/2026): the price is for fulfillment-issue-voucher-prices:READ - the warehouse manager has it, the
@@ -4650,10 +4665,14 @@ class FtlDispatchIntegrationTest {
         List<String> numbers = java.util.stream.Stream.of(orderA.orderNumber(), orderB.orderNumber()).sorted().toList();
         String label = jdbc.queryForObject("SELECT label_code FROM fulfillment.package WHERE shipment_id = ?",
                 String.class, shipA);
-        assertThat(manifestText).containsSubsequence("BIÊN BẢN BÀN GIAO VẬN CHUYỂN", "Chuyến: " + loadCode,
-                "Biển số xe", "51C-222.22", "Đơn hàng " + numbers.get(0), "Đơn hàng " + numbers.get(1),
-                "ĐẠI DIỆN KHO", "TÀI XẾ");
-        assertThat(manifestText).contains(label + "-V1", "Cộng: 1 kiện").doesNotContain("Đã lên xe");
+        assertThat(manifestText).containsSubsequence("BIÊN BẢN BÀN GIAO VẬN CHUYỂN", "Chuyến " + loadCode,
+                "Biển số xe", "51C-222.22", "1. Tổng hợp theo đơn hàng", numbers.get(0), numbers.get(1),
+                "2. Chi tiết theo loại thùng", "Đơn " + numbers.get(0), "Quy cách đóng gói", "cái/thùng",
+                "Cộng đơn " + numbers.get(0), "Đơn " + numbers.get(1), "Cộng đơn " + numbers.get(1),
+                "Tổng hàng trên xe", "Xác nhận khối lượng hàng hoá đã xếp lên xe", "ĐẠI DIỆN KHO", "TÀI XẾ",
+                "DANH SÁCH THÙNG TRÊN XE");
+        assertThat(manifestText.replace(" ", "")).contains(label + "-V1");
+        assertThat(manifestText).doesNotContain("Đã lên xe", "Thùng số", "Đơn vị vận tải");
 
         // ... and as a workbook: the two sheets, one row per order and per carton.
         var xlsx = dispatch(get(LOADS + "/" + loadId + "/manifest.xlsx")).andExpect(status().isOk()).andReturn()
@@ -4663,12 +4682,17 @@ class FtlDispatchIntegrationTest {
         try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(
                 new java.io.ByteArrayInputStream(xlsx.getContentAsByteArray()))) {
             var byOrder = book.getSheet("Theo đơn");
+            var byType = book.getSheet("Theo loại thùng");
             var byCarton = book.getSheet("Chi tiết kiện");
-            assertThat(byOrder.getLastRowNum()).as("title, blank, header, two orders").isEqualTo(6);
+            assertThat(byOrder.getLastRowNum()).as("four title lines, blank, header, two orders").isEqualTo(7);
+            assertThat(byType.getLastRowNum()).as("one carton type for each order").isEqualTo(7);
             assertThat(byCarton.getLastRowNum()).isEqualTo(6);
             var cell = new org.apache.poi.ss.usermodel.DataFormatter();
-            assertThat(cell.formatCellValue(byOrder.getRow(5).getCell(0))).isEqualTo(numbers.get(0));
-            assertThat(cell.formatCellValue(byOrder.getRow(6).getCell(0))).isEqualTo(numbers.get(1));
+            assertThat(cell.formatCellValue(byOrder.getRow(6).getCell(0))).isEqualTo(numbers.get(0));
+            assertThat(cell.formatCellValue(byOrder.getRow(7).getCell(0))).isEqualTo(numbers.get(1));
+            assertThat(cell.formatCellValue(byOrder.getRow(3).getCell(0))).startsWith("Tổng: 2 thùng");
+            assertThat(cell.formatCellValue(byType.getRow(6).getCell(0))).isEqualTo(numbers.get(0));
+            assertThat(byType.getRow(6).getCell(8).getNumericCellValue()).as("one carton of the type").isEqualTo(1);
         }
         dispatch(get(LOADS + "/" + UUID.randomUUID() + "/manifest.pdf")).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_NOT_FOUND"));

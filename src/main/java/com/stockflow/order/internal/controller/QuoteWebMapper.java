@@ -51,8 +51,7 @@ final class QuoteWebMapper {
                         l.acceptedUnitPrice(), l.acceptedLineTotal(), l.taxClass(), l.taxRate(), l.proposedTax(),
                         l.acceptedTax(), l.purchasability() == null ? null : l.purchasability().name(),
                         l.designName(), l.previewUrl(), l.productName(), l.variantName(), l.batchCartons(),
-                        l.shippingSurchargePerCarton(), l.freightBudgetPerCarton(),
-                        perCarton(l.proposedUnitPrice(), l.unitsPerCarton()),
+                        l.shippingSurchargePerCarton(), perCarton(l.proposedUnitPrice(), l.unitsPerCarton()),
                         perCarton(l.acceptedUnitPrice(), l.unitsPerCarton()), l.cartonSurchargePerCarton(),
                         l.cartonSurchargeReason())).toList(),
                 q.fees().stream().map(f -> new QuoteResponse.Fee(f.id(), f.kind().name(), f.sku(), f.amount(),
@@ -99,9 +98,8 @@ final class QuoteWebMapper {
     }
 
     private static QuoteResponse.Freight freight(Quotes.FreightView f) {
-        return f == null ? null : new QuoteResponse.Freight(f.estimateId(), f.matchesOffer(), f.status(),
-                f.notPricedReason(), f.routeKind(), f.contingencyPercent(), f.estimatedCost(), f.budget(),
-                f.suggestedFee(), f.fee(), f.difference(), f.differencePercent(), f.computedAt(), f.computedByName());
+        return f == null ? null : new QuoteResponse.Freight(f.estimateId(), f.matchesOffer(), f.suggestedFee(), f.fee(),
+                f.computedAt(), f.computedByName());
     }
 
     private static List<QuoteResponse.PriceCheckLine> checkLines(List<Quotes.PriceCheckLine> lines) {

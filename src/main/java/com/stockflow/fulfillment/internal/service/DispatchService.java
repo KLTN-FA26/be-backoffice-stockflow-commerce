@@ -1484,7 +1484,7 @@ class DispatchService implements Dispatching {
                                 carton == null ? null : carton.sku(), carton == null ? 0 : carton.units(),
                                 p.getWeightKg(), p.getLengthCm(), p.getWidthCm(), p.getHeightCm(),
                                 onVehicle.contains(p.getId()));
-                    }).toList()));
+                    }).toList(), order == null ? null : order.customerId()));
         }
         var warehouse = warehouses.findWarehouse(header.getWarehouseId());
         String dispatcher = header.getDispatchedBy() == null ? null
@@ -1494,7 +1494,8 @@ class DispatchService implements Dispatching {
                 header.getVehiclePlate(), header.getDriverName(), header.getDriverPhone(), header.getCarrierRepresentative(), header.getSignatureRef(),
                 header.getHandoverNote(), header.getDispatchedAt(), dispatcher, lines, lines.size(), parcelCount,
                 weight, clock.instant(), ctx == null ? null : ctx.plan().code(), ctx == null || ctx.vehicle() == null ? null : ctx.vehicle().seq(),
-                ctx == null || ctx.vehicle() == null ? null : ctx.vehicle().spec().code(), header.getWaybillNo());
+                ctx == null || ctx.vehicle() == null ? null : ctx.vehicle().spec().code(), header.getWaybillNo(),
+                vehicleOf(ctx));
     }
 
     private static String addressLine(OrderSummary.AddressSummary a) {

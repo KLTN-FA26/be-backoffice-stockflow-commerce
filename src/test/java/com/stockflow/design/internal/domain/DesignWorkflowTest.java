@@ -28,13 +28,17 @@ class DesignWorkflowTest {
     }
 
     @Test
-    void aReviewerReadsACustomersDesignOnlyWhileItWaitsForReview() {
+    void aReviewerReadsACustomersDesignWhileItWaitsForReviewAndOnceApproved() {
         UUID owner = UUID.randomUUID();
         UUID reviewer = UUID.randomUUID();
 
-        assertThatCode(() -> CustomerDesignRules.requireReader(reviewer, owner, DesignStatus.PENDING_REVIEW, true,
-                REVIEWER, NONE_OPEN)).doesNotThrowAnyException();
-        for (DesignStatus status : new DesignStatus[] {DesignStatus.DRAFT, DesignStatus.APPROVED, DesignStatus.ARCHIVED}) {
+        // BR-03: pending in the queue, and approved after the decision (looked up for the production order).
+        for (DesignStatus status : new DesignStatus[] {DesignStatus.PENDING_REVIEW, DesignStatus.APPROVED}) {
+            assertThatCode(() -> CustomerDesignRules.requireReader(reviewer, owner, status, true, REVIEWER, NONE_OPEN))
+                    .doesNotThrowAnyException();
+        }
+        // A returned design is a draft again, its owner's alone (B40); a deleted one is nobody's.
+        for (DesignStatus status : new DesignStatus[] {DesignStatus.DRAFT, DesignStatus.ARCHIVED}) {
             assertThatThrownBy(() -> CustomerDesignRules.requireReader(reviewer, owner, status, true, REVIEWER,
                     NONE_OPEN)).extracting(ex -> ((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.NOT_FOUND);
         }

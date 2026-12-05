@@ -220,19 +220,13 @@ public final class OrderResources {
     public static final String LOST_SHIPMENT_CLOSURES = "sales-lost-shipment-closures";
 
     /**
-     * The vehicle budget parameters (VC-4, VC-12, VC-14; HOP-DONG-API §3.2): READ for Sales, who price with them, the
-     * Sales Manager and the administrator; UPDATE, logged, for the Sales Manager and the administrator - who keeps a
-     * parameter is not who uses it. Seeded by V20270204000130, declared by {@code FreightBudgetSettingController}.
+     * The freight settings (VC-14; pricing plan 2026-12-03 section 2): the shipping fee policy by distance band and the
+     * warehouses' departure points. READ for Sales, who price with them, the Sales Manager and the administrator;
+     * UPDATE, logged, for the Sales Manager and the administrator - who keeps a parameter is not who uses it. Seeded by
+     * V20270204000130 for the vehicle budget's contingency, which went on 2026-12-05; declared by
+     * {@code FreightSettingsResourceDeclaration}.
      */
     public static final String FREIGHT_BUDGET_SETTINGS = "sales-freight-budget-settings";
-
-    /**
-     * The profit and loss of carriage (VC-15; owner decision 2026-12-04): an order's freight margin and the freight P&L
-     * report. READ for the Sales Manager, the accountant and the administrator - not Sales, who price with the budget
-     * but do not read what carriage earned. Seeded by V20270204000130, declared by the reporting module's
-     * {@code FreightPnlReportController}.
-     */
-    public static final String FREIGHT_PNL = "reporting-freight-pnl";
 
     /**
      * The pricing settings (pricing plan 2026-12-03 sections 1 and 3, owner decision Q6): the price-approval threshold

@@ -62,6 +62,8 @@ public interface PaymentService {
      * 4B-8 (15 BR-08, 09 BR-18, 17 §4.5): what must be paid before the goods of one delivery batch leave - the
      * installments on signing, and those before delivery tied to that batch or to none. A batch's handover waits for
      * its own installment, not for those of the batches after it.
+     * A live Sales handover grant returns zero for that batch's gate only; the installment standing, credit,
+     * receivables and reminders continue to report the unpaid debt.
      */
     java.math.BigDecimal dueBeforeHandover(UUID orderId, UUID deliveryBatchId);
 

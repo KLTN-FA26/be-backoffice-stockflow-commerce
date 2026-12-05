@@ -225,7 +225,7 @@ public class ReceivablesReportService {
                 customer == null ? null : customer.fullName(), row.currency(), row.receivable(), row.notYetDue(),
                 row.overdue1To30(), row.overdue31To60(), row.overdue61To90(), row.overdueOver90(),
                 row.committedNotReached(), row.signingOverdue(), terms == null ? null : terms.creditLimit(),
-                terms == null ? null : terms.creditTermDays(), row.oldestDueDate(), row.openItems());
+                terms == null ? null : terms.creditTermDays(), row.oldestDueDate(), row.openItems(), row.signingUnpaid());
     }
 
     /**

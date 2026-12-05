@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -32,6 +33,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -168,6 +170,56 @@ class ShippingWarehouseOptionsIntegrationTest extends ProductionOrderDispatchFix
 
         shippingWarehouses.choose(orderId, b.id(), sales.userId());
         assertThat(changesOf(orderId)).as("chosen again, nothing changed").hasSize(1);
+    }
+
+    @Test
+    @DisplayName("2026-12-06: an order no quote became names no quoted warehouse (left out of the answer)")
+    void noQuoteNoQuotedWarehouse() throws Exception {
+        UUID orderId = confirmedOrder();
+        assertThat(options(Role.SALES_STAFF, new SalesOwners(context).salesperson(), orderId).has("quotedWarehouse"))
+                .isFalse();
+    }
+
+    @Test
+    @DisplayName("2026-12-06, the quote's hint over HTTP: Sales get each warehouse's cartons and warnings without the "
+            + "m³ figures, a reader of the board with them; a Sales Manager and a portal customer are refused")
+    void quoteHintOverHttp() throws Exception {
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSkuRows.Issued issued = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
+        CustomerSkuRows.stock(jdbc, tx, issued.sku(), 4);
+        String body = "{\"lines\":[{\"sku\":\"" + issued.sku() + "\",\"cartons\":3}]}";
+        SecuredMvc mvc = new SecuredMvc(mockMvc, decoder);
+
+        JsonNode forSales = json.readTree(mvc.asRole(Role.SALES_STAFF, new SalesOwners(context).salesperson(),
+                        post("/api/v1/quotes/warehouse-availability").contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("data");
+        JsonNode hcm = optionOf(forSales, DemoData.WAREHOUSE_HCM);
+        assertThat(hcm.path("lines").get(0).path("cartons").asInt()).isEqualTo(3);
+        assertThat(hcm.path("lines").get(0).path("availableCartons").asInt()).as("2 cartons of 2 at HCM").isEqualTo(2);
+        assertThat(hcm.path("holdsEveryLine").asBoolean(true)).isFalse();
+        assertThat(hcm.has("exceedsProjected")).isTrue();
+        for (String figure : FIGURES) {
+            assertThat(hcm.has(figure)).as(figure).isFalse();
+        }
+
+        JsonNode forAdmin = json.readTree(mvc.asRole(Role.SYSTEM_ADMIN, new SalesOwners(context)
+                        .account("SYSTEM_ADMIN"), post("/api/v1/quotes/warehouse-availability")
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).path("data");
+        assertThat(optionOf(forAdmin, DemoData.WAREHOUSE_HCM).has("projectedFreeM3"))
+                .as("a reader of the capacity board gets the m³ figures").isTrue();
+
+        // sales-quotes:UPDATE is what Sales draw a quote up with; the Sales Manager approves prices, never edits one.
+        mvc.asRole(Role.SALES_MANAGER, new SalesOwners(context).account("SALES_MANAGER"),
+                        post("/api/v1/quotes/warehouse-availability").contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isForbidden());
+
+        mvc.asRole(Role.CUSTOMER, tx.execute(s -> ReferenceRows.user(entityManager)),
+                        post("/api/v1/quotes/warehouse-availability").contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                .andExpect(status().isForbidden());
     }
 
     private List<OrderShippingWarehouseChanged> changesOf(UUID orderId) {

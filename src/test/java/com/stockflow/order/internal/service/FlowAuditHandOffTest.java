@@ -185,7 +185,8 @@ class FlowAuditHandOffTest {
             OrderRepository orders = mock(OrderRepository.class);
             Order placed = OrderFixtures.confirmed();
             when(orders.findById(placed.id())).thenReturn(Optional.of(placed));
-            new OrderConfirmedNotices(orders, followUps).on(new OrderConfirmed(placed.id().value(), "SO-1", customer,
+            new OrderConfirmedNotices(orders, followUps, mock(QuotedShippingWarehouse.class))
+                    .on(new OrderConfirmed(placed.id().value(), "SO-1", customer,
                     "CONTRACT_SIGNED", NOW));
             verify(inbox, never()).post(any(), any());
 
@@ -194,9 +195,40 @@ class FlowAuditHandOffTest {
             unplaced.sendContract(STAFF, NOW);
             unplaced.contractSigned(false, false, STAFF, NOW);
             when(orders.findById(unplaced.id())).thenReturn(Optional.of(unplaced));
-            new OrderConfirmedNotices(orders, followUps).on(new OrderConfirmed(unplaced.id().value(), "SO-2", customer,
+            new OrderConfirmedNotices(orders, followUps, mock(QuotedShippingWarehouse.class))
+                    .on(new OrderConfirmed(unplaced.id().value(), "SO-2", customer,
                     "CONTRACT_SIGNED", NOW));
             verify(inbox, times(1)).post(eq(List.of(owner)), any());
+        }
+
+        @Test
+        @DisplayName("owner decision 2026-12-06: placed at its quote's warehouse, nobody is told; the choice refused or "
+                + "failing, the owner is told as before and the listener does not fail")
+        void quotedWarehouseFirstThenTheNotice() {
+            OrderRepository orders = mock(OrderRepository.class);
+            QuotedShippingWarehouse quoted = mock(QuotedShippingWarehouse.class);
+            Order unplaced = Order.draft(OrderNumber.of(LocalDate.of(2026, 12, 6), 3), customer, UUID.randomUUID(),
+                    List.of(Order.line(new Sku("CUP-12OZ"), 10, Money.vnd(100_000), null)), NOW);
+            unplaced.sendContract(STAFF, NOW);
+            unplaced.contractSigned(false, false, STAFF, NOW);
+            when(orders.findById(unplaced.id())).thenReturn(Optional.of(unplaced));
+            OrderConfirmed confirmed = new OrderConfirmed(unplaced.id().value(), "SO-3", customer, "CONTRACT_SIGNED",
+                    NOW);
+
+            when(quoted.chooseForConfirmed(unplaced.id().value())).thenReturn(true);
+            new OrderConfirmedNotices(orders, followUps, quoted).on(confirmed);
+            verify(inbox, never()).post(any(), any());
+            verify(orders, never()).findById(any());
+
+            org.mockito.Mockito.doThrow(new com.stockflow.common.error.BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND,
+                    "closed")).when(quoted).chooseForConfirmed(unplaced.id().value());
+            new OrderConfirmedNotices(orders, followUps, quoted).on(confirmed);
+            verify(inbox, times(1)).post(eq(List.of(owner)), any());
+
+            org.mockito.Mockito.doThrow(new IllegalStateException("db down")).when(quoted)
+                    .chooseForConfirmed(unplaced.id().value());
+            new OrderConfirmedNotices(orders, followUps, quoted).on(confirmed);
+            verify(inbox, times(2)).post(eq(List.of(owner)), any());
         }
 
         @Test

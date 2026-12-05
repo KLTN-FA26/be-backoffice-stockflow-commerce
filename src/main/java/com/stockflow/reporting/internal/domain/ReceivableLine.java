@@ -27,8 +27,21 @@ public record ReceivableLine(UUID customerId, String customerCode, String custom
                              BigDecimal receivable, BigDecimal notYetDue, BigDecimal overdue1To30,
                              BigDecimal overdue31To60, BigDecimal overdue61To90, BigDecimal overdueOver90,
                              BigDecimal committedNotReached, BigDecimal signingOverdue, BigDecimal creditLimit,
-                             Integer creditTermDays, LocalDate oldestDueDate, int openItems) {
+                             Integer creditTermDays, LocalDate oldestDueDate, int openItems, BigDecimal signingUnpaid) {
 
+    public ReceivableLine(UUID customerId, String customerCode, String customerName, String currency,
+            BigDecimal receivable, BigDecimal notYetDue, BigDecimal overdue1To30, BigDecimal overdue31To60,
+            BigDecimal overdue61To90, BigDecimal overdueOver90, BigDecimal committedNotReached,
+            BigDecimal signingOverdue, BigDecimal creditLimit, Integer creditTermDays, LocalDate oldestDueDate,
+            int openItems) {
+        this(customerId, customerCode, customerName, currency, receivable, notYetDue, overdue1To30,
+                overdue31To60, overdue61To90, overdueOver90, committedNotReached, signingOverdue, creditLimit,
+                creditTermDays, oldestDueDate, openItems, signingOverdue);
+    }
+
+    public BigDecimal totalOwed() { return receivable.add(signingUnpaid); }
+
+    public BigDecimal creditUsed() { return exposure(); }
     /** Everything receivable that is overdue, whatever its age (15 §4.3): {@code signingOverdue} is not in it. */
     public BigDecimal overdue() {
         return overdue1To30.add(overdue31To60).add(overdue61To90).add(overdueOver90);

@@ -25,6 +25,9 @@ public interface WarehouseLayoutService {
     /** Shrinking the map is refused while anything on it would end up outside (BR-06). */
     WarehouseSummary update(UpdateWarehouseCommand command);
 
+    /** Sets, once, the address and point of a warehouse that has no point (D146); refused once it has one. */
+    WarehouseSummary setAddress(SetWarehouseAddressCommand command);
+
     WarehouseSummary activate(UUID warehouseId);
 
     /** Locations are not touched; they read as unusable while the warehouse is inactive (#18 D2). */

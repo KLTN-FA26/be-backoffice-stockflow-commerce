@@ -7,9 +7,12 @@ import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.loadplanning.Layout;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
+import com.stockflow.fulfillment.internal.repository.ParcelContents;
 import com.stockflow.fulfillment.internal.service.LoadPlans.ParcelView;
 import com.stockflow.fulfillment.internal.service.LoadPlans.PlanDetail;
 import com.stockflow.fulfillment.internal.service.LoadPlans.VehicleSummary;
+import com.stockflow.order.api.OrderService;
+import com.stockflow.order.api.OrderSummary;
 import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.warehouse.api.WarehouseView;
 import org.springframework.stereotype.Service;
@@ -17,10 +20,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The loading sheet PDF of one vehicle of a load plan (kltn-docs 09 §4.2 step 5; {@link LoadingSheetDocument}), put
@@ -50,14 +58,18 @@ public class LoadingSheetService {
     private final LoadPlans plans;
     private final DispatchLoadJpaRepository loads;
     private final WarehouseService warehouses;
+    private final ParcelContents contents;
+    private final OrderService orders;
     private final LoadingSheetDocument document;
     private final Clock clock;
 
-    LoadingSheetService(LoadPlans plans, DispatchLoadJpaRepository loads,
-                        WarehouseService warehouses, LoadingSheetDocument document, Clock clock) {
+    LoadingSheetService(LoadPlans plans, DispatchLoadJpaRepository loads, WarehouseService warehouses,
+                        ParcelContents contents, OrderService orders, LoadingSheetDocument document, Clock clock) {
         this.plans = plans;
         this.loads = loads;
         this.warehouses = warehouses;
+        this.contents = contents;
+        this.orders = orders;
         this.document = document;
         this.clock = clock;
     }
@@ -83,28 +95,51 @@ public class LoadingSheetService {
                 .flatMap(ref -> ref == null ? Optional.empty() : loads.findById(ref.loadId()))
                 .filter(l -> l.getStatus() != LoadStatus.CANCELLED);
 
-        Map<UUID, String> orderOfShipment = new HashMap<>();
-        plan.shipments().forEach(s -> orderOfShipment.put(s.shipmentId(), s.orderNumber()));
-        Map<String, String> orderByRef = new HashMap<>();
-        Map<String, String> lpnByRef = new HashMap<>();
+        Map<UUID, LoadPlans.ShipmentInPlan> shipmentById = new HashMap<>();
+        plan.shipments().forEach(sh -> shipmentById.put(sh.shipmentId(), sh));
+        Set<String> placed = new HashSet<>();
+        layout.boxes().forEach(box -> placed.add(box.ref()));
+        List<UUID> placedIds = plan.packages().stream().map(ParcelView::packageId)
+                .filter(id -> placed.contains(id.toString())).toList();
+        Map<UUID, ParcelContents.Carton> contents = this.contents.cartons(placedIds);
+        Map<String, LoadingSheetDocument.Carton> cartons = new HashMap<>();
+        Map<UUID, String> ordersOnBoard = new LinkedHashMap<>();
         for (ParcelView parcel : plan.packages()) {
-            if (parcel.lpn() != null) {
-                lpnByRef.put(parcel.packageId().toString(), parcel.lpn());
+            if (!placed.contains(parcel.packageId().toString())) {
+                continue;
             }
-            String order = orderOfShipment.get(parcel.shipmentId());
-            if (order != null) {
-                orderByRef.put(parcel.packageId().toString(), order);
+            LoadPlans.ShipmentInPlan shipment = shipmentById.get(parcel.shipmentId());
+            ParcelContents.Carton inside = contents.get(parcel.packageId());
+            cartons.put(parcel.packageId().toString(), new LoadingSheetDocument.Carton(parcel.lpn(),
+                    parcel.labelCode(), shipment == null ? null : shipment.orderNumber(), parcel.shipmentCode(),
+                    parcel.productName(), inside == null ? null : inside.units()));
+            if (shipment != null && shipment.orderId() != null) {
+                ordersOnBoard.putIfAbsent(shipment.orderId(), shipment.orderNumber());
             }
         }
+        Map<String, LoadingSheetDocument.Order> orders = new HashMap<>();
+        ordersOnBoard.forEach((orderId, number) -> this.orders.findById(orderId).ifPresent(order -> {
+            OrderSummary.AddressSummary address = order.shippingAddress();
+            String recipient = address != null && address.recipientName() != null ? address.recipientName()
+                    : order.contactName();
+            orders.put(number, new LoadingSheetDocument.Order(number, recipient,
+                    address == null ? null : addressLine(address)));
+        }));
         String warehouse = warehouses.findWarehouse(plan.warehouseId()).map(WarehouseView::name).orElse(null);
 
-        LoadingSheetDocument.Facts facts = new LoadingSheetDocument.Facts(plan.code(), vehicleType,
-                warehouse, load.map(DispatchLoadJpaEntity::getCode).orElse(null),
-                load.map(DispatchLoadJpaEntity::getWaybillNo).orElse(null),
+        LoadingSheetDocument.Facts facts = new LoadingSheetDocument.Facts(plan.code(),
+                load.map(DispatchLoadJpaEntity::getCode).orElse(null), vehicleType, plan.vehicles().size(),
+                warehouse, load.map(DispatchLoadJpaEntity::getWaybillNo).orElse(null),
                 load.map(DispatchLoadJpaEntity::getVehiclePlate).orElse(null),
                 load.map(DispatchLoadJpaEntity::getDriverName).orElse(null),
-                load.map(DispatchLoadJpaEntity::getDriverPhone).orElse(null), layout, orderByRef, lpnByRef,
+                load.map(DispatchLoadJpaEntity::getDriverPhone).orElse(null), layout, cartons, orders,
                 clock.instant());
         return new Pdf("loading-sheet-%s-vehicle%d.pdf".formatted(plan.code(), seq), document.render(facts));
+    }
+
+    /** The delivery address on one line, as the manifest writes it. */
+    private static String addressLine(OrderSummary.AddressSummary a) {
+        return Stream.of(a.line1(), a.line2(), a.wardName(), a.provinceName())
+                .filter(part -> part != null && !part.isBlank()).collect(Collectors.joining(", "));
     }
 }

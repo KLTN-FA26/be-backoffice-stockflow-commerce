@@ -361,7 +361,15 @@ public final class PickSheet {
                     caption("col.count")};
             double x = M;
             for (int k = 0; k < heads.length; k++) {
-                text(out, page, bold, 6.8f, cut(bold, heads[k], COL[k] - 2, 6.8f), x + 2, top + 5.3);
+                String head = fonts.drawable(heads[k]);
+                if (widthMm(bold, head, 6.8f) > COL[k] - 2 && head.indexOf('/') > 0) {
+                    // Two lines, broken after the slash: "Số cái/" over "thùng".
+                    int slash = head.indexOf('/') + 1;
+                    text(out, page, bold, 6.2f, head.substring(0, slash), x + 2, top + 3.6);
+                    text(out, page, bold, 6.2f, cut(bold, head.substring(slash), COL[k] - 2, 6.2f), x + 2, top + 6.6);
+                } else {
+                    text(out, page, bold, 6.8f, cut(bold, head, COL[k] - 2, 6.8f), x + 2, top + 5.3);
+                }
                 x += COL[k];
             }
             out.setStrokingColor(Color.WHITE);
@@ -433,20 +441,32 @@ public final class PickSheet {
 
             double itemWidth = COL[4] - 3;
             color(out, INK);
-            text(out, page, bold, 8.2f, cut(bold, fonts.drawable(line.sku()), itemWidth, 8.2f), x + 2, top + 6);
+            // The full SKU, never cut: wrapped after a hyphen or anywhere, the type shrinking for a very long one.
+            String sku = fonts.drawable(line.sku());
+            float skuSize = 8.2f;
+            List<String> skuRows = breakAnywhere(bold, sku, itemWidth, skuSize);
+            while (skuRows.size() > 4 && skuSize > 5.5f) {
+                skuSize -= 0.3f;
+                skuRows = breakAnywhere(bold, sku, itemWidth, skuSize);
+            }
+            double cursor = top + 6;
+            for (String part : skuRows) {
+                text(out, page, bold, skuSize, part, x + 2, cursor);
+                cursor += skuSize * 0.45;
+            }
+            cursor += 0.4;
             if (line.name() != null) {
                 color(out, MUTED);
-                double nameLine = top + 10;
                 for (String part : wrap(regular, fonts.drawable(line.name()), itemWidth, 7, 2)) {
-                    text(out, page, regular, 7, part, x + 2, nameLine);
-                    nameLine += 3.3;
+                    text(out, page, regular, 7, part, x + 2, cursor);
+                    cursor += 3.3;
                 }
             }
             if (line.lot() != null) {
                 color(out, INK);
                 String lot = fonts.drawable(line.lot());
                 float size = fittingSize(bold, lot, itemWidth, 7.6f, 6.4f, 0.2f);
-                text(out, page, bold, size, cut(bold, lot, itemWidth, size), x + 2, top + 22);
+                text(out, page, bold, size, cut(bold, lot, itemWidth, size), x + 2, Math.max(top + 22, cursor + 1));
             }
             x += COL[4];
 
@@ -534,6 +554,30 @@ public final class PickSheet {
             long units = sheet.lines().stream().mapToLong(Line::unitsPerCarton).sum();
             return caption("total-value", sheet.lines().size(), stops.size(), units(units));
         }
+    }
+
+    /** Word-less text broken into rows of {@code widthMm}: after a hyphen when one fits, else at any character. */
+    static List<String> breakAnywhere(org.apache.pdfbox.pdmodel.font.PDFont font, String text, double widthMm,
+                                      float size) throws IOException {
+        List<String> rows = new ArrayList<>();
+        StringBuilder row = new StringBuilder();
+        int lastHyphen = -1;
+        for (int i = 0; i < text.length(); i++) {
+            row.append(text.charAt(i));
+            if (text.charAt(i) == '-') {
+                lastHyphen = row.length();
+            }
+            if (widthMm(font, row.toString(), size) > widthMm && row.length() > 1) {
+                int at = lastHyphen > 0 ? lastHyphen : row.length() - 1;
+                rows.add(row.substring(0, at));
+                row.delete(0, at);
+                lastHyphen = -1;
+            }
+        }
+        if (!row.isEmpty()) {
+            rows.add(row.toString());
+        }
+        return rows;
     }
 
     /** A count the Vietnamese way, "10.700". */
