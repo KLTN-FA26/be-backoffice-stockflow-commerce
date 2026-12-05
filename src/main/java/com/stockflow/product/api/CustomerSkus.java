@@ -18,28 +18,38 @@ public interface CustomerSkus {
 
     /**
      * Issues the customer's SKU for an approved design snapshot, in the caller's transaction (the approval's: the design
-     * is approved, frozen and given its SKU in one step, or not at all - 12 BR-09). The code is the product's code, the
-     * customer's code and the next number for that customer on that product; the SKU is ACTIVE at once and is packed in
+     * is approved, frozen and given its SKU in one step, or not at all - 12 BR-09). The code is the one the Production
+     * Coordinator typed, checked as {@link #claimSku} checks it (12 §4.5, chốt lại 2026-12-05); the SKU is ACTIVE at once and is packed in
      * the source variant's carton - nothing is copied onto it (owner decision Q1), and it has no inventory item until an
      * order names it (Q5). Issuing again for the same snapshot returns the SKU issued before.
      *
      * @throws com.stockflow.common.error.BusinessException {@code VARIANT_NOT_FOUND} for an unknown source SKU (a
      *         customer's SKU is not a source: it is not a variant); {@code PRODUCT_NOT_CUSTOMIZABLE};
      *         {@code CUSTOMER_SKU_SOURCE_UNAVAILABLE} when the product or the source variant is not on sale;
-     *         {@code CONFLICT} when the snapshot already has a SKU of another customer or variant
+     *         {@code CONFLICT} when the snapshot already has a SKU of another customer or variant;
+     *         {@code CUSTOMER_SKU_INVALID} / {@code CUSTOMER_SKU_TAKEN} as {@link #checkSku}
      */
     CustomerSku issue(IssueCustomerSkuCommand command);
 
     /**
-     * The code {@link #issue} gives the next SKU of {@code customerId} on {@code sourceSku}'s product, with that product
-     * locked until the caller's transaction ends - the lock {@code issue} takes - so nothing else issues on it
-     * meanwhile and the code stays the one issued. For a document that must name the SKU and be frozen before the SKU
-     * can exist: the production instruction of an approval, which the snapshot the SKU names holds (kltn-docs 12 §4.5).
+     * {@code requested} as a customer's SKU drawn on {@code sourceSku} would be stored - {@link CustomerSkuCode}'s rules -
+     * provided no customer's SKU and no catalogue variant holds it yet (12 §4.5, chốt lại 2026-12-05). Takes no lock:
+     * the answer a reviewer sees while typing, and the early check of an approval.
      *
-     * @throws com.stockflow.common.error.BusinessException {@code VARIANT_NOT_FOUND} for an unknown source SKU;
-     *         {@code VALIDATION_FAILED} for a customer code a SKU cannot hold
+     * @throws com.stockflow.common.error.BusinessException {@code CUSTOMER_SKU_INVALID} for a code the rules refuse;
+     *         {@code CUSTOMER_SKU_TAKEN} for one already held
      */
-    String nextSku(String sourceSku, UUID customerId, String customerCode);
+    String checkSku(String sourceSku, String requested);
+
+    /**
+     * {@link #checkSku}, with {@code sourceSku}'s product locked until the caller's transaction ends - the lock
+     * {@link #issue} takes - so nothing else issues on it meanwhile and the code stays free. For a document that must
+     * name the SKU and be frozen before the SKU can exist: the production instruction of an approval (12 §4.5).
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code VARIANT_NOT_FOUND} for an unknown source SKU, and as
+     *         {@link #checkSku}
+     */
+    String claimSku(String sourceSku, String requested);
 
     /** The SKU issued for an approved design snapshot, if any (one per snapshot: uk_customer_skus_design_snapshot). */
     Optional<CustomerSku> ofSnapshot(UUID designSnapshotId);

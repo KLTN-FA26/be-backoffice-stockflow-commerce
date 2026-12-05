@@ -42,8 +42,16 @@ class DesignReviewController {
         this.mapper = mapper;
     }
 
-    /** {@code notes} is required when returning (the reason, BR-06), optional when approving. */
-    record DecisionRequest(@PositiveOrZero long version, @NotNull Boolean approved, @Size(max = 2000) String notes) {
+    /**
+     * {@code notes} is required when returning (the reason, BR-06), optional when approving. {@code customerSku} is
+     * required when approving: the customer's SKU the reviewer typed (kltn-docs 12 §4.5, chốt lại 2026-12-05).
+     */
+    record DecisionRequest(@PositiveOrZero long version, @NotNull Boolean approved, @Size(max = 2000) String notes,
+                           @Size(max = 200) String customerSku) {
+    }
+
+    /** The customer's SKU as an approval would store it, still free when read. */
+    record CustomerSkuCheckResponse(String sku) {
     }
 
     /**
@@ -56,7 +64,20 @@ class DesignReviewController {
     public ApiResponse<DesignDraftResponse> decide(@PathVariable UUID id, @Valid @RequestBody DecisionRequest request,
                                                    @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(mapper.toResponse(reviews.decide(id, DesignWorkflowController.actor(user),
-                request.version(), request.approved(), request.notes())));
+                request.version(), request.approved(), request.notes(), request.customerSku())));
+    }
+
+    /**
+     * Whether {@code sku} would do as the customer's SKU of a design waiting for review - the source variant's SKU, a
+     * hyphen and more, held by no customer's SKU or catalogue variant (12 §4.5) - answered while the reviewer types.
+     * Refused as the approval would refuse it: {@code CUSTOMER_SKU_INVALID} (400) or {@code CUSTOMER_SKU_TAKEN} (409).
+     * The approval checks again: another reviewer may take the code in between.
+     */
+    @GetMapping("/{id}/customer-sku-check")
+    @Operation(summary = "Check a customer SKU typed for a design waiting for review")
+    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.APPROVE)
+    public ApiResponse<CustomerSkuCheckResponse> checkCustomerSku(@PathVariable UUID id, @RequestParam String sku) {
+        return ApiResponse.ok(new CustomerSkuCheckResponse(reviews.checkCustomerSku(id, sku)));
     }
 
     @GetMapping("/review-queue")

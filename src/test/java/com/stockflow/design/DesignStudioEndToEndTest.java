@@ -207,7 +207,14 @@ class DesignStudioEndToEndTest {
     private ResultActions decide(boolean approved, String notes) throws Exception {
         return mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + version() + ",\"approved\":" + approved
+                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" : "")
                         + (notes == null ? "" : ",\"notes\":\"" + notes + "\"") + "}"));
+    }
+
+    /** The customer SKU the Production Coordinator types for {@code design}: its variant's SKU and a hyphen (12 §4.5). */
+    private String customerSku(String design) {
+        return jdbc.queryForObject("SELECT sku FROM design.design_draft WHERE id = ?::uuid", String.class, design) + "-"
+                + design.substring(design.length() - 12).toUpperCase(java.util.Locale.ROOT);
     }
 
     @Test
@@ -300,7 +307,7 @@ class DesignStudioEndToEndTest {
         as(owner, Set.of());
         JsonNode snapshot = data(mvc.perform(get("/api/v1/designs/" + design + "/snapshot")).andExpect(status().isOk()));
         String customerSku = snapshot.get("customerSku").asText();
-        assertThat(customerSku).startsWith(code + "-" + taxCode + "-");
+        assertThat(customerSku).isEqualTo(customerSku(design));
         // The project's quote request followed the design, returned and sent again, and now names its own SKU.
         mvc.perform(get("/api/v1/design-projects/" + project + "/quote-requests")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].lines[0].designStatus").value("APPROVED"))

@@ -18,7 +18,6 @@ import com.stockflow.common.storage.RecordRetention;
 import com.stockflow.common.storage.StorageException;
 import com.stockflow.common.storage.StoredFile;
 import com.stockflow.contracts.DesignReviewed;
-import com.stockflow.customer.api.CustomerService;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.internal.domain.DesignDecisionType;
 import com.stockflow.design.internal.domain.DesignSnapshotAsset;
@@ -81,8 +80,9 @@ import org.springframework.transaction.support.TransactionOperations;
  * design, checks that nothing moved meanwhile, and does the rest.</p>
  *
  * <p>The production instruction is drawn inside that transaction: it names the customer's SKU, which is issued there
- * for the snapshot the instruction is frozen in. The SKU's code is read first with its product locked until the
- * approval commits ({@link CustomerSkus#nextSku}), the one-page sheet drawn and stored - a rollback deletes it - and
+ * for the snapshot the instruction is frozen in. The SKU's code is the one the Production Coordinator typed (12 §4.5,
+ * chốt lại 2026-12-05), checked before the print file is stamped ({@link CustomerSkus#checkSku}) and claimed again with
+ * its product locked until the approval commits ({@link CustomerSkus#claimSku}), the one-page sheet drawn and stored - a rollback deletes it - and
  * the code checked once the SKU is issued.</p>
  */
 @Service
@@ -102,7 +102,6 @@ public class DesignReviewService {
     private final DesignDecisionJpaRepository decisions;
     private final PrintConfigs printConfigs;
     private final CustomerSkus customerSkus;
-    private final CustomerService customers;
     private final ProductService products;
     private final UomConversionService units;
     private final FileStorage storage;
@@ -121,7 +120,7 @@ public class DesignReviewService {
     public DesignReviewService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
                                DesignAssetJpaRepository assets, DesignArtifactJpaRepository artifacts,
                                DesignSnapshotJpaRepository snapshots, DesignDecisionJpaRepository decisions,
-                               PrintConfigs printConfigs, CustomerSkus customerSkus, CustomerService customers,
+                               PrintConfigs printConfigs, CustomerSkus customerSkus,
                                ProductService products, UomConversionService units, FileStorage storage,
                                FileTransfers files, PrintReadyStamp stamp, ProductionInstructionSheet instructions,
                                ApplicationEventPublisher events, DraftViews views,
@@ -135,7 +134,6 @@ public class DesignReviewService {
         this.decisions = decisions;
         this.printConfigs = printConfigs;
         this.customerSkus = customerSkus;
-        this.customers = customers;
         this.products = products;
         this.units = units;
         this.storage = storage;
@@ -159,11 +157,14 @@ public class DesignReviewService {
 
     /**
      * Decides a design waiting for review, at {@code version}: approved, or returned with a reason of at most
-     * {@value #REASON_MAX} characters (BR-06). The decision is about exactly the version reviewed (BR-11).
+     * {@value #REASON_MAX} characters (BR-06). The decision is about exactly the version reviewed (BR-11). An approval
+     * names the customer's SKU it issues, {@code customerSku}: typed by the reviewer, the source variant's SKU, a hyphen
+     * and more, held by nothing else (kltn-docs 12 §4.5, chốt lại 2026-12-05); a return ignores it.
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "design", resourceId = "#id")
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public DesignWorkflowService.DraftView decide(UUID id, UUID actor, long version, boolean approved, String notes) {
+    public DesignWorkflowService.DraftView decide(UUID id, UUID actor, long version, boolean approved, String notes,
+                                                  String customerSku) {
         if (actor == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
@@ -180,7 +181,7 @@ public class DesignReviewService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                     "A note on an approval is at most " + REASON_MAX + " characters");
         }
-        Approval approval = tx.execute(status -> approval(id, actor, version));
+        Approval approval = tx.execute(status -> approval(id, actor, version, customerSku));
         try (PrintFileCopy submitted = PrintFileCopy.download(storage, approval.printReady().key(),
                 approval.printReadyChecksum());
              PrintFileCopy stamped = PrintFileCopy.empty()) {
@@ -202,6 +203,19 @@ public class DesignReviewService {
         }
     }
 
+    /**
+     * {@code requested} as approving design {@code id} would store it as the customer's SKU, still free when read
+     * (kltn-docs 12 §4.5, chốt lại 2026-12-05). Only a customer's design waiting for review has one to check; any other
+     * is answered as if it did not exist, as to the reviewer reading it (BR-03).
+     */
+    public String checkCustomerSku(UUID id, String requested) {
+        DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (draft.getStatus() != DesignStatus.PENDING_REVIEW || draft.getTemplateId() == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        return customerSkus.checkSku(draft.getSku(), requested);
+    }
+
     // ---- returning ----
 
     private DesignWorkflowService.DraftView returnDesign(UUID id, UUID actor, long version, String reason) {
@@ -220,12 +234,14 @@ public class DesignReviewService {
     /** What the approval reads first, and checks again under the lock: nothing it was decided on may have moved. */
     private record Approval(long version, String layoutChecksum, Map<DesignArtifactRole, UUID> files,
                             StoredFile printReady, String printReadyChecksum, PrintConfig template,
-                            String productName, UomConversion carton) {
+                            String productName, UomConversion carton, String customerSku) {
     }
 
-    private Approval approval(UUID id, UUID actor, long version) {
+    private Approval approval(UUID id, UUID actor, long version, String customerSku) {
         DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         requirePending(draft, version);
+        // Checked before the slow stamping: a code the rules refuse or something else holds fails at once (12 §4.5).
+        String sku = customerSkus.checkSku(draft.getSku(), customerSku);
         DesignDocumentJpaEntity layout = documents.findById(id)
                 .orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT, "The design has no layout"));
         Map<DesignArtifactRole, UUID> current = draft.getCurrentArtifacts();
@@ -260,7 +276,7 @@ public class DesignReviewService {
                 List.of()).stream().filter(unit -> unit.active() && unit.factor() > 1)
                 .max(Comparator.comparingInt(UomConversion::factor)).orElse(null);
         return new Approval(draft.getVersion(), layout.getChecksum(), submitted, print.storedFile(),
-                print.getChecksum(), template, productName, carton);
+                print.getChecksum(), template, productName, carton, sku);
     }
 
     private DesignWorkflowService.DraftView approve(UUID id, UUID actor, String note, Approval approval,
@@ -279,10 +295,8 @@ public class DesignReviewService {
         }
         DesignArtifactJpaEntity stampedFile = newArtifact(id, DesignArtifactRole.PRINT_READY, print,
                 approval.layoutChecksum(), approval.template().printVersion());
-        // The code of the SKU issued below, its product locked from here until this commits.
-        String customerCode = customers.findById(draft.getCustomerId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND)).code();
-        String customerSku = customerSkus.nextSku(draft.getSku(), draft.getCustomerId(), customerCode);
+        // The code of the SKU issued below, still free, its product locked from here until this commits.
+        String customerSku = customerSkus.claimSku(draft.getSku(), approval.customerSku());
         byte[] sheet = instructions.render(new ProductionInstructionSheet.Facts(customerSku, approval.productName(),
                 draft.getSku(), approval.template(), approval.carton(), approval.layoutChecksum(),
                 stampedFile.getChecksum(), actor, now, printPages));
@@ -303,7 +317,7 @@ public class DesignReviewService {
                 actor, now));
 
         CustomerSku issued = customerSkus.issue(new IssueCustomerSkuCommand(snapshotId, draft.getCustomerId(),
-                customerCode, draft.getSku(), draft.getName()));
+                customerSku, draft.getSku(), draft.getName()));
         if (!issued.sku().equals(customerSku)) {
             // Its product is locked since the code was read: only something issuing around that lock gets here.
             throw new BusinessException(ErrorCode.CONFLICT,

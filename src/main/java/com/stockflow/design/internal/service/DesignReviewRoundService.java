@@ -106,14 +106,21 @@ public class DesignReviewRoundService {
     }
 
     /**
+     * A design of the round at the version the coordinator saw, with the customer's SKU typed for it (kltn-docs 12
+     * §4.5, chốt lại 2026-12-05). Two designs naming one code: the first approved takes it, the other is refused
+     * {@code CUSTOMER_SKU_TAKEN} and stays waiting.
+     */
+    public record ToApprove(UUID id, long version, String customerSku) {
+    }
+
+    /**
      * Approves each of {@code designs} - the round's designs at the versions the coordinator saw - that still waits,
      * one after the other, each in a step of its own (BR-09, BR-11). A design that cannot be approved stays waiting,
      * and its reason is in the outcome.
      */
     @Auditable(action = AuditAction.APPROVE, resourceType = "design-review-round", resourceId = "#roundId")
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public List<ApprovalOutcome> approveAll(UUID roundId, UUID actor, List<DesignBatchSubmissionService.DesignAtVersion>
-            designs) {
+    public List<ApprovalOutcome> approveAll(UUID roundId, UUID actor, List<ToApprove> designs) {
         Set<UUID> waiting = members.findByRoundId(roundId).stream().filter(m -> m.getOutcome() == null)
                 .map(DesignReviewRoundDesignJpaEntity::getDraftId).collect(Collectors.toSet());
         if (rounds.findById(roundId).isEmpty()) {
@@ -127,7 +134,7 @@ public class DesignReviewRoundService {
                 continue;
             }
             try {
-                reviews.decide(design.id(), actor, design.version(), true, null);
+                reviews.decide(design.id(), actor, design.version(), true, null, design.customerSku());
                 outcomes.add(new ApprovalOutcome(design.id(), "APPROVED", null, null));
             } catch (BusinessException refused) {
                 if (refused.errorCode().isServerFault()) {

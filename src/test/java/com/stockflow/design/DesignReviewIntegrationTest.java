@@ -224,7 +224,14 @@ class DesignReviewIntegrationTest {
     private ResultActions decide(long version, boolean approved, String notes) throws Exception {
         return mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + version + ",\"approved\":" + approved
+                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" : "")
                         + (notes == null ? "" : ",\"notes\":\"" + notes + "\"") + "}"));
+    }
+
+    /** The customer SKU the Production Coordinator types for {@code design}: its variant's SKU and a hyphen (12 §4.5). */
+    private String customerSku(String design) {
+        return jdbc.queryForObject("SELECT sku FROM design.design_draft WHERE id = ?::uuid", String.class, design) + "-"
+                + design.substring(design.length() - 12).toUpperCase(java.util.Locale.ROOT);
     }
 
     private List<String> decisions() {
@@ -312,8 +319,8 @@ class DesignReviewIntegrationTest {
                 .isEqualTo(logo);
         assertThat(snapshot.get("assets").findValuesAsText("assetId")).containsExactly(logo);
         String customerSku = snapshot.get("customerSku").asText();
-        assertThat(customerSku).startsWith(jdbc.queryForObject("SELECT code FROM product.products p JOIN "
-                + "product.variants v ON v.product_id = p.id WHERE v.sku = ?", String.class, sku) + "-" + taxCode + "-");
+        // The code the coordinator typed (12 §4.5, chốt lại 2026-12-05).
+        assertThat(customerSku).isEqualTo(customerSku(design)).startsWith(sku + "-");
         assertThat(jdbc.queryForObject("SELECT status FROM product.customer_skus WHERE sku = ?", String.class,
                 customerSku)).isEqualTo("ACTIVE");
         // Q5: the approval issues the SKU and nothing in inventory; its item comes with the first order of it.
@@ -458,14 +465,16 @@ class DesignReviewIntegrationTest {
 
         mvc.perform(post("/api/v1/designs/" + design + "/reviews").header("Accept-Language", "vi")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"version\":" + version() + ",\"approved\":true}"))
+                        .content("{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\""
+                                + customerSku(design) + "\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_FILES_OUTDATED"))
                 .andExpect(jsonPath("$.message").value("Bộ file in của thiết kế này được xuất theo cấu hình in cũ; "
                         + "khách cần xuất lại và gửi duyệt lại."));
         mvc.perform(post("/api/v1/designs/" + design + "/reviews").header("Accept-Language", "en")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"version\":" + version() + ",\"approved\":true}"))
+                        .content("{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\""
+                                + customerSku(design) + "\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("the customer must")));
         assertThat(decisions()).doesNotContain("APPROVED");
