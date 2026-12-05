@@ -854,7 +854,28 @@ class RedeliveryIntegrationTest {
         JsonNode decided = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
         assertThat(decided.path("straightToCheck").asBoolean()).isTrue();
 
-        UUID shipment = CartonStationSupport.ship(this::packer, jdbc, json, task, null);
+        // Sales decided and released it, but Sales is not a warehouse role a task can be given to: no assignee.
+        assertThat(jdbc.queryForObject("SELECT assigned_user_id FROM fulfillment.pick WHERE id = ?", UUID.class, task))
+                .as("opened with no assignee, not on the Sales user who decided").isNull();
+        JsonNode shown = data(packer(get(BASE + "/tasks/" + task)).andExpect(status().isOk()));
+        assertThat(shown.hasNonNull("assignedUserId")).as("shown with no assignee").isFalse();
+        assertThat(shown.hasNonNull("assignedUserName")).isFalse();
+        JsonNode queued = data(packer(get(BASE + "/packing-queue?warehouseId=" + HCM + "&size=200"))
+                .andExpect(status().isOk()));
+        assertThat(queued.findValuesAsText("taskId")).as("a warehouse user finds it at the carton check")
+                .contains(task.toString());
+
+        // The first warehouse worker to start the check holds it, with no "someone else has it" step.
+        packer(post(BASE + "/tasks/" + task + "/packing-start")).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT started_by FROM fulfillment.pack WHERE pick_id = ?", UUID.class, task))
+                .as("whoever starts the check holds it").isEqualTo(picker);
+        // And the warehouse manager can still hand it to another warehouse worker.
+        oc(body(put(BASE + "/tasks/" + task + "/packing-assignment"),
+                "{\"assignedUserId\":\"" + dispatcher + "\"}")).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT started_by FROM fulfillment.pack WHERE pick_id = ?", UUID.class, task))
+                .isEqualTo(dispatcher);
+
+        UUID shipment = CartonStationSupport.ship(this::dispatch, jdbc, json, task, null);
         String loadId = loadOf(confirmed(List.of(shipment)), 1);
         loadAll(loadId);
         handOver(loadId).andExpect(status().isOk());
