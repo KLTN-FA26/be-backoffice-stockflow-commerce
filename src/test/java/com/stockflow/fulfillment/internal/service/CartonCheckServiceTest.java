@@ -543,6 +543,57 @@ class CartonCheckServiceTest {
         }
 
         @Test
+        @DisplayName("printed again after \"Đã kiểm thùng\" (order PACKED): the cartons of the shipment waiting at "
+                + "dispatch, at their version, one more print on record; a hold refuses it; handed over, nothing to print")
+        void printedAgainAfterTheCheck() {
+            service.start(pick.getId(), actor);
+            service.printSet(pick.getId(), actor);
+            var done = service.complete(pick.getId(), PackingCompletion.whole(), actor);
+            ShipmentJpaEntity row = mock(ShipmentJpaEntity.class);
+            when(row.getId()).thenReturn(done.shipmentId());
+            when(row.getStatus()).thenReturn(com.stockflow.fulfillment.internal.domain.ShipmentStatus.READY_TO_DISPATCH);
+            when(shipments.findByPackIdOrderByReadyAtAscIdAsc(pack.getId())).thenReturn(List.of(row));
+            orderIs(order(OrderStatus.PACKED, BigDecimal.ZERO));
+            org.mockito.Mockito.clearInvocations(printSetPdf);
+
+            assertThat(service.printSet(pick.getId(), colleague).pdf()).isEqualTo(pdf);
+
+            assertThat(check.printSets()).hasSize(2);
+            assertThat(check.lastPrintSet().printedBy()).isEqualTo(otherWorker);
+            assertThat(check.cartons()).allSatisfy(c -> assertThat(c.labelVersion()).as("no new version").isEqualTo(1));
+            verify(printSetPdf).render(argThat(labels -> labels.size() == 2), any());
+
+            orderIs(order(OrderStatus.ON_HOLD, BigDecimal.ZERO, com.stockflow.order.api.HoldReason.ADDRESS));
+            assertThat(refusal(() -> service.printSet(pick.getId(), actor)).errorCode())
+                    .isEqualTo(ErrorCode.PACK_ORDER_ON_HOLD);
+
+            orderIs(order(OrderStatus.PACKED, BigDecimal.ZERO));
+            when(row.getStatus()).thenReturn(com.stockflow.fulfillment.internal.domain.ShipmentStatus.HANDED_OVER);
+            assertThat(refusal(() -> service.printSet(pick.getId(), actor)).errorCode())
+                    .isEqualTo(ErrorCode.LABEL_NOT_PRINTED);
+            assertThat(check.printSets()).hasSize(2);
+        }
+
+        @Test
+        @DisplayName("the session lists every print of the set with who printed it, the print that made the set, and "
+                + "whether it is out of date")
+        void theSessionShowsThePrintHistory() {
+            when(identities.displayNames(any())).thenReturn(java.util.Map.of(worker, "Nguyen Van A",
+                    otherWorker, "Tran Thi B"));
+            service.start(pick.getId(), actor);
+            service.printSet(pick.getId(), actor);
+            service.printSet(pick.getId(), colleague);
+
+            var session = service.session(pick.getId(), actor);
+
+            assertThat(session.printSetHistory()).containsExactly(new CartonChecks.PrintSet(NOW, "Nguyen Van A", 2),
+                    new CartonChecks.PrintSet(NOW, "Tran Thi B", 2));
+            assertThat(session.printSetCreated()).isEqualTo(new CartonChecks.PrintSet(NOW, "Nguyen Van A", 2));
+            assertThat(session.printSet()).isEqualTo(new CartonChecks.PrintSet(NOW, "Tran Thi B", 2));
+            assertThat(session.printSetStale()).isFalse();
+        }
+
+        @Test
         @DisplayName("the session says when the set was printed, by whom, how many labels; the carton when its label was")
         void theSessionShowsThePrint() {
             when(identities.displayNames(any())).thenReturn(java.util.Map.of(worker, "Nguyen Van A"));

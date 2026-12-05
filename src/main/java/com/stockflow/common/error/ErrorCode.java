@@ -1096,6 +1096,12 @@ public enum ErrorCode {
      */
     PACK_PRINT_SET_NOT_PRINTED("The set of shipping labels has not been printed yet", 409),
     /**
+     * Owner decision 05/12/2026 (kltn-docs 08 §4.3 step 6): "Đã kiểm thùng" waits while the session's print set is out
+     * of date - a carton added, removed, or given a new label version since it was made - until it is made again
+     * ({@code POST /tasks/{taskId}/print-set}).
+     */
+    PACK_PRINT_SET_STALE("The set of shipping labels is out of date: make it again", 409),
+    /**
      * Kltn-docs 08 §4.2 step 3, BR-05 (team plan 4C-6): the scanned LPN is not a carton picked for this task - another
      * order's, one never picked, or an unreadable code. Refused; the warehouse manager checks the picking and the stock.
      */
