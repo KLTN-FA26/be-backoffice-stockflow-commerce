@@ -52,7 +52,7 @@ class LotTraceSearchAdapter implements LotTraceSearch {
     public List<LotTrace.Summary> lots(Filter filter, long offset, int limit) {
         MapSqlParameterSource params = new MapSqlParameterSource().addValue("offset", offset).addValue("limit", limit);
         String sql = summarySelect(filter.warehouses(), params) + " WHERE " + where(filter, params)
-                + " ORDER BY l.received_at DESC NULLS LAST, l.id LIMIT :limit OFFSET :offset";
+                + " ORDER BY coalesce(l.last_modified_at, l.created_at) DESC, l.id DESC LIMIT :limit OFFSET :offset";
         return jdbc.query(sql, params, (rs, i) -> summary(rs));
     }
 

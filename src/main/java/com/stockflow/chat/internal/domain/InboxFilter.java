@@ -36,6 +36,12 @@ public record InboxFilter(Set<ConversationStatus> statuses, UUID assignedTo, boo
 
     /** The queue's orders (D12.1). */
     public enum Sort {
+        /**
+         * The row changed last first - {@code coalesce(last_modified_at, created_at)}, the list default of the whole
+         * back office (owner decision SORT-COL-0303): a message, a claim, a status change or any other edit of the
+         * conversation moves it to the top.
+         */
+        UPDATED,
         /** Requeued first, then overdue, then the most recently active: the queue as it always was. */
         PRIORITY,
         /**
@@ -46,6 +52,13 @@ public record InboxFilter(Set<ConversationStatus> statuses, UUID assignedTo, boo
         /** The most recently active first. */
         RECENT
     }
+
+    /**
+     * The order of every tab of the queue when the caller names none - ONE constant: {@link Sort#UPDATED} (the row
+     * changed last first, owner decisions SORT-COL-0303 and CHAT-SORT-0512) or {@link Sort#RECENT} (the last message first). The client has
+     * the same constant ({@code CHAT_DEFAULT_SORT}).
+     */
+    public static final Sort DEFAULT_SORT = Sort.UPDATED;
 
     /** The caller's own snoozes in a list (D8). */
     public enum Snoozed {
@@ -81,16 +94,16 @@ public record InboxFilter(Set<ConversationStatus> statuses, UUID assignedTo, boo
         this(statuses, assignedTo, unassigned, overdue, customerId, about, scope, unreadBy, null);
     }
 
-    /** Without the conditions of D8 and D12: in the priority order, nobody's snoozes hidden. */
+    /** Without the conditions of D8 and D12: in the default order (newest change first), nobody's snoozes hidden. */
     public InboxFilter(Set<ConversationStatus> statuses, UUID assignedTo, boolean unassigned, boolean overdue,
                        UUID customerId, ContextRef about, ReadScope scope, UUID unreadBy, AwaitingReply awaiting) {
-        this(statuses, assignedTo, unassigned, overdue, customerId, about, scope, unreadBy, awaiting, Sort.PRIORITY,
+        this(statuses, assignedTo, unassigned, overdue, customerId, about, scope, unreadBy, awaiting, DEFAULT_SORT,
                 Snoozed.INCLUDE, null, null, Set.of(), null, null);
     }
 
     public InboxFilter {
         Objects.requireNonNull(scope, "A staff list states its read scope");
-        sort = sort == null ? Sort.PRIORITY : sort;
+        sort = sort == null ? DEFAULT_SORT : sort;
         snoozed = snoozed == null || viewer == null ? Snoozed.INCLUDE : snoozed;
         waitingOn = waitingOn == null ? Set.of() : Set.copyOf(waitingOn);
         if (statuses == null || statuses.isEmpty()) {

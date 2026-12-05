@@ -186,7 +186,8 @@ public class ChatCards {
         }
         int closed = 0;
         for (ChatMessage survey : messages.openCardsIn(c.id(), CardKind.CSAT_SURVEY)) {
-            if (update(survey.id(), CardState.CLOSED, null, Actor.system(), null, null)) {
+            // Inside a change of the conversation that is saved and told on its own: no second stamp, no second event.
+            if (update(survey.id(), CardState.CLOSED, null, Actor.system(), null, null, false)) {
                 closed++;
             }
         }
@@ -204,6 +205,17 @@ public class ChatCards {
      */
     public boolean update(UUID messageId, CardState state, JsonNode payload, Actor actor, String action,
                           String detailJson) {
+        return update(messageId, state, payload, actor, action, detailJson, true);
+    }
+
+    /**
+     * {@link #update(UUID, CardState, JsonNode, Actor, String, String)}; {@code moves} says whether a consequential
+     * change (an action on the card, a new state, a document's move with its detail) also moves the conversation: it
+     * is stamped as changed and told, so the staff queue lists it first (a customer accepting a quote or signing a
+     * contract must not leave the conversation buried). False inside a change that saves and tells it anyway.
+     */
+    private boolean update(UUID messageId, CardState state, JsonNode payload, Actor actor, String action,
+                           String detailJson, boolean moves) {
         ChatMessage found = messages.findById(messageId, Audience.STAFF).filter(m -> m.kind() == MessageKind.CARD)
                 .orElseThrow(() -> new BusinessException(ErrorCode.CHAT_MESSAGE_NOT_FOUND));
         Conversation c = writer.lock(found.conversationId());
@@ -225,6 +237,9 @@ public class ChatCards {
             conversations.append(c.pullLog());
         }
         broadcaster.message(ChatEvent.MESSAGE_UPDATED, views.message(updated), writer.customerAccounts(c));
+        if (moves && (acted || !sameState || detailJson != null)) {
+            writer.touched(c);
+        }
         return true;
     }
 
@@ -232,7 +247,8 @@ public class ChatCards {
     public void supersede(ContextRef ref, CardKind kind, UUID keep) {
         for (ChatMessage card : messages.cardsAbout(ref, kind)) {
             if (card.card().state() == CardState.OPEN && !card.id().equals(keep)) {
-                update(card.id(), CardState.SUPERSEDED, null, Actor.system(), null, null);
+                // A newer card came, and posting it moved the conversation already.
+                update(card.id(), CardState.SUPERSEDED, null, Actor.system(), null, null, false);
             }
         }
     }

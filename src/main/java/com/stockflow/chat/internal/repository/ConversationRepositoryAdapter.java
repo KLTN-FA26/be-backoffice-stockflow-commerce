@@ -163,7 +163,31 @@ class ConversationRepositoryAdapter implements ConversationRepository {
                 s.closedAt(), s.reopenUntil(), s.lastCustomerMessageAt(), s.lastMessageAt(), s.lastMessageSeq(),
                 s.csatScore(), s.csatComment(), s.csatSubmittedAt(), s.mergedIntoId(), s.requeuedAt(),
                 s.awaitingReplySince(), s.escalatedAt(), s.snoozedUntil(), s.snoozedBy(), s.mergedAt(), s.mergedBy());
-        return toDomain(conversations.saveAndFlush(entity));
+        ConversationJpaEntity saved = conversations.saveAndFlush(entity);
+        // The stamp auditing gave the row at this flush (as the database keeps it: microseconds), so the views built from
+        // `conversation` carry the sort key the queue is ordered by and a client can place the row without guessing.
+        conversation.stamped(saved.getLastModifiedAt() == null ? null
+                : saved.getLastModifiedAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        return toDomain(saved);
+    }
+
+    @Override
+    public void saveAlerts(Conversation conversation) {
+        Conversation.Snapshot s = conversation.snapshot();
+        // Native, so auditing never sees an update: last_modified_at and version stay as they are.
+        entityManager.createNativeQuery("update chat.conversation set first_response_alerted_at = :first,"
+                        + " resolution_alerted_at = :resolution where id = :id")
+                .setParameter("first", s.firstResponseAlertedAt()).setParameter("resolution", s.resolutionAlertedAt())
+                .setParameter("id", s.id()).executeUpdate();
+    }
+
+    @Override
+    public void touch(Conversation conversation, Instant at) {
+        ConversationJpaEntity entity = conversations.findById(conversation.id()).orElseThrow();
+        entity.touchedAt(at);
+        ConversationJpaEntity saved = conversations.saveAndFlush(entity);
+        conversation.stamped(saved.getLastModifiedAt() == null ? null
+                : saved.getLastModifiedAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
     }
 
     /** With no {@code ref}: the newest open general conversation (D3), whatever was attached to it later. */
@@ -327,6 +351,7 @@ class ConversationRepositoryAdapter implements ConversationRepository {
             params.put("escalatedTo", filter.escalatedTo());
         }
         String order = switch (filter.sort()) {
+            case UPDATED -> "coalesce(c.last_modified_at, c.created_at) desc, c.id desc";
             case PRIORITY -> PRIORITY;
             case WAITING_LONGEST -> WAITING_SINCE + " asc nulls last, " + PRIORITY;
             case RECENT -> "coalesce(c.last_message_at, c.created_at) desc, c.id desc";
@@ -542,8 +567,8 @@ class ConversationRepositoryAdapter implements ConversationRepository {
         Query select = entityManager.createNativeQuery("select c.id from chat.conversation c" + where + order
                 + " limit :size offset :offset");
         Query count = entityManager.createNativeQuery("select count(*) from chat.conversation c" + where);
-        // `now` is bound up front for the OVERDUE filter and the PRIORITY order; a query that uses neither (sort RECENT,
-        // no overdue filter) has no `:now`, and binding a parameter the query lacks fails.
+        // `now` is bound up front for the OVERDUE filter and the PRIORITY order; a query that uses neither (sort UPDATED or
+        // RECENT, no overdue filter) has no `:now`, and binding a parameter the query lacks fails.
         params.forEach((name, value) -> {
             if (!"now".equals(name) || (where + order).contains(":now")) {
                 select.setParameter(name, value);
@@ -596,6 +621,6 @@ class ConversationRepositoryAdapter implements ConversationRepository {
                 e.getCsatScore() == null ? null : e.getCsatScore().intValue(), e.getCsatComment(),
                 e.getCsatSubmittedAt(), e.getContinuedFromId(), e.getMergedIntoId(), e.getRequeuedAt(),
                 e.getProjectId(), e.getAwaitingReplySince(), e.getEscalatedAt(), e.getSnoozedUntil(), e.getSnoozedBy(),
-                e.getMergedAt(), e.getMergedBy(), e.getCreatedAt(), e.getVersion()));
+                e.getMergedAt(), e.getMergedBy(), e.getCreatedAt(), e.getLastModifiedAt(), e.getVersion()));
     }
 }
