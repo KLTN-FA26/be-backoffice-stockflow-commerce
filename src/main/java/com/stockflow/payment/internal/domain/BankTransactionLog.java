@@ -42,6 +42,19 @@ public interface BankTransactionLog {
     /** What SePay sent for it, as kept. */
     Optional<String> raw(UUID id);
 
+    /**
+     * The transfer a receipt was recorded from, as the receipt's screens show it (owner decision 2026-12-05: money
+     * received opens down to the bank's data).
+     *
+     * @param gateway the bank SePay names in what it sent; null when it names none
+     */
+    record ReceiptTransfer(UUID receiptId, UUID transactionId, String providerTransactionId, String bankReference,
+                           String gateway, Instant transactionAt) {
+    }
+
+    /** The transfers these receipts were recorded from, by receipt; a receipt recorded by hand is absent. */
+    java.util.Map<UUID, ReceiptTransfer> transfersOfReceipts(Collection<UUID> receiptIds);
+
     /** RECEIVED transfers kept before {@code before}: left by a failure, for the catch-up to handle again. */
     List<UUID> stranded(Instant before);
 

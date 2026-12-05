@@ -110,6 +110,37 @@ class BankTransactionLogAdapter implements BankTransactionLog {
     }
 
     @Override
+    public java.util.Map<UUID, ReceiptTransfer> transfersOfReceipts(Collection<UUID> receiptIds) {
+        java.util.Map<UUID, ReceiptTransfer> found = new java.util.HashMap<>();
+        if (receiptIds == null || receiptIds.isEmpty()) {
+            return found;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                SELECT receipt_id, id, provider_transaction_id, bank_reference, raw ->> 'gateway', transaction_at
+                  FROM payment.bank_transaction
+                 WHERE receipt_id IN (:receipts)""")
+                .setParameter("receipts", List.copyOf(receiptIds))
+                .getResultList();
+        for (Object[] row : rows) {
+            UUID receipt = (UUID) row[0];
+            String gateway = row[4] == null || ((String) row[4]).isBlank() ? null : (String) row[4];
+            found.put(receipt, new ReceiptTransfer(receipt, (UUID) row[1], (String) row[2], (String) row[3], gateway,
+                    instant(row[5])));
+        }
+        return found;
+    }
+
+    private static Instant instant(Object value) {
+        return switch (value) {
+            case Instant i -> i;
+            case java.sql.Timestamp t -> t.toInstant();
+            case java.time.OffsetDateTime o -> o.toInstant();
+            default -> throw new IllegalStateException("Not an instant: " + value);
+        };
+    }
+
+    @Override
     public List<UUID> stranded(Instant before) {
         return transactions.findByStatusAndReceivedAtBeforeOrderByReceivedAtAsc(BankTransactionStatus.RECEIVED, before)
                 .stream().map(BankTransactionJpaEntity::getId).toList();

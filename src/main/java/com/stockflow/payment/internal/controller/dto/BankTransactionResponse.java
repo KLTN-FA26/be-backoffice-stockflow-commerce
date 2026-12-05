@@ -22,6 +22,9 @@ import java.util.UUID;
  *                         {@code SEPAY-<id>} when the bank gave none
  * @param receiptId        the receipt recorded from it, once APPLIED
  * @param automatic        APPLIED by the bank feed itself rather than assigned by the Accountant
+ * @param gateway          the bank SePay names in what it sent ({@code gateway}); one transfer only, null in a list
+ * @param raw              what SePay sent, as kept (owner decision 2026-12-05: every figure opens down to the bank's
+ *                         own data); one transfer only, null in a list
  */
 @Schema(description = "A bank transfer reported by the bank feed (SePay)")
 public record BankTransactionResponse(
@@ -51,6 +54,8 @@ public record BankTransactionResponse(
         UUID reviewedBy,
         String reviewedByName,
         Instant reviewedAt,
-        String ignoreReason
+        String ignoreReason,
+        @Schema(nullable = true) String gateway,
+        @Schema(nullable = true, description = "The JSON SePay sent, as kept") String raw
 ) {
 }

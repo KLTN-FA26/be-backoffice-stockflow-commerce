@@ -66,12 +66,14 @@ class BankTransactionController {
     private final BankTransactionService transactions;
     private final CustomerService customers;
     private final IdentityService identities;
+    private final com.fasterxml.jackson.databind.ObjectMapper json;
 
     BankTransactionController(BankTransactionService transactions, CustomerService customers,
-                              IdentityService identities) {
+                              IdentityService identities, com.fasterxml.jackson.databind.ObjectMapper json) {
         this.transactions = transactions;
         this.customers = customers;
         this.identities = identities;
+        this.json = json;
     }
 
     @GetMapping
@@ -98,12 +100,14 @@ class BankTransactionController {
     }
 
     @GetMapping("/{transactionId}")
-    @Operation(summary = "One bank transfer")
+    @Operation(summary = "One bank transfer, with what SePay sent for it (raw) and the bank it names (gateway)")
     @RequiresPermission(resource = PaymentResources.BANK_TRANSACTIONS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<BankTransactionResponse> one(@PathVariable UUID transactionId,
                                                     @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(responses(List.of(transactions.get(transactionId).transaction())).getFirst());
+        BankTransactionResponse row = responses(List.of(transactions.get(transactionId).transaction())).getFirst();
+        String raw = transactions.raw(transactionId);
+        return ApiResponse.ok(withRaw(row, raw, gateway(raw)));
     }
 
     @PostMapping("/{transactionId}/assignment")
@@ -169,8 +173,27 @@ class BankTransactionController {
                     t.receiptReference(), t.receiptId(),
                     t.status() == BankTransactionStatus.APPLIED && t.reviewedBy() == null, t.decidedAt(),
                     t.reviewedBy(), t.reviewedBy() == null ? null : names.get(t.reviewedBy()), t.reviewedAt(),
-                    t.ignoreReason()));
+                    t.ignoreReason(), null, null));
         }
         return rows;
+    }
+
+    /** The bank SePay names ({@code gateway}); null when what it sent is not JSON or names none. */
+    private String gateway(String raw) {
+        try {
+            String gateway = json.readTree(raw).path("gateway").asText("");
+            return gateway.isBlank() ? null : gateway;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static BankTransactionResponse withRaw(BankTransactionResponse r, String raw, String gateway) {
+        return new BankTransactionResponse(r.id(), r.provider(), r.source(), r.providerTransactionId(),
+                r.accountNumber(), r.amount(), r.currency(), r.content(), r.bankReference(), r.paymentCode(),
+                r.transactionAt(), r.receivedAt(), r.status(), r.reviewReason(), r.reviewNote(), r.customerId(),
+                r.customerCode(), r.customerName(), r.installmentId(), r.receiptReference(), r.receiptId(),
+                r.automatic(), r.decidedAt(), r.reviewedBy(), r.reviewedByName(), r.reviewedAt(), r.ignoreReason(),
+                gateway, raw);
     }
 }

@@ -410,6 +410,13 @@ public class BankTransactionService {
         return view(transactions.find(id).orElseThrow(() -> notFound(id)));
     }
 
+    /** The transfers these receipts were recorded from, by receipt; one recorded by hand is absent. */
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, BankTransactionLog.ReceiptTransfer> transfersOfReceipts(
+            java.util.Collection<UUID> receiptIds) {
+        return transactions.transfersOfReceipts(receiptIds);
+    }
+
     /** What SePay sent for the transfer, as kept. */
     @Transactional(readOnly = true)
     public String raw(UUID id) {
