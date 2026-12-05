@@ -1344,7 +1344,7 @@ def luhn_digit(digits):
 
 def make_waybill(p, when):
     """The waybill number the system makes at a booking: SFC-<warehouse>-<YYMMDD>-<sequence>-<check digit>, the
-    sequence counted per warehouse and Vietnam day (WaybillNumber, V20270312000200)."""
+    sequence counted per warehouse and Vietnam day (WaybillNumber, V20270317000100)."""
     d = when.astimezone(VN).date()
     WAYBILL_SEQ[(p, d)] = WAYBILL_SEQ.get((p, d), 0) + 1
     date_part = d.strftime("%y%m%d")

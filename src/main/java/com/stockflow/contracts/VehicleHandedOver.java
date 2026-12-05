@@ -11,7 +11,7 @@ import java.util.UUID;
  *
  * <p>What the customer is shown and nothing more: the waybill number and the plate (decision NC-7, 04/12/2026: no
  * carrier is named any more). Never the driver's name or phone. {@code carrierName} went with the carrier; the
- * publications still waiting were cut by V20270312000200. Consumers receive it in-process through {@code @ApplicationModuleListener}; see
+ * publications still waiting were cut by V20270317000100. Consumers receive it in-process through {@code @ApplicationModuleListener}; see
  * {@code package-info.java} for the rules on changing this contract.</p>
  *
  * @param waybillNo    the waybill number of the vehicle, made by the system when it was booked

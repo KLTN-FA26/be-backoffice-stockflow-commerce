@@ -99,7 +99,7 @@ $$ SELECT pg_temp.today() - days_ago $$;
 CREATE FUNCTION pg_temp.ymd(days_ago INTEGER) RETURNS TEXT LANGUAGE sql STABLE AS
 $$ SELECT to_char(pg_temp.today() - days_ago, 'YYYYMMDD') $$;
 
--- The waybill number the system makes at a booking (WaybillNumber, V20270312000200):
+-- The waybill number the system makes at a booking (WaybillNumber, V20270317000100):
 -- SFC-<warehouse prefix>-<YYMMDD>-<3-digit sequence>-<Luhn digit of the date and the sequence>.
 CREATE FUNCTION pg_temp.luhn_digit(digits TEXT) RETURNS INTEGER LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE

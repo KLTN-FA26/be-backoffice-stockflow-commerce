@@ -174,7 +174,7 @@ SELECT pg_temp.expect_true('G3 none of its columns exists', NOT EXISTS (
          ('ordering', 'order_line', 'freight_budget_per_carton'),
          ('ordering', 'delivery_failure_case', 'fee_suggestion_id'),
          ('ordering', 'delivery_failure_case', 'redelivery_fee_suggested'))));
-SELECT pg_temp.expect_true('G4 the carrier catalogue is gone too (V20270312000200: a booking names no carrier)', NOT EXISTS (
+SELECT pg_temp.expect_true('G4 the carrier catalogue is gone too (V20270317000100: a booking names no carrier)', NOT EXISTS (
     SELECT 1 FROM information_schema.tables WHERE table_schema = 'fulfillment' AND table_name = 'carrier'));
 SELECT pg_temp.expect_true('G5 the milestone has recorded_by and keeps only the two kinds', EXISTS (
     SELECT 1 FROM information_schema.columns

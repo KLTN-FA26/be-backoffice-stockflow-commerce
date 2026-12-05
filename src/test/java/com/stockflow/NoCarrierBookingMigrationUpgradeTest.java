@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * V20270312000200 on the real upgrade path (owner decisions NC-1 ... NC-6, 04/12/2026: a vehicle is booked without a
+ * V20270317000100 on the real upgrade path (owner decisions NC-1 ... NC-6, 04/12/2026: a vehicle is booked without a
  * carrier, the system makes the waybill number). Rows as the carrier era wrote them: loads booked with a carrier, one
  * of them with no number and two of them booked on one Vietnamese day around midnight, a cancelled load with the
  * number of a live one, a shipment and the order's copy carrying the carrier's name, a cancelled booking, the
@@ -27,8 +27,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class NoCarrierBookingMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270311000100";
-    private static final String LAST = "20270312000200";
+    private static final String BEFORE = "20270315000300";
+    private static final String LAST = "20270317000100";
 
     private static final String C1 = "00000000-0000-4000-8000-0000000c0001";
     private static final String C2 = "00000000-0000-4000-8000-0000000c0002";
