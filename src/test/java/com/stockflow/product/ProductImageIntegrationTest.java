@@ -119,16 +119,13 @@ class ProductImageIntegrationTest {
         UUID productId = createProduct();
         UUID variantId = variants.list(productId, 0, 1).items().getFirst().id();
         var variantImage = media.upload(productId, variantId, png("variant.png"), editor, null);
-        products.submit(productId, editor);
-        products.approve(productId, approver);
+        // No approval: the image is published on a draft, then the product and the variant (kltn-docs 01 §5, chốt
+        // lại 2026-12-04, vòng đời mới); a card shows only a published variant's image (13 BR-19).
         actAs(approver);
         media.publish(productId, variantId, List.of(variantImage.id()), approver);
         actAs(editor);
-        tx.executeWithoutResult(s -> {
-            jdbc.update("update product.products set status = 'PUBLISHED', published_at = now() where id = ?", productId);
-            // Marked for the storefront (kltn-docs 13 BR-19): a card shows only a marked variant's image.
-            jdbc.update("update product.variants set published_at = now(), published_by = 'qa' where id = ?", variantId);
-        });
+        publication.publish(productId);
+        publication.publishVariant(productId, variantId);
         String variantCard = publication.cards(Set.of(productId)).get(productId).primaryImageUrl();
         assertThat(variantCard).startsWith("https://cdn.example.test/");
 
@@ -177,10 +174,10 @@ class ProductImageIntegrationTest {
     }
 
     @Test
-    @DisplayName("a product under review takes no image")
-    void pendingProductTakesNoImage() throws Exception {
+    @DisplayName("a discontinued product takes no image")
+    void discontinuedProductTakesNoImage() throws Exception {
         UUID productId = createProduct();
-        products.submit(productId, editor);
+        products.discontinue(productId, "End of line", products.findById(productId).orElseThrow().version());
 
         assertThatThrownBy(() -> images.upload(productId, png("cup.png"), null, editor))
                 .isInstanceOfSatisfying(BusinessException.class,

@@ -25,6 +25,7 @@ import com.stockflow.product.internal.domain.VariantMatrix;
 import com.stockflow.product.internal.domain.VariantMatrix.Combination;
 import com.stockflow.product.internal.domain.VariantSignature;
 import com.stockflow.product.internal.domain.VariantStatus;
+import com.stockflow.product.internal.domain.VariantUnpublishedCause;
 import com.stockflow.product.internal.entity.VariantAttributeValueJpaEntity;
 import com.stockflow.product.internal.entity.VariantJpaEntity;
 import com.stockflow.product.internal.repository.ProductChangeLogRepository;
@@ -54,10 +55,11 @@ import java.util.stream.Collectors;
  *
  * <p>Not an aggregate of its own in {@code internal.domain}: a variant's rules are its status table
  * ({@link VariantStatus}), the shape of its options, and three facts about its product. It can be
- * changed only while the product is not under review or discontinued, activated only once the product
- * is approved, and the default variant (created with the product) is never made obsolete. The database
- * states the rest: unique SKU, unique signature per product, one default, one option per axis, a SKU
- * frozen once the variant leaves DRAFT.</p>
+ * changed while the product is not discontinued, published only while the product is published, and the default
+ * variant (created with the product) is never made obsolete on its own (kltn-docs 01 §5.2, chốt lại 2026-12-04, vòng
+ * đời mới). The database states the rest: unique SKU, unique signature per product, one default, one option per axis,
+ * a SKU frozen from the first publication (the variant leaves DRAFT then and never returns), a published variant of a
+ * published product only ({@code tg_variants_published_product}).</p>
  *
  * <p>A variant is a combination of one option per axis of its product. The client names the option
  * values; the signature is derived from them ({@link VariantSignature}) and never accepted. The SKU is
@@ -114,8 +116,11 @@ import java.util.stream.Collectors;
  * <p>Every change is written to the product's history ({@code product_change_log}) in the same
  * transaction (SCRUM-461). Discontinuing the product makes all its variants {@code OBSOLETE},
  * the default one included ({@link #obsoleteAll}): kltn-docs 01 §5.2 lets an obsolete SKU be shipped and
- * adjusted to clear the stock, which is what a product that is going away needs, where {@code BLOCKED}
- * would stop orders already running.</p>
+ * adjusted to clear the stock, which is what a product that is going away needs.</p>
+ *
+ * <p>Publishing and unpublishing the product move its variants with it in the same transaction
+ * ({@link #unpublishWithProduct}, {@link #republishWithProduct}; 01 §4.9): the cause a variant is unpublished with
+ * ({@link VariantUnpublishedCause}) is what tells the one the product took off from one somebody took off.</p>
  */
 @Service
 @Transactional
@@ -131,6 +136,7 @@ public class ProductVariantService {
     private final ProductChangeLogRepository history;
     private final com.stockflow.product.internal.repository.CustomerSkuJpaRepository customerSkus;
     private final RichTextPolicy richText;
+    private final com.stockflow.product.internal.repository.ProductCommerceRepository commerce;
     private final Clock clock;
 
     public ProductVariantService(ProductRepository products, VariantJpaRepository variants,
@@ -138,8 +144,11 @@ public class ProductVariantService {
                                  ProductAttributeSetRepository attributeSets, AttributeRepository attributes,
                                  ProductChangeLogRepository history,
                                  com.stockflow.product.internal.repository.CustomerSkuJpaRepository customerSkus,
-                                 RichTextPolicy richText, Clock clock) {
+                                 RichTextPolicy richText,
+                                 com.stockflow.product.internal.repository.ProductCommerceRepository commerce,
+                                 Clock clock) {
         this.richText = richText;
+        this.commerce = commerce;
         this.customerSkus = customerSkus;
         this.products = products;
         this.variants = variants;
@@ -154,7 +163,7 @@ public class ProductVariantService {
     public record VariantView(UUID id, UUID productId, String sku, String name, VariantStatus status,
                               boolean defaultVariant, String attributeSignature, int position, Instant obsoletedAt,
                               long version, List<VariantOption> options, boolean rotatable, String description,
-                              String slug, java.time.Instant publishedAt) {
+                              String slug, java.time.Instant publishedAt, VariantUnpublishedCause unpublishedCause) {
     }
 
     /** The option a variant takes on one axis, with the dictionary's code and label. */
@@ -189,14 +198,45 @@ public class ProductVariantService {
         return view(variants.saveAndFlush(withFreeSlug(variant)), List.of());
     }
 
-    /** Called by product approval, inside its transaction: what was drafted with the product goes on sale with it. */
-    public void activateDrafts(UUID productId) {
-        Instant now = clock.instant();
-        for (var variant : variants.findByProductIdAndStatus(productId, VariantStatus.DRAFT)) {
-            variant.moveTo(VariantStatus.ACTIVE, now);
-            history.record(productId, ProductChangeType.VARIANT_STATUS, variant.getId(), VariantStatus.DRAFT.name(),
-                    VariantStatus.ACTIVE.name(), null, List.of());
+    /**
+     * Called by the product's unpublication, inside its transaction (kltn-docs 01 §4.9 step 1, chốt lại 2026-12-04,
+     * vòng đời mới): every PUBLISHED variant goes off the storefront because of the product, written to the history
+     * with the product's reason. A variant already UNPUBLISHED keeps its own cause, so one somebody took off stays off
+     * when the product comes back.
+     */
+    public void unpublishWithProduct(UUID productId, String reason) {
+        for (var variant : variants.findByProductIdAndStatus(productId, VariantStatus.PUBLISHED)) {
+            variant.unpublish(VariantUnpublishedCause.PRODUCT);
+            history.record(productId, ProductChangeType.VARIANT_STATUS, variant.getId(),
+                    VariantStatus.PUBLISHED.name(), VariantStatus.UNPUBLISHED.name(), reason, List.of());
         }
+        variants.flush();
+    }
+
+    /**
+     * Called by the product's publication, inside its transaction (01 §4.9 step 2): every variant the product took off
+     * with it ({@link VariantUnpublishedCause#PRODUCT}) is published again if it still may be published on its own -
+     * a published image of its own (01 BR-05). One that may not stays UNPUBLISHED with the same cause, so it comes back
+     * with the product's next publication once it is fixed, or by hand (open question G19); its id is returned for the
+     * screen to name. DRAFT variants and the ones taken off by somebody stay as they are.
+     */
+    public List<UUID> republishWithProduct(UUID productId, String by) {
+        Instant now = clock.instant();
+        List<UUID> left = new ArrayList<>();
+        for (var variant : variants.findByProductIdAndStatus(productId, VariantStatus.UNPUBLISHED)) {
+            if (variant.getUnpublishedCause() != VariantUnpublishedCause.PRODUCT) {
+                continue;
+            }
+            if (!commerce.hasPublishedImage(variant.getId())) {
+                left.add(variant.getId());
+                continue;
+            }
+            variant.publish(by, now);
+            history.record(productId, ProductChangeType.VARIANT_STATUS, variant.getId(),
+                    VariantStatus.UNPUBLISHED.name(), VariantStatus.PUBLISHED.name(), null, List.of());
+        }
+        variants.flush();
+        return List.copyOf(left);
     }
 
     /**
@@ -209,7 +249,7 @@ public class ProductVariantService {
      * <p>The customers' own SKUs of the product go with it: they are rows of {@code product.customer_skus} since
      * V20270105000100, no longer variants of the product, so they are retired here by name - the same move, the
      * same history, the same reason - and none is quoted or shown to its customer once the product is gone, while its
-     * stock is still shipped and adjusted away (01 §5.2) because OBSOLETE, unlike BLOCKED, stops nothing running.</p>
+     * stock is still shipped and adjusted away (01 §5.2) because OBSOLETE stops nothing running.</p>
      */
     public void obsoleteAll(UUID productId, String reason) {
         Instant now = clock.instant();
@@ -218,7 +258,7 @@ public class ProductVariantService {
             if (from == VariantStatus.OBSOLETE) {
                 continue;
             }
-            variant.moveTo(VariantStatus.OBSOLETE, now);
+            variant.obsolete(now);
             history.record(productId, ProductChangeType.VARIANT_STATUS, variant.getId(), from.name(),
                     VariantStatus.OBSOLETE.name(), reason, List.of());
         }
@@ -237,14 +277,15 @@ public class ProductVariantService {
 
 
     /**
-     * The product's ACTIVE variants marked for the storefront (13 BR-19) - the ones a customer is shown - in display order, each with its options: one query
-     * for the variants and one for all their options, whatever their number (the storefront page, ADR-0013).
+     * The product's PUBLISHED variants (01 BR-04, 13 BR-19) - the ones a customer is shown - in display order, each with
+     * its options: one query for the variants and one for all their options, whatever their number (the storefront
+     * page, ADR-0013).
      */
     @Transactional(readOnly = true)
-    public List<VariantView> active(UUID productId) {
+    public List<VariantView> published(UUID productId) {
         Catalog catalog = catalog(requireProduct(productId));
         List<VariantJpaEntity> active = variants.findByProductIdOrderByPositionAscIdAsc(productId).stream()
-                .filter(v -> v.getStatus() == VariantStatus.ACTIVE && v.isPublished()).toList();
+                .filter(VariantJpaEntity::isPublished).toList();
         Map<UUID, List<VariantAttributeValueJpaEntity>> optionRows = active.isEmpty() ? Map.of()
                 : variantOptions.findByVariantIdIn(active.stream().map(VariantJpaEntity::getId).toList()).stream()
                 .collect(Collectors.groupingBy(VariantAttributeValueJpaEntity::getVariantId));
@@ -409,8 +450,10 @@ public class ProductVariantService {
 
     /**
      * The SKU may change only while the variant is DRAFT ({@code tg_variants_sku_frozen}), and so may
-     * its options: a SKU already on a stock card and an order must not silently start to mean another
-     * combination. The signature follows the options; the SKU is not regenerated. Giving options to a
+     * its options: from its first publication (kltn-docs 01 BR-01, chốt lại 2026-12-04) a customer may design on it
+     * and a customer's SKU be drawn on it, so a SKU already on a design, a stock card and an order must not silently
+     * start to mean another combination. A variant never goes back to DRAFT, so "DRAFT" and "never published" are the
+     * same predicate. The signature follows the options; the SKU is not regenerated. Giving options to a
      * variant that has none, or a combination to the DRAFT default, is a change like any other.
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "product-variant", resourceId = "#variantId")
@@ -424,9 +467,9 @@ public class ProductVariantService {
         if (requested != null && !requested.code().equals(sku)) {
             if (variant.getStatus() != VariantStatus.DRAFT) {
                 throw new BusinessException(ErrorCode.INVALID_VARIANT_TRANSITION,
-                        "The SKU of a variant is fixed once it has left DRAFT");
+                        "The SKU of a variant is fixed from its first publication");
             }
-            // A DRAFT variant is named by nothing yet: no customer's SKU is drawn on it (only an ACTIVE one is a
+            // A DRAFT variant is named by nothing yet: no customer's SKU is drawn on it (only a PUBLISHED one is a
             // source), and it has no inventory item (V20270105000100), so freeing the old code is all a rename needs.
             requireSkuFree(requested);
             sku = requested.code();
@@ -451,7 +494,7 @@ public class ProductVariantService {
             if (!currentOptionIds.equals(requestedOptionIds)) {
                 if (variant.getStatus() != VariantStatus.DRAFT) {
                     throw new BusinessException(ErrorCode.INVALID_VARIANT_TRANSITION,
-                            "The options of a variant are fixed once it has left DRAFT");
+                            "The options of a variant are fixed from its first publication");
                 }
                 newCombination = combination;
                 signature = catalog.signature(combination).value();
@@ -494,47 +537,32 @@ public class ProductVariantService {
         return viewWithOptions(variant, catalog);
     }
 
-    /** On sale. Only once the product is approved: approval is what puts its variants on sale. */
-    @Auditable(action = AuditAction.TRANSITION, resourceType = "product-variant", resourceId = "#variantId")
-    public VariantView activate(UUID productId, UUID variantId) {
-        Product product = requireChangeable(productId);
-        if (product.status() != ProductStatus.APPROVED && product.status() != ProductStatus.PUBLISHED) {
-            throw new BusinessException(ErrorCode.INVALID_VARIANT_TRANSITION,
-                    "A variant goes on sale once its product is approved");
-        }
-        return move(product, variantId, VariantStatus.ACTIVE);
-    }
-
-    @Auditable(action = AuditAction.TRANSITION, resourceType = "product-variant", resourceId = "#variantId")
-    public VariantView block(UUID productId, UUID variantId) {
-        return move(requireChangeable(productId), variantId, VariantStatus.BLOCKED);
-    }
-
-    /** Terminal. The default variant stays: it is the product's own SKU. */
+    /**
+     * Terminal (kltn-docs 01 §5.2): from DRAFT, PUBLISHED or UNPUBLISHED. The default variant stays: it is the
+     * product's own SKU, made obsolete only with the product.
+     */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "product-variant", resourceId = "#variantId")
     public VariantView obsolete(UUID productId, UUID variantId) {
         Product product = requireChangeable(productId);
-        if (requireVariant(productId, variantId).isDefaultVariant()) {
+        var variant = requireVariant(productId, variantId);
+        if (variant.isDefaultVariant()) {
             throw new BusinessException(ErrorCode.INVALID_VARIANT_TRANSITION,
                     "The default variant cannot be made obsolete; discontinue the product instead");
         }
-        return move(product, variantId, VariantStatus.OBSOLETE);
+        VariantStatus from = requireTransition(variant, VariantStatus.OBSOLETE);
+        variant.obsolete(clock.instant());
+        variants.saveAndFlush(variant);
+        history.record(productId, ProductChangeType.VARIANT_STATUS, variant.getId(), from.name(),
+                VariantStatus.OBSOLETE.name(), null, List.of());
+        return viewWithOptions(variant, catalog(product));
     }
 
-    /** {@code product} is the one {@link #requireChangeable} already loaded and locked; it is not read again. */
-    private VariantView move(Product product, UUID variantId, VariantStatus target) {
-        UUID productId = product.id().value();
-        var variant = requireVariant(productId, variantId);
+    private static VariantStatus requireTransition(VariantJpaEntity variant, VariantStatus target) {
         if (!variant.getStatus().canTransitionTo(target)) {
             throw new BusinessException(ErrorCode.INVALID_VARIANT_TRANSITION,
                     "Variant %s cannot go from %s to %s".formatted(variant.getSku(), variant.getStatus(), target));
         }
-        VariantStatus from = variant.getStatus();
-        variant.moveTo(target, clock.instant());
-        variants.saveAndFlush(variant);
-        history.record(productId, ProductChangeType.VARIANT_STATUS, variant.getId(), from.name(), target.name(), null,
-                List.of());
-        return viewWithOptions(variant, catalog(product));
+        return variant.getStatus();
     }
 
     /**
@@ -614,10 +642,10 @@ public class ProductVariantService {
     }
 
     /**
-     * Marks the variant to go on the storefront (BR-19). Its product published first (kltn-docs 13, chốt lại
-     * 2026-12-04: the product goes up, then its variants; a product that leaves PUBLISHED has its variants unmarked
-     * by the database, V20270312000100) and the variant ACTIVE; the caller checked the variant has a published image
-     * of its own. No print template needed (Q14). Already marked: unchanged.
+     * DRAFT or UNPUBLISHED to PUBLISHED (kltn-docs 01 §4.5 step 2, BR-05, 13 BR-19; chốt lại 2026-12-04, vòng đời
+     * mới): its product PUBLISHED first - said before what the variant itself lacks - then a published image of the
+     * variant's own. Slug and title need no check: the slug is born with the variant and the title is its product's
+     * name and its own, both never blank. No print template needed (Q14). Already PUBLISHED: unchanged.
      */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "product-variant", resourceId = "#variantId")
     public VariantJpaEntity publishVariant(UUID productId, UUID variantId, String by) {
@@ -626,27 +654,50 @@ public class ProductVariantService {
             throw new BusinessException(ErrorCode.PRODUCT_NOT_PUBLISHED);
         }
         VariantJpaEntity variant = requireVariant(productId, variantId);
-        if (variant.getStatus() != VariantStatus.ACTIVE) {
-            throw new BusinessException(ErrorCode.INVALID_VARIANT_TRANSITION,
-                    "Only an ACTIVE variant goes on the storefront");
-        }
         if (variant.isPublished()) {
             return variant;
         }
+        VariantStatus from = requireTransition(variant, VariantStatus.PUBLISHED);
+        if (!commerce.hasPublishedImage(variantId)) {
+            throw new BusinessException(ErrorCode.PRODUCT_GALLERY_REQUIRED,
+                    "The variant needs a published image of its own to go on the storefront");
+        }
         variant.publish(by, clock.instant());
-        return variants.saveAndFlush(variant);
+        VariantJpaEntity saved = variants.saveAndFlush(variant);
+        history.record(productId, ProductChangeType.VARIANT_STATUS, variantId, from.name(),
+                VariantStatus.PUBLISHED.name(), null, List.of());
+        return saved;
     }
 
-    /** Takes the variant off the storefront; its designs, customers' SKUs, quotes and orders go on (BR-19). */
+    /**
+     * PUBLISHED to UNPUBLISHED by a person (01 §4.5 step 3): cause OWN, no reason asked. Off the storefront; no new
+     * design, design submission or customer's SKU on it, and its customers' SKUs are not quoted or ordered; orders
+     * already running go on. One its product took off ({@link VariantUnpublishedCause#PRODUCT}) is made OWN instead, so
+     * publishing the product again leaves it off - the one way to keep it off without a moment on the storefront.
+     * Already unpublished by somebody: unchanged.
+     */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "product-variant", resourceId = "#variantId")
     public VariantJpaEntity unpublishVariant(UUID productId, UUID variantId) {
-        requireProduct(productId);
+        requireChangeable(productId);
         VariantJpaEntity variant = requireVariant(productId, variantId);
-        if (!variant.isPublished()) {
-            return variant;
+        if (variant.getStatus() == VariantStatus.UNPUBLISHED) {
+            if (variant.getUnpublishedCause() == VariantUnpublishedCause.OWN) {
+                return variant;
+            }
+            variant.unpublish(VariantUnpublishedCause.OWN);
+            VariantJpaEntity kept = variants.saveAndFlush(variant);
+            // Same status, but a different future: it no longer comes back with its product (01 §4.9), so the
+            // history says who decided that and when.
+            history.record(productId, ProductChangeType.VARIANT_STATUS, variantId, VariantStatus.UNPUBLISHED.name(),
+                    VariantStatus.UNPUBLISHED.name(), null, List.of("unpublishedCause"));
+            return kept;
         }
-        variant.unpublish();
-        return variants.saveAndFlush(variant);
+        VariantStatus from = requireTransition(variant, VariantStatus.UNPUBLISHED);
+        variant.unpublish(VariantUnpublishedCause.OWN);
+        VariantJpaEntity saved = variants.saveAndFlush(variant);
+        history.record(productId, ProductChangeType.VARIANT_STATUS, variantId, from.name(),
+                VariantStatus.UNPUBLISHED.name(), null, List.of());
+        return saved;
     }
 
     private static String blankToNull(String value) {
@@ -816,7 +867,8 @@ public class ProductVariantService {
     static VariantView view(VariantJpaEntity v, List<VariantOption> options) {
         return new VariantView(v.getId(), v.getProductId(), v.getSku(), v.getName(), v.getStatus(),
                 v.isDefaultVariant(), v.getAttributeSignature(), v.getPosition(), v.getObsoletedAt(), v.getVersion(),
-                options, v.isRotatable(), v.getDescription(), v.getSlug(), v.getPublishedAt());
+                options, v.isRotatable(), v.getDescription(), v.getSlug(), v.getPublishedAt(),
+                v.getUnpublishedCause());
     }
 
     private Catalog catalog(Product product) {

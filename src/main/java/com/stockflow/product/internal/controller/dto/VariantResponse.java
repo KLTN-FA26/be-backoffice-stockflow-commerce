@@ -17,6 +17,11 @@ public record VariantResponse(UUID variantId, UUID productId, String sku, String
                               @io.swagger.v3.oas.annotations.media.Schema(description = "The variant's storefront page")
                               String slug,
                               @io.swagger.v3.oas.annotations.media.Schema(description =
-                                      "Marked for the storefront since (kltn-docs 13 BR-19); absent when not marked")
-                              java.time.Instant publishedAt) {
+                                      "On the storefront since (kltn-docs 13 BR-19); set exactly while PUBLISHED")
+                              java.time.Instant publishedAt,
+                              @io.swagger.v3.oas.annotations.media.Schema(description =
+                                      "Why it is UNPUBLISHED: PRODUCT (its product was unpublished; republishing the "
+                                      + "product brings it back) or OWN (unpublished by hand); absent otherwise "
+                                      + "(kltn-docs 01 §5, chốt lại 2026-12-04)")
+                              String unpublishedCause) {
 }

@@ -69,9 +69,10 @@ SELECT pg_temp.expect_true('RS13 the capacity board is no longer Sales''',
 SELECT pg_temp.expect_true('RS14 B6 Sales do not read the producer directory',
     pg_temp.holders('sales-producers:READ')
         = ARRAY['PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER']);
-SELECT pg_temp.expect_true('RS15 kept on purpose: Sales'' products, production progress and lot traces',
-    'SALES_STAFF' = ANY (pg_temp.holders('product-products:CREATE'))
-    AND 'SALES_STAFF' = ANY (pg_temp.holders('product-products:UPDATE'))
+-- Sales' product writes went with V20270316000100 (kltn-docs 01 §5, chốt lại 2026-12-04): they read products only.
+SELECT pg_temp.expect_true('RS15 kept on purpose: Sales'' product reads, production progress and lot traces',
+    'SALES_STAFF' = ANY (pg_temp.holders('product-products:READ'))
+    AND NOT 'SALES_STAFF' = ANY (pg_temp.holders('product-products:UPDATE'))
     AND 'SALES_STAFF' = ANY (pg_temp.holders('production-orders:READ'))
     AND 'SALES_STAFF' = ANY (pg_temp.holders('customer-payment-schedules:UPDATE'))
     AND 'SALES_MANAGER' = ANY (pg_temp.holders('warehouse-capacity:READ')));

@@ -758,9 +758,9 @@ class QuoteIntegrationTest {
     }
 
     @Test
-    @DisplayName("a blocked blank stops its customers' SKUs at send, accept and convert (SOURCE_VARIANT_NOT_ACTIVE); "
-            + "activated again they sell, the SKU never touched")
-    void aBlockedBlankStopsItsCustomersSkusAtEveryStep() {
+    @DisplayName("an unpublished blank stops its customers' SKUs at send, accept and convert (VARIANT_NOT_PUBLISHED); "
+            + "published again they sell, the SKU never touched")
+    void anUnpublishedBlankStopsItsCustomersSkusAtEveryStep() {
         CustomerSkuRows.Issued issued = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON);
         Instant validUntil = Instant.now().plus(Duration.ofDays(7));
         List<Quotes.Line> lines = List.of(new Quotes.Line(issued.sku(), 3,
@@ -768,39 +768,45 @@ class QuoteIntegrationTest {
         Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 new Quotes.Draft(validUntil, null, lines, null, List.of())));
 
-        blank(issued, "BLOCKED");
+        blank(issued, false);
         assertBlankRefused(() -> sendable().send(sales, drafted.id(), drafted.version()));
-        blank(issued, "ACTIVE");
+        blank(issued, true);
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
 
-        blank(issued, "BLOCKED");
+        blank(issued, false);
         long seen = quotes.get(portal, sent.id()).version();
         assertBlankRefused(() -> quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen, Map.of())));
-        blank(issued, "ACTIVE");
+        blank(issued, true);
         Quotes.QuoteView accepted = quotes.accept(portal, sent.id(), new Quotes.Acceptance(
                 quotes.get(portal, sent.id()).version(), Map.of()));
 
-        blank(issued, "BLOCKED");
+        blank(issued, false);
         assertBlankRefused(() -> quotes.convert(sales, accepted.id(),
                 new Quotes.Conversion(accepted.version(), null, null)));
-        blank(issued, "ACTIVE");
+        blank(issued, true);
         assertThat(quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null, null))
                 .convertedOrder().orderId()).isNotNull();
         assertThat(jdbc.queryForObject("SELECT status FROM product.customer_skus WHERE sku = ?", String.class,
-                issued.sku())).as("blocking the blank never touched the customer's SKU").isEqualTo("ACTIVE");
+                issued.sku())).as("unpublishing the blank never touched the customer's SKU").isEqualTo("ACTIVE");
     }
 
-    /** The status of the catalogue variant {@code issued} is drawn on, as blocking or activating it leaves it. */
-    private void blank(CustomerSkuRows.Issued issued, String status) {
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = ? WHERE id = ?", status,
-                issued.sourceVariantId()));
+    /**
+     * The catalogue variant {@code issued} is drawn on, published or unpublished for its own cause (kltn-docs 01 §5,
+     * chốt lại 2026-12-04, vòng đời mới), as the variant publication endpoints leave it.
+     */
+    private void blank(CustomerSkuRows.Issued issued, boolean published) {
+        tx.executeWithoutResult(s -> jdbc.update(published
+                ? "UPDATE product.variants SET status = 'PUBLISHED', unpublished_cause = NULL, published_at = NOW(), "
+                        + "published_by = 'qa' WHERE id = ?"
+                : "UPDATE product.variants SET status = 'UNPUBLISHED', unpublished_cause = 'OWN', published_at = NULL, "
+                        + "published_by = NULL WHERE id = ?", issued.sourceVariantId()));
     }
 
     private static void assertBlankRefused(org.assertj.core.api.ThrowableAssert.ThrowingCallable step) {
         assertThatThrownBy(step).isInstanceOfSatisfying(BusinessException.class, e -> {
             assertThat(e.errorCode()).isEqualTo(ErrorCode.SKU_NOT_SELLABLE);
             assertThat(e.fieldErrors()).extracting(com.stockflow.common.api.FieldError::code)
-                    .containsExactly("SOURCE_VARIANT_NOT_ACTIVE");
+                    .containsExactly("VARIANT_NOT_PUBLISHED");
         });
     }
 

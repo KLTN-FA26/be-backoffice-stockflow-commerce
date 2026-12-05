@@ -29,7 +29,7 @@ class LineNamesTest {
 
     private static ProductSummary product(UUID id, String name) {
         return new ProductSummary(id, "LY12", name, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, null, null, null, null, 1, null, null, null, null);
+                null, null, null, null, null, null, null, 1, null, null, null, null);
     }
 
     private static CustomerSku own(String sku, UUID productId, String name) {

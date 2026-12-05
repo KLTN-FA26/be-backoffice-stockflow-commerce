@@ -7,7 +7,7 @@ import com.stockflow.common.error.ErrorCode;
 /**
  * Thrown by {@link Product}'s transition methods when the requested move isn't on
  * {@link ProductStatus#canTransitionTo}'s table, or when a precondition for the move isn't met
- * (e.g. {@code submit()} without a category).
+ * (e.g. editing the master data of a product that is no longer a draft).
  *
  * <p>Extends {@code BusinessException} directly, not {@code IllegalStateException} — see the
  * javadoc on {@code GlobalExceptionHandler.handleIllegalInput}: that handler logs every

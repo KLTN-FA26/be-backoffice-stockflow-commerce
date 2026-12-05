@@ -1,7 +1,6 @@
 package com.stockflow.product.internal.domain;
 
 import com.stockflow.contracts.CatalogListingChanged;
-import com.stockflow.contracts.ProductApproved;
 import com.stockflow.contracts.ProductDiscontinued;
 import com.stockflow.common.domain.DomainEvent;
 
@@ -17,18 +16,6 @@ public sealed interface ProductEvent extends DomainEvent {
 
     Object payload();
 
-    record Approved(UUID eventId, Instant occurredAt, ProductApproved payload) implements ProductEvent {
-
-        public Approved(ProductApproved payload) {
-            this(UUID.randomUUID(), Instant.now(), payload);
-        }
-
-        @Override
-        public String aggregateId() {
-            return payload.productId().toString();
-        }
-    }
-
     record Discontinued(UUID eventId, Instant occurredAt, ProductDiscontinued payload)
             implements ProductEvent {
 
@@ -42,7 +29,7 @@ public sealed interface ProductEvent extends DomainEvent {
         }
     }
 
-    /** A change the catalog must look at again: the product left or re-entered the sellable states. */
+    /** A change the catalog must look at again: the product was published or unpublished. */
     record CatalogChanged(UUID eventId, Instant occurredAt, CatalogListingChanged payload) implements ProductEvent {
 
         public CatalogChanged(CatalogListingChanged payload) {

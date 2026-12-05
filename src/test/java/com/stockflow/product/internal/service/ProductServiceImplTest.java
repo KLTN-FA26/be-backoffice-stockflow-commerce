@@ -3,11 +3,6 @@ package com.stockflow.product.internal.service;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
-import com.stockflow.common.security.Action;
-import com.stockflow.common.security.CurrentUser;
-import com.stockflow.common.security.CurrentUserProvider;
-import com.stockflow.common.security.DataScope;
-import com.stockflow.common.security.PermissionCode;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.inventory.api.InventoryService;
 import com.stockflow.product.api.CreateProductCommand;
@@ -45,7 +40,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
@@ -85,10 +79,10 @@ class ProductServiceImplTest {
     private final ProductCommerceRepository commerce = mock(ProductCommerceRepository.class);
     private final InventoryService inventory = mock(InventoryService.class);
     private final IdentityService identity = mock(IdentityService.class);
-    private final CurrentUserProvider users = mock(CurrentUserProvider.class);
     private final SkuReferenceProbe purchasing = mock(SkuReferenceProbe.class);
     private final SkuReferenceProbe selling = mock(SkuReferenceProbe.class);
     private ProductServiceImpl service;
+    private ProductPublishing publishing;
 
     @BeforeEach
     void setUp() {
@@ -96,18 +90,17 @@ class ProductServiceImplTest {
         when(purchasing.openReferences(anyCollection(), anyInt())).thenReturn(List.of());
         when(selling.openReferences(anyCollection(), anyInt())).thenReturn(List.of());
         service = new ProductServiceImpl(products, search, variants, media, attributes, events, history, commerce,
-                inventory, identity, users, List.of(purchasing, selling),
+                inventory, identity, List.of(purchasing, selling),
                 new RichTextPolicy(new ProductMediaProperties("https://cdn.example.test")), Clock.fixed(NOW, ZoneOffset.UTC));
+        publishing = new ProductPublishing(products, variants, events, history, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private static Product productIn(ProductStatus status, long version) {
-        boolean approvedOnce = status != ProductStatus.DRAFT && status != ProductStatus.PENDING_APPROVAL;
         return new Product(ProductId.newId(), "CUP-12OZ", "Ly giấy", BRAND, CATEGORY, null, null,
                 TaxClass.STANDARD, ProductKind.CUSTOMIZABLE, status, version,
-                status == ProductStatus.DRAFT ? null : PEOPLE, status == ProductStatus.DRAFT ? null : NOW,
-                approvedOnce ? UUID.randomUUID() : null, approvedOnce ? NOW : null, false, null,
+                status == ProductStatus.DRAFT ? null : NOW,
                 status == ProductStatus.DISCONTINUED ? NOW : null, status == ProductStatus.DISCONTINUED ? "old" : null,
-                status == ProductStatus.INACTIVE ? NOW : null, status == ProductStatus.INACTIVE ? "recall" : null);
+                status == ProductStatus.UNPUBLISHED ? NOW : null, status == ProductStatus.UNPUBLISHED ? "recall" : null);
     }
 
     /** The product is found, locked, with two SKUs; the summary read after the write shows {@code after}. */
@@ -123,7 +116,7 @@ class ProductServiceImplTest {
     private static ProductSummary summary(Product product, ProductStatus status) {
         return new ProductSummary(product.id().value(), product.code(), product.name(), BRAND, "Brand",
                 CATEGORY, null, null, TaxClass.STANDARD, ProductKind.CUSTOMIZABLE, status, NOW, "u", NOW, "u", null, null,
-                null, null, null, null, null, product.version() + 1, null, null, null, "Category");
+                product.version() + 1, null, null, null, "Category");
     }
 
     private static SkuReference po(int n) {
@@ -166,7 +159,7 @@ class ProductServiceImplTest {
     @Test
     @DisplayName("discontinue: both kinds of open document give both warnings, and the discontinuation still happens")
     void discontinueWarnsAndGoesAhead() {
-        Product product = locked(ProductStatus.APPROVED, 1, ProductStatus.DISCONTINUED);
+        Product product = locked(ProductStatus.PUBLISHED, 1, ProductStatus.DISCONTINUED);
         when(purchasing.openReferences(anyCollection(), anyInt())).thenReturn(List.of(po(1), po(2)));
         when(selling.openReferences(anyCollection(), anyInt())).thenReturn(List.of(order(1)));
 
@@ -182,7 +175,7 @@ class ProductServiceImplTest {
     @Test
     @DisplayName("discontinue: nothing open means no warning")
     void discontinueWithNothingOpen() {
-        Product product = locked(ProductStatus.INACTIVE, 1, ProductStatus.DISCONTINUED);
+        Product product = locked(ProductStatus.UNPUBLISHED, 1, ProductStatus.DISCONTINUED);
 
         ProductDiscontinuation result = service.discontinue(product.id().value(), "end", 1);
 
@@ -193,23 +186,24 @@ class ProductServiceImplTest {
     @Test
     @DisplayName("discontinue: a stale version is OPTIMISTIC_LOCK and nothing is asked or changed")
     void discontinueStaleVersion() {
-        Product product = locked(ProductStatus.APPROVED, 4, ProductStatus.DISCONTINUED);
+        Product product = locked(ProductStatus.PUBLISHED, 4, ProductStatus.DISCONTINUED);
 
         BusinessException refused = refusal(catchThrowable(() -> service.discontinue(product.id().value(), "end", 3)));
 
         assertThat(refused.errorCode()).isEqualTo(ErrorCode.OPTIMISTIC_LOCK);
-        assertThat(product.status()).isEqualTo(ProductStatus.APPROVED);
+        assertThat(product.status()).isEqualTo(ProductStatus.PUBLISHED);
         verifyNoInteractions(purchasing, selling, variants, events, history);
         verify(products, never()).save(any());
     }
 
     @Test
-    @DisplayName("discontinue: a draft, a blank reason or an unknown product is refused before any variant moves")
+    @DisplayName("discontinue: a discontinued product, a blank reason or an unknown product is refused before any variant"
+            + " moves")
     void discontinueRefusals() {
-        Product draft = locked(ProductStatus.DRAFT, 0, ProductStatus.DRAFT);
-        assertThat(refusal(catchThrowable(() -> service.discontinue(draft.id().value(), "end", 0))).errorCode())
+        Product gone = locked(ProductStatus.DISCONTINUED, 0, ProductStatus.DISCONTINUED);
+        assertThat(refusal(catchThrowable(() -> service.discontinue(gone.id().value(), "end", 0))).errorCode())
                 .isEqualTo(ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION);
-        Product approved = locked(ProductStatus.APPROVED, 0, ProductStatus.APPROVED);
+        Product approved = locked(ProductStatus.PUBLISHED, 0, ProductStatus.PUBLISHED);
         assertThat(refusal(catchThrowable(() -> service.discontinue(approved.id().value(), " ", 0))).errorCode())
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
         UUID unknown = UUID.randomUUID();
@@ -224,7 +218,7 @@ class ProductServiceImplTest {
     @Test
     @DisplayName("open documents: at most 20, taken from each kind in turn, truncated when there are more")
     void referencesAreCappedAndShared() {
-        Product product = locked(ProductStatus.APPROVED, 1, ProductStatus.DISCONTINUED);
+        Product product = locked(ProductStatus.PUBLISHED, 1, ProductStatus.DISCONTINUED);
         // Each probe is asked for LIMIT + 1 and answers with that many at most: 21 purchase order lines, 2 order lines.
         when(purchasing.openReferences(anyCollection(), anyInt()))
                 .thenReturn(IntStream.rangeClosed(1, 21).mapToObj(ProductServiceImplTest::po).toList());
@@ -246,7 +240,7 @@ class ProductServiceImplTest {
     @Test
     @DisplayName("open documents: exactly 20 is not truncated")
     void exactlyTheLimitIsNotTruncated() {
-        Product product = locked(ProductStatus.APPROVED, 1, ProductStatus.APPROVED);
+        Product product = locked(ProductStatus.PUBLISHED, 1, ProductStatus.PUBLISHED);
         when(purchasing.openReferences(anyCollection(), anyInt()))
                 .thenReturn(IntStream.rangeClosed(1, 20).mapToObj(ProductServiceImplTest::po).toList());
 
@@ -259,7 +253,7 @@ class ProductServiceImplTest {
     @Test
     @DisplayName("open documents: a product with no SKU asks nobody; an unknown product is PRODUCT_NOT_FOUND")
     void openReferencesEdges() {
-        Product product = locked(ProductStatus.APPROVED, 1, ProductStatus.APPROVED);
+        Product product = locked(ProductStatus.PUBLISHED, 1, ProductStatus.PUBLISHED);
         when(products.skusOf(product.id())).thenReturn(List.of());
         assertThat(service.openReferences(product.id().value()).references()).isEmpty();
         verifyNoInteractions(purchasing, selling);
@@ -270,43 +264,70 @@ class ProductServiceImplTest {
                 .isEqualTo(ErrorCode.PRODUCT_NOT_FOUND);
     }
 
-    // ------------------------------------------------------------------ suspend / resume
+    // ------------------------------------------------------------------ publish / unpublish
 
     @Test
-    @DisplayName("suspend: the move, the event for the catalog and the history with from, to and reason")
-    void suspend() {
-        Product product = locked(ProductStatus.PUBLISHED, 2, ProductStatus.INACTIVE);
+    @DisplayName("publish: the move, the event for the catalog, the history, then the variants it took off come back;"
+            + " what stayed off is answered (01 §4.9 step 2, G19)")
+    void publish() {
+        Product product = locked(ProductStatus.UNPUBLISHED, 2, ProductStatus.PUBLISHED);
+        UUID left = UUID.randomUUID();
+        when(variants.republishWithProduct(product.id().value(), "publisher")).thenReturn(List.of(left));
 
-        ProductSummary result = service.suspend(product.id().value(), " recall ", 2);
+        assertThat(publishing.publish(product.id().value(), "publisher")).containsExactly(left);
 
-        assertThat(result.status()).isEqualTo(ProductStatus.INACTIVE);
-        assertThat(product.status()).isEqualTo(ProductStatus.INACTIVE);
-        assertThat(product.suspendedAt()).isEqualTo(NOW);
-        InOrder order = inOrder(products, events, history);
+        assertThat(product.status()).isEqualTo(ProductStatus.PUBLISHED);
+        assertThat(product.unpublishReason()).isNull();
+        InOrder order = inOrder(products, events, history, variants);
         order.verify(products).save(product);
         order.verify(events).publishEventsOf(product);
-        order.verify(history).record(product.id().value(), ProductChangeType.SUSPENDED, null, "PUBLISHED", "INACTIVE", "recall",
-                List.of());
-        verifyNoInteractions(variants);
+        order.verify(history).record(product.id().value(), ProductChangeType.PUBLISHED, null, "UNPUBLISHED", "PUBLISHED",
+                null, List.of());
+        order.verify(variants).republishWithProduct(product.id().value(), "publisher");
     }
 
     @Test
-    @DisplayName("resume: back to APPROVED with its history entry; stale version and wrong status are refused")
-    void resume() {
-        Product product = locked(ProductStatus.INACTIVE, 2, ProductStatus.APPROVED);
-
-        assertThat(refusal(catchThrowable(() -> service.resume(product.id().value(), 1))).errorCode())
-                .isEqualTo(ErrorCode.OPTIMISTIC_LOCK);
-        verify(products, never()).save(any());
-
-        service.resume(product.id().value(), 2);
-
-        assertThat(product.status()).isEqualTo(ProductStatus.APPROVED);
-        verify(history).record(product.id().value(), ProductChangeType.RESUMED, null, "INACTIVE", "APPROVED", null, List.of());
-
-        Product approved = locked(ProductStatus.APPROVED, 2, ProductStatus.APPROVED);
-        assertThat(refusal(catchThrowable(() -> service.resume(approved.id().value(), 2))).errorCode())
+    @DisplayName("publish: a published product again writes nothing; a discontinued one is refused before any variant moves")
+    void publishEdges() {
+        Product published = locked(ProductStatus.PUBLISHED, 2, ProductStatus.PUBLISHED);
+        assertThat(publishing.publish(published.id().value(), "publisher")).isEmpty();
+        Product gone = locked(ProductStatus.DISCONTINUED, 2, ProductStatus.DISCONTINUED);
+        assertThat(refusal(catchThrowable(() -> publishing.publish(gone.id().value(), "publisher"))).errorCode())
                 .isEqualTo(ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION);
+
+        verifyNoInteractions(variants, events, history);
+        verify(products, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("unpublish: the move with its reason, the variants off with it, the event and the history")
+    void unpublish() {
+        Product product = locked(ProductStatus.PUBLISHED, 2, ProductStatus.UNPUBLISHED);
+
+        publishing.unpublish(product.id().value(), " recall ");
+
+        assertThat(product.status()).isEqualTo(ProductStatus.UNPUBLISHED);
+        assertThat(product.unpublishedAt()).isEqualTo(NOW);
+        InOrder order = inOrder(variants, products, events, history);
+        order.verify(variants).unpublishWithProduct(product.id().value(), "recall");
+        order.verify(products).save(product);
+        order.verify(events).publishEventsOf(product);
+        order.verify(history).record(product.id().value(), ProductChangeType.UNPUBLISHED, null, "PUBLISHED",
+                "UNPUBLISHED", "recall", List.of());
+    }
+
+    @Test
+    @DisplayName("unpublish: a blank reason or a product not published is refused before any variant moves")
+    void unpublishRefusals() {
+        Product product = locked(ProductStatus.PUBLISHED, 2, ProductStatus.PUBLISHED);
+        assertThat(refusal(catchThrowable(() -> publishing.unpublish(product.id().value(), " "))).errorCode())
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        Product draft = locked(ProductStatus.DRAFT, 2, ProductStatus.DRAFT);
+        assertThat(refusal(catchThrowable(() -> publishing.unpublish(draft.id().value(), "recall"))).errorCode())
+                .isEqualTo(ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION);
+
+        verifyNoInteractions(variants, events, history);
+        verify(products, never()).save(any());
     }
 
     // ------------------------------------------------------------------ delete
@@ -333,8 +354,8 @@ class ProductServiceImplTest {
     @Test
     @DisplayName("delete: not a draft is PRODUCT_NOT_DELETABLE, a stale version OPTIMISTIC_LOCK, an unknown one PRODUCT_NOT_FOUND")
     void deleteRefusals() {
-        for (ProductStatus status : List.of(ProductStatus.PENDING_APPROVAL, ProductStatus.APPROVED, ProductStatus.PUBLISHED,
-                ProductStatus.INACTIVE, ProductStatus.DISCONTINUED)) {
+        for (ProductStatus status : List.of(ProductStatus.PUBLISHED, ProductStatus.UNPUBLISHED,
+                ProductStatus.DISCONTINUED)) {
             Product product = locked(status, 3, status);
             assertThat(refusal(catchThrowable(() -> service.deleteDraft(product.id().value(), 3))).errorCode())
                     .as(status.name()).isEqualTo(ErrorCode.PRODUCT_NOT_DELETABLE);
@@ -500,65 +521,16 @@ class ProductServiceImplTest {
         verify(products, never()).save(any());
     }
 
-    @Test
-    @DisplayName("submit, approve and reject each write their own history entry with from, to and the reason")
-    void approvalMovesAreRecorded() {
-        Product draft = locked(ProductStatus.DRAFT, 0, ProductStatus.PENDING_APPROVAL);
-        service.submit(draft.id().value(), PEOPLE);
-        verify(history).record(draft.id().value(), ProductChangeType.SUBMITTED, null, "DRAFT", "PENDING_APPROVAL", null, List.of());
-
-        Product pending = locked(ProductStatus.PENDING_APPROVAL, 1, ProductStatus.APPROVED);
-        service.approve(pending.id().value(), UUID.randomUUID());
-        verify(variants).activateDrafts(pending.id().value());
-        verify(history).record(pending.id().value(), ProductChangeType.APPROVED, null, "PENDING_APPROVAL", "APPROVED", null, List.of());
-
-        Product other = locked(ProductStatus.PENDING_APPROVAL, 1, ProductStatus.DRAFT);
-        service.reject(other.id().value(), UUID.randomUUID(), "Missing dimensions");
-        verify(history).record(other.id().value(), ProductChangeType.REJECTED, null, "PENDING_APPROVAL", "DRAFT",
-                "Missing dimensions", List.of());
-    }
-
-    @Test
-    @DisplayName("BR-PRD-003: a caller holding product-lifecycle:APPROVE approves what it submitted; without it, refused")
-    void onlyALifecycleApproverApprovesItsOwnSubmission() {
-        Product mine = locked(ProductStatus.PENDING_APPROVAL, 1, ProductStatus.APPROVED);
-        when(users.current()).thenReturn(Optional.of(caller(PEOPLE, true)));
-        service.approve(mine.id().value(), PEOPLE);
-        assertThat(mine.selfApproved()).isTrue();
-
-        Product theirs = locked(ProductStatus.PENDING_APPROVAL, 1, ProductStatus.APPROVED);
-        when(users.current()).thenReturn(Optional.of(caller(PEOPLE, false)));
-        assertSelfApprovalRefused(theirs);
-
-        // The permission counts only for the caller themselves, never for an approver id passed on someone's behalf.
-        Product onBehalf = locked(ProductStatus.PENDING_APPROVAL, 1, ProductStatus.APPROVED);
-        when(users.current()).thenReturn(Optional.of(caller(UUID.randomUUID(), true)));
-        assertSelfApprovalRefused(onBehalf);
-    }
-
-    private static CurrentUser caller(UUID id, boolean holdsLifecycleApprove) {
-        Set<PermissionCode> permissions = holdsLifecycleApprove
-                ? Set.of(PermissionCode.of(ProductPermissions.LIFECYCLE, Action.APPROVE)) : Set.of();
-        return new CurrentUser(id, "caller", Set.of(), permissions, DataScope.ALL, Set.of());
-    }
-
-    private void assertSelfApprovalRefused(Product product) {
-        Throwable refused = catchThrowable(() -> service.approve(product.id().value(), PEOPLE));
-        assertThat(refused).isInstanceOfSatisfying(BusinessException.class,
-                e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.SELF_APPROVAL_NOT_ALLOWED));
-        assertThat(product.status()).isEqualTo(ProductStatus.PENDING_APPROVAL);
-    }
-
     // ------------------------------------------------------------------ purchasability and history
 
     @Test
     @DisplayName("purchasability: SKUs are upper-cased and stripped, and the answer is the commerce repository's")
     void purchasabilityNormalisesTheKeys() {
-        when(commerce.purchasability(anyCollection(), org.mockito.ArgumentMatchers.eq(false))).thenReturn(Map.of("CUP-12OZ", Purchasability.PRODUCT_INACTIVE));
+        when(commerce.purchasability(anyCollection(), org.mockito.ArgumentMatchers.eq(false))).thenReturn(Map.of("CUP-12OZ", Purchasability.PRODUCT_NOT_PUBLISHED));
 
         Map<String, Purchasability> answer = service.purchasability(List.of(" cup-12oz ", "CUP-12OZ"));
 
-        assertThat(answer).containsExactly(Map.entry("CUP-12OZ", Purchasability.PRODUCT_INACTIVE));
+        assertThat(answer).containsExactly(Map.entry("CUP-12OZ", Purchasability.PRODUCT_NOT_PUBLISHED));
         @SuppressWarnings("unchecked")
         var asked = org.mockito.ArgumentCaptor.forClass(Collection.class);
         verify(commerce).purchasability(asked.capture(), org.mockito.ArgumentMatchers.eq(false));
@@ -568,11 +540,11 @@ class ProductServiceImplTest {
     @Test
     @DisplayName("history: names the actors, shows the system for a job and unknown for a name that is gone")
     void historyNamesTheActors() {
-        Product product = locked(ProductStatus.APPROVED, 1, ProductStatus.APPROVED);
+        Product product = locked(ProductStatus.PUBLISHED, 1, ProductStatus.PUBLISHED);
         UUID known = UUID.randomUUID();
         UUID gone = UUID.randomUUID();
         var entries = List.of(
-                new ProductChangeLogRepository.Entry(ProductChangeType.SUSPENDED, null, "APPROVED", "INACTIVE", "recall", List.of(), known, NOW, null, null),
+                new ProductChangeLogRepository.Entry(ProductChangeType.UNPUBLISHED, null, "PUBLISHED", "UNPUBLISHED", "recall", List.of(), known, NOW, null, null),
                 new ProductChangeLogRepository.Entry(ProductChangeType.LOGISTICS, UUID.randomUUID(), null, null, null, List.of("weightKg"), null, NOW, "CUP-12OZ", "Cốc 12oz"),
                 new ProductChangeLogRepository.Entry(ProductChangeType.UPDATED, null, null, null, null, List.of("name"), gone, NOW, null, null));
         when(history.page(eq(product.id().value()), any())).thenReturn(new PageImpl<>(entries, PageRequest.of(0, 20), 3));
@@ -583,10 +555,10 @@ class ProductServiceImplTest {
         assertThat(page.totalElements()).isEqualTo(3);
         assertThat(page.items()).extracting(ProductChange::changeType, ProductChange::subjectType, ProductChange::actorName)
                 .containsExactly(
-                        org.assertj.core.groups.Tuple.tuple("SUSPENDED", "PRODUCT", "Nguyễn Văn A"),
+                        org.assertj.core.groups.Tuple.tuple("UNPUBLISHED", "PRODUCT", "Nguyễn Văn A"),
                         org.assertj.core.groups.Tuple.tuple("LOGISTICS", "LOGISTICS", "system"),
                         org.assertj.core.groups.Tuple.tuple("UPDATED", "PRODUCT", "unknown"));
-        assertThat(page.items().get(0).fromStatus()).isEqualTo("APPROVED");
+        assertThat(page.items().get(0).fromStatus()).isEqualTo("PUBLISHED");
         assertThat(page.items().get(0).reason()).isEqualTo("recall");
         assertThat(page.items().get(1).changedFields()).containsExactly("weightKg");
         assertThat(page.items().get(1).subjectSku()).isEqualTo("CUP-12OZ");

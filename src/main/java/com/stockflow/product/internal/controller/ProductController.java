@@ -9,7 +9,6 @@ import com.stockflow.product.internal.controller.dto.OpenReferencesResponse;
 import com.stockflow.product.internal.controller.dto.ProductMatchResponse;
 import com.stockflow.product.internal.controller.dto.ProductResponse;
 import com.stockflow.product.internal.controller.dto.ProductVersionResponse;
-import com.stockflow.product.internal.controller.dto.RejectProductRequest;
 import com.stockflow.product.internal.controller.dto.UpdateProductRequest;
 import com.stockflow.product.internal.service.ProductDuplicateService;
 import com.stockflow.common.api.ApiResponse;
@@ -18,8 +17,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.security.Action;
-import com.stockflow.common.security.AuthenticatedUser;
-import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import io.swagger.v3.oas.annotations.Operation;
@@ -45,18 +42,18 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * HTTP entry point for the product master (SCRUM-56/WBS 3.1.1.2), its approval workflow
- * (SCRUM-57/WBS 3.1.1.3), and its end of life (SCRUM-461): suspension, discontinuation with a reason and
- * warnings, and deletion of a draft.
+ * HTTP entry point for the product master (SCRUM-56/WBS 3.1.1.2) and the deletion of a draft. There is no
+ * approval workflow any more (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới): a DRAFT is published straight
+ * away ({@code CatalogManagementController}).
  *
  * <p><b>Possible duplicates</b> (SCRUM-88): create, update and detail answer with the products this one may
  * duplicate, read after the write in a transaction of their own, and left out (null) if that read fails;
  * {@code GET /duplicates} asks before anything is saved. The list rows carry none: a page would cost a query
  * per product.</p>
  *
- * <p><b>Suspend, resume and discontinue</b> are in {@link ProductLifecycleController}, under a permission of
- * their own ({@code product-lifecycle:APPROVE}, System Admin only, kltn-docs 01 §5.1). {@code DELETE} is a
- * permission of its own too, so it can be given or withheld separately.</p>
+ * <p><b>Discontinue</b> is in {@link ProductLifecycleController}, publishing and unpublishing in the catalog module;
+ * all three are {@code product-products:APPROVE}. {@code DELETE} is a permission of its own, so it can be given or
+ * withheld separately.</p>
  *
  * <p><b>Handler methods are public.</b> {@code @RequiresPermission} is applied by a Spring AOP
  * proxy, which advises a non-public method only when the generated proxy happens to land in the
@@ -167,33 +164,6 @@ class ProductController {
     public ApiResponse<ProductResponse> update(@PathVariable UUID productId,
                                                @Valid @RequestBody UpdateProductRequest request) {
         return ApiResponse.ok(detail(productService.update(mapper.toCommand(productId, request))));
-    }
-
-    @PostMapping("/{productId}/submission")
-    @Operation(summary = "Submit a draft product for approval")
-    @RequiresPermission(resource = ProductResources.PRODUCTS, action = Action.UPDATE)
-    public ApiResponse<ProductResponse> submit(@PathVariable UUID productId,
-                                               @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(responses.toResponse(productService.submit(productId, user.userId())));
-    }
-
-    @PostMapping("/{productId}/approval")
-    @Operation(summary = "Approve a product pending approval; the approver must not be who submitted it, "
-            + "unless they hold product-lifecycle:APPROVE")
-    @RequiresPermission(resource = ProductResources.PRODUCTS, action = Action.APPROVE)
-    public ApiResponse<ProductResponse> approve(@PathVariable UUID productId,
-                                                @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(responses.toResponse(productService.approve(productId, user.userId())));
-    }
-
-    @PostMapping("/{productId}/rejection")
-    @Operation(summary = "Reject a product pending approval, sending it back to draft")
-    @RequiresPermission(resource = ProductResources.PRODUCTS, action = Action.APPROVE)
-    public ApiResponse<ProductResponse> reject(@PathVariable UUID productId,
-                                               @AuthenticatedUser CurrentUser user,
-                                               @Valid @RequestBody RejectProductRequest request) {
-        return ApiResponse.ok(responses.toResponse(
-                productService.reject(productId, user.userId(), request.reason())));
     }
 
     @DeleteMapping("/{productId}")

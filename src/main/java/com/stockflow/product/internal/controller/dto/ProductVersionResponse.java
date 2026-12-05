@@ -29,7 +29,7 @@ public record ProductVersionResponse(
 
         Instant occurredAt,
 
-        @Schema(description = "CREATED, UPDATED, SUBMITTED, APPROVED, REJECTED, SUSPENDED, RESUMED, DISCONTINUED, "
+        @Schema(description = "CREATED, UPDATED, PUBLISHED, UNPUBLISHED, DISCONTINUED (SUBMITTED, APPROVED, REJECTED, SUSPENDED, RESUMED on older rows), "
                 + "VARIANT_ADDED, VARIANT_UPDATED, VARIANT_STATUS, MEDIA, LOGISTICS, INVENTORY_CONTROL, PURCHASING, UOM_CONVERSION or SALES_UNIT",
                 example = "DISCONTINUED")
         String changeType,
@@ -46,7 +46,7 @@ public record ProductVersionResponse(
 
         String toStatus,
 
-        @Schema(description = "Why, when the change needs one (suspending, discontinuing) or gave one")
+        @Schema(description = "Why, when the change needs one (unpublishing, discontinuing) or gave one")
         String reason,
 
         @Schema(description = "The fields an edit changed")

@@ -47,19 +47,20 @@ class InventoryCatalogIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired OrderService orders;
     @Autowired com.stockflow.product.api.ProductService productService;
+    @Autowired com.stockflow.product.api.ProductPublication publication;
 
     /** 5-3 (kltn-docs 13 BR-04, §4.1 step 2): a variant has no price, so nothing about one keeps a product unlisted. */
     @Test
     void everyVariantIsProjectedWithoutAPrice() {
-        var f = fixture("APPROVED");
+        var f = fixture();
         gallery(f);
+        publishedRaw(f);
         String second = f.sku() + "-2";
         write("insert into product.variants(id,product_id,sku,name,status,attribute_signature,published_at,published_by)"
-                + " values (?,?,?,'Second','ACTIVE','SECOND',now(),'qa')", UUID.randomUUID(), f.product(), second);
-        // ACTIVE but not marked for the storefront (kltn-docs 13 BR-19): not projected.
+                + " values (?,?,?,'Second','PUBLISHED','SECOND',now(),'qa')", UUID.randomUUID(), f.product(), second);
+        // A DRAFT variant is not published (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới): not projected.
         write("insert into product.variants(id,product_id,sku,name,status,attribute_signature)"
-                + " values (?,?,?,'Third','ACTIVE','THIRD')", UUID.randomUUID(), f.product(), f.sku() + "-3");
-        write("update product.products set status='PUBLISHED',published_at=now() where id=?", f.product());
+                + " values (?,?,?,'Third','DRAFT','THIRD')", UUID.randomUUID(), f.product(), f.sku() + "-3");
         var source = jdbc.queryForMap("select * from product.products where id=?", f.product());
         projection.project(f.product());
         assertThat(listed(f)).containsExactlyInAnyOrder(f.sku(), second);
@@ -67,17 +68,20 @@ class InventoryCatalogIntegrationTest {
     }
 
     @Test
-    void backfillDoesNotExposeDraftApprovedOrUnapprovedMedia() {
-        for (String status : List.of("DRAFT", "APPROVED")) {
-            var f = fixture(status);
+    void backfillDoesNotExposeDraftUnpublishedOrUnapprovedMedia() {
+        for (boolean unpublished : List.of(false, true)) {
+            var f = fixture();
             gallery(f);
+            if (unpublished) {
+                unpublishedRaw(f);
+            }
             projection.project(f.product());
             assertThat(jdbc.queryForObject("select count(*) from catalog.product_listing where product_id=?",
                     Long.class, f.product())).isZero();
         }
-        var f = fixture("APPROVED");
+        var f = fixture();
         gallery(f);
-        write("update product.products set status='PUBLISHED',published_at=now() where id=?", f.product());
+        publishedRaw(f);
         write("update product.media set is_published=false where variant_id=?", f.skuId());
         // Without a published image no card can be whole: the backfill hides it and settles, not refuses (a refusal
         // would roll the hiding back and leave a stale card listed; 13 Q13, chốt lại 2026-12-04).
@@ -88,9 +92,9 @@ class InventoryCatalogIntegrationTest {
 
     @Test
     void rebuildCannotOverwriteANewerEntryAndRollsBackPartialWrites() {
-        var f = fixture("APPROVED");
+        var f = fixture();
         gallery(f);
-        write("update product.products set status='PUBLISHED',published_at=now() where id=?", f.product());
+        publishedRaw(f);
         projection.project(f.product());
         write("update catalog.catalog_entry set source_revision=100,title='Newer snapshot' where sku=?", f.sku());
         var entry = jdbc.queryForMap("select * from catalog.catalog_entry where sku=?", f.sku());
@@ -111,10 +115,15 @@ class InventoryCatalogIntegrationTest {
         return transactions.execute(status -> jdbc.update(sql, args));
     }
 
-    Fixture fixture(String status) {
+    /**
+     * A DRAFT product with a brand, a category and a tax class - all publishing asks for (kltn-docs 01 §5, chốt lại
+     * 2026-12-04, vòng đời mới) - and its DRAFT variant.
+     */
+    Fixture fixture() {
         UUID product = UUID.randomUUID(),
                 sku = UUID.randomUUID(),
-                category = UUID.randomUUID();
+                category = UUID.randomUUID(),
+                brand = UUID.randomUUID();
         String code = ("TEST-" + sku.toString().substring(0, 12)).toUpperCase(Locale.ROOT);
         write(
                 "insert into product.categories(id,code,name,slug,path) values (?,?,?,?,?)",
@@ -123,20 +132,10 @@ class InventoryCatalogIntegrationTest {
                 code,
                 code.toLowerCase(),
                 "/" + code);
-        write(
-                """
-insert into product.products(id,code,name,tax_class,status,submitted_by,submitted_at,approved_by,approved_at,discontinued_at,
-                             discontinue_reason)
-values (?,?,?,'STANDARD',?,md5('demo:user:editor')::uuid,now(),
-        md5('demo:user:approver')::uuid,now(),case when ?='DISCONTINUED' then now() end,
-        case when ?='DISCONTINUED' then 'test fixture' end)
-""",
-                product,
-                code,
-                "Test paper cup",
-                status,
-                status,
-                status);
+        write("insert into product.brands(id,code,name,slug) values (?,?,?,?)", brand, code, code,
+                code.toLowerCase(Locale.ROOT));
+        write("insert into product.products(id,code,name,tax_class,status,brand_id) values (?,?,?,'STANDARD','DRAFT',?)",
+                product, code, "Test paper cup", brand);
         write(
                 "insert into product.product_categories(id,product_id,category_id,is_primary)"
                         + " values (?,?,?,true)",
@@ -145,7 +144,7 @@ values (?,?,?,'STANDARD',?,md5('demo:user:editor')::uuid,now(),
                 category);
         write(
                 "insert into product.variants(id,product_id,sku,name,status,attribute_signature)"
-                        + " values (?,?,?,'Standard','ACTIVE','')",
+                        + " values (?,?,?,'Standard','DRAFT','')",
                 sku,
                 product,
                 code);
@@ -165,8 +164,34 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
 """,
                 UUID.randomUUID(),
                 f.skuId());
-        // With its own image the variant is marked for the storefront (kltn-docs 13 BR-19): the product may go up.
-        write("update product.variants set published_at=now(), published_by='qa' where id=?", f.skuId());
+    }
+
+    /**
+     * The product PUBLISHED and its variant with it, written directly (in one transaction: a PUBLISHED variant needs its
+     * product PUBLISHED at commit, {@code tg_variants_published_product}).
+     */
+    void publishedRaw(Fixture f) {
+        transactions.executeWithoutResult(s -> {
+            jdbc.update("update product.products set status='PUBLISHED',published_at=now() where id=?", f.product());
+            jdbc.update("update product.variants set status='PUBLISHED',unpublished_cause=null,published_at=now(),"
+                    + "published_by='qa' where id=?", f.skuId());
+        });
+    }
+
+    /** The product UNPUBLISHED with a reason, its variant taken off with it (cause PRODUCT), written directly. */
+    void unpublishedRaw(Fixture f) {
+        transactions.executeWithoutResult(s -> {
+            jdbc.update("update product.products set status='UNPUBLISHED',unpublished_at=now(),unpublish_reason='QA' "
+                    + "where id=?", f.product());
+            jdbc.update("update product.variants set status='UNPUBLISHED',unpublished_cause='PRODUCT',published_at=null,"
+                    + "published_by=null where id=?", f.skuId());
+        });
+    }
+
+    /** Published through the modules: the product, then its variant, which needs its own published image. */
+    void publishWithVariant(Fixture f) {
+        catalog.publish(f.product());
+        publication.publishVariant(f.product(), f.skuId());
     }
 
     /** One sealed carton of 2 units at HCM-A01-1-A; its id. */
@@ -183,8 +208,8 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
 
     @Test
     void batchAvailabilityExcludesHoldsAndBlockedStock() {
-        var a = fixture("DRAFT");
-        var b = fixture("DRAFT");
+        var a = fixture();
+        var b = fixture();
         Instant received = Instant.parse("2026-01-02T00:00:00Z");
         // Since team plan 4C-2 only whole sealed cartons nothing holds are promised: two free cartons of 2 count; a
         // held one - a live allocation names it (ADR-0011) - and cartons not AVAILABLE do not.
@@ -211,40 +236,45 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
 
     @Test
     void staleVersionCannotOverwrite() {
-        var a = fixture("DRAFT");
+        var a = fixture();
         // "the SKU must belong to the product" is gone: the item is addressed by its own id (spec D1)
         touch(a, 0);
         assertThatThrownBy(() -> touch(a, 0)).isInstanceOf(BusinessException.class);
     }
 
     /**
-     * 5-3 (kltn-docs 13 §4.1 step 2): publishing needs an approved product, never a price. A marked variant is not
-     * asked for (13 Q13, chốt lại 2026-12-04): published with none, the storefront shows nothing until one is marked.
+     * 5-3 (kltn-docs 13 §4.1 step 2): publishing needs the product's brand, never a price, and no approval (kltn-docs
+     * 01 §5, chốt lại 2026-12-04, vòng đời mới). A published variant is not asked for (13 Q13): published with none,
+     * the storefront shows nothing until one is published.
      */
     @Test
-    void aDraftIsPrivateAndPublicationNeedsApprovalButNoMarkedVariantOrPrice() {
-        var f = fixture("DRAFT");
+    void aDraftIsPrivateAndPublicationNeedsABrandButNoPublishedVariantOrPrice() {
+        var f = fixture();
         projection.project(f.product());
         assertThat(listed(f)).isEmpty();
+        UUID brand = jdbc.queryForObject("select brand_id from product.products where id=?", UUID.class, f.product());
+        write("update product.products set brand_id=null where id=?", f.product());
         assertThatThrownBy(() -> catalog.publish(f.product()))
-                .isInstanceOf(BusinessException.class);
-        write("update product.products set status='APPROVED' where id=?", f.product());
-        catalog.publish(f.product());
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PRODUCT_BRAND_REQUIRED));
+        write("update product.products set brand_id=? where id=?", brand, f.product());
+        assertThat(catalog.publish(f.product())).as("a DRAFT variant is not one left unpublished").isEmpty();
         projection.project(f.product());
-        assertThat(listed(f)).as("published, nothing marked: no card").isEmpty();
+        assertThat(listed(f)).as("published, no variant published: no card").isEmpty();
         gallery(f);
+        publication.publishVariant(f.product(), f.skuId());
         projection.project(f.product());
         assertThat(listed(f)).containsExactly(f.sku());
     }
 
     @Test
     void publishProjectsAllSkusAndUnpublishHidesImmediatelyEvenBeforeProjection() {
-        var f = fixture("APPROVED");
+        var f = fixture();
         gallery(f);
-        catalog.publish(f.product());
+        publishWithVariant(f);
         projection.project(f.product());
         assertThat(listed(f)).hasSize(1);
-        catalog.unpublish(f.product());
+        catalog.unpublish(f.product(), "QA");
         assertThat(listed(f)).isEmpty();
         projection.project(f.product()); // A late event must not resurrect the product.
         assertThat(
@@ -258,7 +288,7 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
 
     @Test
     void negativeVersionIsHttp400AndPublicCatalogReturnsAPage() throws Exception {
-        var f = fixture("DRAFT");
+        var f = fixture();
         mvc.perform(
                         MockMvcRequestBuilders.put("/api/v1/inventory/items/" + f.itemId() + "/logistics")
                                 .contentType("application/json")
@@ -276,9 +306,9 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
 
     @Test
     void duplicatePublicationDoesNotIncrementRevision() {
-        var f = fixture("APPROVED");
+        var f = fixture();
         gallery(f);
-        catalog.publish(f.product());
+        publishWithVariant(f);
         long revision = revisionOf(f);
         catalog.publish(f.product());
         assertThat(revisionOf(f)).isEqualTo(revision);
@@ -294,7 +324,7 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
 
     @Test
     void twoWritersWithTheSameSkuVersionCannotBothWin() throws Exception {
-        var f = fixture("DRAFT");
+        var f = fixture();
         try (var executor = Executors.newFixedThreadPool(2)) {
             var start = new CountDownLatch(1);
             Callable<Boolean> action =
@@ -322,8 +352,7 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
      */
     @Test
     void anOrderedCustomerSkusItemHasItsOwnVersionAndTheVariantNone() {
-        var f = fixture("DRAFT");
-        write("update product.variants set status='DRAFT' where id=?", f.skuId());
+        var f = fixture();
         assertThat(inventory.itemIdsOf(List.of(f.sku()))).isEmpty();
         var initial = items.get(f.itemId());
         var saved = touch(f, initial.version());
@@ -341,11 +370,12 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
     }
 
     @Test
-    void publicationNeedsAPublishedImageAndBlockedVariantsCannotBePurchased() {
-        var f = fixture("APPROVED");
+    void aVariantsPublicationNeedsItsOwnPublishedImageAndAnUnpublishedVariantCannotBePurchased() {
+        var f = fixture();
         gallery(f);
         write("update product.media set is_published=false where variant_id=?", f.skuId());
-        assertThatThrownBy(() -> catalog.publish(f.product()))
+        catalog.publish(f.product());
+        assertThatThrownBy(() -> publication.publishVariant(f.product(), f.skuId()))
                 .isInstanceOfSatisfying(
                         BusinessException.class,
                         e ->
@@ -355,23 +385,23 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
         write(
                 "update product.media set is_published=true, created_by=published_by::text where variant_id=?",
                 f.skuId());
-        catalog.publish(f.product());
+        publication.publishVariant(f.product(), f.skuId());
         projection.project(f.product());
-        write("update product.variants set status='BLOCKED' where id=?", f.skuId());
+        publication.unpublishVariant(f.product(), f.skuId());
         assertThat(productService.purchasability(Set.of(f.sku())))
-                .containsEntry(f.sku().toUpperCase(), com.stockflow.product.api.Purchasability.VARIANT_NOT_ACTIVE);
+                .containsEntry(f.sku().toUpperCase(), com.stockflow.product.api.Purchasability.VARIANT_NOT_PUBLISHED);
     }
 
     @Test
     void canonicalGalleryUrlReadsOnlyApprovedImagesAndHidesImmediately() throws Exception {
-        var f = fixture("APPROVED");
+        var f = fixture();
         gallery(f);
         write(
                 "insert into product.media(id,variant_id,url) values"
                         + " (?,?,'https://example.test/private.jpg')",
                 UUID.randomUUID(),
                 f.skuId());
-        catalog.publish(f.product());
+        publishWithVariant(f);
         projection.project(f.product());
         // The storefront page is the variant's (kltn-docs 13 chốt lại 2026-12-02).
         String path = "/api/v1/catalog/variants/"
@@ -386,7 +416,7 @@ values (?,?,'https://example.test/cover.jpg',true,now(),md5('demo:user:approver'
                 .andExpect(
                         MockMvcResultMatchers.jsonPath("$.data.images[0].url")
                                 .value("https://example.test/cover.jpg"));
-        catalog.unpublish(f.product());
+        catalog.unpublish(f.product(), "QA");
         mvc.perform(MockMvcRequestBuilders.get(path + "/gallery"))
                 .andExpect(MockMvcResultMatchers.status().isNotFound());
     }

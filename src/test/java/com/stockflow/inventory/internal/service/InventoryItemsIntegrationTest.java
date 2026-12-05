@@ -45,6 +45,7 @@ class InventoryItemsIntegrationTest {
 
     @Autowired InventoryItems items;
     @Autowired ProductService products;
+    @Autowired com.stockflow.product.api.ProductPublication publication;
     @Autowired ProductVariantService variants;
     @Autowired ProductTaxonomyService taxonomy;
     @Autowired JdbcTemplate jdbc;
@@ -150,9 +151,9 @@ class InventoryItemsIntegrationTest {
     }
 
     @Test
-    void editsAreNotRefusedForAProductUnderReview() {
+    void editsAreNotRefusedForAPublishedProduct() {
         var f = fixture();
-        products.submit(f.productId(), editor);
+        publication.publish(f.productId());
         var before = items.get(f.itemId());
         var after = items.describe(f.itemId(), before.version(), logistics("EACH", null));
         assertThat(after.version()).isEqualTo(before.version() + 1);

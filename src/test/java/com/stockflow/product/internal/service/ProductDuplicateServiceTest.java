@@ -35,7 +35,7 @@ class ProductDuplicateServiceTest {
     private static ProductSummary product(String code, String name) {
         return new ProductSummary(UUID.randomUUID(), code, name, BRAND, "Brand", CATEGORY,
                 null, null, TaxClass.STANDARD, ProductKind.CUSTOMIZABLE, ProductStatus.DRAFT, NOW, "u", NOW, "u",
-                null, null, null, null, null, null, null, 0L, null, null, null, "Category");
+                null, null, 0L, null, null, null, "Category");
     }
 
     @Test

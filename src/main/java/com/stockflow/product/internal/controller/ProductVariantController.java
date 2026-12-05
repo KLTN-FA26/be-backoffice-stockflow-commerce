@@ -35,8 +35,9 @@ import java.util.UUID;
  * <p>Variants have their own permission resource, {@code product-variants} (declared on
  * {@link ProductAttributeController}, which guards the axes the same way), rather than
  * {@code product-products}: who may define a sellable SKU is not who may edit product content. Reads
- * need READ; adding a variant and generating the matrix create rows, so CREATE; changing or blocking
- * one is UPDATE; putting one on sale or retiring it is APPROVE.</p>
+ * need READ; adding a variant and generating the matrix create rows, so CREATE; changing one is UPDATE; retiring
+ * one is APPROVE. Publishing and unpublishing a variant are the catalog's ({@code .../variants/{id}/publication}),
+ * and there is no activation or blocking any more (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới).</p>
  *
  * <p>Update is partial: a null {@code optionValueIds} keeps the options, a blank sku or name keeps
  * the current value, and options change only while the variant is DRAFT. The default variant takes only
@@ -122,30 +123,16 @@ class ProductVariantController {
     @PutMapping("/{variantId}/description")
     @Operation(summary = "The variant's own description: the rich-text editor's HTML, cleaned by the server",
             description = "Null or an empty editor removes it; the storefront then shows the product's description. "
-                    + "Allowed in any variant status while the product takes changes (not while it is under review "
-                    + "or discontinued).")
+                    + "Allowed in any variant status while the product takes changes (not while it is "
+                    + "discontinued).")
     @RequiresPermission(resource = ProductResources.VARIANTS, action = Action.UPDATE)
     public ApiResponse<VariantResponse> describe(@PathVariable UUID productId, @PathVariable UUID variantId,
                                                  @Valid @RequestBody DescriptionRequest request) {
         return ApiResponse.ok(mapper.toResponse(variants.describe(productId, variantId, request.html())));
     }
 
-    @PostMapping("/{variantId}/activation")
-    @Operation(summary = "Put a variant on sale (product approved or published)")
-    @RequiresPermission(resource = ProductResources.VARIANTS, action = Action.APPROVE)
-    public ApiResponse<VariantResponse> activate(@PathVariable UUID productId, @PathVariable UUID variantId) {
-        return ApiResponse.ok(mapper.toResponse(variants.activate(productId, variantId)));
-    }
-
-    @PostMapping("/{variantId}/blocking")
-    @Operation(summary = "Take a variant off sale for now")
-    @RequiresPermission(resource = ProductResources.VARIANTS, action = Action.UPDATE)
-    public ApiResponse<VariantResponse> block(@PathVariable UUID productId, @PathVariable UUID variantId) {
-        return ApiResponse.ok(mapper.toResponse(variants.block(productId, variantId)));
-    }
-
     @PostMapping("/{variantId}/obsoletion")
-    @Operation(summary = "Retire a variant for good (not the default one)")
+    @Operation(summary = "Retire a draft, published or unpublished variant for good (not the default one)")
     @RequiresPermission(resource = ProductResources.VARIANTS, action = Action.APPROVE)
     public ApiResponse<VariantResponse> obsolete(@PathVariable UUID productId, @PathVariable UUID variantId) {
         return ApiResponse.ok(mapper.toResponse(variants.obsolete(productId, variantId)));

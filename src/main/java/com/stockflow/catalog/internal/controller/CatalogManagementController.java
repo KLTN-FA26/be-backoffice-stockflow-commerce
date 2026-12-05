@@ -19,7 +19,8 @@ import java.util.UUID;
  *
  * <p>Reading a variant's page is {@code product-products:READ}; editing its slug and SEO is
  * {@code catalog-listings:UPDATE} ({@link CatalogListingsResourceDeclaration}), the Sales Manager's, not every product
- * editor's; publishing, unpublishing and marking are {@code product-products:APPROVE}.</p>
+ * editor's; publishing and unpublishing a product or a variant are {@code product-products:APPROVE}, the Sales
+ * Manager's and the administrator's (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới).</p>
  */
 @RestController
 @RequestMapping("/api/v1/products/{productId}")
@@ -34,15 +35,15 @@ class CatalogManagementController {
 
     @PostMapping("/publication")
     @RequiresPermission(resource = "product-products", action = Action.APPROVE)
-    public ApiResponse<Void> publish(@PathVariable UUID productId) {
-        service.publish(productId);
-        return ApiResponse.ok(null);
+    public ApiResponse<ProductPublicationResponse> publish(@PathVariable UUID productId) {
+        return ApiResponse.ok(new ProductPublicationResponse(service.publish(productId)));
     }
 
     @PostMapping("/unpublication")
     @RequiresPermission(resource = "product-products", action = Action.APPROVE)
-    public ApiResponse<Void> unpublish(@PathVariable UUID productId) {
-        service.unpublish(productId);
+    public ApiResponse<Void> unpublish(@PathVariable UUID productId,
+                                       @Valid @RequestBody UnpublishProductRequest request) {
+        service.unpublish(productId, request.reason());
         return ApiResponse.ok(null);
     }
 
@@ -77,12 +78,11 @@ class CatalogManagementController {
     }
 
     private static VariantListingResponse variantResponse(com.stockflow.product.api.VariantCommerce v) {
-        boolean published = v.publishedAt() != null;
+        boolean published = "PUBLISHED".equals(v.status());
         return new VariantListingResponse(v.productId(), v.variantId(), v.sku(), v.name(), v.status(),
                 v.productStatus().name(), v.slug(), v.seoTitle(), v.seoDescription(), published, v.publishedAt(),
                 v.publishedBy(),
-                published && "ACTIVE".equals(v.status())
-                        && v.productStatus() == com.stockflow.product.api.ProductStatus.PUBLISHED,
-                v.firstPublishedAt() != null, v.version());
+                published && v.productStatus() == com.stockflow.product.api.ProductStatus.PUBLISHED,
+                v.firstPublishedAt() != null, v.version(), v.unpublishedCause());
     }
 }

@@ -173,8 +173,8 @@ SELECT pg_temp.expect_fail('P8b a variant takes a value of another product''s de
     INSERT INTO product.variant_descriptive_values (id, variant_id, product_attribute_id, attribute_value_id)
     VALUES (gen_random_uuid(), md5('demo:cups:variant:HOP-GIAY-DEMO-GREY-PAPER')::uuid,
             md5('qa:pa:LY-GIAY-DEMO:MATERIAL')::uuid, md5('qa:val:KRAFT')::uuid) $q$);
-SELECT pg_temp.expect_fail('P9 approved by the submitter (BR-PRD-003)', $q$
-    UPDATE product.products SET approved_by = submitted_by WHERE code = 'HOP-GIAY-DEMO' $q$);
+-- P9 (approved by the submitter, BR-PRD-003) went with the approval (V20270316000100, kltn-docs 01 §5 chốt lại
+-- 2026-12-04): there is no submitter or approver to compare; 99_product_lifecycle_publish checks the columns are gone.
 SELECT pg_temp.expect_fail('P10 PUBLISHED without published_at', $q$
     UPDATE product.products SET published_at = NULL WHERE code = 'HOP-GIAY-DEMO' $q$);
 SELECT pg_temp.expect_fail('P11 a second primary category', $q$
@@ -189,7 +189,7 @@ SELECT pg_temp.expect_fail('P13 two variants with the same combination', $q$
     INSERT INTO product.variants (id, product_id, sku, name, attribute_signature)
     VALUES (gen_random_uuid(), md5('demo:cups:product:HOP-GIAY-DEMO')::uuid, 'HOP-GIAY-DEMO-GREY-PAPER2', 'x',
             'COLOR=GREY;MATERIAL=PAPER') $q$);
-SELECT pg_temp.expect_fail('P14 sku renamed on an ACTIVE variant (docs 01 BR-01)', $q$
+SELECT pg_temp.expect_fail('P14 sku renamed on a PUBLISHED variant (docs 01 BR-01)', $q$
     UPDATE product.variants SET sku = 'HOP-GIAY-DEMO-GRAY-PAPER' WHERE sku = 'HOP-GIAY-DEMO-GREY-PAPER' $q$);
 SELECT pg_temp.expect_ok('P15 sku renamed while still DRAFT', $q$
     INSERT INTO product.variants (id, product_id, sku, name, attribute_signature)
@@ -210,7 +210,7 @@ INSERT INTO product.products (id, code, name, status, kind, version, created_at)
 VALUES (md5('qa:product:CUP')::uuid, 'QACUP', 'QA cup', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
-VALUES (md5('qa:variant:CUP')::uuid, md5('qa:product:CUP')::uuid, 'QACUP-8OZ', 'QA cup 8oz', 'ACTIVE', TRUE,
+VALUES (md5('qa:variant:CUP')::uuid, md5('qa:product:CUP')::uuid, 'QACUP-8OZ', 'QA cup 8oz', 'DRAFT', TRUE,
         'DEFAULT', 0, 0, NOW());
 SELECT pg_temp.expect_ok('P16a an active template with a model on a CUSTOMIZABLE variant', $q$
     INSERT INTO product.customization_templates (id, variant_id, code, name, allowed_file_formats, max_file_size_mb,
@@ -387,28 +387,33 @@ SELECT pg_temp.expect_fail('P24 DISCONTINUED without a reason (docs 01 §5.1)', 
     UPDATE product.products SET status = 'DISCONTINUED', discontinued_at = NOW() WHERE code = 'HOP-GIAY-DEMO' $q$);
 SELECT pg_temp.expect_fail('P24 DISCONTINUED with a blank reason', $q$
     UPDATE product.products SET status = 'DISCONTINUED', discontinued_at = NOW(), discontinue_reason = '  ' WHERE code = 'HOP-GIAY-DEMO' $q$);
+-- Discontinuing obsoletes the variants in the same transaction (obsoleteAll): a PUBLISHED variant of a product that
+-- is not PUBLISHED is refused at commit (V20270316000100).
 SELECT pg_temp.expect_ok('P24 DISCONTINUED with a reason', $q$
+    UPDATE product.variants SET status = 'OBSOLETE', obsoleted_at = NOW(), published_at = NULL, published_by = NULL,
+                                unpublished_cause = NULL
+     WHERE product_id = (SELECT id FROM product.products WHERE code = 'LY-GIAY-DEMO');
     UPDATE product.products SET status = 'DISCONTINUED', discontinued_at = NOW(), discontinue_reason = 'QA: end of line'
      WHERE code = 'LY-GIAY-DEMO' $q$);
-SELECT pg_temp.expect_fail('P25 PENDING_APPROVAL without a brand (docs 01 §3)', $q$
-    INSERT INTO product.products (id, code, name, status, submitted_by, submitted_at)
-    VALUES (md5('qa:product:nobrand')::uuid, 'QA-NOBRAND', 'x', 'PENDING_APPROVAL',
-            md5('demo:user:editor')::uuid, NOW()) $q$);
--- The demo carries no brand (the cups and the box have none): one of the QA's own.
-SELECT pg_temp.expect_ok('P25 PENDING_APPROVAL with a brand; a DRAFT needs none', $q$
+-- P25: the brand is checked when publishing, in Product.publish (kltn-docs 01 §5 chốt lại 2026-12-04); a status that
+-- waited for approval is gone. The demo carries no brand: one of the QA's own.
+SELECT pg_temp.expect_fail('P25 PENDING_APPROVAL is no status any more', $q$
+    INSERT INTO product.products (id, code, name, status)
+    VALUES (md5('qa:product:nobrand')::uuid, 'QA-NOBRAND', 'x', 'PENDING_APPROVAL') $q$);
+SELECT pg_temp.expect_ok('P25 a DRAFT with a brand, and one with none', $q$
     INSERT INTO product.brands (id, code, name, slug) VALUES (md5('qa:brand:QA')::uuid, 'QA-BRAND', 'QA', 'qa-brand');
-    INSERT INTO product.products (id, code, name, status, brand_id, submitted_by, submitted_at)
-    VALUES (md5('qa:product:brand')::uuid, 'QA-BRAND', 'x', 'PENDING_APPROVAL',
-            md5('qa:brand:QA')::uuid, md5('demo:user:editor')::uuid, NOW());
+    INSERT INTO product.products (id, code, name, status, brand_id)
+    VALUES (md5('qa:product:brand')::uuid, 'QA-BRAND', 'x', 'DRAFT', md5('qa:brand:QA')::uuid);
     INSERT INTO product.products (id, code, name) VALUES (md5('qa:product:draft')::uuid, 'QA-DRAFT', 'x') $q$);
-SELECT pg_temp.expect_fail('P26 INACTIVE without suspended_at', $q$
-    UPDATE product.products SET status = 'INACTIVE', suspend_reason = 'QA' WHERE code = 'HOP-GIAY-DEMO' $q$);
-SELECT pg_temp.expect_fail('P26 INACTIVE without a reason', $q$
-    UPDATE product.products SET status = 'INACTIVE', suspended_at = NOW() WHERE code = 'HOP-GIAY-DEMO' $q$);
-SELECT pg_temp.expect_fail('P26 INACTIVE on a product nobody approved', $q$
-    UPDATE product.products SET status = 'INACTIVE', suspended_at = NOW(), suspend_reason = 'QA' WHERE id = md5('qa:product:draft')::uuid $q$);
-SELECT pg_temp.expect_ok('P26 INACTIVE with when and why', $q$
-    UPDATE product.products SET status = 'INACTIVE', suspended_at = NOW(), suspend_reason = 'QA: supplier recall'
+SELECT pg_temp.expect_fail('P26 UNPUBLISHED without unpublished_at', $q$
+    UPDATE product.products SET status = 'UNPUBLISHED', unpublish_reason = 'QA' WHERE code = 'HOP-GIAY-DEMO' $q$);
+SELECT pg_temp.expect_fail('P26 UNPUBLISHED without a reason', $q$
+    UPDATE product.products SET status = 'UNPUBLISHED', unpublished_at = NOW() WHERE code = 'HOP-GIAY-DEMO' $q$);
+SELECT pg_temp.expect_ok('P26 UNPUBLISHED with when and why, its variants taken down with it', $q$
+    UPDATE product.variants SET status = 'UNPUBLISHED', unpublished_cause = 'PRODUCT', published_at = NULL,
+                                published_by = NULL
+     WHERE status = 'PUBLISHED' AND product_id = (SELECT id FROM product.products WHERE code = 'HOP-GIAY-DEMO');
+    UPDATE product.products SET status = 'UNPUBLISHED', unpublished_at = NOW(), unpublish_reason = 'QA: supplier recall'
      WHERE code = 'HOP-GIAY-DEMO' $q$);
 SELECT pg_temp.expect_ok('P27 a change log row is written', $q$
     INSERT INTO product.product_change_log (id, product_id, change_type, reason)
@@ -419,14 +424,19 @@ SELECT pg_temp.expect_fail('P27 a change log row is deleted on its own', $q$
     DELETE FROM product.product_change_log WHERE id = md5('qa:changelog:1')::uuid $q$);
 SELECT pg_temp.expect_fail('P27 SUSPENDED without a reason', $q$
     INSERT INTO product.product_change_log (id, product_id, change_type) VALUES (gen_random_uuid(), md5('qa:product:draft')::uuid, 'SUSPENDED') $q$);
+SELECT pg_temp.expect_fail('P27 UNPUBLISHED without a reason', $q$
+    INSERT INTO product.product_change_log (id, product_id, change_type) VALUES (gen_random_uuid(), md5('qa:product:draft')::uuid, 'UNPUBLISHED') $q$);
+SELECT pg_temp.expect_ok('P27 PUBLISHED from DRAFT', $q$
+    INSERT INTO product.product_change_log (id, product_id, change_type, from_status, to_status)
+    VALUES (gen_random_uuid(), md5('qa:product:draft')::uuid, 'PUBLISHED', 'DRAFT', 'PUBLISHED') $q$);
 SELECT pg_temp.expect_fail('P27 a variant change type on a product subject', $q$
     INSERT INTO product.product_change_log (id, product_id, change_type) VALUES (gen_random_uuid(), md5('qa:product:draft')::uuid, 'VARIANT_STATUS') $q$);
 SELECT pg_temp.expect_fail('P27 a product status the product cannot have', $q$
     INSERT INTO product.product_change_log (id, product_id, change_type, from_status, to_status)
     VALUES (gen_random_uuid(), md5('qa:product:draft')::uuid, 'UPDATED', 'OBSOLETE', 'DRAFT') $q$);
-SELECT pg_temp.expect_fail('P28 a product waiting for approval is deleted (docs 01 BR-02)', $q$
-    DELETE FROM product.products WHERE id = md5('qa:product:brand')::uuid $q$);
-SELECT pg_temp.expect_fail('P28 a PUBLISHED product is deleted', $q$
+SELECT pg_temp.expect_fail('P28 a DISCONTINUED product is deleted (docs 01 BR-02)', $q$
+    DELETE FROM product.products WHERE code = 'LY-GIAY-DEMO' $q$);
+SELECT pg_temp.expect_fail('P28 an UNPUBLISHED product is deleted', $q$
     DELETE FROM product.products WHERE code = 'HOP-GIAY-DEMO' $q$);
 SELECT pg_temp.expect_ok('P28 a DRAFT product with history is deleted with it (cascade through append-only)', $q$
     DELETE FROM product.products WHERE id = md5('qa:product:draft')::uuid $q$);
@@ -438,7 +448,7 @@ DECLARE
     r RECORD;
 BEGIN
     FOR r IN SELECT p.code, p.status FROM product.products p
-              WHERE p.status IN ('APPROVED', 'PUBLISHED') AND p.brand_id IS NULL ORDER BY p.code LOOP
+              WHERE p.status = 'PUBLISHED' AND p.brand_id IS NULL ORDER BY p.code LOOP
         RAISE NOTICE 'P29 report: product % (%) has no brand', r.code, r.status;
     END LOOP;
 END $$;

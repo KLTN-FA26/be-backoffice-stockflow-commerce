@@ -1,49 +1,43 @@
 package com.stockflow.product.api;
 
 /**
- * Product master lifecycle (WBS 3.1.1, {@code docs/business-design/05-business-rules.md} BR-PRD-*).
+ * Product master lifecycle (kltn-docs 01 §5.1, chốt lại 2026-12-04, vòng đời mới).
  *
  * <p>Public because {@code ProductSummary} carries it. The transitions stay private to the module —
  * {@link #canTransitionTo} is exposed so a caller can ask, but only {@code product} may actually
  * move a row.</p>
  *
- * <p>The full lifecycle, per {@code docs/business-design/03-state-machines.md} §1 and kltn-docs 01 §5.1:</p>
  * <pre>
- *   DRAFT ──submit──▶ PENDING_APPROVAL ──approve──▶ APPROVED ◀──publish/unpublish──▶ PUBLISHED
- *     ▲                     │                          │  ▲                             │
- *     └─────────reject──────┘                   suspend│  │resume              suspend  │
- *                                                      ▼  │                             │
- *                                                    INACTIVE ◀───────────────────────┘
- *
- *   APPROVED, PUBLISHED and INACTIVE ──discontinue──▶ DISCONTINUED
+ *   DRAFT ──publish──▶ PUBLISHED ◀──publish again── UNPUBLISHED
+ *                          └──────unpublish──────────▶   │
+ *   DRAFT, PUBLISHED and UNPUBLISHED ──discontinue──▶ DISCONTINUED
  * </pre>
  *
- * <p><b>Scope note:</b> publication is separate from master approval. SCRUM-53 requires an approved
- * managed gallery before the product becomes publicly visible. Selling-price validation remains
- * owned by the catalog/pricing story because price does not belong to this aggregate.</p>
+ * <p>There is no submission and no approval any more (kltn-docs 01 §4.4, owner decision 2026-12-04): the Sales
+ * Manager or the System Admin publishes a draft directly, and what submitting used to check (category, brand, tax
+ * class) is checked when publishing. {@code PENDING_APPROVAL}, {@code APPROVED} and {@code INACTIVE} are gone with
+ * it: V20270316000100 moved every row off them, so unlike other historical constants they are not kept here - the
+ * product's history keeps them as text ({@code product_change_log.from_status}), never as this enum.</p>
  */
 public enum ProductStatus {
 
-    /** Being set up; not submitted for approval. */
+    /** Being set up; master data editable; nothing else may use it yet. */
     DRAFT,
 
-    /** Submitted for approval (BR-PRD-003 applies to the next transition). */
-    PENDING_APPROVAL,
-
-    /** Approved. Can be discontinued directly or published after the media gate passes. */
-    APPROVED,
-
-    /** Published and visible through the anonymous product-media projection. */
+    /**
+     * On the storefront through its PUBLISHED variants; designs, customers' SKUs, quotes and orders may use it.
+     * A published product with no published variant shows nothing yet (kltn-docs 01 §4.5 step 1).
+     */
     PUBLISHED,
 
     /**
-     * Suspended (kltn-docs 01 §5.1 "Inactive"): not shown, no new quote or order lines, orders and
-     * receipts already running continue. Resuming returns it to {@link #APPROVED}; it goes back on
-     * the storefront only by being published again. Its variants and images can still be maintained.
+     * Taken off the storefront with a reason (kltn-docs 01 §4.9 step 1): no new design, design submission, customer
+     * SKU, quote or order; orders already running go on, their production orders included (BR-04). Its variants and
+     * images can still be maintained, and it may be published again.
      */
-    INACTIVE,
+    UNPUBLISHED,
 
-    /** Terminal. Kept for the order/PO history that references it — nothing leaves this state. */
+    /** Terminal. Kept for the order and production order history that references it — nothing leaves this state. */
     DISCONTINUED;
 
     /**
@@ -52,11 +46,9 @@ public enum ProductStatus {
      */
     public boolean canTransitionTo(ProductStatus target) {
         return switch (this) {
-            case DRAFT -> target == PENDING_APPROVAL;
-            case PENDING_APPROVAL -> target == APPROVED || target == DRAFT;
-            case APPROVED -> target == PUBLISHED || target == DISCONTINUED || target == INACTIVE;
-            case PUBLISHED -> target == APPROVED || target == DISCONTINUED || target == INACTIVE;
-            case INACTIVE -> target == APPROVED || target == DISCONTINUED;
+            case DRAFT -> target == PUBLISHED || target == DISCONTINUED;
+            case PUBLISHED -> target == UNPUBLISHED || target == DISCONTINUED;
+            case UNPUBLISHED -> target == PUBLISHED || target == DISCONTINUED;
             case DISCONTINUED -> false;
         };
     }

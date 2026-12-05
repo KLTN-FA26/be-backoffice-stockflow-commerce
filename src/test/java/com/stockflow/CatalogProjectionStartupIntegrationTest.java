@@ -171,17 +171,27 @@ class CatalogProjectionStartupIntegrationTest {
         assertThat(jdbc.queryForList("select * from product.products order by id")).isEqualTo(source);
 
         UUID box = DemoData.PRODUCT_BOX;
-        commerce.unpublish(box);
+        commerce.unpublish(box, "QA: off the storefront");
         listener.rebuildPublished();
         mvc.perform(get("/api/v1/catalog/variants/" + slugOf(BOX_GREY)).header("Authorization", auth))
                 .andExpect(status().isNotFound());
-        // 13 BR-19 (chốt lại 2026-12-04): unpublishing unmarked the box's variants; published again, they go back
-        // up only once marked again, one by one.
-        assertThat(jdbc.queryForObject("select count(*) from product.variants where product_id=? and published_at is not null",
+        // kltn-docs 01 §5 (chốt lại 2026-12-04): unpublishing took the box's variants down with it, cause PRODUCT;
+        // republished, those with a published image of their own come back on their own, the rest are named and go
+        // back up one by one.
+        assertThat(jdbc.queryForObject("select count(*) from product.variants where product_id=? and status='PUBLISHED'",
                 Long.class, box)).isZero();
-        commerce.publish(box);
-        for (String sku : List.of(BOX_GREY, BOX_BLUE)) {
-            commerce.publishVariant(box, jdbc.queryForObject("select id from product.variants where sku=?", UUID.class, sku));
+        assertThat(jdbc.queryForObject("select count(*) from product.variants where product_id=? "
+                + "and status='UNPUBLISHED' and unpublished_cause='PRODUCT'", Long.class, box)).isEqualTo(2L);
+        // The demo box was seeded with no brand; publishing again asks for one (01 BR-05), as the Sales Manager gives it.
+        tx.executeWithoutResult(s -> {
+            jdbc.update("insert into product.brands (id, code, name, slug) values (md5('qa:box-brand')::uuid, "
+                    + "'QA-BOX', 'QA box', 'qa-box') on conflict do nothing");
+            jdbc.update("update product.products set brand_id = md5('qa:box-brand')::uuid, "
+                    + "tax_class = coalesce(tax_class, 'STANDARD') where id = ?", box);
+        });
+        List<UUID> left = commerce.publish(box);
+        for (UUID variant : left) {
+            commerce.publishVariant(box, variant);
         }
         listener.rebuildPublished();
         assertBox(auth);

@@ -38,9 +38,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
 
 /**
- * A catalogue variant's own slug, SEO and storefront marking (kltn-docs 13 BR-09, BR-18, BR-19; owner decisions
- * Q13-Q17 of 2026-12-02), through the catalogue service the back office calls. Nothing the storefront shows changes
- * yet: these are the variant's own columns and their rules.
+ * A catalogue variant's own slug, SEO and publication (kltn-docs 13 BR-09, BR-18, BR-19; owner decisions Q13-Q17 of
+ * 2026-12-02; the variant's lifecycle DRAFT, PUBLISHED, UNPUBLISHED, OBSOLETE of kltn-docs 01 §5, chốt lại 2026-12-04,
+ * vòng đời mới), through the catalogue service the back office calls.
  */
 @IntegrationTest
 @Import(PostgresContainer.class)
@@ -77,11 +77,6 @@ class VariantPublicationIntegrationTest {
         extra = variants.add(cup.productId(), new NewVariant("LG-" + suffix + ".16", "Ly 16oz", null, null)).id();
     }
 
-    private void approve() {
-        products.submit(cup.productId(), editor);
-        products.approve(cup.productId(), tx.execute(s -> ReferenceRows.user(entityManager)));
-    }
-
     /** A published image of the variant's own, written as the upload flow leaves it (in a transaction: no autocommit). */
     private void publishedImageOf(UUID variantId) {
         tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.media (id, variant_id, kind, url, is_published, "
@@ -108,13 +103,11 @@ class VariantPublicationIntegrationTest {
     }
 
     @Test
-    @DisplayName("marking needs a published product (13 chốt lại 2026-12-04), an ACTIVE variant and a published image"
-            + " of its own - no template")
-    void markingChecklist() {
+    @DisplayName("publishing a variant needs its product published and a published image of its own - no approval, no"
+            + " template (01 §5, chốt lại 2026-12-04)")
+    void publicationChecklist() {
         refused(() -> catalog.publishVariant(cup.productId(), extra), ErrorCode.PRODUCT_NOT_PUBLISHED);
-        approve();
-        refused(() -> catalog.publishVariant(cup.productId(), extra), ErrorCode.PRODUCT_NOT_PUBLISHED);
-        catalog.publish(cup.productId());
+        assertThat(catalog.publish(cup.productId())).as("DRAFT variants stay as they are, none is named").isEmpty();
         refused(() -> catalog.publishVariant(cup.productId(), extra), ErrorCode.PRODUCT_GALLERY_REQUIRED);
         publishedImageOf(extra);
 
@@ -125,9 +118,12 @@ class VariantPublicationIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT first_published_at IS NOT NULL FROM product.variants WHERE id = ?",
                 Boolean.class, extra)).as("the trigger stamps the first marking").isTrue();
 
+        assertThat(variantStatus()).isEqualTo("PUBLISHED:-");
+
         assertThat(catalog.unpublishVariant(cup.productId(), extra).publishedAt()).isNull();
-        assertThat(read().firstPublishedAt()).as("unmarking keeps the first marking").isNotNull();
-        catalog.unpublish(cup.productId());
+        assertThat(variantStatus()).as("taken off by hand: its own cause").isEqualTo("UNPUBLISHED:OWN");
+        assertThat(read().firstPublishedAt()).as("unpublishing keeps the first publication").isNotNull();
+        catalog.unpublish(cup.productId(), "QA");
         projection.project(cup.productId());
     }
 
@@ -147,7 +143,6 @@ class VariantPublicationIntegrationTest {
         refused(() -> catalog.editVariant(cup.productId(), extra, read().version(), defaultSlug, null, null),
                 ErrorCode.CATALOG_SLUG_EXISTS);
 
-        approve();
         catalog.publish(cup.productId());
         publishedImageOf(extra);
         catalog.publishVariant(cup.productId(), extra);
@@ -156,28 +151,26 @@ class VariantPublicationIntegrationTest {
                 ErrorCode.CONFLICT);
         assertThat(catalog.editVariant(cup.productId(), extra, read().version(), "ly-giay-16-oz", "SEO mới", null)
                 .seoTitle()).as("the SEO still changes, the slug does not").isEqualTo("SEO mới");
-        catalog.unpublish(cup.productId());
+        catalog.unpublish(cup.productId(), "QA");
         projection.project(cup.productId());
     }
 
     @Test
-    @DisplayName("an obsolete variant leaves the storefront for good: its marking goes with it")
+    @DisplayName("an obsolete variant leaves the storefront for good: its publication goes with it")
     void obsoleteUnmarks() {
-        approve();
         catalog.publish(cup.productId());
         publishedImageOf(extra);
         catalog.publishVariant(cup.productId(), extra);
         variants.obsolete(cup.productId(), extra);
         assertThat(read().publishedAt()).isNull();
         refused(() -> catalog.publishVariant(cup.productId(), extra), ErrorCode.INVALID_VARIANT_TRANSITION);
-        catalog.unpublish(cup.productId());
+        catalog.unpublish(cup.productId(), "QA");
         projection.project(cup.productId());
     }
 
     @Test
     @DisplayName("the storefront shows only the marked variants (BR-19)")
     void storefrontShowsOnlyMarkedVariants() {
-        approve();
         catalog.publish(cup.productId());
         publishedImageOf(extra);
         catalog.publishVariant(cup.productId(), extra);
@@ -216,7 +209,6 @@ class VariantPublicationIntegrationTest {
     @Test
     @DisplayName("a product publishes without its own storefront content ever being saved (13 chốt lại 2026-12-02, Q2)")
     void publishesWithoutTheProductsOwnListing() {
-        approve();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM catalog.product_listing WHERE product_id = ?",
                 Long.class, cup.productId())).as("nothing of the product was saved for the storefront").isZero();
         catalog.publish(cup.productId());
@@ -230,14 +222,13 @@ class VariantPublicationIntegrationTest {
                 .isEqualTo(extra);
 
         // Off the storefront again: the database is shared, and the other tests search it.
-        catalog.unpublish(cup.productId());
+        catalog.unpublish(cup.productId(), "QA");
         projection.project(cup.productId());
     }
 
     @Test
     @DisplayName("the storefront by variant: a card and a page per marked variant, siblings to switch to, gone when unmarked")
     void storefrontByVariant() {
-        approve();
         catalog.publish(cup.productId());
         UUID first = jdbc.queryForObject("SELECT id FROM product.variants WHERE product_id = ? AND is_default",
                 UUID.class, cup.productId());
@@ -278,7 +269,7 @@ class VariantPublicationIntegrationTest {
                 .isEmpty();
         assertThat(storefront.alternatives("khong-co-slug-nay")).as("an unknown slug: no suggestion, no error")
                 .isEmpty();
-        catalog.unpublish(cup.productId());
+        catalog.unpublish(cup.productId(), "QA");
         projection.project(cup.productId());
         assertThat(storefront.alternatives(slug)).as("the product off the storefront: nothing to suggest").isEmpty();
     }
@@ -292,7 +283,6 @@ class VariantPublicationIntegrationTest {
     @DisplayName("the product goes up first: published with nothing marked it shows nothing, a variant marked afterwards"
             + " goes up at once (13 Q13, chốt lại 2026-12-04)")
     void publishBeforeMarking() {
-        approve();
         catalog.publish(cup.productId());
         projection.project(cup.productId());
         assertThat(jdbc.queryForObject("SELECT status FROM product.products WHERE id = ?", String.class,
@@ -305,7 +295,7 @@ class VariantPublicationIntegrationTest {
         projection.project(cup.productId());
         assertThat(listed()).containsExactly("LG-" + suffix + ".16");
 
-        catalog.unpublish(cup.productId());
+        catalog.unpublish(cup.productId(), "QA");
         projection.project(cup.productId());
     }
 
@@ -318,36 +308,69 @@ class VariantPublicationIntegrationTest {
                 extra);
     }
 
+    /** The variant's status and why it is unpublished, {@code -} when it is not. */
+    private String variantStatus() {
+        return jdbc.queryForObject("SELECT status || ':' || coalesce(unpublished_cause, '-') FROM product.variants "
+                + "WHERE id = ?", String.class, extra);
+    }
+
     @Test
-    @DisplayName("a product taken off the storefront unmarks its variants: marking again needs it published again"
-            + " (13 BR-19, chốt lại 2026-12-04)")
-    void unpublishingTheProductUnmarksItsVariants() {
-        approve();
+    @DisplayName("unpublishing the product takes its variants off with it (cause PRODUCT); publishing it again brings back"
+            + " those that may still be published, names the rest, and leaves the ones taken off by hand (01 §4.9, G19)")
+    void unpublishingAndRepublishingTheProduct() {
         catalog.publish(cup.productId());
+        UUID first = jdbc.queryForObject("SELECT id FROM product.variants WHERE product_id = ? AND is_default",
+                UUID.class, cup.productId());
         publishedImageOf(extra);
+        publishedImageOf(first);
         catalog.publishVariant(cup.productId(), extra);
+        catalog.publishVariant(cup.productId(), first);
         assertThat(marked()).isTrue();
 
-        catalog.unpublish(cup.productId());
+        refused(() -> catalog.unpublish(cup.productId(), " "), ErrorCode.VALIDATION_FAILED);
+        catalog.unpublish(cup.productId(), "Tạm ngừng bán");
         projection.project(cup.productId());
-        assertThat(marked()).as("unpublished: no variant stays marked").isFalse();
+        assertThat(variantStatus()).as("off with the product").isEqualTo("UNPUBLISHED:PRODUCT");
+        assertThat(marked()).isFalse();
+        assertThat(jdbc.queryForObject("SELECT status || ':' || unpublish_reason FROM product.products WHERE id = ?",
+                String.class, cup.productId())).isEqualTo("UNPUBLISHED:Tạm ngừng bán");
         assertThat(read().firstPublishedAt()).as("the slug stays frozen").isNotNull();
         refused(() -> catalog.publishVariant(cup.productId(), extra), ErrorCode.PRODUCT_NOT_PUBLISHED);
 
+        // The default variant's image went away meanwhile: it may not come back by itself.
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.media SET is_published = false WHERE variant_id = ?",
+                first));
+        assertThat(catalog.publish(cup.productId())).as("named for the screen (G19)").containsExactly(first);
+        assertThat(variantStatus()).as("back with the product").isEqualTo("PUBLISHED:-");
+        assertThat(jdbc.queryForObject("SELECT status || ':' || unpublished_cause FROM product.variants WHERE id = ?",
+                String.class, first)).as("left unpublished, still the product's doing").isEqualTo("UNPUBLISHED:PRODUCT");
+        catalog.unpublishVariant(cup.productId(), first);
+        assertThat(jdbc.queryForObject("SELECT status || ':' || unpublished_cause FROM product.variants WHERE id = ?",
+                String.class, first)).as("taken over by hand").isEqualTo("UNPUBLISHED:OWN");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM product.product_change_log WHERE subject_id = ? "
+                + "AND change_type = 'VARIANT_STATUS' AND from_status = 'UNPUBLISHED' AND to_status = 'UNPUBLISHED' "
+                + "AND changed_fields = ARRAY['unpublishedCause']", Long.class, first))
+                .as("the change of cause is in the history").isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT unpublish_reason IS NULL AND unpublished_at IS NULL FROM product.products "
+                + "WHERE id = ?", Boolean.class, cup.productId())).as("the reason goes with the status").isTrue();
+
+        catalog.unpublishVariant(cup.productId(), extra);
+        catalog.unpublish(cup.productId(), "Lần hai");
+        assertThat(variantStatus()).as("taken off by hand before: stays its own").isEqualTo("UNPUBLISHED:OWN");
         catalog.publish(cup.productId());
-        assertThat(marked()).as("publishing the product again marks nothing by itself").isFalse();
+        assertThat(variantStatus()).as("not brought back by the product").isEqualTo("UNPUBLISHED:OWN");
         catalog.publishVariant(cup.productId(), extra);
         assertThat(marked()).isTrue();
 
-        products.suspend(cup.productId(), "Tạm ngừng bán", productVersion());
-        assertThat(marked()).as("suspended: off the storefront, unmarked too").isFalse();
+        products.discontinue(cup.productId(), "Ngừng kinh doanh", productVersion());
+        assertThat(variantStatus()).as("discontinued: every variant obsolete").isEqualTo("OBSOLETE:-");
+        refused(() -> catalog.publish(cup.productId()), ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION);
         projection.project(cup.productId());
     }
 
     @Test
     @DisplayName("unmarking the last variant of a published product takes its card off the list and search")
     void unmarkingTheLastVariantHidesTheCard() {
-        approve();
         catalog.publish(cup.productId());
         publishedImageOf(extra);
         catalog.publishVariant(cup.productId(), extra);
@@ -362,14 +385,13 @@ class VariantPublicationIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT status FROM product.products WHERE id = ?", String.class,
                 cup.productId())).as("the product stays published").isEqualTo("PUBLISHED");
 
-        catalog.unpublish(cup.productId());
+        catalog.unpublish(cup.productId(), "QA");
         projection.project(cup.productId());
     }
 
     @Test
     @DisplayName("a published product whose last variant image went away is hidden, not refused: no card stays listed")
     void lostImageHidesTheCard() {
-        approve();
         catalog.publish(cup.productId());
         publishedImageOf(extra);
         catalog.publishVariant(cup.productId(), extra);
@@ -382,7 +404,7 @@ class VariantPublicationIntegrationTest {
         assertThat(listed()).isEmpty();
         assertThat(projection.needsRepair(cup.productId())).as("hidden is settled, not retried").isFalse();
 
-        catalog.unpublish(cup.productId());
+        catalog.unpublish(cup.productId(), "QA");
         projection.project(cup.productId());
     }
 

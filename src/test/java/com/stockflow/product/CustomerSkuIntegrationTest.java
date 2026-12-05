@@ -89,10 +89,8 @@ class CustomerSkuIntegrationTest {
                 null, "Ly", null, TaxClass.STANDARD, List.of())).productId();
         sourceSku = variants.list(productId, 0, 1).items().getFirst().sku();
         tx.executeWithoutResult(s -> {
-            jdbc.update("UPDATE product.products SET status = 'APPROVED', submitted_by = ?, submitted_at = NOW(), "
-                    + "approved_by = ?, approved_at = NOW() WHERE id = ?", ReferenceRows.user(entityManager),
-                    ReferenceRows.user(entityManager), productId);
-            jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE product_id = ?", productId);
+            jdbc.update("UPDATE product.products SET status = 'PUBLISHED', published_at = NOW() WHERE id = ?", productId);
+            jdbc.update("UPDATE product.variants SET status = 'PUBLISHED', published_at = NOW(), published_by = 'qa' WHERE product_id = ?", productId);
         });
         // The variant's carton spec: what a customer orders in (kltn-docs 14 BR-08).
         units.add(new Sku(sourceSku), new UomConversionDraft("CARTON", 50, new BigDecimal("4.2"),
@@ -190,7 +188,8 @@ class CustomerSkuIntegrationTest {
             jdbc.update("UPDATE product.products SET status = 'PUBLISHED', published_at = NOW() WHERE id = ?",
                     productId);
             // The source variant is marked for the storefront (kltn-docs 13 BR-19); a customer's SKU never is.
-            jdbc.update("UPDATE product.variants SET published_at = NOW(), published_by = 'qa' WHERE sku = ?",
+            jdbc.update("UPDATE product.variants SET status = 'PUBLISHED', unpublished_cause = NULL, published_at = NOW(), "
+                        + "published_by = 'qa' WHERE sku = ?",
                     sourceSku);
             // Only a variant has images: a customer's SKU is not one (V20270105000100).
             jdbc.update("INSERT INTO product.media (id, variant_id, url, is_published, published_at, published_by, "
@@ -246,12 +245,12 @@ class CustomerSkuIntegrationTest {
     @Test
     void aVariantNotOnSaleOrAnotherCustomersSkuCannotBeASource() {
         UUID snapshot = snapshot();
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'BLOCKED' WHERE sku = ?", sourceSku));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'UNPUBLISHED', unpublished_cause = 'OWN', published_at = NULL, published_by = NULL WHERE sku = ?", sourceSku));
         assertThatThrownBy(() -> issue(snapshot, "0312345678"))
                 .isInstanceOf(BusinessException.class)
                 .extracting(ex -> ((BusinessException) ex).errorCode())
                 .isEqualTo(ErrorCode.CUSTOMER_SKU_SOURCE_UNAVAILABLE);
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE sku = ?", sourceSku));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'PUBLISHED', unpublished_cause = NULL, published_at = NOW(), published_by = 'qa' WHERE sku = ?", sourceSku));
 
         CustomerSku issued = issue(snapshot, "0312345678");
         // A customer's SKU is not a variant at all, so it is no source.
@@ -303,13 +302,13 @@ class CustomerSkuIntegrationTest {
      */
     @Test
     void everyCustomersSkusOfAProductOrOfOneVariantArePagedWithTheirOwners() throws Exception {
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
         UUID secondVariant = com.stockflow.common.id.Identifiers.newId();
         String secondSku = product.sku() + "-B";
         tx.executeWithoutResult(s -> jdbc.update("""
                 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature,
-                    position, version, created_at)
-                VALUES (?, ?, ?, 'Second blank', 'ACTIVE', FALSE, 'SECOND', 1, 0, NOW())""", secondVariant,
+                    position, version, created_at, published_at, published_by)
+                VALUES (?, ?, ?, 'Second blank', 'PUBLISHED', FALSE, 'SECOND', 1, 0, NOW(), NOW(), 'qa')""", secondVariant,
                 product.productId(), secondSku));
         UUID first = tx.execute(s -> ReferenceRows.customer(entityManager));
         UUID second = tx.execute(s -> ReferenceRows.customer(entityManager));
@@ -370,11 +369,11 @@ class CustomerSkuIntegrationTest {
         assertThat(customerSkus.activeOwnedBy(customerId, List.of(sku.sku()))).isEmpty();
 
         // Back on sale only while its variant is: a blocked blank keeps its SKUs off sale too.
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'BLOCKED' WHERE sku = ?",
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'UNPUBLISHED', unpublished_cause = 'OWN', published_at = NULL, published_by = NULL WHERE sku = ?",
                 sourceSku));
         mvc.perform(post(base + "/activation")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_CUSTOMER_SKU_TRANSITION"));
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE sku = ?",
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'PUBLISHED', unpublished_cause = NULL, published_at = NOW(), published_by = 'qa' WHERE sku = ?",
                 sourceSku));
         mvc.perform(post(base + "/activation")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("ACTIVE"));

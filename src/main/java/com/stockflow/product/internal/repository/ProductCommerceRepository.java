@@ -40,7 +40,7 @@ public class ProductCommerceRepository {
                                         r.getString("name"),
                                         textOf(r.getString("description")),
                                         null,
-                                        status(r.getString("status")),
+                                        ProductStatus.valueOf(r.getString("status")),
                                         List.of(),
                                         kind(r.getString("kind"))),
                         id);
@@ -57,9 +57,9 @@ order by pc.is_primary desc, pc.id limit 1
                         id);
         var skus =
                 jdbc.query(
-                        // kltn-docs 13 BR-19: only a variant marked for the storefront is published with its product.
+                        // kltn-docs 01 BR-04, 13 BR-19 (chốt lại 2026-12-04): only a PUBLISHED variant is on the storefront.
                         "select id,sku,name,slug,seo_title,seo_description,description from product.variants"
-                                + " where product_id=? and status='ACTIVE' and published_at is not null order by id",
+                                + " where product_id=? and status='PUBLISHED' order by id",
                         (r, n) ->
                                 new PublicationProduct.PublicationSku(
                                         r.getObject(1, UUID.class), r.getString(2), r.getString(3), r.getString(4),
@@ -75,24 +75,16 @@ order by pc.is_primary desc, pc.id limit 1
                 p.kind());
     }
 
-    private static ProductStatus status(String status) {
-        // The expanded schema still allows the legacy ACTIVE, which was never storefront publication: it
-        // was the approved state. INACTIVE is the suspended state since SCRUM-461 and maps to itself.
-        return switch (status) {
-            case "ACTIVE" -> ProductStatus.APPROVED;
-            default -> ProductStatus.valueOf(status);
-        };
-    }
-
     /**
-     * Whether each SKU may go on a new quote or order line, in one query (kltn-docs 01 BR-04).
-     * Every SKU asked for is a key; one neither a variant nor a customer's SKU carries is
-     * {@code VARIANT_NOT_ACTIVE}. The product's status decides first, then the SKU's own, then - for a customer's
-     * own SKU - the status of the catalogue variant it is drawn on ({@code SOURCE_VARIANT_NOT_ACTIVE}): blocking a
-     * blank stops its customers' SKUs from being quoted or ordered without touching their own status, so they sell
-     * again the moment it is activated. A quote or order line names a customer's SKU ({@code product.customer_skus}
-     * since V20270105000100), so both tables are read: a code is in one of them only
-     * ({@code tg_customer_skus_code_free}, {@code tg_variants_code_free}).
+     * Whether each SKU may go on a new quote or order line, in one query (kltn-docs 01 BR-04, chốt lại 2026-12-04,
+     * vòng đời mới). Every SKU asked for is a key; one neither a variant nor a customer's SKU carries is
+     * {@code SKU_NOT_ACTIVE}. The product's status decides first, then the SKU's own, then - for a customer's own SKU -
+     * the status of the catalogue variant it is drawn on ({@code VARIANT_NOT_PUBLISHED}): unpublishing a variant stops
+     * its customers' SKUs from being quoted or ordered without touching their own status (01 §5.3), so they sell again
+     * the moment it is published again. A quote or order line names a customer's SKU ({@code product.customer_skus}
+     * since V20270105000100), so both tables are read: a code is in one of them only ({@code tg_customer_skus_code_free},
+     * {@code tg_variants_code_free}). A variant's own SKU - only an old quote line's blank ever names one - sells while
+     * the variant is PUBLISHED.
      *
      * <p>The variant a customer's SKU is drawn on is a variant of the SKU's own product ({@code tg_customer_skus_drawn}),
      * so the product row locked below covers it too.</p>
@@ -103,32 +95,34 @@ order by pc.is_primary desc, pc.id limit 1
      */
     public Map<String, Purchasability> purchasability(Collection<String> skus, boolean hold) {
         Map<String, Purchasability> result = new HashMap<>();
-        skus.forEach(sku -> result.put(sku, Purchasability.VARIANT_NOT_ACTIVE));
+        skus.forEach(sku -> result.put(sku, Purchasability.SKU_NOT_ACTIVE));
         if (skus.isEmpty()) return result;
         String placeholders = String.join(",", Collections.nCopies(skus.size(), "?"));
         jdbc.query(
-                "select s.sku, s.status, p.status, s.source_status from (select sku, status, product_id,"
-                        + " null as source_status from product.variants where sku in (" + placeholders + ")"
+                "select s.sku, s.status, p.status, s.variant_status from (select sku, null as status, product_id,"
+                        + " status as variant_status from product.variants where sku in (" + placeholders + ")"
                         + " union all select c.sku, c.status, c.product_id, sv.status from product.customer_skus c"
                         + " join product.variants sv on sv.id = c.variant_id where c.sku in (" + placeholders + ")) s"
                         + " join product.products p on p.id = s.product_id"
                         + (hold ? " order by p.id for share of p" : ""),
                 r -> {
-                    result.put(r.getString(1), purchasabilityOf(status(r.getString(3)), r.getString(2),
-                            r.getString(4)));
+                    result.put(r.getString(1), purchasabilityOf(ProductStatus.valueOf(r.getString(3)),
+                            r.getString(2), r.getString(4)));
                 },
                 java.util.stream.Stream.concat(skus.stream(), skus.stream()).toArray());
         return result;
     }
 
-    /** {@code source}: the status of the catalogue variant a customer's SKU is drawn on; null for a variant's own. */
-    private static Purchasability purchasabilityOf(ProductStatus product, String sku, String source) {
+    /**
+     * {@code sku}: the customer's SKU's own status, null for a variant's own SKU; {@code variant}: the status of the
+     * catalogue variant (the one a customer's SKU is drawn on, or the variant itself).
+     */
+    private static Purchasability purchasabilityOf(ProductStatus product, String sku, String variant) {
         return switch (product) {
-            case INACTIVE -> Purchasability.PRODUCT_INACTIVE;
             case DISCONTINUED -> Purchasability.PRODUCT_DISCONTINUED;
-            case DRAFT, PENDING_APPROVAL -> Purchasability.PRODUCT_NOT_APPROVED;
-            case APPROVED, PUBLISHED -> !"ACTIVE".equals(sku) ? Purchasability.VARIANT_NOT_ACTIVE
-                    : source != null && !"ACTIVE".equals(source) ? Purchasability.SOURCE_VARIANT_NOT_ACTIVE
+            case DRAFT, UNPUBLISHED -> Purchasability.PRODUCT_NOT_PUBLISHED;
+            case PUBLISHED -> sku != null && !"ACTIVE".equals(sku) ? Purchasability.SKU_NOT_ACTIVE
+                    : !"PUBLISHED".equals(variant) ? Purchasability.VARIANT_NOT_PUBLISHED
                     : Purchasability.PURCHASABLE;
         };
     }
@@ -261,7 +255,7 @@ select v.product_id,m.id,m.variant_id,v.sku,m.url,
                      order by (rendition->>'edge')::integer desc limit 1),
                     m.alt_text,m.sort_order,m.is_primary,m.created_by,m.published_by
 from product.media m join product.variants v on v.id=m.variant_id
-where v.product_id in (%s) and v.status='ACTIVE' and v.published_at is not null
+where v.product_id in (%s) and v.status='PUBLISHED'
 and m.kind='IMAGE' and m.is_published
 and m.published_by is not null and m.published_at is not null
 and m.created_by is not null
@@ -284,12 +278,12 @@ order by v.product_id,v.position,v.id,m.sort_order,m.id
                 productIds.toArray());
     }
 
-    /** One ACTIVE variant of a product: SKU code and name. */
-    public record ActiveVariant(UUID productId, String sku, String name) {}
+    /** One PUBLISHED variant of a product: SKU code and name. */
+    public record PublishedVariant(UUID productId, String sku, String name) {}
 
     /**
-     * Whether the variant has a published image of its own - the marking checklist (13 BR-19), so not filtered by
-     * the marking itself as {@link #publishedMedia(Collection)} is.
+     * Whether the variant has a published image of its own - what publishing a variant asks (kltn-docs 01 BR-05,
+     * 13 BR-19), so not filtered by the variant's status as {@link #publishedMedia(Collection)} is.
      */
     public boolean hasPublishedImage(UUID variantId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
@@ -299,26 +293,14 @@ order by v.product_id,v.position,v.id,m.sort_order,m.id
                 Boolean.class, variantId));
     }
 
-    /** The ACTIVE variants marked for the storefront (13 BR-19) of many products in one query, in display order. */
-    public List<ActiveVariant> activeVariants(Collection<UUID> productIds) {
+    /** The PUBLISHED variants (01 BR-04, 13 BR-19) of many products in one query, in display order. */
+    public List<PublishedVariant> publishedVariants(Collection<UUID> productIds) {
         if (productIds.isEmpty()) return List.of();
         String placeholders = String.join(",", Collections.nCopies(productIds.size(), "?"));
         return jdbc.query(
-                "select product_id,sku,name from product.variants where status='ACTIVE' and published_at is not null"
+                "select product_id,sku,name from product.variants where status='PUBLISHED'"
                         + " and product_id in (" + placeholders + ") order by product_id,position,id",
-                (r, n) -> new ActiveVariant(r.getObject(1, UUID.class), r.getString(2), r.getString(3)),
+                (r, n) -> new PublishedVariant(r.getObject(1, UUID.class), r.getString(2), r.getString(3)),
                 productIds.toArray());
-    }
-
-    public void publication(UUID id, boolean published, String actor) {
-        jdbc.update(
-                """
-update product.products set status=?,published_at=case when ? then coalesce(published_at,now()) else published_at end,
-version=version+1,last_modified_at=now(),last_modified_by=? where id=?
-""",
-                published ? "PUBLISHED" : "APPROVED",
-                published,
-                actor,
-                id);
     }
 }

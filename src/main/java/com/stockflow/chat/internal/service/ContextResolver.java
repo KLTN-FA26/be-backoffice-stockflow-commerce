@@ -134,8 +134,7 @@ public class ContextResolver {
             // (/products/{productId}/variants/{id}); the slug the customer's (/catalog/variants/{slug}).
             case VARIANT -> variants.variantCommerceOf(id).map(v -> new Resolved(ref, null,
                     variantLabel(products.findById(v.productId()).map(p -> p.name()).orElse(null), v.name()),
-                    v.publishedAt() != null && "ACTIVE".equals(v.status())
-                            && v.productStatus() == ProductStatus.PUBLISHED ? ProductStatus.PUBLISHED.name() : UNLISTED,
+                    "PUBLISHED".equals(v.status()) && v.productStatus() == ProductStatus.PUBLISHED ? ProductStatus.PUBLISHED.name() : UNLISTED,
                     v.productId(), v.sku(), v.slug()));
         };
     }

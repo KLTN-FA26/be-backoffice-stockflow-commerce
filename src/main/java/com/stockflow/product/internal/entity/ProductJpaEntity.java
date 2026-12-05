@@ -20,8 +20,8 @@ import java.util.UUID;
  * <p>Two kinds of column, on purpose:</p>
  * <ul>
  *   <li>the master data the {@code Product} aggregate owns, read and written here;</li>
- *   <li>{@code published_at}, {@code categoryId}, {@code categoryName}, {@code brandName}: read-only. Publication is the
- *       catalog's decision; the primary category lives in {@code product.product_categories} and is
+ *   <li>{@code categoryId}, {@code categoryName}, {@code brandName}: read-only. The primary category lives in
+ *       {@code product.product_categories} and is
  *       written by the repository adapter; the brand and category names are read for display. The
  *       {@code @Formula}s are scalar subqueries, so the paginated list reads them without a join
  *       fetch or an N+1.</li>
@@ -73,25 +73,8 @@ public class ProductJpaEntity extends BaseEntity {
     @Column(name = "status", nullable = false, length = 32)
     private ProductStatus status;
 
-    @Column(name = "rejection_reason", columnDefinition = "text")
-    private String rejectionReason;
-
-    @Column(name = "submitted_by")
-    private UUID submittedBy;
-
-    @Column(name = "submitted_at")
-    private Instant submittedAt;
-
-    @Column(name = "approved_by")
-    private UUID approvedBy;
-
-    @Column(name = "approved_at")
-    private Instant approvedAt;
-
-    @Column(name = "self_approved", nullable = false)
-    private boolean selfApproved;
-
-    @Column(name = "published_at", insertable = false, updatable = false)
+    /** Written by the aggregate since the lifecycle of 2026-12-04 (kltn-docs 01 §5.1): publishing is its move now. */
+    @Column(name = "published_at")
     private Instant publishedAt;
 
     @Column(name = "discontinued_at")
@@ -100,11 +83,11 @@ public class ProductJpaEntity extends BaseEntity {
     @Column(name = "discontinue_reason", length = 500)
     private String discontinueReason;
 
-    @Column(name = "suspended_at")
-    private Instant suspendedAt;
+    @Column(name = "unpublished_at")
+    private Instant unpublishedAt;
 
-    @Column(name = "suspend_reason", length = 500)
-    private String suspendReason;
+    @Column(name = "unpublish_reason", length = 500)
+    private String unpublishReason;
 
     protected ProductJpaEntity() {
     }
@@ -124,20 +107,14 @@ public class ProductJpaEntity extends BaseEntity {
         this.kind = kind;
     }
 
-    public void setWorkflow(ProductStatus status, UUID submittedBy, Instant submittedAt, UUID approvedBy,
-                            Instant approvedAt, boolean selfApproved, String rejectionReason, Instant discontinuedAt,
-                            String discontinueReason, Instant suspendedAt, String suspendReason) {
+    public void setWorkflow(ProductStatus status, Instant publishedAt, Instant discontinuedAt,
+                            String discontinueReason, Instant unpublishedAt, String unpublishReason) {
         this.status = status;
-        this.submittedBy = submittedBy;
-        this.submittedAt = submittedAt;
-        this.approvedBy = approvedBy;
-        this.approvedAt = approvedAt;
-        this.selfApproved = selfApproved;
-        this.rejectionReason = rejectionReason;
+        this.publishedAt = publishedAt;
         this.discontinuedAt = discontinuedAt;
         this.discontinueReason = discontinueReason;
-        this.suspendedAt = suspendedAt;
-        this.suspendReason = suspendReason;
+        this.unpublishedAt = unpublishedAt;
+        this.unpublishReason = unpublishReason;
     }
 
     public String getCode() { return code; }
@@ -151,15 +128,9 @@ public class ProductJpaEntity extends BaseEntity {
     public TaxClass getTaxClass() { return taxClass; }
     public ProductKind getKind() { return kind; }
     public ProductStatus getStatus() { return status; }
-    public String getRejectionReason() { return rejectionReason; }
-    public UUID getSubmittedBy() { return submittedBy; }
-    public Instant getSubmittedAt() { return submittedAt; }
-    public UUID getApprovedBy() { return approvedBy; }
-    public Instant getApprovedAt() { return approvedAt; }
-    public boolean isSelfApproved() { return selfApproved; }
     public Instant getPublishedAt() { return publishedAt; }
     public Instant getDiscontinuedAt() { return discontinuedAt; }
     public String getDiscontinueReason() { return discontinueReason; }
-    public Instant getSuspendedAt() { return suspendedAt; }
-    public String getSuspendReason() { return suspendReason; }
+    public Instant getUnpublishedAt() { return unpublishedAt; }
+    public String getUnpublishReason() { return unpublishReason; }
 }

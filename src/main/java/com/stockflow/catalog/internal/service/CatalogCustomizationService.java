@@ -24,7 +24,7 @@ import java.util.UUID;
 
 /**
  * What a customer may design on a published product (kltn-docs 13 BR-14, 12 BR-02; the storefront's P2): the active
- * customization template of each ACTIVE variant, with the print areas computed from its model. A product that is not
+ * customization template of each PUBLISHED variant, with the print areas computed from its model. A product that is not
  * published reads as absent, like its detail page; one that cannot be customized is refused, so the studio is never
  * opened on a product it cannot print on.
  *

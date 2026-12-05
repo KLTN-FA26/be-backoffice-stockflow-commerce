@@ -57,7 +57,7 @@ SELECT pg_temp.expect_true('PK7 ... and says so', (SELECT kind = 'CUSTOMIZABLE' 
 SELECT pg_temp.expect_ok('PK8 a print template hangs on any product''s variant: no kind to refuse it any more', $q$
     INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                                   created_at)
-    VALUES (md5('qa28:variant')::uuid, md5('qa28:product')::uuid, 'QA28-BLANK', 'QA', 'ACTIVE', TRUE, 'DEFAULT', 0, 0, NOW());
+    VALUES (md5('qa28:variant')::uuid, md5('qa28:product')::uuid, 'QA28-BLANK', 'QA', 'DRAFT', TRUE, 'DEFAULT', 0, 0, NOW());
     INSERT INTO product.customization_templates (id, variant_id, code, name, allowed_file_formats, max_file_size_mb)
     VALUES (md5('qa28:template')::uuid, md5('qa28:variant')::uuid, 'T28', 'x', ARRAY['image/png'], 10) $q$);
 

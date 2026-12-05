@@ -79,16 +79,14 @@ class CatalogSearchIntegrationTest {
             // Marked for the storefront (kltn-docs 13 BR-19): an unmarked variant is not shown with its product.
             // Named as its product, so its card's title is the product's name (CatalogProjectionService.variantTitle).
             jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,published_at,"
-                    + "published_by) values (?,?,?,?,'ACTIVE','',now(),'qa')", variant, id, sku, name);
+                    + "published_by) values (?,?,?,?,'PUBLISHED','',now(),'qa')", variant, id, sku, name);
             jdbc.update("""
                     insert into product.media(id,variant_id,url,is_published,published_at,published_by,created_by)
                     values (?,?,'https://example.test/search.jpg',true,now(),
                         md5('demo:user:approver')::uuid,md5('demo:user:editor')::uuid::text)
                     """, UUID.randomUUID(), variant);
             jdbc.update("""
-                    update product.products set status='PUBLISHED',submitted_by=md5('demo:user:editor')::uuid,
-                    submitted_at=now(),approved_by=md5('demo:user:approver')::uuid,approved_at=now(),
-                    published_at=now()
+                    update product.products set status='PUBLISHED',published_at=now()
                     where id=?
                     """, id);
         });
@@ -100,15 +98,27 @@ class CatalogSearchIntegrationTest {
         return marker.toUpperCase(Locale.ROOT) + "-" + n;
     }
 
-    /** Moves a product out of the published state straight in the source, as a discontinuation does. */
+    /**
+     * Moves a product out of the published state straight in the source, as a discontinuation or an unpublication
+     * does, and its PUBLISHED variants with it (kltn-docs 01 §5, chốt lại 2026-12-04): OBSOLETE when discontinued,
+     * else UNPUBLISHED for the product's cause - a PUBLISHED variant needs its product PUBLISHED at commit.
+     */
     private void setStatus(UUID id, String status) {
-        tx.executeWithoutResult(s -> jdbc.update(
-                "update product.products set status=?,"
-                        + " discontinued_at = case when ? = 'DISCONTINUED' then now() end,"
-                        + " discontinue_reason = case when ? = 'DISCONTINUED' then 'search test' end,"
-                        + " suspended_at = case when ? = 'INACTIVE' then now() end,"
-                        + " suspend_reason = case when ? = 'INACTIVE' then 'search test' end"
-                        + " where id=?", status, status, status, status, status, id));
+        tx.executeWithoutResult(s -> {
+            if ("DISCONTINUED".equals(status)) {
+                jdbc.update("update product.variants set status='OBSOLETE', obsoleted_at=now(), published_at=null,"
+                        + " published_by=null, unpublished_cause=null where product_id=? and status <> 'OBSOLETE'", id);
+            } else {
+                jdbc.update("update product.variants set status='UNPUBLISHED', unpublished_cause='PRODUCT',"
+                        + " published_at=null, published_by=null where product_id=? and status='PUBLISHED'", id);
+            }
+            jdbc.update("update product.products set status=?,"
+                    + " discontinued_at = case when ? = 'DISCONTINUED' then now() end,"
+                    + " discontinue_reason = case when ? = 'DISCONTINUED' then 'search test' end,"
+                    + " unpublished_at = case when ? = 'UNPUBLISHED' then now() end,"
+                    + " unpublish_reason = case when ? = 'UNPUBLISHED' then 'search test' end"
+                    + " where id=?", status, status, status, status, status, id);
+        });
     }
 
     @AfterEach
@@ -313,8 +323,8 @@ class CatalogSearchIntegrationTest {
             jdbc.update("insert into product.products(id,code,name,status) values (?,?,?,'DRAFT')",
                     draftId, "SRCH-" + draftId.toString().toUpperCase(Locale.ROOT), "Nháp " + other);
             jdbc.update("""
-                    insert into product.products(id,code,name,status,submitted_by,submitted_at,approved_by,approved_at)
-                    values (?,?,?,'APPROVED',md5('demo:user:editor')::uuid,now(),md5('demo:user:approver')::uuid,now())
+                    insert into product.products(id,code,name,status,unpublished_at,unpublish_reason)
+                    values (?,?,?,'UNPUBLISHED',now(),'search test')
                     """, approvedId, "SRCH-" + approvedId.toString().toUpperCase(Locale.ROOT), "Duyệt " + other);
         });
         assertThat(titles(asCustomer(LIST, "q", m))).containsExactly("Hiện " + m);
@@ -325,7 +335,7 @@ class CatalogSearchIntegrationTest {
 
     @Test
     void aProductLeavingPublicationDisappearsImmediatelyEvenBeforeTheProjectionCatchesUp() throws Exception {
-        for (String status : List.of("DRAFT", "INACTIVE", "DISCONTINUED", "APPROVED")) {
+        for (String status : List.of("DRAFT", "UNPUBLISHED", "DISCONTINUED")) {
             String m = marker();
             UUID id = publish("Rời " + m, null, sku(m, 1));
             assertThat(titles(asCustomer(LIST, "q", m))).as("published").hasSize(1);
@@ -365,7 +375,7 @@ class CatalogSearchIntegrationTest {
         List<UUID> ids = new ArrayList<>();
         for (int i = 1; i <= 8; i++) ids.add(publish("Mẫu " + m + " " + (char) ('a' + i), null, sku(m, i)));
         setStatus(ids.get(1), "DISCONTINUED"); // stale in the snapshot, gone in truth
-        setStatus(ids.get(4), "INACTIVE");
+        setStatus(ids.get(4), "UNPUBLISHED");
         // 6 visible, size 4: page 0 has 4, page 1 has 2 — the old listing would have produced short pages.
         var first = body(asCustomer(LIST, "q", m, "size", "4", "page", "0").andExpect(status().isOk()));
         assertThat(first.at("/data/items").size()).isEqualTo(4);
@@ -499,12 +509,12 @@ class CatalogSearchIntegrationTest {
         throw new AssertionError("no row for " + sku);
     }
 
-    /** A second ACTIVE variant, marked for the storefront, of a published product with one published image. */
+    /** A second PUBLISHED variant (kltn-docs 13 BR-19), of a published product with one published image. */
     private void addVariant(UUID product, String sku, String name, int position, String url, boolean primary, int sort) {
         UUID variant = UUID.randomUUID();
         tx.executeWithoutResult(s -> {
             jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,position,"
-                    + "published_at,published_by) values (?,?,?,?,'ACTIVE',?,?,now(),'qa')",
+                    + "published_at,published_by) values (?,?,?,?,'PUBLISHED',?,?,now(),'qa')",
                     variant, product, sku, name, "sig-" + sku, position);
             jdbc.update("""
                     insert into product.media(id,variant_id,url,is_published,published_at,published_by,created_by,is_primary,sort_order)

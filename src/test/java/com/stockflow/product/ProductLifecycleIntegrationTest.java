@@ -34,7 +34,6 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -44,15 +43,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * SCRUM-461 over HTTP, through the real filter chain, the permission aspect and the seeded role grants
- * (SALES_MANAGER, SYSTEM_ADMIN, SALES_STAFF, WAREHOUSE_STAFF, ACCOUNTANT), against Postgres: the brand a
- * submission needs, the version a PUT quotes, discontinuing with a reason (warnings, never a refusal; variants
- * OBSOLETE), suspending and resuming, the storefront's view of an INACTIVE product, deleting a draft, and the
- * history. Every refusal is asserted by its exact {@code errorCode} and, where the rule names one, its
- * {@code fieldErrors}.
+ * SCRUM-461 and the product lifecycle of kltn-docs 01 §5 (chốt lại 2026-12-04, vòng đời mới: DRAFT → PUBLISHED ⇄
+ * UNPUBLISHED → DISCONTINUED, no approval) over HTTP, through the real filter chain, the permission aspect and the
+ * seeded role grants (SALES_MANAGER, SYSTEM_ADMIN, SALES_STAFF, WAREHOUSE_STAFF), against Postgres: the brand
+ * publishing needs, the version a PUT quotes, unpublishing with a reason and publishing again (the variants follow),
+ * discontinuing with a reason (warnings, never a refusal; variants OBSOLETE), the storefront's view of an UNPUBLISHED
+ * product, deleting a draft, and the history. Every refusal is asserted by its exact {@code errorCode} and, where the
+ * rule names one, its {@code fieldErrors}.
  *
- * <p>People are real {@code identity.app_user} rows, because the history and the approval evidence are foreign
- * keys to them; only the token decoding is stubbed.</p>
+ * <p>People are real {@code identity.app_user} rows, because the history and the published images name them; only
+ * the token decoding is stubbed.</p>
  */
 @SecuredProductionReceiptTest
 class ProductLifecycleIntegrationTest {
@@ -66,19 +66,20 @@ class ProductLifecycleIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired ProductService products;
+    @Autowired com.stockflow.product.api.ProductPublication publication;
     @Autowired ProductionReceivables receivables;
     @Autowired ProductTaxonomyService taxonomy;
     @Autowired CatalogProjectionService projection;
 
     private UUID editorUser;
-    private UUID approverUser;
+    private UUID adminUser;
     private String suffix;
     private ProductFixtures.Taxonomy tax;
 
     @BeforeEach
     void setUp() {
         editorUser = tx.execute(s -> ReferenceRows.user(entityManager));
-        approverUser = tx.execute(s -> ReferenceRows.user(entityManager));
+        adminUser = tx.execute(s -> ReferenceRows.user(entityManager));
         suffix = UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         tax = ProductFixtures.taxonomy(taxonomy, suffix);
     }
@@ -92,14 +93,17 @@ class ProductLifecycleIntegrationTest {
         return "Bearer " + token;
     }
 
-    /** Product people: SALES_MANAGER has every product-products permission (create, update, approve, delete). */
+    /**
+     * Product people: SALES_MANAGER has every product-products permission (create, update, approve - publish, unpublish
+     * and discontinue - and delete); only it and SYSTEM_ADMIN write products (kltn-docs 01 §2, chốt lại 2026-12-04).
+     */
     private String editor() {
         return token(editorUser, "SALES_MANAGER");
     }
 
-    /** SYSTEM_ADMIN: approves, and alone suspends, resumes and discontinues (product-lifecycle:APPROVE). */
-    private String approver() {
-        return token(approverUser, "SYSTEM_ADMIN");
+    /** SYSTEM_ADMIN: the same product permissions as the Sales Manager. */
+    private String admin() {
+        return token(adminUser, "SYSTEM_ADMIN");
     }
 
     private ResultActions send(String method, String auth, String path, String body) throws Exception {
@@ -152,10 +156,10 @@ class ProductLifecycleIntegrationTest {
                         category == null ? "" : ",\"categoryId\":\"" + category + "\"");
     }
 
-    /** A product made through the module's own service, approved by someone else: APPROVED, variant ACTIVE. */
-    private ProductSummary approvedProduct() {
+    /** A product made through the module's own service and published, its default variant PUBLISHED with it. */
+    private ProductSummary publishedProduct() {
         String code = UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
-        return ProductFixtures.approved(products, tax, code, editorUser, approverUser);
+        return ProductFixtures.published(products, publication, jdbc, tx, tax, code, editorUser);
     }
 
     private ProductSummary draftProduct() {
@@ -180,66 +184,64 @@ class ProductLifecycleIntegrationTest {
         return "{\"reason\":\"%s\",\"version\":%d}".formatted(reason, version);
     }
 
-    // ------------------------------------------------------------------ brand on submission
+    private static String reason(String reason) {
+        return "{\"reason\":\"%s\"}".formatted(reason);
+    }
+
+    private String variantStatuses(UUID productId) {
+        return String.join(",", jdbc.queryForList("SELECT status || ':' || coalesce(unpublished_cause, '-') "
+                + "FROM product.variants WHERE product_id = ? ORDER BY position, sku", String.class, productId));
+    }
+
+    // ------------------------------------------------------------------ publishing needs a brand
 
     @Test
-    @DisplayName("a DRAFT is saved without a brand, but submitting it is 409 PRODUCT_BRAND_REQUIRED naming brandId")
-    void brandIsRequiredToSubmit() throws Exception {
+    @DisplayName("a DRAFT is saved without a brand, but publishing it is 409 PRODUCT_BRAND_REQUIRED naming brandId;"
+            + " with one it publishes at once, no approval (01 §5, BR-05)")
+    void brandIsRequiredToPublish() throws Exception {
         JsonNode created = data(send("POST", editor(), "/api/v1/products", createBody("BRD-" + suffix, null, tax.categoryId()))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.data.status").value("DRAFT")));
         UUID id = UUID.fromString(created.path("productId").asText());
+        String publish = "/api/v1/products/" + id + "/publication";
 
-        assertRefused(send("POST", editor(), "/api/v1/products/" + id + "/submission", null), 409, "PRODUCT_BRAND_REQUIRED");
-        send("POST", editor(), "/api/v1/products/" + id + "/submission", null)
+        assertRefused(send("POST", editor(), publish, null), 409, "PRODUCT_BRAND_REQUIRED");
+        send("POST", editor(), publish, null)
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("brandId"))
                 .andExpect(jsonPath("$.fieldErrors[0].code").value("PRODUCT_BRAND_REQUIRED"))
                 .andExpect(jsonPath("$.fieldErrors[0].message").isNotEmpty());
         assertThat(product(id).path("status").asText()).isEqualTo("DRAFT");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM product.product_change_log WHERE product_id = ? "
-                + "AND change_type = 'SUBMITTED'", Long.class, id)).isZero();
+                + "AND change_type = 'PUBLISHED'", Long.class, id)).isZero();
 
         String update = """
                 {"name":"Product","taxClass":"STANDARD","brandId":"%s","categoryId":"%s","version":%d}"""
                 .formatted(tax.brandId(), tax.categoryId(), created.path("version").asLong());
         send("PUT", editor(), "/api/v1/products/" + id, update).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.brandId").value(tax.brandId().toString()));
-        send("POST", editor(), "/api/v1/products/" + id + "/submission", null).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("PENDING_APPROVAL"))
-                .andExpect(jsonPath("$.data.submittedByName").value("test-" + editorUser))
-                .andExpect(jsonPath("$.data.canApprove").value(false));
+        // Sales Staff read products and write none (01 §2, chốt lại 2026-12-04).
+        assertRefused(send("POST", token(UUID.randomUUID(), "SALES_STAFF"), publish, null), 403, "FORBIDDEN");
+        send("POST", editor(), publish, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.variantsLeftUnpublished.length()").value(0));
 
-        // The detail names the people and the category; only someone other than the submitter may approve it, or
-        // a holder of product-lifecycle:APPROVE.
-        JsonNode pending = product(id);
-        assertThat(pending.path("categoryName").asText()).isEqualTo("Category " + suffix);
-        assertThat(pending.path("submittedByName").asText()).isEqualTo("test-" + editorUser);
-        assertThat(pending.path("approvedByName").isMissingNode()).isTrue();
-        assertThat(pending.path("canApprove").asBoolean()).isFalse();
-        send("GET", approver(), "/api/v1/products/" + id, null).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.canApprove").value(true));
-        // The list row carries the same, from one lookup per page.
-        send("GET", approver(), "/api/v1/products?q=BRD-" + suffix, null).andExpect(status().isOk())
+        JsonNode published = product(id);
+        assertThat(published.path("status").asText()).isEqualTo("PUBLISHED");
+        assertThat(published.path("publishedAt").asText()).isNotEmpty();
+        assertThat(published.path("categoryName").asText()).isEqualTo("Category " + suffix);
+        for (String gone : List.of("submittedBy", "submittedByName", "approvedBy", "approvedByName", "canApprove",
+                "rejectionReason", "suspendReason")) {
+            assertThat(published.has(gone)).as(gone + " is gone with the approval").isFalse();
+        }
+        assertThat(variantStatuses(id)).as("its DRAFT variant is published on its own").isEqualTo("DRAFT:-");
+        // The list row carries the same.
+        send("GET", admin(), "/api/v1/products?q=BRD-" + suffix, null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].productId").value(id.toString()))
-                .andExpect(jsonPath("$.data.items[0].categoryName").value("Category " + suffix))
-                .andExpect(jsonPath("$.data.items[0].submittedByName").value("test-" + editorUser))
-                .andExpect(jsonPath("$.data.items[0].canApprove").value(true));
-
-        send("POST", approver(), "/api/v1/products/" + id + "/approval", null).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.approvedByName").value("test-" + approverUser))
-                .andExpect(jsonPath("$.data.canApprove").value(false));
-    }
-
-    @Test
-    @DisplayName("the database holds the same rule: no row may wait for approval without a brand")
-    void databaseRefusesAPendingProductWithoutABrand() {
-        ProductSummary draft = draftProduct();
-        UUID brandless = Identifiers.newId();
-        assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO product.products (id, code, name, status, submitted_by, submitted_at, version, created_at)
-                VALUES (?, ?, 'x', 'PENDING_APPROVAL', ?, NOW(), 0, NOW())""",
-                brandless, "NB-" + suffix, editorUser)))
-                .hasMessageContaining("ck_products_brand_on_submit");
-        assertThat(draft.brandId()).isNotNull();
+                .andExpect(jsonPath("$.data.items[0].status").value("PUBLISHED"))
+                .andExpect(jsonPath("$.data.items[0].categoryName").value("Category " + suffix));
+        // The approval endpoints are gone.
+        for (String gone : List.of("submission", "approval", "rejection", "suspension", "resumption")) {
+            assertThat(send("POST", editor(), "/api/v1/products/" + id + "/" + gone, "{}").andReturn().getResponse()
+                    .getStatus()).as(gone).isIn(404, 405);
+        }
     }
 
     // ------------------------------------------------------------------ PUT with a version
@@ -264,13 +266,56 @@ class ProductLifecycleIntegrationTest {
         // The version the caller read is now stale.
         assertRefused(send("PUT", editor(), path, update.formatted(tax.brandId(), tax.categoryId(), draft.version())),
                 409, "OPTIMISTIC_LOCK");
-        // The current one passes the version check, and an approved product is then refused on its status.
-        ProductSummary approved = approvedProduct();
-        assertRefused(send("PUT", editor(), "/api/v1/products/" + approved.productId(),
-                update.formatted(tax.brandId(), tax.categoryId(), approved.version())),
+        // The current one passes the version check, and a published product is then refused on its status (BR-13).
+        ProductSummary published = publishedProduct();
+        assertRefused(send("PUT", editor(), "/api/v1/products/" + published.productId(),
+                update.formatted(tax.brandId(), tax.categoryId(), published.version())),
                 409, "INVALID_PRODUCT_STATUS_TRANSITION");
         assertRefused(send("PUT", editor(), "/api/v1/products/" + UUID.randomUUID(),
                 update.formatted(tax.brandId(), tax.categoryId(), 0)), 404, "PRODUCT_NOT_FOUND");
+    }
+
+    // ------------------------------------------------------------------ unpublish / publish again
+
+    @Test
+    @DisplayName("unpublish with a reason: UNPUBLISHED with when and why, its variants off with it (cause PRODUCT);"
+            + " publishing it again brings them back; each refusal by its code (01 §4.9)")
+    void unpublishAndPublishAgain() throws Exception {
+        ProductSummary published = publishedProduct();
+        UUID id = published.productId();
+        String unpublish = "/api/v1/products/" + id + "/unpublication";
+        String publish = "/api/v1/products/" + id + "/publication";
+
+        assertRefused(send("POST", token(UUID.randomUUID(), "SALES_STAFF"), unpublish, reason("recall")), 403, "FORBIDDEN");
+        assertRefused(send("POST", token(UUID.randomUUID(), "WAREHOUSE_STAFF"), unpublish, reason("recall")), 403,
+                "FORBIDDEN");
+        assertRefused(send("POST", editor(), unpublish, null), 400, "MALFORMED_REQUEST");
+        assertRefused(send("POST", editor(), unpublish, "{}"), 400, "VALIDATION_FAILED");
+        send("POST", editor(), unpublish, "{}").andExpect(jsonPath("$.fieldErrors[0].field").value("reason"));
+        assertRefused(send("POST", editor(), unpublish, reason("x".repeat(501))), 400, "VALIDATION_FAILED");
+        assertRefused(send("POST", editor(), "/api/v1/products/" + draftProduct().productId() + "/unpublication",
+                reason("recall")), 409, "INVALID_PRODUCT_STATUS_TRANSITION");
+        assertThat(product(id).path("status").asText()).as("nothing above changed anything").isEqualTo("PUBLISHED");
+
+        send("POST", editor(), unpublish, reason("Nha cung cap thu hoi")).andExpect(status().isOk());
+        JsonNode unpublished = product(id);
+        assertThat(unpublished.path("status").asText()).isEqualTo("UNPUBLISHED");
+        assertThat(unpublished.path("unpublishReason").asText()).isEqualTo("Nha cung cap thu hoi");
+        assertThat(unpublished.path("unpublishedAt").asText()).isNotEmpty();
+        assertThat(unpublished.path("publishedAt").asText()).as("when it last went up is kept").isNotEmpty();
+        assertThat(variantStatuses(id)).isEqualTo("UNPUBLISHED:PRODUCT");
+        assertRefused(send("POST", editor(), unpublish, reason("again")), 409, "INVALID_PRODUCT_STATUS_TRANSITION");
+
+        send("POST", admin(), publish, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.variantsLeftUnpublished.length()").value(0));
+        JsonNode again = product(id);
+        assertThat(again.path("status").asText()).isEqualTo("PUBLISHED");
+        assertThat(again.has("unpublishReason")).isFalse();
+        assertThat(again.has("unpublishedAt")).isFalse();
+        assertThat(variantStatuses(id)).as("its own image still published: back with the product")
+                .isEqualTo("PUBLISHED:-");
+        send("POST", editor(), publish, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.variantsLeftUnpublished.length()").value(0));
     }
 
     // ------------------------------------------------------------------ discontinue
@@ -278,24 +323,23 @@ class ProductLifecycleIntegrationTest {
     @Test
     @DisplayName("discontinue with an open production order line and an unshipped order: 200 with both warnings and the documents")
     void discontinueWarnsAndNeverRefuses() throws Exception {
-        ProductSummary approved = approvedProduct();
-        UUID id = approved.productId();
-        ProductionReceivables.Receivable production = openProductionOrder(approved);
+        ProductSummary published = publishedProduct();
+        UUID id = published.productId();
+        ProductionReceivables.Receivable production = openProductionOrder(published);
         // Orders name a customer's own SKU of the product (product.customer_skus since V20270105000100).
         String sku = production.first().sku();
         UUID order = orderWithLine(sku, "CONFIRMED");
         String orderNumber = jdbc.queryForObject("SELECT order_number FROM ordering.customer_order WHERE id = ?", String.class, order);
 
-        // Who may discontinue: product-lifecycle:APPROVE, the System Admin only (kltn-docs 01 §5.1). SALES_MANAGER
-        // approves and publishes but does not end a product's life; WAREHOUSE_STAFF and SALES_STAFF have neither.
+        // Who may discontinue: product-products:APPROVE, the Sales Manager and the System Admin (kltn-docs 01 §2, §5,
+        // chốt lại 2026-12-04; product-lifecycle is retired). WAREHOUSE_STAFF and SALES_STAFF may not.
         String path = "/api/v1/products/" + id + "/discontinuation";
-        String body = reasonAndVersion("Het dong san pham", approved.version());
-        assertRefused(send("POST", editor(), path, body), 403, "FORBIDDEN");
+        String body = reasonAndVersion("Het dong san pham", published.version());
         assertRefused(send("POST", token(UUID.randomUUID(), "WAREHOUSE_STAFF"), path, body), 403, "FORBIDDEN");
         assertRefused(send("POST", token(UUID.randomUUID(), "SALES_STAFF"), path, body), 403, "FORBIDDEN");
         mvc.perform(post(path).contentType(JSON).content(body)).andExpect(status().isUnauthorized());
 
-        send("POST", approver(), path, body)
+        send("POST", editor(), path, body)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("DISCONTINUED"))
                 .andExpect(jsonPath("$.data.productId").value(id.toString()))
@@ -316,7 +360,7 @@ class ProductLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.data.openReferences[?(@.kind == 'SALES_ORDER_LINE')].sku")
                         .value(org.hamcrest.Matchers.hasItem(sku)));
 
-        // Every variant, the default one included, is OBSOLETE (docs 01 §5.2), not BLOCKED; the documents are untouched.
+        // Every variant, the default one included, is OBSOLETE (docs 01 §5.2); the documents are untouched.
         assertThat(jdbc.queryForList("SELECT status FROM product.variants WHERE product_id = ?", String.class, id))
                 .containsOnly("OBSOLETE");
         // So is every customer's own SKU of the product - its own table now, retired with the product all the same,
@@ -336,100 +380,58 @@ class ProductLifecycleIntegrationTest {
     }
 
     @Test
-    @DisplayName("discontinue refusals: body, reason, version and status, each by its exact code and field")
+    @DisplayName("discontinue refusals: body, reason, version and status, each by its exact code and field; a draft"
+            + " may be discontinued")
     void discontinueRefusals() throws Exception {
-        ProductSummary approved = approvedProduct();
-        String path = "/api/v1/products/" + approved.productId() + "/discontinuation";
+        ProductSummary published = publishedProduct();
+        String path = "/api/v1/products/" + published.productId() + "/discontinuation";
 
-        // The old call without a body no longer works: the reason is required (docs 01 §5.2).
-        assertRefused(send("POST", approver(), path, null), 400, "MALFORMED_REQUEST");
-        assertRefused(send("POST", approver(), path, "{}"), 400, "VALIDATION_FAILED");
-        JsonNode both = body(send("POST", approver(), path, "{}"));
+        // The reason is required (docs 01 §5.2).
+        assertRefused(send("POST", admin(), path, null), 400, "MALFORMED_REQUEST");
+        assertRefused(send("POST", admin(), path, "{}"), 400, "VALIDATION_FAILED");
+        JsonNode both = body(send("POST", admin(), path, "{}"));
         assertThat(both.path("fieldErrors")).extracting(f -> f.path("field").asText()).containsExactlyInAnyOrder("reason", "version");
-        assertRefused(send("POST", approver(), path, "{\"reason\":\"  \",\"version\":%d}".formatted(approved.version())),
+        assertRefused(send("POST", admin(), path, "{\"reason\":\"  \",\"version\":%d}".formatted(published.version())),
                 400, "VALIDATION_FAILED");
-        send("POST", approver(), path, "{\"reason\":\"  \",\"version\":%d}".formatted(approved.version()))
+        send("POST", admin(), path, "{\"reason\":\"  \",\"version\":%d}".formatted(published.version()))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("reason"));
-        assertRefused(send("POST", approver(), path, reasonAndVersion("x".repeat(501), approved.version())), 400, "VALIDATION_FAILED");
-        assertRefused(send("POST", approver(), path, reasonAndVersion("end", approved.version() + 5)), 409, "OPTIMISTIC_LOCK");
-        assertRefused(send("POST", approver(), "/api/v1/products/" + UUID.randomUUID() + "/discontinuation",
+        assertRefused(send("POST", admin(), path, reasonAndVersion("x".repeat(501), published.version())), 400, "VALIDATION_FAILED");
+        assertRefused(send("POST", admin(), path, reasonAndVersion("end", published.version() + 5)), 409, "OPTIMISTIC_LOCK");
+        assertRefused(send("POST", admin(), "/api/v1/products/" + UUID.randomUUID() + "/discontinuation",
                 reasonAndVersion("end", 0)), 404, "PRODUCT_NOT_FOUND");
         // Nothing above changed anything.
-        assertThat(product(approved.productId()).path("status").asText()).isEqualTo("APPROVED");
+        assertThat(product(published.productId()).path("status").asText()).isEqualTo("PUBLISHED");
 
-        // A draft cannot be discontinued; a discontinued product cannot be discontinued again.
+        // A draft never published may be discontinued too (01 §4.9 step 3); a discontinued product cannot be
+        // discontinued again.
         ProductSummary draft = draftProduct();
-        assertRefused(send("POST", approver(), "/api/v1/products/" + draft.productId() + "/discontinuation",
-                reasonAndVersion("end", draft.version())), 409, "INVALID_PRODUCT_STATUS_TRANSITION");
-        send("POST", approver(), path, reasonAndVersion("end of line", approved.version()))
+        send("POST", admin(), "/api/v1/products/" + draft.productId() + "/discontinuation",
+                reasonAndVersion("abandoned", draft.version())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DISCONTINUED"));
+        assertThat(variantStatuses(draft.productId())).isEqualTo("OBSOLETE:-");
+        send("POST", admin(), path, reasonAndVersion("end of line", published.version()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.warnings.length()").value(0))
                 .andExpect(jsonPath("$.data.openReferences.length()").value(0));
-        assertRefused(send("POST", approver(), path, reasonAndVersion("again", versionOf(approved.productId()))),
+        assertRefused(send("POST", admin(), path, reasonAndVersion("again", versionOf(published.productId()))),
                 409, "INVALID_PRODUCT_STATUS_TRANSITION");
         // Two screens discontinue the same product: the second quotes the version the first read.
-        assertRefused(send("POST", approver(), path, reasonAndVersion("again", approved.version())), 409, "OPTIMISTIC_LOCK");
+        assertRefused(send("POST", admin(), path, reasonAndVersion("again", published.version())), 409, "OPTIMISTIC_LOCK");
     }
 
     @Test
-    @DisplayName("a suspended product can still be discontinued, and a discontinued one cannot be resumed")
-    void discontinueFromInactive() throws Exception {
-        ProductSummary approved = approvedProduct();
-        UUID id = approved.productId();
-        JsonNode suspended = data(send("POST", approver(), "/api/v1/products/" + id + "/suspension",
-                reasonAndVersion("recall", approved.version())).andExpect(status().isOk()));
+    @DisplayName("an unpublished product can still be discontinued, and a discontinued one cannot be published again")
+    void discontinueFromUnpublished() throws Exception {
+        ProductSummary published = publishedProduct();
+        UUID id = published.productId();
+        send("POST", editor(), "/api/v1/products/" + id + "/unpublication", reason("recall")).andExpect(status().isOk());
 
-        send("POST", approver(), "/api/v1/products/" + id + "/discontinuation",
-                reasonAndVersion("supplier gone", suspended.path("version").asLong()))
+        send("POST", editor(), "/api/v1/products/" + id + "/discontinuation",
+                reasonAndVersion("supplier gone", versionOf(id)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISCONTINUED"))
-                .andExpect(jsonPath("$.data.suspendReason").value("recall"));
-        assertRefused(send("POST", approver(), "/api/v1/products/" + id + "/resumption",
-                "{\"version\":%d}".formatted(versionOf(id))), 409, "INVALID_PRODUCT_STATUS_TRANSITION");
-    }
-
-    // ------------------------------------------------------------------ suspend / resume
-
-    @Test
-    @DisplayName("suspend then resume: INACTIVE with when and why, back to APPROVED; each refusal by its code")
-    void suspendAndResume() throws Exception {
-        ProductSummary approved = approvedProduct();
-        UUID id = approved.productId();
-        String suspension = "/api/v1/products/" + id + "/suspension";
-        String resumption = "/api/v1/products/" + id + "/resumption";
-
-        assertRefused(send("POST", token(UUID.randomUUID(), "SALES_STAFF"), suspension,
-                reasonAndVersion("recall", approved.version())), 403, "FORBIDDEN");
-        // product-lifecycle:APPROVE is the System Admin's alone (kltn-docs 01 §5.1): not the Sales Manager's.
-        assertRefused(send("POST", editor(), suspension, reasonAndVersion("recall", approved.version())), 403, "FORBIDDEN");
-        assertRefused(send("POST", editor(), resumption, "{\"version\":%d}".formatted(approved.version())), 403, "FORBIDDEN");
-        assertRefused(send("POST", approver(), suspension, "{\"version\":%d}".formatted(approved.version())), 400, "VALIDATION_FAILED");
-        send("POST", approver(), suspension, "{\"version\":%d}".formatted(approved.version()))
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("reason"));
-        assertRefused(send("POST", approver(), suspension, reasonAndVersion("recall", approved.version() + 1)), 409, "OPTIMISTIC_LOCK");
-        // Resuming a product that is not suspended.
-        assertRefused(send("POST", approver(), resumption, "{\"version\":%d}".formatted(approved.version())),
-                409, "INVALID_PRODUCT_STATUS_TRANSITION");
-
-        JsonNode suspended = data(send("POST", approver(), suspension, reasonAndVersion("Nha cung cap thu hoi", approved.version()))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("INACTIVE"))
-                .andExpect(jsonPath("$.data.suspendReason").value("Nha cung cap thu hoi"))
-                .andExpect(jsonPath("$.data.suspendedAt").isNotEmpty()));
-        long version = suspended.path("version").asLong();
-        assertThat(version).isGreaterThan(approved.version());
-        assertRefused(send("POST", approver(), suspension, reasonAndVersion("again", version)), 409, "INVALID_PRODUCT_STATUS_TRANSITION");
-        // The variants of a suspended product are not touched: only discontinuing makes them OBSOLETE.
-        assertThat(jdbc.queryForList("SELECT status FROM product.variants WHERE product_id = ?", String.class, id))
-                .containsOnly("ACTIVE");
-
-        assertRefused(send("POST", approver(), resumption, "{}"), 400, "VALIDATION_FAILED");
-        assertRefused(send("POST", approver(), resumption, "{\"version\":%d}".formatted(version - 1)), 409, "OPTIMISTIC_LOCK");
-        send("POST", approver(), resumption, "{\"version\":%d}".formatted(version))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"))
-                .andExpect(jsonPath("$.data.suspendedAt").doesNotExist())
-                .andExpect(jsonPath("$.data.suspendReason").doesNotExist());
-        // Draft and pending products cannot be suspended.
-        ProductSummary draft = draftProduct();
-        assertRefused(send("POST", approver(), "/api/v1/products/" + draft.productId() + "/suspension",
-                reasonAndVersion("recall", draft.version())), 409, "INVALID_PRODUCT_STATUS_TRANSITION");
+                .andExpect(jsonPath("$.data.unpublishReason").value("recall"));
+        assertThat(variantStatuses(id)).isEqualTo("OBSOLETE:-");
+        assertRefused(send("POST", editor(), "/api/v1/products/" + id + "/publication", null), 409,
+                "INVALID_PRODUCT_STATUS_TRANSITION");
     }
 
     /**
@@ -447,15 +449,14 @@ class ProductLifecycleIntegrationTest {
         String slug = tag.toLowerCase(Locale.ROOT) + "-" + suffix.toLowerCase(Locale.ROOT);
         tx.executeWithoutResult(s -> {
             jdbc.update("""
-                    INSERT INTO product.products (id, code, name, status, brand_id, submitted_by, submitted_at,
-                        approved_by, approved_at, published_at, version, created_at)
-                    VALUES (?, ?, 'Published', 'PUBLISHED', ?, ?, NOW(), ?, NOW(), NOW(), 0, NOW())""",
-                    id, sku, tax.brandId(), editorUser, approverUser);
+                    INSERT INTO product.products (id, code, name, status, brand_id, tax_class, published_at, version,
+                        created_at)
+                    VALUES (?, ?, 'Published', 'PUBLISHED', ?, 'STANDARD', NOW(), 0, NOW())""", id, sku, tax.brandId());
             jdbc.update("INSERT INTO product.product_categories (id, product_id, category_id, is_primary) VALUES (?, ?, ?, true)",
                     Identifiers.newId(), id, tax.categoryId());
-            // Marked for the storefront (kltn-docs 13 BR-19), as a published product's variant is.
+            // On the storefront (kltn-docs 13 BR-19): PUBLISHED, with a published image of its own.
             jdbc.update("INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, "
-                    + "published_at, published_by) VALUES (?, ?, ?, 'Published', 'ACTIVE', TRUE, 'DEFAULT', now(), 'qa')",
+                    + "published_at, published_by) VALUES (?, ?, ?, 'Published', 'PUBLISHED', TRUE, 'DEFAULT', now(), 'qa')",
                     variant, id, sku);
             jdbc.update("""
                     INSERT INTO product.media (id, variant_id, url, is_published, published_at, published_by, created_by)
@@ -488,7 +489,7 @@ class ProductLifecycleIntegrationTest {
         String shopper = token(UUID.randomUUID(), "SALES_STAFF");
         send("GET", shopper, "/api/v1/catalog/variants/" + product.slug(), null).andExpect(status().isOk());
 
-        send("POST", approver(), "/api/v1/products/" + product.id() + "/discontinuation",
+        send("POST", admin(), "/api/v1/products/" + product.id() + "/discontinuation",
                 reasonAndVersion("end of line", versionOf(product.id()))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("DISCONTINUED"));
 
@@ -499,14 +500,15 @@ class ProductLifecycleIntegrationTest {
                 .isEqualTo(Purchasability.PRODUCT_DISCONTINUED);
         awaitCatalogHides(product);
         // Terminal: it cannot come back through the catalog either.
-        assertRefused(send("POST", editor(), "/api/v1/products/" + product.id() + "/publication", null), 409, "PRODUCT_NOT_APPROVED");
+        assertRefused(send("POST", editor(), "/api/v1/products/" + product.id() + "/publication", null), 409,
+                "INVALID_PRODUCT_STATUS_TRANSITION");
     }
 
     @Test
-    @DisplayName("a suspended PUBLISHED product leaves the storefront and new purchases, its variants unmarked; resuming gives"
-            + " APPROVED, publishing it and marking its variant again shows it (13 BR-19, chốt lại 2026-12-04)")
-    void suspendedProductIsHiddenFromTheCatalog() throws Exception {
-        Published product = publishedProduct("SUSP");
+    @DisplayName("an unpublished product leaves the storefront and new purchases, its variant off with it; publishing it"
+            + " again brings both back (01 §4.9, 13 BR-19, chốt lại 2026-12-04)")
+    void unpublishedProductIsHiddenFromTheCatalog() throws Exception {
+        Published product = publishedProduct("UNPB");
         UUID id = product.id();
         String sku = product.sku();
         String slug = product.slug();
@@ -516,48 +518,30 @@ class ProductLifecycleIntegrationTest {
                 .andExpect(jsonPath("$.data.items[?(@.slug == '" + slug + "')]").isNotEmpty());
         assertThat(products.purchasability(Set.of(sku)).get(sku.toUpperCase())).isEqualTo(Purchasability.PURCHASABLE);
 
-        long version = versionOf(id);
-        send("POST", approver(), "/api/v1/products/" + id + "/suspension", reasonAndVersion("recall", version))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("INACTIVE"))
-                .andExpect(jsonPath("$.data.publishedAt").isNotEmpty());
+        send("POST", editor(), "/api/v1/products/" + id + "/unpublication", reason("recall")).andExpect(status().isOk());
+        assertThat(product(id).path("publishedAt").asText()).isNotEmpty();
 
         // At once: the detail page, the list and the checkout look at the product's own status.
         assertRefused(send("GET", shopper, "/api/v1/catalog/variants/" + slug, null), 404, "NOT_FOUND");
         send("GET", shopper, "/api/v1/catalog/variants?size=100", null)
                 .andExpect(jsonPath("$.data.items[?(@.slug == '" + slug + "')]").isEmpty());
-        assertThat(products.purchasability(Set.of(sku)).get(sku.toUpperCase())).isEqualTo(Purchasability.PRODUCT_INACTIVE);
+        assertThat(products.purchasability(Set.of(sku)).get(sku.toUpperCase()))
+                .isEqualTo(Purchasability.PRODUCT_NOT_PUBLISHED);
         // And the catalog's own rows follow, once it has been told (CatalogListingChanged).
         awaitCatalogHides(product);
         UUID variant = jdbc.queryForObject("SELECT id FROM product.variants WHERE product_id = ? AND is_default",
                 UUID.class, id);
-        assertThat(jdbc.queryForObject("SELECT published_at IS NULL FROM product.variants WHERE id = ?", Boolean.class,
-                variant)).as("off the storefront, its variant is unmarked").isTrue();
-
-        send("POST", approver(), "/api/v1/products/" + id + "/resumption", "{\"version\":%d}".formatted(versionOf(id)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
-        assertRefused(send("GET", shopper, "/api/v1/catalog/variants/" + slug, null), 404, "NOT_FOUND");
+        assertThat(variantStatuses(id)).as("off the storefront with its product").isEqualTo("UNPUBLISHED:PRODUCT");
         assertRefused(send("POST", editor(), "/api/v1/products/" + id + "/variants/" + variant + "/publication", null),
                 409, "PRODUCT_NOT_PUBLISHED");
 
-        send("POST", editor(), "/api/v1/products/" + id + "/publication", null).andExpect(status().isOk());
-        send("POST", editor(), "/api/v1/products/" + id + "/variants/" + variant + "/publication", null)
-                .andExpect(status().isOk());
+        send("POST", editor(), "/api/v1/products/" + id + "/publication", null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.variantsLeftUnpublished.length()").value(0));
         awaitCatalogShows(product);
         send("GET", shopper, "/api/v1/catalog/variants/" + slug, null).andExpect(status().isOk());
         assertThat(product(id).path("status").asText()).isEqualTo("PUBLISHED");
-    }
-
-    @Test
-    @DisplayName("a suspended product is neither published nor unpublished by the catalog: 409 PRODUCT_NOT_APPROVED / CONFLICT")
-    void aSuspendedProductCannotBePublished() throws Exception {
-        ProductSummary approved = approvedProduct();
-        UUID id = approved.productId();
-        send("POST", approver(), "/api/v1/products/" + id + "/suspension",
-                reasonAndVersion("recall", approved.version())).andExpect(status().isOk());
-
-        assertRefused(send("POST", editor(), "/api/v1/products/" + id + "/publication", null), 409, "PRODUCT_NOT_APPROVED");
-        assertRefused(send("POST", editor(), "/api/v1/products/" + id + "/unpublication", null), 409, "CONFLICT");
-        assertThat(product(id).path("status").asText()).isEqualTo("INACTIVE");
+        assertThat(variantStatuses(id)).isEqualTo("PUBLISHED:-");
+        assertThat(products.purchasability(Set.of(sku)).get(sku.toUpperCase())).isEqualTo(Purchasability.PURCHASABLE);
     }
 
     // ------------------------------------------------------------------ delete
@@ -572,7 +556,7 @@ class ProductLifecycleIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM inventory.inventory_items WHERE sku = ?", Long.class, sku)).isZero();
         String path = "/api/v1/products/" + id + "?version=" + draft.version();
 
-        // product-products:DELETE: SALES_MANAGER and SYSTEM_ADMIN have it; SALES_STAFF (create/update) and WAREHOUSE_STAFF do not.
+        // product-products:DELETE: SALES_MANAGER and SYSTEM_ADMIN have it; SALES_STAFF and WAREHOUSE_STAFF do not.
         assertRefused(send("DELETE", token(UUID.randomUUID(), "WAREHOUSE_STAFF"), path, null), 403, "FORBIDDEN");
         assertRefused(send("DELETE", token(UUID.randomUUID(), "SALES_STAFF"), path, null), 403, "FORBIDDEN");
         mvc.perform(delete(path)).andExpect(status().isUnauthorized());
@@ -583,7 +567,7 @@ class ProductLifecycleIntegrationTest {
                 404, "PRODUCT_NOT_FOUND");
         assertThat(product(id).path("status").asText()).isEqualTo("DRAFT");
 
-        send("DELETE", approver(), path, null).andExpect(status().isNoContent());
+        send("DELETE", admin(), path, null).andExpect(status().isNoContent());
 
         assertRefused(send("GET", editor(), "/api/v1/products/" + id, null), 404, "PRODUCT_NOT_FOUND");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM product.variants WHERE product_id = ?", Long.class, id)).isZero();
@@ -596,39 +580,28 @@ class ProductLifecycleIntegrationTest {
     }
 
     @Test
-    @DisplayName("a product that is not a draft is 409 PRODUCT_NOT_DELETABLE, whatever its status")
+    @DisplayName("a product that is not a draft is 409 PRODUCT_NOT_DELETABLE, whatever its status (01 BR-02)")
     void deleteRefusedWhenNotADraft() throws Exception {
-        ProductSummary approved = approvedProduct();
-        assertRefused(send("DELETE", editor(), "/api/v1/products/" + approved.productId() + "?version=" + approved.version(), null),
+        ProductSummary published = publishedProduct();
+        UUID id = published.productId();
+        assertRefused(send("DELETE", editor(), "/api/v1/products/" + id + "?version=" + published.version(), null),
                 409, "PRODUCT_NOT_DELETABLE");
 
-        long version = approved.version();
-        JsonNode suspended = data(send("POST", approver(), "/api/v1/products/" + approved.productId() + "/suspension",
-                reasonAndVersion("recall", version)).andExpect(status().isOk()));
-        assertRefused(send("DELETE", editor(), "/api/v1/products/" + approved.productId() + "?version=" + suspended.path("version").asLong(),
-                null), 409, "PRODUCT_NOT_DELETABLE");
-        send("POST", approver(), "/api/v1/products/" + approved.productId() + "/discontinuation",
-                reasonAndVersion("end", suspended.path("version").asLong())).andExpect(status().isOk());
-        assertRefused(send("DELETE", editor(), "/api/v1/products/" + approved.productId() + "?version=" + versionOf(approved.productId()),
-                null), 409, "PRODUCT_NOT_DELETABLE");
-
-        ProductSummary pending = draftProduct();
-        products.submit(pending.productId(), editorUser);
-        assertRefused(send("DELETE", editor(), "/api/v1/products/" + pending.productId() + "?version=" + versionOf(pending.productId()),
-                null), 409, "PRODUCT_NOT_DELETABLE");
+        send("POST", editor(), "/api/v1/products/" + id + "/unpublication", reason("recall")).andExpect(status().isOk());
+        assertRefused(send("DELETE", editor(), "/api/v1/products/" + id + "?version=" + versionOf(id), null),
+                409, "PRODUCT_NOT_DELETABLE");
+        send("POST", admin(), "/api/v1/products/" + id + "/discontinuation",
+                reasonAndVersion("end", versionOf(id))).andExpect(status().isOk());
+        assertRefused(send("DELETE", editor(), "/api/v1/products/" + id + "?version=" + versionOf(id), null),
+                409, "PRODUCT_NOT_DELETABLE");
         // Everything is still there: the refusal changed nothing.
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM product.variants WHERE sku = ?", Long.class, approved.code())).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM product.variants WHERE sku = ?", Long.class,
+                published.code())).isOne();
     }
 
     @Test
-    @DisplayName("a draft sent back by a rejection can be deleted; a draft a design already points at is 409 PRODUCT_IN_USE and kept whole")
-    void deleteRejectedAndInUseDrafts() throws Exception {
-        ProductSummary rejected = draftProduct();
-        products.submit(rejected.productId(), editorUser);
-        products.reject(rejected.productId(), approverUser, "Missing dimensions");
-        send("DELETE", editor(), "/api/v1/products/" + rejected.productId() + "?version=" + versionOf(rejected.productId()), null)
-                .andExpect(status().isNoContent());
-
+    @DisplayName("a draft a design already points at is 409 PRODUCT_IN_USE and kept whole")
+    void deleteInUseDraft() throws Exception {
         ProductSummary inUse = draftProduct();
         UUID design = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
@@ -649,13 +622,13 @@ class ProductLifecycleIntegrationTest {
     @Test
     @DisplayName("GET open-references lists what still refers to the SKUs; READ permission, 404 for an unknown product")
     void openReferencesEndpoint() throws Exception {
-        ProductSummary approved = approvedProduct();
-        String path = "/api/v1/products/" + approved.productId() + "/open-references";
+        ProductSummary published = publishedProduct();
+        String path = "/api/v1/products/" + published.productId() + "/open-references";
         send("GET", editor(), path, null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.references.length()").value(0))
                 .andExpect(jsonPath("$.data.truncated").value(false));
 
-        ProductionReceivables.Receivable production = openProductionOrder(approved);
+        ProductionReceivables.Receivable production = openProductionOrder(published);
         // Orders name the customer's own SKU of the product, which its open references are found through.
         String sku = production.first().sku();
         UUID order = orderWithLine(sku, "IN_PRODUCTION");
@@ -678,29 +651,35 @@ class ProductLifecycleIntegrationTest {
     // ------------------------------------------------------------------ history
 
     @Test
-    @DisplayName("GET versions: the status moves with from, to and reason, and the variant changes, newest first")
+    @DisplayName("GET versions: the status moves with from, to and reason, and the variants' moves, newest first")
     void versionsShowStatusMovesWithReasonAndVariants() throws Exception {
-        ProductSummary approved = approvedProduct();
-        UUID id = approved.productId();
-        JsonNode suspended = data(send("POST", approver(), "/api/v1/products/" + id + "/suspension",
-                reasonAndVersion("recall", approved.version())).andExpect(status().isOk()));
-        JsonNode resumed = data(send("POST", approver(), "/api/v1/products/" + id + "/resumption",
-                "{\"version\":%d}".formatted(suspended.path("version").asLong())).andExpect(status().isOk()));
-        send("POST", approver(), "/api/v1/products/" + id + "/discontinuation",
-                reasonAndVersion("end of line", resumed.path("version").asLong())).andExpect(status().isOk());
+        ProductSummary published = publishedProduct();
+        UUID id = published.productId();
+        send("POST", editor(), "/api/v1/products/" + id + "/unpublication", reason("recall")).andExpect(status().isOk());
+        send("POST", editor(), "/api/v1/products/" + id + "/publication", null).andExpect(status().isOk());
+        send("POST", admin(), "/api/v1/products/" + id + "/discontinuation",
+                reasonAndVersion("end of line", versionOf(id))).andExpect(status().isOk());
 
         JsonNode page = data(send("GET", token(UUID.randomUUID(), "SALES_STAFF"), "/api/v1/products/" + id + "/versions", null)
                 .andExpect(status().isOk()));
-        List<String> types = new java.util.ArrayList<>();
-        page.path("items").forEach(item -> types.add(item.path("changeType").asText()));
-        // Newest first: the discontinuation, then the variant it made OBSOLETE, then the earlier moves.
-        assertThat(types).containsExactly("DISCONTINUED", "VARIANT_STATUS", "RESUMED", "SUSPENDED", "APPROVED", "VARIANT_STATUS",
-                "SUBMITTED", "CREATED");
+        List<String> moves = new java.util.ArrayList<>();
+        page.path("items").forEach(item -> moves.add(item.path("changeType").asText() + ":"
+                + item.path("fromStatus").asText("-") + ">" + item.path("toStatus").asText("-")));
+        // Newest first. A product's move and its variants' are written in one transaction: unpublishing takes the
+        // variants off first, publishing puts the product up first, discontinuing retires the variants first.
+        assertThat(moves).containsExactly(
+                "DISCONTINUED:PUBLISHED>DISCONTINUED",
+                "VARIANT_STATUS:PUBLISHED>OBSOLETE",
+                "VARIANT_STATUS:UNPUBLISHED>PUBLISHED",
+                "PUBLISHED:UNPUBLISHED>PUBLISHED",
+                "UNPUBLISHED:PUBLISHED>UNPUBLISHED",
+                "VARIANT_STATUS:PUBLISHED>UNPUBLISHED",
+                "VARIANT_STATUS:DRAFT>PUBLISHED",
+                "PUBLISHED:DRAFT>PUBLISHED",
+                "CREATED:->DRAFT");
 
         JsonNode discontinued = page.path("items").get(0);
         assertThat(discontinued.path("subjectType").asText()).isEqualTo("PRODUCT");
-        assertThat(discontinued.path("fromStatus").asText()).isEqualTo("APPROVED");
-        assertThat(discontinued.path("toStatus").asText()).isEqualTo("DISCONTINUED");
         assertThat(discontinued.path("reason").asText()).isEqualTo("end of line");
         assertThat(discontinued.path("actorName").asText()).startsWith("test-");
         assertThat(discontinued.path("action").asText()).isEqualTo("TRANSITION");
@@ -710,26 +689,22 @@ class ProductLifecycleIntegrationTest {
         assertThat(variantMove.path("subjectType").asText()).isEqualTo("VARIANT");
         assertThat(variantMove.path("subjectId").asText()).isEqualTo(jdbc.queryForObject(
                 "SELECT id FROM product.variants WHERE product_id = ?", UUID.class, id).toString());
-        assertThat(variantMove.path("fromStatus").asText()).isEqualTo("ACTIVE");
-        assertThat(variantMove.path("toStatus").asText()).isEqualTo("OBSOLETE");
         assertThat(variantMove.path("reason").asText()).isEqualTo("end of line");
-        JsonNode suspension = page.path("items").get(3);
-        assertThat(suspension.path("changeType").asText()).isEqualTo("SUSPENDED");
-        assertThat(suspension.path("fromStatus").asText()).isEqualTo("APPROVED");
-        assertThat(suspension.path("toStatus").asText()).isEqualTo("INACTIVE");
-        assertThat(suspension.path("reason").asText()).isEqualTo("recall");
+        JsonNode unpublication = page.path("items").get(4);
+        assertThat(unpublication.path("reason").asText()).isEqualTo("recall");
+        assertThat(unpublication.path("action").asText()).isEqualTo("TRANSITION");
+        assertThat(page.path("items").get(5).path("reason").asText()).as("the variant went with the product's reason")
+                .isEqualTo("recall");
         // The product's creation is the oldest entry, by whoever created it (the system here: no user in a service call).
-        JsonNode created = page.path("items").get(7);
-        assertThat(created.path("toStatus").asText()).isEqualTo("DRAFT");
-        assertThat(created.path("actorName").asText()).isEqualTo("system");
+        assertThat(page.path("items").get(8).path("actorName").asText()).isEqualTo("system");
 
         assertRefused(send("GET", token(UUID.randomUUID(), "WAREHOUSE_STAFF"), "/api/v1/products/" + id + "/versions", null),
                 403, "FORBIDDEN");
         assertRefused(send("GET", editor(), "/api/v1/products/" + UUID.randomUUID() + "/versions", null), 404, "PRODUCT_NOT_FOUND");
         send("GET", editor(), "/api/v1/products/" + id + "/versions?size=3&page=1", null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items.length()").value(3))
-                .andExpect(jsonPath("$.data.totalElements").value(8))
-                .andExpect(jsonPath("$.data.items[0].changeType").value("SUSPENDED"));
+                .andExpect(jsonPath("$.data.totalElements").value(9))
+                .andExpect(jsonPath("$.data.items[0].changeType").value("PUBLISHED"));
     }
 
     // ------------------------------------------------------------------ permissions
@@ -743,5 +718,22 @@ class ProductLifecycleIntegrationTest {
                   JOIN identity.permission p ON p.id = rp.permission_id
                  WHERE p.code = 'product-products:DELETE' ORDER BY r.code""", String.class);
         assertThat(holders).containsExactly("SALES_MANAGER", "SYSTEM_ADMIN");
+    }
+
+    @Test
+    @DisplayName("only SALES_MANAGER and SYSTEM_ADMIN write products and variants; product-lifecycle is retired"
+            + " (01 §2, chốt lại 2026-12-04)")
+    void onlyTheManagerAndTheAdminWriteProducts() {
+        for (String permission : List.of("product-products:CREATE", "product-products:UPDATE", "product-products:APPROVE",
+                "product-variants:CREATE", "product-variants:UPDATE")) {
+            assertThat(jdbc.queryForList("""
+                    SELECT r.code FROM identity.role_permission rp
+                      JOIN identity.app_role r ON r.id = rp.role_id
+                      JOIN identity.permission p ON p.id = rp.permission_id
+                     WHERE p.code = ? ORDER BY r.code""", String.class, permission))
+                    .as(permission).containsExactly("SALES_MANAGER", "SYSTEM_ADMIN");
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM identity.permission WHERE code LIKE 'product-lifecycle:%'",
+                Long.class)).isZero();
     }
 }

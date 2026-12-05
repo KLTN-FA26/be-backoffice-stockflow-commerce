@@ -73,7 +73,7 @@ class StockSummaryLinesHttpIntegrationTest {
     void setUp() {
         mvc = new SecuredMvc(mockMvc, decoder);
         today = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
         sku = CustomerSkuRows.issueOn(jdbc, tx, com.stockflow.support.DemoData.CUSTOMER_ID, product, PER_CARTON).sku();
         otherWarehouse = Identifiers.newId();
         String prefix = "L" + UUID.randomUUID().toString().substring(0, 5).toUpperCase(Locale.ROOT);

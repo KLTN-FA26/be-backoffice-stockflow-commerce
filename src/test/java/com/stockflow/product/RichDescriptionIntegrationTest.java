@@ -127,21 +127,14 @@ class RichDescriptionIntegrationTest {
                 + "\" alt=\"Ly\"><img src=\"https://tracker.test/p.gif\">");
         assertThat(described.description()).isEqualTo("<p>Màu trắng</p><img src=\"" + image.url() + "\" alt=\"Ly\">");
 
-        products.submit(productId, editor);
-        actAs(approver);
-        products.approve(productId, approver); // approval puts the variants on sale
-        actAs(editor);
-
         // Not a page until the product is published.
         assertThatThrownBy(() -> publication.storefront(productId)).isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.NOT_FOUND));
-        tx.executeWithoutResult(s -> {
-            jdbc.update("update product.products set status = 'PUBLISHED', published_at = now() where id = ?",
-                    productId);
-            // The page shows the variants marked for the storefront (kltn-docs 13 BR-19).
-            jdbc.update("update product.variants set published_at = now(), published_by = 'qa' where id = ?",
-                    variantId);
-        });
+        publication.publish(productId);
+        // The page shows the published variants (kltn-docs 13 BR-19); this one is published directly, the image a
+        // variant's publication asks for being beside the point here.
+        tx.executeWithoutResult(s -> jdbc.update("update product.variants set status = 'PUBLISHED', "
+                + "published_at = now(), published_by = 'qa' where id = ?", variantId));
 
         StorefrontProduct page = publication.storefront(productId);
         assertThat(page.descriptionHtml()).isEqualTo("<p>Ly giấy <em>12oz</em></p>");
@@ -172,15 +165,15 @@ class RichDescriptionIntegrationTest {
     }
 
     @Test
-    @DisplayName("a product under review takes no description image and no variant description")
-    void pendingProductTakesNoChange() throws Exception {
+    @DisplayName("a discontinued product takes no description image and no variant description")
+    void discontinuedProductTakesNoChange() throws Exception {
         var category = taxonomy.createCategory("CAT-" + suffix, null,
                 new CategoryDetails("Ly", 0, null, null, null, true));
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null);
         UUID productId = products.create(new CreateProductCommand("RT-" + suffix, "Ly", brand.id(), category.id(),
                 null, null, TaxClass.STANDARD, List.of())).productId();
         UUID variantId = variants.list(productId, 0, 1).items().getFirst().id();
-        products.submit(productId, editor);
+        products.discontinue(productId, "End of line", products.findById(productId).orElseThrow().version());
 
         assertThatThrownBy(() -> descriptionImages.upload(productId, png(), editor))
                 .isInstanceOfSatisfying(BusinessException.class,

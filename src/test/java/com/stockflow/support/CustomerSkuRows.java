@@ -48,7 +48,7 @@ public final class CustomerSkuRows {
      */
     public static Issued issue(JdbcTemplate jdbc, TransactionTemplate tx, EntityManager em, UUID customerId,
                                int unitsPerCarton, String taxClass, boolean produced) {
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(em));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(em));
         tx.executeWithoutResult(s -> jdbc.update("UPDATE product.products SET tax_class = ? WHERE id = ?", taxClass,
                 product.productId()));
         Issued issued = issueOn(jdbc, tx, customerId, product, unitsPerCarton);
@@ -79,7 +79,7 @@ public final class CustomerSkuRows {
 
     /**
      * A SKU of {@code customerId} drawn on {@code product}'s default variant, the product made customizable: a test
-     * that changes the product's status (suspends it, discontinues it) sees the SKU follow.
+     * that changes the product's status (unpublishes it, discontinues it) sees the SKU follow.
      */
     public static Issued issueOn(JdbcTemplate jdbc, TransactionTemplate tx, UUID customerId,
                                  ReferenceRows.ProductRow product, int unitsPerCarton) {
@@ -93,7 +93,7 @@ public final class CustomerSkuRows {
      */
     public static Issued issueApproved(JdbcTemplate jdbc, TransactionTemplate tx, EntityManager em, UUID customerId,
                                        int unitsPerCarton) {
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(em));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(em));
         tx.executeWithoutResult(s -> jdbc.update("UPDATE product.products SET tax_class = 'EXEMPT' WHERE id = ?",
                 product.productId()));
         UUID confirmer = tx.execute(s -> ReferenceRows.user(em));

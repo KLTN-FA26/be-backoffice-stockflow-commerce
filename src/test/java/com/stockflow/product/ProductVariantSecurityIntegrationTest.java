@@ -187,11 +187,19 @@ class ProductVariantSecurityIntegrationTest {
         mvc.perform(post("/api/v1/customer-skus/{id}/blocking", UUID.randomUUID())).andExpect(status().isUnauthorized());
     }
 
+    /**
+     * kltn-docs 01 §5 (chốt lại 2026-12-04, vòng đời mới): a variant is published by whoever publishes products
+     * ({@code product-products:APPROVE}); {@code product-variants:UPDATE} alone does not, and the old activation
+     * endpoint is gone.
+     */
     @Test
-    void variantsUpdateWithoutApproveCannotActivate() throws Exception {
+    void variantsUpdateWithoutApproveCannotPublish() throws Exception {
         String editor = token("product-variants:UPDATE");
+        mvc.perform(post("/api/v1/products/{id}/variants/{vid}/publication", UUID.randomUUID(),
+                        UUID.randomUUID()).header("Authorization", editor))
+                .andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/products/{id}/variants/{vid}/activation", UUID.randomUUID(), UUID.randomUUID())
                         .header("Authorization", editor))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isNotFound());
     }
 }

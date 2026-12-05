@@ -26,6 +26,7 @@ import com.stockflow.product.internal.service.ProductVariantService.NewVariant;
 import com.stockflow.inventory.api.InventoryService;
 import com.stockflow.inventory.internal.service.InventoryItems;
 import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.ProductFixtures;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
 import jakarta.persistence.EntityManager;
@@ -76,13 +77,11 @@ class ProductPimIntegrationTest {
     @MockitoBean CurrentUserProvider users;
 
     UUID editor;
-    UUID approver;
     String suffix;
 
     @BeforeEach
     void people() {
         editor = tx.execute(s -> ReferenceRows.user(entityManager));
-        approver = tx.execute(s -> ReferenceRows.user(entityManager));
         suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
         actAs(editor);
     }
@@ -169,8 +168,9 @@ class ProductPimIntegrationTest {
     }
 
     @Test
-    @DisplayName("approval puts the drafted variants on sale; a later variant is activated on its own")
-    void approvalActivatesVariants() {
+    @DisplayName("publishing the product publishes no DRAFT variant; a variant is published on its own, with an image of"
+            + " its own, and its SKU is fixed from then on (01 §5, chốt lại 2026-12-04, vòng đời mới)")
+    void variantsArePublishedOneByOne() {
         var category = taxonomy.createCategory("CAT-" + suffix, null, new CategoryDetails("Ly", 0, null, null, null, true));
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null);
         var created = create(brand.id(), category.id());
@@ -178,20 +178,21 @@ class ProductPimIntegrationTest {
         assertThat(extra.sku()).isEqualTo("CUP-" + suffix + "-16");
         assertThat(extra.position()).isEqualTo(1);
 
-        products.submit(created.productId(), editor);
-        assertThatThrownBy(() -> variants.add(created.productId(), new NewVariant("X-" + suffix, "x", null, null)))
-                .isInstanceOfSatisfying(BusinessException.class,
-                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION));
-        products.approve(created.productId(), approver);
-
+        assertThat(publication.publish(created.productId())).as("a DRAFT variant is not one left unpublished").isEmpty();
         assertThat(variants.list(created.productId(), 0, 20).items())
-                .extracting(ProductVariantService.VariantView::status).containsOnly(VariantStatus.ACTIVE);
-        // Approval puts them on sale, not on the storefront: none is marked yet (kltn-docs 13 BR-19).
+                .extracting(ProductVariantService.VariantView::status).containsOnly(VariantStatus.DRAFT);
         assertThat(publication.read(created.productId()).skus()).isEmpty();
 
+        // A published product still takes a variant, as a draft.
         var late = variants.add(created.productId(), new NewVariant("CUP-" + suffix + "-8", "8oz", null, null));
         assertThat(late.status()).isEqualTo(VariantStatus.DRAFT);
-        assertThat(variants.activate(created.productId(), late.id()).status()).isEqualTo(VariantStatus.ACTIVE);
+        assertThatThrownBy(() -> publication.publishVariant(created.productId(), late.id()))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PRODUCT_GALLERY_REQUIRED));
+        ProductFixtures.publishedImageOf(jdbc, tx, late.id(), editor);
+        publication.publishVariant(created.productId(), late.id());
+        assertThat(variants.get(created.productId(), late.id()).status()).isEqualTo(VariantStatus.PUBLISHED);
+        assertThat(publication.read(created.productId()).skus()).hasSize(1);
         assertThatThrownBy(() -> variants.update(created.productId(), late.id(),
                 new NewVariant("CUP-" + suffix + "-8B", "8oz", null, null)))
                 .isInstanceOfSatisfying(BusinessException.class,
@@ -202,6 +203,7 @@ class ProductPimIntegrationTest {
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.INVALID_VARIANT_TRANSITION));
         assertThat(variants.obsolete(created.productId(), late.id()).obsoletedAt()).isNotNull();
+        publication.unpublish(created.productId(), "QA");
     }
 
     @Test
@@ -221,15 +223,8 @@ class ProductPimIntegrationTest {
         assertThat(media.upload(productId, variantId, png(), editor, "upload-" + suffix).id()).isEqualTo(second.id());
         assertThat(media.list(productId, variantId)).hasSize(2);
 
-        // Not before the product is approved.
-        actAs(approver);
-        assertThatThrownBy(() -> media.publish(productId, variantId, List.of(image.id()), approver))
-                .isInstanceOfSatisfying(BusinessException.class,
-                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PRODUCT_NOT_APPROVED));
-        products.submit(productId, editor);
-        products.approve(productId, approver);
-        // No second person any more: the uploader publishes their own image.
-        actAs(editor);
+        // No approval and no second person any more: the uploader publishes their own image, on a draft too (kltn-docs
+        // 01 §5, chốt lại 2026-12-04, vòng đời mới).
         var published = media.publish(productId, variantId, List.of(image.id()), editor);
         assertThat(published).singleElement().satisfies(m -> {
             assertThat(m.published()).isTrue();
@@ -238,13 +233,10 @@ class ProductPimIntegrationTest {
         // The product itself is not published yet: the storefront sees nothing of it.
         assertThatThrownBy(() -> publication.publishedImages(productId)).isInstanceOf(BusinessException.class);
 
-        // Publication itself is the catalog's (CatalogManagementController); here only its effect matters.
-        tx.executeWithoutResult(s -> jdbc.update(
-                "update product.products set status = 'PUBLISHED', published_at = now() where id = ?", productId));
-        // Its image is still unseen: the variant is not marked for the storefront (kltn-docs 13 BR-19).
+        publication.publish(productId);
+        // Its image is still unseen: the variant is not published (kltn-docs 13 BR-19).
         assertThat(publication.publishedImages(productId)).isEmpty();
-        tx.executeWithoutResult(s -> jdbc.update(
-                "update product.variants set published_at = now(), published_by = 'qa' where id = ?", variantId));
+        publication.publishVariant(productId, variantId);
         assertThat(publication.publishedImages(productId)).singleElement()
                 .satisfies(i -> assertThat(i.url()).startsWith("https://cdn.example.test/"));
         var gallery = media.publicGallery(productId, null);

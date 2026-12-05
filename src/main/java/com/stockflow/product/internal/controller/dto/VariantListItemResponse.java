@@ -13,7 +13,7 @@ public record VariantListItemResponse(
         UUID variantId,
         @Schema(example = "LY-GIAY-DEMO-12OZ") String sku,
         String name,
-        @Schema(description = "DRAFT, ACTIVE, BLOCKED or OBSOLETE") String status,
+        @Schema(description = "DRAFT, PUBLISHED, UNPUBLISHED or OBSOLETE") String status,
         boolean defaultVariant,
         Instant createdAt,
         Instant lastModifiedAt,
