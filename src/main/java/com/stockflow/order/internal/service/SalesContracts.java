@@ -900,6 +900,26 @@ public interface SalesContracts {
     DownloadLink signedFile(UUID orderId);
 
     /**
+     * Where a signed contract's files are, for the copy made to be read ({@link ContractSigning#signedCopy}): the
+     * revision signed, the PDF it was sent as and the signed file.
+     */
+    record SignedDocument(UUID contractId, int revision, String contractNumber, String sentDocumentKey,
+                          String signedFileKey, String signedFileName) { }
+
+    /**
+     * The live contract's signed document, read as {@link #signedFile} reads it: under the caller's data scope.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code SALES_CONTRACT_STATUS_INVALID} when it is not signed
+     */
+    SignedDocument signedDocument(UUID orderId);
+
+    /**
+     * The signed document of one of the customer's own orders' contract, or empty while it is not signed. Someone
+     * else's order, or no sent contract, is 404 as {@link #customerDocument}.
+     */
+    java.util.Optional<SignedDocument> customerSignedDocument(UUID customerId, UUID orderId);
+
+    /**
      * One of the customer's own orders' contract, once sent: a draft is Sales' work in progress. Someone else's order,
      * or no sent contract, is 404 either way.
      */

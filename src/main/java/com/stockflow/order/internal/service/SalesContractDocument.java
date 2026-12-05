@@ -70,6 +70,11 @@ import java.util.StringJoiner;
 @Component
 class SalesContractDocument {
 
+    /** The index of the seller's signature block, from the left, as the stamps of a signed copy name it. */
+    static final int SELLER_BLOCK = 0;
+    /** The index of the buyer's signature block. */
+    static final int BUYER_BLOCK = 1;
+
     /**
      * @param contract the contract's view; its parties are the ones written down when it was drawn up
      * @param order    its order: lines, fees, delivery address
@@ -196,7 +201,11 @@ class SalesContractDocument {
         clauses.point("validity.copies");
         clauses.point("validity.electronic");
 
-        blocks.add(new Signatures(null, List.of(sellerBlock(t, c), buyerBlock(t, c))));
+        // Marked (invisibly) so the copy of a signed contract can carry each party's stamp in its room
+        // (ContractStamps): the seller's block is SELLER_BLOCK, the buyer's BUYER_BLOCK. A stamp takes away the plain
+        // "(Ký, ghi rõ họ tên, đóng dấu)"; a caption naming the seller signer's authorization stays.
+        blocks.add(new Signatures(null, List.of(sellerBlock(t, c), buyerBlock(t, c)))
+                .markedForStamps(t.getString("document.sign.sealed")));
 
         Layout layout = Layout.official(t.getString("document.number") + " " + c.contractNumber(), null,
                 t.getString("document.page"), watermark(t, facts));

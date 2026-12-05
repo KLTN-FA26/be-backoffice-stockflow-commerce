@@ -3,6 +3,7 @@ package com.stockflow.order.internal.controller;
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.i18n.Messages;
 import com.stockflow.common.ratelimit.RateLimit;
 import com.stockflow.order.internal.service.ContractSigning;
 import io.swagger.v3.oas.annotations.Operation;
@@ -30,13 +31,19 @@ import org.springframework.web.multipart.MultipartFile;
 @Tag(name = "Orders")
 class ContractVerificationController {
 
-    /** Whether the file sent is the signed contract. */
-    record Match(boolean matches) { }
+    /**
+     * Whether the file sent is the signed contract; when it is, which file it is ({@code ORIGINAL} the signed file,
+     * {@code VIEW_COPY} the copy to read with the "ĐÃ KÝ" stamps) and a sentence saying so in the caller's language.
+     * {@code file} and {@code note} are null when it does not match.
+     */
+    record Match(boolean matches, ContractSigning.SignedFile file, String note) { }
 
     private final ContractSigning signing;
+    private final Messages messages;
 
-    ContractVerificationController(ContractSigning signing) {
+    ContractVerificationController(ContractSigning signing, Messages messages) {
         this.signing = signing;
+        this.messages = messages;
     }
 
     @GetMapping("/{code}")
@@ -49,12 +56,27 @@ class ContractVerificationController {
     }
 
     @PostMapping(path = "/{code}/check", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @Operation(summary = "Whether the file sent is, byte for byte, the signed contract behind the code (its SHA-256 equals "
-            + "the signed file's). 404 for any code that is not one")
+    @Operation(summary = "Whether the file sent is, byte for byte, the signed contract behind the code: its SHA-256 "
+            + "equals the signed file's (file ORIGINAL, the legal original) or that of the copy to read with the \"ĐÃ KÝ\" "
+            + "stamps (file VIEW_COPY), which ends with the same certificate page. 404 for any code that is not one")
     @RateLimit(limit = 10, perSeconds = 60, key = RateLimit.Key.IP, bucket = "contract-verification-check")
     public ApiResponse<Match> check(@PathVariable String code, @RequestPart("file") MultipartFile file) {
-        return ApiResponse.ok(new Match(signing.matches(code, SignedFileUploads.read(file))
-                .orElseThrow(ContractVerificationController::unknown)));
+        ContractSigning.FileCheck checked = signing.check(code, SignedFileUploads.read(file))
+                .orElseThrow(ContractVerificationController::unknown);
+        return ApiResponse.ok(new Match(checked.matches(), checked.file(), note(checked.file())));
+    }
+
+    private String note(ContractSigning.SignedFile file) {
+        if (file == null) {
+            return null;
+        }
+        return switch (file) {
+            case ORIGINAL -> messages.get("contract.verification.original",
+                    "This is the signed file itself: the legal original of the contract.");
+            case VIEW_COPY -> messages.get("contract.verification.viewCopy",
+                    "This is the copy of the signed contract made to be read and printed, with the \"SIGNED\" "
+                            + "stamps; the legal original is the digitally signed file.");
+        };
     }
 
     private static BusinessException unknown() {

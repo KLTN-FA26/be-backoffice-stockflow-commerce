@@ -1,5 +1,6 @@
 package com.stockflow.order.internal.service;
 
+import com.stockflow.common.document.DocumentParts;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
@@ -75,12 +76,14 @@ class ContractSigningService implements ContractSigning {
     private final TransactionTemplate tx;
     private final Clock clock;
     private final OrderEventPublisher events;
+    private final ContractStamps stamps;
 
     ContractSigningService(SalesContracts contracts, ContractSignatures signatures, ContractEvidence evidence,
                            ContractSignOtps otps, ContractSigner signer, PadesSigner pades,
                            CertificatePage certificatePage, ContractSigningProperties properties,
                            CustomerService customers, IdentityService identity, FileTransfers files,
-                           TransactionTemplate tx, Clock clock, OrderEventPublisher events) {
+                           TransactionTemplate tx, Clock clock, OrderEventPublisher events, ContractStamps stamps) {
+        this.stamps = stamps;
         this.contracts = contracts;
         this.signatures = signatures;
         this.evidence = evidence;
@@ -323,6 +326,88 @@ class ContractSigningService implements ContractSigning {
     }
 
     @Override
+    public DownloadLink signedCopy(UUID orderId) {
+        return copyLink(contracts.signedDocument(orderId));
+    }
+
+    @Override
+    public DownloadLink customerSignedCopy(UUID customerId, UUID orderId) {
+        return contracts.customerSignedDocument(customerId, orderId).map(this::copyLink)
+                .orElseGet(() -> contracts.customerDocument(customerId, orderId, false));
+    }
+
+    private DownloadLink copyLink(SalesContracts.SignedDocument document) {
+        return signedCopyKey(document)
+                .map(key -> files.downloadLink(key, DocumentParts.bundle().getString("contract.file.signedCopy")
+                        .formatted(document.contractNumber())))
+                .orElseGet(() -> files.downloadLink(document.signedFileKey(), document.signedFileName()));
+    }
+
+    /**
+     * The key of the stamped copy of a signed revision: the one kept, else made now and kept with its SHA-256 (which the
+     * public file check accepts) - as the PDF to sign outside is, a second request racing this one finding the first
+     * one's. Empty when no party gets a stamp, or the copy cannot be made: the signed file is then shown, so a reader is
+     * never refused a contract over its copy. A paper with no marked signature rooms (sent before they were marked)
+     * never gets one, and that is kept too, so later views do not read both files and parse the PDF again.
+     */
+    private Optional<String> signedCopyKey(SalesContracts.SignedDocument document) {
+        Optional<ContractSignatures.SignedCopy> kept = signatures.signedCopy(document.contractId(), document.revision());
+        if (kept.isPresent()) {
+            return Optional.ofNullable(kept.get().fileKey());
+        }
+        Map<Party, ContractSignatures.Signature> by = new java.util.EnumMap<>(Party.class);
+        signatures.of(document.contractId(), document.revision()).forEach(row -> by.put(row.party(), row));
+        ContractSignatures.Signature customer = by.get(Party.CUSTOMER);
+        ContractSignatures.Signature company = by.get(Party.COMPANY);
+        if (customer == null || company == null || !ContractStamps.applies(customer, company)
+                || company.certificatePageKey() == null || document.sentDocumentKey() == null) {
+            return Optional.empty();
+        }
+        try {
+            byte[] sent = evidence.read(document.sentDocumentKey());
+            if (!ContractEvidence.sha256Hex(sent).equals(customer.documentSha256())) {
+                // Never stamp a paper other than the one the customer signed; the signed file is shown instead.
+                log.error("The stored PDF of contract {} is not the one the customer signed: no stamped copy",
+                        document.contractNumber());
+                return Optional.empty();
+            }
+            Optional<byte[]> copy = stamps.copy(sent, evidence.read(company.certificatePageKey()), customer, company);
+            if (copy.isEmpty()) {
+                // The paper has no marked signature rooms: it never will, so the answer is kept.
+                return tx.execute(status -> keep(document, new ContractSignatures.SignedCopy(null, null)));
+            }
+            try (PreparedFiles prepared = files.prepare(FileCategory.DOCUMENT, List.of(pdf(DocumentParts.bundle()
+                    .getString("contract.file.signedCopy").formatted(document.contractNumber()), copy.get())))) {
+                String key = prepared.single().file().key();
+                String sha = ContractEvidence.sha256Hex(copy.get());
+                return tx.execute(status -> {
+                    Optional<String> made = keep(document, new ContractSignatures.SignedCopy(key, sha));
+                    if (key.equals(made.orElse(null))) {
+                        prepared.adopt();
+                    }
+                    return made;
+                });
+            }
+        } catch (RuntimeException failed) {
+            log.warn("No stamped copy of contract {} (revision {}); the signed file is shown", document.contractNumber(),
+                    document.revision(), failed);
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Keeps {@code copy}; when another request kept its answer first, theirs stands. Returns the kept copy's key.
+     */
+    private Optional<String> keep(SalesContracts.SignedDocument document, ContractSignatures.SignedCopy copy) {
+        if (signatures.recordSignedCopy(document.contractId(), document.revision(), copy)) {
+            return Optional.ofNullable(copy.fileKey());
+        }
+        // This one's file, if any, is then deleted unadopted.
+        return signatures.signedCopy(document.contractId(), document.revision())
+                .map(ContractSignatures.SignedCopy::fileKey);
+    }
+
+    @Override
     public Optional<Verification> verification(String code) {
         String normalized = VerificationCodes.normalize(code);
         if (normalized == null) {
@@ -334,13 +419,22 @@ class ContractSigningService implements ContractSigning {
     }
 
     @Override
-    public Optional<Boolean> matches(String code, byte[] file) {
+    public Optional<FileCheck> check(String code, byte[] file) {
         String normalized = VerificationCodes.normalize(code);
         if (normalized == null) {
             return Optional.empty();
         }
         String sha = ContractEvidence.sha256Hex(file);
-        return signatures.findByCode(normalized).map(v -> v.documentSha256().equals(sha));
+        return signatures.findByCode(normalized).map(v -> {
+            if (v.documentSha256().equals(sha)) {
+                return new FileCheck(true, SignedFile.ORIGINAL);
+            }
+            // The copy to read carries the same certificate page, whose QR code sends its reader here to check it.
+            if (sha.equals(v.copySha256())) {
+                return new FileCheck(true, SignedFile.VIEW_COPY);
+            }
+            return new FileCheck(false, null);
+        });
     }
 
     // ---- helpers ---------------------------------------------------------------------------------------------------

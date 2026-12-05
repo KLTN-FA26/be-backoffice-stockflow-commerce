@@ -1158,6 +1158,30 @@ class SalesContractService implements SalesContracts {
 
     @Override
     @Transactional(readOnly = true)
+    public SignedDocument signedDocument(UUID orderId) {
+        SalesContract contract = live(readInScope(orderId));
+        if (contract.signedFileKey() == null) {
+            throw new BusinessException(ErrorCode.SALES_CONTRACT_STATUS_INVALID, "Contract %s is not signed"
+                    .formatted(contract.contractNumber()))
+                    .localized("refusal.contract.notSignedYet", contract.contractNumber());
+        }
+        return signedDocument(contract);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<SignedDocument> customerSignedDocument(UUID customerId, UUID orderId) {
+        SalesContract contract = sentContract(customersOrder(customerId, orderId));
+        return contract.signedFileKey() == null ? Optional.empty() : Optional.of(signedDocument(contract));
+    }
+
+    private static SignedDocument signedDocument(SalesContract contract) {
+        return new SignedDocument(contract.id(), contract.revision(), contract.contractNumber(),
+                contract.sentDocumentKey(), contract.signedFileKey(), contract.signedFileName());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public ContractView customerContract(UUID customerId, UUID orderId) {
         Order order = customersOrder(customerId, orderId);
         SalesContract contract = portalContract(order);

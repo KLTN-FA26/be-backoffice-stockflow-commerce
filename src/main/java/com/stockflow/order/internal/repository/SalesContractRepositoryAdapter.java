@@ -154,6 +154,9 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
                 + "WHERE file_key IN (:keys)", in, String.class));
         kept.addAll(named.queryForList("SELECT certificate_page_key FROM ordering.sales_contract_signature "
                 + "WHERE certificate_page_key IN (:keys)", in, String.class));
+        // The stamped copy of a signed contract made to be read: not evidence, but named by its row as long as it lives.
+        kept.addAll(named.queryForList("SELECT file_key FROM ordering.sales_contract_signed_copy "
+                + "WHERE file_key IN (:keys)", in, String.class));
         // What each earlier revision was sent as: the contract row names only its current revision's PDF, and an
         // earlier one stays the record of what the customer was sent before asking for changes.
         kept.addAll(named.queryForList("SELECT sent_document_key FROM ordering.sales_contract_revision "
