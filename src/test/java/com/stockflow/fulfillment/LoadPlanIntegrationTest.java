@@ -510,12 +510,21 @@ class LoadPlanIntegrationTest {
                         "loading-sheet-" + plan.path("code").asText() + "-vehicle1.pdf")))
                 .andReturn().getResponse().getContentAsByteArray());
         assertThat(confirmedSheet).contains("PHIẾU XẾP HÀNG", plan.path("code").asText(), (String) load.get("code"),
-                "TRUCK-5T", "TỔNG KẾT: 2 kiện", "Lấp đầy thể tích", "Lấp đầy khối lượng", "Trang 1/",
-                orderA.orderNumber());
+                "Số thùng", "Khối lượng", "Thể tích", "HÀNG TRÊN XE", "2 thùng", "Trang 1/", orderA.orderNumber());
         assertThat(confirmedLayout.path("boxes")).hasSize(2);
-        // A label longer than its column is broken over two lines of the cell, so it is looked for without the break.
+        // Each carton once in the list, by its LPN and the short form of its label code after the order number
+        // ("· C1"); a code longer than its column is broken over two lines of the cell, so it is looked for without
+        // the break.
         String unbroken = confirmedSheet.replace(" ", "");
-        confirmedLayout.path("boxes").forEach(box -> assertThat(unbroken).contains(box.path("label").asText()));
+        confirmedLayout.path("boxes").forEach(box -> {
+            String label = box.path("label").asText();
+            assertThat(unbroken).contains("·" + label.substring(label.lastIndexOf('-') + 1));
+        });
+        plan.path("packages").forEach(parcel -> {
+            if (parcel.path("vehicleSeq").asInt() == 1 && !parcel.path("lpn").isNull()) {
+                assertThat(unbroken).contains(parcel.path("lpn").asText());
+            }
+        });
         dispatch(get(PLANS + "/" + id + "/vehicles/2/loading-sheet.pdf")).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_VEHICLE_NOT_FOUND"));
 
