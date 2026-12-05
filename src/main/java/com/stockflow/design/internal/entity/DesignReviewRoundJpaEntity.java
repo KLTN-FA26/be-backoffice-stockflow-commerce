@@ -41,6 +41,15 @@ public class DesignReviewRoundJpaEntity extends BaseEntity {
         closedAt = at;
     }
 
+    /**
+     * A design of the round was decided at {@code at}, whether or not others still wait: the round's own columns may
+     * not have changed, so auditing would not stamp it and the list - changed last first - would not move it up
+     * (SORT-COL-0303). Never moves the stamp back.
+     */
+    public void decisionMadeAt(Instant at) {
+        touch(at);
+    }
+
     public UUID getProjectId() { return projectId; }
     public UUID getSubmittedBy() { return submittedBy; }
     public Instant getSubmittedAt() { return submittedAt; }
