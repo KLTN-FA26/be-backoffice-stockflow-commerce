@@ -145,6 +145,22 @@ public interface QuoteSearch {
     java.util.Optional<UUID> quoteConvertedInto(UUID orderId);
 
     /**
+     * Owner decision 2026-12-06: what the order's own quote - the standard quote converted into it, never a supplement -
+     * says about where the order ships from and who drew it up, in one statement.
+     *
+     * @param originWarehouseId the warehouse its freight was priced from (VC-9); null on a quote sent before VC-9
+     * @param salesOwnerId      the customer's Sales owner when it was drawn up (14 BR-26); null when it had none
+     * @param draftedBy         who drew it up: the user of its first history row (into DRAFT); null if unrecorded
+     * @param sentBy            who sent it last
+     */
+    record QuoteOfOrder(UUID quoteId, String quoteNumber, UUID originWarehouseId, UUID salesOwnerId, UUID draftedBy,
+                        UUID sentBy) {
+    }
+
+    /** {@link QuoteOfOrder} of the quote the order was converted from; empty for an order no quote became. */
+    java.util.Optional<QuoteOfOrder> quoteOfOrder(UUID orderId);
+
+    /**
      * CT2: the deliveries planned by the quote an order was converted from (QF); empty for an order no quote became and
      * for a quote without the plan. The plan as the quote holds it - accepted, so as last sent.
      */

@@ -59,9 +59,13 @@ class ShippingWarehouseController {
     private final OrderWarehouseVisibility visibility;
     /** 17 BR-32: the choice, recorded as done on the owner's behalf when someone else makes it. */
     private final com.stockflow.order.internal.service.OrderOperations operations;
+    /** Owner decision 2026-12-06: the warehouse the order's quote priced its freight from. */
+    private final com.stockflow.order.internal.service.QuotedShippingWarehouse quoted;
 
     ShippingWarehouseController(ShippingWarehouseService shippingWarehouses, OrderWarehouseVisibility visibility,
-                                com.stockflow.order.internal.service.OrderOperations operations) {
+                                com.stockflow.order.internal.service.OrderOperations operations,
+                                com.stockflow.order.internal.service.QuotedShippingWarehouse quoted) {
+        this.quoted = quoted;
         this.operations = operations;
         this.shippingWarehouses = shippingWarehouses;
         this.visibility = visibility;
@@ -76,7 +80,10 @@ class ShippingWarehouseController {
             + "stay. changeLock: why the warehouse cannot be changed now - NONE, ORDER_STATUS, STOCK_HELD or "
             + "PRODUCTION_ORDER_SENT, the first that applies. Order (C3, 17 §4.2 step 2): warehouses "
             + "holding every line; then those with room for what is still to be produced, larger projected free first; "
-            + "then more available cartons; then code")
+            + "then more available cartons; then code. quotedWarehouse {warehouseId, warehouseCode, warehouseName}: "
+            + "the warehouse the order's quote priced its freight from (owner decision 2026-12-06) - chosen by the "
+            + "system when the order was confirmed, and the route the fee stays priced on whatever Sales choose; null "
+            + "for an order no quote became or a quote without one")
     @RequiresPermission(resource = OrderResources.SHIPPING_WAREHOUSES, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<ShippingWarehouseService.Options> options(@PathVariable UUID orderId,
                                                                 @AuthenticatedUser CurrentUser user) {
@@ -92,13 +99,16 @@ class ShippingWarehouseController {
                 .map(option -> readsTheBoard ? option : option.withoutRoom())
                 .toList();
         return ApiResponse.ok(new ShippingWarehouseService.Options(options.orderId(), options.chosenWarehouseId(),
-                options.capacityComputed(), shown, options.changeLock()));
+                options.capacityComputed(), shown, options.changeLock(), quoted.quotedWarehouseOf(orderId)
+                .map(ShippingWarehouseService.WarehouseRef::of).orElse(null)));
     }
 
     @PutMapping("/{orderId}/shipping-warehouse")
     @Operation(summary = "Choose the warehouse a confirmed order of a contract ships from (Sales): its stock is held "
             + "there by SKU, in whole cartons, as much as is available, with no deadline; the rest is topped up when "
-            + "stock arrives. 409 ORDER_SHIPPING_WAREHOUSE_LOCKED for another warehouse once stock is held")
+            + "stock arrives. 409 ORDER_SHIPPING_WAREHOUSE_LOCKED for another warehouse once stock is held. The system "
+            + "chooses the quote's warehouse itself when the order is confirmed (owner decision 2026-12-06); this "
+            + "changes it, or chooses one when that could not be done. The fee is not repriced")
     @RequiresPermission(resource = OrderResources.SHIPPING_WAREHOUSES, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<ShippingWarehouseService.Coverage> choose(@PathVariable UUID orderId,
                                                                 @Valid @RequestBody ChooseRequest request,

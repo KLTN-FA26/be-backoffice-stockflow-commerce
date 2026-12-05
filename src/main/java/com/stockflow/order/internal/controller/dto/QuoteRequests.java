@@ -150,8 +150,9 @@ public final class QuoteRequests {
             @Schema(description = "VC-7: one of the customer's SHIPPING addresses (recipient, phone and ward required), "
                     + "snapshotted on the quote; the province is then the address's. Required to send")
             UUID deliveryAddressId,
-            @Schema(description = "VC-9: the ACTIVE warehouse the goods are expected to leave from, for the route the "
-                    + "shipping is priced on. Required to send")
+            @Schema(description = "VC-9: the ACTIVE warehouse the goods are expected to leave from: the route the "
+                    + "shipping is priced on, and the warehouse the order ships from - chosen for it when it is "
+                    + "confirmed, unless Sales change it then (owner decision 2026-12-06). Required to send")
             UUID originWarehouseId,
             @Schema(description = "Flow audit 2026-12-03 §2: the customer's design project the quote is drawn up for; "
                     + "every line's SKU must be of a design in it (409 QUOTE_LINE_OUTSIDE_PROJECT). Required on "
@@ -188,8 +189,9 @@ public final class QuoteRequests {
             @Schema(description = "VC-7: one of the customer's SHIPPING addresses (recipient, phone and ward required), "
                     + "snapshotted on the quote; the province is then the address's. Required to send")
             UUID deliveryAddressId,
-            @Schema(description = "VC-9: the ACTIVE warehouse the goods are expected to leave from, for the route the "
-                    + "shipping is priced on. Required to send")
+            @Schema(description = "VC-9: the ACTIVE warehouse the goods are expected to leave from: the route the "
+                    + "shipping is priced on, and the warehouse the order ships from - chosen for it when it is "
+                    + "confirmed, unless Sales change it then (owner decision 2026-12-06). Required to send")
             UUID originWarehouseId,
             @Schema(description = "Flow audit 2026-12-03 §2: the customer's design project the quote is drawn up for; "
                     + "every line's SKU must be of a design in it (409 QUOTE_LINE_OUTSIDE_PROJECT). Required on "

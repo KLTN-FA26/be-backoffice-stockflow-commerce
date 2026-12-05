@@ -55,11 +55,13 @@ import java.util.UUID;
  *       they are already counted in. Ranked as open question C3 and 17 §4.2 step 2 put it ({@link #RANKING}):
  *       warehouses holding every line in full first, then those with room for the part still to be produced, the
  *       larger projected free room first, then the rest by available cartons.</li>
- *   <li><b>Choose</b>: Sales picks one; the order then holds there, by SKU, as many whole cartons of each line as are
- *       available - all, or some (k &lt; N) - with no deadline. What is missing is not refused: it is shown per delivery
- *       batch, the earliest batch served first, and topped up when stock arrives. The warehouse changes only while
- *       nothing is held and no production order of the order has been sent to a producer (BR-22); the production
- *       orders not yet sent move with it.</li>
+ *   <li><b>Choose</b>: when the order becomes CONFIRMED the system chooses the warehouse its quote's freight was priced
+ *       from (owner decision 2026-12-06, {@link #chooseFirst}); Sales choose by hand only when that could not be done,
+ *       and may change it while nothing ties the order to it. The order then holds there, by SKU, as many whole cartons
+ *       of each line as are available - all, or some (k &lt; N) - with no deadline. What is missing is not refused:
+ *       it is shown per delivery batch, the earliest batch served first, and topped up when stock arrives. The
+ *       warehouse changes only while nothing is held and no production order of the order has been sent to a producer
+ *       (BR-22); the production orders not yet sent move with it.</li>
  *   <li><b>Top up</b>: when goods are put away, every order waiting for stock at a warehouse - CONFIRMED, or
  *       AWAITING_STOCK once a production order was sent for it (4A-6) - holds what it can, the earliest signed
  *       first.</li>
@@ -144,9 +146,20 @@ public class ShippingWarehouseService {
      * @param capacityComputed true since BE1: every option carries its warehouse's room (the figures are left out for a
      *                         caller who may not read the capacity board; the warnings never are)
      * @param changeLock       why the warehouse cannot be changed now; {@link ChangeLock#NONE} when it can
+     * @param quotedWarehouse  owner decision 2026-12-06: the warehouse the order's quote priced its freight from, which
+     *                         the order ships from unless Sales change it - the fee stays priced from it whatever is
+     *                         chosen; null for an order no quote became or a quote without one
      */
     public record Options(UUID orderId, UUID chosenWarehouseId, boolean capacityComputed, List<Option> warehouses,
-                          ChangeLock changeLock) {
+                          ChangeLock changeLock, WarehouseRef quotedWarehouse) {
+    }
+
+    /** A warehouse named: its id, code and name. */
+    public record WarehouseRef(UUID warehouseId, String warehouseCode, String warehouseName) {
+
+        public static WarehouseRef of(WarehouseDirectory.Warehouse warehouse) {
+            return new WarehouseRef(warehouse.id(), warehouse.code(), warehouse.name());
+        }
     }
 
     /** How much of a line is held: in cartons, what it needs, what is held, what is short. */
@@ -252,31 +265,78 @@ public class ShippingWarehouseService {
     public Options options(UUID orderId) {
         Order order = read(orderId);
         requireContract(order);
-        List<OrderLine> lines = cartonLines(order);
+        // What the order holds already is available to it at its shipping warehouse, though no longer to others.
+        Map<UUID, Integer> own = heldUnitsByLine(order);
+        List<Demand> demand = cartonLines(order).stream().map(line -> new Demand(line.id(), line.sku(), line.cartons(),
+                line.unitsPerCarton(), own.getOrDefault(line.id(), 0) / line.unitsPerCarton())).toList();
+        List<com.stockflow.order.internal.domain.ProductionOrder> production = productionOrders.ofSalesOrder(orderId);
+        List<Option> options = rank(demand, order.shippingWarehouseId(), production);
+        boolean holdsStock = own.values().stream().anyMatch(units -> units > 0);
+        return new Options(orderId, order.shippingWarehouseId(), true, options,
+                changeLock(order, holdsStock, production), null);
+    }
+
+    /**
+     * A line to place at a warehouse: cartons of one count of a SKU, and how many of them it holds already at the
+     * warehouse chosen ({@code ownCartons}; 0 for lines no order holds anything for yet, such as a quote's).
+     *
+     * @param lineId the order line or quote line; null for a line of a draft not saved yet
+     */
+    public record Demand(UUID lineId, Sku sku, int cartons, int unitsPerCarton, int ownCartons) {
+        public Demand {
+            java.util.Objects.requireNonNull(sku, "sku");
+            if (unitsPerCarton < 1) {
+                throw new IllegalArgumentException("A carton holds at least one piece, not " + unitsPerCarton);
+            }
+        }
+    }
+
+    /**
+     * The warehouses {@code lines} could ship from, ranked as {@link #options} ranks them (owner decision 2026-12-06):
+     * the same cartons to promise, the same boards and the same warnings, for lines no order holds anything for and no
+     * production order is drawn up for - a quote's, while Sales draw it up and choose the warehouse its freight is priced
+     * from. The figures are those {@link #options} shows for the order the quote becomes, until something is held for
+     * it.
+     */
+    @Transactional(readOnly = true)
+    public List<Option> optionsFor(List<Demand> lines) {
+        return rank(lines, null, List.of());
+    }
+
+    /**
+     * Each active warehouse's option for {@code lines}, ranked ({@link #RANKING}). One computation for an order's
+     * options and a quote's ({@link #optionsFor}), so the two never disagree.
+     *
+     * <p>A line is offered the cartons of its own count each warehouse can still promise
+     * ({@code cartonsToPromiseByWarehouse}), the figure the hold is taken against (ADR-0011), plus at the warehouse
+     * already chosen the cartons it holds there ({@link Demand#ownCartons}). What the lacking cartons need is judged
+     * against each board without {@code production} - the order's own production orders, which the board counts
+     * already.</p>
+     *
+     * @param chosenWarehouseId the warehouse chosen, whose option counts the lines' own cartons; null for none
+     */
+    private List<Option> rank(List<Demand> lines, UUID chosenWarehouseId,
+                              List<com.stockflow.order.internal.domain.ProductionOrder> production) {
         // Cartons to promise by (SKU, count), then by warehouse: two lines of one SKU in one count ask once.
         Map<String, Map<String, Integer>> atp = new HashMap<>();
-        for (OrderLine line : lines) {
+        for (Demand line : lines) {
             atp.computeIfAbsent(atpKey(line), key -> inventory.cartonsToPromiseByWarehouse(line.sku(),
                     line.unitsPerCarton()));
         }
-        // What the order holds already is available to it at its shipping warehouse, though no longer to others.
-        Map<UUID, Integer> own = heldUnitsByLine(order);
-        String chosen = order.shippingWarehouseId() == null ? null
-                : warehouses.codeOf(order.shippingWarehouseId()).orElse(null);
         List<WarehouseDirectory.Warehouse> active = warehouses.active();
         // BE1: each warehouse's board, and the order's own production orders, which the board counts already.
         Map<UUID, WarehouseCapacityService.Computed> boards = capacity.boardsOf(active.stream()
                 .map(WarehouseDirectory.Warehouse::id).toList());
-        List<com.stockflow.order.internal.domain.ProductionOrder> production = productionOrders.ofSalesOrder(orderId);
         Set<String> skus = new java.util.HashSet<>();
         lines.forEach(line -> skus.add(line.sku().code()));
         production.forEach(p -> p.lines().forEach(line -> skus.add(line.sku())));
         Map<String, BigDecimal> cartonVolumes = capacity.cartonVolumes(skus);
         List<Option> options = new ArrayList<>();
         for (WarehouseDirectory.Warehouse warehouse : active) {
-            List<LineAvailability> availability = lines.stream().map(line -> new LineAvailability(line.id(),
+            boolean chosen = warehouse.id().equals(chosenWarehouseId);
+            List<LineAvailability> availability = lines.stream().map(line -> new LineAvailability(line.lineId(),
                     line.sku().code(), line.cartons(), atp.get(atpKey(line)).getOrDefault(warehouse.code(), 0)
-                    + (warehouse.code().equals(chosen) ? own.getOrDefault(line.id(), 0) / line.unitsPerCarton() : 0)))
+                    + (chosen ? line.ownCartons() : 0)))
                     .toList();
             boolean every = availability.stream().allMatch(a -> a.availableCartons() >= a.cartons());
             int cartons = availability.stream().mapToInt(a -> Math.min(a.availableCartons(), a.cartons())).sum();
@@ -284,9 +344,7 @@ public class ShippingWarehouseService {
                     cartonVolumes));
         }
         options.sort(RANKING);
-        boolean holdsStock = own.values().stream().anyMatch(units -> units > 0);
-        return new Options(orderId, order.shippingWarehouseId(), true, options,
-                changeLock(order, holdsStock, production));
+        return options;
     }
 
     /**
@@ -312,7 +370,7 @@ public class ShippingWarehouseService {
                 ? ChangeLock.PRODUCTION_ORDER_SENT : ChangeLock.NONE;
     }
 
-    private static String atpKey(OrderLine line) {
+    private static String atpKey(Demand line) {
         return line.sku().code() + "/" + line.unitsPerCarton();
     }
 
@@ -383,10 +441,44 @@ public class ShippingWarehouseService {
     @Auditable(action = AuditAction.UPDATE, resourceType = "order-shipping-warehouse", resourceId = "#orderId")
     public Coverage choose(UUID orderId, UUID warehouseId, UUID by) {
         Order order = lockServingReturnedGoodsFirst(orderId);
-        WarehouseDirectory.Warehouse warehouse = warehouses.active().stream()
+        return choose(order, activeWarehouse(warehouseId), by);
+    }
+
+    /**
+     * Owner decision 2026-12-06: the order just CONFIRMED ships from the warehouse its quote's freight was priced from,
+     * chosen by the system in Sales' name ({@code by}, the quote's salesperson) - exactly as {@link #choose} would, the
+     * stock held there per delivery batch and the shortages announced ({@link OrderStockHeld}), even where another
+     * warehouse has more: the fee was priced on that route. Only a first choice: an order that has a warehouse already
+     * (Sales chose meanwhile, or a redelivered event) or is no longer CONFIRMED is left as it is. Sales may still change
+     * it afterwards with {@link #choose} while {@link ChangeLock} allows.
+     *
+     * <p>Under the order's lock, taken as {@link #choose} takes it, so the check of "no warehouse yet" and the choice
+     * are one step: a choice Sales made by hand in between is never overwritten.</p>
+     *
+     * @return the coverage after the choice; empty when nothing was chosen
+     * @throws BusinessException as {@link #choose} - {@code WAREHOUSE_NOT_FOUND} for a warehouse no longer active
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "order-shipping-warehouse", resourceId = "#orderId")
+    public java.util.Optional<Coverage> chooseFirst(UUID orderId, UUID warehouseId, UUID by) {
+        Order order = lockServingReturnedGoodsFirst(orderId);
+        if (order.shippingWarehouseId() != null || order.status() != OrderStatus.CONFIRMED) {
+            log.info("Order {} is {}{}: its quote's warehouse is not chosen for it", order.orderNumber(),
+                    order.status(), order.shippingWarehouseId() == null ? "" : " with a shipping warehouse");
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(choose(order, activeWarehouse(warehouseId), by));
+    }
+
+    private WarehouseDirectory.Warehouse activeWarehouse(UUID warehouseId) {
+        return warehouses.active().stream()
                 .filter(w -> w.id().equals(warehouseId)).findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND,
                         "No active warehouse " + warehouseId));
+    }
+
+    /** {@link #choose} on the order its caller locked, serving returned goods first. */
+    private Coverage choose(Order order, WarehouseDirectory.Warehouse warehouse, UUID by) {
+        UUID orderId = order.id().value();
         boolean holdsStock = heldUnitsByLine(order).values().stream().anyMatch(units -> units > 0);
         List<com.stockflow.order.internal.domain.ProductionOrder> production = productionOrders.ofSalesOrder(orderId);
         if (order.shippingWarehouseId() != null && !warehouse.id().equals(order.shippingWarehouseId())
@@ -1262,8 +1354,8 @@ public class ShippingWarehouseService {
     }
 
     /**
-     * Flow audit L1: the warehouse Sales chose for the order, named; empty until chosen (or for an unknown order). Not
-     * the warehouse it was released from, which the order names itself.
+     * Flow audit L1: the warehouse chosen for the order - by Sales, or by the system from its quote - named; empty until
+     * chosen (or for an unknown order). Not the warehouse it was released from, which the order names itself.
      */
     @Transactional(readOnly = true)
     public java.util.Optional<WarehouseDirectory.Warehouse> chosenWarehouse(UUID orderId) {

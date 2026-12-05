@@ -418,6 +418,24 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     }
 
     @Override
+    public Optional<QuoteOfOrder> quoteOfOrder(UUID orderId) {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT q.id, q.quote_number, q.origin_warehouse_id, q.sales_owner_id,
+                               (SELECT h.changed_by FROM ordering.quote_status_history h
+                                 WHERE h.quote_id = q.id AND h.from_status IS NULL AND h.to_status = 'DRAFT'
+                                 ORDER BY h.changed_at LIMIT 1),
+                               q.sent_by
+                          FROM ordering.quote q
+                         WHERE q.converted_order_id = :order AND q.kind = 'STANDARD'
+                         ORDER BY q.converted_at DESC NULLS LAST LIMIT 1""")
+                .setParameter("order", orderId)
+                .getResultList();
+        return rows.stream().findFirst().map(r -> new QuoteOfOrder((UUID) r[0], (String) r[1], (UUID) r[2],
+                (UUID) r[3], (UUID) r[4], (UUID) r[5]));
+    }
+
+    @Override
     public Optional<Integer> plannedDeliveryBatchesOf(UUID orderId) {
         @SuppressWarnings("unchecked")
         List<Number> planned = entityManager.createNativeQuery("""
