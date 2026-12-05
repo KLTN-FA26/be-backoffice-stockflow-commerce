@@ -10,11 +10,18 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * An incoming transfer the bank feed reported (15 BR-02, §4.2; credit plan 2026-11-26 part C), kept before anything is
- * done with it and then decided once: {@link #applied} when a receipt was recorded from it, {@link #needsReview} for the
+ * A transfer the bank feed reported (15 BR-02, §4.2; credit plan 2026-11-26 part C), kept before anything is done with
+ * it and then decided once: {@link #applied} when a receipt was recorded from it, {@link #needsReview} for the
  * Accountant, {@link #ignore ignored} by the Accountant with a reason. A transfer in the queue may still be applied - the
  * Accountant assigns it - and one whose receipt was voided {@link #receiptVoided goes back} to the queue: the money came
- * in, and is assigned again or ignored. The rules are the table's checks too ({@code ck_bank_transaction_*}).
+ * in, and is assigned again or ignored.
+ *
+ * <p><b>Money going out</b> (owner decision 2026-12-05, the bank ledger) is kept the same way but never pays an
+ * installment and never reaches the Accountant's queue of incoming money: it is {@link #refundMatched matched} to the
+ * refund record the Accountant recorded for it (same bank reference, same amount; {@link RefundMatch}), or waits
+ * unmatched ({@code NO_REFUND_MATCHED}) until one is recorded, and the Accountant may {@link #ignore} it. A refund
+ * record voided {@link #refundVoided releases} it again. The rules are the table's checks too
+ * ({@code ck_bank_transaction_*}).</p>
  */
 public final class BankTransaction {
 
@@ -43,7 +50,9 @@ public final class BankTransaction {
         /** The receipt was refused for another reason, which the note gives. */
         REFUSED,
         /** The receipt recorded from it was voided. */
-        RECEIPT_VOIDED
+        RECEIPT_VOIDED,
+        /** Money going out that matches no refund record the Accountant recorded: the only reason an outgoing one waits. */
+        NO_REFUND_MATCHED
     }
 
     private final UUID id;
@@ -57,18 +66,29 @@ public final class BankTransaction {
     private UUID customerId;
     private UUID installmentId;
     private UUID receiptId;
+    private UUID refundRecordId;
     private Instant decidedAt;
     private UUID reviewedBy;
     private Instant reviewedAt;
     private String ignoreReason;
     private final long version;
 
-    /** Restores one as stored. */
+    /** Restores one as stored, kept before the ledger: no refund record. */
     @SuppressWarnings("java:S107")
     public BankTransaction(UUID id, Provider provider, Source source, BankTransfer transfer, Instant receivedAt,
                            BankTransactionStatus status, ReviewReason reviewReason, String reviewNote,
                            UUID customerId, UUID installmentId, UUID receiptId, Instant decidedAt, UUID reviewedBy,
                            Instant reviewedAt, String ignoreReason, long version) {
+        this(id, provider, source, transfer, receivedAt, status, reviewReason, reviewNote, customerId, installmentId,
+                receiptId, null, decidedAt, reviewedBy, reviewedAt, ignoreReason, version);
+    }
+
+    /** Restores one as stored. */
+    @SuppressWarnings("java:S107")
+    public BankTransaction(UUID id, Provider provider, Source source, BankTransfer transfer, Instant receivedAt,
+                           BankTransactionStatus status, ReviewReason reviewReason, String reviewNote,
+                           UUID customerId, UUID installmentId, UUID receiptId, UUID refundRecordId, Instant decidedAt,
+                           UUID reviewedBy, Instant reviewedAt, String ignoreReason, long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.provider = Objects.requireNonNull(provider, "provider");
         this.source = Objects.requireNonNull(source, "source");
@@ -80,6 +100,7 @@ public final class BankTransaction {
         this.customerId = customerId;
         this.installmentId = installmentId;
         this.receiptId = receiptId;
+        this.refundRecordId = refundRecordId;
         this.decidedAt = decidedAt;
         this.reviewedBy = reviewedBy;
         this.reviewedAt = reviewedAt;
@@ -101,6 +122,7 @@ public final class BankTransaction {
      */
     public void applied(UUID receipt, UUID by, Instant at) {
         Objects.requireNonNull(receipt, "receipt");
+        requireIncoming();
         if (by == null ? status != BankTransactionStatus.RECEIVED : status != BankTransactionStatus.NEEDS_REVIEW) {
             throw notOpen();
         }
@@ -123,12 +145,83 @@ public final class BankTransaction {
         if (status != BankTransactionStatus.RECEIVED) {
             throw notOpen();
         }
+        requireReasonOfItsDirection(reason);
         this.status = BankTransactionStatus.NEEDS_REVIEW;
         this.reviewReason = Objects.requireNonNull(reason, "reason");
         this.reviewNote = text(note);
         this.installmentId = installment;
         this.customerId = customer;
         this.decidedAt = Objects.requireNonNull(at, "at");
+    }
+
+    /**
+     * Money going out was matched to a refund record the Accountant recorded: from RECEIVED when it arrives, or from
+     * NEEDS_REVIEW when the refund is recorded after it. Never by the Accountant: no one assigns outgoing money.
+     *
+     * @throws BusinessException {@code BANK_TRANSACTION_NOT_OPEN} when it was decided already
+     */
+    public void refundMatched(UUID refundRecord, Instant at) {
+        Objects.requireNonNull(refundRecord, "refundRecord");
+        if (!waitsForRefund()) {
+            throw notOpen();
+        }
+        this.status = BankTransactionStatus.APPLIED;
+        this.refundRecordId = refundRecord;
+        this.decidedAt = Objects.requireNonNull(at, "at");
+        this.reviewReason = null;
+        this.reviewNote = null;
+        this.reviewedBy = null;
+        this.reviewedAt = null;
+    }
+
+    /**
+     * The refund record it was matched to was voided (the ledger shows no reversing line, only the match changes): the
+     * money went out all the same, so it waits for a refund again.
+     */
+    public void refundVoided(String refundReference, Instant at) {
+        if (status != BankTransactionStatus.APPLIED || refundRecordId == null) {
+            return;
+        }
+        this.status = BankTransactionStatus.NEEDS_REVIEW;
+        this.reviewReason = ReviewReason.NO_REFUND_MATCHED;
+        this.refundRecordId = null;
+        this.reviewedBy = null;
+        this.reviewedAt = null;
+        this.reviewNote = text("Refund %s recorded for this transfer was voided: record the refund again or ignore it"
+                .formatted(refundReference));
+        this.decidedAt = Objects.requireNonNull(at, "at");
+    }
+
+    /**
+     * Whether an outgoing transfer still waits for a refund record to match: kept or already known to match none.
+     * (Ignored ones were decided by the Accountant and are left alone.)
+     */
+    public boolean waitsForRefund() {
+        return isOutgoing() && (status == BankTransactionStatus.RECEIVED || status == BankTransactionStatus.NEEDS_REVIEW);
+    }
+
+    public boolean isOutgoing() {
+        return transfer.direction() == BankTransfer.Direction.OUT;
+    }
+
+    /**
+     * Only money coming in is assigned to installments; money going out is matched to refunds by the system.
+     *
+     * @throws BusinessException {@code BANK_TRANSACTION_OUTGOING}
+     */
+    public void requireIncoming() {
+        if (isOutgoing()) {
+            throw new BusinessException(ErrorCode.BANK_TRANSACTION_OUTGOING,
+                    "Bank transaction %s is money going out".formatted(id))
+                    .localized("refusal.payment.bankTransactionOutgoing");
+        }
+    }
+
+    private void requireReasonOfItsDirection(ReviewReason reason) {
+        if ((reason == ReviewReason.NO_REFUND_MATCHED) != isOutgoing()) {
+            throw new IllegalArgumentException("Review reason %s does not belong to a transfer going %s"
+                    .formatted(reason, transfer.direction()));
+        }
     }
 
     /**
@@ -214,6 +307,8 @@ public final class BankTransaction {
     public UUID customerId() { return customerId; }
     public UUID installmentId() { return installmentId; }
     public UUID receiptId() { return receiptId; }
+    /** The refund record this outgoing transfer paid; null for incoming money and for one not matched. */
+    public UUID refundRecordId() { return refundRecordId; }
     public Instant decidedAt() { return decidedAt; }
     public UUID reviewedBy() { return reviewedBy; }
     public Instant reviewedAt() { return reviewedAt; }

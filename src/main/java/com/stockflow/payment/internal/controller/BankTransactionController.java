@@ -22,6 +22,7 @@ import com.stockflow.payment.internal.controller.dto.IgnoreBankTransactionReques
 import com.stockflow.payment.internal.domain.BankTransaction;
 import com.stockflow.payment.internal.domain.BankTransactionLog;
 import com.stockflow.payment.internal.domain.BankTransactionStatus;
+import com.stockflow.payment.internal.domain.BankTransfer;
 import com.stockflow.payment.internal.domain.PaymentReceipt;
 import com.stockflow.payment.internal.service.BankTransactionService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -79,11 +80,13 @@ class BankTransactionController {
     @GetMapping
     @Operation(summary = "Bank transfers, changed last first; status NEEDS_REVIEW is the Accountant's queue",
             description = "status: one or more of RECEIVED, APPLIED, NEEDS_REVIEW, IGNORED, comma-separated; every "
-                    + "status when omitted. from / to bound when the bank booked the transfer (ISO instants, to "
-                    + "exclusive). amount keeps the transfers of exactly that many dong.")
+                    + "status when omitted. direction: IN (the default - money coming in, which is what the queue is "
+                    + "of), OUT (money going out, matched to refunds) or ALL. from / to bound when the bank booked "
+                    + "the transfer (ISO instants, to exclusive). amount keeps the transfers of exactly that many dong.")
     @RequiresPermission(resource = PaymentResources.BANK_TRANSACTIONS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<BankTransactionResponse>> list(
             @Parameter(description = "Comma-separated statuses") @RequestParam(required = false) String status,
+            @Parameter(description = "IN (default), OUT or ALL") @RequestParam(defaultValue = "IN") String direction,
             @RequestParam(required = false) Instant from,
             @RequestParam(required = false) Instant to,
             @Parameter(description = "Exact amount transferred, in dong (VND); every amount when omitted")
@@ -94,8 +97,8 @@ class BankTransactionController {
         ScopeGuards.requireBackOffice(user);
         int pageNumber = Math.max(page, 0);
         int pageSize = Math.min(size == null ? Pages.DEFAULT_PAGE_SIZE : Math.max(size, 1), Pages.MAX_PAGE_SIZE);
-        BankTransactionLog.Page found = transactions.list(statuses(status), from, to, amount, pageNumber,
-                pageSize);
+        BankTransactionLog.Page found = transactions.list(statuses(status), direction(direction), from, to, amount,
+                pageNumber, pageSize);
         return ApiResponse.ok(PageResponse.of(responses(found.rows()), pageNumber, pageSize, found.total()));
     }
 
@@ -112,9 +115,11 @@ class BankTransactionController {
 
     @PostMapping("/{transactionId}/assignment")
     @Operation(summary = "Assign a transfer waiting for review to installments of one customer: records the receipt",
-            description = "409 BANK_TRANSACTION_NOT_OPEN unless NEEDS_REVIEW; 409 BANK_TRANSACTION_OVER_ASSIGNED when "
-                    + "the lines add up to more than the transfer; every refusal of recording a receipt otherwise "
-                    + "(PAYMENT_RECEIPT_EXCEEDS_OUTSTANDING, INSTALLMENT_NOT_PAYABLE, ...).")
+            description = "409 BANK_TRANSACTION_OUTGOING for money going out (it is matched to a refund, never "
+                    + "assigned); 409 BANK_TRANSACTION_NOT_OPEN unless NEEDS_REVIEW; 409 "
+                    + "BANK_TRANSACTION_OVER_ASSIGNED when the lines add up to more than the transfer; every refusal "
+                    + "of recording a receipt otherwise (PAYMENT_RECEIPT_EXCEEDS_OUTSTANDING, "
+                    + "INSTALLMENT_NOT_PAYABLE, ...).")
     @RequiresPermission(resource = PaymentResources.BANK_TRANSACTIONS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<BankTransactionResponse> assign(@PathVariable UUID transactionId,
                                                        @Valid @RequestBody AssignBankTransactionRequest request,
@@ -128,7 +133,8 @@ class BankTransactionController {
 
     @PostMapping("/{transactionId}/ignore")
     @Operation(summary = "Ignore a transfer waiting for review, with the reason",
-            description = "409 BANK_TRANSACTION_NOT_OPEN unless NEEDS_REVIEW.")
+            description = "409 BANK_TRANSACTION_NOT_OPEN unless NEEDS_REVIEW. Money going out that matches no refund "
+                    + "(NO_REFUND_MATCHED) is ignored the same way.")
     @RequiresPermission(resource = PaymentResources.BANK_TRANSACTIONS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<BankTransactionResponse> ignore(@PathVariable UUID transactionId,
                                                        @Valid @RequestBody IgnoreBankTransactionRequest request,
@@ -136,6 +142,21 @@ class BankTransactionController {
         ScopeGuards.requireBackOffice(user);
         var view = transactions.ignore(transactionId, request.reason(), user);
         return ApiResponse.ok(responses(List.of(view.transaction())).getFirst());
+    }
+
+    /** The list's direction: IN when omitted; ALL is both ways (null). */
+    private static BankTransfer.Direction direction(String raw) {
+        if (raw == null || raw.isBlank() || "IN".equalsIgnoreCase(raw.strip())) {
+            return BankTransfer.Direction.IN;
+        }
+        if ("OUT".equalsIgnoreCase(raw.strip())) {
+            return BankTransfer.Direction.OUT;
+        }
+        if ("ALL".equalsIgnoreCase(raw.strip())) {
+            return null;
+        }
+        throw new BusinessException(ErrorCode.UNSUPPORTED_PARAMETER, "Unknown bank transfer direction",
+                List.of(FieldError.of("direction", "one of IN, OUT, ALL")));
     }
 
     private static Set<BankTransactionStatus> statuses(String raw) {
@@ -164,13 +185,14 @@ class BankTransactionController {
         List<BankTransactionResponse> rows = new ArrayList<>();
         for (BankTransaction t : found) {
             CustomerLabel label = t.customerId() == null ? null : labels.get(t.customerId());
-            rows.add(new BankTransactionResponse(t.id(), t.provider().name(), t.source().name(),
+            rows.add(new BankTransactionResponse(t.id(), t.transfer().direction().name(), t.provider().name(),
+                    t.source().name(),
                     t.transfer().providerTransactionId(), t.transfer().accountNumber(), t.amount(), "VND",
                     t.transfer().content(), t.transfer().bankReference(), t.transfer().paymentCode(),
                     t.transfer().transactionAt(), t.receivedAt(), t.status().name(),
                     t.reviewReason() == null ? null : t.reviewReason().name(), t.reviewNote(), t.customerId(),
                     label == null ? null : label.code(), label == null ? null : label.name(), t.installmentId(),
-                    t.receiptReference(), t.receiptId(),
+                    t.receiptReference(), t.receiptId(), t.refundRecordId(), t.transfer().balanceAfter(),
                     t.status() == BankTransactionStatus.APPLIED && t.reviewedBy() == null, t.decidedAt(),
                     t.reviewedBy(), t.reviewedBy() == null ? null : names.get(t.reviewedBy()), t.reviewedAt(),
                     t.ignoreReason(), null, null));
@@ -189,11 +211,11 @@ class BankTransactionController {
     }
 
     private static BankTransactionResponse withRaw(BankTransactionResponse r, String raw, String gateway) {
-        return new BankTransactionResponse(r.id(), r.provider(), r.source(), r.providerTransactionId(),
-                r.accountNumber(), r.amount(), r.currency(), r.content(), r.bankReference(), r.paymentCode(),
-                r.transactionAt(), r.receivedAt(), r.status(), r.reviewReason(), r.reviewNote(), r.customerId(),
-                r.customerCode(), r.customerName(), r.installmentId(), r.receiptReference(), r.receiptId(),
-                r.automatic(), r.decidedAt(), r.reviewedBy(), r.reviewedByName(), r.reviewedAt(), r.ignoreReason(),
+        return new BankTransactionResponse(r.id(), r.direction(), r.provider(), r.source(),
+                r.providerTransactionId(), r.accountNumber(), r.amount(), r.currency(), r.content(), r.bankReference(),
+                r.paymentCode(), r.transactionAt(), r.receivedAt(), r.status(), r.reviewReason(), r.reviewNote(),
+                r.customerId(), r.customerCode(), r.customerName(), r.installmentId(), r.receiptReference(),
+                r.receiptId(), r.refundRecordId(), r.balanceAfter(), r.automatic(), r.decidedAt(), r.reviewedBy(), r.reviewedByName(), r.reviewedAt(), r.ignoreReason(),
                 gateway, raw);
     }
 }
