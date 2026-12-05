@@ -20,9 +20,21 @@ COPY pom.xml .
 RUN mvn -B dependency:go-offline
 
 COPY src ./src
+# The assistant's retrieval corpus. pom.xml packs docs/kltn-snapshot into the jar as knowledge/ (see the
+# resources block); without it the image builds and starts, and the assistant answers from an empty corpus.
+COPY docs/kltn-snapshot ./docs/kltn-snapshot
 # Tests run in CI against real containers, not here: the build image has no Docker socket, so
 # Testcontainers cannot start Postgres and every integration test would fail.
 RUN mvn -B clean package -DskipTests
+
+# Fail the build, not the assistant, if the corpus did not make it into the jar: this is the check that
+# would have caught the .dockerignore excluding docs/ (the image was green and the corpus empty).
+RUN set -e; \
+    jar tf target/*.jar > /tmp/jar-entries.txt; \
+    grep -qx 'BOOT-INF/classes/knowledge/index.txt' /tmp/jar-entries.txt \
+      || { echo "ERROR: BOOT-INF/classes/knowledge/index.txt is missing from the jar (docs/kltn-snapshot not in the build context?)" >&2; exit 1; }; \
+    grep -Eq '^BOOT-INF/classes/knowledge/.+\.md$' /tmp/jar-entries.txt \
+      || { echo "ERROR: no knowledge/*.md documents in the jar" >&2; exit 1; }
 
 # Normalise the name FIRST. The extracted application layer keeps whatever the jar was called, so
 # extracting target/*.jar directly leaves stockflow-monolith-1.0.0-SNAPSHOT.jar - a name the entry

@@ -11,10 +11,16 @@ target/
 .vscode/
 .local-storage/
 docs/
+# ...except the assistant's retrieval corpus: pom.xml copies docs/kltn-snapshot into the jar as
+# classpath knowledge/, so the build stage needs it. Left out, the image builds green and the assistant
+# starts with an empty corpus ("classpath:knowledge/index.txt is missing from this build").
+# Docker applies the LAST matching pattern, so these re-includes must stay below the excludes.
+!docs/kltn-snapshot/
 deploy/
 infra/
 *.md
 !README.md
+!docs/kltn-snapshot/*.md
 .env
 .env.*
 !.env.example
