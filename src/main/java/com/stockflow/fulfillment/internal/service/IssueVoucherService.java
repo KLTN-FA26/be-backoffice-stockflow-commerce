@@ -3,6 +3,7 @@ package com.stockflow.fulfillment.internal.service;
 import com.stockflow.common.document.DocumentParts;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.security.Action;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
@@ -17,6 +18,7 @@ import com.stockflow.warehouse.api.WarehouseView;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -42,6 +44,12 @@ import java.util.stream.Collectors;
  * {@code LOAD_NOT_FOUND}; 404 {@code NOT_FOUND} for an order not on the vehicle; the caller's warehouses only
  * ({@code OUT_OF_DATA_SCOPE}). The accountant has no access to it and Sales see it nowhere in an order's delivery
  * documents (decisions XUAT-KETOAN, XUAT-DOC-SALES): it is read with the shipments' permission, a warehouse paper.</p>
+ *
+ * <p>The price (decision 05/12/2026, 09 BR-38): the contract's selling price per unit before VAT, the amount of what is
+ * on this vehicle and the total are drawn only for a caller holding
+ * {@code fulfillment-issue-voucher-prices:READ} ({@link #mayPrice}); both ways in - this voucher and the handover
+ * pack, which draws it for whoever prints the pack - go through {@link #render}, so the rule is one. The pack's content
+ * hash does not read prices, so who prints it never changes whether a print is current.</p>
  */
 @Service
 @Transactional(readOnly = true)
@@ -96,13 +104,24 @@ public class IssueVoucherService {
                         && s.order().orderId().equals(orderId) && !s.parcels().isEmpty()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND,
                         "Order %s has no carton on load %s".formatted(orderId, header.getCode())));
-        byte[] content = render(onVehicle, order, nameOf(actor.userId()), LocalDate.ofInstant(clock.instant(), VIETNAM));
+        byte[] content = render(onVehicle, order, nameOf(actor.userId()), LocalDate.ofInstant(clock.instant(), VIETNAM),
+                mayPrice(actor));
         return new Pdf("phieu-xuat-kho-%s.pdf".formatted(HandoverDocuments.voucherNumber(header.getCode(), order)
                 .replace('/', '-')), content);
     }
 
-    /** The voucher of {@code order} drawn from what is on the vehicle; the pack draws one for each order. */
-    byte[] render(HandoverDocuments.Contents onVehicle, OrderSummary order, String preparedBy, LocalDate printedOn) {
+    /** Whether {@code actor} sees the price on the voucher: {@code fulfillment-issue-voucher-prices:READ}. */
+    static boolean mayPrice(CurrentUser actor) {
+        return actor.can(FulfillmentPermissions.ISSUE_VOUCHER_PRICES, Action.READ);
+    }
+
+    /**
+     * The voucher of {@code order} drawn from what is on the vehicle; the pack draws one for each order.
+     *
+     * @param withPrice draw the contract price, the amounts and the total; false leaves them blank
+     */
+    byte[] render(HandoverDocuments.Contents onVehicle, OrderSummary order, String preparedBy, LocalDate printedOn,
+                  boolean withPrice) {
         ResourceBundle t = DocumentParts.bundle();
         DispatchLoadJpaEntity header = onVehicle.header();
         List<HandoverDocuments.OnBoard> ofOrder = onVehicle.shipments().stream()
@@ -119,6 +138,7 @@ public class IssueVoucherService {
                 bySku.computeIfAbsent(carton.sku(), sku -> new ArrayList<>()).add(carton);
             }
         });
+        Map<String, BigDecimal> prices = withPrice ? pricesOf(order) : Map.of();
         Map<String, String> names = bySku.isEmpty() ? Map.of() : products.variantNamesOf(bySku.keySet());
         String unit = t.getString("document.unit.piece");
         List<IssueVoucherDocument.Line> lines = new ArrayList<>();
@@ -132,7 +152,7 @@ public class IssueVoucherService {
             }
             details.add(detail);
             lines.add(new IssueVoucherDocument.Line(DocumentParts.filled(names.get(sku)) ? names.get(sku) : sku, sku,
-                    unit, ofSku.stream().mapToLong(ParcelContents.Carton::units).sum(), details));
+                    unit, ofSku.stream().mapToLong(ParcelContents.Carton::units).sum(), details, prices.get(sku)));
         });
         WarehouseView warehouse = warehouses.findWarehouse(header.getWarehouseId()).orElse(null);
         List<String> attachments = List.of(
@@ -145,6 +165,23 @@ public class IssueVoucherService {
         return document.render(new IssueVoucherDocument.Facts(HandoverDocuments.voucherNumber(header.getCode(), order),
                 printedOn, header.getDriverName(), department, reason(t, order, ofOrder), warehouse == null ? ""
                 : warehouse.name(), warehouse == null ? null : warehouse.address(), lines, attachments, preparedBy));
+    }
+
+    /**
+     * The selling price per unit before VAT of each SKU of the order, as its contract fixed it (the order's lines carry
+     * it). A SKU the order holds on two lines at two prices has no single price to print: it is left out.
+     */
+    private static Map<String, BigDecimal> pricesOf(OrderSummary order) {
+        Map<String, Set<BigDecimal>> distinct = new java.util.HashMap<>();
+        order.lines().stream().filter(l -> l.unitPrice() != null).forEach(l -> distinct
+                .computeIfAbsent(l.sku(), k -> new LinkedHashSet<>()).add(l.unitPrice().amount().stripTrailingZeros()));
+        Map<String, BigDecimal> prices = new java.util.HashMap<>();
+        distinct.forEach((sku, set) -> {
+            if (set.size() == 1) {
+                prices.put(sku, set.iterator().next());
+            }
+        });
+        return prices;
     }
 
     /**

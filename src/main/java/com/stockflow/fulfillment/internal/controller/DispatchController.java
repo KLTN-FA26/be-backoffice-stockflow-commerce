@@ -139,7 +139,8 @@ class DispatchController {
     @GetMapping(value = "/{loadId}/orders/{orderId}/issue-voucher", produces = MediaType.APPLICATION_PDF_VALUE)
     @Operation(summary = "The phiếu xuất kho (Mẫu số 02 - VT, Thông tư 99/2025/TT-BTC) of one order on this vehicle as a "
             + "PDF (09 BR-38): number <load code>/<order number>, the driver as receiver, \"Xe <plate>\" as "
-            + "department, one line per SKU of the cartons placed on the vehicle; price and amount left blank. 404 "
+            + "department, one line per SKU of the cartons placed on the vehicle; the contract price, amount, total and words only for "
+            + "fulfillment-issue-voucher-prices:READ, blank otherwise. 404 "
             + "LOAD_NOT_FOUND; 404 NOT_FOUND (the order has no carton on this vehicle)")
     @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
     public ResponseEntity<byte[]> issueVoucher(@PathVariable UUID loadId, @PathVariable UUID orderId,

@@ -96,6 +96,13 @@ public final class FulfillmentPermissions {
     public static final String DELIVERY_DOCUMENTS = "fulfillment-delivery-documents";
 
     /**
+     * READ: see the contract unit price, the amount and the total in words on the stock-issue voucher 02 - VT, alone or
+     * inside the handover pack (kltn-docs 09 BR-38; V20270319000100). Warehouse manager and system admin; whoever lacks
+     * it prints the voucher with those cells blank.
+     */
+    public static final String ISSUE_VOUCHER_PRICES = "fulfillment-issue-voucher-prices";
+
+    /**
      * UPDATE: cancel a shipment waiting for dispatch, with a reason and the cartons that are damaged - the order is
      * held for stock, the cartons go to quarantine or back onto a bin, and replacements are reallocated, picked and
      * checked into a new shipment (kltn-docs 09 §5.1 "Cancelled", 08 §5.1; RTM-RTDCANCEL; V20261207010600). Warehouse

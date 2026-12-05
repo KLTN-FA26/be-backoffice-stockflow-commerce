@@ -85,4 +85,41 @@ class IssueVoucherDocumentTest {
         String text = DocumentSamples.text(pdf);
         assertThat(text).contains("Họ và tên người nhận hàng: ....", "Giám đốc", "Thủ kho", "TUI-MLC-40");
     }
+
+    private static List<IssueVoucherDocument.Line> pricedLines() {
+        return List.of(
+                new IssueVoucherDocument.Line("Ly giấy 12oz in logo Mộc Lam", "LY12-MLC-01", "Cái", 400,
+                        List.of("8 thùng"), new java.math.BigDecimal("1250.0000")),
+                new IssueVoucherDocument.Line("Ly giấy 16oz hai lớp in logo Mộc Lam", "LY16-MLC-02", "Cái", 500,
+                        List.of("5 thùng"), new java.math.BigDecimal("2000")));
+    }
+
+    @Test
+    @DisplayName("with prices: the unit price column is the contract's price before VAT, the amount is the units issued on "
+            + "this voucher times it (400 of an order of 1.000 here), the Cộng row adds up, the words close it")
+    void priced() throws IOException {
+        byte[] pdf = DocumentSamples.keep("issue-voucher-02vt-priced-sample", document.render(facts(pricedLines())));
+
+        String text = DocumentSamples.text(pdf);
+        assertThat(text).containsSubsequence("Đơn giá bán (theo HĐ, chưa VAT)", "Thành tiền",
+                "LY12-MLC-01", "400", "400", "1.250", "500.000", "LY16-MLC-02", "500", "500", "2.000", "1.000.000",
+                "Cộng", "x", "1.500.000", "Tổng số tiền (viết bằng chữ):", "Một triệu năm trăm nghìn đồng chẵn.");
+        assertThat(text).as("not the order's whole quantity").doesNotContain("1.250.000");
+    }
+
+    @Test
+    @DisplayName("receiver and department are two fields on two lines, each with its label")
+    void receiverAndDepartmentApart() throws IOException {
+        String text = DocumentSamples.text(document.render(facts(lines())));
+        assertThat(text).doesNotContain("Lê Văn Tài    Địa chỉ").doesNotContain("Lê Văn Tài Địa chỉ");
+        assertThat(text).containsSubsequence("Họ và tên người nhận hàng: Lê Văn Tài", "Địa chỉ (bộ phận): Xe tải");
+    }
+
+    @Test
+    @DisplayName("one line without a price (not permitted, or two prices for the SKU) leaves the total and the words blank")
+    void partlyPriced() throws IOException {
+        List<IssueVoucherDocument.Line> mixed = List.of(pricedLines().get(0), lines().get(1));
+        String text = DocumentSamples.text(document.render(facts(mixed)));
+        assertThat(text).contains("500.000").doesNotContain("đồng chẵn");
+    }
 }
