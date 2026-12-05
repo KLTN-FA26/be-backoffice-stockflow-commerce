@@ -486,12 +486,19 @@ class CartonCheckService implements CartonChecks {
         Context ctx = forWork(taskId);
         CartonCheck check = load(ctx);
         check.requirePrintable();
-        requireNotHeld(ctx);
+        if (check.status() == PackStatus.COMPLETED) {
+            // Printed again after "Đã kiểm thùng" (owner decision 05/12/2026): every carton has its label, nothing is
+            // issued and no label changes - the order is PACKED now, which the station's other writes refuse - so only
+            // a hold stops it, as it stops every print. The cartons handed over are no longer printed (printSet).
+            requireNotOnHold(ctx);
+        } else {
+            requireNotHeld(ctx);
+        }
         Instant now = clock.instant();
         // The labels of a carton that has none are issued first (08 §4.3; the same rules and refusals as carton-labels):
         // all or nothing, and a refusal changes nothing, so a set is never printed half issued.
         check.label(null, specs(check.cartons()), measures.divisor(), actor.userId(), now);
-        List<CartonCheck.Carton> printed = check.printSet(actor.userId(), now);
+        List<CartonCheck.Carton> printed = check.printSet(actor.userId(), now, waitingShipments(ctx.pick()));
         store.save(check, ctx.pack());
         var warehouse = warehouses.findWarehouse(ctx.pick().getWarehouseId());
         CartonChecks.LabelSheetView sheet = new LabelSheetView(ctx.order().orderNumber(), ctx.pick().getTaskNumber(),
@@ -911,6 +918,12 @@ class CartonCheckService implements CartonChecks {
      * for the check reopened for the replacement cartons of a cancelled shipment ({@link #requireWorkable(Context)}).
      */
     private void requireNotHeld(Context ctx) {
+        requireNotOnHold(ctx);
+        requireWorkable(ctx);
+    }
+
+    /** {@link #requireNotHeld}'s hold check alone: {@code PACK_ORDER_ON_HOLD} naming the reason. */
+    private void requireNotOnHold(Context ctx) {
         if (ctx.order().status() == OrderStatus.ON_HOLD && !reopenedForReplacement(ctx)) {
             HoldReason reason = ctx.order().lifecycle() == null ? null : ctx.order().lifecycle().holdReason();
             throw new BusinessException(ErrorCode.PACK_ORDER_ON_HOLD, ("Order %s is on hold (%s); Sales must resolve the "
@@ -918,7 +931,6 @@ class CartonCheckService implements CartonChecks {
                     ctx.order().orderNumber(), reason), java.util.List.of(),
                     reason == null ? java.util.Map.of() : java.util.Map.of("holdReason", reason.name()));
         }
-        requireWorkable(ctx);
     }
 
     private boolean reopenedForReplacement(Context ctx) {
@@ -1052,8 +1064,10 @@ class CartonCheckService implements CartonChecks {
                 .map(row -> new ShipmentSummary(row.getId(), row.getCode(), row.getStatus().name(),
                         row.getPackageCount(), row.isPartial(), row.getPartialNote(), row.getReadyAt())).toList();
         CartonCheck.PrintSet printedSet = check.lastPrintSet();
-        List<UUID> named = java.util.stream.Stream.of(check.startedBy(),
-                printedSet == null ? null : printedSet.printedBy()).filter(Objects::nonNull).distinct().toList();
+        CartonCheck.PrintSet currentSet = check.currentPrintSet();
+        List<CartonCheck.PrintSet> printSets = check.printSets();
+        List<UUID> named = java.util.stream.Stream.concat(java.util.stream.Stream.of(check.startedBy()),
+                printSets.stream().map(CartonCheck.PrintSet::printedBy)).filter(Objects::nonNull).distinct().toList();
         Map<UUID, String> people = named.isEmpty() ? Map.of() : identities.displayNames(named);
         String startedByName = check.startedBy() == null ? null : people.get(check.startedBy());
         // No label locks the order (owner decision LC-KHOA2-0212); only a packed-for-good order is locked.
@@ -1067,8 +1081,13 @@ class CartonCheckService implements CartonChecks {
                 order.status() == OrderStatus.ON_HOLD && order.lifecycle() != null
                         && order.lifecycle().holdReason() != null && !reopenedForReplacement(ctx)
                         ? order.lifecycle().holdReason().name() : null,
-                toLabel.size(), "EXACT", printedSet == null ? null : new PrintSet(printedSet.printedAt(),
-                        people.get(printedSet.printedBy()), printedSet.cartonCount()));
+                toLabel.size(), "EXACT", printSetView(printedSet, people), printSetView(currentSet, people),
+                check.printSetStale(), printSets.stream().map(p -> printSetView(p, people)).toList());
+    }
+
+    private static PrintSet printSetView(CartonCheck.PrintSet printed, Map<UUID, String> people) {
+        return printed == null ? null
+                : new PrintSet(printed.printedAt(), people.get(printed.printedBy()), printed.cartonCount());
     }
 
     private static String holdReasonOf(OrderHoldState state) {
