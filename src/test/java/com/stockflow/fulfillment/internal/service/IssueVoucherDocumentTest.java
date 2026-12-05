@@ -30,15 +30,15 @@ class IssueVoucherDocumentTest {
                 "Xuất bán theo đơn hàng SO-20261203-000007, hợp đồng số 012/2026/HĐMB-APK-MLC, đợt giao 2",
                 "Kho Hồ Chí Minh", "Lô C12, Đường số 3, Phường Tân Tạo, Thành phố Hồ Chí Minh", lines,
                 List.of("Biên bản giao nhận SO-20261203-000007-S1", "Biên bản bàn giao LD-20261204-0001"),
-                "Phạm Thị Kho");
+                "Phạm Thị Kho", 25, new java.math.BigDecimal("312.5"));
     }
 
     private static List<IssueVoucherDocument.Line> lines() {
         return List.of(
                 new IssueVoucherDocument.Line("Ly giấy 12oz in logo Mộc Lam", "LY12-MLC-01", "Cái", 1_000,
-                        List.of("20 thùng; lô LOT-1, LOT-2")),
+                        List.of("Quy cách: 50 cái/thùng × 20 thùng; lô LOT-1, LOT-2")),
                 new IssueVoucherDocument.Line("Ly giấy 16oz hai lớp in logo Mộc Lam", "LY16-MLC-02", "Cái", 500,
-                        List.of("5 thùng")));
+                        List.of("Quy cách: 100 cái/thùng × 5 thùng")));
     }
 
     @Test
@@ -59,9 +59,12 @@ class IssueVoucherDocumentTest {
                         + "đợt giao 2",
                 "Xuất tại kho (ngăn lô): Kho Hồ Chí Minh", "Địa điểm: Lô C12",
                 "Mã số", "Đơn vị tính", "Số lượng yêu cầu", "Số lượng thực xuất", "Đơn giá", "Thành tiền",
-                "A", "B", "C", "D", "1", "2", "3", "4", "Ly giấy 12oz in logo Mộc Lam", "20 thùng; lô LOT-1, LOT-2",
-                "LY12-MLC-01", "Cái", "1.000", "1.000", "Ly giấy 16oz hai lớp", "LY16-MLC-02", "500", "500",
-                "Cộng", "x", "Tổng số tiền (viết bằng chữ):", "Số chứng từ gốc kèm theo:",
+                "A", "B", "C", "D", "1", "2", "3", "4", "Ly giấy 12oz in logo Mộc Lam",
+                "Quy cách: 50 cái/thùng × 20 thùng; lô LOT-1, LOT-2",
+                "LY12-MLC-01", "Cái", "1.000", "1.000", "Ly giấy 16oz hai lớp", "Quy cách: 100 cái/thùng × 5 thùng",
+                "LY16-MLC-02", "500", "500",
+                "Cộng", "x", "Tổng số tiền (viết bằng chữ):", "Tổng số thùng: 25 thùng; khối lượng cả bì 312,5 kg",
+                "Số chứng từ gốc kèm theo:",
                 "Biên bản giao nhận SO-20261203-000007-S1", "Biên bản bàn giao LD-20261204-0001",
                 "Ngày 04 tháng 12 năm 2026", "Người lập phiếu", "(Ký, họ tên)", "Phạm Thị Kho", "Người nhận hàng",
                 "Lê Văn Tài", "Thủ kho", "Kế toán trưởng", "(Hoặc bộ phận có nhu cầu nhập)", "Giám đốc");
@@ -89,9 +92,9 @@ class IssueVoucherDocumentTest {
     private static List<IssueVoucherDocument.Line> pricedLines() {
         return List.of(
                 new IssueVoucherDocument.Line("Ly giấy 12oz in logo Mộc Lam", "LY12-MLC-01", "Cái", 400,
-                        List.of("8 thùng"), new java.math.BigDecimal("1250.0000")),
+                        List.of("Quy cách: 50 cái/thùng × 8 thùng"), new java.math.BigDecimal("1250.0000")),
                 new IssueVoucherDocument.Line("Ly giấy 16oz hai lớp in logo Mộc Lam", "LY16-MLC-02", "Cái", 500,
-                        List.of("5 thùng"), new java.math.BigDecimal("2000")));
+                        List.of("Quy cách: 100 cái/thùng × 5 thùng"), new java.math.BigDecimal("2000")));
     }
 
     @Test
@@ -121,5 +124,66 @@ class IssueVoucherDocumentTest {
         List<IssueVoucherDocument.Line> mixed = List.of(pricedLines().get(0), lines().get(1));
         String text = DocumentSamples.text(document.render(facts(mixed)));
         assertThat(text).contains("500.000").doesNotContain("đồng chẵn");
+    }
+
+    @Test
+    @DisplayName("column B names the packing in normal text under the bold name - 'Quy cách: 1.000 cái/thùng × 12 thùng; "
+            + "lô ...' - at the table's own size, not as a smaller grey footnote; the line under the table counts the "
+            + "cartons and their gross weight")
+    void thePackingIsNormalText() throws IOException {
+        byte[] pdf = DocumentSamples.keep("issue-voucher-02vt-packing", document.render(facts(lines())));
+
+        float[] sizes = {0, 0};
+        try (var doc = org.apache.pdfbox.Loader.loadPDF(pdf)) {
+            new org.apache.pdfbox.text.PDFTextStripper() {
+                @Override
+                protected void writeString(String text, List<org.apache.pdfbox.text.TextPosition> positions) {
+                    if (text.startsWith("Quy cách: 50 cái/thùng")) {
+                        sizes[0] = positions.getFirst().getFontSizeInPt();
+                    }
+                    if (text.startsWith("LY12-MLC-01")) {
+                        sizes[1] = positions.getFirst().getFontSizeInPt();
+                    }
+                }
+            }.getText(doc);
+        }
+        assertThat(sizes[0]).as("the packing line is found").isPositive();
+        assertThat(sizes[0]).as("the same size as the code in column C").isEqualTo(sizes[1]);
+        assertThat(DocumentSamples.text(pdf)).containsSubsequence("Tổng số tiền (viết bằng chữ):",
+                "Tổng số thùng: 25 thùng; khối lượng cả bì 312,5 kg", "Số chứng từ gốc kèm theo:");
+    }
+
+    @Test
+    @DisplayName("without a known weight the line under the table counts the cartons only; with no carton counted it is "
+            + "not printed")
+    void theCartonLine() throws IOException {
+        var f = facts(lines());
+        String noWeight = DocumentSamples.text(document.render(new IssueVoucherDocument.Facts(f.number(), f.dated(),
+                f.receiver(), f.department(), f.reason(), f.warehouseName(), f.warehouseAddress(), f.lines(),
+                f.attachments(), f.preparedBy(), 25, null)));
+        assertThat(noWeight).contains("Tổng số thùng: 25 thùng").doesNotContain("khối lượng cả bì");
+        String none = DocumentSamples.text(document.render(new IssueVoucherDocument.Facts(f.number(), f.dated(),
+                f.receiver(), f.department(), f.reason(), f.warehouseName(), f.warehouseAddress(), f.lines(),
+                f.attachments(), f.preparedBy())));
+        assertThat(none).doesNotContain("Tổng số thùng");
+    }
+
+    @Test
+    @DisplayName("WF04 sample: an order of three SKUs in 26 cartons - the packing under each name, the amounts, the total "
+            + "and its words, then 'Tổng số thùng: 26 thùng; khối lượng cả bì 246,4 kg'; nothing over a neighbour")
+    void theWf04Sample() throws IOException {
+        byte[] pdf = DocumentSamples.keep("issue-voucher-02vt-wf04-sample",
+                document.render(DispatchDocumentFixture.voucher(true)));
+
+        String text = DocumentSamples.text(pdf);
+        assertThat(text).containsSubsequence("Hộp giấy quà tặng 20×20×8 cm in logo Mộc An",
+                "Quy cách: 50 cái/thùng × 6 thùng; lô PRD-20261128-0004", "300", "300", "6.800", "2.040.000",
+                "Ly giấy 12oz in logo Mộc An", "Quy cách: 1.000 cái/thùng × 12 thùng; lô PRD-20261128-0004", "12.000",
+                "12.000", "1.150", "13.800.000", "Nắp cầu PET phi 90 in logo Mộc An",
+                "Quy cách: 500 cái/thùng × 8 thùng", "4.000", "4.000", "420", "1.680.000", "Cộng", "17.520.000",
+                "Tổng số tiền (viết bằng chữ): Mười bảy triệu năm trăm hai mươi nghìn đồng chẵn.",
+                "Tổng số thùng: 26 thùng; khối lượng cả bì 246,4 kg", "Số chứng từ gốc kèm theo:");
+        assertThat(DocumentSamples.pages(pdf)).isEqualTo(1);
+        assertThat(DocumentSamples.overlaps(pdf)).isEmpty();
     }
 }

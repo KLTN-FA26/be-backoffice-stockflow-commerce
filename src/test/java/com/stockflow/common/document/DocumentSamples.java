@@ -134,6 +134,46 @@ public final class DocumentSamples {
         return box;
     }
 
+    /**
+     * The glyphs that sit on top of the glyph before them on the same line: where a cell's text runs into the next
+     * column, or two fields are drawn over one another. Empty for a clean page. Each entry names the page and the two
+     * pieces of text. A glyph that starts before the previous one ends by more than a third of its own width is an
+     * overlap; kerning and combining marks stay under that.
+     */
+    public static List<String> overlaps(byte[] pdf) throws IOException {
+        List<String> found = new java.util.ArrayList<>();
+        try (var document = Loader.loadPDF(pdf)) {
+            new PDFTextStripper() {
+                private final List<TextPosition> glyphs = new java.util.ArrayList<>();
+
+                @Override
+                protected void writeString(String text, List<TextPosition> positions) throws IOException {
+                    positions.stream().filter(g -> g.getDir() == 0 && !g.getUnicode().isBlank()).forEach(glyphs::add);
+                    super.writeString(text, positions);
+                }
+
+                @Override
+                protected void endPage(org.apache.pdfbox.pdmodel.PDPage page) throws IOException {
+                    glyphs.sort(java.util.Comparator.comparingDouble((TextPosition g) -> Math.round(g.getYDirAdj()))
+                            .thenComparingDouble(TextPosition::getXDirAdj));
+                    for (int i = 1; i < glyphs.size(); i++) {
+                        TextPosition before = glyphs.get(i - 1);
+                        TextPosition glyph = glyphs.get(i);
+                        boolean sameLine = Math.abs(before.getYDirAdj() - glyph.getYDirAdj()) < 1.5f;
+                        float end = before.getXDirAdj() + before.getWidthDirAdj();
+                        if (sameLine && glyph.getXDirAdj() < end - Math.max(glyph.getWidthDirAdj(), 1f) / 3) {
+                            found.add("page %d: '%s' over '%s' at x=%.1f".formatted(getCurrentPageNo(),
+                                    glyph.getUnicode(), before.getUnicode(), glyph.getXDirAdj()));
+                        }
+                    }
+                    glyphs.clear();
+                    super.endPage(page);
+                }
+            }.getText(document);
+        }
+        return found;
+    }
+
     /** Whether every upright glyph is inside margins of {@code left} and {@code right} millimetres. */
     public static boolean within(byte[] pdf, double left, double right) throws IOException {
         float[] extent = extent(pdf);
