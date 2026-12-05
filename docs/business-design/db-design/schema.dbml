@@ -743,6 +743,11 @@ Enum customer.sales_owner_transfer_item_skip_reason {
   MOVED_ON
 }
 
+Enum payment.bank_transaction_direction {
+  IN
+  OUT
+}
+
 Enum payment.bank_transaction_review_reason {
   NO_INSTALLMENT_NAMED
   SEVERAL_INSTALLMENTS
@@ -752,6 +757,7 @@ Enum payment.bank_transaction_review_reason {
   OTHER_ACCOUNT
   REFUSED
   RECEIPT_VOIDED
+  NO_REFUND_MATCHED
 }
 
 Enum payment.bank_transaction_source {
@@ -4009,6 +4015,9 @@ Table payment.bank_transaction [headercolor: #B8860B] {
   created_by              varchar(100)
   last_modified_at        timestamptz
   last_modified_by        varchar(100)
+  direction               payment.bank_transaction_direction [not null, default: 'IN']
+  balance_after           decimal(19,4)
+  refund_record_id        uuid
   indexes {
     (provider, dedupe_key) [unique]
     (provider, provider_transaction_id) [unique]
@@ -6529,6 +6538,7 @@ Ref: customer.sales_owner_transfer_item.to_user_id > identity.app_user.id
 Ref: payment.bank_transaction.customer_id > customer.customer.id
 Ref: payment.bank_transaction.installment_id > payment.installment.id
 Ref: payment.bank_transaction.receipt_id > payment.payment_receipt.id
+Ref: payment.bank_transaction.refund_record_id > payment.refund_record.id
 Ref: payment.bank_transaction.reviewed_by > identity.app_user.id
 Ref: payment.credit_request.customer_id > customer.customer.id
 Ref: payment.credit_request.decided_by > identity.app_user.id

@@ -18,6 +18,11 @@ interface BankTransactionJpaRepository extends BaseJpaRepository<BankTransaction
 
     Optional<BankTransactionJpaEntity> findByReceiptId(UUID receiptId);
 
+    Optional<BankTransactionJpaEntity> findByRefundRecordId(UUID refundRecordId);
+
+    List<BankTransactionJpaEntity> findByDirectionAndStatusOrderByReceivedAtAsc(String direction,
+                                                                                BankTransactionStatus status);
+
     List<BankTransactionJpaEntity> findByStatusAndReceivedAtBeforeOrderByReceivedAtAsc(BankTransactionStatus status,
                                                                                       Instant before);
 }

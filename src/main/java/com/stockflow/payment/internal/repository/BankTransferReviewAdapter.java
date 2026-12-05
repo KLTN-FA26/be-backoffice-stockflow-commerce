@@ -67,7 +67,7 @@ class BankTransferReviewAdapter implements BankTransferReview {
         if (transactionId == null) {
             return Optional.empty();
         }
-        return transactions.find(transactionId).map(BankTransferReviewAdapter::toTransfer);
+        return transactions.find(transactionId).filter(t -> !t.isOutgoing()).map(BankTransferReviewAdapter::toTransfer);
     }
 
     @Override
@@ -76,7 +76,8 @@ class BankTransferReviewAdapter implements BankTransferReview {
         if (transactionId == null) {
             return List.of();
         }
-        Optional<BankTransaction> found = transactions.find(transactionId);
+        // Money going out is matched to refunds, never to installments: nothing to suggest.
+        Optional<BankTransaction> found = transactions.find(transactionId).filter(t -> !t.isOutgoing());
         if (found.isEmpty()) {
             return List.of();
         }
