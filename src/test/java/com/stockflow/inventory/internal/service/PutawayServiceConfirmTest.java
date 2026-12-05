@@ -191,6 +191,8 @@ class PutawayServiceConfirmTest {
                 RCV, true)));
         when(warehouses.findLocation(BIN)).thenReturn(Optional.of(location(binId, Kind.BIN, WAREHOUSE, BIN, true)));
         when(warehouses.findLocation(binId)).thenReturn(Optional.of(location(binId, Kind.BIN, WAREHOUSE, BIN, true)));
+        when(warehouses.findLocationsById(anyCollection()))
+                .thenReturn(List.of(location(binId, Kind.BIN, WAREHOUSE, BIN, true)));
         binOf(ROOMY, null);
         occupied(Map.of());
     }

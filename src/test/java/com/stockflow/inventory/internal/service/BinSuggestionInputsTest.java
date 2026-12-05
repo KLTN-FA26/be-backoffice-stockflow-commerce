@@ -35,8 +35,10 @@ class BinSuggestionInputsTest {
     private static final List<UUID> LEAVE_OUT = List.of(UUID.randomUUID());
 
     private final BinOccupancyQuery query = mock(BinOccupancyQuery.class);
+    private final WarehouseService warehouses = mock(WarehouseService.class);
+    private final PutawayTrips trips = mock(PutawayTrips.class);
     private final BinSuggestionInputs inputs =
-            new BinSuggestionInputs(mock(WarehouseService.class), mock(PutawayTrips.class), query,
+            new BinSuggestionInputs(warehouses, trips, query,
                     new com.stockflow.inventory.internal.domain.BinPacker(10),
                     noMap());
 
@@ -129,6 +131,36 @@ class BinSuggestionInputsTest {
 
         assertThat(out).containsOnlyKeys("E");
         assertThat(out.get("E")).isEqualTo(new Occupancy(2, new BigDecimal("0.06"), new BigDecimal("5"), true, true));
+    }
+
+    @Test
+    @DisplayName("the trip holds of a warehouse look their locations up in one call, however many bins they hold")
+    void heldByTripsLooksLocationsUpOnce() {
+        UUID warehouse = UUID.randomUUID();
+        List<UUID> bins = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        List<UUID> cartons = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        List<com.stockflow.warehouse.api.PutawayHold> holds = new java.util.ArrayList<>();
+        Map<UUID, BinOccupancyQuery.CartonLoad> loads = new java.util.HashMap<>();
+        List<com.stockflow.warehouse.api.StorageLocationView> views = new java.util.ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            holds.add(new com.stockflow.warehouse.api.PutawayHold(UUID.randomUUID(), UUID.randomUUID(),
+                    cartons.get(i), bins.get(i)));
+            loads.put(cartons.get(i), new BinOccupancyQuery.CartonLoad("S1", "L1", 10, new BigDecimal("0.1"),
+                    new BigDecimal("2"), "LPN" + i, null));
+            views.add(new com.stockflow.warehouse.api.StorageLocationView(bins.get(i),
+                    com.stockflow.warehouse.api.StorageLocationView.Kind.BIN, warehouse, "B" + i,
+                    com.stockflow.warehouse.api.StorageLocationView.Status.ACTIVE,
+                    com.stockflow.warehouse.api.StorageLocationView.Status.ACTIVE, true));
+        }
+        when(trips.holds(warehouse, null)).thenReturn(holds);
+        when(query.loadsOf(any())).thenReturn(loads);
+        when(warehouses.findLocationsById(any())).thenReturn(views);
+
+        List<Reserved> held = inputs.heldByTrips(warehouse, null);
+
+        assertThat(held).extracting(Reserved::locationCode).containsExactlyInAnyOrder("B0", "B1", "B2");
+        org.mockito.Mockito.verify(warehouses, org.mockito.Mockito.times(1)).findLocationsById(any());
+        org.mockito.Mockito.verify(warehouses, org.mockito.Mockito.never()).findLocation(any(UUID.class));
     }
 
     @Test

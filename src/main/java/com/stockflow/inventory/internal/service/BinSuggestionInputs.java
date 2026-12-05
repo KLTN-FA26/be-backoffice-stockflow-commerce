@@ -24,7 +24,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -115,12 +114,14 @@ class BinSuggestionInputs {
         }
         Map<UUID, BinOccupancyQuery.CartonLoad> loads = occupancy.loadsOf(holds.stream()
                 .map(PutawayHold::stockPackageId).distinct().toList());
-        Map<UUID, Optional<StorageLocationView>> locations = new HashMap<>();
+        // One lookup for every held location: a warehouse-wide read (the 3D map) must not grow with the bins held.
+        Map<UUID, StorageLocationView> locations = new HashMap<>();
+        warehouses.findLocationsById(holds.stream().map(PutawayHold::locationId).distinct().toList())
+                .forEach(location -> locations.put(location.id(), location));
         List<Reserved> reserved = new ArrayList<>();
         for (PutawayHold hold : holds) {
             BinOccupancyQuery.CartonLoad load = loads.get(hold.stockPackageId());
-            StorageLocationView location = locations.computeIfAbsent(hold.locationId(), warehouses::findLocation)
-                    .orElse(null);
+            StorageLocationView location = locations.get(hold.locationId());
             if (load != null && location != null && location.kind() == StorageLocationView.Kind.BIN) {
                 reserved.add(Reserved.of(location.locationCode(), load, load.lotNumber()));
             }
