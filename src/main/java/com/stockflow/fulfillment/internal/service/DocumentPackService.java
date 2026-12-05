@@ -166,7 +166,7 @@ public class DocumentPackService {
                 case HandoverDocuments.ISSUE_VOUCHER -> parts.add(vouchers.render(contents,
                         orders.get(UUID.fromString(doc.key().substring(doc.key().indexOf(':') + 1))), printedBy, today,
                         IssueVoucherService.mayPrice(actor)));
-                case HandoverDocuments.MANIFEST -> parts.add(manifests.pdf(header.getId()).content());
+                case HandoverDocuments.MANIFEST -> parts.add(manifests.pdf(header.getId(), actor.userId()).content());
                 case HandoverDocuments.DELIVERY_NOTE -> {
                     UUID shipmentId = UUID.fromString(doc.key().substring(doc.key().indexOf(':') + 1));
                     parts.add(deliveryNotes.deliveryNote(shipmentId, lpnsOf(contents, shipmentId)).content());

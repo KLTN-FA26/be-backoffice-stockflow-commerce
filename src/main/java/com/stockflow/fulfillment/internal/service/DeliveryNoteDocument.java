@@ -21,17 +21,15 @@ import com.stockflow.common.document.DocumentParts;
 import com.stockflow.common.document.Letterhead;
 import com.stockflow.common.document.SellerLetterhead;
 import com.stockflow.common.document.Style;
-import com.stockflow.fulfillment.api.ShippedCarton;
 import org.springframework.stereotype.Component;
+
+import com.stockflow.common.document.BusinessDocument.NationalHeader;
 
 import java.awt.Color;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.ResourceBundle;
-import java.util.TreeMap;
 
 /**
  * Draws the delivery note of a shipment as a PDF (kltn-docs 09 §4.2; glossary "POD"): the record ("biên bản giao nhận
@@ -42,13 +40,15 @@ import java.util.TreeMap;
  * blocks with room to sign.
  *
  * <p>It names the shipment - printed as a barcode and a QR code too, the code a carrier reports its outcome with
- * (open-questions E20) - and the cartons by SKU with their LPNs (08 BR-02: the LPN carton is the shipping carton). No
+ * (open-questions E20) - and the goods as a packing list: one row per carton type (the SKU) with the carton
+ * specification, the cartons, the pieces, the weight and the volume, and a blank column for what the receiver counts
+ * (WF04 set, 05/12/2026; the LPNs are on the handover record's second page). The buyer is named with its tax code. No
  * price: a handover record states what changed hands, and the driver who carries it is not shown what it cost. The
  * party handing over is the selling company, as the contract names it, with the warehouse the goods leave from as a
  * line of its block - the customer signs with a company, not with a building.</p>
  *
  * <p>Printed before the goods leave as well as after: what is not known yet - a vehicle not booked, a driver the
- * carrier has not named, the day and moment of the handover - is a dotted line to fill in by hand, never left out, so
+ * carrier has not named, the day and hour of the delivery - is a dotted line to fill in by hand, never left out, so
  * the paper is the same form whenever it is printed. The state of the goods on receipt is two boxes to tick. Each SKU
  * is printed as its code - what the carton's label shows - and its variant's name from the catalogue; a SKU the
  * catalogue does not name prints by its code alone.</p>
@@ -70,25 +70,21 @@ class DeliveryNoteDocument {
      *
      * @param contractNumber null with {@code batchSeq} for an order shipped without a delivery schedule
      * @param redelivery     the goods of a shipment that came back, delivered again (WF-05 fix plan, section 2)
-     * @param handedOverAt   null until the vehicle is signed off
+     * @param customerTaxCode the buyer's tax code from its legal profile; null while none is recorded (the line is left
+     *                        out, never invented)
+     * @param customerAddress the buyer's registered address; null when not recorded
+     * @param goods          one row per carton type (the SKU): cartons, pieces, weight, volume
+     * @param printedAt      when the paper was printed; the day of the delivery itself is written by hand
      */
     record Facts(String shipmentCode, String orderNumber, String contractNumber, Integer batchSeq, boolean redelivery,
-                 String warehouseName, String warehouseAddress, String customerName, String deliveryAddress,
-                 String recipient, List<Vehicle> vehicles, Instant handedOverAt, List<SkuCartons> goods,
-                 LocalDate printedOn) {
+                 String warehouseName, String warehouseAddress, String customerName, String customerTaxCode,
+                 String customerAddress, String deliveryAddress, String recipient, List<Vehicle> vehicles,
+                 List<CartonTypes.Type> goods, Instant printedAt) {
     }
 
     /** A vehicle the shipment is on; any field may be unknown yet (null). */
     record Vehicle(String loadCode, String plate, String driverName, String driverPhone,
                    String waybillNo) {
-    }
-
-    /**
-     * The cartons of one SKU, whole (4C-2): how many, the pieces in them, and their LPNs.
-     *
-     * @param name the variant's name in the catalogue; null when it has none
-     */
-    record SkuCartons(String sku, String name, int cartons, int units, List<String> lpns) {
     }
 
     /** A point under an official paper's 13 pt and its tables' 11 pt: what lets eight lines of goods share a page. */
@@ -108,26 +104,16 @@ class DeliveryNoteDocument {
         this.letterhead = letterhead;
     }
 
-    /**
-     * The cartons a shipment carried, by SKU in code order, each SKU's LPNs in order, each SKU with its name from
-     * {@code names} (by SKU; a SKU absent from it has none).
-     */
-    static List<SkuCartons> bySku(List<ShippedCarton> cartons, Map<String, String> names) {
-        TreeMap<String, List<ShippedCarton>> grouped = new TreeMap<>();
-        cartons.forEach(carton -> grouped.computeIfAbsent(carton.sku(), sku -> new ArrayList<>()).add(carton));
-        List<SkuCartons> goods = new ArrayList<>();
-        grouped.forEach((sku, ofSku) -> goods.add(new SkuCartons(sku, names.get(sku), ofSku.size(),
-                ofSku.stream().mapToInt(ShippedCarton::quantity).sum(),
-                ofSku.stream().map(ShippedCarton::lpn).sorted().toList())));
-        return goods;
-    }
-
     byte[] render(Facts f) {
         ResourceBundle t = DocumentParts.bundle();
         Letterhead head = letterhead.get();
         String blank = t.getString("document.blank");
         List<Block> blocks = new ArrayList<>();
-        blocks.add(DocumentParts.recordHead(t, head, f.shipmentCode(), f.printedOn()));
+        // No date in the head: the day and hour of the delivery are written by hand in the sentence below, and a printed
+        // date beside them said a day the goods may not have changed hands (05/12/2026: "ngày in" against "Hôm nay").
+        blocks.add(new NationalHeader(t.getString("document.nation"), t.getString("document.motto"), head.name(),
+                DocumentParts.filled(f.shipmentCode()) ? t.getString("document.number") + " " + f.shipmentCode()
+                        : null, null));
         boolean scheduled = f.contractNumber() != null && f.batchSeq() != null;
         blocks.add(BusinessDocument.headCodes(f.shipmentCode()));
         blocks.add(new Title(t.getString("delivery-note.pdf.title"), null,
@@ -140,11 +126,8 @@ class DeliveryNoteDocument {
         if (f.redelivery()) {
             blocks.add(DocumentParts.basis(t.getString("delivery-note.pdf.redelivery")));
         }
-        // The record is of the day the goods change hands, which a copy printed for the driver does not know yet.
-        blocks.add(f.handedOverAt() == null
-                ? DocumentParts.lead(t.getString("delivery-note.pdf.todayBlank")).after(3)
-                : DocumentParts.today(t, head, LocalDate.ofInstant(f.handedOverAt(), DocumentFormats.VIETNAM))
-                        .after(3));
+        // The record is of the day and hour the goods change hands at the customer's: always a line to write on.
+        blocks.add(DocumentParts.lead(t.getString("delivery-note.pdf.todayBlank")).after(3));
 
         // Our tax code and phone share a line: two short values, and a line each is a line the goods do not get.
         List<Field> ours = new ArrayList<>();
@@ -159,7 +142,8 @@ class DeliveryNoteDocument {
         DocumentParts.party(blocks, t, t.getString("delivery-note.pdf.sender"),
                 new DocumentParts.Party(head.name(), null, head.address(), null, null), ours);
         DocumentParts.party(blocks, t, t.getString("delivery-note.pdf.receiver"),
-                new DocumentParts.Party(DocumentParts.orBlank(t, f.customerName()), null, null, null, null),
+                new DocumentParts.Party(DocumentParts.orBlank(t, f.customerName()), f.customerTaxCode(),
+                        f.customerAddress(), null, null),
                 List.of(Field.of(t.getString("delivery-note.pdf.deliveryAddress"),
                                 DocumentParts.orBlank(t, f.deliveryAddress())),
                         Field.of(t.getString("delivery-note.pdf.recipient"),
@@ -175,9 +159,7 @@ class DeliveryNoteDocument {
         // when it does not fit under the goods. The moment shares the heading's line - one fact, one line saved - and
         // each vehicle is a point under it.
         blocks.add(new Together(handoverHeight(f.vehicles().size())));
-        blocks.add(Paragraph.of(Run.bold(t.getString("delivery-note.pdf.carriage") + " "),
-                Run.of(t.getString("delivery-note.pdf.handedOverAt").formatted(f.handedOverAt() == null ? blank
-                        : DocumentFormats.moment(f.handedOverAt())))).align(Align.LEFT).after(0));
+        blocks.add(Paragraph.of(Run.bold(t.getString("delivery-note.pdf.carriage"))).align(Align.LEFT).after(0));
         if (f.vehicles().isEmpty()) {
             blocks.add(point(t.getString("delivery-note.pdf.noVehicle").formatted(blank, blank, blank, blank)));
         }
@@ -187,8 +169,9 @@ class DeliveryNoteDocument {
                     DocumentParts.orBlank(t, v.driverName()), DocumentParts.orBlank(t, v.driverPhone()),
                     DocumentParts.orBlank(t, v.waybillNo()))));
         }
+        int cartons = CartonTypes.total(f.goods()).cartons();
         blocks.add(condition(t.getString("delivery-note.pdf.condition"),
-                t.getString("delivery-note.pdf.condition.good"),
+                t.getString("delivery-note.pdf.condition.good").formatted(DocumentFormats.number(cartons)),
                 t.getString("delivery-note.pdf.condition.differs").formatted("").strip()));
         // One paragraph: what Bên B confirms and how many copies were made are the record's closing words together.
         blocks.add(DocumentParts.lead(t.getString("delivery-note.pdf.confirm") + " "
@@ -200,7 +183,8 @@ class DeliveryNoteDocument {
                 new Signer(t.getString("delivery-note.pdf.sign.driver"), caption, null),
                 new Signer(t.getString("delivery-note.pdf.sign.receiver"), caption, null)),
                 BusinessDocument.mm(SIGNING_MM)));
-        blocks.add(Paragraph.italic(t.getString("delivery-note.pdf.pod")).size(-2.5f));
+        blocks.add(Paragraph.italic(t.getString("delivery-note.pdf.pod").formatted(
+                DocumentFormats.moment(f.printedAt()))).size(-2.5f));
         Layout official = DocumentParts.official(t, f.shipmentCode(), null);
         return BusinessDocument.draw(fonts, new Layout(official.margins(), BODY, TABLE, official.accent(),
                         official.footerLeft(), official.footerCentre(), official.pageLabel(), official.watermark()),
@@ -255,84 +239,45 @@ class DeliveryNoteDocument {
                 : f.warehouseName();
     }
 
-    /**
-     * The LPNs as the note lists them: three or more that follow one another - the cartons of one packing run, which
-     * is how a delivery's cartons are numbered - are written as their first and last ("LPN-...101 đến LPN-...140"),
-     * the others one by one. Every carton is still named: a run names each number between its ends. Forty cartons
-     * listed one by one took forty lines of a narrow column and a second page (demo run 24/11); a receiver checks
-     * the count and the ends of the run, and scans a carton they doubt.
-     *
-     * @param lpns in order
-     * @param run  "%s đến %s", in the note's language
-     */
-    static List<String> runs(List<String> lpns, String run) {
-        List<String> listed = new ArrayList<>();
-        int from = 0;
-        while (from < lpns.size()) {
-            int to = from;
-            while (to + 1 < lpns.size() && follows(lpns.get(to), lpns.get(to + 1))) {
-                to++;
-            }
-            if (to - from >= 2) {
-                listed.add(run.formatted(lpns.get(from), lpns.get(to)));
-            } else {
-                listed.addAll(lpns.subList(from, to + 1));
-            }
-            from = to + 1;
-        }
-        return listed;
-    }
-
-    /** Whether {@code next} is {@code lpn} with its closing number one higher, in as many digits. */
-    private static boolean follows(String lpn, String next) {
-        int digits = 0;
-        while (digits < lpn.length() && digits < 9 && Character.isDigit(lpn.charAt(lpn.length() - 1 - digits))) {
-            digits++;
-        }
-        if (digits == 0 || next.length() != lpn.length()) {
-            return false;
-        }
-        int cut = lpn.length() - digits;
-        return next.startsWith(lpn.substring(0, cut)) && next.substring(cut).chars().allMatch(Character::isDigit)
-                && Long.parseLong(next.substring(cut)) == Long.parseLong(lpn.substring(cut)) + 1;
-    }
-
     private static Paragraph point(String text) {
         return Paragraph.numbered("-", Run.of(text)).indent(14).align(Align.LEFT).after(0);
     }
 
     /**
-     * The goods by SKU: cartons and pieces in their own columns, the LPNs under the name, and a blank column for what
-     * the receiver notes against a line. The last row adds the cartons and the pieces up - of one delivery, counted in
-     * one unit, they do add up, and the count of cartons is what the receiver checks first.
+     * The goods, one row per carton type (the SKU): its code, its name and lots, the carton specification, how many
+     * cartons, how many pieces, their weight and volume, and a blank column for what the receiver counts. The last row
+     * adds the cartons, the pieces, the weight and the volume up - of one delivery, counted in one unit, they do add
+     * up, and the count of cartons is what the receiver checks first.
      */
-    private static Table goods(ResourceBundle t, List<SkuCartons> goods) {
+    private static Table goods(ResourceBundle t, List<CartonTypes.Type> goods) {
         List<List<Cell>> rows = new ArrayList<>();
-        String piece = t.getString("document.unit.piece");
-        int cartons = 0;
-        int units = 0;
         int no = 0;
-        for (SkuCartons sku : goods) {
-            rows.add(List.of(Cell.of(String.valueOf(++no)), Cell.of(sku.sku()),
-                    Cell.bold(DocumentParts.filled(sku.name()) ? sku.name() : sku.sku()).details(List.of(
-                            t.getString("delivery-note.pdf.lpns").formatted(String.join(", ",
-                                    runs(sku.lpns(), t.getString("delivery-note.pdf.lpnRun")))))),
-                    Cell.of(piece), Cell.of(DocumentFormats.number(sku.cartons())),
-                    Cell.of(DocumentFormats.number(sku.units())), Cell.of("")));
-            cartons += sku.cartons();
-            units += sku.units();
+        for (CartonTypes.Type type : goods) {
+            List<String> lots = type.lots().isEmpty() ? List.of()
+                    : List.of(t.getString("delivery-note.pdf.lot").formatted(String.join(", ", type.lots())));
+            Cell spec = Cell.bold(type.perCarton(t));
+            if (!type.carton(t).isEmpty()) {
+                spec = spec.plain(List.of(type.carton(t)));
+            }
+            // The code, the name in bold under it, the lot under that: one cell, three lines.
+            Cell goodsCell = DocumentParts.filled(type.name()) ? Cell.of(type.sku()).strong(List.of(type.name()))
+                    : Cell.of(type.sku());
+            rows.add(List.of(Cell.of(String.valueOf(++no)), goodsCell.details(lots), spec,
+                    Cell.bold(DocumentFormats.number(type.cartons())),
+                    Cell.of(DocumentFormats.number(type.units())), Cell.of(CartonTypes.kg(type.kg())),
+                    Cell.of(CartonTypes.m3(type.m3())), Cell.of("")));
         }
-        rows.add(List.of(Cell.of(""), Cell.of(""), Cell.bold(t.getString("delivery-note.pdf.total")), Cell.of(""),
-                Cell.bold(DocumentFormats.number(cartons)), Cell.bold(DocumentFormats.number(units)), Cell.of("")));
-        // The name gets what the other columns can spare: a name on one line keeps a row at two (name, LPNs), and
-        // two LPNs of twenty characters side by side under it halve the row of cartons that are no run. The widths
-        // are the page's own points (they add up to its 165 mm), each of the others what its heading and figures take.
-        return new Table(List.of(new Column(t.getString("document.goods.no"), 24, Align.CENTRE),
-                new Column(t.getString("document.goods.code"), 82, Align.LEFT),
-                new Column(t.getString("document.goods.name"), 196, Align.LEFT),
-                new Column(t.getString("document.goods.unit"), 30, Align.CENTRE),
-                new Column(t.getString("delivery-note.pdf.col.cartons"), 46, Align.RIGHT),
-                new Column(t.getString("document.goods.quantity"), 46, Align.RIGHT),
-                new Column(t.getString("delivery-note.pdf.col.note"), 44, Align.LEFT)), rows);
+        CartonTypes.Totals total = CartonTypes.total(goods);
+        rows.add(List.of(Cell.of(""), Cell.bold(t.getString("delivery-note.pdf.total")), Cell.of(""),
+                Cell.bold(DocumentFormats.number(total.cartons())), Cell.bold(DocumentFormats.number(total.units())),
+                Cell.bold(CartonTypes.kg(total.kg())), Cell.bold(CartonTypes.m3(total.m3())), Cell.of("")));
+        return new Table(List.of(new Column(t.getString("document.goods.no"), 22, Align.CENTRE),
+                new Column(t.getString("delivery-note.pdf.col.name"), 180, Align.LEFT),
+                new Column(t.getString("delivery-note.pdf.col.spec"), 98, Align.LEFT),
+                new Column(t.getString("delivery-note.pdf.col.cartons"), 30, Align.RIGHT),
+                new Column(t.getString("delivery-note.pdf.col.pieces"), 44, Align.RIGHT),
+                new Column(t.getString("delivery-note.pdf.col.kg"), 38, Align.RIGHT),
+                new Column(t.getString("delivery-note.pdf.col.m3"), 34, Align.RIGHT),
+                new Column(t.getString("delivery-note.pdf.col.received"), 44, Align.CENTRE)), rows);
     }
 }

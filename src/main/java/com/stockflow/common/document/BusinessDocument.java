@@ -232,11 +232,28 @@ public final class BusinessDocument {
     }
 
     /**
-     * One cell: its text and smaller lines under it (a product's specification under its name).
+     * One cell: its text and further lines under it, in this order: {@code strong} (bold), {@code plain} (regular) and
+     * {@code details} (smaller, grey) - a product's code, then its name, then its lot.
      *
-     * @param align null for the column's own
+     * @param details grey lines in a smaller size under the text
+     * @param plain   lines in the table's own size and black under the text (a specification the reader must not
+     *                mistake for a footnote)
+     * @param strong  bold lines in the table's own size under the text (a product's name under its code)
+     * @param align   null for the column's own
+     * @param box     a small empty square to tick by hand, centred in the cell, instead of text
      */
-    public record Cell(String text, Style style, List<String> details, Align align) {
+    public record Cell(String text, Style style, List<String> details, List<String> plain, List<String> strong,
+                       Align align, boolean box) {
+
+        public Cell {
+            details = details == null ? List.of() : List.copyOf(details);
+            plain = plain == null ? List.of() : List.copyOf(plain);
+            strong = strong == null ? List.of() : List.copyOf(strong);
+        }
+
+        public Cell(String text, Style style, List<String> details, Align align) {
+            this(text, style, details, List.of(), List.of(), align, false);
+        }
 
         public static Cell of(String text) {
             return new Cell(text, Style.REGULAR, List.of(), null);
@@ -246,12 +263,25 @@ public final class BusinessDocument {
             return new Cell(text, Style.BOLD, List.of(), null);
         }
 
+        /** An empty square to tick by hand (drawn: the fonts have no ballot box). */
+        public static Cell tick() {
+            return new Cell("", Style.REGULAR, List.of(), List.of(), List.of(), Align.CENTRE, true);
+        }
+
         public Cell details(List<String> lines) {
-            return new Cell(text, style, lines, align);
+            return new Cell(text, style, lines, plain, strong, align, box);
+        }
+
+        public Cell plain(List<String> lines) {
+            return new Cell(text, style, details, lines, strong, align, box);
+        }
+
+        public Cell strong(List<String> lines) {
+            return new Cell(text, style, details, plain, lines, align, box);
         }
 
         public Cell align(Align to) {
-            return new Cell(text, style, details, to);
+            return new Cell(text, style, details, plain, strong, to, box);
         }
     }
 
@@ -591,7 +621,11 @@ public final class BusinessDocument {
     }
 
     /** A cell's line: its text, its style and size, and whether it is a detail line (grey). */
-    private record CellLine(String text, Style style, float size, boolean detail) {
+    private record CellLine(String text, Style style, float size, boolean detail, boolean box) {
+
+        CellLine(String text, Style style, float size, boolean detail) {
+            this(text, style, size, detail, false);
+        }
     }
 
     /** A column heading's lines and the size they are set in. */
@@ -1130,6 +1164,10 @@ public final class BusinessDocument {
 
         private List<CellLine> cellLines(Cell cell, float tableSize, float room) throws IOException {
             List<CellLine> lines = new ArrayList<>();
+            if (cell.box()) {
+                lines.add(new CellLine("", Style.REGULAR, tableSize, false, true));
+                return lines;
+            }
             if (!blank(cell.text())) {
                 // One word alone in its cell - a figure, a unit, a number - is set smaller until it fits rather than
                 // cut: "1.250.000.000" over two lines reads as two figures. Only below 70% is it cut after all.
@@ -1139,6 +1177,20 @@ public final class BusinessDocument {
                         : Math.max(tableSize * 0.7f, tableSize * room / natural - 0.05f);
                 for (String part : wrapPlain(cell.style(), cellSize, text, room)) {
                     lines.add(new CellLine(part, cell.style(), cellSize, false));
+                }
+            }
+            for (String strong : cell.strong()) {
+                if (!blank(strong)) {
+                    for (String part : wrapPlain(Style.BOLD, tableSize, strong, room)) {
+                        lines.add(new CellLine(part, Style.BOLD, tableSize, false));
+                    }
+                }
+            }
+            for (String plain : cell.plain()) {
+                if (!blank(plain)) {
+                    for (String part : wrapPlain(Style.REGULAR, tableSize, plain, room)) {
+                        lines.add(new CellLine(part, Style.REGULAR, tableSize, false));
+                    }
                 }
             }
             for (String detail : cell.details()) {
@@ -1189,6 +1241,14 @@ public final class BusinessDocument {
                 float baseline = y - CELL_PAD - tableSize * 0.82f;
                 for (int k = from; k < Math.min(to, lines.size()); k++) {
                     CellLine part = lines.get(k);
+                    if (part.box()) {
+                        float side = tableSize * 0.9f;
+                        out.setLineWidth(0.7f);
+                        out.addRect(x + widths[i] / 2 - side / 2, baseline - 1.5f, side, side);
+                        out.stroke();
+                        baseline -= lineHeight;
+                        continue;
+                    }
                     aligned(part.style(), part.size(), x + CELL_PAD, widths[i] - 2 * CELL_PAD, baseline, part.text(),
                             align, part.detail() ? MUTED : Color.BLACK);
                     baseline -= lineHeight;

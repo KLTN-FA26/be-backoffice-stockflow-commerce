@@ -67,15 +67,28 @@ class IssueVoucherDocument {
      * @param reason       the reason for the issue, as the form's line reads
      * @param attachments  the source documents attached, as the form's last line lists them
      * @param preparedBy   who printed it
+     * @param cartons      the cartons the lines' pieces are in (the line under the table, WF04 05/12/2026)
+     * @param grossKg      their weight with the packaging; null when a carton's weight is not recorded
      */
     record Facts(String number, LocalDate dated, String receiver, String department, String reason,
                  String warehouseName, String warehouseAddress, List<Line> lines, List<String> attachments,
-                 String preparedBy) {
+                 String preparedBy, int cartons, BigDecimal grossKg) {
+
+        /** Without the carton count and weight: a voucher that states none. */
+        Facts(String number, LocalDate dated, String receiver, String department, String reason,
+              String warehouseName, String warehouseAddress, List<Line> lines, List<String> attachments,
+              String preparedBy) {
+            this(number, dated, receiver, department, reason, warehouseName, warehouseAddress, lines, attachments,
+                    preparedBy, 0, null);
+        }
     }
 
     /**
      * One line: a SKU of the order on this vehicle, its units and what carries them.
      *
+     * @param details   what carries them, in the table's own size under the name ("Quy cách: 1.000 cái/thùng × 12
+     *                  thùng; lô ..."), not as a grey footnote
+
      * @param unitPrice the contract's selling price per unit before VAT; null when the reader may not see it, or the
      *                  order holds no single price for the SKU
      */
@@ -129,7 +142,7 @@ class IssueVoucherDocument {
             BigDecimal amount = line.amount();
             priced &= amount != null;
             total = amount == null ? total : total.add(amount);
-            rows.add(List.of(Cell.of(String.valueOf(++no)), Cell.of(line.name()).details(line.details()),
+            rows.add(List.of(Cell.of(String.valueOf(++no)), Cell.bold(line.name()).plain(line.details()),
                     Cell.of(line.code()), Cell.of(line.unit()), Cell.of(DocumentFormats.number(line.quantity())),
                     Cell.of(DocumentFormats.number(line.quantity())),
                     Cell.of(line.unitPrice() == null ? "" : DocumentFormats.money(line.unitPrice())),
@@ -150,6 +163,12 @@ class IssueVoucherDocument {
         String words = priced ? VietnameseAmountInWords.ofVoucher(total) + "." : blank + blank;
         blocks.add(Paragraph.numbered("-", Run.of(t.getString("issue-voucher.pdf.inWords") + " " + words))
                 .align(Align.LEFT).after(2));
+        if (f.cartons() > 0) {
+            String weight = f.grossKg() == null ? "" : t.getString("issue-voucher.pdf.grossKg")
+                    .formatted(CartonTypes.kg(f.grossKg()));
+            blocks.add(point(t.getString("issue-voucher.pdf.cartonsTotal")
+                    .formatted(DocumentFormats.number(f.cartons())) + weight));
+        }
         blocks.add(point(t.getString("issue-voucher.pdf.attachments").formatted(f.attachments().isEmpty() ? blank
                 : String.join("; ", f.attachments()))));
 

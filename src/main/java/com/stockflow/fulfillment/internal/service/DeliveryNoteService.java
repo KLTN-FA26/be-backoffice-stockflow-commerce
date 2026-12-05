@@ -15,7 +15,9 @@ import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PickJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
+import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
+import com.stockflow.fulfillment.internal.repository.PackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.PickJpaRepository;
 import com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository;
 import com.stockflow.order.api.DeliveryBatchReferences;
@@ -29,8 +31,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
-import java.time.LocalDate;
-import java.time.ZoneId;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -39,6 +39,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * The delivery note of a shipment (kltn-docs 09 §4.2; glossary "POD"; {@link DeliveryNoteDocument}): read together
@@ -62,14 +63,13 @@ public class DeliveryNoteService {
     public record Pdf(String fileName, byte[] content) {
     }
 
-    private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
-
     private final ShipmentJpaRepository shipments;
     private final ShipmentContext context;
     private final PickJpaRepository picks;
     private final DispatchLoadJpaRepository loads;
     private final DispatchLoadShipmentJpaRepository members;
     private final ShipmentCartons cartons;
+    private final PackageJpaRepository packages;
     private final OrderService orders;
     private final DeliveryBatchReferences batches;
     private final CustomerLegalProfiles legalProfiles;
@@ -82,7 +82,7 @@ public class DeliveryNoteService {
     @SuppressWarnings("java:S107")
     DeliveryNoteService(ShipmentJpaRepository shipments, ShipmentContext context, PickJpaRepository picks,
                         DispatchLoadJpaRepository loads, DispatchLoadShipmentJpaRepository members,
-                        ShipmentCartons cartons, OrderService orders,
+                        ShipmentCartons cartons, PackageJpaRepository packages, OrderService orders,
                         DeliveryBatchReferences batches, CustomerLegalProfiles legalProfiles,
                         CustomerService customers, WarehouseService warehouses, ProductService products,
                         DeliveryNoteDocument document, Clock clock) {
@@ -92,6 +92,7 @@ public class DeliveryNoteService {
         this.loads = loads;
         this.members = members;
         this.cartons = cartons;
+        this.packages = packages;
         this.orders = orders;
         this.batches = batches;
         this.legalProfiles = legalProfiles;
@@ -136,14 +137,30 @@ public class DeliveryNoteService {
         carried.forEach(carton -> skus.add(carton.sku()));
         Map<String, String> names = skus.isEmpty() ? Map.of() : products.variantNamesOf(skus);
 
+        // What each carton weighs and measures is the carton's own row, read in one query for the shipment and matched
+        // by LPN; the SKU, lot and pieces are the pick's (the carton whole).
+        Map<String, PackageJpaEntity> rows = packages.findByShipmentIdIn(List.of(shipment.getId())).stream()
+                .filter(p -> p.getLpn() != null).collect(Collectors.toMap(PackageJpaEntity::getLpn, p -> p,
+                        (a, b) -> a));
+        List<CartonTypes.Carton> held = carried.stream().map(c -> {
+            PackageJpaEntity row = rows.get(c.lpn());
+            return new CartonTypes.Carton(c.sku(), c.lotNumber(), c.quantity(), row == null ? null : row.getWeightKg(),
+                    row == null ? null : row.getLengthCm(), row == null ? null : row.getWidthCm(),
+                    row == null ? null : row.getHeightCm());
+        }).toList();
+        Optional<CustomerLegalProfile> legal = legalProfiles.legalProfile(order.customerId());
+
         DeliveryNoteDocument.Facts facts = new DeliveryNoteDocument.Facts(shipment.getCode(), order.orderNumber(),
                 batch.map(DeliveryBatchReferences.Reference::contractNumber).orElse(null),
                 batch.map(DeliveryBatchReferences.Reference::seq).orElse(null), redelivery,
                 warehouse.map(WarehouseView::name).orElse(null), warehouse.map(WarehouseView::address).orElse(null),
-                customerName(order.customerId()), address == null ? null : address(address),
-                address == null ? null : recipient(address), vehicles(shipment), shipment.getHandedOverAt(),
-                DeliveryNoteDocument.bySku(carried, names),
-                LocalDate.ofInstant(clock.instant(), VIETNAM));
+                legal.map(CustomerLegalProfile::companyName)
+                        .orElseGet(() -> customers.fullNames(List.of(order.customerId())).get(order.customerId())),
+                legal.map(CustomerLegalProfile::taxCode).orElse(null),
+                legal.map(CustomerLegalProfile::registeredAddress).orElse(null),
+                address == null ? null : address(address),
+                address == null ? null : recipient(address), vehicles(shipment),
+                CartonTypes.named(CartonTypes.group(held), names), clock.instant());
         return new Pdf(shipment.getCode() + "-delivery-note.pdf", document.render(facts));
     }
 
@@ -165,12 +182,6 @@ public class DeliveryNoteService {
     private boolean isRedelivery(ShipmentJpaEntity shipment) {
         return Optional.ofNullable(context.tasks(List.of(shipment)).get(shipment.getId())).flatMap(picks::findById)
                 .map(PickJpaEntity::getRedeliveryCaseId).isPresent();
-    }
-
-    /** The company the contract names as the buyer, or the customer's name while its legal profile is not recorded. */
-    private String customerName(UUID customerId) {
-        return legalProfiles.legalProfile(customerId).map(CustomerLegalProfile::companyName)
-                .orElseGet(() -> customers.fullNames(List.of(customerId)).get(customerId));
     }
 
     /** The loads holding the shipment now and the one it left on, but none called off; by load code. */
