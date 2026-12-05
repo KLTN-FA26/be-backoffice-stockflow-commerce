@@ -78,7 +78,7 @@ public class ChatSearch {
                 .collect(Collectors.toMap(Conversation::id, Function.identity()));
         Map<UUID, String> names = customers.fullNames(byId.values().stream().map(Conversation::customerId)
                 .collect(Collectors.toSet()));
-        List<ChatMessageView> shown = views.messages(found.items());
+        List<ChatMessageView> shown = views.messages(found.items(), Audience.STAFF);
         List<Hit> hits = shown.stream().map(m -> {
             Conversation c = byId.get(m.conversationId());
             return new Hit(m, m.conversationId(), c == null ? null : c.customerId(),

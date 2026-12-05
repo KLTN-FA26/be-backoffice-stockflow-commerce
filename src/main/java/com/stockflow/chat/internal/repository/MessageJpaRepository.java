@@ -42,6 +42,48 @@ interface MessageJpaRepository extends BaseJpaRepository<MessageJpaEntity> {
                                  @Param("visible") Collection<Visibility> visible, @Param("after") long afterSeq,
                                  Pageable page);
 
+    /** {@link #before} of one deal (chat by deal): the key is its quote's or its order's id, so either column. */
+    @Query("""
+            select m from MessageJpaEntity m
+             where m.conversationId = :conversation and m.visibility in :visible and m.seq < :before
+               and (m.dealQuoteId = :deal or m.dealOrderId = :deal)
+             order by m.seq desc""")
+    List<MessageJpaEntity> beforeOfDeal(@Param("conversation") UUID conversationId,
+                                        @Param("visible") Collection<Visibility> visible,
+                                        @Param("before") long beforeSeq, @Param("deal") UUID deal, Pageable page);
+
+    @Query("""
+            select m from MessageJpaEntity m
+             where m.conversationId = :conversation and m.visibility in :visible and m.seq > :after
+               and (m.dealQuoteId = :deal or m.dealOrderId = :deal)
+             order by m.seq asc""")
+    List<MessageJpaEntity> afterOfDeal(@Param("conversation") UUID conversationId,
+                                       @Param("visible") Collection<Visibility> visible, @Param("after") long afterSeq,
+                                       @Param("deal") UUID deal, Pageable page);
+
+    /** {@link #before} of the design topic (chat by deal). */
+    @Query("""
+            select m from MessageJpaEntity m
+             where m.conversationId = :conversation and m.visibility in :visible and m.seq < :before
+               and m.designTopic = true
+             order by m.seq desc""")
+    List<MessageJpaEntity> beforeOfDesign(@Param("conversation") UUID conversationId,
+                                          @Param("visible") Collection<Visibility> visible,
+                                          @Param("before") long beforeSeq, Pageable page);
+
+    @Query("""
+            select m from MessageJpaEntity m
+             where m.conversationId = :conversation and m.visibility in :visible and m.seq > :after
+               and m.designTopic = true
+             order by m.seq asc""")
+    List<MessageJpaEntity> afterOfDesign(@Param("conversation") UUID conversationId,
+                                         @Param("visible") Collection<Visibility> visible,
+                                         @Param("after") long afterSeq, Pageable page);
+
+    @Query("select m from MessageJpaEntity m where m.id in :ids and m.visibility in :visible")
+    List<MessageJpaEntity> findAllVisible(@Param("ids") Collection<UUID> ids,
+                                          @Param("visible") Collection<Visibility> visible);
+
     /**
      * What the customer wrote or attached in any of their own conversations (the same reach as
      * {@code ordering.check_delivery_batch_of_order}: a general or project conversation's order is only the one it was

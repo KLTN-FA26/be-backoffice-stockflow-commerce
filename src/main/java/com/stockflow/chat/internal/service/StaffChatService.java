@@ -95,6 +95,7 @@ public class StaffChatService {
     private final ConversationMerger merger;
     private final ChatStaffNotices notices;
     private final IdentityService identity;
+    private final ChatDeals deals;
     private final Clock clock;
 
     public StaffChatService(ChatCallers callers, ConversationRepository conversations, ConversationWriter writer,
@@ -104,7 +105,8 @@ public class StaffChatService {
                             ChatMessageRepository messages, CannedResponses canned, PaymentService payments,
                             ChatOwnership ownership, ChatAccess access, SalesStaff salesStaff,
                             InternalRequests internalRequests, ConversationMerger merger, ChatStaffNotices notices,
-                            IdentityService identity, Clock clock) {
+                            IdentityService identity, ChatDeals deals, Clock clock) {
+        this.deals = deals;
         this.internalRequests = internalRequests;
         this.merger = merger;
         this.notices = notices;
@@ -253,7 +255,7 @@ public class StaffChatService {
         boolean given = text != null && !text.isBlank();
         boolean notSent = given && scoped.reused() && !c.answerableBy(staff);
         if (given && !notSent) {
-            reply(c, staff, text, clientMessageId, null);
+            reply(c, staff, text, clientMessageId, null, ChatDeals.Thread.NONE);
         }
         ChatConversationView view = views.detail(c, user.userId(), staff).withReused(scoped.reused());
         return notSent ? view.withMessageNotSent("NOT_ASSIGNEE") : view;
@@ -268,8 +270,21 @@ public class StaffChatService {
     /** Messages for the staff: internal notes included. */
     @Transactional(readOnly = true)
     public ChatMessagePage messages(CurrentUser user, UUID conversationId, Long before, Long since, Integer limit) {
+        return messages(user, conversationId, before, since, limit, null);
+    }
+
+    /**
+     * {@link #messages(CurrentUser, UUID, Long, Long, Integer)} of one deal or of the design topic only (chat by deal):
+     * {@code deal} is its key, a quote or order id of it, or {@code DESIGN}; null or blank for every message.
+     *
+     * @throws BusinessException {@code CHAT_DEAL_NOT_FOUND} for a deal that is not the conversation's customer's
+     */
+    @Transactional(readOnly = true)
+    public ChatMessagePage messages(CurrentUser user, UUID conversationId, Long before, Long since, Integer limit,
+                                    String deal) {
         callers.staff(user);
-        return reading.page(access.requireReadable(user, conversationId), Audience.STAFF, before, since, limit);
+        Conversation c = access.requireReadable(user, conversationId);
+        return reading.page(c, Audience.STAFF, before, since, limit, deals.require(c, deal, false, false));
     }
 
     /**
@@ -288,6 +303,18 @@ public class StaffChatService {
      */
     public ChatMessageView reply(CurrentUser user, UUID conversationId, String text, String clientMessageId,
                                  UUID contextId, UUID cannedResponseId) {
+        return reply(user, conversationId, text, clientMessageId, contextId, cannedResponseId, null, null);
+    }
+
+    /**
+     * {@link #reply(CurrentUser, UUID, String, String, UUID, UUID)} quoting {@code replyToId} and of a deal (chat by
+     * deal, {@link ChatDeals#thread}): the deal of the message quoted when it has one, else {@code deal}.
+     *
+     * @throws BusinessException {@code CHAT_MESSAGE_NOT_FOUND} for a message quoted that is not this conversation's;
+     *                           {@code VALIDATION_FAILED} for an internal note quoted; {@code CHAT_DEAL_NOT_FOUND}
+     */
+    public ChatMessageView reply(CurrentUser user, UUID conversationId, String text, String clientMessageId,
+                                 UUID contextId, UUID cannedResponseId, UUID replyToId, String deal) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
         access.requireReadable(user, c);
@@ -296,7 +323,8 @@ public class StaffChatService {
             user.require(ChatCallers.CANNED_RESPONSES, com.stockflow.common.security.Action.READ);
             said = canned.render(staff, cannedResponseId, c);
         }
-        return views.message(reply(c, staff, said, clientMessageId, contextId).message());
+        ChatDeals.Thread thread = deals.thread(c, Audience.STAFF, replyToId, deal);
+        return views.message(reply(c, staff, said, clientMessageId, contextId, thread).message(), Audience.STAFF);
     }
 
     /**
@@ -308,16 +336,26 @@ public class StaffChatService {
      */
     public ChatMessageView note(CurrentUser user, UUID conversationId, String text, List<UUID> mentions,
                                 String clientMessageId, UUID contextId) {
+        return note(user, conversationId, text, mentions, clientMessageId, contextId, null, null);
+    }
+
+    /**
+     * {@link #note(CurrentUser, UUID, String, List, String, UUID)} quoting {@code replyToId} - any message of the
+     * conversation, a note too - and of a deal (chat by deal, {@link ChatDeals#thread}).
+     */
+    public ChatMessageView note(CurrentUser user, UUID conversationId, String text, List<UUID> mentions,
+                                String clientMessageId, UUID contextId, UUID replyToId, String deal) {
         Actor staff = callers.staff(user);
         Conversation c = writer.lock(conversationId);
         access.requireReadable(user, c);
         Set<UUID> named = mentioned(mentions);
         access.requireReaders(c, named);
         UUID about = requireContext(c, contextId);
+        ChatDeals.Thread thread = deals.thread(c, Audience.STAFF, replyToId, deal);
         ConversationWriter.Posted posted = writer.post(c, staff, clientMessageId, text,
                 conversation -> conversation.acceptInternalNote(staff, clock.instant()),
-                seq -> ChatMessage.internalNote(Identifiers.newId(), c.id(), seq, staff, text, named,
-                        CustomerChatService.blankToNull(clientMessageId), about, clock.instant()));
+                seq -> thread.place(ChatMessage.internalNote(Identifiers.newId(), c.id(), seq, staff, text, named,
+                        CustomerChatService.blankToNull(clientMessageId), about, clock.instant())));
         ChatMessageView view = views.message(posted.message());
         if (!posted.replayed()) {
             c.logMessageAction(ConversationEventType.INTERNAL_NOTE, staff, posted.message().id(), about, null,
@@ -769,13 +807,13 @@ public class StaffChatService {
     }
 
     private ConversationWriter.Posted reply(Conversation c, Actor staff, String text, String clientMessageId,
-                                            UUID contextId) {
+                                            UUID contextId, ChatDeals.Thread thread) {
         refuseTypedAccount(text);
         UUID about = requireContext(c, contextId);
         return writer.post(c, staff, clientMessageId, text,
                 conversation -> conversation.acceptAgentMessage(staff, clock.instant()),
-                seq -> ChatMessage.text(Identifiers.newId(), c.id(), seq, staff, text,
-                        CustomerChatService.blankToNull(clientMessageId), about, clock.instant()));
+                seq -> thread.place(ChatMessage.text(Identifiers.newId(), c.id(), seq, staff, text,
+                        CustomerChatService.blankToNull(clientMessageId), about, clock.instant())));
     }
 
     /** A context id named by a message must be one of this conversation's. */

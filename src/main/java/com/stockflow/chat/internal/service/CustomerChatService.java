@@ -48,12 +48,14 @@ public class CustomerChatService {
     private final ChatCards cards;
     private final ChatCardActions actions;
     private final ChatStaffNotices notices;
+    private final ChatDeals deals;
 
     public CustomerChatService(ChatCallers callers, ConversationRepository conversations,
                                ConversationWriter writer, ChatReading reading,
                                ContextResolver contexts, ChatViews views, ChatProperties properties,
                                ChatMessageRepository messages, ChatCards cards, ChatCardActions actions,
-                               ChatStaffNotices notices) {
+                               ChatStaffNotices notices, ChatDeals deals) {
+        this.deals = deals;
         this.notices = notices;
         this.messages = messages;
         this.cards = cards;
@@ -100,7 +102,7 @@ public class CustomerChatService {
                 blankToNull(command.subject()), caller.actor(), about, null, null, true);
         Conversation c = scoped.conversation();
         if (command.text() != null && !command.text().isBlank()) {
-            postText(c, caller, command.text(), command.clientMessageId());
+            postText(c, caller, command.text(), command.clientMessageId(), ChatDeals.Thread.NONE);
         }
         return views.detail(c, user.userId(), null).withReused(scoped.reused());
     }
@@ -134,7 +136,20 @@ public class CustomerChatService {
     /** Messages for the customer only (16 BR-07); see {@link ChatReading#page}. */
     @Transactional(readOnly = true)
     public ChatMessagePage messages(CurrentUser user, UUID conversationId, Long before, Long since, Integer limit) {
-        return reading.page(own(user, conversationId), Audience.CUSTOMER, before, since, limit);
+        return messages(user, conversationId, before, since, limit, null);
+    }
+
+    /**
+     * {@link #messages(CurrentUser, UUID, Long, Long, Integer)} of one deal or of the design topic only (chat by deal):
+     * a deal of theirs they may see; null or blank for every message.
+     *
+     * @throws BusinessException {@code CHAT_DEAL_NOT_FOUND} for any other
+     */
+    @Transactional(readOnly = true)
+    public ChatMessagePage messages(CurrentUser user, UUID conversationId, Long before, Long since, Integer limit,
+                                    String deal) {
+        Conversation c = own(user, conversationId);
+        return reading.page(c, Audience.CUSTOMER, before, since, limit, deals.require(c, deal, true, false));
     }
 
     /**
@@ -146,14 +161,27 @@ public class CustomerChatService {
      *                           ({@code details.openConversationId}, {@link ConversationWriter#lockOwnToWrite})
      */
     public ChatMessageView send(CurrentUser user, UUID conversationId, String text, String clientMessageId) {
+        return send(user, conversationId, text, clientMessageId, null, null);
+    }
+
+    /**
+     * {@link #send(CurrentUser, UUID, String, String)} quoting {@code replyToId} - a message of the conversation the
+     * customer sees - and of a deal (chat by deal, {@link ChatDeals#thread}): the quoted message's when it has one,
+     * else {@code deal}, a deal of the conversation's project they may see.
+     *
+     * @throws BusinessException {@code CHAT_MESSAGE_NOT_FOUND}; {@code CHAT_DEAL_NOT_FOUND}
+     */
+    public ChatMessageView send(CurrentUser user, UUID conversationId, String text, String clientMessageId,
+                                UUID replyToId, String deal) {
         ChatCallers.CustomerCaller caller = callers.customer(user);
         Conversation c = writer.lockOwnToWrite(conversationId, caller.customerId());
         boolean resolved = c.status() == com.stockflow.chat.internal.domain.ConversationStatus.RESOLVED;
-        ConversationWriter.Posted posted = postText(c, caller, text, clientMessageId);
+        ChatDeals.Thread thread = deals.thread(c, Audience.CUSTOMER, replyToId, deal);
+        ConversationWriter.Posted posted = postText(c, caller, text, clientMessageId, thread);
         if (resolved) {
             cards.closeSurveysUnlessResolved(c);   // audit B1: a word within the window reopened it
         }
-        return views.message(posted.message());
+        return views.message(posted.message(), Audience.CUSTOMER);
     }
 
     public ChatReadMarkerView markRead(CurrentUser user, UUID conversationId, Long seq) {
@@ -237,12 +265,12 @@ public class CustomerChatService {
     }
 
     private ConversationWriter.Posted postText(Conversation c, ChatCallers.CustomerCaller caller, String text,
-                                               String clientMessageId) {
+                                               String clientMessageId, ChatDeals.Thread thread) {
         return writer.post(c, caller.actor(), clientMessageId, text,
                 conversation -> conversation.acceptCustomerMessage(caller.actor(), writer.now(),
                         writer.due(writer.now())),
-                seq -> ChatMessage.text(Identifiers.newId(), c.id(), seq, caller.actor(), text,
-                        blankToNull(clientMessageId), null, writer.now()));
+                seq -> thread.place(ChatMessage.text(Identifiers.newId(), c.id(), seq, caller.actor(), text,
+                        blankToNull(clientMessageId), null, writer.now())));
     }
 
     private Conversation own(CurrentUser user, UUID conversationId) {

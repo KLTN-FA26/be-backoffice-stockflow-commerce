@@ -55,25 +55,45 @@ class IssuedEInvoicesAdapter implements IssuedEInvoices {
                         rs.getString("code"), rs.getString("status"))).stream().findFirst();
     }
 
+    private static final String CARD_COLUMNS = """
+            SELECT e.id, e.customer_id, e.code, e.status, e.order_id, e.order_number, e.template_code, e.symbol,
+                   e.invoice_number, e.issue_date, e.currency, e.subtotal, e.tax_total, e.grand_total,
+                   e.xml_file_key IS NOT NULL AS has_xml, e.pdf_file_key IS NOT NULL AS has_pdf
+              FROM invoicing.einvoice e
+            """;
+
     @Override
     @Transactional(readOnly = true)
     public Optional<Card> card(UUID einvoiceId) {
         if (einvoiceId == null) {
             return Optional.empty();
         }
-        return jdbc.query("""
-                SELECT e.id, e.customer_id, e.code, e.status, e.order_id, e.order_number, e.template_code, e.symbol,
-                       e.invoice_number, e.issue_date, e.currency, e.subtotal, e.tax_total, e.grand_total,
-                       e.xml_file_key IS NOT NULL AS has_xml, e.pdf_file_key IS NOT NULL AS has_pdf
-                  FROM invoicing.einvoice e
-                 WHERE e.id = :id AND e.status IN ('ISSUED', 'REPLACED') AND """
-                + EInvoiceQueriesAdapter.signatureHolds("e"), Map.of("id", einvoiceId),
-                (rs, n) -> new Card(rs.getObject("id", UUID.class), rs.getObject("customer_id", UUID.class),
-                        rs.getString("code"), rs.getString("status"), rs.getObject("order_id", UUID.class),
-                        rs.getString("order_number"), rs.getString("template_code"), rs.getString("symbol"),
-                        (Integer) rs.getObject("invoice_number"), rs.getObject("issue_date", java.time.LocalDate.class),
-                        rs.getString("currency"), rs.getBigDecimal("subtotal"), rs.getBigDecimal("tax_total"),
-                        rs.getBigDecimal("grand_total"), rs.getBoolean("has_xml"), rs.getBoolean("has_pdf")))
+        return jdbc.query(CARD_COLUMNS + " WHERE e.id = :id AND e.status IN ('ISSUED', 'REPLACED') AND "
+                + EInvoiceQueriesAdapter.signatureHolds("e"), Map.of("id", einvoiceId), IssuedEInvoicesAdapter::card)
                 .stream().findFirst();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, java.util.List<Card>> cardsOfOrders(java.util.Collection<UUID> orderIds) {
+        if (orderIds == null || orderIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, java.util.List<Card>> found = new java.util.LinkedHashMap<>();
+        jdbc.query(CARD_COLUMNS + " WHERE e.order_id IN (:orders) AND e.status IN ('ISSUED', 'REPLACED') AND "
+                        + EInvoiceQueriesAdapter.signatureHolds("e")
+                        + " ORDER BY e.issue_date NULLS LAST, e.created_at, e.id", Map.of("orders", orderIds),
+                IssuedEInvoicesAdapter::card)
+                .forEach(card -> found.computeIfAbsent(card.orderId(), k -> new java.util.ArrayList<>()).add(card));
+        return found;
+    }
+
+    private static Card card(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        return new Card(rs.getObject("id", UUID.class), rs.getObject("customer_id", UUID.class),
+                rs.getString("code"), rs.getString("status"), rs.getObject("order_id", UUID.class),
+                rs.getString("order_number"), rs.getString("template_code"), rs.getString("symbol"),
+                (Integer) rs.getObject("invoice_number"), rs.getObject("issue_date", java.time.LocalDate.class),
+                rs.getString("currency"), rs.getBigDecimal("subtotal"), rs.getBigDecimal("tax_total"),
+                rs.getBigDecimal("grand_total"), rs.getBoolean("has_xml"), rs.getBoolean("has_pdf"));
     }
 }

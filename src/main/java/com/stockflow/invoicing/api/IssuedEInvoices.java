@@ -43,4 +43,11 @@ public interface IssuedEInvoices {
 
     /** An issued (or replaced) invoice's card; empty for a draft, a refused one or none. */
     Optional<Card> card(UUID einvoiceId);
+
+    /**
+     * The issued (or replaced) invoices of each of {@code orderIds}, as {@link #card} reads one, the earliest issued
+     * first, by order id; an order with none is not a key. One statement: the chat's deal dossier lists the invoices of
+     * every deal of a conversation at once.
+     */
+    java.util.Map<UUID, java.util.List<Card>> cardsOfOrders(java.util.Collection<UUID> orderIds);
 }

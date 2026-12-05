@@ -23,11 +23,14 @@ import java.util.UUID;
  * @param contextId       the context (of the same conversation) the message is about; null when none in particular
  * @param card            the card, for a {@code CARD}; null otherwise
  * @param mentions        the staff an internal note mentions; empty otherwise
+ * @param replyToId       the message of the same conversation this one quotes (chat by deal); null for none
+ * @param deal            the deal or the design topic it belongs to (chat by deal); null for none - set once and
+ *                        never changed afterwards ({@code tg_message_immutable})
  */
 public record ChatMessage(UUID id, UUID conversationId, long seq, MessageKind kind, Visibility visibility,
                           SenderType senderType, UUID senderId, String body, String clientMessageId, UUID contextId,
                           Card card, Instant sentAt, Instant editedAt, Instant deletedAt, UUID deletedBy,
-                          Set<UUID> mentions, List<Attachment> attachments) {
+                          Set<UUID> mentions, List<Attachment> attachments, UUID replyToId, DealTag deal) {
 
     /** The longest message body ({@code chat.message.body}). */
     public static final int MAX_BODY = 4000;
@@ -91,6 +94,25 @@ public record ChatMessage(UUID id, UUID conversationId, long seq, MessageKind ki
         if (!attachments.isEmpty() && kind != MessageKind.ATTACHMENT && kind != MessageKind.INTERNAL_NOTE) {
             throw new IllegalArgumentException("Files go with an attachment message or a note");
         }
+        if (replyToId != null && (replyToId.equals(id) || !personal(kind))) {
+            throw new IllegalArgumentException("A person's text, file or note quotes another message");
+        }
+        if (deal != null && kind == MessageKind.SYSTEM) {
+            throw new IllegalArgumentException("A system line belongs to no deal");
+        }
+    }
+
+    /** A message as it was before chat by deal: quoting nothing, of no deal. */
+    public ChatMessage(UUID id, UUID conversationId, long seq, MessageKind kind, Visibility visibility,
+                       SenderType senderType, UUID senderId, String body, String clientMessageId, UUID contextId,
+                       Card card, Instant sentAt, Instant editedAt, Instant deletedAt, UUID deletedBy,
+                       Set<UUID> mentions, List<Attachment> attachments) {
+        this(id, conversationId, seq, kind, visibility, senderType, senderId, body, clientMessageId, contextId, card,
+                sentAt, editedAt, deletedAt, deletedBy, mentions, attachments, null, null);
+    }
+
+    private static boolean personal(MessageKind kind) {
+        return kind == MessageKind.TEXT || kind == MessageKind.ATTACHMENT || kind == MessageKind.INTERNAL_NOTE;
     }
 
     /** A text from the customer or an agent, seen by both sides. */
@@ -161,7 +183,7 @@ public record ChatMessage(UUID id, UUID conversationId, long seq, MessageKind ki
         Card next = new Card(card.kind(), payloadJson == null ? card.payloadJson() : payloadJson,
                 state == null ? card.state() : state, now);
         return new ChatMessage(id, conversationId, seq, kind, visibility, senderType, senderId, body, clientMessageId,
-                contextId, next, sentAt, editedAt, deletedAt, deletedBy, mentions, attachments);
+                contextId, next, sentAt, editedAt, deletedAt, deletedBy, mentions, attachments, replyToId, deal);
     }
 
     /**
@@ -181,7 +203,7 @@ public record ChatMessage(UUID id, UUID conversationId, long seq, MessageKind ki
             return this;
         }
         return new ChatMessage(id, conversationId, seq, kind, visibility, senderType, senderId, next, clientMessageId,
-                contextId, card, sentAt, now, deletedAt, deletedBy, mentions, attachments);
+                contextId, card, sentAt, now, deletedAt, deletedBy, mentions, attachments, replyToId, deal);
     }
 
     /**
@@ -197,7 +219,7 @@ public record ChatMessage(UUID id, UUID conversationId, long seq, MessageKind ki
         }
         requireAuthorInWindow(by, now, window);
         return new ChatMessage(id, conversationId, seq, kind, visibility, senderType, senderId, body, clientMessageId,
-                contextId, card, sentAt, editedAt, now, by.userId(), mentions, attachments);
+                contextId, card, sentAt, editedAt, now, by.userId(), mentions, attachments, replyToId, deal);
     }
 
     private void requireAuthorInWindow(Actor by, Instant now, java.time.Duration window) {
@@ -210,6 +232,74 @@ public record ChatMessage(UUID id, UUID conversationId, long seq, MessageKind ki
         if (now.isAfter(sentAt.plus(window))) {
             throw new BusinessException(ErrorCode.CHAT_EDIT_WINDOW_PASSED);
         }
+    }
+
+    /**
+     * A person's new message as it is sent (chat by deal): quoting {@code quoted} - a message of the same conversation,
+     * which one the customer sees may only be if the customer sees it too (16 BR-07: a note is never shown to them,
+     * quoted or not) - and belonging to {@code tag}. A message that quotes one with a deal takes that deal; the caller
+     * passes it as {@code tag}.
+     *
+     * @param quoted the message quoted; null for none
+     * @param tag    the deal or the design topic; null for none
+     * @throws BusinessException {@code CHAT_MESSAGE_NOT_FOUND} for a message of another conversation;
+     *                           {@code VALIDATION_FAILED} ({@code refusal.chat.replyToNote}) for a note quoted where the
+     *                           customer would read it
+     */
+    public ChatMessage inThread(ChatMessage quoted, DealTag tag) {
+        if (quoted == null && tag == null) {
+            return this;
+        }
+        if (!personal(kind)) {
+            throw new IllegalArgumentException("Only a person's text, file or note is sent in a thread");
+        }
+        if (quoted != null && !quoted.conversationId().equals(conversationId)) {
+            throw new BusinessException(ErrorCode.CHAT_MESSAGE_NOT_FOUND);
+        }
+        if (quoted != null && visibility == Visibility.CUSTOMER && quoted.visibility() != Visibility.CUSTOMER) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A message the customer reads quotes no note")
+                    .localized("refusal.chat.replyToNote");
+        }
+        return new ChatMessage(id, conversationId, seq, kind, visibility, senderType, senderId, body, clientMessageId,
+                contextId, card, sentAt, editedAt, deletedAt, deletedBy, mentions, attachments,
+                quoted == null ? null : quoted.id(), tag);
+    }
+
+    /**
+     * Sales tag a message of no deal afterwards (the screen's "tag to a deal"): only the label is added - what was said,
+     * by whom and when stay as they were. A person's text, file or note, not deleted; a card follows its document and
+     * a system line is the system's.
+     *
+     * @throws BusinessException {@code FORBIDDEN} for anyone but the staff; {@code CHAT_MESSAGE_ALREADY_TAGGED} for a
+     *                           message of a deal already; {@code VALIDATION_FAILED} ({@code refusal.chat.tagKind}) for
+     *                           a card, a system line or a deleted message
+     */
+    public ChatMessage tagged(DealTag tag, Actor by) {
+        Objects.requireNonNull(tag, "tag");
+        if (!by.isStaff()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "Only the staff tag a message");
+        }
+        if (!personal(kind) || deletedAt != null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Only a person's text, file or note is tagged")
+                    .localized("refusal.chat.tagKind");
+        }
+        if (deal != null) {
+            throw new BusinessException(ErrorCode.CHAT_MESSAGE_ALREADY_TAGGED);
+        }
+        return new ChatMessage(id, conversationId, seq, kind, visibility, senderType, senderId, body, clientMessageId,
+                contextId, card, sentAt, editedAt, deletedAt, deletedBy, mentions, attachments, replyToId, tag);
+    }
+
+    /**
+     * A card's deal, read off its document when it becomes known (posted, or a quote request answered with a quote):
+     * set once, then kept whatever the payload says later.
+     */
+    public ChatMessage withCardDeal(DealTag tag) {
+        if (card == null || tag == null || deal != null) {
+            return this;
+        }
+        return new ChatMessage(id, conversationId, seq, kind, visibility, senderType, senderId, body, clientMessageId,
+                contextId, card, sentAt, editedAt, deletedAt, deletedBy, mentions, attachments, replyToId, tag);
     }
 
     /** Whether {@code audience} may see this message at all. */

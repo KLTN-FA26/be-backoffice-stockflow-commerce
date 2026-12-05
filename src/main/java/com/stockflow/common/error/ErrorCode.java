@@ -168,6 +168,8 @@ public enum ErrorCode {
     CHAT_MESSAGE_NOT_EDITABLE("This message cannot be changed", 409),
     /** A message is edited or deleted by its author within the edit window (5 minutes) of sending it. */
     CHAT_EDIT_WINDOW_PASSED("The time to change this message has passed", 409),
+    /** Chat by deal: a message's deal is set once; one that has a deal is not tagged again. */
+    CHAT_MESSAGE_ALREADY_TAGGED("This message already belongs to a deal", 409),
     /** CSAT: a conversation is rated while it is resolved. */
     CHAT_CSAT_NOT_OPEN("This conversation cannot be rated now", 409),
     /** CSAT: a conversation is rated once. */
@@ -572,6 +574,12 @@ public enum ErrorCode {
      */
     CHAT_CONTEXT_NOT_FOUND("The document to talk about was not found", 404),
     CHAT_MESSAGE_NOT_FOUND("Message not found", 404),
+    /**
+     * Chat by deal: the deal a message is to be tagged with, or the thread filtered by, is not one of this
+     * conversation's - unknown, another customer's, another project's, or one the customer cannot see yet: one answer
+     * for all, so the chat cannot be used to learn which documents exist.
+     */
+    CHAT_DEAL_NOT_FOUND("The deal was not found in this conversation", 404),
     /** A saved reply that does not exist, is archived, or is another agent's own. */
     CHAT_CANNED_RESPONSE_NOT_FOUND("Saved reply not found", 404),
     /**

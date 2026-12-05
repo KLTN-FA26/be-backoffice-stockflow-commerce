@@ -78,12 +78,14 @@ public class ChatCards {
     private final ChatViews views;
     private final ChatBroadcaster broadcaster;
     private final CustomerService customers;
+    private final ChatDeals deals;
     private final ObjectMapper json;
     private final Clock clock;
 
     public ChatCards(ConversationRepository conversations, ChatMessageRepository messages, ConversationWriter writer,
                      ContextResolver contexts, ChatViews views, ChatBroadcaster broadcaster,
-                     CustomerService customers, ObjectMapper json, Clock clock) {
+                     CustomerService customers, ChatDeals deals, ObjectMapper json, Clock clock) {
+        this.deals = deals;
         this.conversations = conversations;
         this.messages = messages;
         this.writer = writer;
@@ -154,7 +156,8 @@ public class ChatCards {
 
     /**
      * Posts a card into {@code c}, which the caller locked: the conversation's own cards (a CSAT survey) and those Sales
-     * send from inside it (transfer details).
+     * send from inside it (transfer details). The card belongs to the deal of the document its payload names
+     * ({@link ChatDeals#ofCard}, chat by deal), when there is one.
      *
      * @param contextId the conversation's context the card is about; null for none
      */
@@ -162,10 +165,11 @@ public class ChatCards {
                                Actor sender) {
         Instant now = clock.instant();
         String body = write(payload);
+        com.stockflow.chat.internal.domain.DealTag deal = deals.ofCard(kind, payload, c.customerId());
         ConversationWriter.Posted posted = writer.post(c, sender, null, fallbackText,
                 conversation -> conversation.acceptCard(sender, now),
                 seq -> ChatMessage.card(Identifiers.newId(), c.id(), seq, sender, kind, body, contextId, fallbackText,
-                        now));
+                        now).withCardDeal(deal));
         c.logMessageAction(ConversationEventType.CARD_SENT, sender, posted.message().id(), contextId, null,
                 "{\"card\":\"" + kind.name() + "\"}", now);
         conversations.append(c.pullLog());
@@ -228,7 +232,11 @@ public class ChatCards {
             return false;
         }
         Instant now = clock.instant();
-        ChatMessage updated = messages.save(card.withCard(state, next, now));
+        // Chat by deal: a card whose deal was not known when it was posted takes it once its payload names it - a quote
+        // request answered with the quote drawn from it. Set once: a card that has one keeps it.
+        com.stockflow.chat.internal.domain.DealTag deal = card.deal() != null || next == null ? null
+                : deals.ofCard(card.card().kind(), readPayload(next), c.customerId());
+        ChatMessage updated = messages.save(card.withCard(state, next, now).withCardDeal(deal));
         if (acted || !sameState) {
             String detail = detailJson != null ? detailJson
                     : "{\"state\":\"" + updated.card().state().name() + "\"}";

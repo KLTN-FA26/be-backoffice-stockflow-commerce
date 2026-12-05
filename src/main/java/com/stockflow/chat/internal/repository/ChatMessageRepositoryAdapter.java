@@ -9,6 +9,7 @@ import com.stockflow.chat.internal.domain.CardState;
 import com.stockflow.chat.internal.domain.ChatMessage;
 import com.stockflow.chat.internal.domain.ChatMessageRepository;
 import com.stockflow.chat.internal.domain.ContextRef;
+import com.stockflow.chat.internal.domain.DealTag;
 import com.stockflow.chat.internal.domain.ReadScope;
 import com.stockflow.chat.internal.domain.Slice;
 import com.stockflow.chat.internal.entity.MessageAttachmentJpaEntity;
@@ -60,6 +61,12 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
                 message.conversationId(), message.seq(), message.kind(), message.visibility(), message.senderType(),
                 message.senderId(), message.clientMessageId(), message.contextId(),
                 message.card() == null ? null : message.card().kind(), message.sentAt()));
+        if (existing.isEmpty()) {
+            entity.quoting(message.replyToId());
+        }
+        DealTag deal = message.deal();
+        entity.tag(deal == null ? null : deal.quoteId(), deal == null ? null : deal.orderId(),
+                deal != null && deal.design());
         ChatMessage.Card card = message.card();
         entity.apply(message.body(), message.editedAt(), card == null ? null : parse(card.payloadJson()),
                 card == null ? null : card.state(), card == null ? null : card.updatedAt(), message.deletedAt(),
@@ -108,6 +115,64 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
     @Override
     public List<ChatMessage> after(UUID conversationId, Audience audience, long afterSeq, int limit) {
         return toDomain(messages.after(conversationId, audience.sees(), afterSeq, PageRequest.of(0, limit)));
+    }
+
+    @Override
+    public List<ChatMessage> before(UUID conversationId, Audience audience, Long beforeSeq, int limit, DealTag only) {
+        if (only == null) {
+            return before(conversationId, audience, beforeSeq, limit);
+        }
+        long before = beforeSeq == null ? Long.MAX_VALUE : beforeSeq;
+        return toDomain(only.design()
+                ? messages.beforeOfDesign(conversationId, audience.sees(), before, PageRequest.of(0, limit))
+                : messages.beforeOfDeal(conversationId, audience.sees(), before, only.dealKey(),
+                        PageRequest.of(0, limit)));
+    }
+
+    @Override
+    public List<ChatMessage> after(UUID conversationId, Audience audience, long afterSeq, int limit, DealTag only) {
+        if (only == null) {
+            return after(conversationId, audience, afterSeq, limit);
+        }
+        return toDomain(only.design()
+                ? messages.afterOfDesign(conversationId, audience.sees(), afterSeq, PageRequest.of(0, limit))
+                : messages.afterOfDeal(conversationId, audience.sees(), afterSeq, only.dealKey(),
+                        PageRequest.of(0, limit)));
+    }
+
+    @Override
+    public Map<UUID, ChatMessage> findAll(Collection<UUID> ids, Audience audience) {
+        if (ids == null || ids.isEmpty()) {
+            return Map.of();
+        }
+        return toDomain(messages.findAllVisible(ids, audience.sees())).stream()
+                .collect(Collectors.toMap(ChatMessage::id, m -> m));
+    }
+
+    @Override
+    public List<TagCount> tagCounts(UUID conversationId, Audience audience) {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        select m.deal_quote_id, m.deal_order_id, m.design_topic, count(*), max(m.seq)
+                          from chat.message m
+                         where m.conversation_id = :conversation and m.visibility in (:visible)
+                         group by m.deal_quote_id, m.deal_order_id, m.design_topic""")
+                .setParameter("conversation", conversationId).setParameter("visible", names(audience))
+                .getResultList();
+        return rows.stream().map(row -> new TagCount(DealTag.of((UUID) row[0], (UUID) row[1], (Boolean) row[2]),
+                ((Number) row[3]).longValue(), ((Number) row[4]).longValue())).toList();
+    }
+
+    @Override
+    public List<ChatMessage> cardsIn(UUID conversationId, CardKind kind) {
+        @SuppressWarnings("unchecked")
+        List<UUID> ids = entityManager.createNativeQuery("""
+                        select m.id from chat.message m
+                         where m.conversation_id = :conversation and m.card_kind = :kind
+                           and m.card_state <> 'SUPERSEDED'
+                         order by m.seq""")
+                .setParameter("conversation", conversationId).setParameter("kind", kind.name()).getResultList();
+        return ordered(ids);
     }
 
     @Override
@@ -351,7 +416,8 @@ class ChatMessageRepositoryAdapter implements ChatMessageRepository {
                 m.getContextId(), m.getCardKind() == null ? null : new ChatMessage.Card(m.getCardKind(),
                         m.getCardPayload() == null ? "{}" : m.getCardPayload().toString(), m.getCardState(),
                         m.getCardUpdatedAt()), m.getSentAt(), m.getEditedAt(), m.getDeletedAt(), m.getDeletedBy(),
-                mentions.getOrDefault(m.getId(), Set.of()), files.getOrDefault(m.getId(), List.of()))).toList();
+                mentions.getOrDefault(m.getId(), Set.of()), files.getOrDefault(m.getId(), List.of()),
+                m.getReplyToId(), DealTag.of(m.getDealQuoteId(), m.getDealOrderId(), m.isDesignTopic()))).toList();
     }
 
     private JsonNode parse(String payloadJson) {

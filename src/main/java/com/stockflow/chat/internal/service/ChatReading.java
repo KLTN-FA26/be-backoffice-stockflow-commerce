@@ -43,13 +43,24 @@ public class ChatReading {
      * {@code since} is given - the oldest first after it, which is how a client that lost its socket catches up.
      */
     public ChatMessagePage page(Conversation c, Audience audience, Long before, Long since, Integer limit) {
+        return page(c, audience, before, since, limit, null);
+    }
+
+    /**
+     * {@link #page(Conversation, Audience, Long, Long, Integer)} of one deal or of the design topic only (chat by deal:
+     * the thread's filter, {@code only} checked by the caller); null for every message. The cursors are the same
+     * sequence numbers, so the client pages a filtered thread as it pages the whole one.
+     */
+    public ChatMessagePage page(Conversation c, Audience audience, Long before, Long since, Integer limit,
+                                com.stockflow.chat.internal.domain.DealTag only) {
         int size = properties.pageSize(limit, DEFAULT_PAGE);
-        List<ChatMessage> found = since != null ? messages.after(c.id(), audience, Math.max(0, since), size + 1)
-                : messages.before(c.id(), audience, before, size + 1);
+        List<ChatMessage> found = since != null
+                ? messages.after(c.id(), audience, Math.max(0, since), size + 1, only)
+                : messages.before(c.id(), audience, before, size + 1, only);
         boolean more = found.size() > size;
         List<ChatMessage> page = more ? found.subList(0, size) : found;
         Long cursor = more ? page.get(page.size() - 1).seq() : null;
-        return new ChatMessagePage(views.messages(page), since == null ? cursor : null, since != null ? cursor : null,
+        return new ChatMessagePage(views.messages(page, audience), since == null ? cursor : null, since != null ? cursor : null,
                 lastSeq(c, audience));
     }
 

@@ -18,7 +18,9 @@ import com.stockflow.chat.internal.service.ChatReadMarkerView;
 import com.stockflow.chat.internal.service.ChatStaffView;
 import com.stockflow.chat.internal.service.CustomerChatService;
 import com.stockflow.chat.internal.service.CustomerOverviewService;
+import com.stockflow.chat.internal.service.DealDossierService;
 import com.stockflow.chat.internal.service.InternalRequests;
+import com.stockflow.chat.internal.service.MessageDealTagging;
 import com.stockflow.chat.internal.service.StaffChatService;
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
@@ -82,10 +84,14 @@ class StaffChatController {
     private final ChatAttachmentService attachments;
     private final CustomerOverviewService overviews;
     private final ChatMessageMoves moves;
+    private final MessageDealTagging tagging;
+    private final DealDossierService dossiers;
 
     StaffChatController(StaffChatService chat, ChatAttachmentService attachments, CustomerOverviewService overviews,
-                        ChatMessageMoves moves) {
+                        ChatMessageMoves moves, MessageDealTagging tagging, DealDossierService dossiers) {
         this.moves = moves;
+        this.tagging = tagging;
+        this.dossiers = dossiers;
         this.chat = chat;
         this.attachments = attachments;
         this.overviews = overviews;
@@ -151,25 +157,30 @@ class StaffChatController {
 
     @GetMapping("/conversations/{conversationId}/messages")
     @Operation(summary = "Messages, internal notes included: the newest first before `before`, or the oldest first "
-            + "after `since`")
+            + "after `since`. Chat by deal: with `deal` (a deal's key, or DESIGN) only the messages of that deal; 404 "
+            + "CHAT_DEAL_NOT_FOUND for a deal that is not the conversation's customer's. Each message carries replyTo "
+            + "(the message it quotes) and deal {key, design, label, quoteId, quoteNumber, orderId, orderNumber}")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
     public ApiResponse<ChatMessagePage> messages(@PathVariable UUID conversationId,
             @RequestParam(required = false) Long before, @RequestParam(required = false) Long since,
-            @RequestParam(required = false) Integer limit, @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(chat.messages(user, conversationId, before, since, limit));
+            @RequestParam(required = false) Integer limit, @RequestParam(required = false) String deal,
+            @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(chat.messages(user, conversationId, before, since, limit, deal));
     }
 
     @PostMapping("/conversations/{conversationId}/messages")
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Answer the customer (the agent in charge or a supervisor: else 409 CHAT_NOT_ASSIGNEE); the "
             + "first answer stops the first-response clock. With cannedResponseId, that saved reply is sent, its "
-            + "variables filled in by the server (needs chat-canned-responses:READ)")
+            + "variables filled in by the server (needs chat-canned-responses:READ). Chat by deal: replyToId quotes a "
+            + "message of the conversation (not an internal note: 400) and takes its deal; else deal (key or DESIGN) "
+            + "tags it - a deal of the conversation's project, else 404 CHAT_DEAL_NOT_FOUND")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
     @RateLimit(limit = 120, perSeconds = 60, key = RateLimit.Key.USER, bucket = "chat-messages")
     public ApiResponse<ChatMessageView> reply(@PathVariable UUID conversationId, @AuthenticatedUser CurrentUser user,
                                               @RequestBody ChatRequests.SendMessage request) {
         return ApiResponse.ok(chat.reply(user, conversationId, request.text(), request.clientMessageId(),
-                request.contextId(), request.cannedResponseId()));
+                request.contextId(), request.cannedResponseId(), request.replyToId(), request.deal()));
     }
 
     @PostMapping("/conversations/{conversationId}/notes")
@@ -181,20 +192,23 @@ class StaffChatController {
     public ApiResponse<ChatMessageView> note(@PathVariable UUID conversationId, @AuthenticatedUser CurrentUser user,
                                              @RequestBody ChatRequests.InternalNote request) {
         return ApiResponse.ok(chat.note(user, conversationId, request.text(), request.mentions(),
-                request.clientMessageId(), request.contextId()));
+                request.clientMessageId(), request.contextId(), request.replyToId(), request.deal()));
     }
 
     @PostMapping(path = "/conversations/{conversationId}/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Send the customer a file (multipart part 'file'; JPEG, PNG, WebP or PDF, 20 MB)")
+    @Operation(summary = "Send the customer a file (multipart part 'file'; JPEG, PNG, WebP or PDF, 20 MB); chat by "
+            + "deal: optional replyToId and deal, as for a text")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
     @RateLimit(limit = 120, perSeconds = 3600, key = RateLimit.Key.USER, bucket = "chat-uploads")
     public ApiResponse<ChatMessageView> attach(@PathVariable UUID conversationId, @AuthenticatedUser CurrentUser user,
             @RequestPart("file") MultipartFile file, @RequestParam(required = false) String caption,
-            @RequestParam(required = false) String clientMessageId) {
+            @RequestParam(required = false) String clientMessageId, @RequestParam(required = false) UUID replyToId,
+            @RequestParam(required = false) String deal) {
         try (var content = file.getInputStream()) {
             var upload = new FileUpload(file.getOriginalFilename(), file.getContentType(), file.getSize(), content);
-            return ApiResponse.ok(attachments.sendAsStaff(user, conversationId, upload, caption, clientMessageId));
+            return ApiResponse.ok(attachments.sendAsStaff(user, conversationId, upload, caption, clientMessageId,
+                    replyToId, deal));
         } catch (IOException ex) {
             throw new StorageException("Could not read the multipart upload", ex);
         }
@@ -281,6 +295,31 @@ class StaffChatController {
                                                     @AuthenticatedUser CurrentUser user,
                                                     @RequestBody ChatRequests.MoveMessage request) {
         return ApiResponse.ok(moves.move(user, conversationId, messageId, request.projectId()));
+    }
+
+    @PostMapping("/conversations/{conversationId}/messages/{messageId}/deal")
+    @Operation(summary = "Chat by deal: tag a message of no deal with a deal of the conversation's project (its key, "
+            + "or DESIGN) - only the label; the text, sender and time never change. A person's text, file or note "
+            + "(400 VALIDATION_FAILED otherwise, or for no deal named); 409 CHAT_MESSAGE_ALREADY_TAGGED for one with "
+            + "a deal (the same deal again answers it unchanged); 404 CHAT_DEAL_NOT_FOUND, CHAT_MESSAGE_NOT_FOUND; 409 "
+            + "CHAT_NOT_ASSIGNEE unless the caller steers the conversation. Logged MESSAGE_TAGGED and audited; no "
+            + "untagging")
+    @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
+    public ApiResponse<ChatMessageView> tagDeal(@PathVariable UUID conversationId, @PathVariable UUID messageId,
+                                                @AuthenticatedUser CurrentUser user,
+                                                @RequestBody ChatRequests.TagDeal request) {
+        return ApiResponse.ok(tagging.tag(user, conversationId, messageId, request.deal()));
+    }
+
+    @GetMapping("/conversations/{conversationId}/deals")
+    @Operation(summary = "Chat by deal: the conversation's deals for the thread filter and the dossier - every deal "
+            + "with a message here, and every deal of its design project - each with its message count and its "
+            + "quote, order, contract, installments (paid/total), shipping and invoices; total, untagged and the "
+            + "design topic's count")
+    @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ)
+    public ApiResponse<DealDossierService.ChatDealsView> deals(@PathVariable UUID conversationId,
+                                                               @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(dossiers.forStaff(user, conversationId));
     }
 
     @GetMapping("/conversations/{conversationId}/events")

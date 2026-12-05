@@ -56,13 +56,15 @@ public class ChatViews {
     private final ChatProperties properties;
     private final InternalRequestRepository requests;
     private final CustomerDesigns designs;
+    private final ChatDeals deals;
     private final Clock clock;
 
     public ChatViews(ConversationRepository conversations, ChatMessageRepository messages, ReadMarkers markers,
                      ContextResolver contexts, AgentDirectory agents, ChatPresence presence,
                      CustomerService customers, ObjectMapper json, ChatProperties properties,
-                     InternalRequestRepository requests, CustomerDesigns designs, Clock clock) {
+                     InternalRequestRepository requests, CustomerDesigns designs, ChatDeals deals, Clock clock) {
         this.designs = designs;
+        this.deals = deals;
         this.requests = requests;
         this.properties = properties;
         this.conversations = conversations;
@@ -76,14 +78,75 @@ public class ChatViews {
         this.clock = clock;
     }
 
-    /** Messages as {@code audience} sees them; the caller read them through the same audience. */
-    public List<ChatMessageView> messages(List<ChatMessage> page) {
-        Map<UUID, String> names = agents.names(page.stream().map(ChatMessage::senderId).toList());
-        return page.stream().map(m -> message(m, names)).toList();
+    /**
+     * Messages as {@code audience} sees them; the caller read them through the same audience. What they quote and the
+     * deals they belong to are read for the whole page at once (chat by deal).
+     */
+    public List<ChatMessageView> messages(List<ChatMessage> page, Audience audience) {
+        return render(page, audience, Map.of());
     }
 
+    /**
+     * One message as whoever it is pushed to sees it: one the customer sees goes to the conversation's topic, which
+     * both sides follow, so its deal is shown as the customer may see it; a staff-only one as the staff see it.
+     */
     public ChatMessageView message(ChatMessage m) {
-        return message(m, agents.names(m.senderId() == null ? List.of() : List.of(m.senderId())));
+        return message(m, m.visibility() == com.stockflow.chat.internal.domain.Visibility.STAFF ? Audience.STAFF
+                : Audience.CUSTOMER);
+    }
+
+    /** One message as {@code audience} sees it: the answer of a write to the writer. */
+    public ChatMessageView message(ChatMessage m, Audience audience) {
+        return render(List.of(m), audience, Map.of()).get(0);
+    }
+
+    /**
+     * The views of {@code page}, in its order: the senders' names (beyond {@code known}), the messages quoted - those
+     * {@code audience} sees - and the deals, each one read for the whole page.
+     */
+    private List<ChatMessageView> render(List<ChatMessage> page, Audience audience, Map<UUID, String> known) {
+        if (page.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> quotedIds = page.stream().map(ChatMessage::replyToId).filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<UUID, ChatMessage> quoted = quotedIds.isEmpty() ? Map.of() : messages.findAll(quotedIds, audience);
+        Set<UUID> people = new HashSet<>();
+        page.forEach(m -> people.add(m.senderId()));
+        quoted.values().forEach(m -> people.add(m.senderId()));
+        people.remove(null);
+        people.removeAll(known.keySet());
+        Map<UUID, String> names = new java.util.HashMap<>(known);
+        if (!people.isEmpty()) {
+            names.putAll(agents.names(people));
+        }
+        List<com.stockflow.chat.internal.domain.DealTag> tags = page.stream().map(ChatMessage::deal)
+                .filter(java.util.Objects::nonNull).toList();
+        Map<com.stockflow.chat.internal.domain.DealTag, ChatMessageView.Deal> dealViews = tags.isEmpty() ? Map.of()
+                : deals.views(tags, audience == Audience.CUSTOMER);
+        // Map.of() refuses a null key: a message quoting nothing, or of no deal, is not looked up.
+        return page.stream().map(m -> message(m, names,
+                replyTo(m.replyToId() == null ? null : quoted.get(m.replyToId()), names),
+                m.deal() == null ? null : dealViews.get(m.deal()))).toList();
+    }
+
+    /** The quote above a reply: the message quoted, as its reader may see it; null when there is none to show. */
+    private ChatMessageView.ReplyTo replyTo(ChatMessage quoted, Map<UUID, String> names) {
+        if (quoted == null) {
+            return null;
+        }
+        boolean deleted = quoted.deletedAt() != null;
+        String excerpt = deleted || quoted.kind() == com.stockflow.chat.internal.domain.MessageKind.CARD
+                || quoted.body() == null ? null : excerpt(quoted.body());
+        ChatMessage.Card card = quoted.card();
+        return new ChatMessageView.ReplyTo(quoted.id(), quoted.seq(), quoted.kind(), quoted.senderType(),
+                name(names, quoted.senderId()), excerpt, card == null ? null : card.kind(),
+                card == null || deleted ? null : numberOf(parse(card.payloadJson())), deleted);
+    }
+
+    private static String excerpt(String body) {
+        return body.length() <= ChatMessageView.ReplyTo.EXCERPT ? body
+                : body.substring(0, ChatMessageView.ReplyTo.EXCERPT - 1) + "…";
     }
 
     /**
@@ -132,6 +195,8 @@ public class ChatViews {
         oldest.values().forEach(r -> people.add(r.assigneeId()));
         last.values().forEach(m -> people.add(m.senderId()));
         Map<UUID, String> names = agents.names(people);
+        Map<UUID, ChatMessageView> lastViews = render(new ArrayList<>(last.values()), audience, names).stream()
+                .collect(Collectors.toMap(ChatMessageView::conversationId, v -> v));
         Instant now = clock.instant();
         return page.stream().map(c -> {
             ChatMessage newest = last.get(c.id());
@@ -140,7 +205,7 @@ public class ChatViews {
                             null, null, null, null, x.attachedAt())).toList();
             CustomerLabel label = labels.get(c.customerId());
             ChatConversationView row = view(c, staff, forViewer, label == null ? null : label.name(),
-                    name(names, c.assignedAgentId()), now, newest == null ? null : message(newest, names),
+                    name(names, c.assignedAgentId()), now, newest == null ? null : lastViews.get(c.id()),
                     unread.getOrDefault(c.id(), 0L), rows, null);
             return row.withHandling(handling(c, staff, forViewer, label, oldest.get(c.id()),
                     openRequests.getOrDefault(c.id(), 0L), names, now, project(c, projects),
@@ -192,20 +257,24 @@ public class ChatViews {
     private static final List<String> NUMBER_FIELDS = List.of("number", "quoteNumber", "contractNumber",
             "rmaNumber", "productionOrderCode", "orderNumber", "code");
 
+    /** The number a card's payload names its document by, its own document's first; null for none. */
+    private static String numberOf(JsonNode payload) {
+        if (payload != null) {
+            for (String field : NUMBER_FIELDS) {
+                if (payload.hasNonNull(field) && !payload.get(field).asText().isBlank()) {
+                    return payload.get(field).asText();
+                }
+            }
+        }
+        return null;
+    }
+
     private ChatConversationView.LatestStatus latestStatus(ChatMessage card) {
         if (card == null || card.card() == null) {
             return null;
         }
         JsonNode payload = parse(card.card().payloadJson());
-        String number = null;
-        if (payload != null) {
-            for (String field : NUMBER_FIELDS) {
-                if (payload.hasNonNull(field) && !payload.get(field).asText().isBlank()) {
-                    number = payload.get(field).asText();
-                    break;
-                }
-            }
-        }
+        String number = numberOf(payload);
         String status = payload != null && payload.hasNonNull("status") ? payload.get("status").asText() : null;
         return new ChatConversationView.LatestStatus(card.card().kind().name(), status, number, card.id(), card.seq(),
                 card.sentAt());
@@ -280,7 +349,8 @@ public class ChatViews {
                 staff == null ? null : c.modifiedOrCreatedAt(), null);
     }
 
-    private ChatMessageView message(ChatMessage m, Map<UUID, String> names) {
+    private ChatMessageView message(ChatMessage m, Map<UUID, String> names, ChatMessageView.ReplyTo replyTo,
+                                    ChatMessageView.Deal deal) {
         boolean deleted = m.deletedAt() != null;
         ChatMessage.Card card = m.card();
         return new ChatMessageView(m.id(), m.conversationId(), m.seq(), m.kind(), m.visibility(), m.senderType(),
@@ -288,7 +358,7 @@ public class ChatViews {
                 card == null ? null : card(card, deleted),
                 deleted ? List.of() : m.attachments().stream().map(a -> new ChatMessageView.Attachment(a.id(),
                         a.originalName(), a.contentType(), a.sizeBytes(), a.width(), a.height())).toList(),
-                m.mentions(), m.sentAt(), m.editedAt(), deleted);
+                m.mentions(), m.sentAt(), m.editedAt(), deleted, replyTo, deal);
     }
 
     /**

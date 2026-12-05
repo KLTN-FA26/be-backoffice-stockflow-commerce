@@ -44,5 +44,10 @@ public enum ConversationEventType {
      * Sales moved a message into a design project's conversation (design §7.0): logged on both, the copy's id on the
      * target, the original's on the source.
      */
-    MESSAGE_MOVED
+    MESSAGE_MOVED,
+    /**
+     * Chat by deal: Sales tagged a message of no deal afterwards - only its label; the message's id and the deal's key
+     * ({@code detail.deal}) are logged. {@code ck_conversation_event_type} holds the same list.
+     */
+    MESSAGE_TAGGED
 }
