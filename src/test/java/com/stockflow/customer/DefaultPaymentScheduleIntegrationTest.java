@@ -431,9 +431,12 @@ class DefaultPaymentScheduleIntegrationTest {
         List<UUID> ours = List.of(older, newer, approved, onSigning, notMine);
         UUID accountant = user();
 
-        List<JsonNode> rows = rowsOf(queue(accountant, "ACCOUNTANT", "?size=100"), ours);
+        // Without awaitingApproval the queue lists every schedule, the one changed last first.
+        assertThat(customerIds(rowsOf(queue(accountant, "ACCOUNTANT", "?size=100"), ours)))
+                .containsExactly(notMine, onSigning, approved, older, newer);
+        List<JsonNode> rows = rowsOf(queue(accountant, "ACCOUNTANT", "?awaitingApproval=true&size=100"), ours);
         assertThat(customerIds(rows)).containsExactly(notMine, older, newer);
-        assertThat(data(queue(accountant, "ACCOUNTANT", "?size=100")).path("items"))
+        assertThat(data(queue(accountant, "ACCOUNTANT", "?awaitingApproval=true&size=100")).path("items"))
                 .allSatisfy(row -> assertThat(row.path("schedule").path("awaitingApproval").asBoolean()).isTrue());
         JsonNode first = rows.get(1);   // the owner's, changed after notMine's: notMine heads the queue
         assertThat(first.path("salesOwnerId").asText()).isEqualTo(owner.toString());
@@ -446,7 +449,7 @@ class DefaultPaymentScheduleIntegrationTest {
         assertThat(customerIds(rowsOf(queue(accountant, "ACCOUNTANT", "?awaitingApproval=false&size=100"), ours)))
                 .containsExactly(onSigning, approved);
         assertThat(customerIds(rowsOf(queue(owner, "SALES_STAFF", "?responsibleToMe=true&size=100"), ours)))
-                .as("the owner's own customers only").containsExactly(older, newer);
+                .as("the owner's own customers only, whatever their schedule awaits").containsExactly(older, newer);
         queue(accountant, "ACCOUNTANT", "?responsibleToMe=true").andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items").isEmpty())
                 .andExpect(jsonPath("$.data.totalElements").value(0));

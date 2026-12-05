@@ -47,6 +47,14 @@ interface PaymentScheduleJpaRepository extends BaseJpaRepository<PaymentSchedule
     Page<UUID> findSettledIdsOf(@Param("after") PaymentMilestone after,
                                 @Param("customerIds") Collection<UUID> customerIds, Pageable pageable);
 
+    @Query(value = "select s.id from PaymentScheduleJpaEntity s" + NEWEST_FIRST,
+            countQuery = "select count(s) from PaymentScheduleJpaEntity s")
+    Page<UUID> findAllIds(Pageable pageable);
+
+    @Query(value = "select s.id from PaymentScheduleJpaEntity s where s.customerId in :customerIds" + NEWEST_FIRST,
+            countQuery = "select count(s) from PaymentScheduleJpaEntity s where s.customerId in :customerIds")
+    Page<UUID> findAllIdsOf(@Param("customerIds") Collection<UUID> customerIds, Pageable pageable);
+
     /** The schedules with their installments in one statement (the element collection is otherwise one per row). */
     @Query("select distinct s from PaymentScheduleJpaEntity s left join fetch s.installments where s.id in :ids")
     List<PaymentScheduleJpaEntity> findAllWithInstallments(@Param("ids") Collection<UUID> ids);

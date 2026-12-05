@@ -28,6 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
@@ -79,6 +80,10 @@ class CustomerListsDefaultOrderIntegrationTest {
                 20)));
         SqlLog.assertUpdatedFirst("customer.default_payment_schedule", () -> asAdmin(() -> schedules.queue(false, null,
                 0, 20)));
+        SqlLog.assertUpdatedFirst("customer.default_payment_schedule", () -> asAdmin(() -> schedules.queue(null, null,
+                0, 20)));
+        SqlLog.assertUpdatedFirst("customer.default_payment_schedule", () -> asAdmin(() -> schedules.queue(null,
+                Set.of(DemoData.demoId("demo:no-such-customer")), 0, 20)));
     }
 
     private UUID customer(String name) {
