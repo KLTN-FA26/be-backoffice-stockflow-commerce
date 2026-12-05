@@ -28,13 +28,22 @@ public interface EInvoiceQueries {
      * @param customerIn only the invoices of these customers - the reader's reach (role screens C-I: Sales read the
      *                   invoices of the customers they act for); null for every customer. An empty set lists nothing:
      *                   a reach that names no customer is never read as "no restriction"
+     * @param submittedBefore invoices still SUBMITTING that were sent before this instant: the finance overview's
+     *                   "stuck at the provider" (owner decision 2026-12-05), which reads {@code stuck-after} back
      */
     record Filter(EInvoiceStatus status, EInvoiceType type, UUID orderId, UUID customerId, LocalDate issuedFrom,
                   LocalDate issuedTo, Instant dueBefore, EInvoice.Warning warning,
-                  java.util.Collection<UUID> customerIn) {
+                  java.util.Collection<UUID> customerIn, Instant submittedBefore) {
 
         public Filter {
             customerIn = customerIn == null ? null : java.util.Set.copyOf(customerIn);
+        }
+
+        /** Every filter but the stuck submissions. */
+        public Filter(EInvoiceStatus status, EInvoiceType type, UUID orderId, UUID customerId, LocalDate issuedFrom,
+                      LocalDate issuedTo, Instant dueBefore, EInvoice.Warning warning,
+                      java.util.Collection<UUID> customerIn) {
+            this(status, type, orderId, customerId, issuedFrom, issuedTo, dueBefore, warning, customerIn, null);
         }
 
         /** Every filter but the reader's reach: every customer's invoices. */
@@ -51,7 +60,8 @@ public interface EInvoiceQueries {
 
         /** The same filter, held to {@code customers} (null: every customer). */
         public Filter within(java.util.Collection<UUID> customers) {
-            return new Filter(status, type, orderId, customerId, issuedFrom, issuedTo, dueBefore, warning, customers);
+            return new Filter(status, type, orderId, customerId, issuedFrom, issuedTo, dueBefore, warning, customers,
+                    submittedBefore);
         }
     }
 

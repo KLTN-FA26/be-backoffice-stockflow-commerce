@@ -229,6 +229,10 @@ class BankFeedIntegrationTest {
                 .header("X-SePay-Signature", sign(now, body)).header("X-SePay-Timestamp", String.valueOf(now)));
     }
 
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder http(String url) {
+        return org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(url);
+    }
+
     private ResultActions asAccountant(org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder
                                                request) throws Exception {
         return mvc.perform(request.header("Authorization", TestTokens.bearer(decoder, accountant, Role.ACCOUNTANT)));
@@ -302,6 +306,31 @@ class BankFeedIntegrationTest {
                         .header("X-SePay-Timestamp", String.valueOf(now)))
                 .andExpect(status().isUnauthorized());
         assertThat(transactionsOf(ref)).isZero();
+    }
+
+    @Test
+    @DisplayName("owner decision 2026-12-05: a transfer's detail carries what SePay sent and its bank; the receipt "
+            + "recorded from it names the transfer, on its detail and in the list")
+    void detailAndReceiptCarrySepayData() throws Exception {
+        Signed signed = signed();
+        String ref = reference();
+        long sepayId = SEPAY_IDS.incrementAndGet();
+        webhook(body(sepayId, ACCOUNT, 660_000, signed.contractNumber() + " DOT1", ref)).andExpect(status().isOk());
+        Map<String, Object> row = transactionOf(ref);
+
+        asAccountant(http("/api/v1/bank-transactions/" + row.get("id"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.gateway").value("Vietcombank"))
+                .andExpect(jsonPath("$.data.raw").value(org.hamcrest.Matchers.containsString("\"referenceCode\"")))
+                .andExpect(jsonPath("$.data.raw").value(org.hamcrest.Matchers.containsString(ref)));
+
+        asAccountant(http("/api/v1/payment-receipts/" + row.get("receipt_id"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.bankTransaction.id").value(row.get("id").toString()))
+                .andExpect(jsonPath("$.data.bankTransaction.providerTransactionId").value(String.valueOf(sepayId)))
+                .andExpect(jsonPath("$.data.bankTransaction.bankReference").value(ref))
+                .andExpect(jsonPath("$.data.bankTransaction.gateway").value("Vietcombank"));
+        asAccountant(http("/api/v1/payment-receipts").param("customerId", customerId.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].bankTransaction.bankReference").value(ref));
     }
 
     @Test
