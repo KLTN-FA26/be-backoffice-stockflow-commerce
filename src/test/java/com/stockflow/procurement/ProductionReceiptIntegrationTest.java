@@ -29,12 +29,14 @@ import com.stockflow.order.internal.domain.ProductionOrderRepository.HistoryEntr
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderService;
+import com.stockflow.order.internal.repository.ProductionOrderTouch;
 import com.stockflow.order.internal.service.ProductionScheduleService;
 import com.stockflow.order.internal.service.ProductionSampleService;
 import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.order.internal.service.ShippingWarehouseService;
 import com.stockflow.procurement.internal.domain.GoodsReceiptStatus;
 import com.stockflow.procurement.internal.domain.GoodsReceiptType;
+import com.stockflow.procurement.internal.repository.GoodsReceiptTouch;
 import com.stockflow.procurement.internal.service.GoodsReceipts;
 import com.stockflow.procurement.internal.service.GoodsReceipts.NewLine;
 import com.stockflow.procurement.internal.service.GoodsReceipts.NewPackage;
@@ -130,6 +132,8 @@ class ProductionReceiptIntegrationTest {
     @Autowired ProductionOrderService productionOrders;
     @Autowired ProductionSampleService samples;
     @Autowired ProductionScheduleService schedule;
+    @Autowired ProductionOrderTouch productionOrderTouch;
+    @Autowired GoodsReceiptTouch goodsReceiptTouch;
     @Autowired ProducerService producers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
@@ -952,6 +956,40 @@ class ProductionReceiptIntegrationTest {
         assertThat(stamps).as("open tasks of the warehouse, changed last first").isSortedAccordingTo(
                 java.util.Comparator.reverseOrder());
         assertThat(open).doesNotContain(carton.id());
+    }
+
+    @Test
+    @DisplayName("WF03: stamping a row in a final state never meets a frozen-state rule - a cancelled and a closed "
+            + "production order, a cancelled and a closed goods receipt")
+    void stampingARowInAFinalStateIsAccepted() {
+        ProductionOrder cancelled = sentWithoutSample(confirmedOrderAtA(), 1);
+        ReceiptView droppedDraft = start(cancelled);
+        receipts.cancel(droppedDraft.id());
+        productionOrders.cancel(cancelled.id(), reread(cancelled.id()).version(), "Customer cancelled", coordinator);
+        assertThat(reread(cancelled.id()).status()).isEqualTo(ProductionOrderStatus.CANCELLED);
+        Instant before = stamp("ordering.production_order", cancelled.id());
+        tx.executeWithoutResult(s -> productionOrderTouch.touch(cancelled.id()));
+        assertThat(stamp("ordering.production_order", cancelled.id())).isAfter(before);
+        assertThat(status(droppedDraft.id())).isEqualTo("CANCELLED");
+        Instant receiptBefore = stamp("procurement.goods_receipts", droppedDraft.id());
+        tx.executeWithoutResult(s -> goodsReceiptTouch.touch(droppedDraft.id()));
+        assertThat(stamp("procurement.goods_receipts", droppedDraft.id())).isAfter(receiptBefore);
+
+        ProductionOrder closed = sentWithoutSample(confirmedOrderAtA(), 1);
+        ReceiptView counted = start(closed);
+        count(counted, lineId(closed), cartons(2));
+        receipts.confirm(counted.id(), clerk);
+        ProductionOrder partly = reread(closed.id());
+        productionOrders.close(partly.id(), partly.version(), "The producer stops", coordinator);
+        assertThat(reread(closed.id()).status()).isEqualTo(ProductionOrderStatus.CLOSED);
+        Instant closedBefore = stamp("ordering.production_order", closed.id());
+        tx.executeWithoutResult(s -> productionOrderTouch.touch(closed.id()));
+        assertThat(stamp("ordering.production_order", closed.id())).isAfter(closedBefore);
+    }
+
+    private Instant stamp(String table, UUID id) {
+        return jdbc.queryForObject("SELECT coalesce(last_modified_at, created_at) FROM " + table + " WHERE id = ?",
+                java.sql.Timestamp.class, id).toInstant();
     }
 
     @Test
