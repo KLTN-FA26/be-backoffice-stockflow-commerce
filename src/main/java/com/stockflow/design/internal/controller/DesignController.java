@@ -121,4 +121,14 @@ class DesignController {
                 artifacts.downloadLink(designId, artifactId, user == null ? null : user.userId(),
                         DesignWorkflowController.readRights(user)))));
     }
+
+    /** A link the browser shows rather than saves ({@code inline}): "Xem" opens the PDF in a tab. */
+    @GetMapping("/{artifactId}/view-url")
+    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.READ)
+    public ResponseEntity<ApiResponse<ArtifactDownloadResponse>> viewLink(@PathVariable UUID designId,
+            @PathVariable UUID artifactId, @AuthenticatedUser CurrentUser user) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(mapper.toResponse(
+                artifacts.viewLink(designId, artifactId, user == null ? null : user.userId(),
+                        DesignWorkflowController.readRights(user)))));
+    }
 }
