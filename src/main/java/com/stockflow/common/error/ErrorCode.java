@@ -712,6 +712,8 @@ public enum ErrorCode {
     RETURN_WINDOW_CLOSED("The return window for this order has closed", 409),
     /** More units than were delivered, less what the line's other returns claim. */
     RETURN_QUANTITY_EXCEEDED("More units than can still be returned from this order line", 409),
+    /** Decision 2026-12-05: the portal returns a line ordered in cartons in whole cartons; a loose rest needs Sales. */
+    RETURN_QUANTITY_NOT_WHOLE_CARTONS("This order line is returned in whole cartons", 422),
     /** One open return per order line: the open one is decided first. */
     RETURN_LINE_ALREADY_OPEN("This order line already has an open return", 409),
     /**
