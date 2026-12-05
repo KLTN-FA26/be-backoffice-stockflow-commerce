@@ -542,8 +542,12 @@ class ConversationRepositoryAdapter implements ConversationRepository {
         Query select = entityManager.createNativeQuery("select c.id from chat.conversation c" + where + order
                 + " limit :size offset :offset");
         Query count = entityManager.createNativeQuery("select count(*) from chat.conversation c" + where);
+        // `now` is bound up front for the OVERDUE filter and the PRIORITY order; a query that uses neither (sort RECENT,
+        // no overdue filter) has no `:now`, and binding a parameter the query lacks fails.
         params.forEach((name, value) -> {
-            select.setParameter(name, value);
+            if (!"now".equals(name) || (where + order).contains(":now")) {
+                select.setParameter(name, value);
+            }
             if (!"now".equals(name) || where.contains(":now")) {
                 count.setParameter(name, value);
             }

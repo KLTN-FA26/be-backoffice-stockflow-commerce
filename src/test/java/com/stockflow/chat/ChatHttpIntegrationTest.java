@@ -417,6 +417,19 @@ class ChatHttpIntegrationTest {
 
     // ---- helpers
 
+    @Test
+    @DisplayName("Inbox lists conversations in every sort order, RECENT included (no :now in its query)")
+    void theInboxListsInEverySortOrder() throws Exception {
+        UUID conversation = openAsCustomer(alice, null, "Cho em hoi don nay");
+        for (String sort : List.of("RECENT", "PRIORITY", "WAITING_LONGEST")) {
+            String inbox = body(perform(Role.SALES_MANAGER, manager, get(STAFF + "?page=0&size=50&sort=" + sort))
+                    .andExpect(status().isOk()));
+            assertThat(inbox).as("sort=" + sort).contains(conversation.toString());
+        }
+        perform(Role.SALES_MANAGER, manager, get(STAFF + "?page=0&size=50&sort=RECENT&overdue=true"))
+                .andExpect(status().isOk());
+    }
+
     private void name(UUID user, String fullName) {
         tx.executeWithoutResult(s -> jdbc.update("UPDATE identity.app_user SET full_name = ? WHERE id = ?", fullName,
                 user));
