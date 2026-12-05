@@ -10,7 +10,9 @@ import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PickLineJpaEntity;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -22,8 +24,10 @@ import java.util.stream.Collectors;
  * pick lines, and writes back what changed (team plan 4C-6). What a carton holds - order line, SKU, lot, units - is the
  * pick line's, never copied onto the carton row: the line is what took the carton, and the two cannot disagree.
  *
- * <p>It also reads the latest print of the session's set ({@code fulfillment.pack_print_set}) and writes the one a call
- * made (XUAT3-KT): the session's {@link CartonCheck#lastPrintSet()}.</p>
+ * <p>It also reads every print of the session's set ({@code fulfillment.pack_print_set}, oldest first) and writes the one
+ * a call made (XUAT3-KT): the session's {@link CartonCheck#printSets()}. Once the set was printed it reads too when each
+ * carton's current label version was issued ({@code fulfillment.package_label_print}), which tells whether the set is
+ * out of date ({@link CartonCheck#printSetStale()}).</p>
  *
  * <p>The repack station's parcels of the same pack ({@code pick_line_id} null) are not part of the check and are left
  * out. The caller holds the pick's lock, so two writers of one session are serialised before they reach here.</p>
@@ -65,11 +69,30 @@ public class CartonCheckStore {
                     row.getDimWeightKg(), row.isRotatable(), row.getShipmentId(), row.getRemovedAt(),
                     row.getRemovedBy(), row.getRemovalReason(), row.getRemovalNote()));
         }
-        CartonCheck.PrintSet lastPrintSet = printSets.findFirstByPackIdOrderByPrintedAtDescIdDesc(pack.getId())
+        List<CartonCheck.PrintSet> sets = printSets.findByPackIdOrderByPrintedAtAscIdAsc(pack.getId()).stream()
                 .map(row -> new CartonCheck.PrintSet(row.getPrintedAt(), row.getPrintedBy(), row.getCartonCount()))
-                .orElse(null);
+                .toList();
         return new CartonCheck(pack.getId(), orderNumber, pack.getStatus(), pack.getStartedAt(), pack.getStartedBy(),
-                pack.getPackedAt(), pack.getPackedBy(), cartons, packages.lastPackageNoOfOrder(orderId), lastPrintSet);
+                pack.getPackedAt(), pack.getPackedBy(), cartons, packages.lastPackageNoOfOrder(orderId), sets,
+                sets.isEmpty() ? Map.of() : labelIssuedAt(rows));
+    }
+
+    /**
+     * When the label version each carton carries now was issued: the history row of that version (one per version,
+     * {@code uk_package_label_print_version}). Only asked once the session's set was printed - before that there is no
+     * set to be out of date - and a carton with no such row is left out.
+     */
+    private Map<UUID, Instant> labelIssuedAt(List<PackageJpaEntity> rows) {
+        Map<UUID, Integer> current = rows.stream().filter(row -> row.getLabelVersion() > 0)
+                .collect(Collectors.toMap(PackageJpaEntity::getId, PackageJpaEntity::getLabelVersion));
+        if (current.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Instant> issued = new HashMap<>();
+        prints.findByPackageIdIn(current.keySet()).stream()
+                .filter(print -> current.get(print.getPackageId()) == print.getLabelVersion())
+                .forEach(print -> issued.put(print.getPackageId(), print.getPrintedAt()));
+        return issued;
     }
 
     /**

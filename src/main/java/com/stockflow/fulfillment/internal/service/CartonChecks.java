@@ -138,10 +138,12 @@ public interface CartonChecks {
 
     /**
      * Prints the session's set (XUAT3-KT): issues the labels of the cartons that have none, then draws ONE PDF - every
-     * 100 x 150 mm label of the cartons not removed and in no shipment, at their current version, and the print-all
-     * sheet - and records the print: the set (who, when, how many) and, on each of those cartons, the version printed.
-     * One transaction: if the drawing fails nothing is recorded. Anyone who works at the station may print it, not only
-     * who started the session. Printed again, it is another print of the set, with the cartons received since.
+     * 100 x 150 mm label of the cartons not removed and not handed over (in no shipment, or in one waiting at dispatch),
+     * at their current version, and the print-all sheet - and records the print: the set (who, when, how many) and, on
+     * each of those cartons, the version printed. One transaction: if the drawing fails nothing is recorded. Anyone who
+     * works at the station may print it, not only who started the session. Printed again - as often as wanted, after
+     * "Đã kiểm thùng" too, until the cartons are handed over (owner decision 05/12/2026) - it is another print of the
+     * set: no label version goes up, nothing is voided; the cartons received since are in it, those removed are not.
      *
      * @throws com.stockflow.common.error.BusinessException {@code PACK_STATE_CONFLICT} while PENDING or once CANCELLED;
      *         {@code PACK_ORDER_ON_HOLD}; {@code CARTON_SPEC_UNMEASURED} naming the SKUs (BR-07);
@@ -206,7 +208,7 @@ public interface CartonChecks {
                   String removalNote, String labelBarcode, boolean labelVerified, Instant labelVerifiedAt,
                   boolean needsReprint, Instant labelPrintedAt) { }
 
-    /** The latest print of the session's set: when, by whom (their display name, null if unknown) and how many labels. */
+    /** A print of the session's set: when, by whom (their display name, null if unknown) and how many labels. */
     record PrintSet(Instant printedAt, String printedByName, int count) { }
 
     record ShipmentSummary(UUID shipmentId, String code, String status, int packageCount, boolean partial,
@@ -229,10 +231,18 @@ public interface CartonChecks {
      *                               (owner decision LC-Q1)
      * @param printSet               the latest print of the session's set; null while it was never printed: "Đã kiểm
      *                               thùng" is refused (XUAT3-KT)
+     * @param printSetCreated        the print that made the current set ("Tạo mẫu in", or "Tạo lại mẫu in" once it
+     *                               was out of date); the prints after it are the same set printed again. Null while
+     *                               the set was never printed or is out of date
+     * @param printSetStale          the set was printed, and a carton was added, removed or given a new label version
+     *                               since: "Đã kiểm thùng" is refused until it is made again (owner decision 05/12/2026)
+     * @param printSetHistory        every print of the session's set, oldest first: who printed it, when, how many
+     *                               labels
      */
     record Session(UUID taskId, UUID orderId, String orderNumber, UUID warehouseId, String status, UUID startedBy,
                    String startedByName, Instant startedAt, Instant completedAt, boolean orderLocked,
                    List<Line> lines, List<Carton> cartons, List<ShipmentSummary> shipments, PaymentDue paymentDue,
                    List<String> skusWithoutCartonSpec, String holdReason, int labelsToPrint, String labelMatch,
-                   PrintSet printSet) { }
+                   PrintSet printSet, PrintSet printSetCreated, boolean printSetStale,
+                   List<PrintSet> printSetHistory) { }
 }

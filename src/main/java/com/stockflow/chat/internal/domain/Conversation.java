@@ -339,6 +339,17 @@ public final class Conversation extends AggregateRoot {
     }
 
     /**
+     * Whether someone was given the conversation after {@code at} - claimed, taken over, transferred, routed: a hand-over
+     * newer than an owner change made at {@code at}. That change, applied late by its after-commit listener (a busy
+     * executor, a redelivery), must not undo it: a supervisor who took the conversation over (D6.3) would find it
+     * silently handed back to the owner. The owner's own claim is no newer than the change it makes (same transaction,
+     * the change stamped after it), and a conversation already the owner's has nothing to follow anyway.
+     */
+    public boolean givenAfter(Instant at) {
+        return assignedAgentId != null && assignedAt != null && assignedAt.isAfter(at);
+    }
+
+    /**
      * The account of the agent on it was locked or disabled (BR-S08, 16 BR-14): an open conversation goes back to the
      * queue whatever its state, flagged so it is shown first ({@link #requeuedAt}), with its contexts, notes and log -
      * they are the conversation's. Whoever takes it next clears the flag. Nothing happens to an ended conversation (it
