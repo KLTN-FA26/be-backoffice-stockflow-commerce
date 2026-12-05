@@ -115,6 +115,11 @@ public class ReceivablesReportService {
         return report(customerId, overdueOnly, null, page, size, sort);
     }
 
+    /** K7 uses precisely the same read, customer validation and default order, without page truncation. */
+    List<ReceivableLine> accountingAgeing(UUID customerId) {
+        return lines(BusinessCalendar.date(clock.instant()), customerId, false, null, SORT.parse(null));
+    }
+
     /**
      * @param search R5-11: keep only the customers whose name or tax code contains it, case and Vietnamese accents
      *               aside, as the installment list's search reads it ({@code customer :: api} {@code CustomerSearch});
@@ -224,7 +229,7 @@ public class ReceivablesReportService {
                 customer == null ? null : customer.fullName(), row.currency(), row.receivable(), row.notYetDue(),
                 row.overdue1To30(), row.overdue31To60(), row.overdue61To90(), row.overdueOver90(),
                 row.committedNotReached(), row.signingOverdue(), terms == null ? null : terms.creditLimit(),
-                terms == null ? null : terms.creditTermDays(), row.oldestDueDate(), row.openItems());
+                terms == null ? null : terms.creditTermDays(), row.oldestDueDate(), row.openItems(), row.signingUnpaid());
     }
 
     /**

@@ -101,7 +101,14 @@ class BankTransactionLogAdapter implements BankTransactionLog {
         entity.decide(t.status(), t.reviewReason() == null ? null : t.reviewReason().name(), t.reviewNote(),
                 t.customerId(), t.installmentId(), t.receiptId(), t.decidedAt(), t.reviewedBy(), t.reviewedAt(),
                 t.ignoreReason());
-        return toDomain(transactions.saveAndFlush(entity));
+        var saved = transactions.saveAndFlush(entity);
+        if (t.status() == BankTransactionStatus.APPLIED) {
+            entityManager.createNativeQuery("""
+                    INSERT INTO payment.bank_receipt_origin(receipt_id, bank_transaction_id)
+                    VALUES (:receipt, :transaction) ON CONFLICT (receipt_id) DO NOTHING
+                    """).setParameter("receipt", t.receiptId()).setParameter("transaction", t.id()).executeUpdate();
+        }
+        return toDomain(saved);
     }
 
     @Override

@@ -42,7 +42,16 @@ public record PaymentReceiptResponse(UUID receiptId, UUID customerId,
                                              allowableValues = {"PAYMENT_RECEIPT_ALREADY_VOIDED",
                                                      "PAYMENT_RECEIPT_VOID_NOT_ALLOWED",
                                                      "PAYMENT_RECEIPT_VOID_AFTER_HANDOVER"})
-                                     String voidBlockedBy) {
+                                     String voidBlockedBy,
+                                     UUID bankTransactionId, String providerTransactionId, String bankReference) {
+
+    public PaymentReceiptResponse withBankOrigin(com.stockflow.payment.internal.domain.BankEvidence.Origin origin) {
+        if (origin == null) return this;
+        return new PaymentReceiptResponse(receiptId, customerId, customerName, customerCode, reference, receivedOn,
+                amount, currency, note, status, recordedBy, recordedAt, voidedBy, voidedAt, voidReason, lines,
+                recordedByName, voidedByName, voidable, voidBlockedBy, origin.bankTransactionId(),
+                origin.providerTransactionId(), origin.bankReference());
+    }
 
     /** One installment the receipt pays; the installment's facts are null when it cannot be read. */
     public record Line(UUID installmentId, BigDecimal amount, String contractNumber, UUID orderId, String orderNumber,

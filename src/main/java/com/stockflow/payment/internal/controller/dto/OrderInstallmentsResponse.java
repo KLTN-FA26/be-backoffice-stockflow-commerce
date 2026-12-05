@@ -38,4 +38,11 @@ public record OrderInstallmentsResponse(UUID orderId, String orderNumber, String
                 installments.stream().map(i -> i.withReceivedUnderReview(
                         received.getOrDefault(i.installmentId(), BigDecimal.ZERO))).toList(), feeBorneByCompany);
     }
+
+    /** {@link InstallmentResponse#withHandoverGrant} of every installment. */
+    public OrderInstallmentsResponse withHandoverGrants(java.util.Map<UUID, UUID> liveGrantByBatch) {
+        return new OrderInstallmentsResponse(orderId, orderNumber, contractNumber, paymentStatus, total, paid,
+                outstanding, onSigningPaid, beforeDeliveryUnpaid, dueBeforeHandover, currency,
+                installments.stream().map(i -> i.withHandoverGrant(liveGrantByBatch)).toList(), feeBorneByCompany);
+    }
 }

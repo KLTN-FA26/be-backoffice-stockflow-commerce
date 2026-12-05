@@ -34,6 +34,18 @@ class BankTransactionTest {
     }
 
     @Test
+    void successfulAssignmentReplacesAReviewHintWithTheActualCustomerAndInstallment() {
+        var t = received("FT-MATCH");
+        var customer = Identifiers.newId();
+        var installment = Identifiers.newId();
+        t.needsReview(BankTransaction.ReviewReason.NO_INSTALLMENT_NAMED, "Review", null, null, NOW);
+        t.applied(Identifiers.newId(), ACCOUNTANT, NOW, customer, installment);
+        assertThat(t.customerId()).isEqualTo(customer);
+        assertThat(t.installmentId()).isEqualTo(installment);
+        assertThat(t.reviewNote()).isNull();
+    }
+
+    @Test
     @DisplayName("applied automatically from RECEIVED: no reviewer; the receipt carries the bank's reference")
     void appliedAutomatically() {
         BankTransaction t = received("FT26330ABC");

@@ -65,6 +65,7 @@ class PaymentReceiptController {
             + "exact statement reference. 400 VALIDATION_FAILED when it matches more than 1,000 customers";
 
     private final PaymentReceiptService receipts;
+    private final com.stockflow.payment.internal.service.BankEvidenceService evidence;
     private final PaymentReceiptExportService exports;
     private final CustomerService customers;
     private final CustomerSearch customerSearch;
@@ -72,7 +73,9 @@ class PaymentReceiptController {
 
     PaymentReceiptController(PaymentReceiptService receipts, PaymentReceiptExportService exports,
                              CustomerService customers, CustomerSearch customerSearch,
-                             com.stockflow.identity.api.IdentityService identities) {
+                             com.stockflow.identity.api.IdentityService identities,
+                             com.stockflow.payment.internal.service.BankEvidenceService evidence) {
+        this.evidence = evidence;
         this.identities = identities;
         this.customerSearch = customerSearch;
         this.receipts = receipts;
@@ -120,7 +123,8 @@ class PaymentReceiptController {
         var labels = customers.labels(found.items().stream().map(r -> r.customerId()).toList());
         var names = namesOf(found.items());
         var paid = receipts.installmentsOf(found.items());
-        return ApiResponse.ok(found.map(r -> PaymentWebMapper.toResponse(r, paid, labels, names, null, null)));
+        var origins = evidence.origins(found.items().stream().map(PaymentReceipt::id).toList());
+        return ApiResponse.ok(found.map(r -> PaymentWebMapper.toResponse(r, paid, labels, names, null, null).withBankOrigin(origins.get(r.id()))));
     }
 
     @GetMapping("/summary")
@@ -209,7 +213,7 @@ class PaymentReceiptController {
     /** One receipt with its customer and the names of who recorded and voided it. */
     private PaymentReceiptResponse toResponse(PaymentReceiptService.ReceiptDetail detail) {
         return PaymentWebMapper.toResponse(detail.receipt(), detail.installments(), labelOf(detail.receipt()),
-                namesOf(java.util.List.of(detail.receipt())), detail.voidable(), detail.voidBlockedBy());
+                namesOf(java.util.List.of(detail.receipt())), detail.voidable(), detail.voidBlockedBy()).withBankOrigin(evidence.origins(java.util.List.of(detail.receipt().id())).get(detail.receipt().id()));
     }
 
     /** R5-8: who recorded and voided each receipt, by name, in one read for the whole page. */

@@ -86,6 +86,13 @@ public class InstallmentService {
                                        String reference) {
     }
 
+    private com.stockflow.payment.internal.repository.HandoverGrantRepository handoverGrants;
+
+    @Autowired
+    public void handoverGrants(com.stockflow.payment.internal.repository.HandoverGrantRepository handoverGrants) {
+        this.handoverGrants = handoverGrants;
+    }
+
     private InstallmentReviewAmounts reviewAmounts;
 
     @Autowired
@@ -173,6 +180,9 @@ public class InstallmentService {
     /** {@link com.stockflow.payment.api.PaymentService#dueBeforeHandover(UUID, UUID)}. */
     @Transactional(readOnly = true)
     public java.math.BigDecimal dueBeforeHandover(UUID orderId, UUID deliveryBatchId) {
+        if (deliveryBatchId != null && handoverGrants != null && handoverGrants.liveBatches(orderId).contains(deliveryBatchId)) {
+            return BigDecimal.ZERO;
+        }
         return book.ofOrder(orderId).stream().filter(i -> holdsHandoverBack(i, deliveryBatchId))
                 .map(Installment::outstanding).reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
     }

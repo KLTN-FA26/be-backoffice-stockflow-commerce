@@ -22,15 +22,30 @@ public interface HandoverBlocks {
      * Each of {@code deliveryBatchIds} with what holds it back; {@code amountDue} is exactly
      * {@link PaymentService#dueBeforeHandover} of the batch. Every batch asked is a key, with zero due and no installment
      * when nothing holds it. Empty for an order without installments - one not paid by contract.
+     * With a live batch grant the gate amount is zero while its unpaid installments remain in the evidence list.
      */
     Map<UUID, HandoverBlock> ofOrder(UUID orderId, Collection<UUID> deliveryBatchIds);
 
     /**
-     * @param amountDue    what must be paid before the batch's goods leave; zero when nothing
-     * @param installments the installments it is owed on, by seq
+     * @param amountDue        what must be paid before the batch's goods leave; zero when nothing, and zero while a
+     *                         live handover grant opens the batch
+     * @param installments     the installments it is owed on, by seq - still listed under a grant: a grant changes
+     *                         permission to leave, never the debt
+     * @param handoverGrantId  the live handover grant that opened the batch before payment; null when none, so a reader
+     *                         can tell "nothing owed" from "owed, but Sales let it leave"
      */
     record HandoverBlock(UUID deliveryBatchId, BigDecimal amountDue, String currency,
-                         List<BlockingInstallment> installments) {
+                         List<BlockingInstallment> installments, UUID handoverGrantId) {
+
+        /** A batch no grant opened. */
+        public HandoverBlock(UUID deliveryBatchId, BigDecimal amountDue, String currency,
+                             List<BlockingInstallment> installments) {
+            this(deliveryBatchId, amountDue, currency, installments, null);
+        }
+
+        public boolean handoverGranted() {
+            return handoverGrantId != null;
+        }
     }
 
     /**

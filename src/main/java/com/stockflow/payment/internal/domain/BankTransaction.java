@@ -113,6 +113,14 @@ public final class BankTransaction {
         this.reviewedAt = by == null ? null : at;
     }
 
+    /** The successful match replaces a review hint; recording evidence never changes an installment's money. */
+    public void applied(UUID receipt, UUID by, Instant at, UUID customer, UUID installment) {
+        Objects.requireNonNull(customer, "customer");
+        applied(receipt, by, at);
+        this.customerId = customer;
+        this.installmentId = installment;
+    }
+
     /**
      * Not matched automatically: to the Accountant's queue, with why.
      *

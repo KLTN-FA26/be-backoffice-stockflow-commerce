@@ -317,7 +317,7 @@ public class BankTransactionService {
         PaymentReceiptService.ReceiptDetail detail = receipts.record(new PaymentReceiptService.RecordReceiptCommand(
                 installment.customerId(), t.receiptReference(), receivedOn(t), note(t),
                 List.of(new PaymentReceipt.Payment(installment.id(), t.amount())), BankFeedUser.ID));
-        t.applied(detail.receipt().id(), null, clock.instant());
+        t.applied(detail.receipt().id(), null, clock.instant(), installment.customerId(), installment.id());
         transactions.save(t);
         log.info("Bank transaction {} applied: receipt {} for installment {} of contract {}", id,
                 detail.receipt().reference(), installment.seq(), installment.contractNumber());
@@ -370,7 +370,9 @@ public class BankTransactionService {
         String note = command.note() == null || command.note().isBlank() ? note(t) : command.note();
         PaymentReceiptService.ReceiptDetail detail = receipts.record(new PaymentReceiptService.RecordReceiptCommand(
                 command.customerId(), t.receiptReference(), receivedOn(t), note, command.lines(), actor.userId()));
-        t.applied(detail.receipt().id(), actor.userId(), clock.instant());
+        var paidIds = command.lines().stream().map(PaymentReceipt.Payment::installmentId).distinct().toList();
+        t.applied(detail.receipt().id(), actor.userId(), clock.instant(), command.customerId(),
+                paidIds.size() == 1 ? paidIds.getFirst() : null);
         BankTransaction saved = transactions.save(t);
         log.info("Bank transaction {} assigned by {}: receipt {}", id, actor.userId(), detail.receipt().reference());
         return view(saved);

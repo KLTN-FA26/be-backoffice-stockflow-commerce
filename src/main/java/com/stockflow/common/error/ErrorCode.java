@@ -11,6 +11,8 @@ package com.stockflow.common.error;
  * actually depend on: whether to show a form error, retry, or give up.</p>
  */
 public enum ErrorCode {
+
+    HANDOVER_GRANT_CONFLICT("The batch cannot be granted or revoked in its current state", 409),
     // ---- 400: the request itself is wrong; retrying it unchanged will not help
     VALIDATION_FAILED("Invalid request data", 400),
     /** A customization template's model, limits or print areas cannot be printed as given (kltn-docs 01 BR-21). */

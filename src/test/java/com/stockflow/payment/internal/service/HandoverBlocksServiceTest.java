@@ -38,7 +38,9 @@ class HandoverBlocksServiceTest {
     private static final Instant AT = Instant.parse("2026-12-01T03:00:00Z");
 
     private final InstallmentBook book = mock(InstallmentBook.class);
-    private final HandoverBlocksService blocks = new HandoverBlocksService(book);
+    private final com.stockflow.payment.internal.repository.HandoverGrantRepository grants =
+            mock(com.stockflow.payment.internal.repository.HandoverGrantRepository.class);
+    private final HandoverBlocksService blocks = new HandoverBlocksService(book, grants);
     private final InstallmentService installments = new InstallmentService(book, mock(InstallmentSearch.class),
             mock(InstallmentOrders.class), new CompanyBankProperties("Bank", "0001", "StockFlow"),
             Clock.fixed(AT, ZoneOffset.UTC));
@@ -47,6 +49,32 @@ class HandoverBlocksServiceTest {
         return Installment.open(UUID.randomUUID(), UUID.randomUUID(), ORDER, UUID.randomUUID(), "HD-1", "SO-1", seq,
                 "Part " + seq, milestone, batch, batch == null ? null : batch == BATCH_1 ? 1 : 2,
                 BigDecimal.valueOf(amount), "VND", milestone == InstallmentMilestone.BEFORE_DELIVERY ? null : 3);
+    }
+
+    @Test
+    void oneGrantChangesOnlyItsBatchGateAndPreservesUnpaidEvidence() {
+        var signing = of(1, InstallmentMilestone.ON_SIGNING, null, 300);
+        signing.reach(AT, LocalDate.of(2026, 12, 1));
+        var first = of(2, InstallmentMilestone.BEFORE_DELIVERY, BATCH_1, 400);
+        var second = of(3, InstallmentMilestone.BEFORE_DELIVERY, BATCH_2, 500);
+        when(book.ofOrder(ORDER)).thenReturn(List.of(signing, first, second));
+        var grant = java.util.UUID.randomUUID();
+        when(grants.liveBatches(ORDER)).thenReturn(java.util.Set.of(BATCH_1));
+        when(grants.liveGrantIds(ORDER)).thenReturn(java.util.Map.of(BATCH_1, grant));
+        installments.handoverGrants(grants);
+        var result = blocks.ofOrder(ORDER, List.of(BATCH_1, BATCH_2));
+        assertThat(result.get(BATCH_1).amountDue()).isZero();
+        assertThat(result.get(BATCH_1).handoverGrantId()).isEqualTo(grant);
+        assertThat(result.get(BATCH_1).handoverGranted()).isTrue();
+        assertThat(result.get(BATCH_1).installments()).extracting(HandoverBlocks.BlockingInstallment::seq)
+                .containsExactly(1, 2);
+        assertThat(result.get(BATCH_2).amountDue()).isEqualByComparingTo("800");
+        assertThat(result.get(BATCH_2).handoverGrantId()).isNull();
+        assertThat(installments.dueBeforeHandover(ORDER, BATCH_1)).isZero();
+        assertThat(installments.dueBeforeHandover(ORDER, BATCH_2)).isEqualByComparingTo("800");
+        assertThat(signing.overdue(LocalDate.of(2026, 12, 5))).isTrue();
+        assertThat(signing.outstanding()).isEqualByComparingTo("300");
+        assertThat(first.paidAmount()).isZero();
     }
 
     @Test

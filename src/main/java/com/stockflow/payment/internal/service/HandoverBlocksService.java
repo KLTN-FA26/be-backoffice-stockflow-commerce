@@ -1,6 +1,7 @@
 package com.stockflow.payment.internal.service;
 
 import com.stockflow.payment.api.HandoverBlocks;
+import com.stockflow.payment.internal.repository.HandoverGrantRepository;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentBook;
 import org.springframework.stereotype.Service;
@@ -25,8 +26,10 @@ import java.util.UUID;
 public class HandoverBlocksService implements HandoverBlocks {
 
     private final InstallmentBook book;
+    private final HandoverGrantRepository handoverGrants;
 
-    HandoverBlocksService(InstallmentBook book) {
+    HandoverBlocksService(InstallmentBook book, HandoverGrantRepository handoverGrants) {
+        this.handoverGrants = handoverGrants;
         this.book = book;
     }
 
@@ -36,6 +39,7 @@ public class HandoverBlocksService implements HandoverBlocks {
         if (ofOrder.isEmpty() || deliveryBatchIds == null) {
             return Map.of();
         }
+        Map<UUID, UUID> granted = handoverGrants.liveGrantIds(orderId);
         String currency = ofOrder.getFirst().currency();
         Map<UUID, HandoverBlock> blocks = new LinkedHashMap<>();
         for (UUID batchId : deliveryBatchIds) {
@@ -43,11 +47,12 @@ public class HandoverBlocksService implements HandoverBlocks {
                     .filter(i -> InstallmentService.holdsHandoverBack(i, batchId))
                     .sorted(Comparator.comparingInt(Installment::seq)).toList();
             BigDecimal due = holding.stream().map(Installment::outstanding).reduce(BigDecimal.ZERO, BigDecimal::add);
-            blocks.put(batchId, new HandoverBlock(batchId, due, currency, holding.stream()
-                    .filter(i -> i.outstanding().signum() > 0)
-                    .map(i -> new BlockingInstallment(i.id(), i.seq(), i.milestone().name(), i.deliveryBatchId(),
-                            i.outstanding(), i.dueDate(), i.status().name()))
-                    .toList()));
+            UUID grant = granted.get(batchId);
+            blocks.put(batchId, new HandoverBlock(batchId, grant != null ? BigDecimal.ZERO : due, currency,
+                    holding.stream().filter(i -> i.outstanding().signum() > 0)
+                            .map(i -> new BlockingInstallment(i.id(), i.seq(), i.milestone().name(),
+                                    i.deliveryBatchId(), i.outstanding(), i.dueDate(), i.status().name()))
+                            .toList(), grant));
         }
         return blocks;
     }

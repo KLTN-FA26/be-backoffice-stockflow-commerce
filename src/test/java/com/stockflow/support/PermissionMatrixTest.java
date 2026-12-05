@@ -1,6 +1,7 @@
 package com.stockflow.support;
 
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.security.Action;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionCode;
 import com.stockflow.common.security.PermissionDeniedException;
@@ -80,6 +81,7 @@ class PermissionMatrixTest {
      * checks that the answer contains none of another customer's ids.
      */
     private static final Map<String, String> OWN_DATA_ONLY = Map.ofEntries(
+            Map.entry("GET /api/v1/installments/me/bank-transactions", "Customer comes from the token; SQL restricts both transfers and named installments to that customer"),
             Map.entry("GET /api/v1/geo/address-suggestions", "kltn-docs 18 BR-13: Goong's suggestions for the text the "
                     + "caller typed - no customer data, no id taken from the request"),
             Map.entry("GET /api/v1/geo/address-suggestions/place", "18 BR-13: the address and point of a Goong place "
@@ -1226,6 +1228,22 @@ class PermissionMatrixTest {
             assertThat(roles.resolve(List.of(role.authority())).permissions()).as(role.name())
                     .doesNotContain(PermissionCode.parse("warehouse-capacity:READ"),
                             PermissionCode.parse("warehouse-capacity:VIEW_PAGE"));
+        }
+    }
+
+    @Test
+    void accountingReportsReuseReceivablesPermissionsAndAllScope() {
+        Map<String, Handler> byKey = new HashMap<>();
+        handlers().forEach(h -> byKey.put(h.key(), h));
+        for (String path : List.of("home", "receipts-book", "customer-ledger", "ageing",
+                "receipts-book/export", "customer-ledger/export", "ageing/export")) {
+            String key = "GET /api/v1/reports/accounting/" + path;
+            assertThat(byKey).as(key).containsKey(key);
+            RequiresPermission permission = byKey.get(key).rp();
+            assertThat(permission).as(key).isNotNull();
+            assertThat(permission.resource()).isEqualTo("reporting-receivables");
+            assertThat(permission.action()).isEqualTo(path.endsWith("/export") ? Action.EXPORT : Action.READ);
+            assertThat(permission.scope()).isEqualTo(DataScope.ALL);
         }
     }
 

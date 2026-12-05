@@ -66,24 +66,26 @@ class BankTransactionController {
     private final BankTransactionService transactions;
     private final CustomerService customers;
     private final IdentityService identities;
+    private final com.stockflow.payment.internal.service.BankEvidenceService evidence;
 
     BankTransactionController(BankTransactionService transactions, CustomerService customers,
-                              IdentityService identities) {
+                              IdentityService identities, com.stockflow.payment.internal.service.BankEvidenceService evidence) {
         this.transactions = transactions;
         this.customers = customers;
         this.identities = identities;
+        this.evidence = evidence;
     }
 
     @GetMapping
     @Operation(summary = "Bank transfers, changed last first; status NEEDS_REVIEW is the Accountant's queue",
             description = "status: one or more of RECEIVED, APPLIED, NEEDS_REVIEW, IGNORED, comma-separated; every "
                     + "status when omitted. from / to bound when the bank booked the transfer (ISO instants, to "
-                    + "exclusive). amount keeps the transfers of exactly that many dong.")
+                    + "exclusive); ISO dates use inclusive business days in Asia/Ho_Chi_Minh. GET /summary totals the same filters. amount keeps the transfers of exactly that many dong.")
     @RequiresPermission(resource = PaymentResources.BANK_TRANSACTIONS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<BankTransactionResponse>> list(
             @Parameter(description = "Comma-separated statuses") @RequestParam(required = false) String status,
-            @RequestParam(required = false) Instant from,
-            @RequestParam(required = false) Instant to,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to,
             @Parameter(description = "Exact amount transferred, in dong (VND); every amount when omitted")
             @RequestParam(required = false) java.math.BigDecimal amount,
             @RequestParam(defaultValue = "0") int page,
@@ -92,7 +94,7 @@ class BankTransactionController {
         ScopeGuards.requireBackOffice(user);
         int pageNumber = Math.max(page, 0);
         int pageSize = Math.min(size == null ? Pages.DEFAULT_PAGE_SIZE : Math.max(size, 1), Pages.MAX_PAGE_SIZE);
-        BankTransactionLog.Page found = transactions.list(statuses(status), from, to, amount, pageNumber,
+        BankTransactionLog.Page found = transactions.list(statuses(status), bound(from, false), bound(to, true), amount, pageNumber,
                 pageSize);
         return ApiResponse.ok(PageResponse.of(responses(found.rows()), pageNumber, pageSize, found.total()));
     }
@@ -151,15 +153,59 @@ class BankTransactionController {
         return statuses;
     }
 
+    @GetMapping("/summary")
+    @Operation(summary = "Count and total VND of all transfers matching the list filters",
+            description = "Same status, amount, from and to filters as the list. ISO dates use Asia/Ho_Chi_Minh: "
+                    + "from inclusive, to inclusive; ISO instants keep the existing exclusive upper bound.")
+    @RequiresPermission(resource = PaymentResources.BANK_TRANSACTIONS, action = Action.READ, scope = DataScope.ALL)
+    public ApiResponse<com.stockflow.payment.internal.domain.BankEvidence.Summary> summary(
+            @RequestParam(required = false) String status, @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to,
+            @RequestParam(required = false) java.math.BigDecimal amount, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(evidence.summary(statuses(status).stream().map(Enum::name).toList(),
+                bound(from, false), bound(to, true), amount));
+    }
+
+    @GetMapping(value = "/{transactionId}/raw", produces = "application/json")
+    @Operation(summary = "Original SePay JSON, staff only under the existing bank transfer read permission")
+    @RequiresPermission(resource = PaymentResources.BANK_TRANSACTIONS, action = Action.READ, scope = DataScope.ALL)
+    public String raw(@PathVariable UUID transactionId, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return transactions.raw(transactionId);
+    }
+
+    private static Instant bound(String value, boolean upper) {
+        if (value == null) return null;
+        try {
+            if (value.length() == 10) {
+                var day = java.time.LocalDate.parse(value);
+                return (upper ? day.plusDays(1) : day).atStartOfDay(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))
+                        .toInstant();
+            }
+            return Instant.parse(value);
+        } catch (java.time.DateTimeException invalid) {
+            throw new BusinessException(ErrorCode.UNSUPPORTED_PARAMETER, "Expected ISO date or instant");
+        }
+    }
+
     /** Rows with their customers' labels and reviewers' names, one read each for the whole page. */
     private List<BankTransactionResponse> responses(List<BankTransaction> found) {
-        Map<UUID, CustomerLabel> labels = customers.labels(found.stream().map(BankTransaction::customerId)
-                .filter(Objects::nonNull).distinct().toList());
+        var matches = evidence.matches(found.stream().map(BankTransaction::id).toList());
+        Map<UUID, UUID> resolvedCustomers = new java.util.HashMap<>();
+        for (var t : found) {
+            var links = matches.getOrDefault(t.id(), List.of());
+            UUID customer = links.isEmpty() ? t.customerId() : links.getFirst().customerId();
+            if (customer != null) resolvedCustomers.put(t.id(), customer);
+        }
+        Map<UUID, CustomerLabel> labels = customers.labels(resolvedCustomers.values().stream().distinct().toList());
         Map<UUID, String> names = identities.displayNames(found.stream().map(BankTransaction::reviewedBy)
                 .filter(Objects::nonNull).distinct().toList());
+        var receiptNumbers = evidence.receiptNumbers(found.stream().map(BankTransaction::receiptId).filter(Objects::nonNull).distinct().toList());
         List<BankTransactionResponse> rows = new ArrayList<>();
         for (BankTransaction t : found) {
-            CustomerLabel label = t.customerId() == null ? null : labels.get(t.customerId());
+            UUID resolvedCustomer = resolvedCustomers.get(t.id());
+            CustomerLabel label = resolvedCustomer == null ? null : labels.get(resolvedCustomer);
             rows.add(new BankTransactionResponse(t.id(), t.provider().name(), t.source().name(),
                     t.transfer().providerTransactionId(), t.transfer().accountNumber(), t.amount(), "VND",
                     t.transfer().content(), t.transfer().bankReference(), t.transfer().paymentCode(),
@@ -169,7 +215,8 @@ class BankTransactionController {
                     t.receiptReference(), t.receiptId(),
                     t.status() == BankTransactionStatus.APPLIED && t.reviewedBy() == null, t.decidedAt(),
                     t.reviewedBy(), t.reviewedBy() == null ? null : names.get(t.reviewedBy()), t.reviewedAt(),
-                    t.ignoreReason()));
+                    t.ignoreReason(), matches.getOrDefault(t.id(), List.of()),
+                    t.receiptId() == null ? null : receiptNumbers.get(t.receiptId())));
         }
         return rows;
     }

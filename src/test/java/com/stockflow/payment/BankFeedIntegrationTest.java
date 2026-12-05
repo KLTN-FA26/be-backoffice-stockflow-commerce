@@ -254,6 +254,65 @@ class BankFeedIntegrationTest {
     // ---- scenarios --------------------------------------------------------------------------------------------------
 
     @Test
+    void staffEvidenceAndCustomerTransfersExposeOnlyTheMatchedFacts() throws Exception {
+        Signed signed = signed();
+        UUID portal = tx.execute(s -> ReferenceRows.user(entityManager));
+        UUID otherPortal = tx.execute(s -> ReferenceRows.user(entityManager));
+        UUID otherCustomer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE customer.customer SET user_id = ? WHERE id = ?", portal, customerId);
+            jdbc.update("UPDATE customer.customer SET user_id = ? WHERE id = ?", otherPortal, otherCustomer);
+        });
+        String appliedRef = reference();
+        String reviewRef = reference();
+        String unmatchedRef = reference();
+        webhook(body(SEPAY_IDS.incrementAndGet(), ACCOUNT, 660_001,
+                signed.contractNumber() + " DOT1", reviewRef)).andExpect(status().isOk());
+        webhook(body(SEPAY_IDS.incrementAndGet(), ACCOUNT, 660_000,
+                signed.contractNumber() + " DOT1", appliedRef)).andExpect(status().isOk());
+        webhook(body(SEPAY_IDS.incrementAndGet(), ACCOUNT, 123, "Unmatched content", unmatchedRef))
+                .andExpect(status().isOk());
+        var applied = transactionOf(appliedRef);
+        asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/bank-transactions/{id}", applied.get("id")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.customerName").value("Cong ty Chuyen Khoan"))
+                .andExpect(jsonPath("$.data.installmentSeq").value(1))
+                .andExpect(jsonPath("$.data.contractNumber").value(signed.contractNumber()))
+                .andExpect(jsonPath("$.data.orderId").value(signed.orderId().toString()))
+                .andExpect(jsonPath("$.data.receiptNumber").value(appliedRef));
+        asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/bank-transactions/{id}/raw", applied.get("id")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.referenceCode").value(appliedRef));
+        asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/payment-receipts/{id}", applied.get("receipt_id")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.bankTransactionId").value(applied.get("id").toString()))
+                .andExpect(jsonPath("$.data.providerTransactionId").value(applied.get("provider_transaction_id")))
+                .andExpect(jsonPath("$.data.bankReference").value(appliedRef));
+        var own = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/installments/me/bank-transactions").param("orderId", signed.orderId().toString())
+                .param("installmentId", signed.installmentIds().getFirst().toString())
+                .header("Authorization", TestTokens.bearer(decoder, portal, Role.CUSTOMER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalElements").value(2))
+                .andExpect(jsonPath("$.data.items[*].reviewNote").doesNotExist())
+                .andExpect(jsonPath("$.data.items[*].reviewReason").doesNotExist())
+                .andExpect(jsonPath("$.data.items[*].ignoreReason").doesNotExist())
+                .andExpect(jsonPath("$.data.items[*].raw").doesNotExist()).andReturn();
+        assertThat(own.getResponse().getContentAsString()).contains("RECORDED", "UNDER_REVIEW", appliedRef, reviewRef)
+                .doesNotContain(unmatchedRef);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/installments/me/bank-transactions")
+                .header("Authorization", TestTokens.bearer(decoder, otherPortal, Role.CUSTOMER)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.totalElements").value(0));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/bank-transactions/{id}/raw", applied.get("id"))
+                .header("Authorization", TestTokens.bearer(decoder, portal, Role.CUSTOMER)))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     @DisplayName("a transfer naming one installment, for what it owes: a receipt by the feed's user, the order confirms; "
             + "the same call again keeps nothing twice")
     void matchingTransferRecordsTheReceipt() throws Exception {
@@ -267,6 +326,8 @@ class BankFeedIntegrationTest {
         Map<String, Object> row = transactionOf(ref);
         assertThat(row.get("status")).isEqualTo("APPLIED");
         assertThat(row.get("reviewed_by")).as("applied by the feed itself").isNull();
+        assertThat(row.get("customer_id")).isEqualTo(customerId);
+        assertThat(row.get("installment_id")).isEqualTo(signed.installmentIds().getFirst());
         Map<String, Object> receipt = jdbc.queryForMap("SELECT * FROM payment.payment_receipt WHERE id = ?",
                 row.get("receipt_id"));
         assertThat(receipt.get("reference")).as("the bank's reference, so BR-03 refuses the same money twice")
@@ -475,6 +536,11 @@ class BankFeedIntegrationTest {
         Map<String, Object> row = transactionOf(ref);
         assertThat(row.get("review_reason")).isEqualTo("RECEIPT_VOIDED");
         assertThat(row.get("receipt_id")).isNull();
+        asAccountant(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/api/v1/payment-receipts/{id}", receiptId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.bankTransactionId").value(row.get("id").toString()))
+                .andExpect(jsonPath("$.data.bankReference").value(ref));
     }
 
     @Test

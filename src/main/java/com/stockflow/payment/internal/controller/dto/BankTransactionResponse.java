@@ -51,6 +51,22 @@ public record BankTransactionResponse(
         UUID reviewedBy,
         String reviewedByName,
         Instant reviewedAt,
-        String ignoreReason
+        String ignoreReason,
+        java.util.List<com.stockflow.payment.internal.domain.BankEvidence.Match> matchedInstallments,
+        String receiptNumber
 ) {
+    private com.stockflow.payment.internal.domain.BankEvidence.Match singleMatch() {
+        return matchedInstallments.size() == 1 ? matchedInstallments.getFirst() : null;
+    }
+
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public Integer installmentSeq() { return singleMatch() == null ? null : singleMatch().installmentSeq(); }
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public String installmentName() { return singleMatch() == null ? null : singleMatch().installmentName(); }
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public String contractNumber() { return singleMatch() == null ? null : singleMatch().contractNumber(); }
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public UUID orderId() { return singleMatch() == null ? null : singleMatch().orderId(); }
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public String orderNumber() { return singleMatch() == null ? null : singleMatch().orderNumber(); }
 }

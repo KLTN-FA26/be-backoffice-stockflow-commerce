@@ -67,7 +67,7 @@ final class PaymentWebMapper {
                                 r.receiptId(), r.reference(), r.receivedOn(), r.amount(), r.status().name(),
                                 r.recordedAt())).toList(), i.daysOverdue(today), i.deliveryBatchId(),
                 batch == null ? null : batch.deliveredAt(),
-                i.deliveryBatchId() == null ? null : batch != null && batch.closed(), null);
+                i.deliveryBatchId() == null ? null : batch != null && batch.closed(), null, null);
     }
 
     static OrderInstallmentsResponse toResponse(
@@ -131,7 +131,7 @@ final class PaymentWebMapper {
                             i == null ? null : i.milestone().name());
                 }).toList(), r.recordedBy() == null ? null : names.get(r.recordedBy()),
                 r.voidedBy() == null ? null : names.get(r.voidedBy()), voidable,
-                voidBlockedBy == null ? null : voidBlockedBy.name());
+                voidBlockedBy == null ? null : voidBlockedBy.name(), null, null, null);
     }
 
     /** The label of a customer from a batch read; null when there is no batch (a customer's own view) or no such customer. */
