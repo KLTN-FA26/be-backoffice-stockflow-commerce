@@ -156,6 +156,21 @@ public class PickJpaEntity extends BaseEntity {
      */
     public void start(UUID actor, Instant now) {
         requireAssigned(actor);
+        begin(now);
+    }
+
+    /**
+     * WF-05 redelivery: a task nobody walks - its cartons are taken where they wait in the dispatch area, at the
+     * moment Sales' decision releases them - is started with no assignee. The check session that follows is the first
+     * worker's to take: whoever starts it holds it (08 BR-06). Only for a task with no assignee, so it cannot be used
+     * to work someone else's.
+     */
+    public void startUnassigned(Instant now) {
+        requireNoAssignee();
+        begin(now);
+    }
+
+    private void begin(Instant now) {
         if (status == PickStatus.PICKING) {
             return;
         }
@@ -165,6 +180,13 @@ public class PickJpaEntity extends BaseEntity {
         }
         status = PickStatus.PICKING; startedAt = now;
     }
+
+    private void requireNoAssignee() {
+        if (assignedUserId != null) {
+            throw new BusinessException(ErrorCode.PICK_TASK_STATE_CONFLICT,
+                    "A task with an assignee is worked by that assignee");
+        }
+    }
     /**
      * Lines are checked by {@code PickList.requireAllPicked} before this; the entity checks the status. A task whose
      * lines were staged ({@link #confirmsInto} not null) is STAGED: its cartons wait in the staging area for the
@@ -172,6 +194,16 @@ public class PickJpaEntity extends BaseEntity {
      */
     public void complete(UUID actor, Instant now) {
         requireAssigned(actor);
+        finish(now);
+    }
+
+    /** The end of {@link #startUnassigned}: a task with no assignee completes, with no one's name on it. */
+    public void completeUnassigned(Instant now) {
+        requireNoAssignee();
+        finish(now);
+    }
+
+    private void finish(Instant now) {
         if (status != PickStatus.PICKING) {
             throw new BusinessException(ErrorCode.PICK_TASK_STATE_CONFLICT,
                     "Picking completes from PICKING; the task is " + status);

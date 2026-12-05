@@ -13,16 +13,21 @@ import com.stockflow.payment.api.Receivables;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.ReferenceRows;
-import com.stockflow.support.SecuredIntegrationTest;
+import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.RedisContainer;
 import com.stockflow.support.SecuredMvc;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -49,7 +54,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>The contract: 30% on signing (made 3 days overdue), 20% before delivery (its milestone came: it blocks the
  * handover), 50% after delivery (delivered, due 45 days ago: receivable, 31-60 days overdue).</p>
  */
-@SecuredIntegrationTest
+@IntegrationTest
+@Import({PostgresContainer.class, RedisContainer.class})
+@AutoConfigureMockMvc
+@TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.upload-inspection.enabled=false",
+        "stockflow.catalog.projection-retry-ms=3600000"})
 class FinanceReportIntegrationTest {
 
     private static final List<SalesContracts.Installment> PLAN = List.of(
@@ -94,7 +103,10 @@ class FinanceReportIntegrationTest {
                 "ample credit", accountant, null));
         var sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50);
         signed = orders.signed(customer, PLAN, ConfirmedOrders.Line.cartons(sku, 10, 40_000));
+        // Ages no flow could reach today: the milestones' days are moved back with the installment triggers off for
+        // this one transaction (a milestone that came does not change - tg_installment_transition).
         tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
             jdbc.update("UPDATE payment.installment SET due_date = ? WHERE id = ?", today.minusDays(3), signed.seq(1));
             jdbc.update("UPDATE payment.installment SET reached_at = NOW(), status = 'DUE' WHERE id = ?",
                     signed.seq(2));

@@ -100,6 +100,20 @@ class ConversationOwnerMovesTest {
     }
 
     @Test
+    @DisplayName("BR-S06 / D6.3: a hand-over after an owner change is newer than it; one before it, or none, is not")
+    void aHandOverAfterTheChangeIsNewer() {
+        Conversation queued = opened();
+        queued.route(null, T0);
+        assertThat(queued.givenAfter(T0.minusSeconds(60))).as("nobody has it").isFalse();
+
+        Conversation takenOver = in(ConversationStatus.ACTIVE);
+        takenOver.handTo(SUPERVISOR, SUPERVISOR.userId(), null, T0.plusSeconds(1));
+        assertThat(takenOver.givenAfter(T0)).as("taken over after a change made at T0").isTrue();
+        assertThat(takenOver.givenAfter(T0.plusSeconds(1))).as("not after itself").isFalse();
+        assertThat(takenOver.givenAfter(T0.plusSeconds(2))).as("a change made later").isFalse();
+    }
+
+    @Test
     @DisplayName("BR-S06: a queued conversation is ASSIGNED to the new owner; an ended one is left where it is")
     void queuedIsAssignedEndedIsLeft() {
         Conversation queued = opened();

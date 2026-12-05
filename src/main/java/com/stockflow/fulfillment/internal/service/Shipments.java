@@ -24,12 +24,26 @@ public interface Shipments {
      * @param loadCode  the open or dispatched load it is on; null when on none
      * @param loadPlanId   the live load plan holding its parcels; null when in none (the order page links to it)
      * @param loadPlanCode that plan's code
+     * @param deliveryBatchId the delivery batch (Dợt) of the order whose goods it carries, from the pick it was packed
+     *                     from; null when unknown (the order page puts the shipment's links on that batch's card)
      */
     record ShipmentRow(UUID shipmentId, String code, UUID orderId, String orderNumber, UUID taskId, UUID warehouseId,
                        String status, int packageCount,
                        UUID loadId, String loadCode, boolean partial, Instant readyAt, Instant handedOverAt,
                        Instant outcomeAt, String failureReason, boolean wholeOrderHandover, long version,
-                       UUID loadPlanId, String loadPlanCode) { }
+                       UUID loadPlanId, String loadPlanCode, UUID deliveryBatchId) {
+
+        /** Without the delivery batch: callers written before it. */
+        public ShipmentRow(UUID shipmentId, String code, UUID orderId, String orderNumber, UUID taskId,
+                           UUID warehouseId, String status, int packageCount, UUID loadId, String loadCode,
+                           boolean partial, Instant readyAt, Instant handedOverAt, Instant outcomeAt,
+                           String failureReason, boolean wholeOrderHandover, long version, UUID loadPlanId,
+                           String loadPlanCode) {
+            this(shipmentId, code, orderId, orderNumber, taskId, warehouseId, status, packageCount, loadId, loadCode,
+                    partial, readyAt, handedOverAt, outcomeAt, failureReason, wholeOrderHandover, version, loadPlanId,
+                    loadPlanCode, null);
+        }
+    }
 
     record Parcel(UUID packageId, String labelCode, String status, BigDecimal weightKg, BigDecimal lengthCm,
                   BigDecimal widthCm, BigDecimal heightCm) { }

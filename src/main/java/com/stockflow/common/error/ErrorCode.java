@@ -524,6 +524,12 @@ public enum ErrorCode {
     PRODUCER_INACTIVE("This producer takes no new production order", 409),
     /** 4A-2 (17 BR-05): the print files changed since the design was approved. */
     PRINT_FILE_MISMATCH("The print files no longer match the approved design", 409),
+    /**
+     * kltn-docs 12 BR-10 / 17 BR-23: a file of the approved design - its print file, another file of its bundle or
+     * one of the customer's original images - is no longer in the file store. A fact about the design, not an outage
+     * ({@code STORAGE_ERROR}): retrying does not bring the file back.
+     */
+    PRINT_FILE_MISSING("A file of the approved design is missing from file storage", 409),
     /** 4A-1: no producer with that id. */
     PRODUCER_NOT_FOUND("Producer not found", 404),
     /** 4A-1: a producer's code identifies it for good. */
@@ -1102,6 +1108,12 @@ public enum ErrorCode {
      * ({@code POST /tasks/{taskId}/print-set}); nobody scans a carton to check it any more.
      */
     PACK_PRINT_SET_NOT_PRINTED("The set of shipping labels has not been printed yet", 409),
+    /**
+     * Owner decision 05/12/2026 (kltn-docs 08 §4.3 step 6): "Đã kiểm thùng" waits while the session's print set is out
+     * of date - a carton added, removed, or given a new label version since it was made - until it is made again
+     * ({@code POST /tasks/{taskId}/print-set}).
+     */
+    PACK_PRINT_SET_STALE("The set of shipping labels is out of date: make it again", 409),
     /**
      * Kltn-docs 08 §4.2 step 3, BR-05 (team plan 4C-6): the scanned LPN is not a carton picked for this task - another
      * order's, one never picked, or an unreadable code. Refused; the warehouse manager checks the picking and the stock.
