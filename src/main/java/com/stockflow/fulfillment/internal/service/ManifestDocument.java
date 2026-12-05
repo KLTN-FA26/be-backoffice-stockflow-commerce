@@ -299,14 +299,15 @@ class ManifestDocument {
             for (Dispatching.ManifestShipment shipment : order.shipments()) {
                 for (Dispatching.ManifestParcel p : shipment.packages()) {
                     rows.add(List.of(Cell.of(String.valueOf(++n)), Cell.of(p.sku() == null ? "" : p.sku()),
-                            Cell.of(DocumentParts.filled(p.lpn()) ? p.lpn() : ""),
-                            Cell.of(p.labelBarcode() != null ? p.labelBarcode() : p.labelCode()),
+                            // An LPN and a label code are read and scanned whole: set smaller, never broken.
+                            Cell.of(DocumentParts.filled(p.lpn()) ? p.lpn() : "").unbroken(),
+                            Cell.of(p.labelBarcode() != null ? p.labelBarcode() : p.labelCode()).unbroken(),
                             Cell.of(p.sku() == null ? "" : DocumentFormats.number(p.units()))));
                 }
             }
             blocks.add(new Table(List.of(new Column(t.getString("document.goods.no"), 22, Align.CENTRE),
-                    new Column(t.getString("manifest.pdf.col.sku"), 164, Align.LEFT),
-                    new Column(t.getString("manifest.pdf.col.lpn"), 104, Align.LEFT),
+                    new Column(t.getString("manifest.pdf.col.sku"), 150, Align.LEFT),
+                    new Column(t.getString("manifest.pdf.col.lpn"), 118, Align.LEFT),
                     new Column(t.getString("manifest.pdf.col.label"), 138, Align.LEFT),
                     new Column(t.getString("manifest.pdf.col.units"), 36, Align.RIGHT)), rows));
         }

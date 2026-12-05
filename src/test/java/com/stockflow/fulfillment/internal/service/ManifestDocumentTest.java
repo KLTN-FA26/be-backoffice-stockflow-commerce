@@ -256,6 +256,31 @@ class ManifestDocumentTest {
         }
     }
 
+    @Test
+    @DisplayName("an LPN or a label code stays whole on the annex: a long one is set smaller, never cut over lines - "
+            + "'T-01A247456A0670BB9EBB' is extracted as one word (the pack's text is what a person searches)")
+    void aLongLpnIsNeverCut() throws IOException {
+        var parcel = new Dispatching.ManifestParcel("SO-20261203-000014-C1", "SO-20261203-000014-C1-V1",
+                "T-01A247456A0670BB9EBB", "LYGIAY12-T1203-0316482915-02", 2, new BigDecimal("52.5"),
+                new BigDecimal("215"), new BigDecimal("95"), new BigDecimal("90"), false);
+        var veryLong = new Dispatching.ManifestParcel("SO-20261203-000014-C2", "SO-20261203-000014-C2-V1",
+                "LPN-20261204-000000000101", "LYGIAY12-T1203-0316482915-02", 2, new BigDecimal("52.5"),
+                new BigDecimal("215"), new BigDecimal("95"), new BigDecimal("90"), false);
+        var shipment = new Dispatching.ManifestShipment("S1", "SO-1", "A", "0", "addr", 2, new BigDecimal("105"),
+                List.of(parcel, veryLong), null);
+        Dispatching.Manifest m = DispatchDocumentFixture.manifest("VEHICLE_BOOKED");
+        byte[] pdf = document.render(new Dispatching.Manifest(m.loadCode(), m.status(), m.warehouseName(),
+                m.warehouseAddress(), m.vehiclePlate(), m.driverName(), m.driverPhone(), null, null, null, null, null,
+                List.of(shipment), 1, 2, new BigDecimal("105"), m.printedAt(), m.loadPlanCode(), m.vehicleSeq(),
+                m.vehicleTypeCode(), m.waybillNo(), m.vehicle()));
+
+        String text = DocumentSamples.text(pdf);
+        assertThat(text).contains("T-01A247456A0670BB9EBB", "SO-20261203-000014-C1-V1",
+                "LPN-20261204-000000000101");
+        assertThat(DocumentSamples.overlaps(pdf)).isEmpty();
+        assertThat(DocumentSamples.within(pdf, 30, 15)).isTrue();
+    }
+
     private static List<String> cells(Row row) {
         DataFormatter text = new DataFormatter();
         List<String> out = new ArrayList<>();

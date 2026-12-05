@@ -241,9 +241,12 @@ public final class BusinessDocument {
      * @param strong  bold lines in the table's own size under the text (a product's name under its code)
      * @param align   null for the column's own
      * @param box     a small empty square to tick by hand, centred in the cell, instead of text
+     * @param whole   the text is a code that must stay in one piece (an LPN, a label code): when it is wider than its
+     *                cell it is set smaller - down to 60 % - instead of being broken over lines, which would cut it
+     *                mid-token for the eye and for text extraction
      */
     public record Cell(String text, Style style, List<String> details, List<String> plain, List<String> strong,
-                       Align align, boolean box) {
+                       Align align, boolean box, boolean whole) {
 
         public Cell {
             details = details == null ? List.of() : List.copyOf(details);
@@ -252,7 +255,7 @@ public final class BusinessDocument {
         }
 
         public Cell(String text, Style style, List<String> details, Align align) {
-            this(text, style, details, List.of(), List.of(), align, false);
+            this(text, style, details, List.of(), List.of(), align, false, false);
         }
 
         public static Cell of(String text) {
@@ -265,23 +268,28 @@ public final class BusinessDocument {
 
         /** An empty square to tick by hand (drawn: the fonts have no ballot box). */
         public static Cell tick() {
-            return new Cell("", Style.REGULAR, List.of(), List.of(), List.of(), Align.CENTRE, true);
+            return new Cell("", Style.REGULAR, List.of(), List.of(), List.of(), Align.CENTRE, true, false);
         }
 
         public Cell details(List<String> lines) {
-            return new Cell(text, style, lines, plain, strong, align, box);
+            return new Cell(text, style, lines, plain, strong, align, box, whole);
         }
 
         public Cell plain(List<String> lines) {
-            return new Cell(text, style, details, lines, strong, align, box);
+            return new Cell(text, style, details, lines, strong, align, box, whole);
         }
 
         public Cell strong(List<String> lines) {
-            return new Cell(text, style, details, plain, lines, align, box);
+            return new Cell(text, style, details, plain, lines, align, box, whole);
+        }
+
+        /** The text stays in one piece: set smaller to fit, never broken. */
+        public Cell unbroken() {
+            return new Cell(text, style, details, plain, strong, align, box, true);
         }
 
         public Cell align(Align to) {
-            return new Cell(text, style, details, plain, strong, to, box);
+            return new Cell(text, style, details, plain, strong, to, box, whole);
         }
     }
 
@@ -1173,8 +1181,8 @@ public final class BusinessDocument {
                 // cut: "1.250.000.000" over two lines reads as two figures. Only below 70% is it cut after all.
                 String text = fonts.drawable(cell.text()).strip();
                 float natural = textWidth(cell.style(), tableSize, text);
-                float cellSize = natural <= room || text.matches(".*[\\s-].*") ? tableSize
-                        : Math.max(tableSize * 0.7f, tableSize * room / natural - 0.05f);
+                float cellSize = natural <= room || (!cell.whole() && text.matches(".*[\\s-].*")) ? tableSize
+                        : Math.max(tableSize * (cell.whole() ? 0.6f : 0.7f), tableSize * room / natural - 0.05f);
                 for (String part : wrapPlain(cell.style(), cellSize, text, room)) {
                     lines.add(new CellLine(part, cell.style(), cellSize, false));
                 }
