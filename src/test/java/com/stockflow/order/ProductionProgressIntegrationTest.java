@@ -252,6 +252,40 @@ class ProductionProgressIntegrationTest extends ProductionOrderDispatchFixtures 
     }
 
     @Test
+    @DisplayName("WF03 (SORT-COL-0303): the row touched last is first - drawing up, then sending, the production order "
+            + "of one batch or the other brings that batch's row up, also under responsibleToMe")
+    void theRowTouchedLastIsFirst() throws Exception {
+        for (String mine : List.of("false", "true")) {
+            assertThat(firstBatch(mine)).as("responsibleToMe=%s: nothing touched yet, batches by number".formatted(mine))
+                    .isEqualTo(1);
+        }
+
+        ProductionOrder second = productionOrders.drawUp(orderId, 2, producer.id(), coordinator);
+        for (String mine : List.of("false", "true")) {
+            assertThat(firstBatch(mine)).as("responsibleToMe=%s: a production order drawn up for batch 2".formatted(mine))
+                    .isEqualTo(2);
+        }
+
+        productionOrders.drawUp(orderId, 1, producer.id(), coordinator);
+        for (String mine : List.of("false", "true")) {
+            assertThat(firstBatch(mine)).as("responsibleToMe=%s: then one for batch 1".formatted(mine)).isEqualTo(1);
+        }
+
+        productionOrders.send(second.id(), second.version(), coordinator);
+        for (String mine : List.of("false", "true")) {
+            assertThat(firstBatch(mine)).as("responsibleToMe=%s: batch 2's production order sent".formatted(mine))
+                    .isEqualTo(2);
+        }
+    }
+
+    /** The batch number of the first row of the order's progress, as the owner reads it. */
+    private int firstBatch(String responsibleToMe) throws Exception {
+        return read(Role.SALES_STAFF, owner, get(PROGRESS).param("view", "ALL")
+                .param("salesOrderId", orderId.toString()).param("responsibleToMe", responsibleToMe))
+                .path("rows").path("items").get(0).path("batchSeq").asInt();
+    }
+
+    @Test
     @DisplayName("G-1: no producer anywhere in the answer, whatever the caller; a warehouse manager of another "
             + "warehouse does not see the order")
     void noProducerAndTheWarehouseRule() throws Exception {

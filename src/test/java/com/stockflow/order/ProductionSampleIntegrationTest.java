@@ -660,6 +660,29 @@ class ProductionSampleIntegrationTest {
     }
 
     @Test
+    @DisplayName("WF03 (SORT-COL-0303): the queue (all states, and each state) comes the production order touched last "
+            + "first - a round opened, photos added, an answer, none of which writes the production order's own row")
+    void theQueueIsTouchedLastFirst() throws Exception {
+        ProductionOrder older = accepted(confirmedOrder(null));
+        ProductionOrder newer = accepted(confirmedOrder(null));
+        java.util.function.Supplier<List<UUID>> all = () -> samples.queue(null, null, customerId, 0, 20).items()
+                .stream().map(item -> item.order().id()).toList();
+        assertThat(all.get()).as("the one accepted last").first().isEqualTo(newer.id());
+
+        RoundsView opened = samples.open(older.id(), null, null, PrintSamples.photos(1), coordinator);
+        assertThat(all.get()).as("a round opened on the older one").first().isEqualTo(older.id());
+        assertThat(samples.queue(ProductionSampleService.QueueState.AWAITING_CUSTOMER, null, customerId, 0, 20)
+                .items()).first().satisfies(item -> assertThat(item.order().id()).isEqualTo(older.id()));
+
+        samples.open(newer.id(), null, null, PrintSamples.photos(1), coordinator);
+        assertThat(all.get()).as("a round opened on the newer one").first().isEqualTo(newer.id());
+
+        samples.addMedia(older.id(), waiting(opened), PrintSamples.photos(1), coordinator);
+        assertThat(all.get()).as("photos added to the older one's round").first().isEqualTo(older.id());
+        assertThat(all.get()).hasSize(2);
+    }
+
+    @Test
     @DisplayName("D137: each SKU approved on its own photos; round 2 shows the SKUs sent back; the coordinator's queue "
             + "and the customer's reminder")
     void approvedPerSku() throws Exception {

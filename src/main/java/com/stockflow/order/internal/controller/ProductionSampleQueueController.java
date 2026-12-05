@@ -31,8 +31,8 @@ import java.util.UUID;
 
 /**
  * The Production Coordinator's queue of print sample work (owner decision 2026-12-03, D137): the production orders
- * with a round to open, a round waiting for the customer, or SKUs the customer sent back, by their delivery batch's
- * need date. Read under {@code production-orders:READ}, with the production-order list's scope: a warehouse-bound
+ * with a round to open, a round waiting for the customer, or SKUs the customer sent back, the one touched last first
+ * (SORT-COL-0303). Read under {@code production-orders:READ}, with the production-order list's scope: a warehouse-bound
  * caller sees those received at their warehouses, and the producer - its id, the filter, its name - only for a caller
  * the list shows it to ({@code production-dispatch:READ}; the name also with {@code procurement-goods-receipts:CREATE}).
  * Handler methods are public, so the permission aspect advises them.
@@ -63,7 +63,7 @@ class ProductionSampleQueueController {
                         @Schema(description = "Null for a caller the list does not show the producer to")
                         String producerName,
                         UUID receivingWarehouseId,
-                        @Schema(description = "The delivery batch's need date - the queue's order") LocalDate needByDate,
+                        @Schema(description = "The delivery batch's need date") LocalDate needByDate,
                         @Schema(description = "The latest round; null for NEEDS_ROUND") UUID roundId,
                         Integer roundNo,
                         @Schema(description = "Since when it is in this state: the producer's acceptance, the round "
@@ -86,7 +86,7 @@ class ProductionSampleQueueController {
     @Operation(summary = "The coordinator's print sample work: production orders needing round 1 (NEEDS_ROUND), "
             + "waiting for the customer (AWAITING_CUSTOMER, with days waiting), waiting with a SKU still to be "
             + "photographed (NEEDS_MEDIA) or with SKUs sent back "
-            + "(REPRINT_REQUESTED), by the batch's need date. Filters: state, producerId (needs production-dispatch:READ, "
+            + "(REPRINT_REQUESTED), the one touched last first. Filters: state, producerId (needs production-dispatch:READ, "
             + "else 403 OUT_OF_DATA_SCOPE), customerId. A warehouse-bound caller sees those received at their warehouses")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<ItemResponse>> queue(

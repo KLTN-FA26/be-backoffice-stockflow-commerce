@@ -183,7 +183,7 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                                 WHERE a.closed_at IS NULL AND (a.production_order_id = p.id
                                    OR (a.delivery_batch_id = p.delivery_batch_id AND a.type = 'DELIVERY_LATE')))
                 """) + """
-                 ORDER BY p.need_by_date, p.code
+                 ORDER BY COALESCE(p.last_modified_at, p.created_at) DESC, p.id DESC
                  LIMIT :limit""";
         return named.query(sql, params, (rs, row) -> new ScheduledProduction(rs.getObject("id", UUID.class),
                 rs.getString("code"), ProductionOrderStatus.valueOf(rs.getString("status")),
@@ -233,7 +233,7 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                 .addValue("to", to == null ? null : Date.valueOf(to))
                 .addValue("ranged", from != null || to != null).addValue("limit", limit);
         // The batches that may show: in the range (one with no window only when no range is asked), and with an open
-        // alert when only those are asked for. Orders go by the earliest of them, so a limit keeps the most urgent.
+        // alert when only those are asked for. Orders go by when each last changed (SORT-COL-0303), so a limit keeps the ones touched last.
         String sql = """
                 SELECT o.id, o.order_number, o.customer_id, o.shipping_warehouse_id, o.status
                   FROM ordering.customer_order o
@@ -252,7 +252,7 @@ class DelayAlertRepositoryAdapter implements DelayAlertRepository, ProductionSch
                                 WHERE a.delivery_batch_id = b.id AND a.closed_at IS NULL)
                 """) + """
                  GROUP BY o.id, o.order_number, o.customer_id, o.shipping_warehouse_id, o.status, o.contract_signed_at
-                 ORDER BY MIN(w.w_start) NULLS LAST, o.contract_signed_at, o.id
+                 ORDER BY COALESCE(o.last_modified_at, o.created_at) DESC, o.id DESC
                  LIMIT :limit""";
         return named.query(sql, params, (rs, row) -> new FollowedOrder(rs.getObject("id", UUID.class),
                 rs.getString("order_number"), rs.getObject("customer_id", UUID.class),

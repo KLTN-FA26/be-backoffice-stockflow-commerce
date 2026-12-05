@@ -382,7 +382,8 @@ public class PutawayService {
     }
 
     /**
-     * Tasks of a receipt, or the open ones of a warehouse; no suggestions. Every task of a receipt is scope-checked
+     * Tasks of a receipt, or the open ones of a warehouse, the task changed last first (SORT-COL-0303: the page is cut
+     * from a list read in that order and filtered without reordering it); no suggestions. Every task of a receipt is scope-checked
      * before the status filter, so the filter cannot be used to probe a task the caller may not see.
      *
      * @param warehouseId open tasks standing in this warehouse (the caller must be assigned to it); or null
@@ -397,13 +398,13 @@ public class PutawayService {
         List<PutawayTaskView> found;
         Map<UUID, Source> sources;
         if (receiptId != null) {
-            List<PutawayTaskView> ofReceipt = tasks.tasksOfReceipt(receiptId);
+            List<PutawayTaskView> ofReceipt = tasks.tasksOfReceiptUpdatedFirst(receiptId);
             sources = locate(ofReceipt, true);
             found = ofReceipt.stream().filter(task -> sources.containsKey(task.id())).toList();
             sources.values().forEach(source -> WarehouseScope.requireLocation(source.locationCode()));
         } else if (warehouseId != null) {
             WarehouseScope.requireWarehouse(warehouseId);
-            List<PutawayTaskView> open = tasks.openTasks();
+            List<PutawayTaskView> open = tasks.openTasksUpdatedFirst();
             sources = locate(open, true);
             Map<UUID, Source> all = sources;
             knowWarehouses(all.values().stream().map(Source::locationCode).toList(), reads);

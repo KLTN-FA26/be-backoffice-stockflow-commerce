@@ -19,6 +19,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Repository;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -55,12 +56,16 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
     private final ProductionOrderJpaRepository jpa;
     private final EntityManager entityManager;
     private final ApplicationEventPublisher events;
+    private final ProductionOrderTouch touch;
+    private final Clock clock;
 
     ProductionOrderRepositoryAdapter(ProductionOrderJpaRepository jpa, EntityManager entityManager,
-                                     ApplicationEventPublisher events) {
+                                     ApplicationEventPublisher events, ProductionOrderTouch touch, Clock clock) {
         this.jpa = jpa;
         this.entityManager = entityManager;
         this.events = events;
+        this.touch = touch;
+        this.clock = clock;
     }
 
     @Override
@@ -181,6 +186,9 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
             // old one would silently overwrite this one. The increment is immediate, so the version returned is
             // the one a client edits at next.
             entityManager.lock(saved, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+            // Nor does auditing see it: the list orders by last_modified_at, so a receipt that leaves the status as it
+            // was (a second partial one) would not bring the order to the top.
+            touch.touch(order.id());
         }
         writeLines(order, created);
         if (created) {
@@ -238,15 +246,20 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
             if (STARTED.contains(passed.to())) {
                 entityManager.createNativeQuery("""
                                 UPDATE ordering.production_order
-                                   SET status = :status, production_started_at = COALESCE(production_started_at, :at)
+                                   SET status = :status, production_started_at = COALESCE(production_started_at, :at),
+                                       last_modified_at = :now
                                  WHERE id = :id""")
                         .setParameter("status", passed.to().name())
                         .setParameter("at", order.productionStartedAt())
+                        .setParameter("now", clock.instant())
                         .setParameter("id", order.id())
                         .executeUpdate();
             } else {
-                entityManager.createNativeQuery("UPDATE ordering.production_order SET status = :status WHERE id = :id")
+                entityManager.createNativeQuery("""
+                                UPDATE ordering.production_order SET status = :status, last_modified_at = :now
+                                 WHERE id = :id""")
                         .setParameter("status", passed.to().name())
+                        .setParameter("now", clock.instant())
                         .setParameter("id", order.id())
                         .executeUpdate();
             }
