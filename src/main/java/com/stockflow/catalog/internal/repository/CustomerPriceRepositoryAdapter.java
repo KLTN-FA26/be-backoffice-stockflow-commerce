@@ -63,7 +63,7 @@ class CustomerPriceRepositoryAdapter implements CustomerPriceRepository {
             filter = " and sku in (:skus)";
         }
         List<Header> headers = named.query("select id, customer_id, sku, note, version from catalog.customer_price"
-                + " where customer_id = :customerId" + filter + " order by sku", params, (r, n) -> header(r));
+                + " where customer_id = :customerId" + filter + " order by coalesce(last_modified_at, created_at) desc, id desc", params, (r, n) -> header(r));
         if (headers.isEmpty()) return List.of();
         Map<UUID, List<CustomerPrice.Tier>> tiers = new LinkedHashMap<>();
         named.query("select customer_price_id, min_quantity, unit_price from catalog.customer_price_tier"

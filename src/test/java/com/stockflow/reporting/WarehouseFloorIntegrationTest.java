@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
@@ -68,6 +69,7 @@ class WarehouseFloorIntegrationTest {
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
     @Autowired OrderService orders;
+    @Autowired com.fasterxml.jackson.databind.ObjectMapper json;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
@@ -151,6 +153,32 @@ class WarehouseFloorIntegrationTest {
                         .header("Authorization", token(otherPickerHcm, "WAREHOUSE_STAFF")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.myPickTasks.items[*].taskId").value(not(hasItem(taskId.toString()))));
+    }
+
+    @Test
+    @DisplayName("the picker's own tasks: the one changed last first (WF04, SORT-COL-0303) - not the one in hand, nor the "
+            + "earliest window, first")
+    void ownTasksChangedLastFirst() throws Exception {
+        UUID first = assignedTask(pickerHcm);
+        UUID second = assignedTask(pickerHcm);
+        String picker = token(pickerHcm, "WAREHOUSE_STAFF");
+        java.util.function.Supplier<String> top = () -> {
+            try {
+                return json.readTree(mvc.perform(get(FLOOR).param("warehouseId", HCM.toString())
+                                .header("Authorization", picker)).andReturn().getResponse().getContentAsString())
+                        .path("data").path("myPickTasks").path("items").path(0).path("taskId").asText();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        assertThat(top.get()).as("assigned last").isEqualTo(second.toString());
+        mvc.perform(post("/api/v1/fulfillment/tasks/" + first + "/picking-start").header("Authorization", picker))
+                .andExpect(status().isOk());
+        assertThat(top.get()).as("A starts picking").isEqualTo(first.toString());
+        mvc.perform(post("/api/v1/fulfillment/tasks/" + second + "/picking-start").header("Authorization", picker))
+                .andExpect(status().isOk());
+        assertThat(top.get()).as("B starts picking last: both are in hand, the last touched is first")
+                .isEqualTo(second.toString());
     }
 
     @Test

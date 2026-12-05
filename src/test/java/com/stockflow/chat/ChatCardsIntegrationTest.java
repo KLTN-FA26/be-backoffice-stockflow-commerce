@@ -4,8 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.chat.internal.domain.Actor;
 import com.stockflow.chat.internal.domain.CardKind;
+import com.stockflow.chat.internal.domain.CardState;
 import com.stockflow.chat.internal.domain.ConversationRepository;
 import com.stockflow.chat.internal.service.ChatCards;
+import com.stockflow.chat.internal.service.ChatLifecycle;
 import com.stockflow.chat.internal.service.ConversationWriter;
 import com.stockflow.chat.internal.service.DocumentCards;
 import com.stockflow.common.id.Identifiers;
@@ -83,6 +85,7 @@ class ChatCardsIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired DocumentCards documentCards;
     @Autowired ChatCards cards;
+    @Autowired ChatLifecycle lifecycle;
     @Autowired ConversationWriter writer;
     @Autowired ConversationRepository conversations;
 
@@ -295,6 +298,74 @@ class ChatCardsIntegrationTest {
                 .andExpect(status().isConflict());
         // Bob reaches neither the conversation nor the card (TC-F13-01).
         cardAction(null, bob.account(), conversation, card, "{\"action\":\"ACCEPT\"}").andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("SORT-COL-0303: a customer acting on a card moves its conversation to the top of the staff's queue")
+    void aCardActionPutsTheConversationFirstInTheQueue() throws Exception {
+        UUID quoted = openAsCustomer(alice, "Bao gia coc giay");
+        claim(sales, quoted);
+        UUID quote = quoteRow(alice);
+        when(quotes.quote(quote)).thenReturn(Optional.of(quoteCard(quote, alice, "SENT", 1)));
+        documentCards.quoteChanged(new QuoteStatusChanged(quote, "QT-1", alice.customer(), 1, "DRAFT", "SENT", sales,
+                Instant.now()));
+        UUID card = jdbc.queryForObject("SELECT id FROM chat.message WHERE conversation_id = ? AND card_kind = 'QUOTE'",
+                UUID.class, quoted);
+        UUID other = openAsCustomer(bob, "Hoi chuyen khac");
+        claim(sales, other);
+        assertThat(queue()).as("the later change is first").containsSubsequence(other, quoted);
+
+        UUID line = quoteCard(quote, alice, "SENT", 1).lines().get(0).id();
+        when(quotes.accept(any(CurrentUser.class), eq(quote), eq(3L), any()))
+                .thenReturn(quoteCard(quote, alice, "ACCEPTED", 1));
+        cardAction(null, alice.account(), quoted, card,
+                "{\"action\":\"ACCEPT\",\"version\":3,\"cartons\":{\"" + line + "\":50}}")
+                .andExpect(status().isOk());
+
+        assertThat(queue()).as("accepting the quote moved the conversation, in every tab of it")
+                .containsSubsequence(quoted, other);
+        assertThat(jdbc.queryForObject("SELECT coalesce(last_modified_at, created_at) > (SELECT coalesce("
+                + "last_modified_at, created_at) FROM chat.conversation WHERE id = ?) FROM chat.conversation WHERE id = ?",
+                Boolean.class, other, quoted)).isTrue();
+    }
+
+    @Test
+    @DisplayName("SORT-COL-0303: a card of a CLOSED conversation moving with its document stamps the row without the "
+            + "lifecycle trigger refusing it")
+    void aCardOfAClosedConversationStillMoves() throws Exception {
+        UUID conversation = openAsCustomer(alice, "Bao gia da dong");
+        claim(sales, conversation);
+        UUID quote = quoteRow(alice);
+        when(quotes.quote(quote)).thenReturn(Optional.of(quoteCard(quote, alice, "SENT", 1)));
+        documentCards.quoteChanged(new QuoteStatusChanged(quote, "QT-9", alice.customer(), 1, "DRAFT", "SENT", sales,
+                Instant.now()));
+        UUID card = jdbc.queryForObject("SELECT id FROM chat.message WHERE conversation_id = ? AND card_kind = 'QUOTE'",
+                UUID.class, conversation);
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/messages")
+                .contentType("application/json").content("{\"text\":\"Da em nhan\"}")).andExpect(status().isCreated());
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + conversation + "/status")
+                .contentType("application/json").content("{\"status\":\"RESOLVED\"}")).andExpect(status().isOk());
+        tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE chat.conversation SET reopen_until = NOW() - INTERVAL '1 hour' WHERE id = ?", conversation));
+        assertThat(lifecycle.close(conversation)).isTrue();
+        String key = "SELECT coalesce(last_modified_at, created_at) FROM chat.conversation WHERE id = ?";
+        java.sql.Timestamp before = jdbc.queryForObject(key, java.sql.Timestamp.class, conversation);
+
+        boolean moved = tx.execute(s -> cards.update(card, CardState.SUPERSEDED, null, Actor.system(), null,
+                "{\"quoteStatus\":\"EXPIRED\"}"));
+
+        assertThat(moved).isTrue();
+        assertThat(jdbc.queryForObject("SELECT status FROM chat.conversation WHERE id = ?", String.class, conversation))
+                .isEqualTo("CLOSED");
+        assertThat(jdbc.queryForObject(key, java.sql.Timestamp.class, conversation)).isAfter(before);
+    }
+
+    private List<UUID> queue() throws Exception {
+        List<UUID> ids = new java.util.ArrayList<>();
+        json.readTree(body(perform(Role.SALES_STAFF, sales, get(STAFF + "?mine=true&sort=UPDATED&size=50"))
+                .andExpect(status().isOk()))).path("data").path("items")
+                .forEach(item -> ids.add(UUID.fromString(item.path("id").asText())));
+        return ids;
     }
 
     @Test

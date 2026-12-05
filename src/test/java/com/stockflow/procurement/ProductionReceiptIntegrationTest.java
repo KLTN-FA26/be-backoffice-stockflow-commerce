@@ -29,11 +29,14 @@ import com.stockflow.order.internal.domain.ProductionOrderRepository.HistoryEntr
 import com.stockflow.order.internal.domain.ProductionOrderStatus;
 import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.order.internal.service.ProductionOrderService;
+import com.stockflow.order.internal.repository.ProductionOrderTouch;
+import com.stockflow.order.internal.service.ProductionScheduleService;
 import com.stockflow.order.internal.service.ProductionSampleService;
 import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.order.internal.service.ShippingWarehouseService;
 import com.stockflow.procurement.internal.domain.GoodsReceiptStatus;
 import com.stockflow.procurement.internal.domain.GoodsReceiptType;
+import com.stockflow.procurement.internal.repository.GoodsReceiptTouch;
 import com.stockflow.procurement.internal.service.GoodsReceipts;
 import com.stockflow.procurement.internal.service.GoodsReceipts.NewLine;
 import com.stockflow.procurement.internal.service.GoodsReceipts.NewPackage;
@@ -128,6 +131,9 @@ class ProductionReceiptIntegrationTest {
     @Autowired ProductionOrderReceiving receiving;
     @Autowired ProductionOrderService productionOrders;
     @Autowired ProductionSampleService samples;
+    @Autowired ProductionScheduleService schedule;
+    @Autowired ProductionOrderTouch productionOrderTouch;
+    @Autowired GoodsReceiptTouch goodsReceiptTouch;
     @Autowired ProducerService producers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
@@ -868,6 +874,122 @@ class ProductionReceiptIntegrationTest {
                 + "AND location_code = ?", Long.class, sku.sku(), a.bin()))
                 .isEqualTo(3L * PER_CARTON);
         assertThat(reread(production.id()).status()).isEqualTo(ProductionOrderStatus.PARTIALLY_RECEIVED);
+    }
+
+    // ---- WF03: the step just done is first in the next page's list ---------------------------------------------------
+
+    private UUID firstScheduled() {
+        return schedule.schedule(producer.id(), null, null, null, false).productionOrders().getFirst().production()
+                .productionOrderId();
+    }
+
+    private UUID firstListed() {
+        return productionOrders.list(null, null, producer.id(), null, false, 0, 20, null).items().getFirst().id();
+    }
+
+    private void assertOnTop(ProductionOrder production, String step) {
+        assertThat(firstListed()).as("list, after " + step).isEqualTo(production.id());
+        assertThat(firstScheduled()).as("schedule, after " + step).isEqualTo(production.id());
+    }
+
+    @Test
+    @DisplayName("WF03: a draft receipt, a counted receipt (also a second partial one) and a cancelled draft each bring "
+            + "the production order first in the list and on the schedule")
+    void everyReceiptStepBringsTheProductionOrderToTheTop() {
+        ProductionOrder older = sentWithoutSample(confirmedOrderAtA(), 1);
+        ProductionOrder newer = sentWithoutSample(confirmedOrderAtA(), 1);
+        assertOnTop(newer, "being drawn up last");
+
+        ReceiptView draft = start(older);
+        assertOnTop(older, "its draft receipt was opened");
+
+        ReceiptView otherDraft = start(newer);
+        assertOnTop(newer, "its draft receipt was opened");
+
+        count(draft, lineId(older), cartons(3));
+        receipts.confirm(draft.id(), clerk);
+        assertThat(reread(older.id()).status()).isEqualTo(ProductionOrderStatus.PARTIALLY_RECEIVED);
+        assertOnTop(older, "a first partial receipt was counted in");
+
+        receipts.cancel(otherDraft.id());
+        assertOnTop(newer, "its draft receipt was cancelled");
+
+        ReceiptView second = start(reread(older.id()));
+        count(second, lineId(older), cartons(2));
+        assertThat(receipts.confirm(second.id(), clerk).productionOrderStatus())
+                .as("the status does not move: only the lines do").isEqualTo("PARTIALLY_RECEIVED");
+        assertOnTop(older, "a second partial receipt was counted in");
+        assertThat(reread(older.id()).lines().getFirst().receivedCartons()).isEqualTo(5);
+    }
+
+    @Test
+    @DisplayName("WF03: one carton put away brings its goods receipt first in the receipts list and its task first among "
+            + "the receipt's tasks; the open tasks of a warehouse come changed-last first")
+    void aCartonPutAwayBringsItsReceiptAndTaskToTheTop() {
+        ProductionOrder first = sentWithoutSample(confirmedOrderAtA(), 1);
+        ReceiptView receipt = start(first);
+        count(receipt, lineId(first), cartons(3));
+        ReceiptView confirmed = receipts.confirm(receipt.id(), clerk);
+        Map<UUID, String> lpns = new java.util.HashMap<>();
+        confirmed.lines().getFirst().packages().forEach(p -> lpns.put(p.id(), p.lpn()));
+        Await.until("one putaway task per carton", Duration.ofSeconds(20),
+                () -> putawayTasks.tasksOfReceipt(receipt.id()).size() == 3);
+
+        ProductionOrder second = sentWithoutSample(confirmedOrderAtA(), 1);
+        ReceiptView later = start(second);
+        assertThat(receipts.list(null, a.id(), null, null, null, null, null, 0, 20, null).items().getFirst().id())
+                .as("the receipt opened last is first").isEqualTo(later.id());
+
+        // Not the oldest task: the order the tasks came back in is not the order they were made in.
+        PutawayTaskView carton = putawayTasks.tasksOfReceipt(receipt.id()).get(1);
+        putaway.confirm(carton.id(), a.bin(), lpns.get(carton.stockPackageId()), clerk);
+
+        assertThat(receipts.list(null, a.id(), null, null, null, null, null, 0, 20, null).items().getFirst().id())
+                .as("goods receipt, after a carton of it was put away").isEqualTo(receipt.id());
+        assertThat(putaway.list(null, receipt.id(), null, 0, 20).items().getFirst().id())
+                .as("putaway task, among the receipt's").isEqualTo(carton.id());
+        List<UUID> open = putaway.list(a.id(), null, null, 0, 200).items().stream()
+                .map(PutawayService.TaskView::id).toList();
+        List<Instant> stamps = open.stream().map(id -> jdbc.queryForObject(
+                "SELECT coalesce(last_modified_at, created_at) FROM warehouse.putaway_task WHERE id = ?",
+                java.sql.Timestamp.class, id).toInstant()).toList();
+        assertThat(stamps).as("open tasks of the warehouse, changed last first").isSortedAccordingTo(
+                java.util.Comparator.reverseOrder());
+        assertThat(open).doesNotContain(carton.id());
+    }
+
+    @Test
+    @DisplayName("WF03: stamping a row in a final state never meets a frozen-state rule - a cancelled and a closed "
+            + "production order, a cancelled and a closed goods receipt")
+    void stampingARowInAFinalStateIsAccepted() {
+        ProductionOrder cancelled = sentWithoutSample(confirmedOrderAtA(), 1);
+        ReceiptView droppedDraft = start(cancelled);
+        receipts.cancel(droppedDraft.id());
+        productionOrders.cancel(cancelled.id(), reread(cancelled.id()).version(), "Customer cancelled", coordinator);
+        assertThat(reread(cancelled.id()).status()).isEqualTo(ProductionOrderStatus.CANCELLED);
+        Instant before = stamp("ordering.production_order", cancelled.id());
+        tx.executeWithoutResult(s -> productionOrderTouch.touch(cancelled.id()));
+        assertThat(stamp("ordering.production_order", cancelled.id())).isAfter(before);
+        assertThat(status(droppedDraft.id())).isEqualTo("CANCELLED");
+        Instant receiptBefore = stamp("procurement.goods_receipts", droppedDraft.id());
+        tx.executeWithoutResult(s -> goodsReceiptTouch.touch(droppedDraft.id()));
+        assertThat(stamp("procurement.goods_receipts", droppedDraft.id())).isAfter(receiptBefore);
+
+        ProductionOrder closed = sentWithoutSample(confirmedOrderAtA(), 1);
+        ReceiptView counted = start(closed);
+        count(counted, lineId(closed), cartons(2));
+        receipts.confirm(counted.id(), clerk);
+        ProductionOrder partly = reread(closed.id());
+        productionOrders.close(partly.id(), partly.version(), "The producer stops", coordinator);
+        assertThat(reread(closed.id()).status()).isEqualTo(ProductionOrderStatus.CLOSED);
+        Instant closedBefore = stamp("ordering.production_order", closed.id());
+        tx.executeWithoutResult(s -> productionOrderTouch.touch(closed.id()));
+        assertThat(stamp("ordering.production_order", closed.id())).isAfter(closedBefore);
+    }
+
+    private Instant stamp(String table, UUID id) {
+        return jdbc.queryForObject("SELECT coalesce(last_modified_at, created_at) FROM " + table + " WHERE id = ?",
+                java.sql.Timestamp.class, id).toInstant();
     }
 
     @Test

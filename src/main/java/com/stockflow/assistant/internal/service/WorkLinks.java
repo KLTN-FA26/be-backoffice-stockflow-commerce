@@ -108,8 +108,8 @@ final class WorkLinks {
 
     /**
      * The whole e-invoice list, no status: the list (and {@code GET /einvoices} behind it) filters by one status only,
-     * so no link can ask for DRAFT, SUBMITTING and REJECTED together; it already lists those still to issue first,
-     * nearest deadline first; and narrowing to DRAFT would hide the REJECTED ones, the invoices that need fixing.
+     * so no link can ask for DRAFT, SUBMITTING and REJECTED together; it lists the invoice changed last first (WF-05),
+     * and narrowing to DRAFT would hide the REJECTED ones, the invoices that need fixing.
      */
     static String einvoicesToIssue() {
         return "/admin/invoicing/einvoices";

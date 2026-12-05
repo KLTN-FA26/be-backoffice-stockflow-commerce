@@ -84,7 +84,7 @@ class DeliveryFailureController {
     }
 
     @GetMapping("/delivery-failures")
-    @Operation(summary = "Delivery failure cases, newest first (at most 200): shipments the carrier brought back "
+    @Operation(summary = "Delivery failure cases, changed last first (at most 200): shipments the carrier brought back "
             + "whose goods were received. status=OPEN is what waits for Sales' decision (every return but LOST and "
             + "DAMAGED, redelivery spec R1); overdue=true keeps those past the customer's answer period")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.ALL)

@@ -77,6 +77,8 @@ class ReturnReceiptRepositoryAdapter implements ReturnReceiptRepository, ReturnR
                 .collect(Collectors.toMap(ReturnReceipt.LooseLine::id, Function.identity()));
         boolean removed = entity.getCartons().removeIf(row -> !wanted.containsKey(row.getId()));
         removed |= entity.getLooseLines().removeIf(row -> !wantedLoose.containsKey(row.getId()));
+        // What is counted on the receipt changes without a column of its own row moving (WF-05, SORT-COL-0303)
+        boolean counted = removed;
         if (removed && !entity.isNew()) {
             entityManager.flush();
         }
@@ -90,16 +92,20 @@ class ReturnReceiptRepositoryAdapter implements ReturnReceiptRepository, ReturnR
                         carton.condition(), carton.scannedBy(), carton.countedQuantity(), carton.countedBy());
                 added.quarantineIn(carton.quarantineLocationId());
                 entity.addCarton(added);
+                counted = true;
             } else {
                 if (!java.util.Objects.equals(row.getQuarantineLocationId(), carton.quarantineLocationId())) {
                     row.quarantineIn(carton.quarantineLocationId());
+                    counted = true;
                 }
                 if (!java.util.Objects.equals(row.getConditionNote(), carton.condition())) {
                     row.noteCondition(carton.condition());
+                    counted = true;
                 }
                 if (row.getCountedQty() != carton.countedQuantity()
                         || !row.getCountedBy().equals(carton.countedBy())) {
                     row.recount(carton.countedQuantity(), carton.countedBy());
+                    counted = true;
                 }
             }
         }
@@ -110,13 +116,23 @@ class ReturnReceiptRepositoryAdapter implements ReturnReceiptRepository, ReturnR
             if (row == null) {
                 entity.addLooseLine(new ReturnReceiptLooseLineJpaEntity(line.id(), line.sku(), line.lotNumber(),
                         line.quantity(), line.recordedBy(), line.photoId()));
+                counted = true;
             } else if (row.getQuantity() != line.quantity() || !row.getRecordedBy().equals(line.recordedBy())
                     || !java.util.Objects.equals(row.getPhotoId(), line.photoId())) {
                 row.recount(line.quantity(), line.recordedBy(), line.photoId());
+                counted = true;
             }
         }
         entity.apply(receipt.status(), receipt.confirmedAt(), receipt.confirmedBy(), receipt.closedAt());
+        boolean existed = !entity.isNew();
         ReturnReceiptJpaEntity saved = jpa.saveAndFlush(entity);
+        if (counted && existed) {
+            // Hibernate does not stamp the receipt for a change of its cartons or loose lines alone: the list of return
+            // receipts is read as the one changed last first (WF-05, owner decision SORT-COL-0303), so it is written
+            // here. The database clock at this statement (now() is the start of the transaction).
+            entityManager.createNativeQuery("update procurement.goods_receipts set last_modified_at = clock_timestamp() "
+                    + "where id = :id").setParameter("id", receipt.id()).executeUpdate();
+        }
         return toDomain(saved);
     }
 

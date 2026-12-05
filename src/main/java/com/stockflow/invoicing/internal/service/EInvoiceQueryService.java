@@ -60,7 +60,7 @@ public class EInvoiceQueryService {
     }
 
     public PageResponse<EInvoiceQueries.Listing> list(EInvoiceQueries.Filter filter, int page, int size) {
-        // Pages checks the bounds; the order is the query's own (what is still to issue first).
+        // Pages checks the bounds; the order is the query's own (changed last first).
         var pageable = Pages.of(page, size);
         return PageResponse.of(queries.list(filter, (int) pageable.getOffset(), pageable.getPageSize()), page, size,
                 queries.count(filter));

@@ -45,6 +45,10 @@ import java.util.UUID;
  * @param priority            whether it is back in the queue because its agent's account was locked or disabled
  *                            (BR-S08, 16 BR-14): shown first in the queue; false once someone has it, and always for a
  *                            customer
+ * @param modifiedOrCreatedAt when the conversation last changed, the sort key of the staff queue ({@code coalesce(last_modified_at, created_at)}); staff only, so a client orders rows and live updates exactly as the server lists them
+ * @param modifiedOrCreatedAt when the conversation last changed - the sort key of the staff queue
+ *                            ({@code coalesce(last_modified_at, created_at)}), so a client orders rows and live updates
+ *                            exactly as the server lists them; staff only
  * @param handling            how the conversation is being handled (CHAT-HOP-DONG §3.4), its fields written at the top
  *                            level of the JSON beside the others
  */
@@ -59,7 +63,8 @@ public record ChatConversationView(UUID id, UUID customerId, String customerName
                                    List<ChatReadMarkerView> readMarkers, boolean withinBusinessHours,
                                    Instant expectedResponseAt, Instant resolvedAt, boolean canRate, Integer csatScore,
                                    String csatComment, Instant csatSubmittedAt, Boolean canReply, Boolean canClaim,
-                                   Boolean canAssign, boolean priority, @JsonUnwrapped Handling handling) {
+                                   Boolean canAssign, boolean priority, Instant modifiedOrCreatedAt,
+                                   @JsonUnwrapped Handling handling) {
 
     /**
      * The fields of the chat overhaul (CHAT-HOP-DONG §3.4). All nullable or defaulted, so a client written before them
@@ -177,7 +182,7 @@ public record ChatConversationView(UUID id, UUID customerId, String customerName
                 firstResponseOverdue, resolutionDueAt, resolutionOverdue, reopenUntil, continuedFromId, createdAt,
                 lastMessageAt, lastSeq, unread, lastMessage, contexts, readMarkers, withinBusinessHours,
                 expectedResponseAt, resolvedAt, canRate, csatScore, csatComment, csatSubmittedAt, canReply, canClaim,
-                canAssign, priority, next);
+                canAssign, priority, modifiedOrCreatedAt, next);
     }
 
     /**

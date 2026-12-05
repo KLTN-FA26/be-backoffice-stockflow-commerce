@@ -59,6 +59,15 @@ public interface PutawayTasks {
     /** The tasks still to do ({@code PENDING} and {@code IN_PROGRESS}), oldest first. */
     List<PutawayTaskView> openTasks();
 
+    /**
+     * {@link #tasksOfReceipt} for a list a person reads: the task changed last first (owner decision SORT-COL-0303).
+     * {@link #tasksOfReceipt} keeps its oldest-first order for the code that walks a receipt's cartons.
+     */
+    List<PutawayTaskView> tasksOfReceiptUpdatedFirst(UUID goodsReceiptId);
+
+    /** {@link #openTasks} for a list a person reads: the task changed last first (SORT-COL-0303). */
+    List<PutawayTaskView> openTasksUpdatedFirst();
+
     /** Units of {@code DONE} tasks per receipt line of the receipt; a line with none is absent. */
     Map<UUID, Integer> doneQuantityByReceiptLine(UUID goodsReceiptId);
 }

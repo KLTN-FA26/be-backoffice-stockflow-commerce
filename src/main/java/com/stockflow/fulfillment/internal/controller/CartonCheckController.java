@@ -78,7 +78,11 @@ class CartonCheckController {
         this.scanPreviews = scanPreviews;
     }
 
-    /** Picked orders waiting at the check station, oldest pick first (08 §4.1 step 1). */
+    /**
+     * The orders at the check station, the task touched last first (08 §4.1 step 1; SORT-FIFO-0303, SORT-COL-0303).
+     * {@code status}: none or {@code QUEUED} the checks still to do (pending, in progress), {@code ALL} every check -
+     * finished ones too - or one of {@code PENDING}, {@code IN_PROGRESS}, {@code COMPLETED}, {@code CANCELLED}.
+     */
     @GetMapping("/packing-queue")
     @RequiresPermission(resource = FulfillmentResources.PACKAGES, action = Action.READ)
     public ApiResponse<PageResponse<CartonCheckQueueRowResponse>> queue(@AuthenticatedUser CurrentUser actor,

@@ -3,6 +3,7 @@ package com.stockflow.procurement.internal.repository;
 import com.stockflow.common.persistence.BaseJpaRepository;
 import com.stockflow.procurement.internal.domain.GoodsReceiptStatus;
 import com.stockflow.procurement.internal.entity.GoodsReceiptJpaEntity;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -25,4 +26,12 @@ interface GoodsReceiptJpaRepository extends BaseJpaRepository<GoodsReceiptJpaEnt
     List<Object[]> sumByProductionOrderLineExcluding(@Param("lineIds") Collection<UUID> productionOrderLineIds,
                                                      @Param("excluding") UUID excluding,
                                                      @Param("cancelled") GoodsReceiptStatus cancelled);
+
+    /** Stamps the receipt as changed at {@code at}; never moves a stamp back (see {@link GoodsReceiptTouch}). */
+    @Modifying
+    @Query("""
+            update GoodsReceiptJpaEntity r set r.lastModifiedAt = :at
+            where r.id = :id and (r.lastModifiedAt is null or r.lastModifiedAt < :at)
+            """)
+    int touch(@Param("id") UUID id, @Param("at") java.time.Instant at);
 }

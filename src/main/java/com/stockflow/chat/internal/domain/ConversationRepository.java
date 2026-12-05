@@ -21,6 +21,20 @@ public interface ConversationRepository extends AggregateRepository<Conversation
     Optional<Conversation> findByIdForUpdate(UUID id);
 
     /**
+     * Stamps the conversation as changed at {@code at} although none of its own columns did (a card of it acted on or
+     * moved): the row then sorts as the queue's "changed last", and {@code conversation} takes the stamp. Never moves
+     * the stamp back.
+     */
+    void touch(Conversation conversation, java.time.Instant at);
+
+    /**
+     * Stores the two "supervisors were told" markers of {@code conversation} and nothing else - in particular not
+     * {@code last_modified_at}: the system's own SLA flagging is no one's action on the conversation, so it must not
+     * move the row in the queue the staff read newest change first (owner decision CHAT-SORT-0512).
+     */
+    void saveAlerts(Conversation conversation);
+
+    /**
      * The customer's newest conversation about {@code ref} that has not ended (16 §4.1: reuse an open one); with a null
      * {@code ref}, the newest open <i>general</i> one (CHAT-HOP-DONG D3: opened about no document, whatever was
      * attached to it since - F2).

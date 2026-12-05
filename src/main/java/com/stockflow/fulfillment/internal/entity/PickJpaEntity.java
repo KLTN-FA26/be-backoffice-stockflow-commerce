@@ -210,6 +210,17 @@ public class PickJpaEntity extends BaseEntity {
     }
 
     /**
+     * Marks the task as changed at {@code at} although none of its own columns did: a carton of it was scanned, put
+     * back or reported short, or its check at the station moved on - news that lives in the lines and the check session
+     * below it. The picking list, the check queue and the put-back queue read the task by when it last changed (owner
+     * decision SORT-COL-0303), so each step brings the task it touched to the top (WF04 demo flow). The task is already
+     * locked by every caller, so this adds no lock; it never moves the stamp back.
+     */
+    public void recordActivity(java.time.Instant at) {
+        touch(at);
+    }
+
+    /**
      * Back to PICKING, for the same assignee, until the new lines are picked and the task completes again:
      * <ul>
      *   <li>from PICKED, the order's remaining cartons were allocated and added to the task (a top-up, 07 §4.3 step 7).

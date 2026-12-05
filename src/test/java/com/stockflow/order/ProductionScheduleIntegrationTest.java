@@ -401,7 +401,7 @@ class ProductionScheduleIntegrationTest {
     // ---- the schedule -----------------------------------------------------------------------------------------------
 
     @Test
-    @DisplayName("step 47: open production orders by need-by day, and the batches still short that nothing covers")
+    @DisplayName("step 47: open production orders, the one changed last first, and the batches still short that nothing covers")
     void scheduleListsProductionOrdersAndShortBatches() {
         UUID orderId = confirmedOrder(this::twoBatches, a);
         UUID first = batchId(orderId, 1);
@@ -419,8 +419,9 @@ class ProductionScheduleIntegrationTest {
         ProductionOrder forFirst = drawUp(orderId, 1);
         ProductionOrder forSecond = drawUp(orderId, 2);
         ProductionScheduleService.Schedule after = scheduleOf(producer.id(), null, null, null, false);
-        assertThat(productionIds(after)).as("by need-by day").containsExactly(forFirst.id(), forSecond.id());
-        Entry entry = after.productionOrders().getFirst();
+        assertThat(productionIds(after)).as("changed last first (SORT-COL-0303), not by need-by day")
+                .containsExactly(forSecond.id(), forFirst.id());
+        Entry entry = after.productionOrders().get(1);
         assertThat(entry.production().needByDate()).as("3 days before the window").isEqualTo(today.plusDays(18));
         assertThat(entry.production().deliveryBatchId()).isEqualTo(first);
         assertThat(entry.production().batchSeq()).isEqualTo(1);
@@ -684,24 +685,25 @@ class ProductionScheduleIntegrationTest {
     }
 
     @Test
-    @DisplayName("each list is cut at the limit, the most urgent kept, and says so; a limit out of range is refused")
+    @DisplayName("each list is cut at the limit, the one changed last kept, and says so; a limit out of range is refused")
     void boundedByTheLimit() {
         Warehouse own = warehouse();
+        ProductionOrder madeFirst = drawUp(confirmedOrder(oneBatchIn(25), own), 1);
+        ProductionOrder madeLast = drawUp(confirmedOrder(oneBatchIn(35), own), 1);
         UUID sooner = confirmedOrder(oneBatchIn(20), own);
         UUID later = confirmedOrder(oneBatchIn(30), own);
-        ProductionOrder madeSooner = drawUp(confirmedOrder(oneBatchIn(25), own), 1);
-        drawUp(confirmedOrder(oneBatchIn(35), own), 1);
 
         ProductionScheduleService.Schedule all = asSales(() -> schedule.schedule(null, own.id(), null, null, false, 10));
         assertThat(all.truncated()).isFalse();
-        assertThat(all.shortBatches()).extracting(ShortBatch::salesOrderId).containsExactly(sooner, later);
-        assertThat(all.productionOrders()).hasSize(2);
+        assertThat(all.shortBatches()).extracting(ShortBatch::salesOrderId).as("changed last first")
+                .containsExactly(later, sooner);
+        assertThat(productionIds(all)).containsExactly(madeLast.id(), madeFirst.id());
 
         ProductionScheduleService.Schedule cut = asSales(() -> schedule.schedule(null, own.id(), null, null, false, 1));
         assertThat(cut.truncated()).isTrue();
-        assertThat(cut.shortBatches()).extracting(ShortBatch::salesOrderId).as("the earliest window kept")
-                .containsExactly(sooner);
-        assertThat(productionIds(cut)).as("the earliest need-by day kept").containsExactly(madeSooner.id());
+        assertThat(cut.shortBatches()).extracting(ShortBatch::salesOrderId).as("the one changed last kept")
+                .containsExactly(later);
+        assertThat(productionIds(cut)).as("the one changed last kept").containsExactly(madeLast.id());
 
         assertThat(asSales(() -> schedule.schedule(null, own.id(), today.plusDays(26), null, false, 1)).shortBatches())
                 .as("candidates narrowed by the range before the limit").extracting(ShortBatch::salesOrderId)

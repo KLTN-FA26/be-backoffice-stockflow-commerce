@@ -216,7 +216,7 @@ class ReturnedCartonOwnershipAdapter implements ReturnedCartonOwnership {
         return jdbc.query("SELECT " + CUSTODY_COLUMNS + """
                  FROM inventory.stock_package p JOIN inventory.inventory_items i ON i.id = p.inventory_item_id
                 WHERE %s
-                ORDER BY p.custody_held_at, p.lpn
+                ORDER BY coalesce(p.last_modified_at, p.created_at) DESC, p.id DESC
                 OFFSET :offset LIMIT :limit""".formatted(where(warehousePrefixes, returnRequestId, ended, params)),
                 params, ReturnedCartonOwnershipAdapter::custody);
     }
