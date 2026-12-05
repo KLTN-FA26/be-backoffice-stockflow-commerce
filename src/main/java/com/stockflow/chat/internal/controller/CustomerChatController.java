@@ -8,6 +8,7 @@ import com.stockflow.chat.internal.service.ChatMessagePage;
 import com.stockflow.chat.internal.service.ChatMessageView;
 import com.stockflow.chat.internal.service.ChatReadMarkerView;
 import com.stockflow.chat.internal.service.CustomerChatService;
+import com.stockflow.chat.internal.service.DealDossierService;
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.ratelimit.RateLimit;
@@ -58,10 +59,13 @@ class CustomerChatController {
 
     private final CustomerChatService chat;
     private final ChatAttachmentService attachments;
+    private final DealDossierService dossiers;
 
-    CustomerChatController(CustomerChatService chat, ChatAttachmentService attachments) {
+    CustomerChatController(CustomerChatService chat, ChatAttachmentService attachments,
+                           DealDossierService dossiers) {
         this.chat = chat;
         this.attachments = attachments;
+        this.dossiers = dossiers;
     }
 
     @PostMapping
@@ -105,23 +109,39 @@ class CustomerChatController {
 
     @GetMapping("/{conversationId}/messages")
     @Operation(summary = "Messages, never an internal note: the newest first before `before` (cursor = seq), or, with "
-            + "`since`, the oldest first after it - what a client that lost its socket missed")
+            + "`since`, the oldest first after it - what a client that lost its socket missed. Chat by deal: with "
+            + "`deal` (a deal's key, or DESIGN) only that deal's; 404 CHAT_DEAL_NOT_FOUND for one that is not theirs "
+            + "or not shown to them yet")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<ChatMessagePage> messages(@PathVariable UUID conversationId,
             @RequestParam(required = false) Long before, @RequestParam(required = false) Long since,
-            @RequestParam(required = false) Integer limit, @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(chat.messages(user, conversationId, before, since, limit));
+            @RequestParam(required = false) Integer limit, @RequestParam(required = false) String deal,
+            @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(chat.messages(user, conversationId, before, since, limit, deal));
+    }
+
+    @GetMapping("/{conversationId}/deals")
+    @Operation(summary = "Chat by deal: the conversation's deals the customer may see, for the thread filter and the "
+            + "dossier, with their message counts and their quote, order, contract, installments, shipping and "
+            + "invoices")
+    @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.READ, scope = DataScope.OWN)
+    public ApiResponse<DealDossierService.ChatDealsView> deals(@PathVariable UUID conversationId,
+                                                               @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(dossiers.forCustomer(user, conversationId));
     }
 
     @PostMapping("/{conversationId}/messages")
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Send a text; a retry with the same clientMessageId (or Idempotency-Key) is the same message. "
-            + "409 CHAT_CONVERSATION_ENDED past the reopen window: POST .../reopen starts its sequel")
+            + "409 CHAT_CONVERSATION_ENDED past the reopen window: POST .../reopen starts its sequel. Chat by deal: "
+            + "replyToId quotes a message of the conversation and takes its deal; else deal (key or DESIGN) tags it, "
+            + "a deal of the conversation's project they see (404 CHAT_DEAL_NOT_FOUND)")
     @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE, scope = DataScope.OWN)
     @RateLimit(limit = 60, perSeconds = 60, key = RateLimit.Key.USER, bucket = "chat-messages")
     public ApiResponse<ChatMessageView> send(@PathVariable UUID conversationId, @AuthenticatedUser CurrentUser user,
                                              @RequestBody ChatRequests.SendMessage request) {
-        return ApiResponse.ok(chat.send(user, conversationId, request.text(), request.clientMessageId()));
+        return ApiResponse.ok(chat.send(user, conversationId, request.text(), request.clientMessageId(),
+                request.replyToId(), request.deal()));
     }
 
     @PostMapping(path = "/{conversationId}/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -132,10 +152,12 @@ class CustomerChatController {
     @RateLimit(limit = 60, perSeconds = 3600, key = RateLimit.Key.USER, bucket = "chat-uploads")
     public ApiResponse<ChatMessageView> attach(@PathVariable UUID conversationId, @AuthenticatedUser CurrentUser user,
             @RequestPart("file") MultipartFile file, @RequestParam(required = false) String caption,
-            @RequestParam(required = false) String clientMessageId) {
+            @RequestParam(required = false) String clientMessageId, @RequestParam(required = false) UUID replyToId,
+            @RequestParam(required = false) String deal) {
         try (var content = file.getInputStream()) {
             var upload = new FileUpload(file.getOriginalFilename(), file.getContentType(), file.getSize(), content);
-            return ApiResponse.ok(attachments.sendAsCustomer(user, conversationId, upload, caption, clientMessageId));
+            return ApiResponse.ok(attachments.sendAsCustomer(user, conversationId, upload, caption, clientMessageId,
+                    replyToId, deal));
         } catch (IOException ex) {
             throw new StorageException("Could not read the multipart upload", ex);
         }

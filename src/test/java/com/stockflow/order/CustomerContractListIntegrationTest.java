@@ -7,6 +7,7 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.order.internal.service.CustomerContractListService;
 import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.payment.api.PaymentService;
+import com.stockflow.support.Await;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
@@ -33,6 +34,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -65,6 +68,9 @@ class CustomerContractListIntegrationTest {
     @Autowired SalesContracts contracts;
     @Autowired CustomerContractListService list;
     @Autowired ObjectMapper json;
+
+    /** When this test began (an instance per test): only the publications of its own fixtures are waited for. */
+    private final Instant started = Instant.now();
 
     @Test
     void ownVisibleContractsArePagedFilteredAndReadWithoutFanOut() throws Exception {
@@ -190,8 +196,15 @@ class CustomerContractListIntegrationTest {
                 .path("data");
     }
 
-    /** JDBC reads are invisible to Hibernate statistics, so assert both JDBC invocations and ORM statements. */
+    /**
+     * JDBC reads are invisible to Hibernate statistics, so assert both JDBC invocations and ORM statements. Hibernate's
+     * statistics count every thread: the listeners the fixtures set off (the contract's chat card, its e-mails, the
+     * payment reminder) finish first, or their statements are counted as the list's.
+     */
     private void assertStatements(UUID customer, int size, int expectedRows) {
+        Await.until("fixture listeners done", Duration.ofSeconds(15), () -> jdbc.queryForObject(
+                "SELECT count(*) FROM event_publication WHERE completion_date IS NULL AND publication_date >= ?",
+                Long.class, java.sql.Timestamp.from(started)) == 0);
         var stats = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
         stats.setStatisticsEnabled(true);
         stats.clear();

@@ -277,15 +277,9 @@ public class ConversationWriter {
      */
     public Posted post(Conversation c, Actor sender, String clientMessageId, String text,
                        ToLongFunction<Conversation> accept, LongFunction<ChatMessage> build) {
-        String clientId = clientMessageId == null || clientMessageId.isBlank() ? null : clientMessageId.strip();
-        Optional<ChatMessage> earlier = messages.findByClientMessageId(c.id(), clientId);
+        Optional<ChatMessage> earlier = replayOf(c, sender, clientMessageId, text);
         if (earlier.isPresent()) {
-            ChatMessage first = earlier.get();
-            if (Objects.equals(first.senderId(), sender.userId()) && first.senderType() == sender.type()
-                    && first.sameText(text)) {
-                return new Posted(first, true);
-            }
-            throw new BusinessException(ErrorCode.CHAT_CLIENT_MESSAGE_ID_REUSED);
+            return new Posted(earlier.get(), true);
         }
         ConversationStatus before = c.status();
         UUID agentBefore = c.assignedAgentId();
@@ -314,6 +308,28 @@ public class ConversationWriter {
             tellStaff(c, clock.instant());
         }
         return new Posted(stored, false);
+    }
+
+    /**
+     * The message a retried send of {@code c} already stored ({@link #post}): the same client id, by the same person,
+     * saying the same; empty for a first send. A caller that judges anything about the new message before posting it
+     * - the deal it is tagged with, which the writer may no longer see - asks this first, so a retry gets back what
+     * the first attempt stored rather than a refusal of what no longer matters.
+     *
+     * @throws BusinessException {@code CHAT_CLIENT_MESSAGE_ID_REUSED} for the same client id on anything else
+     */
+    public Optional<ChatMessage> replayOf(Conversation c, Actor sender, String clientMessageId, String text) {
+        String clientId = clientMessageId == null || clientMessageId.isBlank() ? null : clientMessageId.strip();
+        Optional<ChatMessage> earlier = messages.findByClientMessageId(c.id(), clientId);
+        if (earlier.isPresent()) {
+            ChatMessage first = earlier.get();
+            if (Objects.equals(first.senderId(), sender.userId()) && first.senderType() == sender.type()
+                    && first.sameText(text)) {
+                return earlier;
+            }
+            throw new BusinessException(ErrorCode.CHAT_CLIENT_MESSAGE_ID_REUSED);
+        }
+        return Optional.empty();
     }
 
     /**

@@ -62,12 +62,14 @@ public class ChatMessageMoves {
     private final ChatViews views;
     private final FileTransfers files;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
+    private final ChatDeals deals;
     private final Clock clock;
 
     public ChatMessageMoves(ChatCallers callers, ChatAccess access, ConversationRepository conversations,
                             ChatMessageRepository messages, ConversationWriter writer, ContextResolver contexts,
                             ChatViews views, FileTransfers files, com.fasterxml.jackson.databind.ObjectMapper json,
-                            Clock clock) {
+                            ChatDeals deals, Clock clock) {
+        this.deals = deals;
         this.json = json;
         this.callers = callers;
         this.access = access;
@@ -139,9 +141,13 @@ public class ChatMessageMoves {
                 null, null, false).conversation();
         Instant now = clock.instant();
         List<ChatMessage.Attachment> copies = original.attachments().stream().map(this::copyOf).toList();
+        // Chat by deal: the copy keeps the original's deal when that deal is the project's (or the design topic); what
+        // it quoted stays behind - it is not in this conversation.
+        com.stockflow.chat.internal.domain.DealTag deal = deals.belongsTo(target, original.deal()) ? original.deal()
+                : null;
         ChatMessage copy = writer.storeCopy(target, seq -> new ChatMessage(Identifiers.newId(), target.id(), seq,
                 original.kind(), Visibility.CUSTOMER, original.senderType(), original.senderId(), original.body(),
-                null, null, null, now, null, null, null, java.util.Set.of(), copies));
+                null, null, null, now, null, null, null, java.util.Set.of(), copies, null, deal));
         String line = "Tin nhắn đã được chuyển sang cuộc trò chuyện của dự án «" + project.label() + "»";
         writer.post(source, Actor.system(), null, line, c -> c.acceptSystemMessage(now),
                 seq -> ChatMessage.system(Identifiers.newId(), source.id(), seq, line, Visibility.CUSTOMER, null,

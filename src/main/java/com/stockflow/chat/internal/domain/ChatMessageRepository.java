@@ -35,6 +35,31 @@ public interface ChatMessageRepository {
     /** Up to {@code limit} messages after {@code afterSeq}, the oldest first: what a client missed while offline. */
     List<ChatMessage> after(UUID conversationId, Audience audience, long afterSeq, int limit);
 
+    /**
+     * {@link #before} of one deal or of the design topic only (chat by deal: the thread's filter); {@code only} null for
+     * every message.
+     */
+    List<ChatMessage> before(UUID conversationId, Audience audience, Long beforeSeq, int limit, DealTag only);
+
+    /** {@link #after} of one deal or of the design topic only; {@code only} null for every message. */
+    List<ChatMessage> after(UUID conversationId, Audience audience, long afterSeq, int limit, DealTag only);
+
+    /** The messages of {@code ids} that {@code audience} sees, by id: the messages a page quotes. One statement. */
+    Map<UUID, ChatMessage> findAll(Collection<UUID> ids, Audience audience);
+
+    /**
+     * How many messages of one deal, of the design topic, or of none ({@code tag} null) a conversation has that
+     * {@code audience} sees, and the newest of them: the thread filter's counts (chat by deal).
+     */
+    record TagCount(DealTag tag, long messages, long lastSeq) {
+    }
+
+    /** {@link TagCount}s of the conversation, one statement. */
+    List<TagCount> tagCounts(UUID conversationId, Audience audience);
+
+    /** The cards of {@code kind} in one conversation, but copies a newer card replaced (SUPERSEDED), oldest first. */
+    List<ChatMessage> cardsIn(UUID conversationId, CardKind kind);
+
     /** The last message of each conversation that {@code audience} sees. */
     Map<UUID, ChatMessage> lastOf(Collection<UUID> conversationIds, Audience audience);
 

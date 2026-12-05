@@ -57,11 +57,14 @@ public class ChatAttachmentService {
     private final FileTransfers files;
     private final FileStorage storage;
     private final TransactionTemplate tx;
+    private final ChatDeals deals;
     private final Clock clock;
 
     public ChatAttachmentService(ChatCallers callers, ChatAccess access, ConversationRepository conversations,
                                  ChatMessageRepository messages, ConversationWriter writer, ChatViews views,
-                                 FileTransfers files, FileStorage storage, TransactionTemplate tx, Clock clock) {
+                                 FileTransfers files, FileStorage storage, TransactionTemplate tx, ChatDeals deals,
+                                 Clock clock) {
+        this.deals = deals;
         this.callers = callers;
         this.access = access;
         this.conversations = conversations;
@@ -78,6 +81,16 @@ public class ChatAttachmentService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public ChatMessageView sendAsCustomer(CurrentUser user, UUID conversationId, FileUpload upload, String caption,
                                           String clientMessageId) {
+        return sendAsCustomer(user, conversationId, upload, caption, clientMessageId, null, null);
+    }
+
+    /**
+     * {@link #sendAsCustomer(CurrentUser, UUID, FileUpload, String, String)} quoting {@code replyToId} and of a deal
+     * (chat by deal, {@link ChatDeals#thread}), both judged under the conversation's lock when the file is stored.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public ChatMessageView sendAsCustomer(CurrentUser user, UUID conversationId, FileUpload upload, String caption,
+                                          String clientMessageId, UUID replyToId, String deal) {
         ChatCallers.CustomerCaller caller = callers.customer(user);
         tx.executeWithoutResult(s -> {
             Conversation c = conversations.findById(conversationId)
@@ -88,7 +101,8 @@ public class ChatAttachmentService {
             }
         });
         return send(conversationId, caller.customerId(), caller.actor(), upload, caption, clientMessageId,
-                c -> { }, c -> c.acceptCustomerMessage(caller.actor(), clock.instant(), writer.due(clock.instant())));
+                c -> { }, c -> c.acceptCustomerMessage(caller.actor(), clock.instant(), writer.due(clock.instant())),
+                Audience.CUSTOMER, replyToId, deal);
     }
 
     /**
@@ -99,6 +113,16 @@ public class ChatAttachmentService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public ChatMessageView sendAsStaff(CurrentUser user, UUID conversationId, FileUpload upload, String caption,
                                        String clientMessageId) {
+        return sendAsStaff(user, conversationId, upload, caption, clientMessageId, null, null);
+    }
+
+    /**
+     * {@link #sendAsStaff(CurrentUser, UUID, FileUpload, String, String)} quoting {@code replyToId} and of a deal
+     * (chat by deal, {@link ChatDeals#thread}), both judged under the conversation's lock when the file is stored.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public ChatMessageView sendAsStaff(CurrentUser user, UUID conversationId, FileUpload upload, String caption,
+                                       String clientMessageId, UUID replyToId, String deal) {
         Actor staff = callers.staff(user);
         user.require(ChatCallers.CONVERSATIONS, Action.UPDATE);
         tx.executeWithoutResult(s -> {
@@ -111,7 +135,8 @@ public class ChatAttachmentService {
             }
         });
         return send(conversationId, null, staff, upload, caption, clientMessageId,
-                c -> access.requireReadable(user, c), c -> c.acceptAgentMessage(staff, clock.instant()));
+                c -> access.requireReadable(user, c), c -> c.acceptAgentMessage(staff, clock.instant()),
+                Audience.STAFF, replyToId, deal);
     }
 
     @Transactional(readOnly = true)
@@ -135,21 +160,25 @@ public class ChatAttachmentService {
      */
     private ChatMessageView send(UUID conversationId, UUID customerId, Actor sender, FileUpload upload,
                                  String caption, String clientMessageId, Consumer<Conversation> mayWrite,
-                                 ToLongFunction<Conversation> accept) {
+                                 ToLongFunction<Conversation> accept, Audience audience, UUID replyToId,
+                                 String deal) {
         try (PreparedFiles prepared = files.prepare(FileCategory.CHAT_ATTACHMENT, upload)) {
             return tx.execute(status -> {
                 Conversation c = customerId == null ? writer.lock(conversationId)
                         : writer.lockOwnToWrite(conversationId, customerId);
                 mayWrite.accept(c);
+                // The dedupe before the deal: a retry gets the stored message even if its deal has gone from view.
+                ChatDeals.Thread thread = writer.replayOf(c, sender, clientMessageId, caption).isPresent()
+                        ? ChatDeals.Thread.NONE : deals.thread(c, audience, replyToId, deal);
                 boolean resolved = c.status() == ConversationStatus.RESOLVED;
                 PreparedFiles.PreparedFile file = prepared.single();
                 ChatMessage.Attachment attachment = new ChatMessage.Attachment(Identifiers.newId(),
                         file.file().key(), file.file().originalName(), file.file().contentType(),
                         file.file().sizeBytes(), file.sha256(), null, null, sender.userId());
                 ConversationWriter.Posted posted = writer.post(c, sender, clientMessageId, caption, accept,
-                        seq -> ChatMessage.attachment(Identifiers.newId(), c.id(), seq, sender, caption,
-                                CustomerChatService.blankToNull(clientMessageId), List.of(attachment),
-                                clock.instant()));
+                        seq -> thread.place(ChatMessage.attachment(Identifiers.newId(), c.id(), seq, sender,
+                                caption, CustomerChatService.blankToNull(clientMessageId), List.of(attachment),
+                                clock.instant())));
                 if (!posted.replayed()) {
                     prepared.adopt();
                 }
@@ -157,7 +186,7 @@ public class ChatAttachmentService {
                 if (surveys != null) {
                     surveys.closeSurveysUnlessResolved(c);   // audit B1: the file reopened it
                 }
-                return views.message(posted.message());
+                return views.message(posted.message(), audience);
             });
         }
     }

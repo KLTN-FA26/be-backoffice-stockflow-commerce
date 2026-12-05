@@ -83,6 +83,20 @@ public class MessageJpaEntity extends BaseEntity {
     @Column(name = "deleted_by")
     private UUID deletedBy;
 
+    /** Chat by deal: the message of the same conversation it quotes; never changes once stored. */
+    @Column(name = "reply_to_id", updatable = false)
+    private UUID replyToId;
+
+    /** Chat by deal: the deal's key, a standard quote; with the two below, set once ({@code tg_message_immutable}). */
+    @Column(name = "deal_quote_id")
+    private UUID dealQuoteId;
+
+    @Column(name = "deal_order_id")
+    private UUID dealOrderId;
+
+    @Column(name = "design_topic", nullable = false)
+    private boolean designTopic;
+
     protected MessageJpaEntity() {
     }
 
@@ -114,6 +128,18 @@ public class MessageJpaEntity extends BaseEntity {
         this.deletedBy = deletedBy;
     }
 
+    /** The message a new row quotes; only before its first insert ({@code reply_to_id} is not updatable). */
+    public void quoting(UUID replyToId) {
+        this.replyToId = replyToId;
+    }
+
+    /** The deal or the design topic: none, or what it was (the database refuses any other change). */
+    public void tag(UUID dealQuoteId, UUID dealOrderId, boolean designTopic) {
+        this.dealQuoteId = dealQuoteId;
+        this.dealOrderId = dealOrderId;
+        this.designTopic = designTopic;
+    }
+
     public UUID getConversationId() { return conversationId; }
     public long getSeq() { return seq; }
     public MessageKind getKind() { return kind; }
@@ -131,4 +157,8 @@ public class MessageJpaEntity extends BaseEntity {
     public Instant getEditedAt() { return editedAt; }
     public Instant getDeletedAt() { return deletedAt; }
     public UUID getDeletedBy() { return deletedBy; }
+    public UUID getReplyToId() { return replyToId; }
+    public UUID getDealQuoteId() { return dealQuoteId; }
+    public UUID getDealOrderId() { return dealOrderId; }
+    public boolean isDesignTopic() { return designTopic; }
 }
