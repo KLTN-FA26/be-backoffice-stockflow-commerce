@@ -48,17 +48,13 @@ class PaymentScheduleRepositoryAdapter implements PaymentScheduleRepository {
     }
 
     @Override
-    public PageResponse<PaymentSchedule> queue(boolean awaitingApproval, Set<UUID> customerIds, int page, int size) {
+    public PageResponse<PaymentSchedule> queue(Boolean awaitingApproval, Set<UUID> customerIds, int page, int size) {
         if (customerIds != null && customerIds.isEmpty()) {
             // An empty IN list is not portable JPQL, and a scope naming nobody must never read as "no filter".
             return PageResponse.empty(page, size);
         }
         Pageable pageable = Pages.of(page, size);
-        Page<UUID> ids = customerIds == null
-                ? awaitingApproval ? jpa.findAwaitingIds(PaymentMilestone.AFTER_DELIVERY, pageable)
-                        : jpa.findSettledIds(PaymentMilestone.AFTER_DELIVERY, pageable)
-                : awaitingApproval ? jpa.findAwaitingIdsOf(PaymentMilestone.AFTER_DELIVERY, customerIds, pageable)
-                        : jpa.findSettledIdsOf(PaymentMilestone.AFTER_DELIVERY, customerIds, pageable);
+        Page<UUID> ids = idsOf(awaitingApproval, customerIds, pageable);
         if (ids.isEmpty()) {
             return PageResponse.of(List.of(), page, size, ids.getTotalElements());
         }
@@ -66,6 +62,19 @@ class PaymentScheduleRepositoryAdapter implements PaymentScheduleRepository {
         jpa.findAllWithInstallments(ids.getContent()).forEach(e -> loaded.put(e.getId(), toDomain(e)));
         return PageResponse.of(ids.getContent().stream().map(loaded::get).filter(java.util.Objects::nonNull).toList(),
                 page, size, ids.getTotalElements());
+    }
+
+    /** The ids of one page, newest change first: those awaiting approval, the others, or (null) both. */
+    private Page<UUID> idsOf(Boolean awaitingApproval, Set<UUID> customerIds, Pageable pageable) {
+        if (awaitingApproval == null) {
+            return customerIds == null ? jpa.findAllIds(pageable) : jpa.findAllIdsOf(customerIds, pageable);
+        }
+        boolean awaiting = awaitingApproval;
+        return customerIds == null
+                ? awaiting ? jpa.findAwaitingIds(PaymentMilestone.AFTER_DELIVERY, pageable)
+                        : jpa.findSettledIds(PaymentMilestone.AFTER_DELIVERY, pageable)
+                : awaiting ? jpa.findAwaitingIdsOf(PaymentMilestone.AFTER_DELIVERY, customerIds, pageable)
+                        : jpa.findSettledIdsOf(PaymentMilestone.AFTER_DELIVERY, customerIds, pageable);
     }
 
     private static PaymentSchedule toDomain(PaymentScheduleJpaEntity e) {

@@ -36,9 +36,10 @@ public interface InternalRequestRepository extends AggregateRepository<InternalR
     Map<UUID, Long> openCounts(Collection<UUID> conversationIds);
 
     /**
-     * The questions asked of ({@code assigned}) or by {@code userId}, of a status or any, the newest first.
+     * The questions asked of, by or either way of {@code userId} ({@code side}), of a status or any, the one changed
+     * last first (SORT-COL-0303).
      */
-    Slice<InternalRequest> of(UUID userId, boolean assigned, InternalRequestStatus status, int page, int size);
+    Slice<InternalRequest> of(UUID userId, InternalRequestSide side, InternalRequestStatus status, int page, int size);
 
     /** How many questions are open for {@code assigneeId}. */
     long openAssignedTo(UUID assigneeId);

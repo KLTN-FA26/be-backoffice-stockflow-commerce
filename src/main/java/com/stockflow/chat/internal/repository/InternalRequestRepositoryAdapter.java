@@ -2,6 +2,7 @@ package com.stockflow.chat.internal.repository;
 
 import com.stockflow.chat.internal.domain.InternalRequest;
 import com.stockflow.chat.internal.domain.InternalRequestRepository;
+import com.stockflow.chat.internal.domain.InternalRequestSide;
 import com.stockflow.chat.internal.domain.InternalRequestStatus;
 import com.stockflow.chat.internal.domain.Slice;
 import com.stockflow.chat.internal.entity.InternalRequestJpaEntity;
@@ -118,16 +119,20 @@ class InternalRequestRepositoryAdapter implements InternalRequestRepository {
     }
 
     @Override
-    public Slice<InternalRequest> of(UUID userId, boolean assigned, InternalRequestStatus status, int page, int size) {
-        String who = assigned ? "r.assignee_id" : "r.asked_by";
-        String where = " where " + who + " = :user" + (status == null ? "" : " and r.status = :status");
+    public Slice<InternalRequest> of(UUID userId, InternalRequestSide side, InternalRequestStatus status, int page, int size) {
+        String who = switch (side) {
+            case ASSIGNED -> "r.assignee_id = :user";
+            case ASKED -> "r.asked_by = :user";
+            case ALL -> "(r.assignee_id = :user or r.asked_by = :user)";
+        };
+        String where = " where " + who + (status == null ? "" : " and r.status = :status");
         Map<String, Object> params = new HashMap<>();
         params.put("user", userId);
         if (status != null) {
             params.put("status", status.name());
         }
         Query select = entityManager.createNativeQuery("select r.id from chat.internal_request r" + where
-                + " order by r.asked_at desc, r.id desc limit :size offset :offset");
+                + " order by coalesce(r.last_modified_at, r.created_at) desc, r.id desc limit :size offset :offset");
         Query count = entityManager.createNativeQuery("select count(*) from chat.internal_request r" + where);
         params.forEach((name, value) -> {
             select.setParameter(name, value);
