@@ -1,5 +1,6 @@
 package com.stockflow.payment.internal.domain;
 
+import com.stockflow.payment.api.FeeBearer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -71,7 +72,7 @@ class OrderSettlementClosedBatchTest {
         assertThat(outcome.feeItem().amount()).isEqualByComparingTo("60000");
         assertThat(outcome.feeItem().milestone()).isEqualTo(InstallmentMilestone.CANCELLATION_FEE);
         assertThat(outcome.feeItem().status()).isEqualTo(InstallmentStatus.DUE);
-        assertThat(outcome.feeItem().dueDate()).as("due from the closure's day (15 §5.1)").isEqualTo(DAY);
+        assertThat(outcome.feeItem().dueDate()).as("due three days after closure").isEqualTo(DAY.plusDays(3));
         assertThat(s.carriedToFee()).isEqualByComparingTo("60000");
         assertThat(s.reduced()).isEqualByComparingTo("510000");
         assertThat(s.reductions()).as("one reduction per installment (uk_installment_reduction)").singleElement()
@@ -95,7 +96,7 @@ class OrderSettlementClosedBatchTest {
 
         OrderSettlement.Outcome outcome = close(plan, 450_000, new OrderSettlement.Fee(null,
                 BigDecimal.valueOf(100_000), "Cups printed for batch 2", "1,000 cups printed before the closure",
-                com.stockflow.payment.api.FeeBearer.CUSTOMER),
+                FeeBearer.CUSTOMER),
                 Set.of());
         OrderSettlement s = outcome.settlement();
 

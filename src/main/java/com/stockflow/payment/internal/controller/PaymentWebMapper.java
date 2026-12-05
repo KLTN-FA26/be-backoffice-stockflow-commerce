@@ -1,5 +1,28 @@
 package com.stockflow.payment.internal.controller;
 
+import com.stockflow.common.error.ErrorCode;
+import com.stockflow.customer.api.CustomerLabel;
+import com.stockflow.customer.api.CustomerService;
+import com.stockflow.identity.api.IdentityService;
+import com.stockflow.payment.api.BatchDeliveries;
+import com.stockflow.payment.api.FeeBearer;
+import com.stockflow.payment.api.VietQr;
+import com.stockflow.payment.internal.controller.dto.InstallmentResponse;
+import com.stockflow.payment.internal.controller.dto.InstallmentTransferResponse;
+import com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse;
+import com.stockflow.payment.internal.controller.dto.OrderRefundResponse;
+import com.stockflow.payment.internal.controller.dto.PaymentReceiptResponse;
+import com.stockflow.payment.internal.controller.dto.RefundRecordResponse;
+import com.stockflow.payment.internal.domain.Installment;
+import com.stockflow.payment.internal.domain.InstallmentBook;
+import com.stockflow.payment.internal.domain.OrderRefund;
+import com.stockflow.payment.internal.domain.OrderSettlement;
+import com.stockflow.payment.internal.domain.PaymentReceipt;
+import com.stockflow.payment.internal.domain.RefundRecord;
+import com.stockflow.payment.internal.domain.RefundStanding;
+import com.stockflow.payment.internal.service.InstallmentService;
+import com.stockflow.payment.internal.service.RefundService;
+
 import java.util.List;
 
 /**
@@ -13,10 +36,10 @@ final class PaymentWebMapper {
 
     // ---- 4B-6: installments and receipts ----------------------------------------------------------------------------
 
-    static com.stockflow.payment.internal.controller.dto.InstallmentResponse toResponse(
-            com.stockflow.payment.internal.domain.Installment i,
-            List<com.stockflow.payment.internal.domain.InstallmentBook.ReceiptOfInstallment> receipts,
-            java.time.LocalDate today, java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels) {
+    static InstallmentResponse toResponse(
+            Installment i,
+            List<InstallmentBook.ReceiptOfInstallment> receipts,
+            java.time.LocalDate today, java.util.Map<java.util.UUID, CustomerLabel> labels) {
         return toResponse(i, receipts, today, labels, java.util.Map.of());
     }
 
@@ -25,14 +48,14 @@ final class PaymentWebMapper {
      *                (HOP-DONG-API-2 §C6 BS3), read once for the answer ({@code BatchDeliveries}); a batch not a key is
      *                neither delivered nor closed yet
      */
-    static com.stockflow.payment.internal.controller.dto.InstallmentResponse toResponse(
-            com.stockflow.payment.internal.domain.Installment i,
-            List<com.stockflow.payment.internal.domain.InstallmentBook.ReceiptOfInstallment> receipts,
-            java.time.LocalDate today, java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels,
-            java.util.Map<java.util.UUID, com.stockflow.payment.api.BatchDeliveries.BatchDelivery> batches) {
+    static InstallmentResponse toResponse(
+            Installment i,
+            List<InstallmentBook.ReceiptOfInstallment> receipts,
+            java.time.LocalDate today, java.util.Map<java.util.UUID, CustomerLabel> labels,
+            java.util.Map<java.util.UUID, BatchDeliveries.BatchDelivery> batches) {
         var batch = i.deliveryBatchId() == null ? null : batches.get(i.deliveryBatchId());
         var label = labelOf(labels, i.customerId());
-        return new com.stockflow.payment.internal.controller.dto.InstallmentResponse(i.id(), i.contractId(),
+        return new InstallmentResponse(i.id(), i.contractId(),
                 i.contractNumber(), i.orderId(), i.orderNumber(), i.customerId(),
                 label == null ? null : label.name(), label == null ? null : label.code(), i.seq(), i.name(),
                 i.milestone().name(), i.deliveryBatchSeq(), i.amount(), i.paidAmount(), i.reducedAmount(),
@@ -40,16 +63,16 @@ final class PaymentWebMapper {
                 i.dueDays(), i.reachedAt(), i.dueDate(), i.status().name(), i.overdue(today), i.paidAt(),
                 i.cancelledAt(),
                 i.transferReference(), receipts == null ? null : receipts.stream()
-                        .map(r -> new com.stockflow.payment.internal.controller.dto.InstallmentResponse.Receipt(
+                        .map(r -> new InstallmentResponse.Receipt(
                                 r.receiptId(), r.reference(), r.receivedOn(), r.amount(), r.status().name(),
                                 r.recordedAt())).toList(), i.daysOverdue(today), i.deliveryBatchId(),
                 batch == null ? null : batch.deliveredAt(),
-                i.deliveryBatchId() == null ? null : batch != null && batch.closed());
+                i.deliveryBatchId() == null ? null : batch != null && batch.closed(), null);
     }
 
-    static com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse toResponse(
-            com.stockflow.payment.internal.service.InstallmentService.OrderInstallments o,
-            java.time.LocalDate today, java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels) {
+    static OrderInstallmentsResponse toResponse(
+            InstallmentService.OrderInstallments o,
+            java.time.LocalDate today, java.util.Map<java.util.UUID, CustomerLabel> labels) {
         return toResponse(o, today, labels, java.util.Map.of(), null);
     }
 
@@ -58,14 +81,14 @@ final class PaymentWebMapper {
      *
      * @param feeBorneByCompany what the company bears of the order's fees (D50): staff only, null for the customer
      */
-    static com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse toResponse(
-            com.stockflow.payment.internal.service.InstallmentService.OrderInstallments o,
-            java.time.LocalDate today, java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels,
-            java.util.Map<java.util.UUID, com.stockflow.payment.api.BatchDeliveries.BatchDelivery> deliveredAt,
+    static OrderInstallmentsResponse toResponse(
+            InstallmentService.OrderInstallments o,
+            java.time.LocalDate today, java.util.Map<java.util.UUID, CustomerLabel> labels,
+            java.util.Map<java.util.UUID, BatchDeliveries.BatchDelivery> deliveredAt,
             java.math.BigDecimal feeBorneByCompany) {
         var standing = o.standing();
         var first = o.installments().getFirst();
-        return new com.stockflow.payment.internal.controller.dto.OrderInstallmentsResponse(standing.orderId(),
+        return new OrderInstallmentsResponse(standing.orderId(),
                 first.orderNumber(), first.contractNumber(),
                 standing.paymentStatus() == null ? null : standing.paymentStatus().name(), standing.total(),
                 standing.paid(), standing.outstanding(), standing.onSigningPaid(),
@@ -74,13 +97,13 @@ final class PaymentWebMapper {
                 feeBorneByCompany);
     }
 
-    static com.stockflow.payment.internal.controller.dto.InstallmentTransferResponse toResponse(
-            com.stockflow.payment.internal.service.InstallmentService.TransferInstructions t) {
+    static InstallmentTransferResponse toResponse(
+            InstallmentService.TransferInstructions t) {
         var i = t.installment();
-        return new com.stockflow.payment.internal.controller.dto.InstallmentTransferResponse(i.id(),
+        return new InstallmentTransferResponse(i.id(),
                 i.contractNumber(), i.orderNumber(), i.seq(), i.name(), t.account().bankName(),
                 t.account().accountNumber(), t.account().accountName(), t.amountDue(), i.currency(), t.reference(),
-                i.dueDate(), com.stockflow.payment.api.VietQr.forInstallment(t.account(), t.amountDue(), i.currency(),
+                i.dueDate(), VietQr.forInstallment(t.account(), t.amountDue(), i.currency(),
                         i.status().name(), t.reference()));
     }
 
@@ -89,19 +112,19 @@ final class PaymentWebMapper {
      * @param voidable      whether the receipt may be voided now; null where it was not worked out (the list)
      * @param voidBlockedBy why not; null when voidable or not worked out
      */
-    static com.stockflow.payment.internal.controller.dto.PaymentReceiptResponse toResponse(
-            com.stockflow.payment.internal.domain.PaymentReceipt r,
-            java.util.Map<java.util.UUID, com.stockflow.payment.internal.domain.Installment> installments,
-            java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels,
+    static PaymentReceiptResponse toResponse(
+            PaymentReceipt r,
+            java.util.Map<java.util.UUID, Installment> installments,
+            java.util.Map<java.util.UUID, CustomerLabel> labels,
             java.util.Map<java.util.UUID, String> names, Boolean voidable,
-            com.stockflow.common.error.ErrorCode voidBlockedBy) {
+            ErrorCode voidBlockedBy) {
         var label = labelOf(labels, r.customerId());
-        return new com.stockflow.payment.internal.controller.dto.PaymentReceiptResponse(r.id(), r.customerId(),
+        return new PaymentReceiptResponse(r.id(), r.customerId(),
                 label == null ? null : label.name(), label == null ? null : label.code(),
                 r.reference(), r.receivedOn(), r.amount(), r.currency(), r.note(), r.status().name(), r.recordedBy(),
                 r.recordedAt(), r.voidedBy(), r.voidedAt(), r.voidReason(), r.lines().stream().map(line -> {
                     var i = installments == null ? null : installments.get(line.installmentId());
-                    return new com.stockflow.payment.internal.controller.dto.PaymentReceiptResponse.Line(
+                    return new PaymentReceiptResponse.Line(
                             line.installmentId(), line.amount(), i == null ? null : i.contractNumber(),
                             i == null ? null : i.orderId(), i == null ? null : i.orderNumber(),
                             i == null ? null : i.seq(), i == null ? null : i.name(),
@@ -112,8 +135,8 @@ final class PaymentWebMapper {
     }
 
     /** The label of a customer from a batch read; null when there is no batch (a customer's own view) or no such customer. */
-    private static com.stockflow.customer.api.CustomerLabel labelOf(
-            java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels, java.util.UUID customerId) {
+    private static CustomerLabel labelOf(
+            java.util.Map<java.util.UUID, CustomerLabel> labels, java.util.UUID customerId) {
         return labels == null || customerId == null ? null : labels.get(customerId);
     }
 
@@ -123,8 +146,8 @@ final class PaymentWebMapper {
      * @param forCustomer the customer's own view: live records only (a voided one is the accountant's correction), and
      *                    no fee reason or detail - the agreement behind them is Sales'
      */
-    static com.stockflow.payment.internal.controller.dto.OrderRefundResponse toResponse(
-            com.stockflow.payment.internal.service.RefundService.OrderRefundDetail d, boolean forCustomer) {
+    static OrderRefundResponse toResponse(
+            RefundService.OrderRefundDetail d, boolean forCustomer) {
         return toResponse(d, forCustomer, java.util.Map.of(), null);
     }
 
@@ -132,19 +155,19 @@ final class PaymentWebMapper {
      * @param names  who recorded and voided the records, by user id (staff view only)
      * @param labels the customer's label, by customer id (staff view only)
      */
-    static com.stockflow.payment.internal.controller.dto.OrderRefundResponse toResponse(
-            com.stockflow.payment.internal.service.RefundService.OrderRefundDetail d, boolean forCustomer,
+    static OrderRefundResponse toResponse(
+            RefundService.OrderRefundDetail d, boolean forCustomer,
             java.util.Map<java.util.UUID, String> names,
-            java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels) {
+            java.util.Map<java.util.UUID, CustomerLabel> labels) {
         var standing = d.standing();
-        return new com.stockflow.payment.internal.controller.dto.OrderRefundResponse(standing.orderId(),
+        return new OrderRefundResponse(standing.orderId(),
                 d.orderNumber(), d.currency(), standing.status().name(), standing.refundable(), standing.refunded(),
                 standing.remaining(), d.settlements().stream().map(s -> {
                     var terms = s.feeTerms();
-                    return new com.stockflow.payment.internal.controller.dto.OrderRefundResponse.Settlement(s.id(),
+                    return new OrderRefundResponse.Settlement(s.id(),
                             s.kind().name(), s.collected(), s.closed(), s.reduced(), s.surplus(), s.fee(),
                             // The customer never sees a fee the company bears: it charged them nothing (D50).
-                            forCustomer && s.feeBearer() == com.stockflow.payment.api.FeeBearer.COMPANY ? null
+                            forCustomer && s.feeBearer() == FeeBearer.COMPANY ? null
                                     : terms.percent(),
                             forCustomer ? null : terms.reason(), forCustomer ? null : terms.detail(),
                             s.feeCovered(), s.refundable(), s.feeOwed(), s.feeItemId(), s.settledAt(), s.shipmentId(),
@@ -153,26 +176,26 @@ final class PaymentWebMapper {
                             forCustomer ? null : s.companyFee());
                 }).toList(), d.records().stream()
                 .filter(r -> !forCustomer
-                        || r.status() == com.stockflow.payment.internal.domain.RefundRecord.Status.RECORDED)
+                        || r.status() == RefundRecord.Status.RECORDED)
                 .map(r -> forCustomer ? forCustomer(r) : toResponse(r, names, labels)).toList(), d.feeOwed(),
-                forCustomer ? null : d.settlements().stream().map(com.stockflow.payment.internal.domain.OrderSettlement::companyFee)
+                forCustomer ? null : d.settlements().stream().map(OrderSettlement::companyFee)
                         .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add));
     }
 
     /** What the customer sees of a refund made: the money and the statement line, not the accountant's note or name. */
-    private static com.stockflow.payment.internal.controller.dto.RefundRecordResponse forCustomer(
-            com.stockflow.payment.internal.domain.RefundRecord r) {
-        return new com.stockflow.payment.internal.controller.dto.RefundRecordResponse(r.id(), r.orderId(),
+    private static RefundRecordResponse forCustomer(
+            RefundRecord r) {
+        return new RefundRecordResponse(r.id(), r.orderId(),
                 r.orderNumber(), r.customerId(), r.amount(), r.currency(), r.refundedOn(), r.reference(), null,
                 r.status().name(), null, r.recordedAt(), null, null, null, null, null, null, null);
     }
 
     /** A row of the accountant's work list: amounts only, {@code remaining} what is still owed (TT-4). */
-    static com.stockflow.payment.internal.controller.dto.OrderRefundResponse toResponse(
-            com.stockflow.payment.internal.domain.OrderRefund o) {
-        var standing = com.stockflow.payment.internal.domain.RefundStanding.of(o.orderId(), o.refundable(),
+    static OrderRefundResponse toResponse(
+            OrderRefund o) {
+        var standing = RefundStanding.of(o.orderId(), o.refundable(),
                 o.refunded());
-        return new com.stockflow.payment.internal.controller.dto.OrderRefundResponse(o.orderId(), o.orderNumber(),
+        return new OrderRefundResponse(o.orderId(), o.orderNumber(),
                 o.currency(), standing.status().name(), o.refundable(), o.refunded(), o.remaining(), null, null,
                 o.feeOwed(), null);
     }
@@ -183,11 +206,11 @@ final class PaymentWebMapper {
      * @param names  who recorded and voided it, by user id, read once for the page
      * @param labels its customer's name and code, by customer id, read once for the page; null for none
      */
-    static com.stockflow.payment.internal.controller.dto.RefundRecordResponse toResponse(
-            com.stockflow.payment.internal.domain.RefundRecord r, java.util.Map<java.util.UUID, String> names,
-            java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labels) {
+    static RefundRecordResponse toResponse(
+            RefundRecord r, java.util.Map<java.util.UUID, String> names,
+            java.util.Map<java.util.UUID, CustomerLabel> labels) {
         var label = labelOf(labels, r.customerId());
-        return new com.stockflow.payment.internal.controller.dto.RefundRecordResponse(r.id(), r.orderId(),
+        return new RefundRecordResponse(r.id(), r.orderId(),
                 r.orderNumber(), r.customerId(), r.amount(), r.currency(), r.refundedOn(), r.reference(), r.note(),
                 r.status().name(), r.recordedBy(), r.recordedAt(), r.voidedBy(), r.voidedAt(), r.voidReason(),
                 r.recordedBy() == null ? null : names.get(r.recordedBy()),
@@ -196,18 +219,18 @@ final class PaymentWebMapper {
     }
 
     /** Who recorded and voided {@code records}, by user id, in one read. */
-    static java.util.Map<java.util.UUID, String> namesOf(com.stockflow.identity.api.IdentityService identities,
-            java.util.Collection<com.stockflow.payment.internal.domain.RefundRecord> records) {
+    static java.util.Map<java.util.UUID, String> namesOf(IdentityService identities,
+            java.util.Collection<RefundRecord> records) {
         var ids = records.stream().flatMap(r -> java.util.stream.Stream.of(r.recordedBy(), r.voidedBy()))
                 .filter(java.util.Objects::nonNull).distinct().toList();
         return ids.isEmpty() ? java.util.Map.of() : identities.displayNames(ids);
     }
 
     /** The customers of {@code records}, by id, in one read. */
-    static java.util.Map<java.util.UUID, com.stockflow.customer.api.CustomerLabel> labelsOf(
-            com.stockflow.customer.api.CustomerService customers,
-            java.util.Collection<com.stockflow.payment.internal.domain.RefundRecord> records) {
-        var ids = records.stream().map(com.stockflow.payment.internal.domain.RefundRecord::customerId)
+    static java.util.Map<java.util.UUID, CustomerLabel> labelsOf(
+            CustomerService customers,
+            java.util.Collection<RefundRecord> records) {
+        var ids = records.stream().map(RefundRecord::customerId)
                 .filter(java.util.Objects::nonNull).distinct().toList();
         return ids.isEmpty() ? java.util.Map.of() : customers.labels(ids);
     }

@@ -13,9 +13,9 @@ import com.stockflow.common.storage.IncomingFiles;
 import com.stockflow.order.api.CancelOrderCommand;
 import com.stockflow.order.api.CancellationFee;
 import com.stockflow.order.api.CancellationFeeBearer;
-import com.stockflow.order.api.ListOrdersQuery;
 import com.stockflow.order.api.CancellationOutcome;
 import com.stockflow.order.api.CancellationReasonCode;
+import com.stockflow.order.api.ListOrdersQuery;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.Order;
@@ -24,9 +24,12 @@ import com.stockflow.order.internal.domain.OrderNumber;
 import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.order.internal.service.CancellationRequestService;
 import com.stockflow.order.internal.service.SalesContracts;
+import com.stockflow.payment.api.FeeBearer;
 import com.stockflow.payment.api.OrderSettlementResult;
 import com.stockflow.payment.api.PaymentService;
+import com.stockflow.payment.api.SettleCancellationCommand;
 import com.stockflow.payment.api.SettleRemainderClosureCommand;
+import com.stockflow.payment.api.SettleShipmentReturnCommand;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentMilestone;
 import com.stockflow.payment.internal.domain.InstallmentStatus;
@@ -301,7 +304,7 @@ class CancellationRefundIntegrationTest {
 
         cancel(signed.orderId(), null, new CancellationFee(dong(1_000_000), "Cups printed to the customer's design",
                 "1,000 cups printed before the cancellation; blanks and ink used",
-                com.stockflow.order.api.CancellationFeeBearer.CUSTOMER));
+                CancellationFeeBearer.CUSTOMER));
 
         RefundService.OrderRefundDetail refund = refundOf(signed.orderId());
         OrderSettlementResultView s = new OrderSettlementResultView(refund);
@@ -315,7 +318,7 @@ class CancellationRefundIntegrationTest {
         Installment fee = installment(feeItemId);
         assertThat(fee.amount()).isEqualByComparingTo(dong(340_000));
         assertThat(fee.status()).isEqualTo(InstallmentStatus.DUE);
-        assertThat(fee.dueDate()).isEqualTo(today);
+        assertThat(fee.dueDate()).isEqualTo(today.plusDays(3));
         assertThat(fee.seq()).isEqualTo(Installment.FIRST_FEE_SEQ);
         assertThat(payments.creditPosition(customerId).outstandingReceivables())
                 .as("BR-10: the unpaid fee counts; the cancelled after-delivery installment no longer does")
@@ -462,8 +465,8 @@ class CancellationRefundIntegrationTest {
         SettleRemainderClosureCommand command = new SettleRemainderClosureCommand(signed.orderId(), closureId,
                 dong(1_100_000), dong(100_000), "Printed cartons never shipped", "500 cups printed, kept in stock",
                 sales.userId(), Instant.now(), null,
-                com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee.NONE, null,
-                com.stockflow.payment.api.FeeBearer.CUSTOMER);
+                SettleShipmentReturnCommand.ShippingFee.NONE, null,
+                FeeBearer.CUSTOMER);
 
         OrderSettlementResult result = tx.execute(s -> payments.settleRemainderClosure(command)).orElseThrow();
         assertThat(result.reduced()).as("the installment after delivery, all of it").isEqualByComparingTo(
@@ -498,7 +501,7 @@ class CancellationRefundIntegrationTest {
         awaitConfirmed(signed.orderId());
         cancel(signed.orderId(), null, null);
         OrderSettlementResult again = tx.execute(s -> payments.settleCancellation(
-                new com.stockflow.payment.api.SettleCancellationCommand(signed.orderId(), null, null, null, null,
+                new SettleCancellationCommand(signed.orderId(), null, null, null, null,
                         sales.userId(), Instant.now()))).orElseThrow();
         assertThat(again.refundable()).isEqualByComparingTo(dong(660_000));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ?", Long.class,
@@ -542,7 +545,7 @@ class CancellationRefundIntegrationTest {
             assertThat(s.refundable()).as("as if no fee was kept").isEqualByComparingTo(dong(660_000));
             assertThat(s.feeOwed()).isEqualByComparingTo(BigDecimal.ZERO);
             assertThat(s.feeItemId()).isNull();
-            assertThat(s.feeBearer()).isEqualTo(com.stockflow.payment.api.FeeBearer.COMPANY);
+            assertThat(s.feeBearer()).isEqualTo(FeeBearer.COMPANY);
             assertThat(s.companyFee()).as("the company's cost").isEqualByComparingTo(dong(1_000_000));
             assertThat(s.feeTerms().reason()).isEqualTo("Cups printed to the customer's design");
             assertThat(s.feeTerms().detail()).isEqualTo("1,000 cups printed");
@@ -660,12 +663,12 @@ class CancellationRefundIntegrationTest {
         SettleRemainderClosureCommand command = new SettleRemainderClosureCommand(signed.orderId(),
                 Identifiers.newId(), dong(1_100_000), dong(100_000), "Printed cartons never shipped",
                 "500 cups printed, kept in stock", sales.userId(), Instant.now(), null,
-                com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee.NONE, null,
-                com.stockflow.payment.api.FeeBearer.COMPANY);
+                SettleShipmentReturnCommand.ShippingFee.NONE, null,
+                FeeBearer.COMPANY);
 
         OrderSettlementResult result = tx.execute(s -> payments.settleRemainderClosure(command)).orElseThrow();
         assertThat(result.fee()).isEqualByComparingTo(BigDecimal.ZERO);
-        assertThat(result.feeBearer()).isEqualTo(com.stockflow.payment.api.FeeBearer.COMPANY);
+        assertThat(result.feeBearer()).isEqualTo(FeeBearer.COMPANY);
         assertThat(result.feeBorneByCompany()).isEqualByComparingTo(dong(100_000));
         assertThat(result.feeCovered()).isEqualByComparingTo(BigDecimal.ZERO);
         assertThat(result.refundable()).as("all the surplus: as if no fee was kept").isEqualByComparingTo(dong(440_000));
@@ -677,7 +680,7 @@ class CancellationRefundIntegrationTest {
         // A closure's fee without its bearer cannot be handed to payment at all.
         assertThatThrownBy(() -> new SettleRemainderClosureCommand(signed.orderId(), Identifiers.newId(),
                 dong(1_100_000), dong(100_000), "r", "d", sales.userId(), Instant.now(), null,
-                com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee.NONE, null, null))
+                SettleShipmentReturnCommand.ShippingFee.NONE, null, null))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

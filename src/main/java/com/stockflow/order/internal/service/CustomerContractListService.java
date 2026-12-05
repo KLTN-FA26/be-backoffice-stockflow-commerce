@@ -4,12 +4,13 @@ import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
+import com.stockflow.order.internal.domain.CustomerContractRow;
 import com.stockflow.order.internal.domain.SalesContractStatus;
 import com.stockflow.order.internal.repository.CustomerContractQuery;
+import com.stockflow.payment.api.InstallmentProgress;
+import com.stockflow.payment.api.PaymentService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import com.stockflow.order.internal.domain.CustomerContractRow;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,8 +26,10 @@ import java.util.UUID;
 public class CustomerContractListService {
 
     private final CustomerContractQuery query;
+    private final PaymentService payments;
 
-    public CustomerContractListService(CustomerContractQuery query) {
+    public CustomerContractListService(CustomerContractQuery query, PaymentService payments) {
+        this.payments = payments;
         this.query = query;
     }
 
@@ -55,6 +58,14 @@ public class CustomerContractListService {
                 }
             }
         }
-        return query.list(customerId, pageable, filters, search == null ? null : search.strip());
+        var contracts = query.list(customerId, pageable, filters, search == null ? null : search.strip());
+        var progress = payments.installmentProgress(contracts.items().stream()
+                .map(CustomerContractRow::orderId).distinct().toList());
+        return contracts.map(row -> {
+            var paid = progress.getOrDefault(row.orderId(), InstallmentProgress.EMPTY);
+            return new CustomerContractRow(row.id(), row.contractNumber(), row.status(), row.orderId(),
+                    row.orderNumber(), row.sentAt(), row.signedAt(), row.totalValue(), paid.installmentsPaid(),
+                    paid.installmentsTotal(), paid.nextDueDate(), paid.nextDueAmount());
+        });
     }
 }

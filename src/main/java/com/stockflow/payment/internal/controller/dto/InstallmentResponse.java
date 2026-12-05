@@ -29,10 +29,10 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
                                   @Schema(description = "CANCELLATION_FEE: the part of a cancellation fee the "
                                           + "money collected did not cover (15 §4.6 step 18), paid like an installment. "
                                           + "ADDRESS_CHANGE_FEE: the shipping surcharge agreed when the delivery "
-                                          + "address changed after signing, with its VAT, due at once; a whole "
+                                          + "address changed after signing, with its VAT, due with three days to pay; a whole "
                                           + "cancellation cancels what is unpaid of it. "
                                           + "FAILED_TRIP_FEE: the redelivery fee with its VAT, opened when goods "
-                                          + "that came back are handed over again, due at once",
+                                          + "that came back are handed over again, due with three days to pay",
                                           allowableValues = {"ON_SIGNING", "BEFORE_DELIVERY", "AFTER_DELIVERY",
                                                   "CANCELLATION_FEE", "FAILED_TRIP_FEE", "ADDRESS_CHANGE_FEE"})
                                   String milestone,
@@ -73,7 +73,17 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
                                           + "its rest closed, or completed) before it was delivered in full: with "
                                           + "deliveryBatchDeliveredAt null, nothing of it was ever delivered - read "
                                           + "\"Đợt giao N: đã đóng\", not \"chưa giao\"; null when tied to none")
-                                  Boolean deliveryBatchClosed) {
+                                  Boolean deliveryBatchClosed,
+                                  @Schema(description = "Received in queued transfers with an unambiguous installment reference; not a receipt")
+                                  BigDecimal receivedUnderReview) {
+
+    public InstallmentResponse withReceivedUnderReview(BigDecimal received) {
+        return new InstallmentResponse(installmentId, contractId, contractNumber, orderId, orderNumber, customerId,
+                customerName, customerCode, seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount,
+                outstanding, currency, dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt,
+                transferReference, receipts, daysOverdue, deliveryBatchId, deliveryBatchDeliveredAt,
+                deliveryBatchClosed, received);
+    }
 
     /** Without the delivery batch's id and delivery: a reader that does not show them. */
     public InstallmentResponse(UUID installmentId, UUID contractId, String contractNumber, UUID orderId,
@@ -86,7 +96,7 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
         this(installmentId, contractId, contractNumber, orderId, orderNumber, customerId, customerName, customerCode,
                 seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount, outstanding, currency,
                 dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt, transferReference, receipts,
-                daysOverdue, null, null, null);
+                daysOverdue, null, null, null, BigDecimal.ZERO);
     }
 
     /** A receipt with a line paying it. */

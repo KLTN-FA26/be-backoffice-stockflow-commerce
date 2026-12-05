@@ -1,10 +1,13 @@
 package com.stockflow.order.internal.service;
 
+import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.persistence.Pages;
 import com.stockflow.customer.api.CreditTerms;
+import com.stockflow.customer.api.CustomerCredits;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.order.api.CancelOrderCommand;
 import com.stockflow.order.api.CancellationReasonCode;
@@ -14,7 +17,12 @@ import com.stockflow.order.internal.domain.CreditChecks;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
+import com.stockflow.order.internal.domain.SalesContract;
+import com.stockflow.order.internal.domain.SalesContractRepository;
+import com.stockflow.order.internal.domain.SalesContractStatus;
+import com.stockflow.order.internal.repository.CreditHoldSearch;
 import com.stockflow.order.internal.repository.OrderHoldJpaRepository;
+import com.stockflow.payment.api.PaymentService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -52,20 +60,20 @@ public class CreditHoldService {
     private final CreditChecks creditChecks;
     private final OrderHoldJpaRepository holds;
     private final CustomerService customers;
-    private final com.stockflow.order.internal.repository.CreditHoldSearch search;
-    private final com.stockflow.payment.api.PaymentService paymentService;
+    private final CreditHoldSearch search;
+    private final PaymentService paymentService;
     private final Clock clock;
-    private final com.stockflow.order.internal.domain.SalesContractRepository contracts;
+    private final SalesContractRepository contracts;
     private final SalesFollowUpService followUps;
     /** The credit of a page of customers in one read (audit bo-29: the customer list's credit columns). */
-    private final com.stockflow.customer.api.CustomerCredits credits;
+    private final CustomerCredits credits;
 
     CreditHoldService(OrderRepository repository, OrderServiceImpl orders, OrderService orderService,
                       OrderEventPublisher events, CreditChecks creditChecks, OrderHoldJpaRepository holds,
-                      CustomerService customers, com.stockflow.order.internal.repository.CreditHoldSearch search,
-                      com.stockflow.payment.api.PaymentService paymentService, Clock clock,
-                      com.stockflow.order.internal.domain.SalesContractRepository contracts,
-                      SalesFollowUpService followUps, com.stockflow.customer.api.CustomerCredits credits) {
+                      CustomerService customers, CreditHoldSearch search,
+                      PaymentService paymentService, Clock clock,
+                      SalesContractRepository contracts,
+                      SalesFollowUpService followUps, CustomerCredits credits) {
         this.credits = credits;
         this.contracts = contracts;
         this.followUps = followUps;
@@ -124,9 +132,9 @@ public class CreditHoldService {
     }
 
     @Transactional(readOnly = true)
-    public com.stockflow.common.api.PageResponse<UUID> heldOrders(int page, int size) {
-        return com.stockflow.common.persistence.Pages.toResponse(
-                search.heldOrders(com.stockflow.common.persistence.Pages.of(page, size, org.springframework.data.domain.Sort.unsorted())));
+    public PageResponse<UUID> heldOrders(int page, int size) {
+        return Pages.toResponse(
+                search.heldOrders(Pages.of(page, size, org.springframework.data.domain.Sort.unsorted())));
     }
 
     @Auditable(action = AuditAction.APPROVE, resourceType = "order-credit-hold", resourceId = "#orderId")
@@ -140,6 +148,7 @@ public class CreditHoldService {
                 && !paymentService.installmentStanding(orderId).onSigningPaid());
         decide(order, CreditChecks.Outcome.APPROVED, note, by);
         repository.save(order);
+        paymentService.announceDueAfterCreditApproval(orderId);
         events.publishEventsOf(order);
         followUps.creditDecided(orderId, order.orderNumber().value(), order.customerId(), true);
         log.info("Credit approved for order {} by {}", order.orderNumber(), by);
@@ -163,9 +172,9 @@ public class CreditHoldService {
     }
 
     /** The order's signed contract (4B-5): an order held at signing is decided against it. */
-    private java.util.Optional<com.stockflow.order.internal.domain.SalesContract> signedContract(Order order) {
+    private java.util.Optional<SalesContract> signedContract(Order order) {
         return contracts.findLiveByOrderId(order.id().value())
-                .filter(c -> c.status() == com.stockflow.order.internal.domain.SalesContractStatus.SIGNED);
+                .filter(c -> c.status() == SalesContractStatus.SIGNED);
     }
 
     private Order lockHeld(UUID orderId) {

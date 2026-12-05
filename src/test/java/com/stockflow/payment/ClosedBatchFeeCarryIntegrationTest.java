@@ -1,9 +1,13 @@
 package com.stockflow.payment;
 
+import com.stockflow.common.document.DocumentFormats;
+import com.stockflow.common.document.DocumentParts;
+import com.stockflow.common.document.DocumentSamples;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.DataScope;
+import com.stockflow.inventory.api.InventoryService;
 import com.stockflow.order.api.CancellationReasonCode;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
@@ -14,8 +18,6 @@ import com.stockflow.payment.api.PaymentService;
 import com.stockflow.payment.internal.domain.PaymentReceipt;
 import com.stockflow.payment.internal.service.PaymentPaperService;
 import com.stockflow.payment.internal.service.PaymentReceiptService;
-import com.stockflow.common.document.DocumentParts;
-import com.stockflow.common.document.DocumentSamples;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
@@ -73,7 +75,7 @@ class ClosedBatchFeeCarryIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
-    @Autowired com.stockflow.inventory.api.InventoryService inventory;
+    @Autowired InventoryService inventory;
 
     private ConfirmedOrders confirmedOrders;
     private UUID customer;
@@ -168,8 +170,8 @@ class ClosedBatchFeeCarryIntegrationTest {
         assertThat(fee.get("milestone")).isEqualTo("CANCELLATION_FEE");
         assertThat(fee.get("amount")).as("batch 2's share of the fee lines it still owed").isEqualTo(35_000L);
         assertThat(fee.get("status")).isEqualTo("DUE");
-        assertThat(fee.get("due_date")).as("due from the closure's day (15 §5.1)")
-                .isEqualTo(java.sql.Date.valueOf(LocalDate.now(ConfirmedOrders.VIETNAM)));
+        assertThat(fee.get("due_date")).as("three days to pay after closure")
+                .isEqualTo(java.sql.Date.valueOf(LocalDate.now(ConfirmedOrders.VIETNAM).plusDays(3)));
         assertThat(jdbc.queryForObject("""
                 SELECT closed_amount::bigint || '/' || reduced_amount::bigint || '/' || carried_to_fee_amount::bigint
                        || '/' || surplus_amount::bigint || '/' || refundable_amount::bigint || '/'
@@ -277,7 +279,7 @@ class ClosedBatchFeeCarryIntegrationTest {
     /** The standing table's one row as the text of the paper reads it: contract, reduced, paid, left. */
     private static String standing(long contract, long reduced, long paid, long left) {
         return java.util.stream.LongStream.of(contract, reduced, paid, left)
-                .mapToObj(amount -> com.stockflow.common.document.DocumentFormats.money(BigDecimal.valueOf(amount)))
+                .mapToObj(amount -> DocumentFormats.money(BigDecimal.valueOf(amount)))
                 .collect(java.util.stream.Collectors.joining(" "));
     }
 

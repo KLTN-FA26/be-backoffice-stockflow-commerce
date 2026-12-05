@@ -32,4 +32,10 @@ public record OrderInstallmentsResponse(UUID orderId, String orderNumber, String
                                                 + "reads it as \"Phí do công ty chịu\"; 0 for none. Staff only: null "
                                                 + "on the customer's own view", nullable = true)
                                         BigDecimal feeBorneByCompany) {
+    public OrderInstallmentsResponse withReceivedUnderReview(java.util.Map<UUID, BigDecimal> received) {
+        return new OrderInstallmentsResponse(orderId, orderNumber, contractNumber, paymentStatus, total, paid,
+                outstanding, onSigningPaid, beforeDeliveryUnpaid, dueBeforeHandover, currency,
+                installments.stream().map(i -> i.withReceivedUnderReview(
+                        received.getOrDefault(i.installmentId(), BigDecimal.ZERO))).toList(), feeBorneByCompany);
+    }
 }

@@ -2,8 +2,11 @@ package com.stockflow.order.internal.service;
 
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.design.api.SkuDesign;
+import com.stockflow.design.api.SkuDesigns;
 import com.stockflow.order.api.CancellationReasonCode;
 import com.stockflow.order.api.OrderService;
+import com.stockflow.order.api.OrderShipmentStatus;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderStatusChange;
 import com.stockflow.order.api.OrderSummary;
@@ -11,8 +14,14 @@ import com.stockflow.order.internal.domain.CancellationRequest;
 import com.stockflow.order.internal.domain.CancellationRequestRepository;
 import com.stockflow.order.internal.domain.CancellationRequestStatus;
 import com.stockflow.order.internal.domain.CreditChecks;
+import com.stockflow.order.internal.domain.DeliveryFailureCases;
 import com.stockflow.order.internal.domain.Order;
+import com.stockflow.order.internal.domain.OrderRepository;
+import com.stockflow.order.internal.domain.ReturnRequest;
+import com.stockflow.order.internal.domain.SalesContractRepository;
+import com.stockflow.order.internal.repository.DeliveredAndReturnedUnits;
 import com.stockflow.order.internal.repository.OrderSearchRepository;
+import com.stockflow.payment.api.PaymentService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -47,18 +56,19 @@ class CustomerOrdersServiceTest {
     private final OrderService orders = mock(OrderService.class);
     private final CreditChecks creditChecks = mock(CreditChecks.class);
     private final CancellationRequestRepository requests = mock(CancellationRequestRepository.class);
-    private final com.stockflow.order.internal.domain.OrderRepository orderRepository =
-            mock(com.stockflow.order.internal.domain.OrderRepository.class);
+    private final OrderRepository orderRepository =
+            mock(OrderRepository.class);
     private final ReturnAllowances allowances = mock(ReturnAllowances.class);
     private final LineNames lineNames = mock(LineNames.class);
-    private final com.stockflow.design.api.SkuDesigns skuDesigns = mock(com.stockflow.design.api.SkuDesigns.class);
-    private final com.stockflow.order.internal.repository.DeliveredAndReturnedUnits deliveredAndReturned =
-            mock(com.stockflow.order.internal.repository.DeliveredAndReturnedUnits.class);
+    private final SkuDesigns skuDesigns = mock(SkuDesigns.class);
+    private final DeliveredAndReturnedUnits deliveredAndReturned =
+            mock(DeliveredAndReturnedUnits.class);
     private final ShippingAddressChanges addressChanges = mock(ShippingAddressChanges.class);
     private final CustomerOrdersService service = new CustomerOrdersService(search, orders, creditChecks, requests,
             orderRepository, allowances, deliveredAndReturned, java.time.Clock.fixed(NOW, java.time.ZoneOffset.UTC),
-            lineNames, skuDesigns, addressChanges, mock(com.stockflow.order.internal.domain.DeliveryFailureCases.class),
-            mock(FailedDeliveryReplyDays.class));
+            lineNames, skuDesigns, addressChanges, mock(DeliveryFailureCases.class),
+            mock(FailedDeliveryReplyDays.class), mock(PaymentService.class),
+            mock(SalesContractRepository.class));
 
     private CustomerOrders.Query query(LocalDate from, LocalDate to) {
         return new CustomerOrders.Query(0, 20, List.of(OrderStatus.CONFIRMED), "SO-1", from, to, null);
@@ -118,7 +128,7 @@ class CustomerOrdersServiceTest {
             when(search.lineCounts(List.of(id))).thenReturn(Map.of(id, 2));
             when(search.firstLineSkus(List.of(id))).thenReturn(Map.of(id, "CUST-SKU-1"));
             when(skuDesigns.ofSkus(List.of("CUST-SKU-1"))).thenReturn(Map.of("CUST-SKU-1",
-                    new com.stockflow.design.api.SkuDesign("CUST-SKU-1", UUID.randomUUID(), "Ly in logo", null)));
+                    new SkuDesign("CUST-SKU-1", UUID.randomUUID(), "Ly in logo", null)));
             when(requests.latestStatuses(List.of(id))).thenReturn(Map.of(id, CancellationRequestStatus.PENDING));
 
             PageResponse<CustomerOrders.Card> page = service.myOrders(order.customerId(), query(null, null));
@@ -391,13 +401,13 @@ class CustomerOrdersServiceTest {
             OrderSummary summary = mock(OrderSummary.class);
             when(summary.lifecycle()).thenReturn(new OrderSummary.Lifecycle(null, null, null, null, NOW, NOW, null,
                     null, null, null, null, List.of(), List.of(
-                    new OrderSummary.Shipment(second, com.stockflow.order.api.OrderShipmentStatus.DELIVERED, null,
+                    new OrderSummary.Shipment(second, OrderShipmentStatus.DELIVERED, null,
                             NOW.plusSeconds(3_600), NOW.plusSeconds(7_200), null, List.of(), null),
-                    new OrderSummary.Shipment(first, com.stockflow.order.api.OrderShipmentStatus.DELIVERED, null,
+                    new OrderSummary.Shipment(first, OrderShipmentStatus.DELIVERED, null,
                             NOW, NOW.plusSeconds(600), null, List.of(), null)),
                     true, NOW, NOW));
 
-            assertThat(CustomerOrdersService.shipments(summary, com.stockflow.order.internal.domain.ReturnRequest
+            assertThat(CustomerOrdersService.shipments(summary, ReturnRequest
                     .Claimable.NONE)).extracting(CustomerOrders.Shipment::shipmentId).containsExactly(first, second);
         }
 
@@ -412,16 +422,16 @@ class CustomerOrdersServiceTest {
             OrderSummary summary = mock(OrderSummary.class);
             when(summary.lifecycle()).thenReturn(new OrderSummary.Lifecycle(null, null, null, null, NOW, NOW, null,
                     null, null, null, null, List.of(), List.of(
-                    new OrderSummary.Shipment(first, com.stockflow.order.api.OrderShipmentStatus.DELIVERED, null,
+                    new OrderSummary.Shipment(first, OrderShipmentStatus.DELIVERED, null,
                             NOW, NOW.plusSeconds(600), null, List.of(), null),
-                    new OrderSummary.Shipment(second, com.stockflow.order.api.OrderShipmentStatus.HANDED_OVER, null,
+                    new OrderSummary.Shipment(second, OrderShipmentStatus.HANDED_OVER, null,
                             NOW.plusSeconds(3_600), null, null, List.of(), null)),
                     true, NOW, NOW));
-            var claimable = new com.stockflow.order.internal.domain.ReturnRequest.Claimable(Map.of(
-                    first, List.of(new com.stockflow.order.internal.domain.ReturnRequest.ClaimableLine(cups, "CUP-12OZ",
+            var claimable = new ReturnRequest.Claimable(Map.of(
+                    first, List.of(new ReturnRequest.ClaimableLine(cups, "CUP-12OZ",
                                     60, 45),
-                            new com.stockflow.order.internal.domain.ReturnRequest.ClaimableLine(lids, "LID-90", 40, 0)),
-                    second, List.of(new com.stockflow.order.internal.domain.ReturnRequest.ClaimableLine(cups,
+                            new ReturnRequest.ClaimableLine(lids, "LID-90", 40, 0)),
+                    second, List.of(new ReturnRequest.ClaimableLine(cups,
                             "CUP-12OZ", 40, 0))), List.of());
 
             List<CustomerOrders.Shipment> shipments = CustomerOrdersService.shipments(summary, claimable);
@@ -435,8 +445,8 @@ class CustomerOrdersServiceTest {
             when(whole.status()).thenReturn(OrderStatus.DELIVERED);
             when(whole.lifecycle()).thenReturn(new OrderSummary.Lifecycle(null, null, null, null, NOW, NOW, null,
                     null, null, null, null, List.of(), List.of(), false, NOW, NOW));
-            var asAWhole = new com.stockflow.order.internal.domain.ReturnRequest.Claimable(Map.of(), List.of(
-                    new com.stockflow.order.internal.domain.ReturnRequest.ClaimableLine(cups, "CUP-12OZ", 100, 70)));
+            var asAWhole = new ReturnRequest.Claimable(Map.of(), List.of(
+                    new ReturnRequest.ClaimableLine(cups, "CUP-12OZ", 100, 70)));
             assertThat(CustomerOrdersService.shipments(whole, asAWhole)).singleElement().satisfies(shipment -> {
                 assertThat(shipment.shipmentId()).isNull();
                 assertThat(shipment.lines()).containsExactly(new CustomerOrders.ShipmentLine(cups, "CUP-12OZ", 100, 70));
@@ -457,8 +467,8 @@ class CustomerOrdersServiceTest {
             when(orders.history(order.id().value())).thenReturn(List.of());
             when(requests.latestOf(order.id().value())).thenReturn(Optional.empty());
             when(orderRepository.findById(order.id())).thenReturn(Optional.of(order));
-            when(allowances.claimable(order, NOW)).thenReturn(new com.stockflow.order.internal.domain.ReturnRequest
-                    .Claimable(Map.of(), List.of(new com.stockflow.order.internal.domain.ReturnRequest.ClaimableLine(
+            when(allowances.claimable(order, NOW)).thenReturn(new ReturnRequest
+                    .Claimable(Map.of(), List.of(new ReturnRequest.ClaimableLine(
                     line, "CUP-12OZ", 10, 7))));
 
             CustomerOrders.Detail detail = service.myOrder(order.customerId(), order.id().value());

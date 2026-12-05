@@ -1,15 +1,17 @@
 package com.stockflow.payment.internal.service;
 
+import com.stockflow.payment.api.InstallmentOrders;
 import com.stockflow.payment.api.OrderSettlementResult;
+import com.stockflow.payment.api.RefundProgress;
 import com.stockflow.payment.api.SettleCancellationCommand;
 import com.stockflow.payment.api.SettleRemainderClosureCommand;
 import com.stockflow.payment.api.SettleReturnCommand;
 import com.stockflow.payment.api.SettleShipmentReturnCommand;
-import com.stockflow.payment.api.RefundProgress;
-import com.stockflow.payment.internal.domain.RefundStanding;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentBook;
 import com.stockflow.payment.internal.domain.OrderSettlement;
+import com.stockflow.payment.internal.domain.RefundRecord;
+import com.stockflow.payment.internal.domain.RefundStanding;
 import com.stockflow.payment.internal.domain.SettlementBook;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,6 +43,16 @@ import java.util.Optional;
 public class OrderSettlementService {
 
     private static final Logger log = LoggerFactory.getLogger(OrderSettlementService.class);
+
+    private InstallmentOrders dueOrders;
+    private org.springframework.context.ApplicationEventPublisher dueEvents = event -> { };
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void dueEvents(org.springframework.context.ApplicationEventPublisher events,
+                          InstallmentOrders orders) {
+        this.dueOrders = orders;
+        this.dueEvents = events;
+    }
 
     private final InstallmentBook installments;
     private final SettlementBook settlements;
@@ -201,8 +213,8 @@ public class OrderSettlementService {
     @Transactional(propagation = Propagation.SUPPORTS, readOnly = true)
     public Optional<String> refundVoidReason(java.util.UUID recordId) {
         return settlements.findRecord(recordId)
-                .filter(record -> record.status() == com.stockflow.payment.internal.domain.RefundRecord.Status.VOIDED)
-                .map(com.stockflow.payment.internal.domain.RefundRecord::voidReason);
+                .filter(record -> record.status() == RefundRecord.Status.VOIDED)
+                .map(RefundRecord::voidReason);
     }
 
     /** The installments changed, the fee item (before the settlement that names it), then the settlement. */
@@ -210,6 +222,7 @@ public class OrderSettlementService {
         outcome.changed().forEach(installments::save);
         if (outcome.feeItem() != null) {
             installments.save(outcome.feeItem());
+            InstallmentDuePublisher.publish(dueEvents, dueOrders, outcome.feeItem());
         }
         settlements.save(outcome.settlement());
         return outcome.settlement();

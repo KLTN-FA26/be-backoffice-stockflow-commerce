@@ -4,8 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
-import com.stockflow.payment.internal.domain.BankTransaction;
+import com.stockflow.contracts.BankTransactionReviewQueued;
 import com.stockflow.payment.internal.domain.BankTransaction.ReviewReason;
+import com.stockflow.payment.internal.domain.BankTransaction;
 import com.stockflow.payment.internal.domain.BankTransactionLog;
 import com.stockflow.payment.internal.domain.BankTransactionStatus;
 import com.stockflow.payment.internal.domain.BankTransfer;
@@ -68,6 +69,13 @@ public class BankTransactionService {
     static final int MAX_PAGES = 50;
     /** SePay's API v2 takes three calls a second. */
     static final Duration PAGE_PAUSE = Duration.ofMillis(400);
+
+    private org.springframework.context.ApplicationEventPublisher reviewEvents = event -> { };
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void reviewEvents(org.springframework.context.ApplicationEventPublisher events) {
+        this.reviewEvents = events;
+    }
 
     private static final Logger log = LoggerFactory.getLogger(BankTransactionService.class);
 
@@ -323,6 +331,7 @@ public class BankTransactionService {
         t.needsReview(reason, note, hint == null ? null : hint.id(), hint == null ? null : hint.customerId(),
                 clock.instant());
         transactions.save(t);
+        reviewEvents.publishEvent(new BankTransactionReviewQueued(id, t.decidedAt()));
         log.info("Bank transaction {} needs review: {} ({})", id, reason, t.reviewNote());
     }
 
@@ -390,6 +399,7 @@ public class BankTransactionService {
     public void receiptVoided(UUID receiptId, String receiptReference) {
         transactions.lockByReceipt(receiptId).ifPresent(t -> {
             t.receiptVoided(receiptReference, clock.instant());
+            reviewEvents.publishEvent(new BankTransactionReviewQueued(t.id(), t.decidedAt()));
             transactions.save(t);
             log.info("Bank transaction {} back to review: receipt {} was voided", t.id(), receiptReference);
         });

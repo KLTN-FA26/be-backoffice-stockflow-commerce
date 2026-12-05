@@ -94,7 +94,7 @@ class ShipmentReturnSettledListenerTest {
         assertThat(rest.status()).isEqualTo(InstallmentStatus.DUE);
         assertThat(rest.reachedAt()).isEqualTo(GOODS_BACK);
         assertThat(rest.dueDate()).isEqualTo(LocalDate.of(2026, 12, 3));
-        assertThat(published).singleElement().isInstanceOf(InstallmentDue.class);
+        assertThat(dues()).singleElement().isInstanceOf(InstallmentDue.class);
     }
 
     @Test
@@ -152,7 +152,7 @@ class ShipmentReturnSettledListenerTest {
         assertThat(plateFeeLeft.status()).isEqualTo(InstallmentStatus.DUE);
         assertThat(plateFeeLeft.reachedAt()).isEqualTo(restClosed);
         assertThat(plateFeeLeft.dueDate()).isEqualTo(LocalDate.of(2026, 12, 4));
-        assertThat(published).singleElement().isInstanceOf(InstallmentDue.class);
+        assertThat(dues()).singleElement().isInstanceOf(InstallmentDue.class);
     }
 
     @Test
@@ -179,7 +179,7 @@ class ShipmentReturnSettledListenerTest {
         listener.on(event);
         listener.on(event);
 
-        assertThat(published).hasSize(1);
+        assertThat(dues()).hasSize(1);
         assertThat(rest.dueDate()).isEqualTo(LocalDate.of(2026, 12, 3));
     }
 
@@ -189,5 +189,10 @@ class ShipmentReturnSettledListenerTest {
         var on = ShipmentReturnSettledListener.class.getMethod("on", ShipmentReturnSettled.class);
         assertThat(on.isAnnotationPresent(ApplicationModuleListener.class)).isTrue();
         assertThat(Modifier.isPublic(on.getModifiers())).isTrue();
+    }
+
+    /** The due notice also publishes its reminder; these tests are about the installment falling due. */
+    private List<Object> dues() {
+        return published.stream().filter(InstallmentDue.class::isInstance).toList();
     }
 }

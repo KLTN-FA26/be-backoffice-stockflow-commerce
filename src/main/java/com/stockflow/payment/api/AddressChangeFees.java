@@ -15,7 +15,7 @@ import java.util.UUID;
 public interface AddressChangeFees {
 
     /**
-     * Opens the ADDRESS_CHANGE_FEE item of the order's contract, due at once; in the caller's transaction, after the
+     * Opens the ADDRESS_CHANGE_FEE item of the order's contract, due with three days to pay; in the caller's transaction, after the
      * caller locked the order row (the {@link InstallmentOrders} lock order: the order before payment's rows). Returns
      * the new installment id. The item's amount is {@code surcharge + taxAmount}: the surcharge before VAT (&gt; 0) and
      * its VAT as the order taxes its shipping fee line (&gt;= 0, computed by the caller, §C3), both whole VND. Payment

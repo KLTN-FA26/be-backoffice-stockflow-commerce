@@ -1,9 +1,12 @@
 package com.stockflow.order.internal.service;
 
+import com.stockflow.order.api.HoldReason;
+import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.order.internal.domain.OrderShipment;
+import com.stockflow.order.internal.repository.OrderHistoryNotes;
 import com.stockflow.payment.api.HandedOverGoods;
 import com.stockflow.payment.api.InstallmentOrder;
 import com.stockflow.payment.api.InstallmentOrders;
@@ -30,10 +33,10 @@ class InstallmentOrdersAdapter implements InstallmentOrders {
 
     private final OrderRepository orders;
     private final DeliveryBatchService batches;
-    private final com.stockflow.order.internal.repository.OrderHistoryNotes notes;
+    private final OrderHistoryNotes notes;
 
     InstallmentOrdersAdapter(OrderRepository orders, DeliveryBatchService batches,
-                             com.stockflow.order.internal.repository.OrderHistoryNotes notes) {
+                             OrderHistoryNotes notes) {
         this.orders = orders;
         this.batches = batches;
         this.notes = notes;
@@ -103,6 +106,8 @@ class InstallmentOrdersAdapter implements InstallmentOrders {
 
     private static InstallmentOrder toInstallmentOrder(Order order) {
         return new InstallmentOrder(order.id().value(), order.orderNumber().value(), order.customerId(),
-                order.status().name(), order.total().currency().getCurrencyCode(), order.status().mayBePutOnHold());
+                order.status().name(), order.total().currency().getCurrencyCode(), order.status().mayBePutOnHold(),
+                order.status() == OrderStatus.ON_HOLD
+                        && order.holdReason() == HoldReason.CREDIT);
     }
 }

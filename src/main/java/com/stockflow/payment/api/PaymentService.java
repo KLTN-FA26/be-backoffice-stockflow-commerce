@@ -35,6 +35,12 @@ public interface PaymentService {
      */
     void openInstallments(ContractInstallments contract);
 
+    /** Releases due notices after credit approval without changing the installments. */
+    void announceDueAfterCreditApproval(UUID orderId);
+
+    /** One bulk read for a portal page, independent of its number of orders. */
+    java.util.Map<UUID, InstallmentProgress> installmentProgress(java.util.Collection<UUID> orderIds);
+
     /** 4B-6: where the order's installments stand; {@link InstallmentStanding#none} for an order without them. */
     InstallmentStanding installmentStanding(UUID orderId);
 

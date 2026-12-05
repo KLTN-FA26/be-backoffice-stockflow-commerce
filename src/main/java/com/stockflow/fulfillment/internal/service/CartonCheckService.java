@@ -7,6 +7,7 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.label.ShippingLabelSheet;
 import com.stockflow.common.persistence.Pages;
+import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.security.Action;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
@@ -20,21 +21,27 @@ import com.stockflow.fulfillment.internal.domain.ShipmentStatus;
 import com.stockflow.fulfillment.internal.entity.PackJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PickJpaEntity;
+import com.stockflow.fulfillment.internal.entity.PickLineJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.repository.CartonCheckStore;
 import com.stockflow.fulfillment.internal.repository.PackJpaRepository;
 import com.stockflow.fulfillment.internal.repository.PackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.PickJpaRepository;
+import com.stockflow.fulfillment.internal.repository.PickLineJpaRepository;
 import com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository;
 import com.stockflow.identity.api.IdentityService;
+import com.stockflow.order.api.CartonRemovals;
 import com.stockflow.order.api.HoldReason;
 import com.stockflow.order.api.OrderHoldState;
+import com.stockflow.order.api.OrderReservations;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
+import com.stockflow.order.api.RedeliveryToPick;
 import com.stockflow.payment.api.InstallmentStanding;
 import com.stockflow.payment.api.PaymentService;
 import com.stockflow.warehouse.api.WarehouseService;
+import com.stockflow.warehouse.api.WarehouseView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -110,9 +117,9 @@ class CartonCheckService implements CartonChecks {
     /** The units labelled and not handed over, which the closure of an order's rest keeps (WF4-CLOSE-REST). */
     private final LabelledCartons labelledCartons;
     /** A removed carton's line, for its hold; the hold then leaves its delivery batch (08 §4.2 step 4). */
-    private final com.stockflow.fulfillment.internal.repository.PickLineJpaRepository pickLines;
-    private final com.stockflow.order.api.OrderReservations orderReservations;
-    private final com.stockflow.order.api.CartonRemovals cartonRemovals;
+    private final PickLineJpaRepository pickLines;
+    private final OrderReservations orderReservations;
+    private final CartonRemovals cartonRemovals;
     /** Holds the order for a removed carton, as a short pick report does. */
     private final PickLists pickLists;
     private final ForeignCartonReports foreignCartons;
@@ -127,10 +134,10 @@ class CartonCheckService implements CartonChecks {
                        CartonMeasures measures, PaymentService payments, IdentityService identities,
                        WarehouseService warehouses, ShipmentTimeline timeline, Clock clock,
                        LoadPlanReleases loadPlans, PlanVehicles planVehicles, LabelledCartons labelledCartons,
-                       com.stockflow.fulfillment.internal.repository.PickLineJpaRepository pickLines,
-                       com.stockflow.order.api.OrderReservations orderReservations, PickLists pickLists,
+                       PickLineJpaRepository pickLines,
+                       OrderReservations orderReservations, PickLists pickLists,
                        ForeignCartonReports foreignCartons, PaymentDueReports paymentDueReports,
-                       com.stockflow.order.api.CartonRemovals cartonRemovals, CartonPrintSetPdf printSetPdf) {
+                       CartonRemovals cartonRemovals, CartonPrintSetPdf printSetPdf) {
         this.printSetPdf = printSetPdf;
         this.paymentDueReports = paymentDueReports;
         this.cartonRemovals = cartonRemovals;
@@ -182,7 +189,7 @@ class CartonCheckService implements CartonChecks {
         // asked about in one call, and paged here; an order out of reach is left out, one on hold is shown with its
         // reason (WF4-K2: the queue never hides it, only labelling and completing are refused).
         List<PickJpaEntity> candidates = picks.findAll(Specification.allOf(filters),
-                PageRequest.of(0, QUEUE_WORKING_SET, com.stockflow.common.persistence.SortWhitelist.updatedFirst())).getContent();
+                PageRequest.of(0, QUEUE_WORKING_SET, SortWhitelist.updatedFirst())).getContent();
         Map<UUID, OrderHoldState> states = orders.holdStates(candidates.stream().map(PickJpaEntity::getOrderId)
                 .toList()).stream().collect(Collectors.toMap(OrderHoldState::orderId, Function.identity()));
         Set<UUID> replacing = replacingPicks(candidates.stream().filter(pick -> states.get(pick.getOrderId()) != null
@@ -195,7 +202,7 @@ class CartonCheckService implements CartonChecks {
                         || states.get(pick.getOrderId()).status() == OrderStatus.ON_HOLD
                         || replacing.contains(pick.getId())))
                 .toList();
-        var pageable = Pages.of(page, size, com.stockflow.common.persistence.SortWhitelist.updatedFirst());
+        var pageable = Pages.of(page, size, SortWhitelist.updatedFirst());
         int from = (int) Math.min(pageable.getOffset(), shown.size());
         Page<PickJpaEntity> found = new PageImpl<>(shown.subList(from, Math.min(from + pageable.getPageSize(),
                 shown.size())), pageable, shown.size());
@@ -214,7 +221,7 @@ class CartonCheckService implements CartonChecks {
         found.getContent().forEach(pick -> people.add(pick.getAssignedUserId()));
         packByPick.values().forEach(pack -> people.add(pack.getStartedBy()));
         Map<UUID, String> names = identities.displayNames(people.stream().filter(Objects::nonNull).distinct().toList());
-        Map<UUID, com.stockflow.warehouse.api.WarehouseView> warehouseById = warehouses.findWarehouses(
+        Map<UUID, WarehouseView> warehouseById = warehouses.findWarehouses(
                 found.getContent().stream().map(PickJpaEntity::getWarehouseId).collect(Collectors.toSet()));
         return Pages.toResponse(found, pick -> {
             PackJpaEntity pack = packByPick.get(pick.getId());
@@ -637,7 +644,7 @@ class CartonCheckService implements CartonChecks {
         if (due != null) {
             // 08 §4.4 step 9, §2 (RTM-PAYNOTIFY): a warning on the answer, and the managers and Sales told in-app.
             paymentDueReports.report(ctx.order().orderId(), ctx.order().orderNumber(), shipment.id(), shipment.code(),
-                    ctx.pick().getWarehouseId(), due.amount(), due.currency(), now);
+                    ctx.pick().getWarehouseId(), due.amount(), due.currency(), now, ctx.pick().getDeliveryBatchId());
         }
         return new Completed(shipment.id(), after, due);
     }
@@ -765,8 +772,8 @@ class CartonCheckService implements CartonChecks {
         store.save(check, pack);
         Map<UUID, UUID> holds = pickLines.findAllById(removed.stream().map(CartonCheck.Carton::pickLineId).toList())
                 .stream().filter(line -> line.getReservationId() != null).collect(Collectors.toMap(
-                        com.stockflow.fulfillment.internal.entity.PickLineJpaEntity::getId,
-                        com.stockflow.fulfillment.internal.entity.PickLineJpaEntity::getReservationId));
+                        PickLineJpaEntity::getId,
+                        PickLineJpaEntity::getReservationId));
         removed.forEach(carton -> {
             UUID hold = holds.get(carton.pickLineId());
             if (hold != null) {
@@ -977,7 +984,7 @@ class CartonCheckService implements CartonChecks {
         if (redeliveryCase != null) {
             // WF-05 fix plan, section 2: a redelivery's task expects the units that came back, not the whole batch
             // again (a line it does not carry is expected at 0, as a batch's task expects of the other batches' lines).
-            return orders.redelivery(redeliveryCase).map(com.stockflow.order.api.RedeliveryToPick::units)
+            return orders.redelivery(redeliveryCase).map(RedeliveryToPick::units)
                     .orElse(Map.of());
         }
         UUID batchId = ctx.pick().getDeliveryBatchId();

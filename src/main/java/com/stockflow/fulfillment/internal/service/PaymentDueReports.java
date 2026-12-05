@@ -32,8 +32,13 @@ class PaymentDueReports {
 
     void report(UUID orderId, String orderNumber, UUID shipmentId, String shipmentCode, UUID warehouseId,
                 BigDecimal amountDue, String currency, Instant at) {
+        report(orderId, orderNumber, shipmentId, shipmentCode, warehouseId, amountDue, currency, at, null);
+    }
+
+    void report(UUID orderId, String orderNumber, UUID shipmentId, String shipmentCode, UUID warehouseId,
+                BigDecimal amountDue, String currency, Instant at, UUID deliveryBatchId) {
         UUID sales = documents.order(orderId).map(CustomerDocument::responsibleUserId).orElse(null);
         publisher.publishEvent(new PaymentDueAtPacking(Identifiers.newId(), orderId, orderNumber, shipmentId,
-                shipmentCode, warehouseId, sales, amountDue, currency, at));
+                shipmentCode, warehouseId, sales, amountDue, currency, at, deliveryBatchId));
     }
 }

@@ -147,7 +147,7 @@ class OrderSettlementTest {
             assertThat(fee.seq()).isEqualTo(Installment.FIRST_FEE_SEQ);
             assertThat(fee.amount()).isEqualByComparingTo(dong(340_000));
             assertThat(fee.status()).as("15 §5.1: it starts DUE").isEqualTo(InstallmentStatus.DUE);
-            assertThat(fee.dueDate()).as("due the day of the cancellation").isEqualTo(DAY);
+            assertThat(fee.dueDate()).as("due three days after cancellation").isEqualTo(DAY.plusDays(3));
             assertThat(fee.orderId()).isEqualTo(orderId);
             assertThat(fee.customerId()).isEqualTo(customerId);
             assertThat(fee.transferReference()).isEqualTo("HD-20261109-000001-1 FEE1");

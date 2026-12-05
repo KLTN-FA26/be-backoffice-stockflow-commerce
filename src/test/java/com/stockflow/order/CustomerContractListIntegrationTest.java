@@ -6,6 +6,7 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.order.internal.service.CustomerContractListService;
 import com.stockflow.order.internal.service.SalesContracts;
+import com.stockflow.payment.api.PaymentService;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
@@ -32,6 +33,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -54,6 +56,7 @@ class CustomerContractListIntegrationTest {
     @Autowired org.springframework.test.web.servlet.MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
     @MockitoSpyBean NamedParameterJdbcTemplate sql;
+    @MockitoSpyBean PaymentService payments;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
@@ -147,6 +150,32 @@ class CustomerContractListIntegrationTest {
         assertStatements(customer, 25, 6);
     }
 
+    @Test
+    void installmentProgressShowsOutstandingAndPaidContract() throws Exception {
+        var people = new StaffFixtures(jdbc, tx, entityManager);
+        UUID user = people.staff("CUSTOMER");
+        UUID customer = customer(user);
+        var fixtures = new ConfirmedOrders(context);
+        var sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50, "EXEMPT", false);
+        var signed = fixtures.signed(customer, ConfirmedOrders.Line.cartons(sku, 1, 1000));
+        var http = new SecuredMvc(mvc, decoder);
+        String path = "/api/v1/orders/me/contracts";
+
+        JsonNode unpaid = data(http.asCustomer(user, get(path))).path("items").get(0);
+        assertThat(unpaid.path("orderId").asText()).isEqualTo(signed.orderId().toString());
+        assertThat(unpaid.required("installmentsPaid").asInt()).isZero();
+        assertThat(unpaid.path("installmentsTotal").asInt()).isEqualTo(1);
+        assertThat(unpaid.path("nextDueDate").asText()).isEqualTo(LocalDate.now(ConfirmedOrders.VIETNAM).toString());
+        assertThat(unpaid.path("nextDueAmount").decimalValue()).isEqualByComparingTo(signed.total());
+
+        fixtures.pay(signed);
+        JsonNode paid = data(http.asCustomer(user, get(path))).path("items").get(0);
+        assertThat(paid.path("installmentsPaid").asInt()).isEqualTo(1);
+        assertThat(paid.path("installmentsTotal").asInt()).isEqualTo(1);
+        assertThat(paid.has("nextDueDate")).isFalse();
+        assertThat(paid.has("nextDueAmount")).isFalse();
+    }
+
     private UUID customer(UUID user) {
         UUID id = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update("""
@@ -166,9 +195,11 @@ class CustomerContractListIntegrationTest {
         var stats = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
         stats.setStatisticsEnabled(true);
         stats.clear();
-        Mockito.clearInvocations(sql);
+        Mockito.clearInvocations(sql, payments);
         try {
-            assertThat(list.list(customer, 0, size, List.of(), null).items()).hasSize(expectedRows);
+            var rows = list.list(customer, 0, size, List.of(), null).items();
+            assertThat(rows).hasSize(expectedRows);
+            Mockito.verify(payments).installmentProgress(rows.stream().map(row -> row.orderId()).distinct().toList());
             var calls = Mockito.mockingDetails(sql).getInvocations();
             assertThat(calls.stream().filter(call -> call.getMethod().getName().equals("query")
                     && call.getArgument(0) instanceof String statement && statement.startsWith("SELECT c.id")))
@@ -177,7 +208,7 @@ class CustomerContractListIntegrationTest {
                     && call.getArgument(0) instanceof String statement && statement.startsWith("SELECT count(*)")
                     && call.getArgument(2) == Long.class))
                     .hasSize(1);
-            assertThat(stats.getPrepareStatementCount()).isZero();
+            assertThat(stats.getPrepareStatementCount()).isEqualTo(1);
         } finally {
             stats.setStatisticsEnabled(false);
         }

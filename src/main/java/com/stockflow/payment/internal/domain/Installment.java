@@ -98,6 +98,9 @@ public final class Installment {
         this.paidAmount = paidAmount == null ? BigDecimal.ZERO : paidAmount;
         this.reducedAmount = reducedAmount == null ? BigDecimal.ZERO : reducedAmount;
         this.currency = Objects.requireNonNull(currency, "currency");
+        if (milestone.feeItem() && !Integer.valueOf(0).equals(dueDays) && !Integer.valueOf(3).equals(dueDays)) {
+            throw new IllegalArgumentException("Fee items allow historical zero days or three days to pay");
+        }
         this.dueDays = dueDays;
         this.reachedAt = reachedAt;
         this.dueDate = dueDate;
@@ -133,8 +136,8 @@ public final class Installment {
 
     /**
      * The cancellation fee item (15 §4.6 step 18, §5.1): the part of a fee the money collected did not cover, which the
-     * customer pays by receipt like an installment. Due at once, by the day it is opened (§5.1: "đến hạn ngay ngày huỷ /
-     * ngày đóng phần còn lại"), so it is {@link #overdue} from the next day it is still unpaid.
+     * customer pays by receipt like an installment. Three days to pay from opening (owner decision 2026-12-05)
+     * allow time to act on the notice.
      *
      * @param seq {@link #FIRST_FEE_SEQ} for the contract's first fee item, then on
      */
@@ -145,7 +148,7 @@ public final class Installment {
 
     /**
      * The address change surcharge's fee item (HOP-DONG-API-2 §C3.1): the surcharge agreed when the delivery address of
-     * the signed contract's order changed, with its VAT ({@code owed}), due at once by the day it is opened - as a
+     * the signed contract's order changed, with its VAT ({@code owed}), with three days to pay from opening - as a
      * cancellation fee item is, and numbered among the contract's fee items. Unlike one, a whole cancellation of the
      * order cancels it while unpaid ({@link #cancel}).
      *
@@ -158,7 +161,7 @@ public final class Installment {
 
     /**
      * The redelivery fee's item (WF-05 redelivery spec PR 2, 15 §4.10): the fee of a delivery failure case with the VAT
-     * fixed at Sales' decision ({@code owed}), due at once from the outcome of the trip that delivered again
+     * fixed at Sales' decision ({@code owed}), with three days to pay from the outcome of the trip that delivered again
      * (delivered, or failed through the customer). A fee item like a cancellation fee's: never lowered by a closure
      * ({@code ck_installment_fee_item}); cancelled, paid or not, when the facts of its trip no longer make it due
      * ({@link #cancelFailedTripFee}; round 3).
@@ -183,8 +186,8 @@ public final class Installment {
         int seq = ofContract.stream().filter(Installment::isFeeItem).mapToInt(Installment::seq)
                 .max().orElse(FIRST_FEE_SEQ - 1) + 1;
         if (seq > LAST_FEE_SEQ) {
-            throw new com.stockflow.common.error.BusinessException(
-                    com.stockflow.common.error.ErrorCode.CONTRACT_FEE_ITEMS_EXHAUSTED,
+            throw new BusinessException(
+                    ErrorCode.CONTRACT_FEE_ITEMS_EXHAUSTED,
                     "Contract %s has no room for another fee item".formatted(
                             ofContract.isEmpty() ? "?" : ofContract.getFirst().contractNumber()));
         }
@@ -200,7 +203,7 @@ public final class Installment {
         }
         Installment fee = new Installment(Identifiers.newId(), ofContract.contractId, null, ofContract.orderId,
                 ofContract.customerId, ofContract.contractNumber, ofContract.orderNumber, seq, name,
-                kind, null, null, owed, BigDecimal.ZERO, ofContract.currency, 0, null,
+                kind, null, null, owed, BigDecimal.ZERO, ofContract.currency, 3, null,
                 null, InstallmentStatus.NOT_DUE, null, null, 0L);
         fee.reach(at, day);
         return fee;
