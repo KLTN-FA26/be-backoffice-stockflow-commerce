@@ -190,7 +190,14 @@ public class PutawayService {
         Map<String, Occupancy> occupied = inputs.occupancy(bins.stream().map(Bin::locationCode).toList(),
                 Set.of(new BinOccupancyQuery.SkuLot(task.sku(), lot)), List.of(task.stockPackageId()), reserved);
         Need need = needOf(task);
-        return PutawayRanker.rank(inputs.packer(), need, restOfLot(warehouseId, task, lot, need), bins, occupied);
+        return PutawayRanker.rank(inputs.packer(), need, restOfLot(warehouseId, task, lot, need), bins, occupied,
+                inputs.walkFrom(warehouseId, standingAt(task), bins));
+    }
+
+    /** Where the task's carton stands now - the receiving or quarantine area the walk to a bin starts from. */
+    private List<String> standingAt(PutawayTaskView task) {
+        return stockPackages.findAllById(List.of(new StockPackageId(task.stockPackageId()))).stream()
+                .map(carton -> carton.location().code()).toList();
     }
 
     /**

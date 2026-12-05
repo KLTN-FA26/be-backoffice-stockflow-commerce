@@ -5,6 +5,7 @@ import com.stockflow.inventory.internal.domain.CartonFit;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Bin;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Need;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Occupancy;
+import com.stockflow.inventory.internal.domain.PutawayRanker.Walk;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery.BinContents;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery.SkuLot;
@@ -12,6 +13,7 @@ import com.stockflow.warehouse.api.PutawayCandidate;
 import com.stockflow.warehouse.api.PutawayHold;
 import com.stockflow.warehouse.api.PutawayTrips;
 import com.stockflow.warehouse.api.StorageLocationView;
+import com.stockflow.warehouse.api.WalkingRoutes;
 import com.stockflow.warehouse.api.WarehouseService;
 import org.springframework.stereotype.Component;
 
@@ -40,13 +42,15 @@ class BinSuggestionInputs {
     private final PutawayTrips trips;
     private final BinOccupancyQuery occupancy;
     private final BinPacker packer;
+    private final WalkingRoutes walkingRoutes;
 
     BinSuggestionInputs(WarehouseService warehouses, PutawayTrips trips, BinOccupancyQuery occupancy,
-                        BinPacker packer) {
+                        BinPacker packer, WalkingRoutes walkingRoutes) {
         this.warehouses = warehouses;
         this.trips = trips;
         this.occupancy = occupancy;
         this.packer = packer;
+        this.walkingRoutes = walkingRoutes;
     }
 
     /** The one trial packer every room check of a bin judges with. */
@@ -66,6 +70,24 @@ class BinSuggestionInputs {
             return new Reserved(locationCode, load.sku(), lotNumber, load.units(), load.volumeM3(), load.weightKg(),
                     load.lpn(), load.carton());
         }
+    }
+
+    /**
+     * How far a person walks to each of {@code bins} from the nearest of {@code origins} - where the cartons stand
+     * (a receiving or quarantine area, the bins a move starts from) - round shelves and walls as the putaway trip's
+     * route walks (warehouse :: api {@link WalkingRoutes}). The map is read once; a bin the map cannot place is
+     * infinitely far, so it sorts after the placed ones. No origin: {@link Walk#UNKNOWN}, the location code decides.
+     */
+    Walk walkFrom(UUID warehouseId, Collection<String> origins, List<Bin> bins) {
+        List<String> from = origins.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (from.isEmpty() || bins.isEmpty()) {
+            return Walk.UNKNOWN;
+        }
+        Set<String> codes = new HashSet<>(from);
+        bins.forEach(bin -> codes.add(bin.locationCode()));
+        WalkingRoutes.Distances distances = walkingRoutes.distances(warehouseId, codes);
+        return code -> from.stream().mapToDouble(origin -> distances.between(origin, code)).min()
+                .orElse(Double.POSITIVE_INFINITY);
     }
 
     /** The putaway targets of the warehouse, as the ranker reads them. */

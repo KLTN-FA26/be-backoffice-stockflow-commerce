@@ -44,7 +44,8 @@ import java.util.stream.Collectors;
  * ({@link #ofWarehouse}, {@link #ofShelf}): the same per-bin assembly as {@link #ofBin}, over reads made once for all
  * the bins, so the number of statements does not grow with the bins. Those two also respect a blind count (kltn-docs
  * 20 BR-07): a bin holding a carton the caller may not see the books of is returned empty, {@code countHidden} - a
- * bin with only its counted cartons left out would still tell the count by difference.</p>
+ * bin with only its counted cartons left out would still tell the count by difference. {@link #ofBin} does the same,
+ * so the bin the map opens does not tell what the warehouse read hid.</p>
  */
 @Service
 public class BinPackingService {
@@ -65,7 +66,7 @@ public class BinPackingService {
      * @param refusal     for a task: why the bin does not take its carton (size, room or weight), null when it does;
      *                    always null for a bin read alone
      * @param countHidden a carton in the bin is under a blind count the caller may not see the books of: nothing is
-     *                    placed or left and there is no fill; only from {@link #ofWarehouse} / {@link #ofShelf}
+     *                    placed or left and there is no fill; never for a putaway task's bin ({@link #ofTask})
      */
     public record BinPackingView(String locationCode, BigDecimal widthM, BigDecimal lengthM, BigDecimal heightM,
                                  boolean drawable, boolean fits, BigDecimal fillPercent,
@@ -90,14 +91,24 @@ public class BinPackingService {
         this.blindCounts = blindCounts;
     }
 
-    /** A bin as it stands, with the places trips hold in it. 404 for an unknown code or one that is not a bin. */
+    /**
+     * A bin as it stands, with the places trips hold in it. 404 for an unknown code or one that is not a bin. A bin
+     * holding a carton under a blind count the caller may not see the books of is read empty, {@code countHidden}, as
+     * {@link #ofWarehouse} reads it (kltn-docs 20 BR-07): the 3D map opens a bin by this read too.
+     */
     @Transactional(readOnly = true)
     public BinPackingView ofBin(String locationCode) {
         StorageLocationView bin = warehouses.findLocation(locationCode)
                 .filter(location -> location.kind() == StorageLocationView.Kind.BIN)
                 .orElseThrow(() -> new BusinessException(ErrorCode.LOCATION_NOT_FOUND, "No bin " + locationCode));
         WarehouseScope.requireLocation(bin.locationCode());
-        List<Drawn> cartons = new ArrayList<>(standing(bin.locationCode(), null));
+        List<UUID> ids = occupancy.cartonsIn(List.of(bin.locationCode())).stream()
+                .map(BinOccupancyQuery.CartonIn::cartonId)
+                .toList();
+        if (!ids.isEmpty() && !blindCounts.hiddenFromCaller(ids).isEmpty()) {
+            return hiddenView(bin);
+        }
+        List<Drawn> cartons = new ArrayList<>(standingOf(ids, occupancy.loadsOf(ids)));
         cartons.addAll(reserved(bin, null));
         return view(bin, cartons, null);
     }

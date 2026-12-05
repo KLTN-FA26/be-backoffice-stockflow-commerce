@@ -11,10 +11,10 @@ import com.stockflow.inventory.internal.domain.StockPackageBalance;
 import com.stockflow.inventory.internal.service.BinPackingService;
 import com.stockflow.inventory.internal.service.MoveSuggestionService;
 import org.mapstruct.Mapper;
-
-import java.util.List;
 import org.mapstruct.Mapping;
 import org.mapstruct.ReportingPolicy;
+
+import java.util.List;
 
 @Mapper(componentModel = "spring", unmappedTargetPolicy = ReportingPolicy.ERROR)
 interface StockPackageWebMapper {

@@ -217,4 +217,20 @@ class BinPackerTest {
         }
         assertThat((System.nanoTime() - start) / 1_000_000).isLessThan(1000);
     }
+
+    @Test
+    void fitsStopsAtTheFirstMissButGivesPacksVerdict() {
+        // Mixed sizes, some too many for the bin: the early stop must never change the answer.
+        Random random = new Random(42);
+        Space space = bin("1", "1", "1");
+        for (int round = 0; round < 50; round++) {
+            List<Item> cartons = new ArrayList<>();
+            int n = 1 + random.nextInt(20);
+            for (int i = 0; i < n; i++) {
+                cartons.add(item("C" + i, String.valueOf(20 + random.nextInt(60)), String.valueOf(20 + random.nextInt(60)),
+                        String.valueOf(10 + random.nextInt(50)), random.nextBoolean()));
+            }
+            assertThat(PACKER.fits(space, cartons)).as("round %d", round).isEqualTo(PACKER.pack(space, cartons).fits());
+        }
+    }
 }

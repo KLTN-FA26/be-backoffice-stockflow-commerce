@@ -187,7 +187,9 @@ class StockPackageController {
                     + "there, arranged as putaway judges room: upright, 10 mm apart and from the walls, each on the "
                     + "floor or wholly on cartons of one height. One arrangement that exists, not where the cartons "
                     + "stand. fits=false for a bin over-filled before the rule: the cartons without a place are in "
-                    + "left (NO_SPACE). 404 LOCATION_NOT_FOUND for an unknown code or an area; 403 OUT_OF_DATA_SCOPE.")
+                    + "left (NO_SPACE). A bin holding a carton under a blind count the caller may not see the books of comes "
+                    + "back empty with countHidden=true (kltn-docs 20 BR-07). 404 LOCATION_NOT_FOUND for an unknown "
+                    + "code or an area; 403 OUT_OF_DATA_SCOPE.")
     @RequiresPermission(resource = InventoryResources.STOCK_PACKAGES, action = Action.READ)
     public ApiResponse<BinPackingResponse> binPacking(@RequestParam String locationCode) {
         return ApiResponse.ok(mapper.toResponse(binPackings.ofBin(locationCode)));

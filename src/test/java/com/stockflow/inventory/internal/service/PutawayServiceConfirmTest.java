@@ -98,7 +98,7 @@ class PutawayServiceConfirmTest {
     private final PutawayService service = new PutawayService(tasks, warehouses, stockPackages, ledger, occupancy,
             operations, events, trips,
             new BinSuggestionInputs(warehouses, trips, occupancy,
-                    new BinPacker(10)));
+                    new BinPacker(10), noMap()));
 
     private final UUID binId = UUID.randomUUID();
     private final StockPackageId carton = new StockPackageId(UUID.randomUUID());
@@ -655,4 +655,12 @@ class PutawayServiceConfirmTest {
         }
     }
 
+
+    /** A warehouse whose map places nothing: every walk is unknown, so the location code parts equal bins. */
+    private static com.stockflow.warehouse.api.WalkingRoutes noMap() {
+        com.stockflow.warehouse.api.WalkingRoutes routes = mock(com.stockflow.warehouse.api.WalkingRoutes.class);
+        org.mockito.Mockito.when(routes.distances(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any())).thenReturn((from, to) -> Double.POSITIVE_INFINITY);
+        return routes;
+    }
 }

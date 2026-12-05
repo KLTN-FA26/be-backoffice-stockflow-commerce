@@ -220,28 +220,29 @@ public class BinOccupancyQuery {
     }
 
     /**
-     * The volume and full weight of those of {@code cartonIds} that are in stock and of lot {@code lotNumber}: the rest of a lot
-     * still to put away, which empty bins are ranked by (05 §4.2). Unmeasured cartons add nothing.
+     * Those of {@code cartonIds} that are in stock and of lot {@code lotNumber}, each as {@link #needsOf} reads it: the
+     * rest of a lot still to put away, which empty bins are ranked by (05 §4.2) - its cartons for the trial packing,
+     * their summed volume and weight. Unmeasured cartons add no volume and are not placed; a weight nobody recorded
+     * counts as nothing.
      */
     public PutawayRanker.Lot lotOf(Collection<UUID> cartonIds, String lotNumber) {
         if (cartonIds.isEmpty()) {
-            return new PutawayRanker.Lot(BigDecimal.ZERO, BigDecimal.ZERO);
+            return PutawayRanker.Lot.of(java.util.List.of());
         }
-        return jdbc.query("""
-                select coalesce(sum(u.length_cm * u.width_cm * u.height_cm / 1000000), 0) as volume_m3,
-                       coalesce(sum(u.weight_kg), 0) as weight_kg
+        java.util.List<UUID> ofLot = jdbc.query("""
+                select p.id
                 from inventory.stock_package p
-                join inventory.uom_conversions u on u.id = p.uom_conversion_id
                 where p.id = any (?)
                   and p.status = 'IN_STOCK'
-                  and exists (select 1 from inventory.stock_lot l where l.id = p.lot_id and l.lot_number = ?)""",
+                  and exists (select 1 from inventory.stock_lot l where l.id = p.lot_id and l.lot_number = ?)
+                order by p.id""",
                 ps -> {
-            ps.setArray(1, ps.getConnection().createArrayOf("uuid", cartonIds.toArray()));
-            ps.setString(2, lotNumber);
-        }, rs -> {
-            rs.next();
-            return new PutawayRanker.Lot(orZero(rs.getBigDecimal("volume_m3")), orZero(rs.getBigDecimal("weight_kg")));
-        });
+                    ps.setArray(1, ps.getConnection().createArrayOf("uuid", cartonIds.toArray()));
+                    ps.setString(2, lotNumber);
+                },
+                (rs, n) -> rs.getObject("id", UUID.class));
+        Map<UUID, Need> needs = needsOf(ofLot);
+        return PutawayRanker.Lot.of(ofLot.stream().map(needs::get).filter(java.util.Objects::nonNull).toList());
     }
 
     /**

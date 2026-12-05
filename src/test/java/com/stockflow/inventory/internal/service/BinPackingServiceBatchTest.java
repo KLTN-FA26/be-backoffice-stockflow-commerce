@@ -165,4 +165,21 @@ class BinPackingServiceBatchTest {
         assertThat(batched.placed()).isEqualTo(alone.placed());
         assertThat(batched.fillPercent()).isEqualByComparingTo(alone.fillPercent());
     }
+
+    @Test
+    @DisplayName("a bin read alone under a blind count is read empty too, so it does not tell what the map hid")
+    void aCountedBinReadAloneIsEmpty() {
+        Map<String, List<UUID>> cartons = warehouseOf(2);
+        String code = "HCM-A01-1-01";
+        when(warehouses.findLocation(code)).thenReturn(Optional.of(bin(code)));
+        when(blindCounts.hiddenFromCaller(anyCollection())).thenReturn(Set.of(cartons.get(code).get(1)));
+
+        BinPackingView alone = service.ofBin(code);
+
+        assertThat(alone.countHidden()).isTrue();
+        assertThat(alone.placed()).isEmpty();
+        assertThat(alone.left()).isEmpty();
+        assertThat(alone.fillPercent()).isNull();
+        verify(inputs, never()).heldByTrips(any(), any());
+    }
 }
