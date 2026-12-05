@@ -79,6 +79,11 @@ class ReturnRequestRepositoryAdapter implements ReturnRequestRepository, ReturnR
     }
 
     @Override
+    public void touch(UUID returnId, java.time.Instant at) {
+        jpa.touch(returnId, at);
+    }
+
+    @Override
     public Map<UUID, String> rmaNumbers(java.util.Collection<UUID> returnIds) {
         if (returnIds.isEmpty()) {
             return Map.of();

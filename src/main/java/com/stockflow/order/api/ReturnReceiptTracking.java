@@ -49,4 +49,13 @@ public interface ReturnReceiptTracking {
      * draft (told twice, or drafted before BE-23) changes nothing.
      */
     void draftClosed(UUID returnRequestId, UUID receiptId);
+
+    /**
+     * Cartons or loose units were counted onto, or taken off, the DRAFT receipt of a parcel of return
+     * {@code returnRequestId}: the return's goods are coming back, and the list of returns is read as the one changed
+     * last first (WF-05, owner decision SORT-COL-0303), so the return is brought to the top - nothing in its own row
+     * moves until the draft is confirmed. In the receipt's transaction; one statement that locks nothing the receipt
+     * path does not hold and never moves a stamp back. An id that is no return is a no-op.
+     */
+    void countChanged(UUID returnRequestId);
 }

@@ -3,6 +3,7 @@ package com.stockflow.warehouse.internal.repository;
 import com.stockflow.common.persistence.BaseJpaRepository;
 import com.stockflow.warehouse.internal.domain.PutawayStatus;
 import com.stockflow.warehouse.internal.entity.PutawayTaskJpaEntity;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -25,6 +26,10 @@ interface PutawayTaskJpaRepository extends BaseJpaRepository<PutawayTaskJpaEntit
     List<PutawayTaskJpaEntity> findByGoodsReceiptIdOrderByIdAsc(UUID goodsReceiptId);
 
     List<PutawayTaskJpaEntity> findByStatusInOrderByIdAsc(Collection<PutawayStatus> statuses);
+
+    List<PutawayTaskJpaEntity> findByGoodsReceiptId(UUID goodsReceiptId, Sort sort);
+
+    List<PutawayTaskJpaEntity> findByStatusIn(Collection<PutawayStatus> statuses, Sort sort);
 
     @Query("""
             select t.goodsReceiptLineId, sum(t.quantity) from PutawayTaskJpaEntity t

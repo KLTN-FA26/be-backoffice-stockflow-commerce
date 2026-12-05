@@ -414,7 +414,7 @@ public class ReturnReceiptService {
                     countedQuantity == null ? held.countedQuantity() : countedQuantity, userId),
                     countedQuantity != null);
         }
-        return view(receipts.save(receipt));
+        return view(counted(receipts.save(receipt)));
     }
 
     /**
@@ -505,7 +505,7 @@ public class ReturnReceiptService {
         }
         receipt.recordLoose(new ReturnReceipt.LooseLine(Identifiers.newId(), code, lotNumber, quantity, userId,
                 photoId));
-        return view(receipts.save(receipt));
+        return view(counted(receipts.save(receipt)));
     }
 
     /** A lot as the loose line keeps it: blank is none. */
@@ -541,13 +541,25 @@ public class ReturnReceiptService {
         }
     }
 
+    /**
+     * The return a draft counts goods for is brought to the top of the list of returns (WF-05, owner decision
+     * SORT-COL-0303): nothing in its own row moves until the draft is confirmed, and the list is the return changed last
+     * first. A receipt of a carrier's return names no return request and tells nobody.
+     */
+    private ReturnReceipt counted(ReturnReceipt saved) {
+        if (saved.returnRequestId() != null) {
+            tracking.countChanged(saved.returnRequestId());
+        }
+        return saved;
+    }
+
     /** Loose units recorded by mistake come off the draft. */
     @Auditable(action = AuditAction.UPDATE, resourceType = "return-receipt", resourceId = "#receiptId",
             details = "{removedLoose: #lineId}")
     public ReturnReceiptView removeLoose(UUID receiptId, UUID lineId) {
         ReturnReceipt receipt = lock(receiptId);
         receipt.removeLoose(lineId);
-        return view(receipts.save(receipt));
+        return view(counted(receipts.save(receipt)));
     }
 
     /** A carton scanned by mistake comes off the draft. */
@@ -561,7 +573,7 @@ public class ReturnReceiptService {
                     List.of(FieldError.of("lpn", "must not be blank")));
         }
         receipt.remove(normal);
-        return view(receipts.save(receipt));
+        return view(counted(receipts.save(receipt)));
     }
 
     // ------------------------------------------------------------------ deciding

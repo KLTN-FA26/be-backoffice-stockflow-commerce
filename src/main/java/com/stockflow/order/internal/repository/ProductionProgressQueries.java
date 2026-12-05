@@ -31,9 +31,14 @@ import java.util.stream.Collectors;
 @Repository
 public class ProductionProgressQueries {
 
-    /** A delivery batch that may show, with what of its order the row shows. */
+    /**
+     * A delivery batch that may show, with what of its order the row shows.
+     *
+     * @param touchedAt when the row last changed (SORT-COL-0303): the latest of its order's stamp and those of the
+     *                  batch's production orders and their sample rounds. A batch has no stamp of its own
+     */
     public record Candidate(UUID orderId, String orderNumber, String orderStatus, UUID customerId,
-                            UUID shippingWarehouseId, UUID batchId) {
+                            UUID shippingWarehouseId, UUID batchId, Instant touchedAt) {
     }
 
     /**
@@ -89,7 +94,13 @@ public class ProductionProgressQueries {
      */
     public List<Candidate> candidates(Narrowing narrowing) {
         StringBuilder sql = new StringBuilder("""
-                SELECT o.id, o.order_number, o.status, o.customer_id, o.shipping_warehouse_id, b.id AS batch_id
+                SELECT o.id, o.order_number, o.status, o.customer_id, o.shipping_warehouse_id, b.id AS batch_id,
+                       GREATEST(COALESCE(o.last_modified_at, o.created_at),
+                                (SELECT max(GREATEST(COALESCE(p.last_modified_at, p.created_at), r.opened_at,
+                                                     r.answered_at))
+                                   FROM ordering.production_order p
+                                   LEFT JOIN ordering.production_order_sample_round r ON r.production_order_id = p.id
+                                  WHERE p.delivery_batch_id = b.id)) AS touched_at
                   FROM ordering.customer_order o
                   JOIN ordering.sales_contract c ON c.order_id = o.id AND c.status <> 'CANCELLED'
                   JOIN ordering.delivery_batch b ON b.contract_id = c.id
@@ -145,7 +156,7 @@ public class ProductionProgressQueries {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = query.getResultList();
         return rows.stream().map(r -> new Candidate((UUID) r[0], (String) r[1], (String) r[2], (UUID) r[3],
-                (UUID) r[4], (UUID) r[5])).toList();
+                (UUID) r[4], (UUID) r[5], instant(r[6]))).toList();
     }
 
     /**

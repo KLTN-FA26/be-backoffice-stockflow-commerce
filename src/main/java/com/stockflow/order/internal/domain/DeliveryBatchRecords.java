@@ -67,6 +67,23 @@ public interface DeliveryBatchRecords {
     void recordRelease(UUID orderId, Release release);
 
     /**
+     * A batch already released to a shipping warehouse, with when its order last changed: a row of the releasable-batches
+     * list asked for every batch (WF04: "Tất cả"), which is ordered by that stamp like every list.
+     */
+    record ReleasedBatch(UUID orderId, UUID batchId, int seq, UUID warehouseId, Instant releasedAt,
+                         Instant orderChangedAt) {
+    }
+
+    /**
+     * The batches released to {@code warehouseIds} (any when null), the order changed last first, at most {@code limit}.
+     * What the order was last changed at is {@code coalesce(last_modified_at, created_at)}, the sort key of every list.
+     */
+    List<ReleasedBatch> releasedBatches(Collection<UUID> warehouseIds, int limit);
+
+    /** When each of these orders last changed ({@code coalesce(last_modified_at, created_at)}); an unknown one is absent. */
+    Map<UUID, Instant> orderChangedAt(Collection<UUID> orderIds);
+
+    /**
      * The batch each PARTIALLY_FULFILLED order of {@code warehouseId} (any when null) was last released for - the
      * batch its next pick task is opened for, if it has none yet (07 BR-07). One row per order; a released batch
      * is picked once its task exists, which only fulfillment knows.

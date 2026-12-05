@@ -98,6 +98,34 @@ class OrderListsDefaultOrderIntegrationTest {
                 List.of(), null, 0, 20, null)));
         SqlLog.assertUpdatedFirst("ordering.order_cancellation_request", () -> asAdmin(() -> cancellationRequests.list(
                 null, null, null, null, 0, 20, null)));
+        // "Khách tôi phụ trách" (responsibleToMe): the customers the caller owns, and a status - the order does not change
+        SqlLog.assertUpdatedFirst("ordering.order_cancellation_request", () -> asAdmin(() -> cancellationRequests.list(
+                null, null, null, java.util.Set.of(DemoData.CUSTOMER_ID), 0, 20, null)));
+        SqlLog.assertUpdatedFirst("ordering.order_cancellation_request", () -> asAdmin(() -> cancellationRequests.list(
+                com.stockflow.order.internal.domain.CancellationRequestStatus.PENDING, null, null,
+                java.util.Set.of(DemoData.CUSTOMER_ID), 0, 20, null)));
+    }
+
+    @Test
+    @DisplayName("WF-05: delivery failure cases and returns keep the order under every filter of their screens - status, "
+            + "the customer's own (Khách của tôi), overdue, vatAdjustment - and Accounting's redelivery refund list")
+    void filtersKeepTheOrder() {
+        var customers = Set.of(DemoData.CUSTOMER_ID);
+        SqlLog.assertUpdatedFirst("ordering.delivery_failure_case", () -> asAdmin(() -> deliveryFailures.list(
+                com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN, null, null, false, 20)));
+        SqlLog.assertUpdatedFirst("ordering.delivery_failure_case", () -> asAdmin(() -> deliveryFailures.list(null, null,
+                customers, false, 20)));
+        SqlLog.assertUpdatedFirst("ordering.delivery_failure_case", () -> asAdmin(() -> deliveryFailures.list(
+                com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN, null, customers, true, 20)));
+        for (var statuses : List.of(
+                List.of(com.stockflow.order.internal.domain.ReturnStatus.REQUESTED,
+                        com.stockflow.order.internal.domain.ReturnStatus.AWAITING_RETURN),
+                List.<com.stockflow.order.internal.domain.ReturnStatus>of())) {
+            SqlLog.assertUpdatedFirst("ordering.return_request", () -> asAdmin(() -> returns.list(statuses, null,
+                    customers, null, null, null, 0, 20, null)));
+            SqlLog.assertUpdatedFirst("ordering.return_request", () -> asAdmin(() -> returns.list(statuses, null, null,
+                    null, "RMA", true, 0, 20, null)));
+        }
     }
 
     @Test

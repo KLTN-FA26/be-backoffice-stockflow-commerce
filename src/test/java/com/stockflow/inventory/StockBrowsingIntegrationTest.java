@@ -42,6 +42,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 class StockBrowsingIntegrationTest {
 
     @Autowired StockBrowsing browsing;
+    @Autowired com.stockflow.inventory.internal.service.LotTraces lotTraces;
     @Autowired InventoryService inventory;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
@@ -150,6 +151,51 @@ class StockBrowsingIntegrationTest {
                 () -> browsing.reservation(holdId))))).isEqualTo(ErrorCode.OUT_OF_DATA_SCOPE);
         assertThat(codeOf(catchThrowable(() -> WithCurrentUser.call(OTHER_CLERK, OTHER_CLERK.scope(),
                 () -> browsing.reservations(byOrder(null, "HCM")))))).isEqualTo(ErrorCode.OUT_OF_DATA_SCOPE);
+    }
+
+    @Test
+    @DisplayName("LIST-CONLAI: holds are listed changed last first - closed_at, else reserved_at - not by reserved_at alone")
+    void holdsAreListedChangedLastFirst() {
+        var all = new StockBrowsing.ReservationQuery(order, null, null, null, 0, 20);
+        var hold = browsing.reservations(byOrder(List.of(ReservationStatus.HELD), null)).items().getFirst();
+        // The hold was made an hour after the SKU reservation, which closed at its own reserved_at: the hold is newer.
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE inventory.stock_reservation SET closed_at = reserved_at WHERE id = ?", softReservation);
+            jdbc.update("UPDATE inventory.stock_reservation SET reserved_at = (SELECT reserved_at + INTERVAL '1 hour'"
+                    + " FROM inventory.stock_reservation WHERE id = ?) WHERE id = ?", softReservation,
+                    hold.reservationId());
+        });
+        assertThat(browsing.reservations(all).items()).extracting(StockBrowsing.Reservation::reservationId)
+                .as(jdbc.queryForList("select id, status, reserved_at, closed_at from inventory.stock_reservation"
+                        + " where order_id = ?", order).toString() + " soft=" + softReservation)
+                .containsExactly(hold.reservationId(), softReservation);
+        // Closing the SKU reservation after that puts it on top: it is what changed last, though made first.
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE inventory.stock_reservation SET closed_at = reserved_at +"
+                + " INTERVAL '2 hours' WHERE id = ?", softReservation));
+        assertThat(browsing.reservations(all).items()).extracting(StockBrowsing.Reservation::reservationId)
+                .containsExactly(softReservation, hold.reservationId());
+    }
+
+    @Test
+    @DisplayName("LIST-CONLAI: lots are listed changed last first (modifiedOrCreatedAt), not by the day they were received")
+    void lotsAreListedChangedLastFirst() {
+        String early = "LOT-E-" + sku;
+        String late = "LOT-L-" + sku;
+        // `late` was received later, but `early`'s row is the one made last: the order follows the row, not the receipt.
+        tx.executeWithoutResult(s -> com.stockflow.support.CartonRows.stock(jdbc, sku, "HCM-A01-1-A", 1, 3, late,
+                java.time.Instant.parse("2026-03-01T00:00:00Z")));
+        tx.executeWithoutResult(s -> com.stockflow.support.CartonRows.stock(jdbc, sku, "HCM-A01-1-B", 1, 3, early,
+                java.time.Instant.parse("2026-01-01T00:00:00Z")));
+        java.util.function.Supplier<List<String>> listed = () -> lotTraces.lots(
+                new com.stockflow.inventory.internal.service.LotTraces.Query(sku, null, null, null, null, 0, 50))
+                .items().stream().map(com.stockflow.inventory.internal.domain.LotTrace.Summary::lotNumber)
+                .filter(n -> n.equals(early) || n.equals(late)).toList();
+        assertThat(listed.get()).as(jdbc.queryForList("select lot_number, received_at, created_at, last_modified_at from"
+                + " inventory.stock_lot where sku = ?", sku).toString()).containsExactly(early, late);
+        // Changing the older-made one's row puts it on top.
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE inventory.stock_lot SET last_modified_at = now() + INTERVAL"
+                + " '1 minute' WHERE lot_number = ?", late));
+        assertThat(listed.get()).containsExactly(late, early);
     }
 
     private StockBrowsing.StockQuery query(String location, List<StockStatus> statuses, boolean includeEmpty) {

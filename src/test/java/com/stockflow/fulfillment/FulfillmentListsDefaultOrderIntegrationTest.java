@@ -79,6 +79,18 @@ class FulfillmentListsDefaultOrderIntegrationTest {
     }
 
     @Test
+    @DisplayName("GET /fulfillment/tasks of a picker (only the tasks assigned to them) or filtered to one assignee: "
+            + "changed last first")
+    void tasksAssignedToMe() {
+        CurrentUser picker = TestUsers.builder().role(Role.WAREHOUSE_STAFF).scope(DataScope.ALL)
+                .can(FulfillmentPermissions.PICK_LISTS, Action.READ).build();
+        SqlLog.assertUpdatedFirst("fulfillment.pick", () -> asAdmin(() -> tasks.listTasks(picker,
+                new FulfillmentTaskQuery(null, null, null, 0, 20))));
+        SqlLog.assertUpdatedFirst("fulfillment.pick", () -> asAdmin(() -> tasks.listTasks(overseer(),
+                new FulfillmentTaskQuery(null, null, picker.userId(), null, null, 0, 20))));
+    }
+
+    @Test
     @DisplayName("GET /shipments: changed last first; oldestFirst, a queue worked from its head, asks for readyAt ascending")
     void shipmentList() {
         SqlLog.assertUpdatedFirst("fulfillment.shipment", () -> asAdmin(() -> shipments.list(null, null, null,
@@ -88,10 +100,12 @@ class FulfillmentListsDefaultOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("GET /packing-queue: changed last first")
+    @DisplayName("GET /packing-queue: changed last first, whatever the status asked for (none, QUEUED, ALL, one status)")
     void packingQueueList() {
-        SqlLog.assertUpdatedFirst("fulfillment.pick", () -> asAdmin(() -> packingQueue.queue(null, null, 0, 20,
-                overseer())));
+        for (String status : new String[] {null, "QUEUED", "ALL", "COMPLETED"}) {
+            SqlLog.assertUpdatedFirst("fulfillment.pick", () -> asAdmin(() -> packingQueue.queue(null, status, 0, 20,
+                    overseer())));
+        }
     }
 
     @Test

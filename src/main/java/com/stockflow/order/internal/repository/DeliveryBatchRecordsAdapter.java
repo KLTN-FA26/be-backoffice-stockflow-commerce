@@ -159,6 +159,43 @@ class DeliveryBatchRecordsAdapter implements DeliveryBatchRecords {
     }
 
     @Override
+    public List<ReleasedBatch> releasedBatches(Collection<UUID> warehouseIds, int limit) {
+        if (warehouseIds != null && warehouseIds.isEmpty()) {
+            return List.of();
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT r.order_id, r.delivery_batch_id, r.seq, r.warehouse_id, r.released_at,
+                               coalesce(o.last_modified_at, o.created_at)
+                          FROM ordering.delivery_batch_release r
+                          JOIN ordering.customer_order o ON o.id = r.order_id
+                         WHERE CAST(:anyWarehouse AS boolean) OR r.warehouse_id IN (:warehouses)
+                         ORDER BY coalesce(o.last_modified_at, o.created_at) DESC, r.order_id DESC, r.seq DESC
+                         LIMIT :limit""")
+                .setParameter("anyWarehouse", warehouseIds == null)
+                .setParameter("warehouses", warehouseIds == null ? List.of(new UUID(0, 0)) : List.copyOf(warehouseIds))
+                .setParameter("limit", limit).getResultList();
+        return rows.stream().map(r -> new ReleasedBatch((UUID) r[0], (UUID) r[1], ((Number) r[2]).intValue(),
+                (UUID) r[3], instant(r[4]), instant(r[5]))).toList();
+    }
+
+    @Override
+    public Map<UUID, Instant> orderChangedAt(Collection<UUID> orderIds) {
+        Map<UUID, Instant> byOrder = new HashMap<>();
+        if (orderIds.isEmpty()) {
+            return byOrder;
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT o.id, coalesce(o.last_modified_at, o.created_at)
+                          FROM ordering.customer_order o
+                          JOIN (SELECT DISTINCT unnest(CAST(:orders AS uuid[])) AS id) asked ON asked.id = o.id""")
+                .setParameter("orders", IdLists.uuidArray(orderIds)).getResultList();
+        rows.forEach(r -> byOrder.put((UUID) r[0], instant(r[1])));
+        return byOrder;
+    }
+
+    @Override
     public List<WindowChange> windowChangesOf(UUID orderId) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""

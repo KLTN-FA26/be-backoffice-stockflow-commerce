@@ -36,6 +36,14 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
 
     private static final DateTimeFormatter DAY = DateTimeFormatter.BASIC_ISO_DATE;
 
+    /**
+     * The stamp a statement of this class writes when it changes the invoice outside the entity (WF-05, owner decision
+     * SORT-COL-0303: the list is the invoice changed last first, and auditing stamps only the columns the entity writes).
+     * The clock of the database at the moment of the statement - {@code now()} is the start of the transaction, and
+     * would tie with the stamp of an invoice written a moment before in it.
+     */
+    private static final String TOUCHED = "clock_timestamp()";
+
     private final EInvoiceJpaRepository invoices;
     private final EntityManager entityManager;
     private final JdbcTemplate jdbc;
@@ -80,17 +88,18 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
     @Override
     public boolean markReversed(UUID invoiceId, Instant at) {
         // The version is left alone: the invoice is issued and says nothing new (tg_einvoice_guard checks the rest).
-        return jdbc.update("UPDATE invoicing.einvoice SET reversed_at = ? WHERE id = ? AND reversed_at IS NULL",
-                Timestamp.from(at), invoiceId) == 1;
+        // The stamp is written: a reversal is news of the invoice, and the list is read as what changed last
+        // (WF-05, SORT-COL-0303) - a column written by SQL does not stamp it by itself.
+        return jdbc.update("UPDATE invoicing.einvoice SET reversed_at = ?, last_modified_at = " + TOUCHED
+                + " WHERE id = ? AND reversed_at IS NULL", Timestamp.from(at), invoiceId) == 1;
     }
 
     @Override
     public boolean markDeliveryFailed(UUID invoiceId, Instant at) {
         // As markReversed, outside the version: the invoice is at the provider and its content does not change
         // (tg_einvoice_delivery_failed lets it be written once, while it is SUBMITTING).
-        return jdbc.update("""
-                UPDATE invoicing.einvoice SET delivery_failed_at = ?
-                 WHERE id = ? AND status = 'SUBMITTING' AND delivery_failed_at IS NULL""",
+        return jdbc.update("UPDATE invoicing.einvoice SET delivery_failed_at = ?, last_modified_at = " + TOUCHED
+                + " WHERE id = ? AND status = 'SUBMITTING' AND delivery_failed_at IS NULL",
                 Timestamp.from(at), invoiceId) == 1;
     }
 
@@ -104,9 +113,8 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
     @Override
     public boolean clearDeliveryFailed(UUID invoiceId) {
         // tg_einvoice_delivery_failed lets the mark go only while the invoice is not issued.
-        return jdbc.update("""
-                UPDATE invoicing.einvoice SET delivery_failed_at = NULL
-                 WHERE id = ? AND delivery_failed_at IS NOT NULL AND status IN ('SUBMITTING', 'DRAFT', 'REJECTED')""",
+        return jdbc.update("UPDATE invoicing.einvoice SET delivery_failed_at = NULL, last_modified_at = " + TOUCHED
+                + " WHERE id = ? AND delivery_failed_at IS NOT NULL AND status IN ('SUBMITTING', 'DRAFT', 'REJECTED')",
                 invoiceId) == 1;
     }
 
@@ -348,9 +356,15 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
         }
         // Names first, while the row in the database is still the draft the aggregate allowed them on; a line whose
         // name is unchanged matches no row, so an invoice past its draft never touches a line.
+        int renamed = 0;
         for (EInvoiceLine line : snapshot.lines()) {
-            jdbc.update("UPDATE invoicing.einvoice_line SET item_name = ? WHERE id = ? AND item_name <> ?",
+            renamed += jdbc.update("UPDATE invoicing.einvoice_line SET item_name = ? WHERE id = ? AND item_name <> ?",
                     line.itemName(), line.id(), line.itemName());
+        }
+        if (renamed > 0) {
+            // A line renamed is a change of the invoice though no column of its own row moved (WF-05, SORT-COL-0303).
+            jdbc.update("UPDATE invoicing.einvoice SET last_modified_at = " + TOUCHED + " WHERE id = ?",
+                    snapshot.id());
         }
         EInvoicePersistenceMapper.apply(snapshot, entity);
         return toDomain(invoices.saveAndFlush(entity));
@@ -510,8 +524,8 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
     @Override
     public boolean clearReversed(UUID invoiceId) {
         // tg_einvoice_guard lets it go only once its reduction was voided as corrected back in this transaction.
-        return jdbc.update("UPDATE invoicing.einvoice SET reversed_at = NULL WHERE id = ? AND reversed_at IS NOT NULL",
-                invoiceId) == 1;
+        return jdbc.update("UPDATE invoicing.einvoice SET reversed_at = NULL, last_modified_at = " + TOUCHED
+                + " WHERE id = ? AND reversed_at IS NOT NULL", invoiceId) == 1;
     }
 
     @Override

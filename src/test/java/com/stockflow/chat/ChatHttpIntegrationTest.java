@@ -420,16 +420,60 @@ class ChatHttpIntegrationTest {
     // ---- helpers
 
     @Test
-    @DisplayName("Inbox lists conversations in every sort order, RECENT included (no :now in its query)")
+    @DisplayName("Inbox lists conversations in every sort order, UPDATED and RECENT included (no :now in their query)")
     void theInboxListsInEverySortOrder() throws Exception {
         UUID conversation = openAsCustomer(alice, null, "Cho em hoi don nay");
-        for (String sort : List.of("RECENT", "PRIORITY", "WAITING_LONGEST")) {
+        for (String sort : List.of("UPDATED", "RECENT", "PRIORITY", "WAITING_LONGEST")) {
             String inbox = body(perform(Role.SALES_MANAGER, manager, get(STAFF + "?page=0&size=50&sort=" + sort))
                     .andExpect(status().isOk()));
             assertThat(inbox).as("sort=" + sort).contains(conversation.toString());
         }
         perform(Role.SALES_MANAGER, manager, get(STAFF + "?page=0&size=50&sort=RECENT&overdue=true"))
                 .andExpect(status().isOk());
+        perform(Role.SALES_MANAGER, manager, get(STAFF + "?page=0&size=50&sort=UPDATED&overdue=true"))
+                .andExpect(status().isOk());
+        perform(Role.SALES_MANAGER, manager, get(STAFF + "?page=0&size=50")).andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("SORT-COL-0303: the inbox and every tab of it list the conversation changed last first by default")
+    void theInboxDefaultsToTheRowChangedLastFirst() throws Exception {
+        UUID first = openAsCustomer(alice, null, "Cho em hoi don thu nhat");
+        UUID second = openAsCustomer(bob, null, "Cho em hoi don thu hai");
+        claim(sales, first);
+        reply(sales, first, "Da em nhan", null).andExpect(status().isCreated());
+        // The change that is no message: it moves the second conversation, whose last message is the older one.
+        claim(sales, second);
+
+        for (String tab : List.of("", "?mine=true", "?unassigned=false", "?sort=UPDATED&mine=true")) {
+            String url = STAFF + tab + (tab.contains("?") ? "&" : "?") + "page=0&size=50";
+            assertThat(ids(perform(Role.SALES_STAFF, sales, get(url))))
+                    .as("tab %s", tab.isEmpty() ? "all" : tab).containsSubsequence(second, first);
+        }
+        // Each row says the key the list is ordered by, and the list never rises along it.
+        JsonNode items = json.readTree(body(perform(Role.SALES_STAFF, sales, get(STAFF + "?mine=true&page=0&size=50")
+                .param("sort", "UPDATED")).andExpect(status().isOk()))).path("data").path("items");
+        for (int i = 1; i < items.size(); i++) {
+            assertThat(java.time.Instant.parse(items.get(i - 1).path("modifiedOrCreatedAt").asText()))
+                    .isAfterOrEqualTo(java.time.Instant.parse(items.get(i).path("modifiedOrCreatedAt").asText()));
+        }
+        assertThat(items.get(0).path("modifiedOrCreatedAt").isMissingNode()).isFalse();
+        // The other orders stay available and keep their own meaning: RECENT is the last message, not the last change.
+        assertThat(ids(perform(Role.SALES_STAFF, sales, get(STAFF + "?mine=true&sort=RECENT&page=0&size=50"))))
+                .containsSubsequence(first, second);
+
+        // A change to the first one - a note - puts it back on top of the default list.
+        perform(Role.SALES_STAFF, sales, post(STAFF + "/" + first + "/notes").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"text\":\"Ghi chu noi bo\"}")).andExpect(status().isCreated());
+        assertThat(ids(perform(Role.SALES_STAFF, sales, get(STAFF + "?mine=true&page=0&size=50"))))
+                .containsSubsequence(first, second);
+    }
+
+    private List<UUID> ids(org.springframework.test.web.servlet.ResultActions result) throws Exception {
+        List<UUID> ids = new java.util.ArrayList<>();
+        json.readTree(body(result.andExpect(status().isOk()))).path("data").path("items")
+                .forEach(item -> ids.add(UUID.fromString(item.path("id").asText())));
+        return ids;
     }
 
     private void name(UUID user, String fullName) {

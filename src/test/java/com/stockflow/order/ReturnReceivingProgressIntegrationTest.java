@@ -18,6 +18,7 @@ import com.stockflow.order.internal.domain.ReturnReason;
 import com.stockflow.order.internal.domain.ReturnRequest;
 import com.stockflow.order.internal.domain.ReturnResolution;
 import com.stockflow.order.internal.domain.ReturnStatus;
+import com.stockflow.order.internal.service.ReturnRequestQueries;
 import com.stockflow.order.internal.service.ReturnRequestService;
 import com.stockflow.procurement.internal.domain.GoodsReceiptStatus;
 import com.stockflow.procurement.internal.domain.ReturnCartonEligibility;
@@ -85,6 +86,7 @@ class ReturnReceivingProgressIntegrationTest {
 
     @Autowired OrderRepository orderRepository;
     @Autowired ReturnRequestService returns;
+    @Autowired ReturnRequestQueries returnQueries;
     @Autowired ReturnReceiptService returnReceipts;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
@@ -408,5 +410,69 @@ class ReturnReceivingProgressIntegrationTest {
                 .singleElement().satisfies(c -> assertThat(c.receivedEarlier()).as("came back after it").isFalse());
         assertThat(view(second.id()).expectedCartons()).filteredOn(c -> c.lpn().equals(rto.lpns().getFirst()))
                 .singleElement().satisfies(c -> assertThat(c.receivedEarlier()).isTrue());
+    }
+
+    /** Waits a moment on the clock, so that the stamp of what follows is later than every stamp before it. */
+    private static void later() {
+        Instant start = Instant.now();
+        while (!Instant.now().isAfter(start.plusMillis(5))) {
+            Thread.onSpinWait();
+        }
+    }
+
+    /** The returns of the test's customer, as the back office lists them with no sort asked for, top first. */
+    private List<UUID> listedReturns(Set<UUID> ids) {
+        return asSales(() -> returnQueries.list(null, customerId, null, null, null, 0, 50, null)).items().stream()
+                .map(ReturnRequestQueries.Item::id).filter(ids::contains).toList();
+    }
+
+    /** The receipts of the test's two returns, as the warehouse lists them with no sort asked for, top first. */
+    private List<UUID> listedReceipts(Set<UUID> ids) {
+        return asHcm(clerk, () -> returnReceipts.list(null, null, null, null, null, null, 0, 100, null)).items()
+                .stream().map(ReturnReceiptService.ReturnReceiptRow::id).filter(ids::contains).toList();
+    }
+
+    @Test
+    @DisplayName("WF-05 (owner decision SORT-COL-0303): counting cartons on a draft brings the return and its receipt to "
+            + "the top of their lists; so does taking one off, and the confirmation")
+    void receivingBringsTheReturnAndItsReceiptToTheTop() {
+        Delivered d1 = delivered();
+        Delivered d2 = delivered();
+        ReturnRequest first = approvedA(d1, 20, 20);
+        ReturnRequest second = approvedA(d2, 20, 20);
+        ReturnReceiptView draft1 = draft(first);
+        later();
+        ReturnReceiptView draft2 = draft(second);
+        Set<UUID> returnIds = Set.of(first.id(), second.id());
+        Set<UUID> receiptIds = Set.of(draft1.id(), draft2.id());
+        assertThat(listedReturns(returnIds)).as("opened last").containsExactly(second.id(), first.id());
+        assertThat(listedReceipts(receiptIds)).containsExactly(draft2.id(), draft1.id());
+
+        later();
+        scan(draft1.id(), d1.a(0), null);
+        assertThat(listedReceipts(receiptIds)).as("a carton scanned on the older receipt")
+                .containsExactly(draft1.id(), draft2.id());
+        assertThat(listedReturns(returnIds)).as("its return is where the goods are coming back")
+                .containsExactly(first.id(), second.id());
+
+        later();
+        scan(draft2.id(), d2.a(1), null);
+        assertThat(listedReceipts(receiptIds)).containsExactly(draft2.id(), draft1.id());
+        assertThat(listedReturns(returnIds)).containsExactly(second.id(), first.id());
+
+        later();
+        asHcm(clerk, () -> returnReceipts.removeCarton(draft1.id(), d1.a(0)));
+        assertThat(listedReceipts(receiptIds)).as("a carton taken off is a change").containsExactly(draft1.id(),
+                draft2.id());
+        assertThat(listedReturns(returnIds)).containsExactly(first.id(), second.id());
+
+        later();
+        scan(draft1.id(), d1.a(0), null);
+        later();
+        asHcm(clerk, () -> returnReceipts.confirm(draft2.id(), clerk, false));
+        assertThat(listedReceipts(receiptIds)).as("confirmed: closed receipt on top").containsExactly(draft2.id(),
+                draft1.id());
+        assertThat(statusOf(second)).isEqualTo(ReturnStatus.RECEIVED);
+        assertThat(listedReturns(returnIds)).as("the return received").containsExactly(second.id(), first.id());
     }
 }

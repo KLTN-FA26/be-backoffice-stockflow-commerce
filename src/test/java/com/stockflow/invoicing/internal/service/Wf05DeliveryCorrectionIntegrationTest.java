@@ -254,6 +254,7 @@ class Wf05DeliveryCorrectionIntegrationTest {
         assertThat(wrong.status()).isEqualTo(EInvoiceStatus.ISSUED);
 
         // The customer received nothing: the warehouse manager corrects the delivery to a failure.
+        Instant beforeCorrection = changedAt(wrong.id());
         correctToFailed(shipment);
 
         // GH-3: back to NOT_DUE, no due day - not overdue whenever it is asked, nothing overdue on the credit.
@@ -278,6 +279,8 @@ class Wf05DeliveryCorrectionIntegrationTest {
         assertThat(reversal.agreementFileKey()).isNull();
         assertThat(jdbc.queryForObject("SELECT reversed_at IS NOT NULL FROM invoicing.einvoice WHERE id = ?",
                 Boolean.class, wrong.id())).as("no longer the shipment's invoice").isTrue();
+        assertThat(changedAt(wrong.id())).as("the reversal is news of the invoice: its row is stamped (WF-05)")
+                .isAfter(beforeCorrection);
         assertThat(queries.get(wrong.id()).status()).as("issued stays issued").isEqualTo(EInvoiceStatus.ISSUED);
         assertThat(code(catchThrowable(() -> drafts.voidDraft(reversal.id(), reversal.version(), "not wanted",
                 accountant)))).isEqualTo(ErrorCode.EINVOICE_CORRECTION_NOT_APPLICABLE);
@@ -351,6 +354,15 @@ class Wf05DeliveryCorrectionIntegrationTest {
         return jdbc.queryForObject("SELECT tax_code FROM customer.customer WHERE id = ?", String.class, customer);
     }
 
+    /**
+     * When the list of e-invoices last counted the invoice as changed (WF-05, owner decision SORT-COL-0303: it is read as
+     * the invoice changed last first, and a column written by SQL stamps nothing by itself).
+     */
+    private Instant changedAt(UUID invoice) {
+        return jdbc.queryForObject("SELECT coalesce(last_modified_at, created_at) FROM invoicing.einvoice WHERE id = ?",
+                Timestamp.class, invoice).toInstant();
+    }
+
     private boolean markedDeliveryFailed(UUID invoice) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT delivery_failed_at IS NOT NULL FROM invoicing.einvoice WHERE id = ?", Boolean.class, invoice));
@@ -375,8 +387,15 @@ class Wf05DeliveryCorrectionIntegrationTest {
         EInvoice.Snapshot sent = issue(queries.get(originalsOf(shipment).getFirst()));
         assertThat(sent.status()).as("the provider could not be reached").isEqualTo(EInvoiceStatus.SUBMITTING);
 
+        Instant beforeMark = changedAt(sent.id());
         correctToFailed(shipment);
         Await.until("the invoice marked", ASYNC, () -> markedDeliveryFailed(sent.id()));
+        assertThat(changedAt(sent.id())).as("the mark is a change of the invoice (WF-05, SORT-COL-0303)")
+                .isAfter(beforeMark);
+        assertThat(queries.list(new com.stockflow.invoicing.internal.domain.EInvoiceQueries.Filter(null, null, orderId,
+                null, null, null, null), 0, 10).items()).as("the list is read by that stamp, whatever the filter")
+                .extracting(com.stockflow.invoicing.internal.domain.EInvoiceQueries.Listing::id).first()
+                .isEqualTo(sent.id());
         assertThat(queries.get(sent.id()).status()).as("it may exist in law: not voided")
                 .isEqualTo(EInvoiceStatus.SUBMITTING);
         java.time.Instant markedAt = queries.get(sent.id()).deliveryFailedAt();
@@ -428,9 +447,12 @@ class Wf05DeliveryCorrectionIntegrationTest {
         correctToFailed(shipment);
         Await.until("the invoice marked", ASYNC, () -> markedDeliveryFailed(sent.id()));
         assertThat(queries.get(sent.id()).deliveryFailedAt()).isNotNull();
+        Instant marked = changedAt(sent.id());
         correctToDelivered(shipment);
         Await.until("the mark taken back", ASYNC, () -> !markedDeliveryFailed(sent.id()));
         assertThat(queries.get(sent.id()).deliveryFailedAt()).isNull();
+        assertThat(changedAt(sent.id())).as("taking the mark back is a change too (WF-05, SORT-COL-0303)")
+                .isAfter(marked);
 
         assertThat(issuance.reconcile(sent.id()).status()).isEqualTo(EInvoiceStatus.ISSUED);
         assertThat(markedDeliveryFailed(sent.id())).as("the save at issue did not put the old mark back").isFalse();

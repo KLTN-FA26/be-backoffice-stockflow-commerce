@@ -402,13 +402,40 @@ public class ConversationWriter {
             staffNotices.given(c, by);
         }
         Instant now = clock.instant();
-        broadcaster.conversation(c.id(), new ChatEvent(ChatEvent.CONVERSATION_UPDATED, c.id(),
-                views.rows(List.of(c), null, null).get(0), now));
-        tellStaff(c, now);
+        tellBothSides(c, now);
         if (!Objects.equals(agentBefore, c.assignedAgentId()) || c.status().isEnded()) {
             revocations.afterCommit(c.id(), "conversation " + c.id()
                     + (c.status().isEnded() ? " ended" : " changed hands"));
         }
+    }
+
+    /**
+     * The system's SLA flagging of {@code c} (a late first answer, a late resolution): the markers and the log line are
+     * stored, the clients are told, and the row is NOT stamped as changed - nobody did anything to the conversation, so
+     * it keeps its place in the queue (owner decision CHAT-SORT-0512).
+     */
+    public void flagged(Conversation c, UUID agentBefore) {
+        conversations.saveAlerts(c);
+        conversations.append(c.pullLog());
+        changed(c, agentBefore);
+    }
+
+    /**
+     * A change of the conversation that is neither a message nor a move of its own state: one of its cards was acted
+     * on or moved with its document. Stamps the row as changed - so the queue, which lists the row changed last first,
+     * puts it up - and tells both sides and the staff queue as any change is told. The caller holds the conversation's
+     * lock. Nobody is handed anything and no subscription is judged again: the agent and the status are as they were.
+     */
+    public void touched(Conversation c) {
+        Instant now = clock.instant();
+        conversations.touch(c, now);
+        tellBothSides(c, now);
+    }
+
+    private void tellBothSides(Conversation c, Instant now) {
+        broadcaster.conversation(c.id(), new ChatEvent(ChatEvent.CONVERSATION_UPDATED, c.id(),
+                views.rows(List.of(c), null, null).get(0), now));
+        tellStaff(c, now);
     }
 
     /** The customer's portal account, told of every message on its own queue. */

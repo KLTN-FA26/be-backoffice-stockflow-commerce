@@ -18,6 +18,12 @@ public interface ReturnRequestRepository {
      */
     Optional<UUID> orderOf(UUID returnId);
 
+    /**
+     * Stamps the return as changed at {@code at} without writing its row - news that lives elsewhere (the cartons
+     * counted on a draft receipt). An id that is no return is a no-op.
+     */
+    void touch(UUID returnId, java.time.Instant at);
+
     /** By id, the RMA numbers of those of the returns that exist. */
     java.util.Map<UUID, String> rmaNumbers(java.util.Collection<UUID> returnIds);
 

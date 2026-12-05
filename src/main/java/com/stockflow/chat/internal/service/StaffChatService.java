@@ -178,8 +178,8 @@ public class StaffChatService {
     }
 
     /**
-     * The queue, of the conversations the caller may read ({@link ChatAccess#scopeOf}): the overdue first (a late
-     * first answer or resolution, BR-09), then the most recently active.
+     * The queue, of the conversations the caller may read ({@link ChatAccess#scopeOf}): the one changed last first
+     * unless the caller asks for another order ({@link InboxFilter.Sort}).
      */
     @Transactional(readOnly = true)
     public PageResponse<ChatConversationView> inbox(CurrentUser user, InboxQuery query) {

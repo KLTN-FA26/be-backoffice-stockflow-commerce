@@ -48,7 +48,7 @@ class LotTraceController {
     }
 
     @GetMapping
-    @Operation(summary = "Lots, most recently received first; by SKU, lot number, warehouse, the days they moved and "
+    @Operation(summary = "Lots, changed last first (modifiedOrCreatedAt); by SKU, lot number, warehouse, the days they moved and "
             + "the order they were held or picked for (orderId: a carton of the lot allocated to the order, or a ledger "
             + "line of the order - a pick, a put-back - inside the caller's warehouses)")
     @RequiresPermission(resource = InventoryResources.LOT_TRACES, action = Action.READ, scope = DataScope.WAREHOUSE)

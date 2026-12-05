@@ -5154,4 +5154,196 @@ class FtlDispatchIntegrationTest {
             return new PDFTextStripper().getText(document).replaceAll("\\s+", " ");
         }
     }
+
+    // ---- WF04 demo flow: each step puts the record it touched on top of the next page's list -----------------------
+
+    /** The id of the first row of a list ({@code idField} of {@code data.items[0]}). */
+    private String first(ResultActions list, String idField) throws Exception {
+        return data(list.andExpect(status().isOk())).path("items").path(0).path(idField).asText();
+    }
+
+    private String topTask() throws Exception {
+        return first(oc(get(BASE + "/tasks").param("warehouseId", HCM.toString()).param("size", "5")), "taskId");
+    }
+
+    private String topCheck(String status) throws Exception {
+        return first(packer(get(BASE + "/packing-queue").param("warehouseId", HCM.toString()).param("size", "5")
+                .param("status", status)), "taskId");
+    }
+
+    private String topShipment() throws Exception {
+        return first(dispatch(get(BASE + "/shipments").param("warehouseId", HCM.toString()).param("size", "5")),
+                "shipmentId");
+    }
+
+    private String topPlan() throws Exception {
+        return first(dispatch(get(PLANS).param("warehouseId", HCM.toString()).param("size", "5")), "loadPlanId");
+    }
+
+    private String topLoad() throws Exception {
+        return first(dispatch(get(LOADS).param("warehouseId", HCM.toString()).param("size", "5")), "loadId");
+    }
+
+    private void scanLine(UUID task, Map<String, Object> line) throws Exception {
+        packer(body(post(BASE + "/tasks/" + task + "/pick-lines/" + line.get("id") + "/confirmation"),
+                "{\"locationCode\":\"" + line.get("location_code") + "\",\"lpn\":\"" + line.get("scan") + "\"}"))
+                .andExpect(status().isOk());
+    }
+
+    private UUID openTask(OrderSummary order) throws Exception {
+        return UUID.fromString(data(oc(body(post(BASE + "/tasks"), "{\"orderId\":\"" + order.orderId()
+                + "\",\"assignedUserId\":\"" + picker + "\"}")).andExpect(status().isCreated())).path("taskId")
+                .asText());
+    }
+
+    private List<Map<String, Object>> linesOf(UUID task) {
+        return jdbc.queryForList("SELECT id, location_code, lpn AS scan FROM fulfillment.pick_line WHERE pick_id = ? "
+                + "ORDER BY sequence_no, id", task);
+    }
+
+    @Test
+    @DisplayName("WF04 demo flow (SORT-COL-0303): every step - a pick scan, a check step, a load plan, a scan on a vehicle, "
+            + "the handover - leaves the record it touched first in the list the next page opens, whichever other record "
+            + "was worked on before it; the check queue asked for ALL keeps a finished check")
+    void everyStepPutsItsRecordOnTop() throws Exception {
+        OrderSummary orderA = ftlOrder(2);
+        OrderSummary orderB = ftlOrder(2);
+
+        // 1. Picking: a new task is first; so is the one whose carton was scanned last.
+        UUID taskA = openTask(orderA);
+        UUID taskB = openTask(orderB);
+        assertThat(topTask()).as("B's task was opened last").isEqualTo(taskB.toString());
+        packer(post(BASE + "/tasks/" + taskA + "/picking-start")).andExpect(status().isOk());
+        packer(post(BASE + "/tasks/" + taskB + "/picking-start")).andExpect(status().isOk());
+        assertThat(topTask()).isEqualTo(taskB.toString());
+        List<Map<String, Object>> linesA = linesOf(taskA);
+        List<Map<String, Object>> linesB = linesOf(taskB);
+        scanLine(taskA, linesA.get(0));
+        assertThat(topTask()).as("a scan of A's carton").isEqualTo(taskA.toString());
+        scanLine(taskB, linesB.get(0));
+        assertThat(topTask()).as("a scan of B's carton").isEqualTo(taskB.toString());
+        scanLine(taskA, linesA.get(1));
+        assertThat(topTask()).as("A's last carton").isEqualTo(taskA.toString());
+        scanLine(taskB, linesB.get(1));
+        packer(post(BASE + "/tasks/" + taskA + "/picking-completion")).andExpect(status().isOk());
+        packer(post(BASE + "/tasks/" + taskB + "/picking-completion")).andExpect(status().isOk());
+
+        // 2. The check station: every step of a check brings its order's row up, the queue asked for every check.
+        assertThat(topCheck("ALL")).as("B's picking was completed last").isEqualTo(taskB.toString());
+        packer(post(BASE + "/tasks/" + taskA + "/packing-start")).andExpect(status().isOk());
+        assertThat(topCheck("ALL")).as("A's check started").isEqualTo(taskA.toString());
+        packer(post(BASE + "/tasks/" + taskB + "/packing-start")).andExpect(status().isOk());
+        assertThat(topCheck("ALL")).isEqualTo(taskB.toString());
+        packer(body(post(BASE + "/tasks/" + taskA + "/carton-checks"),
+                "{\"lpn\":\"" + CartonStationSupport.pickedLpns(jdbc, taskA).getFirst() + "\"}"))
+                .andExpect(status().isOk());
+        assertThat(topCheck("ALL")).as("a carton of A checked").isEqualTo(taskA.toString());
+        assertThat(topCheck("QUEUED")).isEqualTo(taskA.toString());
+        CartonStationSupport.startAndScanAll(this::packer, jdbc, taskB);
+        CartonStationSupport.labelAll(this::packer, jdbc, taskB);
+        assertThat(topCheck("ALL")).as("B's cartons checked and labelled").isEqualTo(taskB.toString());
+        CartonStationSupport.startAndScanAll(this::packer, jdbc, taskA);
+        CartonStationSupport.labelAll(this::packer, jdbc, taskA);
+        assertThat(topCheck("IN_PROGRESS")).isEqualTo(taskA.toString());
+        UUID shipmentB = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, taskB, null)
+                .path("shipmentId").asText());
+        assertThat(topCheck("ALL")).as("B's check completed").isEqualTo(taskB.toString());
+        assertThat(topShipment()).as("B's shipment is new").isEqualTo(shipmentB.toString());
+        UUID shipmentA = UUID.fromString(CartonStationSupport.completeOnly(this::packer, json, taskA, null)
+                .path("shipmentId").asText());
+        assertThat(topCheck("ALL")).as("A's check completed: a finished check is still on the list").isEqualTo(taskA.toString());
+        assertThat(topCheck("COMPLETED")).isEqualTo(taskA.toString());
+        assertThat(topCheck("QUEUED")).as("nobody has a check to do, so none of the two is waiting")
+                .isNotIn(taskA.toString(), taskB.toString());
+        assertThat(topShipment()).isEqualTo(shipmentA.toString());
+
+        // 3. Load plans: a new plan, a calculation, a confirmation each bring their plan up.
+        JsonNode planA = plan(List.of(shipmentA), truck5t);
+        JsonNode planB = plan(List.of(shipmentB), truck5t);
+        assertThat(topPlan()).isEqualTo(planB.path("loadPlanId").asText());
+        planA = step(planA, "/calculation", version(planA));
+        assertThat(topPlan()).as("A's plan calculated").isEqualTo(planA.path("loadPlanId").asText());
+        planB = step(planB, "/calculation", version(planB));
+        planA = step(planA, "/confirmation", version(planA));
+        assertThat(topPlan()).as("A's plan confirmed").isEqualTo(planA.path("loadPlanId").asText());
+        planB = step(planB, "/confirmation", version(planB));
+        assertThat(topPlan()).isEqualTo(planB.path("loadPlanId").asText());
+
+        // 4. Vehicles: a booking, the start of loading and each scan of a parcel bring their load up.
+        String loadA = loadOf(planA, 1);
+        String loadB = loadOf(planB, 1);
+        book(loadA, ghn, "51C-" + loadA.substring(0, 6));
+        book(loadB, ghn, "51C-" + loadB.substring(0, 6));
+        assertThat(topLoad()).as("B's vehicle booked last").isEqualTo(loadB);
+        dispatch(post(LOADS + "/" + loadA + "/loading-start")).andExpect(status().isOk());
+        assertThat(topLoad()).as("A starts loading").isEqualTo(loadA);
+        dispatch(post(LOADS + "/" + loadB + "/loading-start")).andExpect(status().isOk());
+        List<String> labelsA = labels(load(loadA));
+        List<String> labelsB = labels(load(loadB));
+        assertThat(topLoad()).isEqualTo(loadB);
+        scanOnto(loadA, labelsA.get(0)).andExpect(status().isOk());
+        assertThat(topLoad()).as("a parcel scanned onto A's vehicle").isEqualTo(loadA);
+        scanOnto(loadB, labelsB.get(0)).andExpect(status().isOk());
+        assertThat(topLoad()).as("a parcel scanned onto B's vehicle").isEqualTo(loadB);
+        scanOnto(loadA, labelsA.get(1)).andExpect(status().isOk());
+        assertThat(topLoad()).as("A's last parcel").isEqualTo(loadA);
+
+        // 5. The handover: the vehicle and its shipment, handed over, are on top.
+        handOver(loadB).andExpect(status().isOk());
+        assertThat(topShipment()).as("B's shipment handed over").isEqualTo(shipmentB.toString());
+        assertThat(topLoad()).isEqualTo(loadB);
+        handOver(loadA).andExpect(status().isOk());
+        assertThat(topShipment()).as("A's shipment handed over").isEqualTo(shipmentA.toString());
+        assertThat(topLoad()).isEqualTo(loadA);
+    }
+
+    @Test
+    @DisplayName("WF04: GET /orders/releasable-batches - none asks for the batches to release now, status=ALL adds the "
+            + "released ones (state RELEASED, releasedAt); either way the order changed last first, a release brings "
+            + "its batch to the top; an unknown status is a 400")
+    void releasableBatchesAllListsTheReleasedOnes() throws Exception {
+        OrderSummary released = ftlOrder(2);
+        // A second order, shipped from HCM and held in full, not released yet: its batch may be released now.
+        CustomerSkuRows.Issued issued = cupOf(DemoData.CUSTOMER_ID);
+        CustomerSkuRows.stock(jdbc, tx, issued.sku(), 4);
+        ConfirmedOrders.Confirmed waiting = confirmedOrders().pay(confirmedOrders().signed(DemoData.CUSTOMER_ID,
+                ConfirmedOrders.paidOnSigning(), ConfirmedOrders.Line.cartons(issued, 2, 6_000_000)));
+        confirmedOrders().ship(waiting.orderId(), HCM);
+        String route = "/api/v1/orders/releasable-batches?limit=100";
+
+        JsonNode now = data(oc(get(route)).andExpect(status().isOk()));
+        assertThat(now.path("items").findValuesAsText("orderId")).as("the batch to release now").contains(
+                waiting.orderId().toString()).doesNotContain(released.orderId().toString());
+        assertThat(now.path("items").path(0).path("orderId").asText()).isEqualTo(waiting.orderId().toString());
+        assertThat(now.path("items").path(0).path("state").asText()).isEqualTo("RELEASABLE");
+
+        JsonNode all = data(oc(get(route + "&status=ALL")).andExpect(status().isOk()));
+        List<String> orderIds = all.path("items").findValuesAsText("orderId");
+        assertThat(orderIds).contains(waiting.orderId().toString(), released.orderId().toString());
+        assertThat(orderIds.indexOf(waiting.orderId().toString())).as("the order changed last first")
+                .isLessThan(orderIds.indexOf(released.orderId().toString()));
+        JsonNode releasedRow = null;
+        for (JsonNode item : all.path("items")) {
+            if (item.path("orderId").asText().equals(released.orderId().toString())) {
+                releasedRow = item;
+            }
+        }
+        assertThat(releasedRow).isNotNull();
+        assertThat(releasedRow.path("state").asText()).isEqualTo("RELEASED");
+        assertThat(releasedRow.path("releasedAt").isNull()).isFalse();
+        assertThat(releasedRow.path("batchSeq").asInt()).isEqualTo(1);
+        assertThat(releasedRow.path("cartons").asInt()).isEqualTo(2);
+        assertThat(releasedRow.path("windowStart").isNull()).isFalse();
+        assertThat(all.path("items").path(0).path("state").asText()).isEqualTo("RELEASABLE");
+
+        // The release itself: the batch leaves the default list and tops "Tất cả" as released.
+        confirmedOrders().release(waiting.orderId(), HCM, coordinator);
+        assertThat(data(oc(get(route)).andExpect(status().isOk())).path("items").findValuesAsText("orderId"))
+                .doesNotContain(waiting.orderId().toString());
+        JsonNode top = data(oc(get(route + "&status=ALL")).andExpect(status().isOk())).path("items").path(0);
+        assertThat(top.path("orderId").asText()).isEqualTo(waiting.orderId().toString());
+        assertThat(top.path("state").asText()).isEqualTo("RELEASED");
+
+        oc(get(route + "&status=NOPE")).andExpect(status().isBadRequest());
+    }
 }
