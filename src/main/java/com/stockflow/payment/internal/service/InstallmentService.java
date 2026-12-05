@@ -5,17 +5,19 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.SortWhitelist;
+import com.stockflow.contracts.InstallmentOverdue;
 import com.stockflow.payment.api.CompanyBankAccount;
 import com.stockflow.payment.api.ContractInstallments;
-import com.stockflow.payment.api.InstallmentStanding;
 import com.stockflow.payment.api.InstallmentOrders;
+import com.stockflow.payment.api.InstallmentProgress;
+import com.stockflow.payment.api.InstallmentStanding;
+import com.stockflow.payment.api.OrderPaymentAmounts;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentBook;
 import com.stockflow.payment.internal.domain.InstallmentMilestone;
 import com.stockflow.payment.internal.domain.InstallmentStatus;
+import com.stockflow.payment.internal.repository.InstallmentReviewAmounts;
 import com.stockflow.payment.internal.repository.InstallmentSearch;
-import com.stockflow.contracts.InstallmentDue;
-import com.stockflow.contracts.InstallmentOverdue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -82,6 +84,18 @@ public class InstallmentService {
      */
     public record TransferInstructions(Installment installment, CompanyBankAccount account, BigDecimal amountDue,
                                        String reference) {
+    }
+
+    private InstallmentReviewAmounts reviewAmounts;
+
+    @Autowired
+    public void reviewAmounts(InstallmentReviewAmounts reviewAmounts) {
+        this.reviewAmounts = reviewAmounts;
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, BigDecimal> receivedUnderReview(java.util.Collection<UUID> ids) {
+        return reviewAmounts.of(ids);
     }
 
     private final InstallmentBook book;
@@ -313,9 +327,40 @@ public class InstallmentService {
      * owes is read when the card is drawn.
      */
     private void fellDue(Installment installment) {
-        events.publishEvent(new InstallmentDue(installment.id(), installment.contractId(),
-                installment.contractNumber(), installment.orderId(), installment.customerId(), installment.seq(),
-                installment.dueDate(), installment.reachedAt()));
+        if (!orders.find(installment.orderId()).map(o -> o.creditHeld()).orElse(false)) {
+            InstallmentDuePublisher.publish(events, installment);
+        }
+    }
+
+    /** The whole page shares one installment read; no order-by-order lookups reach the database. */
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, InstallmentProgress> progress(
+            java.util.Collection<UUID> orderIds) {
+        if (orderIds == null || orderIds.isEmpty()) return java.util.Map.of();
+        var grouped = ofOrders(orderIds.stream().distinct().toList());
+        java.util.Map<UUID, InstallmentProgress> result = new java.util.HashMap<>();
+        for (UUID id : orderIds) {
+            var live = grouped.getOrDefault(id, List.of()).stream()
+                    .filter(i -> i.status() != InstallmentStatus.CANCELLED).toList();
+            var next = live.stream().filter(i -> i.reachedAt() != null && i.outstanding().signum() > 0)
+                    .sorted(java.util.Comparator.comparing(Installment::dueDate,
+                            java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                            .thenComparingInt(Installment::seq)).findFirst().orElse(null);
+            result.put(id, new InstallmentProgress(
+                    (int) live.stream().filter(i -> i.status() == InstallmentStatus.PAID).count(), live.size(),
+                    next == null ? null : next.dueDate(), next == null ? null : next.outstanding()));
+        }
+        return result;
+    }
+
+    /** Credit approval releases only the notice; the installments already exist. */
+    public void announceDueAfterCreditApproval(UUID orderId) {
+        for (Installment i : book.ofOrder(orderId)) {
+            if (i.reachedAt() != null && i.outstanding().signum() > 0
+                    && i.status() != InstallmentStatus.CANCELLED) {
+                fellDue(i);
+            }
+        }
     }
 
     /**
@@ -399,18 +444,18 @@ public class InstallmentService {
      * screen says; overdue is {@link Installment#overdue} on {@link #today}, each installment for what it still owes.
      */
     @Transactional(readOnly = true)
-    public java.util.Map<UUID, com.stockflow.payment.api.OrderPaymentAmounts> amounts(
+    public java.util.Map<UUID, OrderPaymentAmounts> amounts(
             java.util.Collection<UUID> orderIds) {
         if (orderIds == null || orderIds.isEmpty()) {
             return java.util.Map.of();
         }
         LocalDate today = today();
-        java.util.Map<UUID, com.stockflow.payment.api.OrderPaymentAmounts> amounts = new java.util.HashMap<>();
+        java.util.Map<UUID, OrderPaymentAmounts> amounts = new java.util.HashMap<>();
         ofOrders(orderIds.stream().filter(java.util.Objects::nonNull).distinct().toList()).forEach((orderId, rows) -> {
             InstallmentStanding standing = standingOf(orderId, rows);
             BigDecimal overdue = rows.stream().filter(i -> i.overdue(today)).map(Installment::outstanding)
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
-            amounts.put(orderId, new com.stockflow.payment.api.OrderPaymentAmounts(orderId, standing.paid(),
+            amounts.put(orderId, new OrderPaymentAmounts(orderId, standing.paid(),
                     standing.outstanding(), overdue));
         });
         return amounts;

@@ -25,7 +25,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * WF-05 redelivery spec PR 2 (15 §4.10 step 30): {@link RedeliveryFeeService#charge} opens the revived FAILED_TRIP_FEE
- * item at the redelivery handover - the fee plus the VAT fixed at the decision, due at once, the contract's next fee
+ * item at the redelivery handover - the fee plus the VAT fixed at the decision, due with three days to pay, the contract's next fee
  * number - and refuses what the caller worked out wrong.
  */
 class RedeliveryFeeServiceTest {
@@ -50,8 +50,8 @@ class RedeliveryFeeServiceTest {
     }
 
     @Test
-    @DisplayName("the item owes fee + VAT, FAILED_TRIP_FEE, due at once from the handover, the next fee number")
-    void opensTheItemDueAtOnce() {
+    @DisplayName("the item owes fee + VAT, FAILED_TRIP_FEE, with three days to pay, the next fee number")
+    void opensTheItemWithThreeDaysToPay() {
         when(book.lockOfOrder(ORDER)).thenReturn(plan());
         when(book.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -67,6 +67,9 @@ class RedeliveryFeeServiceTest {
         assertThat(fee.seq()).isEqualTo(Installment.FIRST_FEE_SEQ);
         assertThat(fee.status()).isEqualTo(InstallmentStatus.DUE);
         assertThat(fee.reachedAt()).isEqualTo(AT);
+        assertThat(fee.dueDays()).isEqualTo(3);
+        assertThat(fee.dueDate()).isEqualTo(java.time.LocalDate.ofInstant(AT, InstallmentService.BUSINESS_ZONE)
+                .plusDays(3));
         assertThat(fee.deliveryBatchId()).isNull();
         assertThat(fee.name()).isEqualTo(java.util.ResourceBundle.getBundle("i18n.messages",
                 java.util.Locale.forLanguageTag("vi")).getString("payment.fee-item-name.FAILED_TRIP_FEE"));

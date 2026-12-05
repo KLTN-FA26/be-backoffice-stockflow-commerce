@@ -23,5 +23,11 @@ import java.util.UUID;
  */
 public record PaymentDueAtPacking(UUID eventId, UUID orderId, String orderNumber, UUID shipmentId, String shipmentCode,
                                   UUID warehouseId, UUID salesUserId, BigDecimal amountDue, String currency,
-                                  Instant completedAt) {
+                                  Instant completedAt, UUID deliveryBatchId) {
+    public PaymentDueAtPacking(UUID eventId, UUID orderId, String orderNumber, UUID shipmentId, String shipmentCode,
+                                UUID warehouseId, UUID salesUserId, BigDecimal amountDue, String currency,
+                                Instant completedAt) {
+        this(eventId, orderId, orderNumber, shipmentId, shipmentCode, warehouseId, salesUserId, amountDue, currency,
+                completedAt, null);
+    }
 }

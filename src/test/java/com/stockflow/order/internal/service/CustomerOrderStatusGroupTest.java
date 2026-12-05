@@ -1,19 +1,24 @@
 package com.stockflow.order.internal.service;
 
 import com.stockflow.common.domain.Money;
+import com.stockflow.design.api.SkuDesigns;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderShipmentStatus;
 import com.stockflow.order.api.OrderStatus;
+import com.stockflow.order.api.OrderStatusChange;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.internal.domain.CancellationRequestRepository;
 import com.stockflow.order.internal.domain.CreditChecks;
+import com.stockflow.order.internal.domain.DeliveryFailureCases;
 import com.stockflow.order.internal.domain.OrderRepository;
-import com.stockflow.order.internal.repository.DeliveredAndReturnedUnits;
+import com.stockflow.order.internal.domain.SalesContractRepository;
 import com.stockflow.order.internal.repository.DeliveredAndReturnedUnits.Units;
+import com.stockflow.order.internal.repository.DeliveredAndReturnedUnits;
 import com.stockflow.order.internal.repository.OrderSearchRepository;
 import com.stockflow.order.internal.service.CustomerOrders.DeliveryState;
 import com.stockflow.order.internal.service.CustomerOrders.StatusGroup;
 import com.stockflow.order.internal.service.CustomerOrders.TimelineEntry;
+import com.stockflow.payment.api.PaymentService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.PageImpl;
@@ -117,11 +122,11 @@ class CustomerOrderStatusGroupTest {
         OrderSummary order = summary(UUID.randomUUID(), UUID.randomUUID(), OrderStatus.PARTIALLY_FULFILLED,
                 lifecycle(null, List.of()));
         var history = List.of(
-                new com.stockflow.order.api.OrderStatusChange(OrderStatus.PICKING, OrderStatus.PARTIALLY_FULFILLED,
+                new OrderStatusChange(OrderStatus.PICKING, OrderStatus.PARTIALLY_FULFILLED,
                         null, NOW),
-                new com.stockflow.order.api.OrderStatusChange(OrderStatus.PARTIALLY_FULFILLED, OrderStatus.SHIPPED,
+                new OrderStatusChange(OrderStatus.PARTIALLY_FULFILLED, OrderStatus.SHIPPED,
                         null, NOW.plusSeconds(1)),
-                new com.stockflow.order.api.OrderStatusChange(OrderStatus.SHIPPED, OrderStatus.PARTIALLY_FULFILLED,
+                new OrderStatusChange(OrderStatus.SHIPPED, OrderStatus.PARTIALLY_FULFILLED,
                         "RETURNED", NOW.plusSeconds(2)));
 
         assertThat(CustomerOrdersService.timeline(order, history, true)).extracting(TimelineEntry::statusGroup)
@@ -218,9 +223,10 @@ class CustomerOrderStatusGroupTest {
         var service = new CustomerOrdersService(search, orders, mock(CreditChecks.class),
                 mock(CancellationRequestRepository.class), mock(OrderRepository.class), mock(ReturnAllowances.class),
                 deliveredAndReturned, Clock.fixed(NOW, ZoneOffset.UTC), mock(LineNames.class),
-                mock(com.stockflow.design.api.SkuDesigns.class), mock(ShippingAddressChanges.class),
-                mock(com.stockflow.order.internal.domain.DeliveryFailureCases.class),
-                mock(FailedDeliveryReplyDays.class));
+                mock(SkuDesigns.class), mock(ShippingAddressChanges.class),
+                mock(DeliveryFailureCases.class),
+                mock(FailedDeliveryReplyDays.class), mock(PaymentService.class),
+                mock(SalesContractRepository.class));
         UUID customer = UUID.randomUUID();
 
         record Case(OrderStatus status, Instant completedAt, Units units, StatusGroup group, DeliveryState delivery) {

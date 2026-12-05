@@ -25,6 +25,7 @@ import com.stockflow.payment.internal.domain.InstallmentMilestone;
 import com.stockflow.payment.internal.domain.InstallmentStatus;
 import com.stockflow.payment.internal.domain.PaymentReceiptStatus;
 import com.stockflow.payment.internal.service.InstallmentService;
+import com.stockflow.payment.internal.service.RefundService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -70,11 +71,11 @@ class InstallmentController {
     private final SalesReach reach;
     /** HOP-DONG-API-2 §C6 BS3: when the tied batches were delivered, asked once per answer (the order module's). */
     private final BatchDeliveries batchDeliveries;
-    private final com.stockflow.payment.internal.service.RefundService refunds;
+    private final RefundService refunds;
 
     InstallmentController(InstallmentService installments, CustomerService customers, CustomerSearch customerSearch,
                           SalesReach reach, BatchDeliveries batchDeliveries,
-                          com.stockflow.payment.internal.service.RefundService refunds) {
+                          RefundService refunds) {
         this.installments = installments;
         this.customers = customers;
         this.customerSearch = customerSearch;
@@ -146,7 +147,9 @@ class InstallmentController {
         var found = installments.installments(customerOf(user), orderId, status, null, null, null, null,
                 page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, MY_INSTALLMENTS_SORT);
         var delivered = deliveredOf(found.items());
-        return ApiResponse.ok(found.map(i -> PaymentWebMapper.toResponse(i, null, today, null, delivered)));
+        var received = installments.receivedUnderReview(found.items().stream().map(i -> i.id()).toList());
+        return ApiResponse.ok(found.map(i -> PaymentWebMapper.toResponse(i, null, today, null, delivered)
+                .withReceivedUnderReview(received.getOrDefault(i.id(), BigDecimal.ZERO))));
     }
 
     @GetMapping("/me/orders/{orderId}")
@@ -156,7 +159,8 @@ class InstallmentController {
                                                           @AuthenticatedUser CurrentUser user) {
         var order = installments.ofOrder(orderId, customerOf(user));
         return ApiResponse.ok(PaymentWebMapper.toResponse(order, installments.today(), null,
-                deliveredOf(order.installments()), null));
+                deliveredOf(order.installments()), null).withReceivedUnderReview(installments.receivedUnderReview(
+                        order.installments().stream().map(i -> i.id()).toList())));
     }
 
     @GetMapping("/me/{installmentId}")
@@ -169,7 +173,8 @@ class InstallmentController {
         List<InstallmentBook.ReceiptOfInstallment> live = detail.receipts().stream()
                 .filter(r -> r.status() == PaymentReceiptStatus.RECORDED).toList();
         return ApiResponse.ok(PaymentWebMapper.toResponse(detail.installment(), live, installments.today(), null,
-                deliveredOf(List.of(detail.installment()))));
+                deliveredOf(List.of(detail.installment()))).withReceivedUnderReview(installments.receivedUnderReview(
+                        List.of(installmentId)).getOrDefault(installmentId, BigDecimal.ZERO)));
     }
 
     @GetMapping("/me/{installmentId}/transfer-instructions")

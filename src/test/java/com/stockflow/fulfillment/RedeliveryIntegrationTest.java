@@ -2,8 +2,17 @@ package com.stockflow.fulfillment;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
+import com.stockflow.common.security.Role;
+import com.stockflow.common.storage.FileTransfers;
+import com.stockflow.common.storage.StagedUploads;
+import com.stockflow.inventory.internal.service.CartonQuarantineService;
+import com.stockflow.inventory.internal.service.PutawayService;
+import com.stockflow.order.api.DeliveredShipments;
+import com.stockflow.order.api.HoldReason;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
@@ -11,6 +20,7 @@ import com.stockflow.order.internal.domain.WindowChangeReason;
 import com.stockflow.order.internal.service.DeliveryBatchService;
 import com.stockflow.order.internal.service.OrderReleases;
 import com.stockflow.order.internal.service.SalesContracts;
+import com.stockflow.procurement.internal.service.ReturnReceiptService;
 import com.stockflow.support.Await;
 import com.stockflow.support.ChatRows;
 import com.stockflow.support.ConfirmedOrders;
@@ -18,6 +28,7 @@ import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
 import com.stockflow.support.HandoverFlow;
 import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.OutcomeEvidenceUploads;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
@@ -87,8 +98,8 @@ class RedeliveryIntegrationTest {
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
-    com.stockflow.common.storage.StagedUploads staged;
-    @Autowired com.stockflow.common.storage.FileTransfers transfers;
+    StagedUploads staged;
+    @Autowired FileTransfers transfers;
     @Autowired OrderService orders;
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
@@ -106,7 +117,7 @@ class RedeliveryIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        com.stockflow.support.OutcomeEvidenceUploads.acceptAsPdf(staged, transfers);
+        OutcomeEvidenceUploads.acceptAsPdf(staged, transfers);
         coordinator = staff("WAREHOUSE_MANAGER", HCM);
         sales = staff("SALES_STAFF");
         picker = staff("WAREHOUSE_STAFF", HCM);
@@ -655,7 +666,7 @@ class RedeliveryIntegrationTest {
         assertThat(fees.get(0)).containsEntry("id", item).containsEntry("status", "CANCELLED");
         assertThat((BigDecimal) fees.get(0).get("paid_amount")).isEqualByComparingTo("100000");
         assertThat(fees.get(1)).containsEntry("status", "DUE")
-                .containsEntry("due_date", java.sql.Date.valueOf(LocalDate.now(ConfirmedOrders.VIETNAM)));
+                .containsEntry("due_date", java.sql.Date.valueOf(LocalDate.now(ConfirmedOrders.VIETNAM).plusDays(3)));
         assertThat((BigDecimal) caseRow(caseId).get("redelivery_fee_refund_owed")).isEqualByComparingTo("100000");
         assertThat(data(as(accountant, "ACCOUNTANT", get(ORDERS + "/delivery-failures/refunds-owed"))
                 .andExpect(status().isOk())).findValuesAsText("caseId")).contains(caseId.toString());
@@ -1003,7 +1014,7 @@ class RedeliveryIntegrationTest {
         assertThat(old.path("status").asText()).isEqualTo("REDELIVERY");
         assertThat(absent(old.path("redeliveryMode"))).isTrue();
         assertThat(old.path("failedTripFee").decimalValue()).isEqualByComparingTo("850000");
-        assertThat(context.getBean(com.stockflow.order.api.DeliveredShipments.class)
+        assertThat(context.getBean(DeliveredShipments.class)
                 .orderFees(orderId, java.time.Instant.now()).map(f -> f.redeliveryFees()).orElse(List.of()))
                 .as("never invoiced").isEmpty();
         refusedBySql("UPDATE ordering.delivery_failure_case SET redelivery_mode = 'OWN_TRIP' WHERE id = ?", caseId);
@@ -1042,7 +1053,7 @@ class RedeliveryIntegrationTest {
         assertThat(row.get("redelivery_fee_cancelled_at")).isNotNull();
         assertThat(row.get("failed_trip_fee")).as("no item in force").isNull();
         assertThat((BigDecimal) row.get("redelivery_fee_refund_owed")).as("nothing was paid").isEqualByComparingTo("0");
-        assertThat(context.getBean(com.stockflow.order.api.DeliveredShipments.class)
+        assertThat(context.getBean(DeliveredShipments.class)
                 .orderFees(orderId, java.time.Instant.now()).map(f -> f.redeliveryFees()).orElse(List.of()))
                 .as("a dropped fee is never invoiced").isEmpty();
 
@@ -1053,7 +1064,7 @@ class RedeliveryIntegrationTest {
         // Round 5 R5-2/R5-3: a new item, due from this outcome - never the cancelled one with its old due date.
         List<Map<String, Object>> fees = feeItems(orderId);
         assertThat(fees).extracting(fee -> fee.get("status")).containsExactly("CANCELLED", "DUE");
-        assertThat(fees.get(1)).containsEntry("due_date", java.sql.Date.valueOf(LocalDate.now(ConfirmedOrders.VIETNAM)));
+        assertThat(fees.get(1)).containsEntry("due_date", java.sql.Date.valueOf(LocalDate.now(ConfirmedOrders.VIETNAM).plusDays(3)));
         assertThat(caseRow(caseId).get("fee_installment_id")).isEqualTo(fees.get(1).get("id"));
     }
 
@@ -1151,10 +1162,10 @@ class RedeliveryIntegrationTest {
                 redeliver("OWN_TRIP", null, "CUSTOMER_ABSENT", "0"))).andExpect(status().isOk());
         OrderSummary held = orders.findById(orderId).orElseThrow();
         assertThat(held.status()).as("the suspended hold holds it again").isEqualTo(OrderStatus.ON_HOLD);
-        assertThat(held.lifecycle().holdReason()).isEqualTo(com.stockflow.order.api.HoldReason.OTHER);
+        assertThat(held.lifecycle().holdReason()).isEqualTo(HoldReason.OTHER);
         assertThat(openHolds(orderId)).containsExactly("OTHER");
         assertThat(catchThrowable(() -> release(orderId))).as("not past the hold")
-                .isInstanceOf(com.stockflow.common.error.BusinessException.class);
+                .isInstanceOf(BusinessException.class);
 
         sales(body(post(ORDERS + "/" + orderId + "/hold/resolution"), "{\"note\":\"Checked\"}"))
                 .andExpect(status().isOk());
@@ -1311,8 +1322,8 @@ class RedeliveryIntegrationTest {
 
     private String releaseRefused(UUID orderId) {
         Throwable refused = catchThrowable(() -> release(orderId));
-        assertThat(refused).isInstanceOf(com.stockflow.common.error.BusinessException.class);
-        return ((com.stockflow.common.error.BusinessException) refused).errorCode().name();
+        assertThat(refused).isInstanceOf(BusinessException.class);
+        return ((BusinessException) refused).errorCode().name();
     }
 
     private void refusedBySql(String sql, Object... args) {
@@ -1390,7 +1401,7 @@ class RedeliveryIntegrationTest {
     /** A JSON body; an outcome that needs evidence gets one upload (decision 2026-12-04, OutcomeEvidenceUploads). */
     private static MockHttpServletRequestBuilder body(MockHttpServletRequestBuilder request, String content) {
         return request.contentType("application/json").content(content)
-                .with(com.stockflow.support.OutcomeEvidenceUploads.attached());
+                .with(OutcomeEvidenceUploads.attached());
     }
 
     private OrderSummary ftlOrder(int cartons, UUID customer) {
@@ -1514,12 +1525,12 @@ class RedeliveryIntegrationTest {
 
     /** The warehouse confirms the return receipt of every carton of {@code shipment} (back to its dispatch area). */
     private void confirmReceipt(UUID shipment) {
-        var receipts = context.getBean(com.stockflow.procurement.internal.service.ReturnReceiptService.class);
-        var clerk = new com.stockflow.common.security.CurrentUser(picker, "clerk",
-                java.util.Set.of(com.stockflow.common.security.Role.WAREHOUSE_STAFF), java.util.Set.of(),
+        var receipts = context.getBean(ReturnReceiptService.class);
+        var clerk = new CurrentUser(picker, "clerk",
+                java.util.Set.of(Role.WAREHOUSE_STAFF), java.util.Set.of(),
                 DataScope.WAREHOUSE, java.util.Set.of("HCM"), java.util.Set.of(HCM));
         WithCurrentUser.call(clerk, DataScope.WAREHOUSE, () -> {
-            var draft = receipts.create(new com.stockflow.procurement.internal.service.ReturnReceiptService.Create(
+            var draft = receipts.create(new ReturnReceiptService.Create(
                     shipment, null, "HCM-QC01", "back from the carrier"), picker);
             for (String lpn : lpnsOf(shipment)) {
                 receipts.scan(draft.id(), lpn, null, picker);
@@ -1535,8 +1546,8 @@ class RedeliveryIntegrationTest {
      * quarantine and put away (20 §4.8, 05 BR-14). The case then holds them from the bins, as before.
      */
     private void releasedFromQuarantine(UUID shipment) {
-        var quarantine = context.getBean(com.stockflow.inventory.internal.service.CartonQuarantineService.class);
-        var putaway = context.getBean(com.stockflow.inventory.internal.service.PutawayService.class);
+        var quarantine = context.getBean(CartonQuarantineService.class);
+        var putaway = context.getBean(PutawayService.class);
         WithCurrentUser.run(confirmedOrders.sales(), DataScope.ALL, () -> {
             for (String lpn : lpnsOf(shipment)) {
                 String status = jdbc.queryForObject("SELECT stock_status FROM inventory.stock_package WHERE lpn = ?",

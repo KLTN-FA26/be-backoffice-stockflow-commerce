@@ -1,6 +1,7 @@
 package com.stockflow.payment.internal.service;
 
 import com.stockflow.payment.api.AddressChangeFees;
+import com.stockflow.payment.api.InstallmentOrders;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentBook;
 import org.slf4j.Logger;
@@ -20,7 +21,7 @@ import java.util.UUID;
 /**
  * {@link AddressChangeFees}: the shipping surcharge agreed when the delivery address of a signed contract's order
  * changed is owed on a fee item of its own (HOP-DONG-API-2 §C3.1, QUYET-DINH C3) - milestone {@code ADDRESS_CHANGE_FEE},
- * no plan row, due at once, numbered after the contract's other fee items. It is paid and counted as every fee item is
+ * no plan row, due with three days to pay, numbered after the contract's other fee items. It is paid and counted as every fee item is
  * (receivables, credit exposure, the customer's ledger) and never blocks a handover ({@code dueBeforeHandover} reads
  * only the plan's rows).
  *
@@ -46,6 +47,16 @@ public class AddressChangeFeeService implements AddressChangeFees {
      */
     static final String NAME = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"))
             .getString("payment.fee-item-name.ADDRESS_CHANGE_FEE");
+
+    private InstallmentOrders dueOrders;
+    private org.springframework.context.ApplicationEventPublisher dueEvents = event -> { };
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void dueEvents(org.springframework.context.ApplicationEventPublisher events,
+                          InstallmentOrders orders) {
+        this.dueOrders = orders;
+        this.dueEvents = events;
+    }
 
     private final InstallmentBook installments;
 
@@ -82,6 +93,7 @@ public class AddressChangeFeeService implements AddressChangeFees {
         Installment fee = Installment.openAddressChangeFee(first, Installment.nextFeeSeq(ofOrder), NAME,
                 amount, command.chargedAt(), day);
         installments.save(fee);
+        InstallmentDuePublisher.publish(dueEvents, dueOrders, fee);
         log.info("Order {}: address change {} charged {} {} (surcharge {} + VAT {}) on fee item {} of contract {}",
                 first.orderNumber(), command.addressChangeId(), amount, first.currency(), surcharge, tax, fee.seq(),
                 first.contractNumber());

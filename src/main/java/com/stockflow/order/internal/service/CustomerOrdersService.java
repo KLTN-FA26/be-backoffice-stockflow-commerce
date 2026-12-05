@@ -5,23 +5,41 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.SortWhitelist;
+import com.stockflow.design.api.SkuDesign;
+import com.stockflow.design.api.SkuDesigns;
+import com.stockflow.order.api.HoldReason;
 import com.stockflow.order.api.OrderService;
+import com.stockflow.order.api.OrderShipmentStatus;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderStatusChange;
 import com.stockflow.order.api.OrderSummary;
+import com.stockflow.order.internal.domain.CancellationRequestRepository;
 import com.stockflow.order.internal.domain.CreditChecks;
+import com.stockflow.order.internal.domain.DeliveryBatch;
+import com.stockflow.order.internal.domain.DeliveryFailureCase;
+import com.stockflow.order.internal.domain.DeliveryFailureCases;
+import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
 import com.stockflow.order.internal.domain.ReturnRequest;
+import com.stockflow.order.internal.domain.SalesContractRepository;
+import com.stockflow.order.internal.domain.SalesContractStatus;
 import com.stockflow.order.internal.repository.DeliveredAndReturnedUnits;
 import com.stockflow.order.internal.repository.OrderSearchRepository;
+import com.stockflow.payment.api.InstallmentProgress;
+import com.stockflow.payment.api.PaymentService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -49,7 +67,7 @@ class CustomerOrdersService implements CustomerOrders {
      * Statuses from which the goods are released to the warehouse or beyond. Printing is done outside the system before
      * the goods are received (kltn-docs 07/11), so a released order's print lines are made.
      */
-    private static final Set<OrderStatus> PAST_PRODUCTION = java.util.EnumSet.of(OrderStatus.READY_TO_FULFILL,
+    private static final Set<OrderStatus> PAST_PRODUCTION = EnumSet.of(OrderStatus.READY_TO_FULFILL,
             OrderStatus.PICKING, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.PACKED, OrderStatus.SHIPPED,
             OrderStatus.DELIVERY_FAILED, OrderStatus.DELIVERED, OrderStatus.RETURN_REQUESTED, OrderStatus.RETURNED,
             OrderStatus.REFUNDED, OrderStatus.PARTIALLY_REFUNDED, OrderStatus.COMPLETED, OrderStatus.CLOSED);
@@ -62,27 +80,32 @@ class CustomerOrdersService implements CustomerOrders {
     private final OrderSearchRepository search;
     private final OrderService orders;
     private final CreditChecks creditChecks;
-    private final com.stockflow.order.internal.domain.CancellationRequestRepository cancellationRequests;
+    private final CancellationRequestRepository cancellationRequests;
     private final OrderRepository orderRepository;
     private final ReturnAllowances returnAllowances;
     private final DeliveredAndReturnedUnits deliveredAndReturned;
     private final Clock clock;
     private final LineNames lineNames;
-    private final com.stockflow.design.api.SkuDesigns skuDesigns;
+    private final SkuDesigns skuDesigns;
 
     /** AC: when the address last changed after signing, for the customer's note and appendix link. */
     private final ShippingAddressChanges addressChanges;
-    private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
+    private final DeliveryFailureCases deliveryFailures;
     private final FailedDeliveryReplyDays replyDays;
     private DeliveryBatchService batches;
+    private final PaymentService payments;
+    private final SalesContractRepository salesContracts;
 
     CustomerOrdersService(OrderSearchRepository search, OrderService orders, CreditChecks creditChecks,
-                          com.stockflow.order.internal.domain.CancellationRequestRepository cancellationRequests,
+                          CancellationRequestRepository cancellationRequests,
                           OrderRepository orderRepository, ReturnAllowances returnAllowances,
                           DeliveredAndReturnedUnits deliveredAndReturned, Clock clock, LineNames lineNames,
-                          com.stockflow.design.api.SkuDesigns skuDesigns, ShippingAddressChanges addressChanges,
-                          com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures,
-                          FailedDeliveryReplyDays replyDays) {
+                          SkuDesigns skuDesigns, ShippingAddressChanges addressChanges,
+                          DeliveryFailureCases deliveryFailures,
+                          FailedDeliveryReplyDays replyDays, PaymentService payments,
+                          SalesContractRepository salesContracts) {
+        this.payments = payments;
+        this.salesContracts = salesContracts;
         this.deliveryFailures = deliveryFailures;
         this.replyDays = replyDays;
         this.addressChanges = addressChanges;
@@ -124,16 +147,24 @@ class CustomerOrdersService implements CustomerOrders {
                 .filter(row -> mayBePartlyReturned(row.status(), row.lifecycle())).map(OrderSummary::orderId)
                 .toList());
         var requests = cancellationRequests.latestStatuses(ids);
+        var progress = payments.installmentProgress(ids);
+        var contracts = salesContracts.findLiveByOrderIds(ids);
         return Pages.toResponse(page, row -> {
             boolean kept = partlyReturned(row.status(), row.lifecycle(),
                     units.getOrDefault(row.orderId(), DeliveredAndReturnedUnits.Units.NONE));
+            var paid = progress.getOrDefault(row.orderId(), InstallmentProgress.EMPTY);
+            var contract = contracts.get(row.orderId());
+            String contractStatus = contract == null ? null
+                    : contract.status() == SalesContractStatus.DRAFT
+                    ? (contract.revision() > 1 ? "CHANGES_REQUESTED" : null) : contract.status().name();
             return new Card(row.orderId(), row.orderNumber(), row.status(),
                     statusGroup(row.status(), row.lifecycle(), kept), row.total().amount(),
                     row.total().currency().getCurrencyCode(), row.placedAt(),
                     lineCounts.getOrDefault(row.orderId(), 0),
                     rowDeliveryState(row.status(), row.lifecycle(), handedOver.contains(row.orderId()), kept),
                     requests.containsKey(row.orderId()) ? requests.get(row.orderId()).name() : null,
-                    firstItems.get(row.orderId()));
+                    firstItems.get(row.orderId()), contractStatus, paid.installmentsPaid(), paid.installmentsTotal(),
+                    paid.nextDueDate(), paid.nextDueAmount());
         });
     }
 
@@ -146,12 +177,12 @@ class CustomerOrdersService implements CustomerOrders {
         if (firstSkus.isEmpty()) {
             return Map.of();
         }
-        Map<String, com.stockflow.design.api.SkuDesign> designs = skuDesigns.ofSkus(firstSkus.values().stream()
+        Map<String, SkuDesign> designs = skuDesigns.ofSkus(firstSkus.values().stream()
                 .distinct().toList());
         Map<String, LineNames.Names> skuNames = lineNames.of(firstSkus.values());
-        Map<UUID, String> names = new java.util.HashMap<>();
+        Map<UUID, String> names = new HashMap<>();
         firstSkus.forEach((orderId, sku) -> {
-            com.stockflow.design.api.SkuDesign design = designs.get(sku);
+            SkuDesign design = designs.get(sku);
             names.put(orderId, design != null && design.name() != null ? design.name()
                     : QuoteService.itemName(skuNames, sku));
         });
@@ -205,23 +236,23 @@ class CustomerOrdersService implements CustomerOrders {
      * for their choice, and until when. Read only for an order that has any: most never do.
      */
     private List<DeliveryFailure> deliveryFailures(UUID orderId) {
-        List<com.stockflow.order.internal.domain.DeliveryFailureCase> ofOrder = deliveryFailures.ofOrder(orderId);
+        List<DeliveryFailureCase> ofOrder = deliveryFailures.ofOrder(orderId);
         if (ofOrder.isEmpty()) {
             return List.of();
         }
-        com.stockflow.order.internal.domain.Order order = orderRepository
-                .findById(new com.stockflow.order.internal.domain.OrderId(orderId)).orElse(null);
+        Order order = orderRepository
+                .findById(new OrderId(orderId)).orElse(null);
         FailedDeliveryReplyDays.ReplyDays days = replyDays.of(orderId);
         return ofOrder.stream().map(failure -> {
             // As the back office reads it (DeliveryFailureService): the goods on their way back, or owed again.
-            boolean awaiting = failure.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
+            boolean awaiting = failure.status() == DeliveryFailureCase.Status.OPEN
                     && order != null && (order.owesUnitsOf(failure.shipmentId()) || order.shipments().stream()
                             .anyMatch(s -> s.id().equals(failure.shipmentId()) && s.awaitingReturnReceipt()));
             // Review A5: the customer did not cancel a return the system recorded and settled as the carrier's
             // (closure RECORDED_ON_RETURN, or a stray record of goods owed to nobody) - it reads RETURNED.
-            boolean recordedOnly = failure.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
+            boolean recordedOnly = failure.status() == DeliveryFailureCase.Status.OPEN
                     && !awaiting || failure.status()
-                    == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.CANCELLED
+                    == DeliveryFailureCase.Status.CANCELLED
                     && DeliveryFailureService.systemClosureNote().equals(failure.decisionNote());
             String state = recordedOnly ? "RETURNED" : switch (failure.status()) {
                 case OPEN -> "AWAITING_DECISION";
@@ -237,7 +268,7 @@ class CustomerOrdersService implements CustomerOrders {
             boolean owed = terms != null && failure.redeliveryFeeCharged();
             Integer seq = terms == null || terms.travelsWithBatchId() == null || order == null || batches == null
                     ? null : batches.batch(order, terms.travelsWithBatchId())
-                    .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null);
+                    .map(DeliveryBatch::seq).orElse(null);
             return new DeliveryFailure(failure.shipmentId(), state,
                     awaiting && failure.replyPeriodFrom() != null ? days.dueAt(failure.replyPeriodFrom()) : null,
                     terms == null ? null : terms.mode().name(), seq,
@@ -250,7 +281,7 @@ class CustomerOrdersService implements CustomerOrders {
      * Redelivery spec PR 2: which batch a redelivery rides with, for the customer's page. By setter, so the constructor
      * every module test builds stays as it was; absent, the seq is simply not shown.
      */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     void batches(DeliveryBatchService batches) {
         this.batches = batches;
     }
@@ -352,16 +383,16 @@ class CustomerOrdersService implements CustomerOrders {
             return List.of();
         }
         if (lifecycle.shipments().isEmpty()) {
-            com.stockflow.order.api.OrderShipmentStatus whole = wholeOrderShipmentStatus(summary.status());
+            OrderShipmentStatus whole = wholeOrderShipmentStatus(summary.status());
             return whole == null || lifecycle.shippedAt() == null ? List.of()
                     : List.of(new Shipment(null, null, whole, 0, lifecycle.shippedAt(),
-                    whole == com.stockflow.order.api.OrderShipmentStatus.HANDED_OVER ? null
-                            : whole == com.stockflow.order.api.OrderShipmentStatus.DELIVERED ? lifecycle.deliveredAt()
+                    whole == OrderShipmentStatus.HANDED_OVER ? null
+                            : whole == OrderShipmentStatus.DELIVERED ? lifecycle.deliveredAt()
                             : null,
                     lifecycle.deliveryFailureReason(), lines(claimable.of(null))));
         }
         return lifecycle.shipments().stream()
-                .sorted(java.util.Comparator.comparing(OrderSummary.Shipment::handedOverAt))
+                .sorted(Comparator.comparing(OrderSummary.Shipment::handedOverAt))
                 .map(s -> {
                     var carriage = s.carriage();
                     return new Shipment(s.shipmentId(), carriage == null ? null : carriage.shipmentCode(), s.status(),
@@ -388,18 +419,10 @@ class CustomerOrdersService implements CustomerOrders {
      * ({@code SalesContractService.portalContract}). A first draft is Sales' work and stays out of sight.
      */
     private boolean contractReopened(UUID orderId) {
-        return salesContracts != null && salesContracts.findLiveByOrderId(orderId)
-                .filter(c -> c.status() == com.stockflow.order.internal.domain.SalesContractStatus.DRAFT
+        return salesContracts.findLiveByOrderId(orderId)
+                .filter(c -> c.status() == SalesContractStatus.DRAFT
                         && c.revision() > 1)
                 .isPresent();
-    }
-
-    private com.stockflow.order.internal.domain.SalesContractRepository salesContracts;
-
-    /** The orders' contracts, for the reopened drafts the customer keeps seeing (C1); by setter, as {@link #batches}. */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    void salesContracts(com.stockflow.order.internal.domain.SalesContractRepository contracts) {
-        this.salesContracts = contracts;
     }
 
     private AllowedActions allowedActions(OrderSummary summary) {
@@ -467,12 +490,12 @@ class CustomerOrdersService implements CustomerOrders {
     }
 
     /** Where an order that left as a whole stands, read as one shipment; null before it left or once cancelled. */
-    private static com.stockflow.order.api.OrderShipmentStatus wholeOrderShipmentStatus(OrderStatus status) {
+    private static OrderShipmentStatus wholeOrderShipmentStatus(OrderStatus status) {
         return switch (status) {
-            case SHIPPED -> com.stockflow.order.api.OrderShipmentStatus.HANDED_OVER;
-            case DELIVERY_FAILED -> com.stockflow.order.api.OrderShipmentStatus.DELIVERY_FAILED;
-            case DELIVERED, RETURN_REQUESTED, COMPLETED, CLOSED -> com.stockflow.order.api.OrderShipmentStatus.DELIVERED;
-            case RETURNED, REFUNDED, PARTIALLY_REFUNDED -> com.stockflow.order.api.OrderShipmentStatus.RETURNED;
+            case SHIPPED -> OrderShipmentStatus.HANDED_OVER;
+            case DELIVERY_FAILED -> OrderShipmentStatus.DELIVERY_FAILED;
+            case DELIVERED, RETURN_REQUESTED, COMPLETED, CLOSED -> OrderShipmentStatus.DELIVERED;
+            case RETURNED, REFUNDED, PARTIALLY_REFUNDED -> OrderShipmentStatus.RETURNED;
             default -> null;
         };
     }
@@ -518,11 +541,11 @@ class CustomerOrdersService implements CustomerOrders {
     static DeliveryState deliveryState(OrderStatus status, OrderSummary.Lifecycle lifecycle, boolean partlyReturned) {
         List<OrderSummary.Shipment> shipments = lifecycle == null ? List.of() : lifecycle.shipments();
         boolean anyDelivered = shipments.stream()
-                .anyMatch(s -> s.status() == com.stockflow.order.api.OrderShipmentStatus.DELIVERED);
+                .anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED);
         boolean anyInTransit = shipments.stream()
-                .anyMatch(s -> s.status() == com.stockflow.order.api.OrderShipmentStatus.HANDED_OVER);
+                .anyMatch(s -> s.status() == OrderShipmentStatus.HANDED_OVER);
         boolean anyFailed = shipments.stream()
-                .anyMatch(s -> s.status() == com.stockflow.order.api.OrderShipmentStatus.DELIVERY_FAILED);
+                .anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERY_FAILED);
         return switch (status) {
             case SHIPPED -> anyDelivered ? DeliveryState.PARTIALLY_DELIVERED : DeliveryState.IN_TRANSIT;
             case DELIVERY_FAILED -> anyDelivered ? DeliveryState.PARTIALLY_DELIVERED : DeliveryState.DELIVERY_FAILED;
@@ -570,12 +593,12 @@ class CustomerOrdersService implements CustomerOrders {
      * The same, knowing the hold's reason: an order held for goods of a failed delivery waits for the customer's own
      * choice (redelivery spec §5.5), so it says so - the one hold the customer is the next to act on.
      */
-    static String holdReasonPublic(OrderStatus status, com.stockflow.order.api.HoldReason reason,
+    static String holdReasonPublic(OrderStatus status, HoldReason reason,
                                    Optional<CreditChecks.Check> latestCheck) {
         if (status != OrderStatus.ON_HOLD) {
             return null;
         }
-        if (reason == com.stockflow.order.api.HoldReason.DELIVERY_FAILED) {
+        if (reason == HoldReason.DELIVERY_FAILED) {
             return AWAITING_DELIVERY_DECISION;
         }
         boolean awaitingCredit = latestCheck
@@ -626,7 +649,7 @@ class CustomerOrdersService implements CustomerOrders {
     /** Before tax, the VAT and the fee lines; an order placed without VAT is all before tax, with no fee lines. */
     private static CustomerOrders.Charges charges(OrderSummary summary) {
         if (summary.charges() == null) {
-            return new CustomerOrders.Charges(summary.total().amount(), java.math.BigDecimal.ZERO, List.of());
+            return new CustomerOrders.Charges(summary.total().amount(), BigDecimal.ZERO, List.of());
         }
         OrderSummary.Charges charges = summary.charges();
         return new CustomerOrders.Charges(charges.netTotal().amount(), charges.taxTotal().amount(),

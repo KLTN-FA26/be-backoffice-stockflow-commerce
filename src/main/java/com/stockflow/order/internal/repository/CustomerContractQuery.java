@@ -56,7 +56,7 @@ public class CustomerContractQuery {
                 (rs, n) -> new CustomerContractRow(rs.getObject("id", UUID.class), rs.getString("contract_number"),
                         rs.getString("portal_status"), rs.getObject("order_id", UUID.class),
                         rs.getString("order_number"), instant(rs.getTimestamp("sent_at")),
-                        instant(rs.getTimestamp("signed_at")), rs.getBigDecimal("total_amount")));
+                        instant(rs.getTimestamp("signed_at")), rs.getBigDecimal("total_amount"), 0, 0, null, null));
         return PageResponse.of(rows, page.getPageNumber(), page.getPageSize(), total == null ? 0 : total);
     }
 

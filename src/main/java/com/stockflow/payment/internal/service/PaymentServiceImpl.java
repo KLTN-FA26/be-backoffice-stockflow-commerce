@@ -1,7 +1,19 @@
 package com.stockflow.payment.internal.service;
 
+import com.stockflow.payment.api.CompanyBankAccount;
+import com.stockflow.payment.api.ContractInstallments;
 import com.stockflow.payment.api.CreditPosition;
+import com.stockflow.payment.api.InstallmentProgress;
+import com.stockflow.payment.api.InstallmentStanding;
+import com.stockflow.payment.api.OrderPaymentAmounts;
+import com.stockflow.payment.api.OrderSettlementResult;
 import com.stockflow.payment.api.PaymentService;
+import com.stockflow.payment.api.RefundProgress;
+import com.stockflow.payment.api.SettleCancellationCommand;
+import com.stockflow.payment.api.SettleRemainderClosureCommand;
+import com.stockflow.payment.api.SettleReturnCommand;
+import com.stockflow.payment.api.SettleShipmentReturnCommand;
+import com.stockflow.payment.internal.domain.InstallmentBook;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,12 +28,12 @@ import java.util.UUID;
 class PaymentServiceImpl implements PaymentService {
 
     private final CompanyBankProperties bank;
-    private final com.stockflow.payment.internal.domain.InstallmentBook installmentBook;
+    private final InstallmentBook installmentBook;
     private final InstallmentService installments;
     private final OrderSettlementService settlements;
 
     PaymentServiceImpl(CompanyBankProperties bank,
-                       com.stockflow.payment.internal.domain.InstallmentBook installmentBook,
+                       InstallmentBook installmentBook,
                        InstallmentService installments, OrderSettlementService settlements) {
         this.bank = bank;
         this.installmentBook = installmentBook;
@@ -54,7 +66,7 @@ class PaymentServiceImpl implements PaymentService {
         var owing = installmentBook.owing(ids, installments.today());
         java.util.Map<UUID, CreditPosition> positions = new java.util.HashMap<>();
         for (UUID id : ids) {
-            var owed = owing.getOrDefault(id, com.stockflow.payment.internal.domain.InstallmentBook.Owing.NOTHING);
+            var owed = owing.getOrDefault(id, InstallmentBook.Owing.NOTHING);
             var overdue = owed.overdue();
             positions.put(id, new CreditPosition(owed.afterDeliveryUnpaid(), overdue.amount().signum() > 0,
                     overdue.amount(), overdue.oldestDueDate()));
@@ -63,26 +75,38 @@ class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
-    public void openInstallments(com.stockflow.payment.api.ContractInstallments contract) {
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, InstallmentProgress> installmentProgress(
+            java.util.Collection<UUID> orderIds) {
+        return installments.progress(orderIds);
+    }
+
+    @Override
+    public void announceDueAfterCreditApproval(UUID orderId) {
+        installments.announceDueAfterCreditApproval(orderId);
+    }
+
+    @Override
+    public void openInstallments(ContractInstallments contract) {
         installments.open(contract);
     }
 
     @Override
     @Transactional(readOnly = true)
-    public com.stockflow.payment.api.InstallmentStanding installmentStanding(UUID orderId) {
+    public InstallmentStanding installmentStanding(UUID orderId) {
         return installments.standing(orderId);
     }
 
     @Override
     @Transactional(readOnly = true)
-    public java.util.Map<UUID, com.stockflow.payment.api.InstallmentStanding> installmentStandings(
+    public java.util.Map<UUID, InstallmentStanding> installmentStandings(
             java.util.Collection<UUID> orderIds) {
         return installments.standings(orderIds);
     }
 
     @Override
     @Transactional(readOnly = true)
-    public java.util.Map<UUID, com.stockflow.payment.api.OrderPaymentAmounts> paymentAmounts(
+    public java.util.Map<UUID, OrderPaymentAmounts> paymentAmounts(
             java.util.Collection<UUID> orderIds) {
         return installments.amounts(orderIds);
     }
@@ -94,20 +118,20 @@ class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
-    public java.util.Optional<com.stockflow.payment.api.OrderSettlementResult> settleCancellation(
-            com.stockflow.payment.api.SettleCancellationCommand command) {
+    public java.util.Optional<OrderSettlementResult> settleCancellation(
+            SettleCancellationCommand command) {
         return settlements.settleCancellation(command);
     }
 
     @Override
-    public java.util.Optional<com.stockflow.payment.api.OrderSettlementResult> settleRemainderClosure(
-            com.stockflow.payment.api.SettleRemainderClosureCommand command) {
+    public java.util.Optional<OrderSettlementResult> settleRemainderClosure(
+            SettleRemainderClosureCommand command) {
         return settlements.settleRemainderClosure(command);
     }
 
     @Override
-    public java.util.Optional<com.stockflow.payment.api.OrderSettlementResult> settleReturn(
-            com.stockflow.payment.api.SettleReturnCommand command) {
+    public java.util.Optional<OrderSettlementResult> settleReturn(
+            SettleReturnCommand command) {
         return settlements.settleReturn(command);
     }
 
@@ -118,14 +142,14 @@ class PaymentServiceImpl implements PaymentService {
      */
     @Override
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
-    public java.util.Optional<com.stockflow.payment.api.OrderSettlementResult> settleShipmentReturn(
-            com.stockflow.payment.api.SettleShipmentReturnCommand command) {
+    public java.util.Optional<OrderSettlementResult> settleShipmentReturn(
+            SettleShipmentReturnCommand command) {
         return settlements.settleShipmentReturn(command);
     }
 
     @Override
     @Transactional(readOnly = true)
-    public com.stockflow.payment.api.RefundProgress refundProgress(UUID orderId) {
+    public RefundProgress refundProgress(UUID orderId) {
         return settlements.refundProgress(orderId);
     }
 
@@ -137,9 +161,9 @@ class PaymentServiceImpl implements PaymentService {
 
     @Override
     @Transactional(readOnly = true)
-    public java.util.Optional<com.stockflow.payment.api.CompanyBankAccount> companyBankAccount() {
+    public java.util.Optional<CompanyBankAccount> companyBankAccount() {
         return bank.configured()
-                ? java.util.Optional.of(new com.stockflow.payment.api.CompanyBankAccount(bank.bankName().strip(),
+                ? java.util.Optional.of(new CompanyBankAccount(bank.bankName().strip(),
                         bank.accountNumber().strip(), bank.accountName().strip(), bank.bin()))
                 : java.util.Optional.empty();
     }

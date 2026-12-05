@@ -1,5 +1,7 @@
 package com.stockflow.payment.internal.service;
 
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.payment.api.AddressChangeFees;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentBook;
@@ -26,7 +28,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * HOP-DONG-API-2 §C3.1, §B1.4: {@link AddressChangeFeeService#charge} opens the surcharge's fee item - surcharge plus its
- * VAT, due at once from the change, the contract's next fee number - and refuses what the caller worked out wrong.
+ * VAT, due in three days from the change, the contract's next fee number - and refuses what the caller worked out wrong.
  */
 class AddressChangeFeeServiceTest {
 
@@ -57,7 +59,7 @@ class AddressChangeFeeServiceTest {
     }
 
     @Test
-    @DisplayName("the item owes surcharge + VAT, is due at once on the business day of the change, fee number 21")
+    @DisplayName("the item owes surcharge + VAT, is due in three days on the business day of the change, fee number 21")
     void opensTheItemDueAtOnce() {
         when(book.lockOfOrder(ORDER)).thenReturn(plan());
         when(book.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
@@ -77,10 +79,10 @@ class AddressChangeFeeServiceTest {
                         .getString("payment.fee-item-name.ADDRESS_CHANGE_FEE"))
                 .isNotEqualTo("Address change fee");
         assertThat(fee.status()).isEqualTo(InstallmentStatus.DUE);
-        assertThat(fee.dueDays()).isZero();
+        assertThat(fee.dueDays()).isEqualTo(3);
         assertThat(fee.reachedAt()).isEqualTo(AT);
         assertThat(fee.dueDate()).as("the business day (Asia/Ho_Chi_Minh) of 18:30 UTC")
-                .isEqualTo(LocalDate.of(2026, 12, 2));
+                .isEqualTo(LocalDate.of(2026, 12, 5));
         assertThat(fee.contractId()).isEqualTo(CONTRACT);
     }
 
@@ -133,10 +135,10 @@ class AddressChangeFeeServiceTest {
         }
         when(book.lockOfOrder(ORDER)).thenReturn(ofOrder);
         assertThatThrownBy(() -> service.charge(command("100", "10")))
-                .isInstanceOf(com.stockflow.common.error.BusinessException.class)
+                .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("no room for another fee item")
-                .extracting(e -> ((com.stockflow.common.error.BusinessException) e).errorCode())
+                .extracting(e -> ((BusinessException) e).errorCode())
                 .as("round 6 m6-2: a 409, never a 500")
-                .isEqualTo(com.stockflow.common.error.ErrorCode.CONTRACT_FEE_ITEMS_EXHAUSTED);
+                .isEqualTo(ErrorCode.CONTRACT_FEE_ITEMS_EXHAUSTED);
     }
 }

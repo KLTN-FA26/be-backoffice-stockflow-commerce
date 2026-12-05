@@ -1,5 +1,6 @@
 package com.stockflow.payment.internal.service;
 
+import com.stockflow.payment.api.InstallmentOrders;
 import com.stockflow.payment.api.RedeliveryFees;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentBook;
@@ -19,8 +20,8 @@ import java.util.UUID;
 
 /**
  * {@link RedeliveryFees}: the redelivery fee of a delivery failure case is owed on a fee item of its own (WF-05
- * redelivery spec PR 2; kltn-docs 15 §4.10 step 30, BR-25) - milestone {@code FAILED_TRIP_FEE}, no plan row, due at
- * once from the outcome of the trip delivering again, numbered after the contract's other fee items. It is paid and
+ * redelivery spec PR 2; kltn-docs 15 §4.10 step 30, BR-25) - milestone {@code FAILED_TRIP_FEE}, no plan row, due with three days to pay
+ * from the outcome of the trip delivering again, numbered after the contract's other fee items. It is paid and
  * counted as every fee item is (receivables, credit exposure, the customer's ledger) and never blocks a handover
  * ({@code dueBeforeHandover} reads only the plan's rows).
  *
@@ -43,6 +44,16 @@ public class RedeliveryFeeService implements RedeliveryFees {
     /** The name the installment lists print, in the business's language, read from the Vietnamese bundle. */
     static final String NAME = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"))
             .getString("payment.fee-item-name.FAILED_TRIP_FEE");
+
+    private InstallmentOrders dueOrders;
+    private org.springframework.context.ApplicationEventPublisher dueEvents = event -> { };
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void dueEvents(org.springframework.context.ApplicationEventPublisher events,
+                          InstallmentOrders orders) {
+        this.dueOrders = orders;
+        this.dueEvents = events;
+    }
 
     private final InstallmentBook installments;
 
@@ -80,6 +91,7 @@ public class RedeliveryFeeService implements RedeliveryFees {
         Installment fee = Installment.openFailedTripFee(first, Installment.nextFeeSeq(ofOrder), NAME, amount,
                 command.chargedAt(), day);
         installments.save(fee);
+        InstallmentDuePublisher.publish(dueEvents, dueOrders, fee);
         log.info("Order {}: delivery failure case {} charged {} {} (fee {} + VAT {}) on fee item {} of contract {}",
                 first.orderNumber(), command.caseId(), amount, first.currency(), net, tax, fee.seq(),
                 first.contractNumber());

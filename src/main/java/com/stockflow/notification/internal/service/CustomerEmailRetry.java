@@ -1,10 +1,11 @@
 package com.stockflow.notification.internal.service;
 
-import com.stockflow.common.events.PendingPublicationReader;
 import com.stockflow.common.events.PendingPublicationReader.PendingPublication;
+import com.stockflow.common.events.PendingPublicationReader;
 import com.stockflow.contracts.EInvoiceErrorNoticeRecorded;
 import com.stockflow.contracts.EInvoiceIssued;
 import com.stockflow.contracts.EInvoiceMailRequested;
+import com.stockflow.contracts.InstallmentReminderDue;
 import com.stockflow.contracts.OrderCancelled;
 import com.stockflow.contracts.OrderDelivered;
 import com.stockflow.contracts.OrderPlaced;
@@ -20,9 +21,7 @@ import com.stockflow.contracts.SalesContractStatusChanged;
 import com.stockflow.contracts.SampleRoundChanged;
 import com.stockflow.contracts.SampleRoundReminderDue;
 import com.stockflow.contracts.ShipmentStatusChanged;
-
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.modulith.events.core.EventSerializer;
@@ -94,7 +93,7 @@ class CustomerEmailRetry {
         this.clock = clock;
         Class<?> order = OrderNotificationListener.class;
         Class<?> rma = ReturnNotificationListener.class;
-        this.routes = List.of(
+        this.routes = new ArrayList<>(List.of(
                 route(order, OrderPlaced.class, composer::orderPlaced, orders::on),
                 route(order, ShipmentStatusChanged.class, composer::shipmentChanged, orders::on),
                 route(order, OrderDelivered.class, composer::orderDelivered, orders::on),
@@ -125,7 +124,13 @@ class CustomerEmailRetry {
                 route(SalesDocumentNotificationListener.class, QuoteStatusChanged.class, documentComposer::quoteSent,
                         documents::on),
                 route(SalesDocumentNotificationListener.class, SalesContractStatusChanged.class,
-                        documentComposer::contractSent, documents::on));
+                        documentComposer::contractSent, documents::on)));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void installmentReminders(InstallmentReminderNotificationListener reminders) {
+        routes.add(route(InstallmentReminderNotificationListener.class,
+                InstallmentReminderDue.class, reminders::message, reminders::on));
     }
 
     /**

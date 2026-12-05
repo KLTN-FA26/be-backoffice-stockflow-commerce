@@ -1,11 +1,13 @@
 package com.stockflow.order.internal.controller;
 
+import com.stockflow.design.api.SkuDesign;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.internal.controller.dto.CustomerOrderCardResponse;
 import com.stockflow.order.internal.controller.dto.CustomerOrderDetailResponse;
 import com.stockflow.order.internal.controller.dto.OrderResponse;
 import com.stockflow.order.internal.service.CustomerOrders;
 import com.stockflow.order.internal.service.OrderSources;
+import com.stockflow.order.internal.service.OrderSupplementViews;
 
 /** Maps what {@link CustomerOrders} returns to the customer-facing DTOs. */
 final class CustomerOrderWebMapper {
@@ -15,7 +17,9 @@ final class CustomerOrderWebMapper {
     static CustomerOrderCardResponse toResponse(CustomerOrders.Card card) {
         return new CustomerOrderCardResponse(card.orderId(), card.orderNumber(), card.status().name(),
                 card.statusGroup().name(), card.total(), card.currency(), card.placedAt(), card.lineCount(),
-                card.deliveryState().name(), card.cancellationRequestStatus(), card.firstItemName());
+                card.deliveryState().name(), card.cancellationRequestStatus(), card.firstItemName(),
+                card.contractStatus(), card.installmentsPaid(), card.installmentsTotal(), card.nextDueDate(),
+                card.nextDueAmount());
     }
 
     static CustomerOrderDetailResponse toResponse(CustomerOrders.Detail detail) {
@@ -29,8 +33,8 @@ final class CustomerOrderWebMapper {
 
     /** With the order's supplements (flow audit 2026-12-03 §6.4-§6.5). */
     static CustomerOrderDetailResponse toResponse(CustomerOrders.Detail detail, OrderSources.Extras extras,
-            java.util.List<com.stockflow.order.internal.service.OrderSupplementViews.Amendment> amendments,
-            com.stockflow.order.internal.service.OrderSupplementViews.OpenSupplement openSupplement) {
+            java.util.List<OrderSupplementViews.Amendment> amendments,
+            OrderSupplementViews.OpenSupplement openSupplement) {
         // A shipment line names its order line, which carries the SKU's names: no second lookup.
         java.util.Map<java.util.UUID, CustomerOrders.Line> byLine = new java.util.HashMap<>();
         detail.lines().forEach(line -> byLine.put(line.lineId(), line));
@@ -73,7 +77,7 @@ final class CustomerOrderWebMapper {
     }
 
     private static CustomerOrderDetailResponse.Line toResponse(CustomerOrders.Line line,
-                                                               com.stockflow.design.api.SkuDesign design) {
+                                                               SkuDesign design) {
         return new CustomerOrderDetailResponse.Line(line.lineId(), line.sku(), line.quantity(), line.unitPrice(),
                 line.lineTotal(), line.designSnapshotId(),
                 new CustomerOrderDetailResponse.Production(line.production().state().name(),

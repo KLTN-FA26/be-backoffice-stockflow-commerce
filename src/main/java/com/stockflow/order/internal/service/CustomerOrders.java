@@ -2,6 +2,8 @@ package com.stockflow.order.internal.service;
 
 import com.stockflow.common.api.PageResponse;
 import com.stockflow.order.api.CancellationReasonCode;
+import com.stockflow.order.api.DeliveryFailureReason;
+import com.stockflow.order.api.OrderShipmentStatus;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
 
@@ -106,7 +108,15 @@ public interface CustomerOrders {
      */
     record Card(UUID orderId, String orderNumber, OrderStatus status, StatusGroup statusGroup, BigDecimal total,
                 String currency, Instant placedAt, int lineCount, DeliveryState deliveryState,
-                String cancellationRequestStatus, String firstItemName) {
+                String cancellationRequestStatus, String firstItemName, String contractStatus,
+                int installmentsPaid, int installmentsTotal, LocalDate nextDueDate, BigDecimal nextDueAmount) {
+
+        public Card(UUID orderId, String orderNumber, OrderStatus status, StatusGroup statusGroup, BigDecimal total,
+                    String currency, Instant placedAt, int lineCount, DeliveryState deliveryState,
+                    String cancellationRequestStatus, String firstItemName) {
+            this(orderId, orderNumber, status, statusGroup, total, currency, placedAt, lineCount, deliveryState,
+                    cancellationRequestStatus, firstItemName, null, 0, 0, null, null);
+        }
 
         public Card(UUID orderId, String orderNumber, OrderStatus status, StatusGroup statusGroup, BigDecimal total,
                     String currency, Instant placedAt, int lineCount, DeliveryState deliveryState,
@@ -186,10 +196,10 @@ public interface CustomerOrders {
      * @param failureReason set once a delivery failed (kept after a retry delivered it, as the history does)
      * @param lines         what the shipment carried, line by line, and what of it a return may still claim
      */
-    record Shipment(UUID shipmentId, String shipmentCode, com.stockflow.order.api.OrderShipmentStatus status,
+    record Shipment(UUID shipmentId, String shipmentCode, OrderShipmentStatus status,
                     int packageCount,
                     Instant handedOverAt, Instant outcomeAt,
-                    com.stockflow.order.api.DeliveryFailureReason failureReason, List<ShipmentLine> lines) {
+                    DeliveryFailureReason failureReason, List<ShipmentLine> lines) {
 
         public Shipment {
             lines = lines == null ? List.of() : List.copyOf(lines);

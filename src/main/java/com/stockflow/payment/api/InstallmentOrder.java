@@ -15,6 +15,11 @@ public record InstallmentOrder(
         UUID customerId,
         String status,
         String currency,
-        boolean holdable
+        boolean holdable,
+        boolean creditHeld
 ) {
+    public InstallmentOrder(UUID orderId, String orderNumber, UUID customerId, String status, String currency,
+                            boolean holdable) {
+        this(orderId, orderNumber, customerId, status, currency, holdable, false);
+    }
 }

@@ -27,7 +27,7 @@ public interface RedeliveryFees {
     java.math.BigDecimal cancel(UUID orderId, UUID feeInstallmentId, java.time.Instant at);
 
     /**
-     * Opens a FAILED_TRIP_FEE item of the order's contract, due at once, for {@code net + taxAmount}; returns its id.
+     * Opens a FAILED_TRIP_FEE item of the order's contract, due with three days to pay, for {@code net + taxAmount}; returns its id.
      * The case must name the item and that amount in the same transaction
      * ({@code payment.check_delivery_failure_fee_item}, checked at commit). Round 5 R5-2/R5-3 (owner): a fee charged
      * again after it was dropped is always a new item - a cancelled one never comes back, and what was paid on it is

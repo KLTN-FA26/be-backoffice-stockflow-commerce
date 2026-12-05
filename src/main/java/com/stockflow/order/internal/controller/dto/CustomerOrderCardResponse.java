@@ -51,6 +51,14 @@ public record CustomerOrderCardResponse(
         @Schema(example = "Ly giay in logo", description = "What the order's first line is: the name of the design its "
                 + "SKU was made to, else its product and variant - \"product (variant)\" - else the SKU code, as a quote "
                 + "row's firstItemName; null for an order with no line")
-        String firstItemName
+        String firstItemName,
+        @Schema(description = "Portal contract status, including CHANGES_REQUESTED for a revised draft; null before sending")
+        String contractStatus,
+        int installmentsPaid,
+        @Schema(description = "Live installments, including fee items; cancelled installments are excluded")
+        int installmentsTotal,
+        @Schema(description = "Earliest reached installment still owing; null before delivery or when none is due")
+        java.time.LocalDate nextDueDate,
+        BigDecimal nextDueAmount
 ) {
 }

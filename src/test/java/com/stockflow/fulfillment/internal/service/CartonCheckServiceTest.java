@@ -283,7 +283,7 @@ class CartonCheckServiceTest {
                     any(), org.mockito.ArgumentMatchers.eq(done.shipmentId()), any(),
                     org.mockito.ArgumentMatchers.eq(WAREHOUSE),
                     org.mockito.ArgumentMatchers.argThat(a -> a.compareTo(new BigDecimal("150000")) == 0),
-                    org.mockito.ArgumentMatchers.eq("VND"), any());
+                    org.mockito.ArgumentMatchers.eq("VND"), any(), any());
         }
 
         @Test
