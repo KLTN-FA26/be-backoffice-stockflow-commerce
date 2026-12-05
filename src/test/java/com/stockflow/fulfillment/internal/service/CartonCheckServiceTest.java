@@ -107,7 +107,8 @@ class CartonCheckServiceTest {
     private final CartonCheckService service = new CartonCheckService(picks, packs, mock(PackageJpaRepository.class),
             shipments, store, orders, measures, payments, identities, mock(WarehouseService.class), timeline,
             Clock.fixed(NOW, ZoneOffset.UTC), loadPlans, planVehicles, labelledCartons, pickLines, orderReservations,
-            pickLists, foreignCartons, paymentDueReports, cartonRemovals, printSetPdf);
+            pickLists, foreignCartons, paymentDueReports, cartonRemovals, printSetPdf,
+            mock(com.stockflow.product.api.ProductService.class));
 
     private final UUID worker = UUID.randomUUID();
     private final UUID otherWorker = UUID.randomUUID();

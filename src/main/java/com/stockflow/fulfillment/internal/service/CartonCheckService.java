@@ -39,6 +39,7 @@ import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.api.RedeliveryToPick;
+import com.stockflow.product.api.ProductService;
 import com.stockflow.payment.api.InstallmentStanding;
 import com.stockflow.payment.api.PaymentService;
 import com.stockflow.warehouse.api.WarehouseService;
@@ -133,6 +134,7 @@ class CartonCheckService implements CartonChecks {
     private final PaymentDueReports paymentDueReports;
     /** Draws the session's print set (XUAT3-KT): the labels and the print-all sheet as one PDF. */
     private final CartonPrintSetPdf printSetPdf;
+    private final ProductService products;
 
     @SuppressWarnings("java:S107")
     CartonCheckService(PickJpaRepository picks, PackJpaRepository packs, PackageJpaRepository packages,
@@ -143,7 +145,9 @@ class CartonCheckService implements CartonChecks {
                        PickLineJpaRepository pickLines,
                        OrderReservations orderReservations, PickLists pickLists,
                        ForeignCartonReports foreignCartons, PaymentDueReports paymentDueReports,
-                       CartonRemovals cartonRemovals, CartonPrintSetPdf printSetPdf) {
+                       CartonRemovals cartonRemovals, CartonPrintSetPdf printSetPdf,
+                       ProductService products) {
+        this.products = products;
         this.printSetPdf = printSetPdf;
         this.paymentDueReports = paymentDueReports;
         this.cartonRemovals = cartonRemovals;
@@ -539,12 +543,17 @@ class CartonCheckService implements CartonChecks {
                 : address.recipientName();
         String phone = address == null || address.phone() == null ? order.contactPhone() : address.phone();
         String delivery = address == null ? null : joined(address.line1(), address.line2(), address.wardName(),
-                address.provinceName(), address.postalCode(), address.countryCode());
+                address.provinceName(), address.postalCode());
         var warehouse = warehouses.findWarehouse(pick.getWarehouseId());
+        Map<String, String> names = products.variantNamesOf(chosen.stream().map(CartonCheck.Carton::sku).distinct()
+                .toList());
+        String ward = address == null ? null : address.wardName();
+        String province = address == null ? null : address.provinceName();
         return chosen.stream().sorted(java.util.Comparator.comparingInt(CartonCheck.Carton::packageNo))
                 .map(c -> new ShippingLabelSheet.ShippingLabel(order.orderNumber(), c.lpn(), c.labelCode(),
-                        c.labelBarcode(), c.labelVersion(), c.sku(), c.quantity(), c.weightKg(), c.dimWeightKg(), c.lengthCm(),
-                        c.widthCm(), c.heightCm(), c.rotatable(), recipient, phone, delivery,
+                        c.labelBarcode(), c.labelVersion(), c.sku(), names.get(c.sku()), c.lotNumber(), c.quantity(),
+                        c.weightKg(), c.lengthCm(), c.widthCm(), c.heightCm(), c.rotatable(), recipient, phone,
+                        delivery, ward, province,
                         warehouse.map(w -> w.name()).orElse(null), warehouse.map(w -> w.address()).orElse(null)))
                 .toList();
     }
