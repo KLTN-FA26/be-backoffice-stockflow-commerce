@@ -5,10 +5,12 @@ import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.i18n.Label;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.security.AssignedWarehouses;
 import com.stockflow.common.security.WarehouseScope;
+import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.api.DesignService;
 import com.stockflow.design.api.DesignVerification;
 import com.stockflow.inventory.api.DamagedWriteOff;
@@ -94,6 +96,10 @@ public class ProductionOrderService {
 
     private static final Logger log = LoggerFactory.getLogger(ProductionOrderService.class);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    /** The label group of a file of a design's approved bundle in a refusal ({@code label.PrintFile.*}). */
+    private static final String PRINT_FILE_LABELS = "PrintFile";
+    /** A customer's original image, in that group; the other names are {@link DesignArtifactRole}'s. */
+    private static final String CUSTOMER_IMAGE = "CUSTOMER_IMAGE";
     private static final SortWhitelist SORT = SortWhitelist.of("createdAt", "needByDate", "code", "status")
             .withDefaultUpdated();
 
@@ -173,7 +179,8 @@ public class ProductionOrderService {
      * @throws BusinessException {@code NOT_FOUND}; {@code PRODUCTION_ORDER_NOT_ALLOWED} for an order neither confirmed
      *         nor waiting for stock, not of a contract, or with no shipping warehouse; {@code PRODUCER_NOT_FOUND};
      *         {@code PRODUCER_INACTIVE};
-     *         {@code PRODUCTION_ORDER_NOTHING_SHORT} when the batch lacks nothing
+     *         {@code PRODUCTION_ORDER_NOTHING_SHORT} when the batch lacks nothing; {@code PRINT_FILE_MISSING} /
+     *         {@code PRINT_FILE_MISMATCH} when a line's design no longer has its approved files (12 BR-10)
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "production-order", resourceId = "#result?.id()")
     public ProductionOrder drawUp(UUID salesOrderId, int batchSeq, UUID producerId, UUID by) {
@@ -238,10 +245,45 @@ public class ProductionOrderService {
                     .formatted(line.sku().code())));
             String checksum = designs.verifySnapshotForSku(sku.designSnapshotId(), order.customerId(), sku.sku())
                     .checksum();
+            // 12 §4.6 step 20, BR-10: attaching the design to a production order checks its stored files against the
+            // checksum frozen at approval - by the store's recorded digest, no download (the bytes are re-hashed when
+            // it is sent) - so a file gone or changed is told to the coordinator now, not only when sending.
+            requirePrintFiles(designs.verifyForFulfillment(sku.designSnapshotId(), checksum), sku.sku());
             made.add(new ProductionOrder.Line(Identifiers.newId(), line.id(), line.sku().code(), entry.getValue(),
                     line.unitsPerCarton(), sku.designSnapshotId(), checksum, null, 0));
         }
         return made;
+    }
+
+    /**
+     * Refuses a production order line whose design's stored files are not the approved ones (kltn-docs 12 BR-10, 17
+     * BR-23 "không khớp → chặn"), naming the SKU and what is wrong: a file the store no longer holds is
+     * {@code PRINT_FILE_MISSING}, one that no longer hashes to the frozen checksum {@code PRINT_FILE_MISMATCH}. Both are
+     * 409: a store that cannot be reached never gets here - it is thrown as {@code STORAGE_ERROR} (503), which a retry
+     * may cure; these a retry does not. The remedy is the one 12 §6 gives ("File trong kho lưu trữ bị thay / hỏng
+     * sau khi duyệt"): the customer creates a revision of the design and has it approved - a new SKU.
+     */
+    private static void requirePrintFiles(DesignVerification verified, String sku) {
+        if (verified.anyMissing()) {
+            // The print file named first when it is among the missing: it is the one the producer prints from.
+            List<String> kinds = new ArrayList<>();
+            verified.missingFiles().stream()
+                    .sorted(Comparator.comparing(role -> role != DesignArtifactRole.PRINT_READY))
+                    .forEach(role -> kinds.add(role.name()));
+            verified.missingImages().forEach(image -> kinds.add(CUSTOMER_IMAGE));
+            throw new BusinessException(ErrorCode.PRINT_FILE_MISSING, ("SKU %s: the store no longer holds %s of design "
+                    + "%s (images: %s)").formatted(sku, verified.missingFiles(), verified.snapshotId(),
+                    verified.missingImages()), List.of(), Map.of("sku", sku,
+                    "missingFiles", verified.missingFiles().stream().map(Enum::name).toList(),
+                    "missingImages", verified.missingImages()),
+                    "refusal.productionOrder.printFileMissing", sku,
+                    new Label(PRINT_FILE_LABELS, kinds.get(0)), kinds.size() - 1);
+        }
+        if (!verified.matching()) {
+            throw new BusinessException(ErrorCode.PRINT_FILE_MISMATCH, ("SKU %s: the files of design %s no longer "
+                    + "match what was approved").formatted(sku, verified.snapshotId()), List.of(),
+                    Map.of("sku", sku), "refusal.productionOrder.printFileMismatch", sku);
+        }
     }
 
     /**
@@ -390,7 +432,7 @@ public class ProductionOrderService {
      * {@code WarehouseCapacityTurnedNegative} (BE1, C42). Never a refusal (BR-21).
      *
      * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND}; {@code PRODUCTION_ORDER_STATUS_INVALID};
-     *         {@code OPTIMISTIC_LOCK}; {@code PRODUCER_INACTIVE}; {@code PRINT_FILE_MISMATCH};
+     *         {@code OPTIMISTIC_LOCK}; {@code PRODUCER_INACTIVE}; {@code PRINT_FILE_MISSING}; {@code PRINT_FILE_MISMATCH};
      *         {@code PRODUCTION_ORDER_EXCEEDS_SHORTAGE}
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -408,14 +450,11 @@ public class ProductionOrderService {
                     .formatted(read.code()));
         }
         activeProducer(read.producerId());
-        Map<UUID, String> snapshots = new LinkedHashMap<>();
-        read.lines().forEach(line -> snapshots.put(line.designSnapshotId(), line.printFileChecksum()));
-        for (Map.Entry<UUID, String> snapshot : snapshots.entrySet()) {
-            DesignVerification verified = designs.verifyForPrinting(snapshot.getKey(), snapshot.getValue());
-            if (!verified.matching()) {
-                throw new BusinessException(ErrorCode.PRINT_FILE_MISMATCH, ("Production order %s: the print files of "
-                        + "design %s no longer match what was approved").formatted(read.code(), snapshot.getKey()));
-            }
+        Map<UUID, ProductionOrder.Line> snapshots = new LinkedHashMap<>();
+        read.lines().forEach(line -> snapshots.putIfAbsent(line.designSnapshotId(), line));
+        for (ProductionOrder.Line line : snapshots.values()) {
+            requirePrintFiles(designs.verifyForPrinting(line.designSnapshotId(), line.printFileChecksum()),
+                    line.sku());
         }
         // 4A-3: the slip is drawn and stored with no lock held, from the version read - which the transaction checks.
         Instant now = clock.instant();
