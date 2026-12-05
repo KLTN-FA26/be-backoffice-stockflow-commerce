@@ -52,7 +52,7 @@ jobs:
 
       - name: Cache key
         id: key
-        run: echo "key=maven-repo-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=maven-repo-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}" >> "$GITHUB_OUTPUT"
 
       - name: Look the cache up
         id: lookup
@@ -76,12 +76,16 @@ jobs:
           path: ~/.m2/repository
           key: ${{ steps.key.outputs.key }}
           restore-keys: |
+            maven-repo-v3-${{ runner.os }}-
             maven-repo-v2-${{ runner.os }}-
             setup-java-Linux-x64-maven-
 
       # go-offline takes the dependencies and the declared plugins; a package without tests takes
       # what the lifecycle binds on top (jar, repackage, build-info, the jacoco agent). The surefire
-      # providers are resolved when tests run: they come with the older repository restored above.
+      # provider (surefire-junit-platform) is resolved only when tests actually run, and an older
+      # repository does not reliably carry it (v2 was saved without it and every shard then fetched it
+      # from Central, into a 429): so one plain unit test runs here, no containers, to pull it in. The
+      # key is v3 so the incomplete v2 repository is never read as complete again.
       # A failure here (Central refusing even this one job) must not stop the shards, which then fetch
       # what they lack themselves; and a half-filled repository is never saved under the final key.
       - name: Resolve everything up to verify
@@ -91,6 +95,7 @@ jobs:
         run: |
           mvn -B -ntp dependency:go-offline
           mvn -B -ntp verify -DskipTests
+          mvn -B -ntp test -Dtest=BinSuggestionInputsTest -Dsurefire.failIfNoSpecifiedTests=false
 
       - name: Save the repository
         if: steps.lookup.outputs.cache-hit != 'true' && steps.resolve.outcome == 'success'
@@ -125,9 +130,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.m2/repository
-          key: maven-repo-v2-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
+          key: maven-repo-v3-${{ runner.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            maven-repo-v2-${{ runner.os }}-
+            maven-repo-v3-${{ runner.os }}-
             setup-java-Linux-x64-maven-
 
       # The repository's own static checks (tools/verify.py, CLAUDE.md §1): module boundaries by
@@ -240,7 +245,7 @@ jobs:
           path: ~/.m2/repository
           key: ${{ needs.maven-repo.outputs.key }}
           restore-keys: |
-            maven-repo-v2-${{ runner.os }}-
+            maven-repo-v3-${{ runner.os }}-
             setup-java-Linux-x64-maven-
 
       # What the cache still lacks is fetched here; .mvn/maven.config has the resolver retry a 429 / 503
@@ -292,7 +297,7 @@ jobs:
           path: ~/.m2/repository
           key: ${{ needs.maven-repo.outputs.key }}
           restore-keys: |
-            maven-repo-v2-${{ runner.os }}-
+            maven-repo-v3-${{ runner.os }}-
             setup-java-Linux-x64-maven-
 
       - name: Set up Python
