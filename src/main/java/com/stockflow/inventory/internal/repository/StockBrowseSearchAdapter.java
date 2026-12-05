@@ -56,7 +56,9 @@ class StockBrowseSearchAdapter implements StockBrowseSearch {
         Join<ReservationJpaEntity, StockPackageJpaEntity> stock = root.join("stockPackage", jakarta.persistence.criteria.JoinType.LEFT);
         query.select(row(cb, root, stock))
                 .where(reservationFilters(cb, root, stock, criteria).toArray(Predicate[]::new))
-                .orderBy(cb.desc(root.get("reservedAt")), cb.asc(root.get("id")));
+                // Changed last first (CHAT/LIST decision LIST-CONLAI): a hold changes only by closing, so closed_at, else reserved_at.
+                .orderBy(cb.desc(cb.coalesce(root.<java.time.Instant>get("closedAt"), root.<java.time.Instant>get("reservedAt"))),
+                        cb.desc(root.get("id")));
         List<ReservationRow> content = entityManager.createQuery(query)
                 .setFirstResult((int) pageable.getOffset())
                 .setMaxResults(pageable.getPageSize())

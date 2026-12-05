@@ -108,7 +108,7 @@ class ReturnOriginSearchAdapter implements ReturnOriginSearch {
                   JOIN inventory.inventory_items i ON i.id = p.inventory_item_id
                   LEFT JOIN inventory.stock_lot l ON l.id = p.lot_id
                   CROSS JOIN LATERAL\s""" + STAY_BEGAN.formatted("p.id", "now()") + " e " + where
-                + " ORDER BY e.occurred_at, p.lpn";
+                + " ORDER BY coalesce(p.last_modified_at, p.created_at) DESC, p.id DESC";
         return jdbc.query(sql, params, (rs, i) -> new QuarantinedReturn(rs.getObject("stock_package_id", UUID.class),
                 rs.getString("lpn"), rs.getString("sku"), rs.getString("lot_number"), rs.getInt("nominal_qty"),
                 rs.getString("location_code"), rs.getString("return_ownership"), rs.getBoolean("write_off_pending"),

@@ -126,6 +126,31 @@ class CustomerPricingIntegrationTest {
     }
 
     @Test
+    void aCustomersPricesAreListedChangedLastFirst() throws Exception {
+        Buyer buyer = buyer("ACTIVE");
+        String older = ownSku(buyer);
+        String newer = ownSku(buyer);
+        createPrice(buyer.customerId(), older, tiers(Map.of(1, 11_000L))).andExpect(status().isCreated());
+        createPrice(buyer.customerId(), newer, tiers(Map.of(1, 12_000L))).andExpect(status().isCreated());
+        String list = "/api/v1/catalog/customer-prices";
+        String firstRead = mvc.perform(get(list).param("customerId", buyer.customerId().toString())
+                        .header("Authorization", "Bearer " + sales))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        org.assertj.core.api.Assertions.assertThat(mapper.readTree(firstRead).findValuesAsText("sku"))
+                .as(jdbc.queryForList("select sku, created_at, last_modified_at from catalog.customer_price"
+                        + " where customer_id = ?", buyer.customerId()).toString())
+                .containsExactly(newer, older);
+        // Changing the older one's tiers puts it first (a list is read as "what changed last", SORT-COL-0303), not by SKU.
+        mvc.perform(put(path(buyer.customerId(), older)).header("Authorization", "Bearer " + admin)
+                        .contentType("application/json").content(withVersion(tiers(Map.of(1, 9_000L)), 0)))
+                .andExpect(status().isOk());
+        mvc.perform(get(list).param("customerId", buyer.customerId().toString())
+                        .header("Authorization", "Bearer " + sales))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].sku").value(older))
+                .andExpect(jsonPath("$.data[1].sku").value(newer));
+    }
+
+    @Test
     void onlyTheSalesManagerSetsAPriceOnTheCustomersOwnSkuAndInputIsChecked() throws Exception {
         Buyer buyer = buyer("ACTIVE");
         String sku = ownSku(buyer);

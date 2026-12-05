@@ -169,7 +169,7 @@ class InventoryController {
     }
 
     @GetMapping("/reservations")
-    @Operation(summary = "Holds, newest first: by order, SKU, status or warehouse (SCRUM-462)")
+    @Operation(summary = "Holds, changed last first (closed_at, else reserved_at): by order, SKU, status or warehouse (SCRUM-462)")
     @RequiresPermission(resource = InventoryResources.RESERVATIONS,
             action = Action.READ, scope = DataScope.WAREHOUSE)
     public ApiResponse<PageResponse<ReservationRowResponse>> reservations(
