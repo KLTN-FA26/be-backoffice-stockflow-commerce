@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class NoCarrierBookingMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270315000300";
+    private static final String BEFORE = "20270316000100";
     private static final String LAST = "20270317000100";
 
     private static final String C1 = "00000000-0000-4000-8000-0000000c0001";
