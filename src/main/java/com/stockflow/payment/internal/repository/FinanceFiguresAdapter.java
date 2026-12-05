@@ -86,6 +86,12 @@ class FinanceFiguresAdapter implements FinanceFigures {
             case OVERDUE_31_60 -> RECEIVABLE + " AND " + AGE + " BETWEEN 31 AND 60";
             case OVERDUE_61_90 -> RECEIVABLE + " AND " + AGE + " BETWEEN 61 AND 90";
             case OVERDUE_OVER_90 -> RECEIVABLE + " AND " + AGE + " > 90";
+            case DUE_30 -> OPEN + " AND ((i.due_date BETWEEN CAST(:today AS date) AND CAST(:today AS date) + "
+                    + EXPECTED_DAYS + ") OR (i.milestone = 'BEFORE_DELIVERY' AND i.reached_at IS NOT NULL))";
+            // OVERDUE's test OR DUE_SOON's test, word for word, over the same open rows.
+            case DUE_OR_OVERDUE -> OPEN + " AND (payment.installment_is_overdue(i.due_date, i.status, "
+                    + "CAST(:today AS date)) OR (i.due_date BETWEEN CAST(:today AS date) AND CAST(:today AS date) + "
+                    + DUE_SOON_DAYS + ") OR (i.milestone = 'BEFORE_DELIVERY' AND i.reached_at IS NOT NULL))";
         };
     }
 
@@ -158,6 +164,20 @@ class FinanceFiguresAdapter implements FinanceFigures {
                  ORDER BY received_on""".formatted(customer), params,
                 (rs, n) -> new DayTotal(rs.getObject("received_on", LocalDate.class), rs.getBigDecimal("amount"),
                         rs.getLong("n")));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public MoneyCount raised(LocalDate from, LocalDate to) {
+        return jdbc.queryForObject("""
+                SELECT COALESCE(SUM(i.amount), 0) AS amount, COUNT(*) AS n
+                  FROM payment.installment i
+                 WHERE i.currency = 'VND'
+                   AND CAST(i.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date)
+                       BETWEEN CAST(:from AS date) AND CAST(:to AS date)""",
+                new MapSqlParameterSource("from", Objects.requireNonNull(from, "from"))
+                        .addValue("to", Objects.requireNonNull(to, "to")),
+                (rs, n) -> new MoneyCount(rs.getBigDecimal("amount"), rs.getLong("n")));
     }
 
     @Override

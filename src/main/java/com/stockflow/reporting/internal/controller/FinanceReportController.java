@@ -28,7 +28,8 @@ import java.util.UUID;
 /**
  * The accountant's finance screens (owner decision 2026-12-05, "Duyệt màn tài chính"): the overview of a period, the
  * rows behind each installment figure, the vehicles handed over and the contracts signed. {@code reporting-finance:READ},
- * the accountant's and the administrator's (seeded by V20270318004100). Scope ALL: the money is the business's.
+ * the accountant's and the administrator's (seeded by V20270318004100), and the Sales Manager's (V20270325000400, owner
+ * decision 2026-12-05). Scope ALL: the money is the business's.
  *
  * <p>Every figure here has its rows one click away, read with the figure's own predicate: the installment figures
  * through {@code /installments?set=}, the vehicle cost through {@code /vehicle-costs}; receipts, bank transactions and
@@ -59,8 +60,9 @@ class FinanceReportController {
     @GetMapping("/overview")
     @Operation(summary = "The finance overview of a period",
             description = "Needs reporting-finance:READ. received, receivedByDay, revenue, einvoices.issued and "
-                    + "issuedLate, and vehicleCost are of the period; every installment figure, unmatched, stuck, "
-                    + "rejected and signatureInvalid are as of now. " + PERIOD)
+                    + "issuedLate, vehicleCost and dso.raised are of the period; every installment figure, unmatched, "
+                    + "stuck, rejected and signatureInvalid are as of now. dso.days is open over raised, for a period "
+                    + "ending today only. " + PERIOD)
     @RequiresPermission(resource = ReportingResources.FINANCE, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<FinanceReportResponses.Overview> overview(
             @Parameter(description = "First day") @RequestParam(required = false)
@@ -88,12 +90,18 @@ class FinanceReportController {
                 new FinanceReportResponses.EInvoices(o.einvoices().issued(), o.einvoices().stuck(),
                         o.einvoices().stuckSince(), o.einvoices().rejected(), o.einvoices().issuedLate(),
                         o.einvoices().signatureInvalid()),
-                new FinanceReportResponses.VehicleCost(o.vehicleCost().amount(), o.vehicleCost().trips())));
+                new FinanceReportResponses.VehicleCost(o.vehicleCost().amount(), o.vehicleCost().trips()),
+                new FinanceReportResponses.DueSoon(o.dueNext30().amount(), o.dueNext30().items(),
+                        o.dueNext30().customers(), FinanceFigures.EXPECTED_DAYS),
+                figure(o.dueOrOverdue()),
+                new FinanceReportResponses.Dso(o.dso(), new FinanceReportResponses.MoneyCount(o.raised().amount(),
+                        o.raised().count()), java.time.temporal.ChronoUnit.DAYS.between(o.from(), o.to()) + 1)));
     }
 
     @GetMapping("/installments")
     @Operation(summary = "The open installments behind one figure, as of now",
-            description = "Needs reporting-finance:READ. set: OPEN, OVERDUE, DUE_SOON, OVERDUE_RECEIVABLE or an aging "
+            description = "Needs reporting-finance:READ. set: OPEN, OVERDUE, DUE_SOON, DUE_30, DUE_OR_OVERDUE, "
+                    + "OVERDUE_RECEIVABLE or an aging "
                     + "bucket (NOT_YET_DUE, OVERDUE_1_30, OVERDUE_31_60, OVERDUE_61_90, OVERDUE_OVER_90): the same "
                     + "predicate as the overview's figure, so totals equal it (for the same customer/contract filter). "
                     + "The rows touched last first by default.")

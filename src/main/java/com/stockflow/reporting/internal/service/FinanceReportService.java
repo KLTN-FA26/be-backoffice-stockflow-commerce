@@ -60,12 +60,16 @@ public class FinanceReportService {
         }
     }
 
-    /** The overview of {@code from} to {@code to}; see the controller for each field. */
+    /**
+     * The overview of {@code from} to {@code to}; see the controller for each field. {@code dueNext30},
+     * {@code dueOrOverdue}, {@code raised} and {@code dso} were added by option A (owner decision 2026-12-05).
+     */
     public record Overview(LocalDate asOf, LocalDate from, LocalDate to, Figure overdue, Figure dueSoon, Figure open,
                            Figure overdueReceivable, Map<InstallmentSet, Figure> aging,
                            FinanceFigures.MoneyCount unmatched, FinanceFigures.MoneyCount received,
                            List<FinanceFigures.DayTotal> receivedByDay, EInvoiceFigures.Figures einvoices,
-                           VehicleCosts.Totals vehicleCost) {
+                           VehicleCosts.Totals vehicleCost, Figure dueNext30, Figure dueOrOverdue,
+                           FinanceFigures.MoneyCount raised, BigDecimal dso) {
     }
 
     /** One open installment with its customer's name. */
@@ -151,12 +155,30 @@ public class FinanceReportService {
         FinanceFigures.MoneyCount received = new FinanceFigures.MoneyCount(
                 byDay.stream().map(FinanceFigures.DayTotal::amount).reduce(BigDecimal.ZERO, BigDecimal::add),
                 byDay.stream().mapToLong(FinanceFigures.DayTotal::count).sum());
+        Figure open = Figure.of(figures.totals(InstallmentSet.OPEN, today, null));
+        FinanceFigures.MoneyCount raised = figures.raised(from, to);
         return new Overview(today, from, to, Figure.of(figures.totals(InstallmentSet.OVERDUE, today, null)),
-                Figure.of(figures.totals(InstallmentSet.DUE_SOON, today, null)),
-                Figure.of(figures.totals(InstallmentSet.OPEN, today, null)),
+                Figure.of(figures.totals(InstallmentSet.DUE_SOON, today, null)), open,
                 Figure.of(figures.totals(InstallmentSet.OVERDUE_RECEIVABLE, today, null)), aging,
                 figures.unmatchedTransfers(), received, byDay, einvoices.figures(from, to),
-                vehicles.totals(start(from), start(to.plusDays(1))));
+                vehicles.totals(start(from), start(to.plusDays(1))),
+                Figure.of(figures.totals(InstallmentSet.DUE_30, today, null)),
+                Figure.of(figures.totals(InstallmentSet.DUE_OR_OVERDUE, today, null)), raised,
+                to.equals(today) ? dso(open.amount(), raised.amount(), ChronoUnit.DAYS.between(from, to) + 1) : null);
+    }
+
+    /**
+     * Days sales outstanding (owner decision 2026-12-05, option A): what is still to be collected ({@code OPEN}, "Phải
+     * thu còn lại", the same figure as the overview's) times the days of the period, over what became owed in it
+     * ({@link FinanceFigures#raised}). One decimal; null when nothing became owed. The overview gives it only for a
+     * period ending today: the module keeps what is owed now, not a balance on a past day (kltn-docs 15 BR-20), so
+     * {@code OPEN} is today's and cannot close an earlier period.
+     */
+    static BigDecimal dso(BigDecimal open, BigDecimal raised, long days) {
+        if (raised == null || raised.signum() <= 0) {
+            return null;
+        }
+        return open.multiply(BigDecimal.valueOf(days)).divide(raised, 1, java.math.RoundingMode.HALF_UP);
     }
 
     /** The rows behind one installment figure, as of today. */

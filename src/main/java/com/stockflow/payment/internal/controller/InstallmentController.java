@@ -72,10 +72,13 @@ class InstallmentController {
     /** HOP-DONG-API-2 §C6 BS3: when the tied batches were delivered, asked once per answer (the order module's). */
     private final BatchDeliveries batchDeliveries;
     private final RefundService refunds;
+    private final com.stockflow.payment.internal.service.HandoverGrantService handoverGrants;
 
     InstallmentController(InstallmentService installments, CustomerService customers, CustomerSearch customerSearch,
                           SalesReach reach, BatchDeliveries batchDeliveries,
-                          RefundService refunds) {
+                          RefundService refunds,
+                          com.stockflow.payment.internal.service.HandoverGrantService handoverGrants) {
+        this.handoverGrants = handoverGrants;
         this.installments = installments;
         this.customers = customers;
         this.customerSearch = customerSearch;
@@ -131,7 +134,10 @@ class InstallmentController {
         var labels = customers.labels(found.items().stream().map(i -> i.customerId()).toList());
         // And one for when their batches were delivered (BS3).
         var delivered = deliveredOf(found.items());
-        return ApiResponse.ok(found.map(i -> PaymentWebMapper.toResponse(i, null, today, labels, delivered)));
+        // And one for the live handover grants of their batches.
+        var granted = grantedOf(found.items());
+        return ApiResponse.ok(found.map(i -> PaymentWebMapper.toResponse(i, null, today, labels, delivered)
+                .withHandoverGrant(granted)));
     }
 
     @GetMapping("/me")
@@ -195,7 +201,8 @@ class InstallmentController {
         var order = installments.ofOrder(orderId, null);
         var labels = customers.labels(order.installments().stream().map(i -> i.customerId()).toList());
         return ApiResponse.ok(PaymentWebMapper.toResponse(order, installments.today(), labels,
-                deliveredOf(order.installments()), refunds.feeBorneByCompany(orderId)));
+                deliveredOf(order.installments()), refunds.feeBorneByCompany(orderId))
+                .withHandoverGrants(grantedOf(order.installments())));
     }
 
     @GetMapping("/{installmentId}")
@@ -207,7 +214,8 @@ class InstallmentController {
         var detail = installments.detail(installmentId, null);
         var labels = customers.labels(java.util.List.of(detail.installment().customerId()));
         return ApiResponse.ok(PaymentWebMapper.toResponse(detail.installment(), detail.receipts(),
-                installments.today(), labels, deliveredOf(List.of(detail.installment()))));
+                installments.today(), labels, deliveredOf(List.of(detail.installment())))
+                .withHandoverGrant(grantedOf(List.of(detail.installment()))));
     }
 
     /** 15 §2, 16: the transfer details Sales sends the customer for one installment. */
@@ -218,6 +226,16 @@ class InstallmentController {
                                                                          @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(PaymentWebMapper.toResponse(installments.transferInstructions(installmentId, null)));
+    }
+
+    /**
+     * The live handover grants of the batches {@code shown} are tied to, batch id to grant id: one call for the whole
+     * answer; none when no installment of it is tied to a batch.
+     */
+    private java.util.Map<UUID, UUID> grantedOf(java.util.Collection<Installment> shown) {
+        java.util.Set<UUID> batches = shown.stream().map(Installment::deliveryBatchId)
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        return batches.isEmpty() ? java.util.Map.of() : handoverGrants.liveGrantsOfBatches(batches);
     }
 
     /**

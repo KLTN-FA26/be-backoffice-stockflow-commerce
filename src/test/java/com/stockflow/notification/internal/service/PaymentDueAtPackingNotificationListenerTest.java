@@ -104,4 +104,16 @@ class PaymentDueAtPackingNotificationListenerTest {
 
         verify(inbox, never()).post(any(), any());
     }
+
+    @Test
+    @DisplayName("the usual body says the handover is blocked; a batch a live grant lets leave gets its own wording")
+    void aGrantedBatchIsWordedApart() {
+        assertThat(PaymentDueAtPackingNotificationListener.message(event).body())
+                .contains("Bàn giao bị chặn tới khi thu đủ");
+        var granted = new PaymentDueAtPacking(event.eventId(), event.orderId(), event.orderNumber(), event.shipmentId(),
+                event.shipmentCode(), event.warehouseId(), event.salesUserId(), event.amountDue(), event.currency(),
+                event.completedAt(), UUID.randomUUID(), true);
+        assertThat(PaymentDueAtPackingNotificationListener.message(granted).body())
+                .contains("Sales đã cho đợt giao này đi trước khi trả").doesNotContain("Bàn giao bị chặn");
+    }
 }

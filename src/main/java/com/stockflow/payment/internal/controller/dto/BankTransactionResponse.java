@@ -29,6 +29,11 @@ import java.util.UUID;
  * @param gateway          the bank SePay names in what it sent ({@code gateway}); one transfer only, null in a list
  * @param raw              what SePay sent, as kept (owner decision 2026-12-05: every figure opens down to the bank's
  *                         own data); one transfer only, null in a list
+ * @param matchedInstallments the installments the transfer paid: the lines of the receipt recorded from it (through
+ *                         {@code receipt_id}, so none for money going out), else the one its content names while it
+ *                         waits; the derived {@code installmentSeq}, {@code contractNumber}, {@code orderNumber}, ...
+ *                         are filled only when there is exactly one
+ * @param receiptNumber    the number of the receipt recorded from it, once APPLIED (money in); null otherwise
  */
 @Schema(description = "A bank transfer reported by the bank feed (SePay)")
 public record BankTransactionResponse(
@@ -63,6 +68,24 @@ public record BankTransactionResponse(
         Instant reviewedAt,
         String ignoreReason,
         @Schema(nullable = true) String gateway,
-        @Schema(nullable = true, description = "The JSON SePay sent, as kept") String raw
+        @Schema(nullable = true, description = "The JSON SePay sent, as kept") String raw,
+        @Schema(description = "The installments the transfer paid (the receipt's lines), or the one its content "
+                + "names while it waits") java.util.List<com.stockflow.payment.internal.domain.BankEvidence.Match>
+                matchedInstallments,
+        @Schema(nullable = true, description = "The receipt's number, once APPLIED (money in)") String receiptNumber
 ) {
+    private com.stockflow.payment.internal.domain.BankEvidence.Match singleMatch() {
+        return matchedInstallments != null && matchedInstallments.size() == 1 ? matchedInstallments.getFirst() : null;
+    }
+
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public Integer installmentSeq() { return singleMatch() == null ? null : singleMatch().installmentSeq(); }
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public String installmentName() { return singleMatch() == null ? null : singleMatch().installmentName(); }
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public String contractNumber() { return singleMatch() == null ? null : singleMatch().contractNumber(); }
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public UUID orderId() { return singleMatch() == null ? null : singleMatch().orderId(); }
+    @com.fasterxml.jackson.annotation.JsonProperty
+    public String orderNumber() { return singleMatch() == null ? null : singleMatch().orderNumber(); }
 }

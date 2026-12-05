@@ -892,6 +892,12 @@ public enum ErrorCode {
     BANK_TRANSACTION_NOT_FOUND("Bank transfer not found", 404),
     /** Part C: only a transfer waiting for review is assigned or ignored; it was applied or ignored already. */
     BANK_TRANSACTION_NOT_OPEN("This bank transfer was already dealt with", 409),
+    /**
+     * A deliver-before-payment grant (owner decision 2026-12-05) cannot be given or revoked now: the batch already has a
+     * live grant, has none to revoke, is held back by more than its own installments before delivery, has left, or its
+     * order has ended.
+     */
+    HANDOVER_GRANT_CONFLICT("The batch cannot be granted or revoked in its current state", 409),
     /** Part C, 15 BR-05: the installments a transfer is assigned to are paid no more than the transfer brought. */
     BANK_TRANSACTION_OVER_ASSIGNED("The installments are assigned more than this transfer brought", 409),
     /**

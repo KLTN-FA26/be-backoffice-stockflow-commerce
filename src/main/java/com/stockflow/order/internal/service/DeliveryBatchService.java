@@ -126,9 +126,16 @@ public class DeliveryBatchService {
      *                          DELIVERED nor CLOSED)
      * @param installments      the unpaid installments on signing, and before delivery of this batch or of none; null
      *                          for a caller who may not read installments (BE-2 review S2-4)
+     * @param handoverGranted   a live handover grant lifts the batch's own installments before delivery:
+     *                          {@code dueBeforeHandover} leaves them out while {@code installments} still lists them;
+     *                          one on signing or one tied to no batch still blocks
+     * @param handoverGrantId   that grant; null when none
+     * @param handoverGrantable everything holding the batch back is its own money before delivery, so a grant would let
+     *                          it leave - the only case to offer "Cho giao trước"; false once nothing holds it back
      */
     public record BatchPayment(java.math.BigDecimal dueBeforeHandover, String currency, boolean blocksHandover,
-                               List<com.stockflow.payment.api.HandoverBlocks.BlockingInstallment> installments) {
+                               List<com.stockflow.payment.api.HandoverBlocks.BlockingInstallment> installments,
+                               boolean handoverGranted, UUID handoverGrantId, boolean handoverGrantable) {
     }
 
     /**
@@ -377,7 +384,9 @@ public class DeliveryBatchService {
             var block = blocks.get(batch.id());
             BatchPayment payment = block == null ? null : new BatchPayment(block.amountDue(), block.currency(),
                     block.amountDue().signum() > 0 && state != BatchState.DELIVERED && state != BatchState.CLOSED,
-                    installmentFigures ? block.installments() : null);
+                    installmentFigures ? block.installments() : null, block.handoverGranted(),
+                    block.handoverGrantId(), block.grantable() && !block.handoverGranted()
+                            && state != BatchState.DELIVERED && state != BatchState.CLOSED);
             batches.add(new BatchView(batch.id(), batch.seq(), batch.windowStart(), batch.windowEnd(), start, end,
                     state, late, release == null ? null : release.releasedAt(), batchLines,
                     moved.stream().map(c -> staffNames ? view(c, movers, cited) : customerView(c)).toList(),

@@ -46,7 +46,11 @@ public record ReceivablesReportResponse(
             Integer creditTermDays,
             @Schema(description = "max(creditLimit - exposure, 0); null without a limit") BigDecimal available,
             @Schema(description = "The earliest due day among the receivable items") LocalDate oldestDueDate,
-            @Schema(description = "How many receivable items are still owing") int openItems) {
+            @Schema(description = "How many receivable items are still owing") int openItems,
+            @Schema(description = "All unpaid signing installments, including those due today or later") BigDecimal signingUnpaid,
+            @Schema(description = "receivable + signingUnpaid; committedNotReached remains separate") BigDecimal totalOwed,
+            @Schema(description = "Absolute credit use: exposure, shown beside creditLimit") BigDecimal creditUsed,
+            @Schema(description = "overdue + signingOverdue, computed today; compare with a credit review snapshot using its submittedAt") BigDecimal overdueForCreditCheck) {
     }
 
     @Schema(name = "ReceivableTotals", description = "Column sums of one currency")
@@ -63,6 +67,6 @@ public record ReceivablesReportResponse(
             BigDecimal committedNotReached,
             BigDecimal exposure,
             @Schema(description = "Installments due on signing past their due day: apart from the other sums")
-            BigDecimal signingOverdue) {
+            BigDecimal signingOverdue, BigDecimal signingUnpaid, BigDecimal totalOwed, BigDecimal overdueForCreditCheck) {
     }
 }

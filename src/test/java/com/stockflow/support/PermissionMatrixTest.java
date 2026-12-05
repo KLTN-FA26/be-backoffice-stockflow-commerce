@@ -1,6 +1,7 @@
 package com.stockflow.support;
 
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.security.Action;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionCode;
 import com.stockflow.common.security.PermissionDeniedException;
@@ -80,6 +81,7 @@ class PermissionMatrixTest {
      * checks that the answer contains none of another customer's ids.
      */
     private static final Map<String, String> OWN_DATA_ONLY = Map.ofEntries(
+            Map.entry("GET /api/v1/installments/me/bank-transactions", "Customer comes from the token; SQL restricts both transfers and named installments to that customer"),
             Map.entry("GET /api/v1/geo/address-suggestions", "kltn-docs 18 BR-13: Goong's suggestions for the text the "
                     + "caller typed - no customer data, no id taken from the request"),
             Map.entry("GET /api/v1/geo/address-suggestions/place", "18 BR-13: the address and point of a Goong place "
@@ -477,6 +479,10 @@ class PermissionMatrixTest {
             Map.entry("reporting-receivables:READ", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SALES_STAFF,
                     Role.SYSTEM_ADMIN)),
             Map.entry("reporting-receivables:EXPORT", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // The finance overview (V20270318004100) is the accountant's; the Sales Manager reads it too
+            // (V20270325000400, owner decision 2026-12-05, option A). Sales staff do not.
+            Map.entry("reporting-finance:VIEW_PAGE", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("reporting-finance:READ", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             // BE2-C (20 §4.7): the stock summary is read by the warehouse manager (their warehouses), the Sales Manager
             // and the accountant; exported by the warehouse manager and the accountant.
             Map.entry("reporting-stock-summary:VIEW_PAGE", Set.of(Role.WAREHOUSE_MANAGER, Role.SALES_MANAGER,
@@ -1229,6 +1235,35 @@ class PermissionMatrixTest {
                     .doesNotContain(PermissionCode.parse("warehouse-capacity:READ"),
                             PermissionCode.parse("warehouse-capacity:VIEW_PAGE"));
         }
+    }
+
+    /**
+     * The finance overview and the lists behind it read with {@code reporting-finance:READ}, scope ALL: the accountant's,
+     * the administrator's and, by owner decision 2026-12-05 (V20270325000400), the Sales Manager's; never Sales staff's
+     * or the warehouse's.
+     */
+    @Test
+    void theFinanceOverviewIsTheAccountantsAndTheSalesManagers() {
+        Map<String, Handler> byKey = new HashMap<>();
+        handlers().forEach(h -> byKey.put(h.key(), h));
+        for (String path : List.of("overview", "installments", "vehicle-costs", "contracts")) {
+            String key = "GET /api/v1/reports/finance/" + path;
+            assertThat(byKey).as(key).containsKey(key);
+            RequiresPermission rp = byKey.get(key).rp();
+            assertThat(rp).as(key + " is guarded").isNotNull();
+            assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key)
+                    .isEqualTo(PermissionCode.parse("reporting-finance:READ"));
+            assertThat(rp.scope()).as(key).isEqualTo(DataScope.ALL);
+        }
+        PermissionCode read = PermissionCode.parse("reporting-finance:READ");
+        for (Role role : List.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)) {
+            assertThat(roles.resolve(List.of(role.authority())).permissions()).as(role.name()).contains(read);
+        }
+        for (Role role : List.of(Role.SALES_STAFF, Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER, Role.CUSTOMER)) {
+            assertThat(roles.resolve(List.of(role.authority())).permissions()).as(role.name()).doesNotContain(read);
+        }
+        assertThat(roles.resolve(List.of(Role.SALES_MANAGER.authority())).permissions()).as("the bank ledger stays "
+                + "the accountant's").doesNotContain(PermissionCode.parse("payment-bank-ledger:READ"));
     }
 
     /**
