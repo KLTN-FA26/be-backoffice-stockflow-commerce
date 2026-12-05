@@ -568,6 +568,42 @@ class ChatStompReadScopeIntegrationTest {
         assertThat(pushed.path("data").path("kind").asText()).isEqualTo("INTERNAL_NOTE");
     }
 
+    @Test
+    @DisplayName("SORT-COL-0303: a row pushed to the owner's queue carries the key the inbox is ordered by, as stored, "
+            + "and it moves forward with every change")
+    void aPushedRowCarriesTheSortKeyOfTheInbox() throws Exception {
+        Portal alice = owned(owner);
+        UUID conversation = rows.openThroughTheRouter(alice);
+        Socket owners = connect(owner, Role.SALES_STAFF);
+        Frames queue = live(owners, USER_QUEUE);
+
+        String text = "Tin moi " + UUID.randomUUID();
+        customerWrites(alice, conversation, text);
+        // A message is several writes of the row in one request; the last frame carries the key the database holds.
+        quiet(owners, queue, USER_QUEUE);
+        Instant stored = storedKey(conversation);
+        JsonNode message = queue.await(frame -> conversation.toString().equals(frame.path("conversationId").asText())
+                && text.equals(frame.path("data").path("lastMessage").path("body").asText(null))
+                && stored.equals(Instant.parse(frame.path("data").path("modifiedOrCreatedAt").asText("1970-01-01T00:00:00Z"))));
+        Instant afterMessage = Instant.parse(message.path("data").path("modifiedOrCreatedAt").asText());
+        // A change that is no message - a status move - carries a newer key, again the one the database holds.
+        reply(owner, conversation, "Em da nhan");
+        move(owner, conversation, "RESOLVED");
+        quiet(owners, queue, USER_QUEUE);
+        Instant storedAfterMove = storedKey(conversation);
+        JsonNode moved = queue.await(frame -> conversation.toString().equals(frame.path("conversationId").asText())
+                && "RESOLVED".equals(frame.path("data").path("status").asText(null))
+                && storedAfterMove.equals(Instant.parse(
+                        frame.path("data").path("modifiedOrCreatedAt").asText("1970-01-01T00:00:00Z"))));
+        Instant afterMove = Instant.parse(moved.path("data").path("modifiedOrCreatedAt").asText());
+        assertThat(afterMove).isAfter(afterMessage).isEqualTo(storedKey(conversation));
+    }
+
+    private Instant storedKey(UUID conversation) {
+        return jdbc.queryForObject("SELECT coalesce(last_modified_at, created_at) FROM chat.conversation WHERE id = ?",
+                java.sql.Timestamp.class, conversation).toInstant();
+    }
+
     // ---- helpers
 
     private Portal owned(UUID salesOwner) {

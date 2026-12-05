@@ -109,8 +109,17 @@ class ChatOperationsIntegrationTest {
         tx.executeWithoutResult(s -> jdbc.update("UPDATE chat.conversation SET first_response_due_at = NOW() -"
                 + " INTERVAL '1 minute' WHERE id = ?", late));
         long before = people.messages(manager);
+        String key = "SELECT coalesce(last_modified_at, created_at) FROM chat.conversation WHERE id = ?";
+        Timestamp stamped = jdbc.queryForObject(key, Timestamp.class, late);
+        long version = jdbc.queryForObject("SELECT version FROM chat.conversation WHERE id = ?", Long.class, late);
         assertThat(lifecycle.overdueFirstResponses()).contains(late);
         assertThat(lifecycle.alertFirstResponse(late)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT first_response_alerted_at IS NOT NULL FROM chat.conversation WHERE id = ?",
+                Boolean.class, late)).as("flagged").isTrue();
+        assertThat(jdbc.queryForObject(key, Timestamp.class, late))
+                .as("CHAT-SORT-0512: the system's SLA flag does not move the conversation in the queue").isEqualTo(stamped);
+        assertThat(jdbc.queryForObject("SELECT version FROM chat.conversation WHERE id = ?", Long.class, late))
+                .isEqualTo(version);
         assertThat(lifecycle.alertFirstResponse(late)).isFalse();
         assertThat(lifecycle.overdueFirstResponses()).doesNotContain(late);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_event WHERE conversation_id = ? AND"
@@ -157,8 +166,12 @@ class ChatOperationsIntegrationTest {
         tx.executeWithoutResult(s -> jdbc.update("UPDATE chat.conversation SET resolution_due_at = NOW() -"
                 + " INTERVAL '1 minute' WHERE id = ?", late));
         long before = people.messages(manager);
+        Timestamp stamped = jdbc.queryForObject("SELECT coalesce(last_modified_at, created_at) FROM chat.conversation"
+                + " WHERE id = ?", Timestamp.class, late);
         assertThat(lifecycle.overdueResolutions()).contains(late);
         assertThat(lifecycle.alertResolution(late)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT coalesce(last_modified_at, created_at) FROM chat.conversation WHERE id = ?",
+                Timestamp.class, late)).as("the resolution flag does not move it either").isEqualTo(stamped);
         assertThat(lifecycle.alertResolution(late)).isFalse();
         assertThat(lifecycle.overdueResolutions()).doesNotContain(late);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_event WHERE conversation_id = ? AND"

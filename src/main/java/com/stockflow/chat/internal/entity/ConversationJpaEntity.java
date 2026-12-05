@@ -159,6 +159,11 @@ public class ConversationJpaEntity extends BaseEntity {
     }
 
     /** Copies the aggregate's changeable state in. */
+    /** Stamps the row as changed at {@code at} though no column of its own did; never moves the stamp back. */
+    public void touchedAt(Instant at) {
+        touch(at);
+    }
+
     public void apply(ConversationStatus status, UUID assignedAgentId, Instant assignedAt, Instant statusChangedAt,
                       Instant firstResponseDueAt, Instant firstRespondedAt, Instant firstResponseAlertedAt,
                       Instant resolutionDueAt, Instant resolutionAlertedAt, String escalationReason,

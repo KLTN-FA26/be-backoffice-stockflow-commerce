@@ -73,7 +73,7 @@ public final class Conversation extends AggregateRoot {
                            Integer csatScore, String csatComment, Instant csatSubmittedAt, UUID continuedFromId,
                            UUID mergedIntoId, Instant requeuedAt, UUID projectId, Instant awaitingReplySince,
                            Instant escalatedAt, Instant snoozedUntil, UUID snoozedBy, Instant mergedAt, UUID mergedBy,
-                           Instant createdAt, long version) {
+                           Instant createdAt, Instant modifiedAt, long version) {
     }
 
     /** What a staff member's merge reads off a conversation before the merge changes it (D7 step 6). */
@@ -126,6 +126,8 @@ public final class Conversation extends AggregateRoot {
     private final UUID openedBy;
     private final UUID continuedFromId;
     private final Instant createdAt;
+    /** When the row was last stamped as changed; null for one never changed since it was created. */
+    private Instant modifiedAt;
     private final long version;
     private ConversationStatus status;
     private UUID assignedAgentId;
@@ -200,6 +202,7 @@ public final class Conversation extends AggregateRoot {
         this.mergedAt = s.mergedAt();
         this.mergedBy = s.mergedBy();
         this.createdAt = s.createdAt();
+        this.modifiedAt = s.modifiedAt();
         this.version = s.version();
     }
 
@@ -261,7 +264,7 @@ public final class Conversation extends AggregateRoot {
         Conversation c = new Conversation(new Snapshot(id, customerId, orderId, title, ConversationStatus.NEW,
                 opener.type(), opener.userId(), null, null, now, due.firstResponse(), null, null, due.resolution(),
                 null, null, null, null, null, null, null, null, null, null, 0, null, null, null, continuedFromId, null,
-                null, projectId, null, null, null, null, null, null, now, 0));
+                null, projectId, null, null, null, null, null, null, now, null, 0));
         c.record(continuedFromId == null ? ConversationEventType.OPENED : ConversationEventType.CONTINUED, opener, now,
                 null, null, null, continuedFromId == null ? null : "{\"continuedFrom\":\"" + continuedFromId + "\"}");
         return c;
@@ -1088,7 +1091,7 @@ public final class Conversation extends AggregateRoot {
                 resolutionDueAt, resolutionAlertedAt, escalationReason, escalatedToId, resolvedAt, resolvedBy,
                 autoClosedAt, closedAt, reopenUntil, lastCustomerMessageAt, lastMessageAt, lastMessageSeq, csatScore,
                 csatComment, csatSubmittedAt, continuedFromId, mergedIntoId, requeuedAt, projectId, awaitingReplySince,
-                escalatedAt, snoozedUntil, snoozedBy, mergedAt, mergedBy, createdAt, version);
+                escalatedAt, snoozedUntil, snoozedBy, mergedAt, mergedBy, createdAt, modifiedAt, version);
     }
 
     private void move(ConversationStatus target, Actor by, Instant now, String note) {
@@ -1223,6 +1226,18 @@ public final class Conversation extends AggregateRoot {
     /** When it went back to the queue because its agent's account stopped working (BR-S08); null otherwise. */
     public Instant requeuedAt() { return requeuedAt; }
     public Instant createdAt() { return createdAt; }
+    /**
+     * When the row last changed, falling back to when it was created: the sort key of the staff queue
+     * ({@code coalesce(last_modified_at, created_at)}, owner decision SORT-COL-0303), so a client that is told of a
+     * change can put the conversation where the server's list puts it.
+     */
+    public Instant modifiedOrCreatedAt() { return modifiedAt != null ? modifiedAt : createdAt; }
+    /** Takes the stamp the store gave the row when it saved it (the aggregate itself never sets it). */
+    public void stamped(Instant modifiedAt) {
+        if (modifiedAt != null) {
+            this.modifiedAt = modifiedAt;
+        }
+    }
     public long version() { return version; }
     /** The customer's general conversation, of no project (design §7.0); never changes. */
     public boolean general() { return projectId == null; }
