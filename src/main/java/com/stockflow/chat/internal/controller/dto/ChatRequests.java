@@ -46,8 +46,17 @@ public final class ChatRequests {
      *                        send with the same id is the same message. A UUID is a good choice.
      * @param contextId       staff only: the conversation's context the answer is about
      * @param cannedResponseId staff only: send this saved reply, its variables filled in by the server, instead of text
+     * @param replyToId       chat by deal: the message of the conversation this one quotes; its deal, when it has one,
+     *                        is this one's
+     * @param deal            chat by deal: the deal's key (or the id of a quote or an order of it), or {@code DESIGN};
+     *                        used when the message quoted has no deal
      */
-    public record SendMessage(String text, String clientMessageId, UUID contextId, UUID cannedResponseId) {
+    public record SendMessage(String text, String clientMessageId, UUID contextId, UUID cannedResponseId,
+                              UUID replyToId, String deal) {
+    }
+
+    /** Chat by deal: the deal (its key, the id of a quote or an order of it, or {@code DESIGN}) to tag a message with. */
+    public record TagDeal(String deal) {
     }
 
     /** A message's new text (its author, within the edit window). */
@@ -87,8 +96,9 @@ public final class ChatRequests {
                                  Long version) {
     }
 
-    /** An internal note, naming the staff it mentions. */
-    public record InternalNote(String text, List<UUID> mentions, String clientMessageId, UUID contextId) {
+    /** An internal note, naming the staff it mentions; quoting a message and of a deal as {@link SendMessage}. */
+    public record InternalNote(String text, List<UUID> mentions, String clientMessageId, UUID contextId,
+                               UUID replyToId, String deal) {
     }
 
     /** Read up to this message's sequence; the newest when null. */
