@@ -477,6 +477,12 @@ class PermissionMatrixTest {
             Map.entry("reporting-receivables:READ", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SALES_STAFF,
                     Role.SYSTEM_ADMIN)),
             Map.entry("reporting-receivables:EXPORT", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // K6/K7 (V20270318000400, owner decision 2026-12-05): the accounting reports - cash-flow home, receipts
+            // book, customer ledger, ageing - are the accountant's and the Sales Manager's; Sales staff keep only the
+            // receivables screen above.
+            Map.entry("reporting-accounting:VIEW_PAGE", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("reporting-accounting:READ", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("reporting-accounting:EXPORT", Set.of(Role.ACCOUNTANT, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             // BE2-C (20 §4.7): the stock summary is read by the warehouse manager (their warehouses), the Sales Manager
             // and the accountant; exported by the warehouse manager and the accountant.
             Map.entry("reporting-stock-summary:VIEW_PAGE", Set.of(Role.WAREHOUSE_MANAGER, Role.SALES_MANAGER,
@@ -1231,8 +1237,13 @@ class PermissionMatrixTest {
         }
     }
 
+    /**
+     * Owner decision 2026-12-05 (V20270318000400): the K6/K7 accounting reports read with
+     * {@code reporting-accounting:READ} and export with its EXPORT, scope ALL; Sales staff keep the receivables screen
+     * and reach none of them.
+     */
     @Test
-    void accountingReportsReuseReceivablesPermissionsAndAllScope() {
+    void accountingReportsNeedTheirOwnPermissionNotSalesStaffs() {
         Map<String, Handler> byKey = new HashMap<>();
         handlers().forEach(h -> byKey.put(h.key(), h));
         for (String path : List.of("home", "receipts-book", "customer-ledger", "ageing",
@@ -1241,10 +1252,17 @@ class PermissionMatrixTest {
             assertThat(byKey).as(key).containsKey(key);
             RequiresPermission permission = byKey.get(key).rp();
             assertThat(permission).as(key).isNotNull();
-            assertThat(permission.resource()).isEqualTo("reporting-receivables");
+            assertThat(permission.resource()).isEqualTo("reporting-accounting");
             assertThat(permission.action()).isEqualTo(path.endsWith("/export") ? Action.EXPORT : Action.READ);
             assertThat(permission.scope()).isEqualTo(DataScope.ALL);
         }
+        List<PermissionCode> accounting = List.of(PermissionCode.parse("reporting-accounting:READ"),
+                PermissionCode.parse("reporting-accounting:EXPORT"));
+        assertThat(roles.resolve(List.of(Role.SALES_STAFF.authority())).permissions())
+                .contains(PermissionCode.parse("reporting-receivables:READ"))
+                .doesNotContainAnyElementsOf(accounting);
+        assertThat(roles.resolve(List.of(Role.ACCOUNTANT.authority())).permissions()).containsAll(accounting);
+        assertThat(roles.resolve(List.of(Role.SALES_MANAGER.authority())).permissions()).containsAll(accounting);
     }
 
     /**

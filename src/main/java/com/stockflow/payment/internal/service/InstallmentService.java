@@ -177,14 +177,29 @@ public class InstallmentService {
         }
     }
 
-    /** {@link com.stockflow.payment.api.PaymentService#dueBeforeHandover(UUID, UUID)}. */
+    /**
+     * {@link com.stockflow.payment.api.PaymentService#dueBeforeHandover(UUID, UUID)}. A live handover grant of
+     * {@code deliveryBatchId} takes off only what {@link #liftedByGrant} names - that batch's own installments before
+     * delivery; one on signing and one before delivery tied to no batch still hold it back. With no batch (the order
+     * handed over whole) no grant applies.
+     */
     @Transactional(readOnly = true)
     public java.math.BigDecimal dueBeforeHandover(UUID orderId, UUID deliveryBatchId) {
-        if (deliveryBatchId != null && handoverGrants != null && handoverGrants.liveBatches(orderId).contains(deliveryBatchId)) {
-            return BigDecimal.ZERO;
-        }
+        boolean granted = deliveryBatchId != null && handoverGrants != null
+                && handoverGrants.liveBatches(orderId).contains(deliveryBatchId);
         return book.ofOrder(orderId).stream().filter(i -> holdsHandoverBack(i, deliveryBatchId))
+                .filter(i -> !(granted && liftedByGrant(i, deliveryBatchId)))
                 .map(Installment::outstanding).reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+    }
+
+    /**
+     * Whether a live handover grant of {@code deliveryBatchId} lets that batch leave without {@code installment} paid:
+     * only an installment before delivery tied to exactly that batch. The one rule {@link #dueBeforeHandover}, the
+     * schedule's view ({@link HandoverBlocksService}), the grant's own check and the packing reminders share.
+     */
+    static boolean liftedByGrant(Installment installment, UUID deliveryBatchId) {
+        return deliveryBatchId != null && installment.milestone() == InstallmentMilestone.BEFORE_DELIVERY
+                && deliveryBatchId.equals(installment.deliveryBatchId());
     }
 
     /**

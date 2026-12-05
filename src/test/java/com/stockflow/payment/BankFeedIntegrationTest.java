@@ -295,13 +295,15 @@ class BankFeedIntegrationTest {
                 .param("installmentId", signed.installmentIds().getFirst().toString())
                 .header("Authorization", TestTokens.bearer(decoder, portal, Role.CUSTOMER)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.totalElements").value(2))
+                .andExpect(jsonPath("$.data.totalElements").value(1))
                 .andExpect(jsonPath("$.data.items[*].reviewNote").doesNotExist())
                 .andExpect(jsonPath("$.data.items[*].reviewReason").doesNotExist())
                 .andExpect(jsonPath("$.data.items[*].ignoreReason").doesNotExist())
                 .andExpect(jsonPath("$.data.items[*].raw").doesNotExist()).andReturn();
-        assertThat(own.getResponse().getContentAsString()).contains("RECORDED", "UNDER_REVIEW", appliedRef, reviewRef)
-                .doesNotContain(unmatchedRef);
+        // Only the transfer recorded as this customer's receipt: the overpayment waiting for review is not shown,
+        // though it names this customer's installment.
+        assertThat(own.getResponse().getContentAsString()).contains("RECORDED", appliedRef)
+                .doesNotContain("UNDER_REVIEW", reviewRef, unmatchedRef);
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                 .get("/api/v1/installments/me/bank-transactions")
                 .header("Authorization", TestTokens.bearer(decoder, otherPortal, Role.CUSTOMER)))

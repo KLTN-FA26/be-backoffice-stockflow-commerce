@@ -31,9 +31,10 @@ class MyBankTransferController {
     }
 
     @GetMapping("/api/v1/installments/me/bank-transactions")
-    @Operation(summary = "My matched transfers, newest bank time first; recorded or under review",
-            description = "Only APPLIED and NEEDS_REVIEW naming an installment of the signed-in customer. "
-                    + "No unmatched transfers, internal review metadata or raw payload.")
+    @Operation(summary = "My transfers recorded as my receipts, newest bank time first",
+            description = "Only transfers applied to a receipt of the signed-in customer that is still RECORDED; "
+                    + "status is always RECORDED. A transfer under review, one whose receipt was voided, or one that "
+                    + "only hints at this customer is never listed. No review metadata or raw payload.")
     @RequiresPermission(resource = PaymentResources.INSTALLMENTS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<PageResponse<BankEvidence.CustomerTransfer>> mine(
             @RequestParam(required = false) UUID orderId, @RequestParam(required = false) UUID installmentId,

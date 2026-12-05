@@ -76,16 +76,20 @@ public class HandoverGrantRepository {
         String where = order == null ? "" : " WHERE order_id = :order";
         params.addValue("order", order);
         return jdbc.query("SELECT * FROM payment.handover_grant" + where
-                + " ORDER BY granted_at DESC, id DESC LIMIT :limit OFFSET :offset", params, (rs, n) ->
-                new HandoverGrant(rs.getObject("id", UUID.class), rs.getObject("order_id", UUID.class),
-                        rs.getObject("batch_id", UUID.class), rs.getString("reason"),
-                        rs.getObject("granted_by", UUID.class), rs.getTimestamp("granted_at").toInstant(),
-                        rs.getObject("revoked_by", UUID.class), rs.getTimestamp("revoked_at") == null ? null
-                        : rs.getTimestamp("revoked_at").toInstant()));
+                + " ORDER BY granted_at DESC, id DESC LIMIT :limit OFFSET :offset", params, ROW);
     }
 
+    /** The batch's live grant: at most one, {@code uk_handover_grant_live_batch}. */
     public java.util.Optional<HandoverGrant> live(UUID order, UUID batch) {
-        return list(order, 0, Integer.MAX_VALUE).stream()
-                .filter(g -> g.batchId().equals(batch) && g.revokedAt() == null).findFirst();
+        return jdbc.query("""
+                SELECT * FROM payment.handover_grant
+                 WHERE order_id = :order AND batch_id = :batch AND revoked_at IS NULL
+                """, new MapSqlParameterSource("order", order).addValue("batch", batch), ROW).stream().findFirst();
     }
+
+    private static final org.springframework.jdbc.core.RowMapper<HandoverGrant> ROW = (rs, n) -> new HandoverGrant(
+            rs.getObject("id", UUID.class), rs.getObject("order_id", UUID.class), rs.getObject("batch_id", UUID.class),
+            rs.getString("reason"), rs.getObject("granted_by", UUID.class), rs.getTimestamp("granted_at").toInstant(),
+            rs.getObject("revoked_by", UUID.class),
+            rs.getTimestamp("revoked_at") == null ? null : rs.getTimestamp("revoked_at").toInstant());
 }

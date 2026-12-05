@@ -45,9 +45,13 @@ class InstallmentReminderNotificationListener {
         String body = texts.getString("inbox.installment.reminder.body").formatted(event.contractNumber(),
                 event.seq(), CustomerEmailComposer.money(event.outstanding(), event.currency()));
         if (event.kind().equals("PACKING")) {
+            // "Pay to ship" unless a live deliver-before-payment grant lifts this installment: then still owed, but
+            // the goods may leave (an installment tied to no batch is never lifted).
             body = event.deliveryBatchSeq() == null
                     ? texts.getString("inbox.installment.packing.unbatched").formatted(body)
-                    : texts.getString("inbox.installment.packing.body").formatted(event.deliveryBatchSeq(), body);
+                    : texts.getString(Boolean.TRUE.equals(event.handoverGranted())
+                            ? "inbox.installment.packing.body.granted" : "inbox.installment.packing.body")
+                            .formatted(event.deliveryBatchSeq(), body);
         }
         String key = "payment:" + event.kind() + ":" + event.sourceId();
         String link = "/account/payments?installment=" + event.installmentId();

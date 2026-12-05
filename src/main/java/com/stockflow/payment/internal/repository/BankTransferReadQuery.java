@@ -14,7 +14,11 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.UUID;
 
-/** Separate staff aggregation and customer projection keep internal review evidence out of portal answers. */
+/**
+ * Separate staff aggregation and customer projection keep internal review evidence out of portal answers. The customer
+ * projection ({@link #mine}) lists only transfers recorded as that customer's receipt (APPLIED, receipt RECORDED);
+ * money still under review is never shown there.
+ */
 @Repository
 @Transactional(readOnly = true)
 public class BankTransferReadQuery {
@@ -36,32 +40,34 @@ public class BankTransferReadQuery {
     public PageResponse<CustomerTransfer> mine(UUID customerId, UUID orderId, UUID installmentId, int page, int size) {
         var params = new MapSqlParameterSource("customer", customerId).addValue("limit", size)
                 .addValue("offset", (long) page * size);
+        // Only money that became the customer's own receipt: an APPLIED transfer whose receipt is theirs and still
+        // RECORDED. The transfer's customer_id / installment_id are hints (a code someone typed, the payer an earlier
+        // receipt named) and are never what decides who may read a transfer's memo and reference: a transfer back in
+        // the queue after a void, or one another payer's typed code points at, is shown to nobody.
         String from = """
                  FROM payment.bank_transaction b
-                 LEFT JOIN payment.installment i ON i.id = b.installment_id AND i.customer_id = :customer
-                 LEFT JOIN payment.payment_receipt r ON r.id = b.receipt_id AND r.customer_id = :customer
-                WHERE b.customer_id = :customer
-                  AND (b.status = 'APPLIED' OR (b.status = 'NEEDS_REVIEW' AND i.id IS NOT NULL))
+                 JOIN payment.payment_receipt r ON r.id = b.receipt_id AND r.customer_id = :customer
+                                               AND r.status = 'RECORDED'
+                WHERE b.status = 'APPLIED'
                 """;
         if (orderId != null) {
-            from += " AND (i.order_id = :order OR EXISTS (SELECT 1 FROM payment.payment_receipt_line l JOIN payment.installment x ON x.id = l.installment_id WHERE l.receipt_id = b.receipt_id AND x.customer_id = :customer AND x.order_id = :order))";
+            from += " AND EXISTS (SELECT 1 FROM payment.payment_receipt_line l JOIN payment.installment x ON x.id = l.installment_id WHERE l.receipt_id = r.id AND x.order_id = :order)";
             params.addValue("order", orderId);
         }
         if (installmentId != null) {
-            from += " AND (i.id = :installment OR EXISTS (SELECT 1 FROM payment.payment_receipt_line l JOIN payment.installment x ON x.id = l.installment_id WHERE l.receipt_id = b.receipt_id AND x.customer_id = :customer AND x.id = :installment))";
+            from += " AND EXISTS (SELECT 1 FROM payment.payment_receipt_line l WHERE l.receipt_id = r.id AND l.installment_id = :installment)";
             params.addValue("installment", installmentId);
         }
         long count = jdbc.queryForObject("SELECT count(*)" + from, params, Long.class);
         var rows = jdbc.query("""
                 SELECT b.id, b.transaction_at, b.amount, b.content, b.bank_reference,
-                       CASE WHEN b.status = 'APPLIED' THEN 'RECORDED' ELSE 'UNDER_REVIEW' END AS status,
-                       i.seq, i.name, i.contract_number, i.order_number, r.reference
+                       'RECORDED' AS status,
+                       r.reference
                 """ + from + " ORDER BY b.transaction_at DESC, b.id DESC LIMIT :limit OFFSET :offset", params,
                 (rs, n) -> new CustomerTransfer(rs.getObject("id", UUID.class),
                         rs.getTimestamp("transaction_at").toInstant(), rs.getBigDecimal("amount"),
                         rs.getString("content"), rs.getString("bank_reference"), rs.getString("status"),
-                        rs.getObject("seq", Integer.class), rs.getString("name"), rs.getString("contract_number"),
-                        rs.getString("order_number"), rs.getString("reference"), java.util.List.of()));
+                        null, null, null, null, rs.getString("reference"), java.util.List.of()));
         return PageResponse.of(rows, page, size, count);
     }
 }

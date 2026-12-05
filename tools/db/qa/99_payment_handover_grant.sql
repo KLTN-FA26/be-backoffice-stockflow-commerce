@@ -1,4 +1,4 @@
--- Adversarial constraints for V20270318000100. Uses real demo references and rolls everything back.
+-- Adversarial constraints for V20270318000100 and V20270318000300. Uses real demo references and rolls everything back.
 \set ON_ERROR_STOP on
 BEGIN;
 DO $$
@@ -57,6 +57,24 @@ BEGIN
     EXCEPTION WHEN unique_violation THEN
         GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
         ASSERT violated = 'uk_handover_grant_live_batch';
+    END;
+    -- V20270318000300: the batch must be one of the order's own.
+    BEGIN
+        INSERT INTO payment.handover_grant(id, order_id, batch_id, reason, granted_by, granted_at)
+        SELECT gen_random_uuid(), o2.id, b, 'batch of another order', u, now()
+          FROM ordering.customer_order o2 WHERE o2.id <> o ORDER BY o2.id LIMIT 1;
+        RAISE EXCEPTION 'accepted a batch of another order';
+    EXCEPTION WHEN check_violation THEN
+        GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
+        ASSERT violated = 'ck_handover_grant_batch_of_order';
+    END;
+    BEGIN
+        UPDATE payment.handover_grant SET order_id = (SELECT id FROM ordering.customer_order WHERE id <> o
+                                                         ORDER BY id LIMIT 1) WHERE id = g;
+        RAISE EXCEPTION 'moved a grant to another order than its batch''s';
+    EXCEPTION WHEN check_violation THEN
+        GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
+        ASSERT violated = 'ck_handover_grant_batch_of_order';
     END;
     UPDATE payment.handover_grant SET revoked_by = u, revoked_at = granted_at WHERE id = g;
     INSERT INTO payment.handover_grant(id, order_id, batch_id, reason, granted_by, granted_at)

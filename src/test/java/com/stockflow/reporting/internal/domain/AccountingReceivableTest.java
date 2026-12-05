@@ -25,4 +25,17 @@ class AccountingReceivableTest {
         assertThat(total.totalOwed()).isEqualByComparingTo("280");
         assertThat(total.overdueForCreditCheck()).isEqualByComparingTo("240");
     }
+
+    @Test
+    void aSigningOnlyCustomerIsCountedButNotOverdueUntilTheSigningInstallmentIsLate() {
+        var z = BigDecimal.ZERO;
+        var signingOnly = new ReceivableLine(UUID.randomUUID(), "KH2", "Signing only", "VND", z, z, z, z, z, z, z, z,
+                new BigDecimal("1000"), 30, null, 0, new BigDecimal("300"));
+        assertThat(signingOnly.totalOwed()).isEqualByComparingTo("300");
+        assertThat(signingOnly.hasOverdue()).isFalse();
+        var total = ReceivableTotals.of(List.of(signingOnly)).getFirst();
+        assertThat(total.customers()).isEqualTo(1);
+        assertThat(total.receivable()).isEqualByComparingTo("0");
+        assertThat(total.totalOwed()).isEqualByComparingTo("300");
+    }
 }

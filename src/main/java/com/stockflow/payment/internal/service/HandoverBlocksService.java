@@ -46,13 +46,19 @@ public class HandoverBlocksService implements HandoverBlocks {
             List<Installment> holding = ofOrder.stream()
                     .filter(i -> InstallmentService.holdsHandoverBack(i, batchId))
                     .sorted(Comparator.comparingInt(Installment::seq)).toList();
-            BigDecimal due = holding.stream().map(Installment::outstanding).reduce(BigDecimal.ZERO, BigDecimal::add);
+            List<Installment> owing = holding.stream().filter(i -> i.outstanding().signum() > 0).toList();
             UUID grant = granted.get(batchId);
-            blocks.put(batchId, new HandoverBlock(batchId, grant != null ? BigDecimal.ZERO : due, currency,
-                    holding.stream().filter(i -> i.outstanding().signum() > 0)
-                            .map(i -> new BlockingInstallment(i.id(), i.seq(), i.milestone().name(),
+            // The same sum dueBeforeHandover answers: under a live grant, without the batch's own before-delivery money.
+            BigDecimal due = owing.stream()
+                    .filter(i -> grant == null || !InstallmentService.liftedByGrant(i, batchId))
+                    .map(Installment::outstanding).reduce(BigDecimal.ZERO, BigDecimal::add);
+            // A grant would open the batch only if everything holding it back is the batch's own money before delivery.
+            boolean grantable = !owing.isEmpty()
+                    && owing.stream().allMatch(i -> InstallmentService.liftedByGrant(i, batchId));
+            blocks.put(batchId, new HandoverBlock(batchId, due, currency,
+                    owing.stream().map(i -> new BlockingInstallment(i.id(), i.seq(), i.milestone().name(),
                                     i.deliveryBatchId(), i.outstanding(), i.dueDate(), i.status().name()))
-                            .toList(), grant));
+                            .toList(), grant, grantable));
         }
         return blocks;
     }

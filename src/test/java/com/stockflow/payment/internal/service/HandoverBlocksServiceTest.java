@@ -51,8 +51,12 @@ class HandoverBlocksServiceTest {
                 BigDecimal.valueOf(amount), "VND", milestone == InstallmentMilestone.BEFORE_DELIVERY ? null : 3);
     }
 
+    /**
+     * A live grant lifts only its batch's own installments before delivery: money on signing still holds the batch back,
+     * the other batch is untouched, and the unpaid installments stay unpaid and overdue.
+     */
     @Test
-    void oneGrantChangesOnlyItsBatchGateAndPreservesUnpaidEvidence() {
+    void oneGrantLiftsOnlyItsBatchsOwnInstallmentsAndPreservesUnpaidEvidence() {
         var signing = of(1, InstallmentMilestone.ON_SIGNING, null, 300);
         signing.reach(AT, LocalDate.of(2026, 12, 1));
         var first = of(2, InstallmentMilestone.BEFORE_DELIVERY, BATCH_1, 400);
@@ -63,18 +67,51 @@ class HandoverBlocksServiceTest {
         when(grants.liveGrantIds(ORDER)).thenReturn(java.util.Map.of(BATCH_1, grant));
         installments.handoverGrants(grants);
         var result = blocks.ofOrder(ORDER, List.of(BATCH_1, BATCH_2));
-        assertThat(result.get(BATCH_1).amountDue()).isZero();
+        assertThat(result.get(BATCH_1).amountDue()).as("the signing money still holds it").isEqualByComparingTo("300");
         assertThat(result.get(BATCH_1).handoverGrantId()).isEqualTo(grant);
         assertThat(result.get(BATCH_1).handoverGranted()).isTrue();
+        assertThat(result.get(BATCH_1).grantable()).as("held by more than its own money").isFalse();
         assertThat(result.get(BATCH_1).installments()).extracting(HandoverBlocks.BlockingInstallment::seq)
                 .containsExactly(1, 2);
         assertThat(result.get(BATCH_2).amountDue()).isEqualByComparingTo("800");
         assertThat(result.get(BATCH_2).handoverGrantId()).isNull();
-        assertThat(installments.dueBeforeHandover(ORDER, BATCH_1)).isZero();
+        assertThat(result.get(BATCH_2).grantable()).isFalse();
+        assertThat(installments.dueBeforeHandover(ORDER, BATCH_1)).isEqualByComparingTo("300");
         assertThat(installments.dueBeforeHandover(ORDER, BATCH_2)).isEqualByComparingTo("800");
         assertThat(signing.overdue(LocalDate.of(2026, 12, 5))).isTrue();
         assertThat(signing.outstanding()).isEqualByComparingTo("300");
         assertThat(first.paidAmount()).isZero();
+    }
+
+    /** With the signing money paid, a batch held only by its own money is grantable, and its grant opens it. */
+    @Test
+    void aBatchHeldOnlyByItsOwnMoneyIsGrantableAndItsGrantOpensIt() {
+        var signing = of(1, InstallmentMilestone.ON_SIGNING, null, 300);
+        signing.reach(AT, LocalDate.of(2026, 12, 1));
+        signing.pay(BigDecimal.valueOf(300), AT);
+        var first = of(2, InstallmentMilestone.BEFORE_DELIVERY, BATCH_1, 400);
+        var untied = of(3, InstallmentMilestone.BEFORE_DELIVERY, null, 50);
+        var second = of(4, InstallmentMilestone.BEFORE_DELIVERY, BATCH_2, 500);
+        when(book.ofOrder(ORDER)).thenReturn(List.of(signing, first, second));
+        installments.handoverGrants(grants);
+        assertThat(blocks.ofOrder(ORDER, List.of(BATCH_1)).get(BATCH_1).grantable()).isTrue();
+
+        var grant = java.util.UUID.randomUUID();
+        when(grants.liveBatches(ORDER)).thenReturn(java.util.Set.of(BATCH_1));
+        when(grants.liveGrantIds(ORDER)).thenReturn(java.util.Map.of(BATCH_1, grant));
+        var granted = blocks.ofOrder(ORDER, List.of(BATCH_1, BATCH_2));
+        assertThat(granted.get(BATCH_1).amountDue()).isZero();
+        assertThat(granted.get(BATCH_1).installments()).extracting(HandoverBlocks.BlockingInstallment::seq)
+                .as("the unpaid installment stays listed").containsExactly(2);
+        assertThat(installments.dueBeforeHandover(ORDER, BATCH_1)).isZero();
+        assertThat(installments.dueBeforeHandover(ORDER, BATCH_2)).isEqualByComparingTo("500");
+
+        when(book.ofOrder(ORDER)).thenReturn(List.of(signing, first, untied, second));
+        var withUntied = blocks.ofOrder(ORDER, List.of(BATCH_1)).get(BATCH_1);
+        assertThat(withUntied.amountDue()).as("money before delivery of the whole order is not lifted")
+                .isEqualByComparingTo("50");
+        assertThat(withUntied.grantable()).isFalse();
+        assertThat(installments.dueBeforeHandover(ORDER, BATCH_1)).isEqualByComparingTo("50");
     }
 
     @Test

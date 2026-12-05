@@ -125,8 +125,11 @@ No frontend work, financial formula changes, status/hold bypasses, or full-suite
 
 ## K6/K7: báo cáo kế toán chỉ đọc
 
-Không ghi gì mới, không đổi cách tính số tiền nào hiện có. Quyền: `reporting-receivables` READ (JSON) / EXPORT (xlsx),
-scope ALL — đúng quyền báo cáo công nợ kế toán đang dùng (`PermissionMatrixTest.accountingReportsReuseReceivablesPermissionsAndAllScope`).
+Không ghi gì mới, không đổi cách tính số tiền nào hiện có. Quyền: `reporting-accounting` VIEW_PAGE (mở màn) / READ
+(JSON) / EXPORT (xlsx), scope ALL — chỉ Kế toán, Sales Manager (và System Admin giữ mọi quyền); Sales staff không có
+(quyết định chủ dự án 2026-12-05; `V20270318000400`, `tools/db/qa/99_reporting_accounting_permissions.sql`,
+`PermissionMatrixTest.accountingReportsNeedTheirOwnPermissionNotSalesStaffs`). Màn công nợ `/reports/receivables` giữ
+nguyên `reporting-receivables` (Sales staff vẫn đọc). `@PermissionResource` route gợi ý: `/reports/accounting`.
 Kỳ: `from`/`to` là ngày nghiệp vụ (Asia/Ho_Chi_Minh), tính cả hai đầu, mặc định từ ngày 1 tháng này đến hôm nay, tối đa
 366 ngày, không sau hôm nay.
 
@@ -186,3 +189,35 @@ Read-only additions, no amount changed.
     customer's own views. The BO's "Đang chặn bàn giao" badge (computed client-side from milestone + status) should
     also require `handoverGrantId == null`.
   - Order-level `dueBeforeHandover` (batch = null) is unchanged: a grant opens one batch, never the whole order.
+
+## PR #646 review round
+
+- **Packing reminder texts.** `inbox.installment.packing.body`, `.unbatched` and `inbox.packing.payment-due.body`
+  (en, vi) are back to their `develop` wording. A batch with a live grant whose remaining debt the grant lifts is worded
+  by the new keys `inbox.installment.packing.body.granted` and `inbox.packing.payment-due.body.granted`. The events
+  `InstallmentReminderDue` and `PaymentDueAtPacking` carry a new last field `handoverGranted` (Boolean; null from older
+  publications = not granted).
+- **K10 is RECORDED only.** `GET /installments/me/bank-transactions` lists APPLIED transactions whose receipt is RECORDED
+  and belongs to the caller. `status` is always `RECORDED`; a review hint is never shown, and a transfer assigned to the
+  wrong customer and then voided disappears (`AccountingEvidenceIntegrationTest.customerSeesOnly…`).
+- **What a grant lifts.** Only the batch's own BEFORE_DELIVERY installments (`InstallmentService.liftedByGrant`).
+  ON_SIGNING and order-wide BEFORE_DELIVERY (no batch) installments still hold the batch back. A grant is refused
+  (`HANDOVER_GRANT_CONFLICT`, now in the 409 section) unless the batch is *grantable*: something is owed, and all of it
+  is the batch's own money before delivery. It is also refused once the order has ended (DELIVERED, RETURN_REQUESTED,
+  RETURNED, REFUNDED, PARTIALLY_REFUNDED, COMPLETED, CANCELLED, CLOSED).
+  - If a signing receipt is voided after a grant, the batch is held again by the signing money. The grant stays live,
+    and the batch is no longer grantable (`aVoidedSigningReceiptHoldsTheGrantedBatchBackAgain`).
+  - Fields:
+    - `HandoverBlock.grantable`.
+    - On the schedule: `batches[].payment.handoverGrantable`, which is false once granted or once the batch is
+      DELIVERED/CLOSED.
+    - Unchanged: `handoverGranted`, `handoverGrantId`.
+- **Whole-order handover.** `markShipped` and `installmentStanding().dueBeforeHandover()` know no batch, so no grant
+  applies there (javadoc on `OrderServiceImpl.installmentsDue` and `HandoverGrantService`). The batch paths
+  (`recordHandover` and the goods-left checks) honour it.
+- **Batch belongs to the order.** `V20270318000300` adds the trigger `tg_handover_grant_batch_of_order`, which raises
+  `ck_handover_grant_batch_of_order`. A trigger is used rather than a composite FK because `ordering.delivery_batch` has
+  no `order_id`: the order is reached through its contract. The QA SQL covers insert and update.
+- **Receivables count.** `ReceivableTotals.customers` counts every row, including a customer whose only debt is unpaid
+  signing money (`receivable` 0, `signingUnpaid` > 0). `overdueOnly` keeps such a row only while that installment is
+  late.

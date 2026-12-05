@@ -11,6 +11,7 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.identity.api.IdentityService;
+import com.stockflow.payment.api.HandoverBlocks;
 import com.stockflow.payment.api.InstallmentOrders;
 import com.stockflow.payment.internal.domain.HandoverGrant;
 import com.stockflow.payment.internal.repository.HandoverGrantRepository;
@@ -30,6 +31,11 @@ import java.util.stream.Stream;
  * Sales may release one batch before payment. Lock order: order row first, then grant writes, as every payment/order
  * write does. Handover takes that same order lock, so a revocation and a handover cannot pass each other.
  * No installment, due date, balance, credit position or reminder is written here.
+ *
+ * <p>What a grant lifts is only the batch's own installments before delivery ({@code InstallmentService.liftedByGrant}),
+ * and only where the handover knows the batch: a shipment carrying a batch ({@code OrderService.recordHandover}). A
+ * legacy whole-order handover ({@code OrderService.markShipped}, a shipment recording no contents) knows no batch, so no
+ * grant applies there and none is offered for such an order.</p>
  */
 @Service
 @Transactional
@@ -38,9 +44,11 @@ public class HandoverGrantService {
     private final InstallmentOrders orders;
     private final Clock clock;
     private final IdentityService identities;
+    private final HandoverBlocks blocks;
 
     public HandoverGrantService(HandoverGrantRepository grants, InstallmentOrders orders, Clock clock,
-                                IdentityService identities) {
+                                IdentityService identities, HandoverBlocks blocks) {
+        this.blocks = blocks;
         this.grants = grants;
         this.orders = orders;
         this.clock = clock;
@@ -67,6 +75,13 @@ public class HandoverGrantService {
         if (grants.liveBatches(orderId).contains(batchId)) {
             throw new BusinessException(ErrorCode.HANDOVER_GRANT_CONFLICT, "Batch already has a live grant");
         }
+        // Read under the order's lock, which every receipt and void takes first: a grant opens a batch held back only
+        // by its own money before delivery, never one an installment on signing or one tied to no batch holds back.
+        var block = blocks.ofOrder(orderId, List.of(batchId)).get(batchId);
+        if (block == null || !block.grantable()) {
+            throw new BusinessException(ErrorCode.HANDOVER_GRANT_CONFLICT,
+                    "Only a batch held back by nothing but its own installments before delivery can be granted");
+        }
         var grant = new HandoverGrant(Identifiers.newId(), orderId, batchId, reason.strip(), user.userId(),
                 clock.instant(), null, null);
         grants.insert(grant);
@@ -83,12 +98,19 @@ public class HandoverGrantService {
         return revoked;
     }
 
+    /**
+     * Order statuses with nothing left to hand over (order :: api {@code OrderStatus}, by name: payment does not depend
+     * on order): delivered, returned, refunded, completed, cancelled or closed.
+     */
+    private static final java.util.Set<String> ENDED = java.util.Set.of("DELIVERED", "RETURN_REQUESTED", "RETURNED",
+            "REFUNDED", "PARTIALLY_REFUNDED", "COMPLETED", "CANCELLED", "CLOSED");
+
     private void writable(UUID orderId, UUID batchId, CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         user.require("sales-contracts", Action.UPDATE);
         var order = orders.lockForPayment(orderId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         if (!orders.hasPaymentBatch(orderId, batchId)) throw new BusinessException(ErrorCode.NOT_FOUND);
-        if (java.util.Set.of("CANCELLED", "COMPLETED", "CLOSED").contains(order.status())
+        if (ENDED.contains(order.status())
                 || orders.handedOverGoods(orderId).batchIds().contains(batchId)) {
             throw new BusinessException(ErrorCode.HANDOVER_GRANT_CONFLICT, "Batch has left or order is closed");
         }

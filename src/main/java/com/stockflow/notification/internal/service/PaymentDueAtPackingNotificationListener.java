@@ -24,6 +24,8 @@ import java.util.UUID;
  * carton check completed a shipment while an installment due before delivery is still unpaid (kltn-docs 08 §4.4 step 9,
  * BR-11, §2, §3; owner decision RTM-PAYNOTIFY, 2026-11-19: "thông báo trong app cho QLK kho và Sale phụ trách đơn"): an
  * in-app message at level WARN (owner decision RTM-PAYNOTIFY-LEVEL, 2026-11-19), nothing by e-mail. The handover stays blocked until it is paid (09); this only tells.
+ * When a live deliver-before-payment grant lets the shipment's batch leave ({@code handoverGranted}), the body says so
+ * instead: the money is still owed, the handover is not blocked.
  *
  * <p>The warehouse managers are chosen by permission, not by role name: whoever approves at the carton check station
  * ({@value #AUDIENCE}, the manager's permission there, as for a foreign carton) and can see the shipment's warehouse.
@@ -81,7 +83,8 @@ class PaymentDueAtPackingNotificationListener {
         String amount = NumberFormat.getIntegerInstance(VI).format(event.amountDue()) + " " + event.currency();
         return new InboxMessage(CATEGORY, InboxSeverity.WARN,
                 texts.getString("inbox.packing.payment-due.title").formatted(event.orderNumber()),
-                texts.getString("inbox.packing.payment-due.body").formatted(event.shipmentCode(),
+                texts.getString(Boolean.TRUE.equals(event.handoverGranted()) ? "inbox.packing.payment-due.body.granted"
+                        : "inbox.packing.payment-due.body").formatted(event.shipmentCode(),
                         event.orderNumber(), amount),
                 "/admin/orders/" + event.orderId(), SOURCE_TYPE, event.shipmentId().toString(),
                 "payment-due-at-packing:" + event.shipmentId());

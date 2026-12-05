@@ -11,7 +11,11 @@ import com.stockflow.common.security.Role;
 import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.payment.api.PaymentService;
 import com.stockflow.payment.api.Receivables;
+import com.stockflow.payment.internal.domain.BankEvidence;
 import com.stockflow.payment.internal.domain.BankTransaction;
+import com.stockflow.payment.internal.domain.PaymentReceipt;
+import com.stockflow.payment.internal.service.BankTransactionService;
+import com.stockflow.payment.internal.service.PaymentReceiptService;
 import com.stockflow.payment.internal.domain.BankTransactionLog;
 import com.stockflow.payment.internal.domain.BankTransfer;
 import com.stockflow.payment.internal.domain.InstallmentBook;
@@ -60,6 +64,8 @@ class AccountingEvidenceIntegrationTest {
     @Autowired InstallmentBook book;
     @Autowired InstallmentReminders reminders;
     @Autowired HandoverGrantService grants;
+    @Autowired BankTransactionService bankTransactions;
+    @Autowired PaymentReceiptService receiptService;
     @Autowired com.stockflow.payment.api.HandoverBlocks handoverBlocks;
     @Autowired BankTransactionLog bank;
     @Autowired BankEvidenceService evidence;
@@ -86,11 +92,12 @@ class AccountingEvidenceIntegrationTest {
     @Test
     void grantOpensOnlyTheBatchGateAndRevokeRestoresItWhileDebtAndRemindersRemain() {
         var signed = orders.signed(customer, List.of(new SalesContracts.Installment("Before delivery",
-                "BEFORE_DELIVERY", null, new BigDecimal("100"), null, null)), line);
+                "BEFORE_DELIVERY", null, new BigDecimal("100"), null, 1)), line);
         UUID batch = batch(signed.orderId());
         tx.executeWithoutResult(s -> installments.released(signed.orderId(), Instant.now().minusSeconds(3 * 86400L), batch));
         var before = book.find(signed.seq(1)).orElseThrow();
         assertThat(payments.dueBeforeHandover(signed.orderId(), batch)).isEqualByComparingTo(before.outstanding());
+        assertThat(handoverBlocks.ofOrder(signed.orderId(), List.of(batch)).get(batch).grantable()).isTrue();
         var grant = grants.grant(signed.orderId(), batch, "Customer will transfer tomorrow", sales);
         assertThat(payments.dueBeforeHandover(signed.orderId(), batch)).isZero();
         var block = handoverBlocks.ofOrder(signed.orderId(), List.of(batch)).get(batch);
@@ -126,20 +133,55 @@ class AccountingEvidenceIntegrationTest {
     }
 
     @Test
-    void signingDebtIncludesTodayAndOverdueStillCountsWithGrant() {
+    void signingDebtIncludesTodayAndIsNeverLiftedByAGrant() {
         var signed = orders.signed(customer, line);
         var row = receivables.receivables(today, customer).getFirst();
         assertThat(row.receivable()).isZero();
         assertThat(row.signingOverdue()).isZero();
         assertThat(row.signingUnpaid()).isEqualByComparingTo(signed.total());
         assertThat(row.totalOwed()).isEqualByComparingTo(signed.total());
-        grants.grant(signed.orderId(), batch(signed.orderId()), "Existing commitment", sales);
+        UUID batch = batch(signed.orderId());
+        assertThat(handoverBlocks.ofOrder(signed.orderId(), List.of(batch)).get(batch).grantable()).isFalse();
+        assertThatThrownBy(() -> grants.grant(signed.orderId(), batch, "Existing commitment", sales))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.HANDOVER_GRANT_CONFLICT));
+        assertThat(payments.dueBeforeHandover(signed.orderId(), batch)).isEqualByComparingTo(signed.total());
         var tomorrow = receivables.receivables(today.plusDays(1), customer).getFirst();
         assertThat(tomorrow.signingOverdue()).isEqualByComparingTo(signed.total());
         assertThat(book.overdue(customer, today.plusDays(1)).amount()).isEqualByComparingTo(signed.total());
         assertThat(tomorrow.overdueForCreditCheck()).isEqualByComparingTo(signed.total());
         assertThat(reminders.candidates(today.plusDays(1))).extracting(InstallmentReminders.Candidate::installmentId)
                 .contains(signed.seq(1));
+    }
+
+    /**
+     * A grant given while only the batch's own money was owed lifts that money only: a signing receipt voided later
+     * holds the batch back again, the grant still live, and the batch is no longer grantable.
+     */
+    @Test
+    void aVoidedSigningReceiptHoldsTheGrantedBatchBackAgain() {
+        var signed = orders.signed(customer, List.of(
+                new SalesContracts.Installment("Deposit", "ON_SIGNING", null, new BigDecimal("30"), 0, null),
+                new SalesContracts.Installment("Before delivery", "BEFORE_DELIVERY", null, new BigDecimal("70"), null,
+                        1)), line);
+        var confirmed = orders.pay(signed);
+        UUID batch = batch(signed.orderId());
+        UUID signing = signed.seq(1);
+        BigDecimal deposit = book.find(signing).orElseThrow().amount();
+        tx.executeWithoutResult(s -> installments.released(signed.orderId(), Instant.now().minusSeconds(86400L), batch));
+        assertThat(payments.dueBeforeHandover(signed.orderId(), batch)).isPositive();
+        var grant = grants.grant(signed.orderId(), batch, "Customer will transfer on delivery", sales);
+        assertThat(payments.dueBeforeHandover(signed.orderId(), batch)).isZero();
+
+        UUID accountantId = tx.execute(s -> ReferenceRows.user(em));
+        receiptService.voidReceipt(new PaymentReceiptService.VoidReceiptCommand(confirmed.receiptId(),
+                "Bounced transfer", true, accountantId));
+        assertThat(payments.dueBeforeHandover(signed.orderId(), batch)).isEqualByComparingTo(deposit);
+        var block = handoverBlocks.ofOrder(signed.orderId(), List.of(batch)).get(batch);
+        assertThat(block.handoverGrantId()).isEqualTo(grant.id());
+        assertThat(block.amountDue()).isEqualByComparingTo(deposit);
+        assertThat(block.grantable()).isFalse();
+        assertThat(grants.liveGrantsOfBatches(List.of(batch))).containsEntry(batch, grant.id());
     }
 
     @Test
@@ -159,14 +201,43 @@ class AccountingEvidenceIntegrationTest {
         assertThat(exact.count()).isEqualTo(1);
         assertThat(bank.search(Set.of(), start, start.plusSeconds(86400), new BigDecimal("10"), 0, 20).rows())
                 .extracting(BankTransaction::id).containsExactly(mine);
-        var page = evidence.mine(customer, signed.orderId(), signed.seq(1), 0, 1);
-        assertThat(page.totalElements()).isEqualTo(3);
-        assertThat(page.items()).hasSize(1);
-        assertThat(page.items().getFirst().amount()).isEqualByComparingTo("20");
-        assertThat(page.items().getFirst().contractNumber()).isEqualTo(signed.contractNumber());
-        assertThat(page.items().getFirst().status()).isEqualTo("UNDER_REVIEW");
         assertThat(evidence.matches(List.of(mine)).get(mine).getFirst().orderId()).isEqualTo(signed.orderId());
+        // Transfers waiting for review - each hinting at this customer and installment - are shown to nobody.
+        assertThat(evidence.mine(customer, null, null, 0, 20).totalElements()).isZero();
         assertThat(evidence.mine(other, null, null, 0, 20).items()).isEmpty();
+    }
+
+    @Test
+    void customerSeesOnlyTransfersRecordedAsTheirOwnReceiptNeverAHintNorAVoidedOne() {
+        UUID payerB = tx.execute(s -> ReferenceRows.customer(em));
+        var signedA = orders.signed(customer, line);
+        var signedB = orders.signed(payerB,
+                ConfirmedOrders.Line.cartons(CustomerSkuRows.issue(jdbc, tx, em, payerB, 50), 2, 1000));
+        UUID accountantId = tx.execute(s -> ReferenceRows.user(em));
+        var accountant = new CurrentUser(accountantId, "accountant", Set.of(Role.ACCOUNTANT),
+                Set.of(PermissionCode.of("bank-transactions", Action.UPDATE)), DataScope.ALL, Set.of());
+        var at = Instant.now().minusSeconds(600);
+        // B typed B's own code, but the money is A's: a hint at B, then the Accountant assigns it to A.
+        UUID hinted = transfer(at, "10", signedB.seq(1), payerB);
+        UUID onlyHint = transfer(at.plusSeconds(1), "11", signedA.seq(1), customer);
+        assertThat(evidence.mine(payerB, null, null, 0, 20).totalElements()).isZero();
+        assertThat(evidence.mine(customer, null, null, 0, 20).totalElements()).isZero();
+
+        var assigned = bankTransactions.assign(hinted, new BankTransactionService.AssignCommand(customer,
+                List.of(new PaymentReceipt.Payment(signedA.seq(1), new BigDecimal("10"))), null), accountant);
+        var shown = evidence.mine(customer, signedA.orderId(), signedA.seq(1), 0, 20);
+        assertThat(shown.items()).extracting(BankEvidence.CustomerTransfer::id).containsExactly(hinted);
+        assertThat(shown.items().getFirst().status()).isEqualTo("RECORDED");
+        assertThat(shown.items().getFirst().contractNumber()).isEqualTo(signedA.contractNumber());
+        assertThat(shown.items().getFirst().receiptNumber()).isEqualTo(assigned.receiptReference());
+        assertThat(evidence.mine(payerB, null, null, 0, 20).totalElements()).isZero();
+
+        receiptService.voidReceipt(new PaymentReceiptService.VoidReceiptCommand(
+                assigned.transaction().receiptId(), "Assigned to the wrong customer", false, accountantId));
+        bankTransactions.receiptVoided(assigned.transaction().receiptId(), assigned.receiptReference());
+        assertThat(evidence.mine(customer, null, null, 0, 20).totalElements()).isZero();
+        assertThat(evidence.mine(payerB, null, null, 0, 20).totalElements()).isZero();
+        assertThat(onlyHint).isNotNull();
     }
 
     UUID batch(UUID order) {

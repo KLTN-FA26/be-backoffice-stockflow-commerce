@@ -11,6 +11,11 @@ import java.util.TreeMap;
  * The column sums of the receivables report, one per currency: amounts of two currencies are never added. Every price
  * is in VND ({@code ck_customer_price_currency}), so in practice there is one, but the report does not assume it.
  * Credit limits are not summed - a limit is the customer's own, and a sum of them means nothing.
+ * <p>
+ * {@code customers} counts every line, so a customer whose only debt is an installment due on signing (receivable 0,
+ * {@code signingUnpaid} above 0) is counted: the report lists everyone with a {@link #totalOwed()} above zero, and the
+ * count is of those rows. The overdue-only filter keeps a row by {@link ReceivableLine#hasOverdue()}, so such a
+ * customer stays in it only while the signing installment is late.
  */
 public record ReceivableTotals(String currency, int customers, BigDecimal receivable, BigDecimal notYetDue,
                                BigDecimal overdue1To30, BigDecimal overdue31To60, BigDecimal overdue61To90,
