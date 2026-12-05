@@ -119,8 +119,7 @@ SELECT pg_temp.expect_fail_by('L7 a negative surcharge', 'ck_quote_line_shipping
     pg_temp.line($c$shipping_surcharge_per_carton = -1$c$));
 SELECT pg_temp.expect_fail_by('L8 a surcharge above 10 000 000', 'ck_quote_line_shipping_surcharge',
     pg_temp.line($c$shipping_surcharge_per_carton = 10000001$c$));
-SELECT pg_temp.expect_fail_by('L9 a negative budget per carton', 'ck_quote_line_freight_budget',
-    pg_temp.line($c$freight_budget_per_carton = -0.0001$c$));
+-- L9 (a negative budget per carton) went with the column: V20270319000100 dropped quote_line.freight_budget_per_carton.
 SELECT pg_temp.expect_ok('L10 batches adding up, a surcharge of 10 000 000',
     pg_temp.line($c$batch_cartons = ARRAY[12, 8], shipping_surcharge_per_carton = 10000000$c$));
 SELECT pg_temp.expect_fail_by('L11 batches on a legacy line', 'ck_quote_line_batch_cartons', $q$

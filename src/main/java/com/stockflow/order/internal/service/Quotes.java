@@ -237,7 +237,6 @@ public interface Quotes {
      * @param batchCartons      VC-10: the cartons per planned delivery batch; staff only (null on the customer's copy)
      * @param shippingSurchargePerCarton VC-2: the surcharge per carton Sales set; staff only - the customer sees one
      *                          SHIPPING_FEE line
-     * @param freightBudgetPerCarton VC-11: the budget of one carton as the revision was sent; staff only
      */
     record LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
                     int units, UUID designSnapshotId, String printSpec, boolean priced, Integer moq, List<Tier> tiers,
@@ -246,8 +245,8 @@ public interface Quotes {
                     String taxClass, BigDecimal taxRate, BigDecimal proposedTax, BigDecimal acceptedTax,
                     com.stockflow.product.api.Purchasability purchasability, String designName, String previewUrl,
                     String productName, String variantName, List<Integer> batchCartons,
-                    BigDecimal shippingSurchargePerCarton, BigDecimal freightBudgetPerCarton,
-                    BigDecimal cartonSurchargePerCarton, String cartonSurchargeReason) {
+                    BigDecimal shippingSurchargePerCarton, BigDecimal cartonSurchargePerCarton,
+                    String cartonSurchargeReason) {
 
         /** Without a surcharge per carton (pricing plan 2026-12-03 section 4; the customer reads both). */
         public LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
@@ -257,16 +256,14 @@ public interface Quotes {
                         BigDecimal acceptedLineTotal, String taxClass, BigDecimal taxRate, BigDecimal proposedTax,
                         BigDecimal acceptedTax, com.stockflow.product.api.Purchasability purchasability,
                         String designName, String previewUrl, String productName, String variantName,
-                        List<Integer> batchCartons, BigDecimal shippingSurchargePerCarton,
-                        BigDecimal freightBudgetPerCarton) {
+                        List<Integer> batchCartons, BigDecimal shippingSurchargePerCarton) {
             this(id, lineNo, measure, sku, cartons, unitsPerCarton, units, designSnapshotId, printSpec, priced, moq,
                     tiers, proposedUnitPrice, proposedLineTotal, acceptedCartons, acceptedUnits, acceptedUnitPrice,
                     acceptedLineTotal, taxClass, taxRate, proposedTax, acceptedTax, purchasability, designName,
-                    previewUrl, productName, variantName, batchCartons, shippingSurchargePerCarton,
-                    freightBudgetPerCarton, null, null);
+                    previewUrl, productName, variantName, batchCartons, shippingSurchargePerCarton, null, null);
         }
 
-        /** Without the shipping of the line (VC-2, VC-10, VC-11). */
+        /** Without the shipping of the line (VC-2, VC-10). */
         public LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
                         int units, UUID designSnapshotId, String printSpec, boolean priced, Integer moq,
                         List<Tier> tiers, BigDecimal proposedUnitPrice, BigDecimal proposedLineTotal,
@@ -277,7 +274,7 @@ public interface Quotes {
             this(id, lineNo, measure, sku, cartons, unitsPerCarton, units, designSnapshotId, printSpec, priced, moq,
                     tiers, proposedUnitPrice, proposedLineTotal, acceptedCartons, acceptedUnits, acceptedUnitPrice,
                     acceptedLineTotal, taxClass, taxRate, proposedTax, acceptedTax, purchasability, designName,
-                    previewUrl, productName, variantName, null, null, null);
+                    previewUrl, productName, variantName, null, null);
         }
 
         /** Without the product and variant names. */
@@ -672,16 +669,13 @@ public interface Quotes {
     }
 
     /**
-     * VC-2, VC-4, HOP-DONG-API §3.3 Q2: the newest budget estimate of the quote beside its fee - staff only.
+     * VC-2, HOP-DONG-API §3.3 Q2: the newest shipping estimate of the quote beside its fee - staff only.
      *
-     * @param matchesOffer       whether it was estimated for exactly the offer as it stands (a send needs one that is)
-     * @param fee                the SHIPPING_FEE amount of the offer now, 0 for none
-     * @param difference         {@code fee - budget}; null without a budget
-     * @param differencePercent  {@code difference x 100 / budget}, 2 dp; null without a budget
+     * @param matchesOffer whether it was estimated for exactly the offer as it stands (a send needs one that is)
+     * @param suggestedFee what the fee by distance suggests; null when not priced
+     * @param fee          the SHIPPING_FEE amount of the offer now, 0 for none
      */
-    record FreightView(UUID estimateId, boolean matchesOffer, String status, String notPricedReason, String routeKind,
-                       BigDecimal contingencyPercent, BigDecimal estimatedCost, BigDecimal budget,
-                       BigDecimal suggestedFee, BigDecimal fee, BigDecimal difference, BigDecimal differencePercent,
+    record FreightView(UUID estimateId, boolean matchesOffer, BigDecimal suggestedFee, BigDecimal fee,
                        Instant computedAt, String computedByName) {
     }
 

@@ -34,7 +34,7 @@ import java.util.UUID;
 
 /**
  * The shipping fee policy by distance band x m3 (pricing plan 2026-12-03 section 2; owner decisions Q1, Q3), under the
- * permission the plan names: {@code sales-freight-budget-settings}, declared by {@link FreightBudgetSettingController} -
+ * permission the plan names: {@code sales-freight-budget-settings}, declared by {@link FreightSettingsResourceDeclaration} -
  * the Sales Manager (and the System Admin) change the policy and the warehouses' departure points, Sales read them and
  * price batches with them. Staff only.
  */

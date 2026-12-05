@@ -27,7 +27,7 @@ public interface QuoteShippingEstimateJpaRepository extends JpaRepository<QuoteS
     Optional<QuoteShippingEstimateJpaEntity> findFirstByQuoteIdAndKindAndLinesFingerprintOrderByComputedAtDescIdDesc(
             UUID quoteId, String kind, String linesFingerprint);
 
-    /** The quote's newest estimate of this kind and method (VEHICLES or BUDGET). */
+    /** The quote's newest estimate of this kind and method (VEHICLES, DISTANCE, or BUDGET before 2026-12-05). */
     Optional<QuoteShippingEstimateJpaEntity> findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(UUID quoteId,
                                                                                                          String kind,
                                                                                                          String method);
@@ -39,10 +39,6 @@ public interface QuoteShippingEstimateJpaRepository extends JpaRepository<QuoteS
      */
     Optional<QuoteShippingEstimateJpaEntity> findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(
             UUID quoteId, String kind, String method, String linesFingerprint);
-
-    /** The estimates of this kind and method of several quotes, newest first: the freight P&L report's one read. */
-    List<QuoteShippingEstimateJpaEntity> findAllByQuoteIdInAndKindAndMethodOrderByComputedAtDescIdDesc(
-            java.util.Collection<UUID> quoteIds, String kind, String method);
 
     /** Every estimate of this kind of the quote, newest first. */
     List<QuoteShippingEstimateJpaEntity> findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(UUID quoteId,

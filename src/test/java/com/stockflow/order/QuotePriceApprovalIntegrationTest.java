@@ -53,7 +53,7 @@ class QuotePriceApprovalIntegrationTest {
     private static final int PER_CARTON = 10;
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired StandardPriceService standardPrices;
     @Autowired CustomerPriceService customerPrices;
