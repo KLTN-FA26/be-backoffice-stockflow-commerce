@@ -24,14 +24,28 @@ import java.util.UUID;
  * @param conversationId      the chat conversation the customer asked from, so the card lands there; null when none
  * @param mergeQuoteNumber    audit Q4: on a merge ask, the number of {@code mergeQuoteId}, which the notice to Sales
  *                            names; null otherwise, or from a publisher before the field
+ * @param desiredDeliveryDates plan 2 of 2026-12-04, section C: every delivery date the customer suggested when they want
+ *                            several deliveries, ascending, the first being {@code desiredDeliveryDate}; null when they
+ *                            did not (never empty, so an event without them reads and serialises as before the field)
  */
 public record DesignProjectQuoteRequested(UUID requestId, UUID projectId, UUID customerId, List<Line> lines,
                                           LocalDate desiredDeliveryDate, Instant requestedAt, UUID deliveryAddressId,
                                           UUID mergeQuoteId, UUID effectiveQuoteId, UUID conversationId,
-                                          String mergeQuoteNumber) {
+                                          String mergeQuoteNumber, List<LocalDate> desiredDeliveryDates) {
 
     public DesignProjectQuoteRequested {
         lines = List.copyOf(lines);
+        desiredDeliveryDates = desiredDeliveryDates == null || desiredDeliveryDates.isEmpty() ? null
+                : List.copyOf(desiredDeliveryDates);
+    }
+
+    /** Without the delivery dates suggested (plan 2 of 2026-12-04, section C). */
+    public DesignProjectQuoteRequested(UUID requestId, UUID projectId, UUID customerId, List<Line> lines,
+                                       LocalDate desiredDeliveryDate, Instant requestedAt, UUID deliveryAddressId,
+                                       UUID mergeQuoteId, UUID effectiveQuoteId, UUID conversationId,
+                                       String mergeQuoteNumber) {
+        this(requestId, projectId, customerId, lines, desiredDeliveryDate, requestedAt, deliveryAddressId,
+                mergeQuoteId, effectiveQuoteId, conversationId, mergeQuoteNumber, null);
     }
 
     /** Without the merge quote's number (audit Q4). */

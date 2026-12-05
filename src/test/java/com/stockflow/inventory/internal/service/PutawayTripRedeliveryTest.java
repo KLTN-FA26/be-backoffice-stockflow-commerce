@@ -156,7 +156,8 @@ class PutawayTripRedeliveryTest {
                     StockPackageStatus.IN_STOCK, StockStatus.AVAILABLE, UUID.randomUUID(), "L1", NOW, null, null,
                     List.of(), 0L)));
             when(occupancy.loadsOf(anyCollection())).thenReturn(Map.of(carton.value(),
-                    new BinOccupancyQuery.CartonLoad("CUP-12OZ", "L1", 24, new BigDecimal("0.036"), null)));
+                    new BinOccupancyQuery.CartonLoad("CUP-12OZ", "L1", 24, new BigDecimal("0.036"), null,
+                            "LPN-1", com.stockflow.inventory.internal.domain.CartonFit.Carton.UNMEASURED)));
 
             List<PutawayTripService.CartonBinOptions> options = service.binOptions(tripId);
 

@@ -155,6 +155,45 @@ class SalesContractIntegrationTest {
     }
 
     @Test
+    @DisplayName("plan 2 section A: send-readiness says each reason send would refuse, with the field and a message; "
+            + "ready, and the send succeeds")
+    void sendReadinessIsWhatSendRefuses() {
+        legalProfile();
+        UUID orderId = draftOrder();
+        UUID line = lineOf(orderId);
+        SalesContracts.ContractView drafted = asSales(() -> contracts.create(sales, orderId, null));
+        assertThat(drafted.suggestedDeliveryDates()).as("no quote suggested any").isNull();
+
+        SalesContracts.ContractView open = asSales(() -> contracts.edit(sales, orderId, drafted.version(),
+                new SalesContracts.Draft(null, List.of(
+                        new SalesContracts.Batch(asked, asked, List.of(new SalesContracts.BatchLine(line, 8))),
+                        new SalesContracts.Batch(null, null, List.of(new SalesContracts.BatchLine(line, 12)))),
+                        null)));
+        SalesContracts.SendReadiness notYet = asSales(() -> contracts.sendReadiness(sales, orderId));
+        assertThat(notYet.ready()).isFalse();
+        assertThat(notYet.reasons()).singleElement().satisfies(reason -> {
+            assertThat(reason.code()).isEqualTo("WINDOW_MISSING");
+            assertThat(reason.field()).isEqualTo("deliverySchedule[1].windowStart");
+            assertThat(reason.params()).containsEntry("batch", 2);
+            assertThat(reason.message()).isNotBlank();
+        });
+        assertThatThrownBy(() -> asSales(() -> contracts.send(sales, orderId, open.version())))
+                .extracting(SalesContractIntegrationTest::code).isEqualTo(ErrorCode.DELIVERY_SCHEDULE_INVALID);
+
+        SalesContracts.ContractView fixed = asSales(() -> contracts.edit(sales, orderId, open.version(),
+                new SalesContracts.Draft(null, List.of(
+                        new SalesContracts.Batch(asked, asked, List.of(new SalesContracts.BatchLine(line, 8))),
+                        new SalesContracts.Batch(asked.plusDays(7), asked.plusDays(7),
+                                List.of(new SalesContracts.BatchLine(line, 12)))), null)));
+        SalesContracts.SendReadiness ready = asSales(() -> contracts.sendReadiness(sales, orderId));
+        assertThat(ready.ready()).isTrue();
+        assertThat(ready.reasons()).isEmpty();
+        assertThat(asSales(() -> contracts.send(sales, orderId, fixed.version())).status()).isEqualTo("SENT");
+        assertThat(asSales(() -> contracts.sendReadiness(sales, orderId)).reasons())
+                .extracting(SalesContracts.ReadinessReason::code).containsExactly("NOT_DRAFT");
+    }
+
+    @Test
     @DisplayName("drawn up from the defaults, edited, sent as a PDF, signed with the file; locked from then on")
     void drawnUpSentSignedAndLocked() throws Exception {
         legalProfile();

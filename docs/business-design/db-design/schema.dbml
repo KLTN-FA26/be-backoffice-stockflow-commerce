@@ -416,6 +416,11 @@ Enum ordering.order_on_behalf_action_action {
   REDELIVER
 }
 
+Enum ordering.order_release_destination_destination {
+  DISPATCH
+  STAGING
+}
+
 Enum ordering.order_shipment_status {
   HANDED_OVER
   DELIVERED
@@ -2866,6 +2871,14 @@ Table ordering.order_refund_void [headercolor: #C0392B] {
   voided_by        uuid
   voided_at        timestamptz [not null]
   created_at       timestamptz [not null, default: `now()`]
+}
+
+Table ordering.order_release_destination [headercolor: #C0392B] {
+  order_id              uuid [pk]
+  destination           ordering.order_release_destination_destination [not null]
+  staging_location_code varchar(64)
+  chosen_at             timestamptz [not null]
+  chosen_by             uuid [not null]
 }
 
 Table ordering.order_remainder_closure [headercolor: #C0392B] {
@@ -6346,6 +6359,9 @@ Ref: ordering.order_partial_shipment_decision.order_id > ordering.customer_order
 Ref: ordering.order_refund_void.order_id > ordering.customer_order.id [delete: cascade]
 Ref: ordering.order_refund_void.refund_record_id > payment.refund_record.id [delete: restrict]
 Ref: ordering.order_refund_void.voided_by > identity.app_user.id
+Ref: ordering.order_release_destination.chosen_by > identity.app_user.id
+Ref: ordering.order_release_destination.order_id > ordering.customer_order.id [delete: cascade]
+Ref: ordering.order_release_destination.staging_location_code > warehouse.storage_location.location_code [delete: restrict]
 Ref: ordering.order_remainder_closure.closed_by > identity.app_user.id
 Ref: ordering.order_remainder_closure.order_id > ordering.customer_order.id [delete: cascade]
 Ref: ordering.order_shipment.delivery_batch_id > ordering.delivery_batch.id [delete: restrict]
@@ -6914,6 +6930,7 @@ TableGroup ordering_group [color: #C0392B] {
   ordering.order_on_behalf_action
   ordering.order_partial_shipment_decision
   ordering.order_refund_void
+  ordering.order_release_destination
   ordering.order_remainder_closure
   ordering.order_shipment
   ordering.order_shipment_line

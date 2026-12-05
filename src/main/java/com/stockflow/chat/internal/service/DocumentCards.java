@@ -163,6 +163,10 @@ public class DocumentCards {
         payload.put("projectName", request.projectName());
         payload.put("status", request.status());
         payload.putPOJO("desiredDeliveryDate", request.desiredDeliveryDate());
+        if (!request.desiredDeliveryDates().isEmpty()) {
+            // Plan 2 of 2026-12-04, section C: "the customer wants N deliveries: ..." - left out when they did not.
+            payload.putPOJO("desiredDeliveryDates", request.desiredDeliveryDates());
+        }
         payload.putPOJO("requestedAt", request.requestedAt());
         payload.set("lines", json.valueToTree(request.lines()));
         // "Approved x/y": Sales quote it once every line is approved (12 BR-25.2).

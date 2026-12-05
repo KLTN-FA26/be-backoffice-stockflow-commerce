@@ -405,6 +405,35 @@ class DesignReviewIntegrationTest {
     }
 
     /**
+     * The list of rounds reads every round by default; {@code status} narrows it to the waiting or the decided ones. A
+     * decision moves its round to the top by stamping it, so the one decided just now is first among all of them.
+     */
+    @Test
+    void aDecidedRoundMovesFromWaitingToDecidedAndGoesToTheTopOfAll() throws Exception {
+        // Our round last changed two days ago, so only the decision can bring it to the top.
+        jdbc.update("UPDATE design.design_review_round SET last_modified_at = NOW() - INTERVAL '2 days' "
+                + "WHERE id = ?::uuid", round);
+        as(coordinator, true);
+        String path = "/api/v1/design-review-rounds";
+        assertThat(data(mvc.perform(get(path).param("status", "WAITING")).andExpect(status().isOk()))
+                .get("items").findValuesAsText("id")).contains(round);
+        assertThat(data(mvc.perform(get(path).param("status", "DECIDED")).andExpect(status().isOk()))
+                .get("items").findValuesAsText("id")).doesNotContain(round);
+
+        decide(version(), true, null).andExpect(status().isOk());
+
+        assertThat(data(mvc.perform(get(path).param("status", "WAITING")).andExpect(status().isOk()))
+                .get("items").findValuesAsText("id")).doesNotContain(round);
+        assertThat(data(mvc.perform(get(path).param("status", "DECIDED")).andExpect(status().isOk()))
+                .get("items").findValuesAsText("id")).contains(round);
+        JsonNode all = data(mvc.perform(get(path)).andExpect(status().isOk())).get("items");
+        assertThat(all.findValuesAsText("id")).as("no status reads waiting and decided alike").contains(round);
+        assertThat(all.get(0).get("id").asText()).as("just decided, so changed last").isEqualTo(round);
+        assertThat(all.get(0).get("closedAt").isNull()).isFalse();
+        mvc.perform(get(path).param("status", "NOPE")).andExpect(status().isBadRequest());
+    }
+
+    /**
      * Decision 3: files drawn on a print configuration edited since are refused at review in the reviewer's words -
      * the customer renders them again - under the code the customer's own refusal carries.
      */

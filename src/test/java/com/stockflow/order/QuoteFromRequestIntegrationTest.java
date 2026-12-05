@@ -28,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -118,6 +119,35 @@ class QuoteFromRequestIntegrationTest {
         JsonNode again = data(draw(request, Role.SALES_STAFF, sales).andExpect(status().isOk()));
         assertThat(again.path("id").asText()).isEqualTo(quoteId.toString());
         assertThat(quotes()).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("plan 2 section C: a request suggesting three delivery dates -> its card and row show them, the quote "
+            + "plans three deliveries and keeps the dates for its contract")
+    void severalDeliveryDates() throws Exception {
+        UUID project = project();
+        UUID request = projectRequest(project, Map.of(inProject(CustomerSkuRows.designOf(jdbc,
+                CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50)), project), 40));
+        List<LocalDate> dates = List.of(wanted, wanted.plusDays(10), wanted.plusDays(20));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_project_quote_request SET desired_delivery_dates"
+                + " = CAST(? AS date[]) WHERE id = ?", "{" + wanted + "," + dates.get(1) + "," + dates.get(2) + "}",
+                request));
+        documentCards.projectQuoteRequested(request);
+        assertThat(jdbc.queryForObject("SELECT card_payload -> 'desiredDeliveryDates' ->> 2 FROM chat.message WHERE"
+                + " card_kind = 'QUOTE_REQUEST' AND card_payload ->> 'requestId' = ?", String.class,
+                request.toString())).isEqualTo(dates.get(2).toString());
+        JsonNode rows = data(http.asRole(Role.SALES_STAFF, sales, get("/api/v1/design-project-quote-requests")
+                .param("customerId", customer.toString()).param("size", "50"))
+                .andExpect(status().isOk())).path("items");
+        assertThat(row(rows, request).path("desiredDeliveryDates")).extracting(JsonNode::asText)
+                .containsExactly(dates.stream().map(LocalDate::toString).toArray(String[]::new));
+
+        JsonNode quote = data(draw(request, Role.SALES_STAFF, sales).andExpect(status().isCreated()));
+        Map<String, Object> kept = jdbc.queryForMap("SELECT planned_delivery_batches AS batches,"
+                + " array_to_string(suggested_delivery_dates, ',') AS dates FROM ordering.quote WHERE id = ?",
+                UUID.fromString(quote.path("id").asText()));
+        assertThat(((Number) kept.get("batches")).intValue()).isEqualTo(3);
+        assertThat(kept.get("dates")).isEqualTo(wanted + "," + dates.get(1) + "," + dates.get(2));
     }
 
     @Test

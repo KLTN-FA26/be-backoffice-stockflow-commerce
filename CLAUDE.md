@@ -326,8 +326,15 @@ adjustment.
 One task per carton, put away whole (05 BR-08). The task aggregate (`PutawayTask`) lives in `warehouse` behind
 `warehouse :: api`; `PutawayTaskCreator` opens tasks when a receipt is confirmed, or when a warehouse manager releases a
 carton from quarantine (4D-1); `PutawayService.confirm` moves the carton in one `@Transactional` method. Candidates are
-usable bins flagged `is_putaway_target`, ranked by the pure `PutawayRanker`; a bin must fit the carton and its volume
-(m³, 5-4), else it goes to `OVERFLOW`. **An area has no capacity** (kltn-docs 06 BR-19, decided 2026-11-13): only a
+usable bins flagged `is_putaway_target`, ranked by the pure `PutawayRanker`; a bin must fit the carton and **a trial
+packing must place it** (`BinPacker`, owner decision 2026-12-04), else it goes to `OVERFLOW`. The packing places every
+carton - those standing in the bin, those putaway trips hold a place for, and the new ones - upright, turned only when
+`rotatable`, `stockflow.inventory.bin-packing.clearance-mm` (10) apart and from the walls (none vertically), each wholly
+on the floor or on tops at one height, any SKU on any other. Summed volume no longer decides room (it said ten 0.1 m³
+cartons fit a 1 m³ bin holding six); free volume only orders and shows the bins. `BinStranding` judges a resized bin
+the same way. The same packing is drawn in 3D, read only: `GET /putaway-tasks/{id}/suggestions/{code}/packing` (the
+task's carton as INCOMING, `refusal` from `PutawayRanker.refusal` itself) and
+`GET /inventory/stock-packages/bin-packing?locationCode=`; positions are never stored. **An area has no capacity** (kltn-docs 06 BR-19, decided 2026-11-13): only a
 bin has a volume, so capacity is bins only; cartons standing in an area still count as occupied.
 
 ```

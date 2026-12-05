@@ -1,5 +1,6 @@
 package com.stockflow.inventory.internal.service;
 
+import com.stockflow.inventory.internal.domain.BinPacker;
 import com.stockflow.inventory.internal.domain.CartonFit;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery;
 import com.stockflow.inventory.internal.repository.BinOccupancyQuery.CartonIn;
@@ -20,7 +21,7 @@ import java.util.stream.Collectors;
 
 /**
  * kltn-docs 06 BR-23 (decided 2026-11-05): a change of measures must not strand a carton - leave one standing in a
- * bin it no longer fits, or a bin holding more volume than it now has. Two changes can do it, and both ask here:
+ * bin it no longer fits, or a bin whose cartons can no longer all stand in it. Two changes can do it, and both ask here:
  *
  * <ul>
  *   <li>the warehouse map resizing a bin or a level's clear height ({@link BinOccupants}, the warehouse's SPI, asked
@@ -28,8 +29,11 @@ import java.util.stream.Collectors;
  *   <li>a carton unit's length, width or height changed ({@code UomConversionServiceImpl.change}).</li>
  * </ul>
  *
- * <p>The judgement is the one every move makes ({@link CartonFit}) plus the bin's volume against the cartons' volumes.
- * What is not measured is not judged: a carton without a full size, a bin without a clear height. Areas are not
+ * <p>The judgement is the one every move makes ({@link CartonFit}) plus the trial packing putaway judges room by
+ * ({@link BinPacker}, owner decision 2026-12-04 - it replaced the bin's volume against the cartons' volumes): the
+ * cartons that each fit must still pack together, or the map could approve a size that leaves a bin in the very state
+ * putaway refuses. What is not measured is not judged: a carton without a full size, a bin without a clear height has
+ * no height limit. Areas are not
  * judged: an area has no capacity (decided 2026-11-13, SCRUM-666) - receiving, dispatch, staging and quarantine are
  * places goods pass through, and a floor's width x length x height is no measure of what fits on it.</p>
  *
@@ -41,10 +45,12 @@ class BinStranding implements BinOccupants {
 
     private final BinOccupancyQuery space;
     private final WarehouseService warehouses;
+    private final BinPacker packer;
 
-    BinStranding(BinOccupancyQuery space, WarehouseService warehouses) {
+    BinStranding(BinOccupancyQuery space, WarehouseService warehouses, BinPacker packer) {
         this.space = space;
         this.warehouses = warehouses;
+        this.packer = packer;
     }
 
     @Override
@@ -52,7 +58,11 @@ class BinStranding implements BinOccupants {
         if (newSizes.isEmpty()) {
             return List.of();
         }
-        return judge(space.cartonsIn(newSizes.keySet()), newSizes::get);
+        List<CartonIn> cartons = space.cartonsIn(newSizes.keySet());
+        Map<String, BinSize> before = warehouses.findLocations(newSizes.keySet()).stream()
+                .filter(location -> location.kind() == StorageLocationView.Kind.BIN && location.binSize() != null)
+                .collect(Collectors.toMap(StorageLocationView::locationCode, StorageLocationView::binSize));
+        return judge(cartons, newSizes::get, cartons, before::get);
     }
 
     /**
@@ -73,10 +83,20 @@ class BinStranding implements BinOccupants {
                 .map(c -> c.unitId().equals(unitId) ? new CartonIn(c.locationCode(), c.cartonId(), c.unitId(), c.lpn(),
                         new CartonFit.Carton(lengthCm, widthCm, heightCm, c.carton().rotatable())) : c)
                 .toList();
-        BinOccupants.refuse(judge(resized, bins::get), "the carton unit's new measures");
+        BinOccupants.refuse(judge(resized, bins::get, space.cartonsIn(bins.keySet()), bins::get),
+                "the carton unit's new measures");
     }
 
-    private static List<Stranded> judge(List<CartonIn> cartons, Function<String, BinSize> sizeOf) {
+    /**
+     * @param before       the cartons as they stand now, and {@code sizeBefore} the bins' sizes now: a bin whose
+     *                     cartons do not pack even before the change (filled under the volume rule, before
+     *                     2026-12-04) is not stranded by it, so a change that leaves it no worse - a bin grown, an
+     *                     unrelated level's height, a carton unit made smaller - is not refused for it
+     */
+    private List<Stranded> judge(List<CartonIn> cartons, Function<String, BinSize> sizeOf, List<CartonIn> before,
+                                 Function<String, BinSize> sizeBefore) {
+        Map<String, List<CartonIn>> beforeByBin = before.stream()
+                .collect(Collectors.groupingBy(CartonIn::locationCode));
         Map<String, List<CartonIn>> byBin = cartons.stream()
                 .collect(Collectors.groupingBy(CartonIn::locationCode, LinkedHashMap::new, Collectors.toList()));
         List<Stranded> out = new ArrayList<>();
@@ -88,12 +108,25 @@ class BinStranding implements BinOccupants {
             CartonFit.Space bin = CartonPlacement.spaceOf(size);
             inBin.stream().filter(c -> !CartonFit.fits(c.carton(), bin))
                     .forEach(c -> out.add(new Stranded(code, c.lpn(), Why.DOES_NOT_FIT)));
-            BigDecimal volume = size.volumeM3();
-            BigDecimal taken = inBin.stream().map(c -> c.carton().volumeM3()).reduce(BigDecimal.ZERO, BigDecimal::add);
-            if (volume != null && taken.compareTo(volume) > 0) {
+            // The cartons that each fit must still stand together. Which one is left out is the packing's choice,
+            // not the carton's fault, so the bin is named and no carton (OVER_VOLUME keeps its historical name).
+            List<BinPacker.Item> fitting = inBin.stream().filter(c -> CartonFit.fits(c.carton(), bin))
+                    .map(c -> new BinPacker.Item(c.lpn(), c.carton())).toList();
+            if (!packer.fits(bin, fitting)
+                    && packs(sizeBefore.apply(code), beforeByBin.getOrDefault(code, List.of()))) {
                 out.add(new Stranded(code, null, Why.OVER_VOLUME));
             }
         });
         return out;
+    }
+
+    /** Whether the cartons that fit {@code size} pack together in it; an unknown size packs anything. */
+    private boolean packs(BinSize size, List<CartonIn> cartons) {
+        if (size == null) {
+            return true;
+        }
+        CartonFit.Space bin = CartonPlacement.spaceOf(size);
+        return packer.fits(bin, cartons.stream().filter(c -> CartonFit.fits(c.carton(), bin))
+                .map(c -> new BinPacker.Item(c.lpn(), c.carton())).toList());
     }
 }

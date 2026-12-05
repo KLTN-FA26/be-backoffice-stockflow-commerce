@@ -35,8 +35,11 @@ public class QuoteMergeService {
     private final QuoteRequests requests;
     private final QuoteService quotes;
     private final CustomerOwnership ownership;
+    private final com.stockflow.order.internal.domain.QuoteRepository quoteRows;
 
-    QuoteMergeService(QuoteRequests requests, QuoteService quotes, CustomerOwnership ownership) {
+    QuoteMergeService(QuoteRequests requests, QuoteService quotes, CustomerOwnership ownership,
+                      com.stockflow.order.internal.domain.QuoteRepository quoteRows) {
+        this.quoteRows = quoteRows;
         this.requests = requests;
         this.quotes = quotes;
         this.ownership = ownership;
@@ -82,11 +85,14 @@ public class QuoteMergeService {
         if (quote.status() == QuoteStatus.CONVERTED) {
             // §4.4 step 3, §6.3: a converted quote takes the merge in its order's supplementary quote.
             Quote supplement = quotes.absorbIntoSupplement(staff, quote, requestId, lines);
+            // Plan 2 of 2026-12-04, section C: the dates the ask suggested join the order's quote's, for its contract.
+            quoteRows.suggestDeliveryDates(quote.id(), ask.desiredDeliveryDates());
             requests.closeMerged(requestId, supplement.id(), staff.userId());
             return quotes.backOfficeView(supplement);
         }
         QuoteView view = quotes.absorb(staff, quote, requestId, lines, ask.desiredDeliveryDate(),
                 ask.deliveryAddressId());
+        quoteRows.suggestDeliveryDates(quote.id(), ask.desiredDeliveryDates());
         requests.closeMerged(requestId, quote.id(), staff.userId());
         return view;
     }

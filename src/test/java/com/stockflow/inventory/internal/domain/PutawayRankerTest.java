@@ -30,6 +30,7 @@ class PutawayRankerTest {
 
     private static final Need CARTON = new Need(new Carton(new BigDecimal("50"), new BigDecimal("40"),
             new BigDecimal("30"), true), new BigDecimal("5"));
+    private static final BinPacker PACKER = new BinPacker(10);
     private static final Space CUBE = new Space(BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE);
 
     private static Bin bin(String code, String capacityM3) {
@@ -40,16 +41,49 @@ class PutawayRankerTest {
         return new Occupancy(1, new BigDecimal(volumeM3), BigDecimal.ZERO, false, false);
     }
 
+    /** {@code n} cartons like {@link #CARTON} standing in a bin, listed for the trial packing. */
+    private static Occupancy cartons(int n, String volumeM3, String weightKg) {
+        List<BinPacker.Item> items = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            items.add(new BinPacker.Item("STANDING-" + i, CARTON.carton()));
+        }
+        return new Occupancy(n, new BigDecimal(volumeM3), new BigDecimal(weightKg), false, false, items);
+    }
+
+    /** How many cartons like {@link #CARTON} the packer stands in {@link #CUBE}. */
+    private static int cubeHolds() {
+        int n = 0;
+        while (PACKER.fits(CUBE, cartons(n + 1, "0", "0").cartons())) {
+            n++;
+        }
+        return n;
+    }
+
     private static List<String> codes(List<Suggestion> s) {
         return s.stream().map(Suggestion::locationCode).toList();
     }
 
     @Test
-    @DisplayName("BR-03: a bin without the volume for the whole carton is never suggested")
+    @DisplayName("BR-03 (2026-12-04): a bin that cannot pack what stands there and the carton is never suggested")
     void fullBinsAreDropped() {
         Bin bin = bin("B", "1");
-        assertThat(PutawayRanker.rank(CARTON, List.of(bin), Map.of("B", holding("0.941")))).isEmpty();
-        assertThat(PutawayRanker.rank(CARTON, List.of(bin), Map.of("B", holding("0.94")))).hasSize(1);
+        int full = cubeHolds();
+        assertThat(PutawayRanker.rank(PACKER, CARTON, List.of(bin), Map.of("B", cartons(full, "0.5", "0")))).isEmpty();
+        assertThat(PutawayRanker.rank(PACKER, CARTON, List.of(bin), Map.of("B", cartons(full - 1, "0.5", "0"))))
+                .hasSize(1);
+    }
+
+    @Test
+    @DisplayName("BR-03 (2026-12-04): room is the packing, not the volume - a bin with volume left but no place is full")
+    void volumeLeftButNoPlace() {
+        // 1.0 x 1.25 x 0.45 m holds two 60 x 60 x 40 cm cartons side by side, not three, though three are 0.432 m³.
+        Need big = new Need(new Carton(new BigDecimal("60"), new BigDecimal("60"), new BigDecimal("40"), true), null);
+        Bin bin = new Bin("V", new Space(BigDecimal.ONE, new BigDecimal("1.25"), new BigDecimal("0.45")),
+                new BigDecimal("0.5625"), null);
+        Occupancy two = new Occupancy(2, new BigDecimal("0.288"), BigDecimal.ZERO, false, false,
+                List.of(new BinPacker.Item("A", big.carton()), new BinPacker.Item("B", big.carton())));
+        assertThat(PutawayRanker.refusal(PACKER, big, bin, two)).isEqualTo(Refusal.NO_ROOM);
+        assertThat(PutawayRanker.rank(PACKER, big, List.of(bin), Map.of("V", two))).isEmpty();
     }
 
     @Test
@@ -57,14 +91,14 @@ class PutawayRankerTest {
     void cartonMustFit() {
         Bin narrow = new Bin("N", new Space(new BigDecimal("0.35"), new BigDecimal("0.35"), BigDecimal.ONE),
                 new BigDecimal("1"), null);
-        assertThat(PutawayRanker.rank(CARTON, List.of(narrow), Map.of())).isEmpty();
-        assertThat(PutawayRanker.refusal(CARTON, narrow, Occupancy.EMPTY)).isEqualTo(Refusal.DOES_NOT_FIT);
+        assertThat(PutawayRanker.rank(PACKER, CARTON, List.of(narrow), Map.of())).isEmpty();
+        assertThat(PutawayRanker.refusal(PACKER, CARTON, narrow, Occupancy.EMPTY)).isEqualTo(Refusal.DOES_NOT_FIT);
     }
 
     @Test
     @DisplayName("a bin without a volume (its level has no clear height) is unlimited")
     void nullCapacityIsUnlimited() {
-        List<Suggestion> out = PutawayRanker.rank(CARTON, List.of(bin("A", null)), Map.of("A", holding("1000")));
+        List<Suggestion> out = PutawayRanker.rank(PACKER, CARTON, List.of(bin("A", null)), Map.of("A", holding("1000")));
         assertThat(out).singleElement().satisfies(s -> {
             assertThat(s.freeVolumeM3()).isNull();
             assertThat(s.freeWeightKg()).isNull();
@@ -76,10 +110,10 @@ class PutawayRankerTest {
     void weightFilterOnlyWhenBothKnown() {
         Bin light = new Bin("L", CUBE, null, new BigDecimal("10"));
         Map<String, Occupancy> occ = Map.of("L", new Occupancy(20, BigDecimal.ZERO, new BigDecimal("8"), false, false));
-        assertThat(PutawayRanker.rank(CARTON, List.of(light), occ)).isEmpty();                  // 8 + 5 > 10
-        assertThat(PutawayRanker.rank(new Need(CARTON.carton(), null), List.of(light), occ)).hasSize(1);
-        assertThat(PutawayRanker.rank(CARTON, List.of(bin("L", null)), occ)).hasSize(1);
-        assertThat(PutawayRanker.rank(new Need(CARTON.carton(), new BigDecimal("2")), List.of(light), occ))
+        assertThat(PutawayRanker.rank(PACKER, CARTON, List.of(light), occ)).isEmpty();                  // 8 + 5 > 10
+        assertThat(PutawayRanker.rank(PACKER, new Need(CARTON.carton(), null), List.of(light), occ)).hasSize(1);
+        assertThat(PutawayRanker.rank(PACKER, CARTON, List.of(bin("L", null)), occ)).hasSize(1);
+        assertThat(PutawayRanker.rank(PACKER, new Need(CARTON.carton(), new BigDecimal("2")), List.of(light), occ))
                 .singleElement().satisfies(s -> assertThat(s.freeWeightKg()).isEqualByComparingTo("2"));
     }
 
@@ -96,7 +130,7 @@ class PutawayRankerTest {
     void ranksSameLotThenEmptyThenSameSkuThenOther() {
         List<Bin> bins = List.of(bin("D", "1"), bin("C", "1"), bin("B", "1"), bin("A", "1"));
         Map<String, Occupancy> occ = Map.of("A", sameLot("0.1"), "C", sameSku("0.1"), "D", holding("0.1"));
-        List<Suggestion> out = PutawayRanker.rank(CARTON, bins, occ);
+        List<Suggestion> out = PutawayRanker.rank(PACKER, CARTON, bins, occ);
         assertThat(codes(out)).containsExactly("A", "B", "C", "D");
         assertThat(out).extracting(Suggestion::reason)
                 .containsExactly(Reason.SAME_LOT, Reason.EMPTY, Reason.SAME_SKU, Reason.OTHER_SKU);
@@ -109,7 +143,7 @@ class PutawayRankerTest {
                 bin("O2", "1"), bin("O3", "1"));
         Map<String, Occupancy> occ = Map.of("L1", sameLot("0.2"), "L2", sameLot("0.7"), "S1", sameSku("0.1"),
                 "S2", sameSku("0.5"), "O1", holding("0.3"), "O2", holding("0.6"), "O3", holding("0.6"));
-        assertThat(codes(PutawayRanker.rank(CARTON, bins, occ)))
+        assertThat(codes(PutawayRanker.rank(PACKER, CARTON, bins, occ)))
                 .containsExactly("L2", "L1", "S2", "S1", "O2", "O3", "O1");
     }
 
@@ -119,7 +153,7 @@ class PutawayRankerTest {
         // The docs' example: the lot is 3 cartons of 0.1 m³; empty bins of 0.8 and 1.5 take it, 0.25 and 0.2 do not.
         List<Bin> bins = List.of(bin("B04", "1.5"), bin("B05", "0.2"), bin("B03", "0.8"), bin("B06", "0.25"));
         PutawayRanker.Lot lot = new PutawayRanker.Lot(new BigDecimal("0.3"), new BigDecimal("15"));
-        assertThat(codes(PutawayRanker.rank(CARTON, lot, bins, Map.of())))
+        assertThat(codes(PutawayRanker.rank(PACKER, CARTON, lot, bins, Map.of())))
                 .containsExactly("B03", "B04", "B06", "B05");
     }
 
@@ -129,7 +163,7 @@ class PutawayRankerTest {
         Bin light = new Bin("LIGHT", CUBE, new BigDecimal("0.5"), new BigDecimal("10"));
         Bin strong = new Bin("STRONG", CUBE, new BigDecimal("0.9"), new BigDecimal("100"));
         PutawayRanker.Lot lot = new PutawayRanker.Lot(new BigDecimal("0.3"), new BigDecimal("15"));
-        assertThat(codes(PutawayRanker.rank(CARTON, lot, List.of(light, strong), Map.of())))
+        assertThat(codes(PutawayRanker.rank(PACKER, CARTON, lot, List.of(light, strong), Map.of())))
                 .containsExactly("STRONG", "LIGHT");
     }
 
@@ -139,7 +173,7 @@ class PutawayRankerTest {
         List<Bin> bins = List.of(bin("U2", null), bin("U1", null), bin("U3", null), bin("M1", "1"), bin("M2", "1"));
         Map<String, Occupancy> occ = Map.of("U1", sameLot("5"), "U3", sameLot("1"), "M1", holding("0.1"),
                 "M2", sameSku("0.2"));
-        List<Suggestion> out = PutawayRanker.rank(CARTON, bins, occ);
+        List<Suggestion> out = PutawayRanker.rank(PACKER, CARTON, bins, occ);
         assertThat(codes(out)).containsExactly("M2", "M1", "U1", "U3", "U2");
         assertThat(out.get(2).reason()).isEqualTo(Reason.SAME_LOT);
     }
@@ -150,34 +184,34 @@ class PutawayRankerTest {
         for (int i = 0; i < 15; i++) {
             bins.add(bin(String.format("B%02d", i), null));
         }
-        assertThat(PutawayRanker.rank(CARTON, bins, Map.of())).hasSize(PutawayRanker.MAX_SUGGESTIONS).hasSize(10);
+        assertThat(PutawayRanker.rank(PACKER, CARTON, bins, Map.of())).hasSize(PutawayRanker.MAX_SUGGESTIONS).hasSize(10);
     }
 
     @Test
     @DisplayName("fits says what the filter says, and refusal names size before room")
     void fitsMatchesTheFilter() {
         Bin bin = new Bin("X", CUBE, BigDecimal.ONE, new BigDecimal("50"));
-        for (String volume : new String[] {"0", "0.93", "0.94", "0.941"}) {
+        int full = cubeHolds();
+        for (int standing : new int[] {0, full - 1, full}) {
             for (String weight : new String[] {"0", "44", "45", "46"}) {
-                Occupancy occ = new Occupancy(1, new BigDecimal(volume), new BigDecimal(weight), false, false);
-                assertThat(PutawayRanker.fits(CARTON, bin, occ))
-                        .isEqualTo(!PutawayRanker.rank(CARTON, List.of(bin), Map.of("X", occ)).isEmpty());
+                Occupancy occ = cartons(standing, "0.5", weight);
+                assertThat(PutawayRanker.fits(PACKER, CARTON, bin, occ))
+                        .isEqualTo(!PutawayRanker.rank(PACKER, CARTON, List.of(bin), Map.of("X", occ)).isEmpty());
             }
         }
-        assertThat(PutawayRanker.refusal(CARTON, bin,
-                new Occupancy(1, new BigDecimal("0.94"), new BigDecimal("45"), false, false))).isNull();
-        assertThat(PutawayRanker.refusal(CARTON, bin, holding("0.941"))).isEqualTo(Refusal.NO_ROOM);
-        assertThat(PutawayRanker.refusal(CARTON, bin,
+        assertThat(PutawayRanker.refusal(PACKER, CARTON, bin, cartons(full - 1, "0.5", "45"))).isNull();
+        assertThat(PutawayRanker.refusal(PACKER, CARTON, bin, cartons(full, "0.5", "0"))).isEqualTo(Refusal.NO_ROOM);
+        assertThat(PutawayRanker.refusal(PACKER, CARTON, bin,
                 new Occupancy(1, BigDecimal.ZERO, new BigDecimal("46"), false, false))).isEqualTo(Refusal.NO_ROOM);
         Bin tooLow = new Bin("T", new Space(BigDecimal.ONE, BigDecimal.ONE, new BigDecimal("0.29")), BigDecimal.ONE,
                 null);
-        assertThat(PutawayRanker.refusal(CARTON, tooLow, holding("0.999"))).isEqualTo(Refusal.DOES_NOT_FIT);
+        assertThat(PutawayRanker.refusal(PACKER, CARTON, tooLow, holding("0.999"))).isEqualTo(Refusal.DOES_NOT_FIT);
     }
 
     @Test
     @DisplayName("a carton nobody measured takes no volume and is not judged by size")
     void unmeasuredCarton() {
-        assertThat(PutawayRanker.fits(Need.UNMEASURED, bin("B", "1"), holding("1"))).isTrue();
+        assertThat(PutawayRanker.fits(PACKER, Need.UNMEASURED, bin("B", "1"), holding("1"))).isTrue();
     }
 
     private static final Need BIG = new Need(new Carton(new BigDecimal("120"), new BigDecimal("40"),
@@ -192,18 +226,22 @@ class PutawayRankerTest {
     void oneCartonTooBigExcludesTheBin() {
         List<Need> group = List.of(CARTON, BIG);
         Bin bin = bin("B", "1");
-        assertThat(PutawayRanker.rank(group, Lot.of(group), List.of(bin), Map.of())).isEmpty();
-        assertThat(PutawayRanker.refusal(group, bin, Occupancy.EMPTY)).isEqualTo(Refusal.DOES_NOT_FIT);
+        assertThat(PutawayRanker.rank(PACKER, group, Lot.of(group), List.of(bin), Map.of())).isEmpty();
+        assertThat(PutawayRanker.refusal(PACKER, group, bin, Occupancy.EMPTY)).isEqualTo(Refusal.DOES_NOT_FIT);
     }
 
     @Test
-    @DisplayName("11 §4.1: the group's summed volume must fit the free room")
+    @DisplayName("11 §4.1: the whole group must pack with what stands there")
     void summedVolumeOverFreeRoomExcludesTheBin() {
         List<Need> group = three();
         Bin bin = bin("B", "1");
-        assertThat(PutawayRanker.rank(group, Lot.of(group), List.of(bin), Map.of("B", holding("0.83")))).isEmpty();
-        assertThat(PutawayRanker.refusal(group, bin, holding("0.83"))).isEqualTo(Refusal.NO_ROOM);
-        List<Suggestion> out = PutawayRanker.rank(group, Lot.of(group), List.of(bin), Map.of("B", holding("0.82")));
+        int full = cubeHolds();
+        assertThat(PutawayRanker.rank(PACKER, group, Lot.of(group), List.of(bin),
+                Map.of("B", cartons(full - 2, "0.82", "0")))).isEmpty();
+        assertThat(PutawayRanker.refusal(PACKER, group, bin, cartons(full - 2, "0.82", "0")))
+                .isEqualTo(Refusal.NO_ROOM);
+        List<Suggestion> out = PutawayRanker.rank(PACKER, group, Lot.of(group), List.of(bin),
+                Map.of("B", cartons(full - 3, "0.82", "0")));
         assertThat(out).singleElement().satisfies(s ->
                 assertThat(s.freeVolumeM3()).isEqualByComparingTo("0.18"));
     }
@@ -215,9 +253,9 @@ class PutawayRankerTest {
         Bin bin = new Bin("W", CUBE, null, new BigDecimal("20"));
         Map<String, Occupancy> heavy = Map.of("W", new Occupancy(1, BigDecimal.ZERO, new BigDecimal("6"), false, false));
         Map<String, Occupancy> light = Map.of("W", new Occupancy(1, BigDecimal.ZERO, new BigDecimal("5"), false, false));
-        assertThat(PutawayRanker.rank(group, Lot.of(group), List.of(bin), heavy)).isEmpty();
-        assertThat(PutawayRanker.refusal(group, bin, heavy.get("W"))).isEqualTo(Refusal.NO_ROOM);
-        assertThat(PutawayRanker.rank(group, Lot.of(group), List.of(bin), light)).hasSize(1);
+        assertThat(PutawayRanker.rank(PACKER, group, Lot.of(group), List.of(bin), heavy)).isEmpty();
+        assertThat(PutawayRanker.refusal(PACKER, group, bin, heavy.get("W"))).isEqualTo(Refusal.NO_ROOM);
+        assertThat(PutawayRanker.rank(PACKER, group, Lot.of(group), List.of(bin), light)).hasSize(1);
     }
 
     @Test
@@ -225,7 +263,7 @@ class PutawayRankerTest {
     void mixedLotsAreNotSameLot() {
         List<Need> group = three();
         Occupancy occ = new Occupancy(1, new BigDecimal("0.1"), BigDecimal.ZERO, true, false);
-        assertThat(PutawayRanker.rank(group, Lot.of(group), List.of(bin("B", "1")), Map.of("B", occ)))
+        assertThat(PutawayRanker.rank(PACKER, group, Lot.of(group), List.of(bin("B", "1")), Map.of("B", occ)))
                 .singleElement().satisfies(s -> assertThat(s.reason()).isEqualTo(Reason.SAME_SKU));
     }
 
@@ -239,32 +277,38 @@ class PutawayRankerTest {
                 "C", new Occupancy(3, new BigDecimal("5"), BigDecimal.ZERO, true, false),
                 "D", new Occupancy(1, new BigDecimal("0.1"), BigDecimal.ZERO, false, false),
                 "E", holding("0.15"));
-        assertThat(PutawayRanker.rank(List.of(CARTON), Lot.of(CARTON), bins, occ))
-                .isEqualTo(PutawayRanker.rank(CARTON, Lot.of(CARTON), bins, occ));
+        assertThat(PutawayRanker.rank(PACKER, List.of(CARTON), Lot.of(CARTON), bins, occ))
+                .isEqualTo(PutawayRanker.rank(PACKER, CARTON, Lot.of(CARTON), bins, occ));
 
         Need unweighed = new Need(CARTON.carton(), null);
         Bin limited = new Bin("L", CUBE, null, new BigDecimal("10"));
         Map<String, Occupancy> over = Map.of("L", new Occupancy(20, BigDecimal.ZERO, new BigDecimal("12"), false, false));
-        assertThat(PutawayRanker.rank(List.of(unweighed), Lot.of(unweighed), List.of(limited), over)).hasSize(1);
-        assertThat(PutawayRanker.rank(unweighed, Lot.of(unweighed), List.of(limited), over)).hasSize(1);
-        assertThat(PutawayRanker.refusal(List.of(unweighed), limited, over.get("L"))).isNull();
+        assertThat(PutawayRanker.rank(PACKER, List.of(unweighed), Lot.of(unweighed), List.of(limited), over)).hasSize(1);
+        assertThat(PutawayRanker.rank(PACKER, unweighed, Lot.of(unweighed), List.of(limited), over)).hasSize(1);
+        assertThat(PutawayRanker.refusal(PACKER, List.of(unweighed), limited, over.get("L"))).isNull();
     }
 
     @Test
     @DisplayName("11 §4.1: empty bins are ranked by what takes the group's total, those that do not are excluded")
     void emptyBinsRankedByTheGroupTotal() {
         List<Need> group = three();
-        List<Bin> bins = List.of(bin("S", "0.15"), bin("M", "0.2"), bin("L", "1"));
-        assertThat(codes(PutawayRanker.rank(group, Lot.of(group), bins, Map.of()))).containsExactly("M", "L");
+        // S packs one carton, M exactly three side by side (10 mm apart), L is the 1 m cube.
+        List<Bin> bins = List.of(
+                new Bin("S", new Space(new BigDecimal("0.42"), new BigDecimal("0.52"), new BigDecimal("0.3")),
+                        new BigDecimal("0.0655"), null),
+                new Bin("M", new Space(new BigDecimal("1.27"), new BigDecimal("0.52"), new BigDecimal("0.3")),
+                        new BigDecimal("0.198"), null),
+                bin("L", "1"));
+        assertThat(codes(PutawayRanker.rank(PACKER, group, Lot.of(group), bins, Map.of()))).containsExactly("M", "L");
     }
 
     @Test
     @DisplayName("an empty group is refused: every bin would take it")
     void anEmptyGroupIsRefused() {
         List<Bin> bins = List.of(bin("B1", "1"));
-        assertThatThrownBy(() -> PutawayRanker.rank(List.of(), Lot.of(CARTON), bins, Map.of()))
+        assertThatThrownBy(() -> PutawayRanker.rank(PACKER, List.of(), Lot.of(CARTON), bins, Map.of()))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at least one carton");
-        assertThatThrownBy(() -> PutawayRanker.refusal(List.of(), bins.get(0), Occupancy.EMPTY))
+        assertThatThrownBy(() -> PutawayRanker.refusal(PACKER, List.of(), bins.get(0), Occupancy.EMPTY))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at least one carton");
     }
 }

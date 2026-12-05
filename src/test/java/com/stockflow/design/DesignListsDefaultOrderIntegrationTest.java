@@ -1,6 +1,7 @@
 package com.stockflow.design;
 
 import com.stockflow.common.security.DataScope;
+import com.stockflow.design.internal.domain.ReviewRoundStatus;
 import com.stockflow.design.internal.service.DesignProjectQuoteRequestService;
 import com.stockflow.design.internal.service.DesignProjectService;
 import com.stockflow.design.internal.service.DesignReviewRoundService;
@@ -71,8 +72,11 @@ class DesignListsDefaultOrderIntegrationTest {
     void reviewQueues() {
         SqlLog.assertOrder("design.design_draft", () -> asAdmin(() -> reviewQueue.queue(PageRequest.of(0, 20))),
                 UPDATED_JPQL);
-        SqlLog.assertOrder("design.design_review_round", () -> asAdmin(() -> reviewRounds.queue(PageRequest.of(0, 20))),
-                UPDATED_JPQL);
+        // Every status of the filter - all, waiting, decided - reads through the one query, in the same order.
+        for (var status : java.util.Arrays.asList(null, ReviewRoundStatus.WAITING, ReviewRoundStatus.DECIDED)) {
+            SqlLog.assertOrder("design.design_review_round",
+                    () -> asAdmin(() -> reviewRounds.queue(status, PageRequest.of(0, 20))), UPDATED_JPQL);
+        }
     }
 
     @Test

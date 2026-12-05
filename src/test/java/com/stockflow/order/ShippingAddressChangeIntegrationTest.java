@@ -231,6 +231,33 @@ class ShippingAddressChangeIntegrationTest {
         assertThat(last.get("new_geo_source")).isNull();
     }
 
+    @Test
+    @DisplayName("2026-12-04: an address placed by dragging the map pin keeps PIN, in the book, on the order and in the "
+            + "change row")
+    void aDraggedPinTravelsWithTheAddress() {
+        ConfirmedOrders orders = new ConfirmedOrders(context);
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        CustomerSkuRows.Issued sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 2);
+        UUID orderId = orders.draft(customer, List.of(ConfirmedOrders.Line.cartons(sku, 2, 6_000)));
+        CurrentUser sales = orders.sales();
+        GeoPoint gate = new GeoPoint(new BigDecimal("21.181234"), new BigDecimal("105.765432"), GeoPoint.Source.PIN);
+        UUID pinned = customers.addAddress(customer, sales.userId(), true, new SaveAddressCommand("SHIPPING",
+                "Kho Me Linh", "0907654321", "Lo CN3 KCN Quang Minh", null, "10507", "Quang Minh", "01", "Ha Noi",
+                "VN", null, false, null, gate)).addressId();
+        assertThat(jdbc.queryForObject("SELECT geo_source FROM customer.address WHERE id = ?", String.class, pinned))
+                .isEqualTo("PIN");
+        assertThat(customers.listAddresses(customer, sales.userId(), true)).filteredOn(a -> a.addressId().equals(pinned))
+                .singleElement().extracting(a -> a.geo()).isEqualTo(gate);
+
+        as(sales, () -> operations.changeShippingAddress(sales, orderId,
+                new ShippingAddressChanges.AddressChange(pinned)));
+        assertThat(orderService.findById(orderId).orElseThrow().shippingAddress().geo()).isEqualTo(gate);
+        assertThat(jdbc.queryForObject("SELECT shipping_geo_source FROM ordering.customer_order WHERE id = ?",
+                String.class, orderId)).isEqualTo("PIN");
+        assertThat(jdbc.queryForObject("SELECT new_geo_source FROM ordering.order_address_change WHERE order_id = ? "
+                + "ORDER BY changed_at DESC, id DESC LIMIT 1", String.class, orderId)).isEqualTo("PIN");
+    }
+
     private long count(UUID orderId) {
         return jdbc.queryForObject("SELECT count(*) FROM ordering.order_address_change WHERE order_id = ?", Long.class,
                 orderId);

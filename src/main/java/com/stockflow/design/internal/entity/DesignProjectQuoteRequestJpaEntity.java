@@ -1,5 +1,6 @@
 package com.stockflow.design.internal.entity;
 
+import com.stockflow.design.internal.domain.DesiredDelivery;
 import com.stockflow.design.internal.domain.MergeAsk;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.persistence.BaseEntity;
@@ -36,6 +37,13 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
     private UUID requestedBy;
     @Column(name = "desired_delivery_date")
     private LocalDate desiredDeliveryDate;
+    /**
+     * Plan 2 of 2026-12-04, section C: every delivery date the customer suggested, ascending, the first being
+     * {@link #desiredDeliveryDate}; empty for one date or none ({@code ck_dpqr_desired_dates}).
+     */
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.ARRAY)
+    @Column(name = "desired_delivery_dates", nullable = false, columnDefinition = "date[]")
+    private LocalDate[] desiredDeliveryDates = new LocalDate[0];
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 20)
     private QuoteRequestStatus status;
@@ -85,10 +93,16 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
      */
     public DesignProjectQuoteRequestJpaEntity(UUID projectId, UUID requestedBy, LocalDate desiredDeliveryDate,
                                               UUID deliveryAddressId) {
+        this(projectId, requestedBy, DesiredDelivery.of(desiredDeliveryDate), deliveryAddressId);
+    }
+
+    /** As asked with the delivery dates the customer suggested (plan 2 of 2026-12-04, section C). */
+    public DesignProjectQuoteRequestJpaEntity(UUID projectId, UUID requestedBy, DesiredDelivery desired,
+                                              UUID deliveryAddressId) {
         super(Identifiers.newId());
         this.projectId = projectId;
         this.requestedBy = requestedBy;
-        this.desiredDeliveryDate = desiredDeliveryDate;
+        wish(desired);
         this.status = QuoteRequestStatus.OPEN;
         this.deliveryAddressId = deliveryAddressId;
         this.addressKey = keyOf(deliveryAddressId);
@@ -101,8 +115,16 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
     public static DesignProjectQuoteRequestJpaEntity mergeAsk(UUID projectId, UUID requestedBy,
                                                               LocalDate desiredDeliveryDate, UUID deliveryAddressId,
                                                               UUID mergeQuoteId) {
+        return mergeAsk(projectId, requestedBy, DesiredDelivery.of(desiredDeliveryDate), deliveryAddressId,
+                mergeQuoteId);
+    }
+
+    /** {@link #mergeAsk(UUID, UUID, LocalDate, UUID, UUID)} with the delivery dates suggested (plan 2, section C). */
+    public static DesignProjectQuoteRequestJpaEntity mergeAsk(UUID projectId, UUID requestedBy,
+                                                              DesiredDelivery desired, UUID deliveryAddressId,
+                                                              UUID mergeQuoteId) {
         DesignProjectQuoteRequestJpaEntity ask = new DesignProjectQuoteRequestJpaEntity(projectId, requestedBy,
-                desiredDeliveryDate, deliveryAddressId);
+                desired, deliveryAddressId);
         ask.mergeQuoteId = java.util.Objects.requireNonNull(mergeQuoteId, "mergeQuoteId");
         return ask;
     }
@@ -170,10 +192,26 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
      * @throws IllegalStateException once closed - the caller opens a new request instead
      */
     public void askAgain(LocalDate nextDesiredDeliveryDate) {
+        askAgain(DesiredDelivery.of(nextDesiredDeliveryDate));
+    }
+
+    /** {@link #askAgain(LocalDate)} with the delivery dates suggested now (plan 2 of 2026-12-04, section C). */
+    public void askAgain(DesiredDelivery next) {
         if (status != QuoteRequestStatus.OPEN) {
             throw new IllegalStateException("Project quote request " + getId() + " is closed");
         }
-        desiredDeliveryDate = nextDesiredDeliveryDate;
+        wish(next);
+    }
+
+    private void wish(DesiredDelivery desired) {
+        DesiredDelivery given = desired == null ? DesiredDelivery.NONE : desired;
+        desiredDeliveryDate = given.date();
+        desiredDeliveryDates = given.dates().toArray(LocalDate[]::new);
+    }
+
+    /** When the customer would like the goods: the first date, and every date when they suggested several. */
+    public DesiredDelivery desiredDelivery() {
+        return new DesiredDelivery(desiredDeliveryDate, getDesiredDeliveryDates());
     }
 
     /**
@@ -199,6 +237,9 @@ public class DesignProjectQuoteRequestJpaEntity extends BaseEntity {
     public UUID getProjectId() { return projectId; }
     public UUID getRequestedBy() { return requestedBy; }
     public LocalDate getDesiredDeliveryDate() { return desiredDeliveryDate; }
+    public java.util.List<LocalDate> getDesiredDeliveryDates() {
+        return desiredDeliveryDates == null ? java.util.List.of() : java.util.List.of(desiredDeliveryDates);
+    }
     public QuoteRequestStatus getStatus() { return status; }
     public Instant getClosedAt() { return closedAt; }
     public UUID getClosedBy() { return closedBy; }

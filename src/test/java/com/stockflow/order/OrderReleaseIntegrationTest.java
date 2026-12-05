@@ -152,4 +152,29 @@ class OrderReleaseIntegrationTest {
         assertThatThrownBy(() -> releases.release(order, hcm, coordinator))
                 .extracting(OrderReleaseIntegrationTest::code).isEqualTo(ErrorCode.DELIVERY_BATCH_ALL_RELEASED);
     }
+
+    @Test
+    @DisplayName("a release to a staging area records it (the cartons were chosen nearest it, the task takes it as its "
+            + "default); a staging area that is not one is refused and nothing is released")
+    void aReleaseChoosesWhereTheCartonsGo() {
+        CustomerSkuRows.Issued sku = CustomerSkuRows.issue(jdbc, tx, entityManager, DemoData.CUSTOMER_ID, 2);
+        CustomerSkuRows.stock(jdbc, tx, sku.sku(), 10);
+        ConfirmedOrders confirmedOrders = new ConfirmedOrders(context);
+        UUID order = confirmedOrders.confirmed(DemoData.CUSTOMER_ID, ConfirmedOrders.Line.cartons(sku, 1, 10_000))
+                .orderId();
+        confirmedOrders.ship(order, hcm);
+        com.stockflow.order.api.OrderService orders = context.getBean(com.stockflow.order.api.OrderService.class);
+
+        assertThatThrownBy(() -> releases.release(order, hcm, null, true, "HCM-A01-2-B", coordinator))
+                .extracting(OrderReleaseIntegrationTest::code).isEqualTo(ErrorCode.STAGING_AREA_INVALID);
+        assertThat(status(order)).as("rolled back with the refusal").isEqualTo("CONFIRMED");
+        assertThat(orders.releaseStagingArea(order)).isEmpty();
+
+        // None named: the warehouse's only active staging area (the demo's HCM-STG01).
+        assertThat(releases.release(order, hcm, null, true, null, coordinator).status())
+                .isEqualTo(OrderStatus.READY_TO_FULFILL);
+        assertThat(orders.releaseStagingArea(order)).contains("HCM-STG01");
+        assertThat(jdbc.queryForObject("SELECT destination FROM ordering.order_release_destination WHERE order_id = ?",
+                String.class, order)).isEqualTo("STAGING");
+    }
 }

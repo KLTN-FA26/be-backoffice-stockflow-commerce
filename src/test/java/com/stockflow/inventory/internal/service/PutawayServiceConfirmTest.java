@@ -12,6 +12,7 @@ import com.stockflow.inventory.api.StockDisposition;
 import com.stockflow.inventory.internal.domain.CartonFit;
 import com.stockflow.inventory.internal.domain.LocationId;
 import com.stockflow.inventory.internal.domain.PutawayRanker;
+import com.stockflow.inventory.internal.domain.BinPacker;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Need;
 import com.stockflow.inventory.internal.domain.PutawayRanker.Occupancy;
 import com.stockflow.inventory.internal.domain.StockMovement;
@@ -96,7 +97,8 @@ class PutawayServiceConfirmTest {
     private final PutawayTrips trips = mock(PutawayTrips.class);
     private final PutawayService service = new PutawayService(tasks, warehouses, stockPackages, ledger, occupancy,
             operations, events, trips,
-            new BinSuggestionInputs(warehouses, trips, occupancy));
+            new BinSuggestionInputs(warehouses, trips, occupancy,
+                    new BinPacker(10)));
 
     private final UUID binId = UUID.randomUUID();
     private final StockPackageId carton = new StockPackageId(UUID.randomUUID());
@@ -136,6 +138,18 @@ class PutawayServiceConfirmTest {
         return new Occupancy(CARTON_UNITS, new BigDecimal(volumeM3), new BigDecimal(weightKg), false, false);
     }
 
+    /**
+     * A bin holding {@code cartons} cartons of this task's size (40 x 30 x 30 cm), for the trial packing: ROOMY
+     * (1.0 x 0.5 x 0.4 m) takes three of them side by side with the 10 mm clearance, and no second layer.
+     */
+    private static Occupancy holdingCartons(int cartons, String volumeM3) {
+        List<BinPacker.Item> items = new java.util.ArrayList<>();
+        for (int i = 0; i < cartons; i++) {
+            items.add(new BinPacker.Item("LPN-STANDING-" + i, CARTON.carton()));
+        }
+        return new Occupancy(CARTON_UNITS * cartons, new BigDecimal(volumeM3), BigDecimal.ZERO, false, false, items);
+    }
+
     private void binOf(BinSize size, BigDecimal maxWeight) {
         when(warehouses.putawayCandidate(WAREHOUSE, BIN))
                 .thenReturn(Optional.of(new PutawayCandidate(binId, BIN, size, maxWeight)));
@@ -154,6 +168,10 @@ class PutawayServiceConfirmTest {
                     o.holdsLot() ? group : Set.of())));
             return contents;
         });
+        List<BinOccupancyQuery.CartonIn> standing = new java.util.ArrayList<>();
+        occupancyByBin.forEach((code, o) -> o.cartons().forEach(item -> standing.add(new BinOccupancyQuery.CartonIn(
+                code, UUID.randomUUID(), UUID.randomUUID(), item.ref(), item.carton()))));
+        when(occupancy.cartonsIn(anyCollection())).thenReturn(standing);
     }
 
     private static CurrentUser clerkOf(String prefix) {
@@ -264,11 +282,15 @@ class PutawayServiceConfirmTest {
                 + "out of the bin's occupancy")
         void cartonAlreadyInTheBinIsNotCountedTwice() {
             when(stockPackages.findAllById(anyCollection())).thenReturn(List.of(cartonAt(BIN)));
-            binOf(size("0.400", "0.300", "0.300"), null);
+            // The carton and its 10 mm all round, turned: 0.42 x 0.32 m.
+            binOf(size("0.420", "0.320", "0.300"), null);
+            when(occupancy.cartonsIn(anyCollection())).thenReturn(List.of(
+                    new BinOccupancyQuery.CartonIn(BIN, carton.value(), UUID.randomUUID(), LPN, CARTON.carton())));
 
             service.confirm(task.id(), BIN, LPN, CLERK);
 
-            verify(occupancy).occupancyOf(List.of(BIN), SKU, "L1", carton.value());
+            verify(occupancy).contentsOf(List.of(BIN), Set.of(new BinOccupancyQuery.SkuLot(SKU, "L1")),
+                    List.of(carton.value()));
             verify(operations).reclassifyStockPackages(any());
         }
 
@@ -410,18 +432,19 @@ class PutawayServiceConfirmTest {
         }
 
         @Test
-        @DisplayName("BR-03: more than the bin's free volume is LOCATION_CAPACITY_EXCEEDED, counting what is there")
+        @DisplayName("BR-03 (2026-12-04): a bin that cannot pack what stands there and this carton is "
+                + "LOCATION_CAPACITY_EXCEEDED")
         void capacityExceeded() {
-            occupied(Map.of(BIN, holding("0.165", "0")));
+            occupied(Map.of(BIN, holdingCartons(3, "0.108")));
 
             assertThat(refusal()).isEqualTo(ErrorCode.LOCATION_CAPACITY_EXCEEDED);
             nothingMoved();
         }
 
         @Test
-        @DisplayName("BR-03: filling the bin's volume exactly is allowed")
+        @DisplayName("BR-03 (2026-12-04): the carton that completes the packing is allowed")
         void fillingExactly() {
-            occupied(Map.of(BIN, holding("0.164", "0")));
+            occupied(Map.of(BIN, holdingCartons(2, "0.072")));
 
             service.confirm(task.id(), BIN, LPN, CLERK);
 
@@ -472,7 +495,7 @@ class PutawayServiceConfirmTest {
 
             org.mockito.InOrder order = org.mockito.Mockito.inOrder(occupancy);
             order.verify(occupancy).lockBin(BIN);
-            order.verify(occupancy).occupancyOf(anyCollection(), anyString(), any(), any());
+            order.verify(occupancy).contentsOf(anyCollection(), any(), anyCollection());
         }
     }
 
@@ -518,11 +541,11 @@ class PutawayServiceConfirmTest {
         }
 
         @Test
-        @DisplayName("a full warehouse counts as no bin: every bin is short of volume")
+        @DisplayName("a full warehouse counts as no bin: no bin packs the carton")
         void fullWarehouse() {
             when(warehouses.putawayCandidates(WAREHOUSE)).thenReturn(List.of(
                     new PutawayCandidate(binId, BIN, ROOMY, null)));
-            occupied(Map.of(BIN, holding("0.190", "0")));
+            occupied(Map.of(BIN, holdingCartons(3, "0.108")));
 
             service.confirm(task.id(), OVERFLOW, LPN, CLERK);
 
@@ -587,7 +610,7 @@ class PutawayServiceConfirmTest {
             occupied(Map.of(
                     "HCM-A01-1-A", Occupancy.EMPTY,
                     "HCM-A01-1-B", new Occupancy(24, new BigDecimal("0.050"), BigDecimal.ZERO, true, true),
-                    "HCM-A01-1-C", holding("0.180", "0")));
+                    "HCM-A01-1-C", holdingCartons(3, "0.180")));
 
             TaskView view = service.get(task.id());
 

@@ -25,6 +25,7 @@ public enum ErrorCode {
     CATALOG_LISTING_REQUIRED("Configure the storefront listing before publishing", 409),
     /** Publishing, or a quote or order line (the field error carries this code): the product is not approved. */
     PRODUCT_NOT_APPROVED("The product is not approved", 409),
+    PRODUCT_NOT_PUBLISHED("Publish the product before its variants", 409),
     PRODUCT_CATEGORY_REQUIRED("A valid product category is required", 409),
     PRODUCT_GALLERY_REQUIRED("An approved non-empty product gallery is required", 409),
     /** Review of #109, item 6: a quote, its acceptance or its order, or a new sample, on a SKU no longer ACTIVE. */
@@ -1214,6 +1215,11 @@ public enum ErrorCode {
     /** Section 3: one default per product (or every product) and number of colours (or any). */
     PLATE_FEE_DEFAULT_DUPLICATE("A default plate fee for this product and number of colours already exists; change it",
             409),
+    /**
+     * Owner decision 2026-12-04: a warehouse's freight origin is set once and never changed, so every road distance
+     * priced from it stays true. Stated again by {@code ordering.tg_freight_origin_set_once}.
+     */
+    FREIGHT_ORIGIN_LOCKED("This warehouse's freight origin is already set and cannot be changed", 409),
     /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
     LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
             + "one address", 409),

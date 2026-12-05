@@ -147,7 +147,9 @@ class OrderReleaseController {
             + "again are released and not handed over), 409 DELIVERY_FAILURE_BATCH_IN_FLIGHT (a trip of its own waits "
             + "for the batch on its way out), 409 CONFLICT (the goods came back to another warehouse), 409 "
             + "ORDER_INVALID_TRANSITION (the order is on hold). 403 for a warehouse the caller is not assigned to; 404 "
-            + "NOT_FOUND for an order neither shipping from nor returned to one of the caller's warehouses")
+            + "NOT_FOUND for an order neither shipping from nor returned to one of the caller's warehouses. destination "
+            + "(DISPATCH, the default, or STAGING with stagingLocationCode) is where the cartons go: they are chosen "
+            + "nearest it, and the pick task takes it as its default; 422 STAGING_AREA_INVALID")
     @RequiresPermission(resource = OrderResources.RELEASES, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<OrderResponse> release(@PathVariable UUID orderId,
                                               @Valid @RequestBody ReleaseOrderRequest request,
@@ -159,7 +161,8 @@ class OrderReleaseController {
         visibility.requireReleasable(orderId, user);
         // The answer names the warehouse it was released from, as the detail does.
         return ApiResponse.ok(OrderController.forReader(OrderWebMapper.withWarehouse(OrderWebMapper.toResponse(
-                releases.release(orderId, request.warehouseId(), request.deliveryBatchId(), user.userId())),
+                releases.release(orderId, request.warehouseId(), request.deliveryBatchId(), request.toStaging(),
+                        request.stagingLocationCode(), user.userId())),
                 warehouses.findWarehouses(java.util.List.of(request.warehouseId()))), user));
     }
 

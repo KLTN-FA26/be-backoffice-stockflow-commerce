@@ -59,6 +59,8 @@ class FulfillmentServiceImplTest {
             mock(com.stockflow.fulfillment.internal.repository.PickNumbers.class);
 
     {
+        // The staging rule lives on the interface (shared with the release, 2026-12-04): run it over the stubbed areas.
+        when(warehouses.stagingArea(any(), any())).thenCallRealMethod();
         when(numbers.next(any())).thenReturn("PK-20260918-0001");
     }
     private final FulfillmentServiceImpl service = new FulfillmentServiceImpl(
@@ -435,7 +437,7 @@ class FulfillmentServiceImplTest {
                 UUID.randomUUID(), com.stockflow.fulfillment.api.PickDestination.DISPATCH, null, managerOf(HCM))));
 
         assertThat(thrown.errorCode()).isEqualTo(ErrorCode.PICK_AWAITING_STOCK_DESTINATION);
-        verify(prePicking, never()).prePick(any(), any());
+        verify(prePicking, never()).prePick(any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), any());
         verify(picks, never()).saveAndFlush(any());
         verify(orders, never()).startPicking(any(), any());
     }
@@ -451,10 +453,9 @@ class FulfillmentServiceImplTest {
         when(orders.shippingWarehouseId(order.orderId())).thenReturn(Optional.of(HCM));
         when(picks.findAllByOrderId(order.orderId())).thenReturn(List.of());
         assignable(HCM, picker);
-        when(prePicking.prePick(eq(order.orderId()), any())).thenReturn(
-                new com.stockflow.order.api.PrePicking.PrePick(batch, 1, HCM));
-        when(warehouses.areasOf(HCM, StorageLocationView.AreaType.STAGING)).thenReturn(List.of(
-                stagingView(HCM, "HCM-STG01", true, StorageLocationView.AreaType.STAGING)));
+        // The order resolves the staging area before the cartons are chosen nearest it (decided 2026-12-04).
+        when(prePicking.prePick(eq(order.orderId()), any(), eq(true), org.mockito.ArgumentMatchers.isNull()))
+                .thenReturn(new com.stockflow.order.api.PrePicking.PrePick(batch, 1, HCM, "HCM-STG01"));
         when(picks.saveAndFlush(any())).thenAnswer(call -> call.getArgument(0));
 
         var task = asScoped(managerOf(HCM), () -> service.createTask(order.orderId(), picker,
@@ -462,6 +463,7 @@ class FulfillmentServiceImplTest {
 
         assertThat(task.destination()).isEqualTo(com.stockflow.fulfillment.api.PickDestination.STAGING);
         assertThat(task.warehouseId()).isEqualTo(HCM);
+        assertThat(task.stagingLocationCode()).isEqualTo("HCM-STG01");
         var saved = org.mockito.ArgumentCaptor.forClass(PickJpaEntity.class);
         verify(picks).saveAndFlush(saved.capture());
         assertThat(saved.getValue().getDeliveryBatchId()).isEqualTo(batch);
@@ -481,7 +483,7 @@ class FulfillmentServiceImplTest {
                 UUID.randomUUID(), com.stockflow.fulfillment.api.PickDestination.STAGING, null, managerOf(HCM))));
 
         assertThat(thrown.errorCode()).isEqualTo(ErrorCode.OUT_OF_DATA_SCOPE);
-        verify(prePicking, never()).prePick(any(), any());
+        verify(prePicking, never()).prePick(any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), any());
         verify(picks, never()).saveAndFlush(any());
     }
 
@@ -853,6 +855,35 @@ class FulfillmentServiceImplTest {
         assertThat(task.destination()).isEqualTo(com.stockflow.fulfillment.api.PickDestination.STAGING);
         assertThat(task.stagingLocationCode()).isEqualTo("HCM-STG01");
         assertThat(savedByCreateTask().getStagingLocationCode()).isEqualTo("HCM-STG01");
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("a task opened with no destination of its own picks where the release sent the cartons (2026-12-04); "
+            + "a destination given wins")
+    void noDestinationTakesTheReleases() {
+        UUID picker = UUID.randomUUID();
+        var order = releasedOrder(picker);
+        when(orders.releaseStagingArea(order.orderId())).thenReturn(Optional.of("HCM-STG02"));
+        when(warehouses.findLocation("HCM-STG02")).thenReturn(Optional.of(
+                stagingView(HCM, "HCM-STG02", true, StorageLocationView.AreaType.STAGING)));
+
+        var task = service.createTask(order.orderId(), picker, null, null, unlimitedManager());
+
+        assertThat(task.destination()).isEqualTo(com.stockflow.fulfillment.api.PickDestination.STAGING);
+        assertThat(task.stagingLocationCode()).isEqualTo("HCM-STG02");
+    }
+
+    @Test
+    void aDestinationGivenWinsOverTheReleases() {
+        UUID picker = UUID.randomUUID();
+        var order = releasedOrder(picker);
+        when(orders.releaseStagingArea(order.orderId())).thenReturn(Optional.of("HCM-STG02"));
+
+        var task = service.createTask(order.orderId(), picker, com.stockflow.fulfillment.api.PickDestination.DISPATCH,
+                null, unlimitedManager());
+
+        assertThat(task.destination()).isEqualTo(com.stockflow.fulfillment.api.PickDestination.DISPATCH);
+        assertThat(task.stagingLocationCode()).isNull();
     }
 
     @Test

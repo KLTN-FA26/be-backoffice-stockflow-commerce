@@ -237,8 +237,7 @@ public class PutawayTripService {
                 assigned.put(task.id(), binIds.get(code));
                 CartonLoad load = loads.get(task.stockPackageId());
                 if (load != null) {
-                    reserved.add(new Reserved(code, load.sku(), lotOf.get(task.id()), load.units(), load.volumeM3(),
-                            load.weightKg()));
+                    reserved.add(Reserved.of(code, load, lotOf.get(task.id())));
                 }
             }
         }
