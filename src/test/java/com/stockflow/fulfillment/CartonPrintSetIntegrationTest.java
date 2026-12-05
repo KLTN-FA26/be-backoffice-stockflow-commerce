@@ -46,7 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * The carton check by printing, not by scanning (owner decisions XUAT3-KT, XUAT2-KT-BO, 04/12/2026; kltn-docs 08 §4) -
  * through the real filter chain, permission aspect, warehouse scope and database: {@code print-set} draws ONE PDF (the
- * labels, then the print-all sheet) and records the print; "Đã kiểm thùng" ({@code packing-completion}) is refused until
+ * labels and nothing else) and records the print; "Đã kiểm thùng" ({@code packing-completion}) is refused until
  * the set was printed and every carton's current label with it, and then checks the cartons with no scan; a single
  * label's print and a reprint move the carton in and out of "needs its label printed"; and "Thử quét"
  * ({@code scan-preview}) says what a code is and writes nothing.
@@ -215,7 +215,7 @@ class CartonPrintSetIntegrationTest {
     // ---- print-set ---------------------------------------------------------------------------
 
     @Test
-    @DisplayName("print-set draws ONE PDF - a 100 x 150 mm page per carton, then the A4 print-all sheet - and records the "
+    @DisplayName("print-set draws ONE PDF - a 100 x 150 mm page per carton and nothing else - and records the "
             + "print: the set (who, how many), the version printed on each carton, no carton checked")
     void printSetDrawsOnePdfAndRecordsIt() throws Exception {
         UUID task = startedTask();
@@ -234,15 +234,13 @@ class CartonPrintSetIntegrationTest {
         assertThat(result.getHeader(HttpHeaders.CONTENT_DISPOSITION)).startsWith("attachment")
                 .contains("bo-mau-in-" + orderNumber + ".pdf");
         try (PDDocument pdf = Loader.loadPDF(result.getContentAsByteArray())) {
-            assertThat(pdf.getNumberOfPages()).as("two labels and one sheet").isEqualTo(3);
+            assertThat(pdf.getNumberOfPages()).as("two labels, no sheet").isEqualTo(2);
             for (int page = 0; page < 2; page++) {
                 assertThat(pdf.getPage(page).getMediaBox().getWidth()).isCloseTo(LABEL_WIDTH,
                         org.assertj.core.data.Offset.offset(1f));
                 assertThat(pdf.getPage(page).getMediaBox().getHeight()).isCloseTo(LABEL_HEIGHT,
                         org.assertj.core.data.Offset.offset(1f));
             }
-            assertThat(pdf.getPage(2).getMediaBox().getWidth()).as("the A4 sheet").isCloseTo(595f,
-                    org.assertj.core.data.Offset.offset(2f));
         }
         List<Map<String, Object>> rows = cartonRows(task);
         assertThat(rows).hasSize(2).allSatisfy(row -> {
@@ -387,7 +385,7 @@ class CartonPrintSetIntegrationTest {
                 .andExpect(status().isOk()).andReturn().getResponse();
 
         try (PDDocument pdf = Loader.loadPDF(again.getContentAsByteArray())) {
-            assertThat(pdf.getNumberOfPages()).as("the two labels and the sheet, again").isEqualTo(3);
+            assertThat(pdf.getNumberOfPages()).as("the two labels, again").isEqualTo(2);
         }
         assertThat(printSets(task)).isEqualTo(2);
         List<Map<String, Object>> after = cartonRows(task);
