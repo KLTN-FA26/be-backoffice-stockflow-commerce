@@ -20,7 +20,7 @@
 --     address, latitude, longitude or geo_source is refused; while it has none, its text changes only together with a
 --     whole point (the one-time "set address"). Other columns stay free. Stated twice: Warehouse.updateDetails and
 --     Warehouse.setAddressOnce answer 409 WAREHOUSE_ADDRESS_LOCKED.
---   ordering.freight_origin and freight_origin_change are dropped by V20270322000200, once nothing reads them.
+--   ordering.freight_origin and freight_origin_change are dropped by V20270324000200, once nothing reads them.
 -- =============================================================================
 
 ALTER TABLE warehouse.warehouse

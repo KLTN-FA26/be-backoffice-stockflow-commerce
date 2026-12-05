@@ -102,7 +102,7 @@ public class FreightDistanceService {
     /**
      * Pricing round 2 item 9: what an estimate keeps of the point it was asked from, so one asked before the warehouse's
      * address was set once is stale at the send: {@code lat,lng} at 6 decimals, or {@code none}. The same string as
-     * when it was read from the freight origin: V20270322000100 copied the points numeric(9,6) to numeric(9,6).
+     * when it was read from the freight origin: V20270324000100 copied the points numeric(9,6) to numeric(9,6).
      */
     @Transactional(readOnly = true)
     public String originKey(UUID warehouseId) {

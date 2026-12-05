@@ -1,6 +1,6 @@
 -- =============================================================================
 -- Adversarial checks of the warehouse's one address, set once (owner decision 2026-12-05, kltn-docs D146;
--- V20270322000100-200), and of the PIN point source (2026-12-04):
+-- V20270324000100-200), and of the PIN point source (2026-12-04):
 --   - the freight origin is gone: ordering.freight_origin, freight_origin_change and their set-once function;
 --   - a warehouse's point is whole or absent, from GOONG or PIN, inside Vietnam (ck_warehouse_address_geo);
 --   - once a warehouse has a point its address, latitude, longitude and geo_source never change
@@ -54,7 +54,7 @@ SELECT pg_temp.expect_true('L0 a user and both demo warehouses exist, neither wi
     (SELECT user_id IS NOT NULL FROM qa_ref)
     AND (SELECT count(*) FROM warehouse.warehouse w, qa_ref r WHERE w.id IN (r.hcm, r.dni) AND w.latitude IS NULL) = 2);
 
--- ---- the freight origin is gone (V20270322000200) ---------------------------------------------------------------------
+-- ---- the freight origin is gone (V20270324000200) ---------------------------------------------------------------------
 
 SELECT pg_temp.expect_true('G1 no freight_origin, no freight_origin_change', NOT EXISTS (
     SELECT 1 FROM pg_tables WHERE schemaname = 'ordering' AND tablename IN ('freight_origin', 'freight_origin_change')));

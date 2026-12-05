@@ -1,7 +1,7 @@
 -- =============================================================================
 -- The freight origin goes (owner decision 2026-12-05, kltn-docs D146). Module: order.
 --
--- Why: V20270322000100 copied every warehouse's freight origin - text and point - into warehouse.warehouse, and the
+-- Why: V20270324000100 copied every warehouse's freight origin - text and point - into warehouse.warehouse, and the
 -- shipping fee's road distance now starts from the warehouse's own point. Nothing reads ordering.freight_origin any
 -- more, and the only reader of freight_origin_change was the "Lịch sử đổi điểm xuất phát" screen, removed with it.
 -- A removed feature is dropped, with no archive (CLAUDE.md section 7, owner decision QD-1); who sets a warehouse's

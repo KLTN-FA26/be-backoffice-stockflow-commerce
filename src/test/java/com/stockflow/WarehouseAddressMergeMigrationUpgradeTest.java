@@ -16,7 +16,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * V20270322000100-200 on the real upgrade path (D146): the freight origin merged into the warehouse's one address, over
+ * V20270324000100-200 on the real upgrade path (D146): the freight origin merged into the warehouse's one address, over
  * rows written before - a warehouse with an origin and its Goong text, one whose origin has no text, one with none -
  * and a road distance kept for the first one's point.
  *
@@ -28,9 +28,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class WarehouseAddressMergeMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270319000200";
-    private static final String POINT = "20270322000100";
-    private static final String DROP = "20270322000200";
+    private static final String BEFORE = "20270323000200";
+    private static final String POINT = "20270324000100";
+    private static final String DROP = "20270324000200";
 
     private static final UUID USER = UUID.fromString("0190a000-0000-7000-8000-00000000d146");
     private static final UUID WITH_TEXT = UUID.fromString("0190a000-0000-7000-8000-00000000d001");
