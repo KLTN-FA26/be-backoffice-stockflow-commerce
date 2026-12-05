@@ -131,17 +131,10 @@ SELECT pg_temp.expect_fail_by('C8 the log rewritten', 'append', $q$
 SELECT pg_temp.expect_fail_by('C9 the log deleted', 'append', $q$
     DELETE FROM ordering.freight_origin_change $q$);
 
-\echo '--- owner decision 2026-12-04: the freight P&L grant is back'
-SELECT pg_temp.expect_true('P1 reporting-freight-pnl:READ is the Sales Manager''s, the accountant''s and the administrator''s',
-    (SELECT array_agg(r.code ORDER BY r.code) FROM identity.role_permission rp
-       JOIN identity.app_role r ON r.id = rp.role_id AND r.is_system
-       JOIN identity.permission p ON p.id = rp.permission_id
-      WHERE p.code = 'reporting-freight-pnl:READ') = ARRAY['ACCOUNTANT', 'SALES_MANAGER', 'SYSTEM_ADMIN']::varchar[]);
-SELECT pg_temp.expect_true('P2 Sales do not hold it, and keep the vehicle budget''s READ', NOT EXISTS (
-    SELECT 1 FROM identity.role_permission rp
-      JOIN identity.app_role r ON r.id = rp.role_id AND r.code = 'SALES_STAFF'
-      JOIN identity.permission p ON p.id = rp.permission_id
-     WHERE p.resource = 'reporting-freight-pnl') AND EXISTS (
+\echo '--- owner decision 2026-12-05: the freight P&L grant is gone again (V20270323000100)'
+SELECT pg_temp.expect_true('P1 no reporting-freight-pnl permission, so no role holds it', NOT EXISTS (
+    SELECT 1 FROM identity.permission WHERE resource = 'reporting-freight-pnl'));
+SELECT pg_temp.expect_true('P2 Sales keep the freight settings'' READ (the distance policy is under it)', EXISTS (
     SELECT 1 FROM identity.role_permission rp
       JOIN identity.app_role r ON r.id = rp.role_id AND r.code = 'SALES_STAFF'
       JOIN identity.permission p ON p.id = rp.permission_id

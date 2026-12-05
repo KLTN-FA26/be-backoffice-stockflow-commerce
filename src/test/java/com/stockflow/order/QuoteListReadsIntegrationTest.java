@@ -72,7 +72,7 @@ class QuoteListReadsIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired OrderService orders;
     @Autowired CustomerService customers;

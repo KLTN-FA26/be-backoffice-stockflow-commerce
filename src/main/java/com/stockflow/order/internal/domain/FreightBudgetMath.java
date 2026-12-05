@@ -7,9 +7,13 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * The arithmetic of a quote's shipping budget (shipping fee plan 2026-12-01, HOP-DONG-API §1.4 - §1.6), in one place so
- * the budget Sales see, the snapshot a send keeps and the budget per carton an order carries to its trucks are the same
+ * The arithmetic of sharing a quote's shipping figure over its lines by volume (shipping fee plan 2026-12-01,
+ * HOP-DONG-API §1.4 - §1.6), in one place so the suggestion Sales see and the snapshot a send keeps are the same
  * numbers. Pure: no Spring, no rows.
+ *
+ * <p>Since the vehicle budget went (owner decision 2026-12-05) the figure shared is the fee by distance band x m3, with
+ * a contingency of 0 ({@code QuoteShippingEstimateService.suggestedPerCarton}); the budget's names below are its
+ * history.</p>
  *
  * <ul>
  *   <li><b>Budget</b> (VC-4): {@code B = HALF_UP_0(estimatedCost x (100 + c%) / 100)}, rounded once, here. The cost is
@@ -20,8 +24,7 @@ import java.util.Objects;
  *       VC-11); {@code s_i = CEIL_0(B x v_i / V)} is the suggestion, rounded up so it never falls short of the budget;
  *       the remainder {@code suggestedFee - B} lies in {@code [0, sum of c_i)} and is not redistributed (a price per
  *       carton cannot carry it exactly).</li>
- *   <li><b>The fee line</b> (VC-1, VC-2): {@code F = sum of S_i x c_i} over the surcharges Sales set; the difference
- *       {@code D = F - B} and {@code D% = HALF_UP_2(D x 100 / B)} are shown and kept, never refused.</li>
+ *   <li><b>The fee line</b> (VC-1, VC-2): {@code F = sum of S_i x c_i} over the surcharges Sales set.</li>
  * </ul>
  *
  * <p>A line whose carton cannot be measured is not in {@code V}, has no budget and no suggestion: Sales type its
@@ -144,18 +147,5 @@ public final class FreightBudgetMath {
             }
         }
         return fee.setScale(0, RoundingMode.UNNECESSARY);
-    }
-
-    /** {@code D = F - B}; null without a budget (VC-2). */
-    public static BigDecimal difference(BigDecimal fee, BigDecimal budget) {
-        return fee == null || budget == null ? null : fee.subtract(budget);
-    }
-
-    /** {@code D% = HALF_UP_2(D x 100 / B)}; null without a budget or when it is 0. */
-    public static BigDecimal differencePercent(BigDecimal fee, BigDecimal budget) {
-        if (fee == null || budget == null || budget.signum() <= 0) {
-            return null;
-        }
-        return fee.subtract(budget).multiply(HUNDRED).divide(budget, 2, RoundingMode.HALF_UP);
     }
 }

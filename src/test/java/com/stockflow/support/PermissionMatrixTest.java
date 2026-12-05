@@ -1271,28 +1271,20 @@ class PermissionMatrixTest {
     }
 
     /**
-     * Owner decision 2026-12-04: the freight P&L - the period report and one order's freight margin - is read with
-     * {@code reporting-freight-pnl:READ} (scope ALL), which the Sales Manager, the accountant and the administrator
-     * hold and Sales do not; Sales keep the vehicle budget's READ, which no longer reads the margin.
+     * Owner decision 2026-12-05: the quote's vehicle budget went, and with it the contingency setting and the freight
+     * P&L (the period report and one order's freight margin), which read that budget. No handler is left for them and
+     * no role holds {@code reporting-freight-pnl} any more; Sales keep {@code sales-freight-budget-settings:READ},
+     * which now guards the distance policy and the departure points they price with.
      */
     @Test
-    void theFreightPnlEndpointsNeedTheirPermission() {
-        Map<String, Handler> byKey = new HashMap<>();
-        handlers().forEach(h -> byKey.put(h.key(), h));
-        for (String key : List.of("GET /api/v1/reports/freight-pnl", "GET /api/v1/orders/{orderId}/freight-margin")) {
-            assertThat(byKey).as(key).containsKey(key);
-            RequiresPermission rp = byKey.get(key).rp();
-            assertThat(rp).as(key + " is guarded").isNotNull();
-            assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key)
-                    .isEqualTo(PermissionCode.parse("reporting-freight-pnl:READ"));
-            assertThat(rp.scope()).as(key).isEqualTo(DataScope.ALL);
-        }
-        PermissionCode read = PermissionCode.parse("reporting-freight-pnl:READ");
-        for (Role role : List.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)) {
-            assertThat(roles.resolve(List.of(role.authority())).permissions()).as(role.name()).contains(read);
-        }
-        for (Role role : List.of(Role.SALES_STAFF, Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER, Role.CUSTOMER)) {
-            assertThat(roles.resolve(List.of(role.authority())).permissions()).as(role.name()).doesNotContain(read);
+    void removedFreightEndpointsAreNotExposed() {
+        assertThat(handlers().stream().map(Handler::key).toList()).doesNotContain(
+                "GET /api/v1/reports/freight-pnl", "GET /api/v1/orders/{orderId}/freight-margin",
+                "GET /api/v1/freight-settings/budget", "PUT /api/v1/freight-settings/budget",
+                "GET /api/v1/freight-settings/budget/changes");
+        PermissionCode pnl = PermissionCode.parse("reporting-freight-pnl:READ");
+        for (Role role : Role.values()) {
+            assertThat(roles.resolve(List.of(role.authority())).permissions()).as(role.name()).doesNotContain(pnl);
         }
         assertThat(roles.resolve(List.of(Role.SALES_STAFF.authority())).permissions())
                 .contains(PermissionCode.parse("sales-freight-budget-settings:READ"));

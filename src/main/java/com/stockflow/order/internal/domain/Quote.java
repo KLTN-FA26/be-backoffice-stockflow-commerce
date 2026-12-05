@@ -820,19 +820,6 @@ public final class Quote {
         respondedBy = by;
     }
 
-    /**
-     * VC-11: the budget of one carton of each line, from the estimate the revision was just sent with, kept on the line
-     * so the order copies it at conversion. Written in the sending transaction only, right after the send; a line not
-     * named (not measured, or nothing priced) has none.
-     */
-    public void recordFreightBudgets(Map<UUID, BigDecimal> perCartonByLine) {
-        Objects.requireNonNull(perCartonByLine, "perCartonByLine");
-        if (status != QuoteStatus.SENT) {
-            throw new IllegalStateException("Budgets are recorded as quote " + quoteNumber + " is sent, not " + status);
-        }
-        offer.lines().forEach(line -> line.recordFreightBudget(perCartonByLine.get(line.id())));
-    }
-
     /** SENT → CHANGES_REQUESTED within the validity, saying what to change. */
     public void requestChanges(String feedback, UUID by, Instant now) {
         Objects.requireNonNull(by, "by");

@@ -37,14 +37,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Sending a quote keeps its shipping budget (shipping fee plan 2026-12-01, VC-14, HOP-DONG-API §1.8, §3.3 Q3 - Q5):
- * through the real {@code POST /quotes/{id}/sending}, the send writes exactly one SENT snapshot of the revision, copied
- * from the budget estimated for exactly the offer sent - not from a later run on other batches - with the fee and the
- * surcharges sent; and nothing of it reaches the customer: neither the quote the portal reads nor the offer JSON kept
- * for the customer, which carries the delivery address only.
+ * Sending a quote keeps its shipping estimate (shipping fee plan 2026-12-01, VC-14, HOP-DONG-API §1.8, §3.3 Q3 - Q5;
+ * since 2026-12-05 the fee by distance, no vehicle budget): through the real {@code POST /quotes/{id}/sending}, the
+ * send writes exactly one SENT snapshot of the revision, copied from the estimate made for exactly the offer sent - not
+ * from a later run on other batches - with the fee and the surcharges sent; and nothing of it reaches the customer:
+ * neither the quote the portal reads nor the offer JSON kept for the customer, which carries the delivery address only.
  *
  * <p>Replaces the vehicle snapshot of role screens wave 2, which kept the vehicles of a matching run or none and never
- * refused a send: a quote is now sent only with a matching budget.</p>
+ * refused a send: a quote is now sent only with a matching estimate.</p>
  */
 @SecuredIntegrationTest
 class QuoteSendSnapshotIntegrationTest {
@@ -103,9 +103,9 @@ class QuoteSendSnapshotIntegrationTest {
     }
 
     @Test
-    @DisplayName("the send keeps one SENT snapshot copied from the budget of exactly the offer sent, with the fee and "
+    @DisplayName("the send keeps one SENT snapshot copied from the estimate of exactly the offer sent, with the fee and "
             + "surcharges; the customer's quote and the offer it was sent with carry the address and nothing else")
-    void sendKeepsTheMatchingBudgetForStaffOnly() throws Exception {
+    void sendKeepsTheMatchingEstimateForStaffOnly() throws Exception {
         JsonNode draft = data(asSales(post(QUOTES), Map.of("requestId", UUID.randomUUID(), "customerId", customer,
                 "projectId", com.stockflow.support.QuoteProjects.ofSku(jdbc, customer, sku), "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(), "plannedDeliveryBatches", 2,
                 "deliveryAddressId", address, "originWarehouseId", DemoData.WAREHOUSE_HCM,
@@ -116,7 +116,7 @@ class QuoteSendSnapshotIntegrationTest {
         assertThat(draft.path("lines").get(0).path("batchCartons").toString()).isEqualTo("[3,3]");
 
         JsonNode matching = budget(quote, List.of(3, 3));
-        // A later run on other batches: the latest budget estimate, but not of what is sent.
+        // A later run on other batches: the latest estimate, but not of what is sent.
         JsonNode other = budget(quote, List.of(5, 1));
         assertThat(other.path("fingerprint").asText()).isNotEqualTo(matching.path("fingerprint").asText());
 
@@ -130,7 +130,7 @@ class QuoteSendSnapshotIntegrationTest {
                   FROM ordering.quote_shipping_estimate WHERE quote_id = ? AND kind = 'SENT'""", quote);
         assertThat(snapshots).as("exactly one SENT snapshot").hasSize(1);
         Map<String, Object> snapshot = snapshots.getFirst();
-        assertThat(snapshot.get("method")).isEqualTo("BUDGET");
+        assertThat(snapshot.get("method")).isEqualTo("DISTANCE");
         assertThat(snapshot.get("revision")).isEqualTo(sent.path("revision").asInt());
         assertThat(((Number) snapshot.get("planned_delivery_batches")).intValue()).isEqualTo(2);
         assertThat(snapshot.get("cartons")).isEqualTo(6);
@@ -139,11 +139,12 @@ class QuoteSendSnapshotIntegrationTest {
         assertThat(((java.math.BigDecimal) snapshot.get("shipping_fee")).intValue()).isEqualTo(150_000);
         assertThat((String) snapshot.get("lines")).contains("[3, 3]");
 
-        // Staff read it back: the sent snapshot of the matching budget, the latest budget the other run.
+        // Staff read it back: the sent snapshot of the matching estimate, the latest estimate the other run.
         JsonNode estimates = data(http.asRole(Role.SALES_STAFF, sales,
                 get(QUOTES + "/" + quote + "/shipping-estimates")).andExpect(status().isOk()));
         assertThat(estimates.path("sent")).hasSize(1);
-        assertThat(estimates.path("sent").get(0).path("method").asText()).isEqualTo("BUDGET");
+        assertThat(estimates.path("sent").get(0).path("method").asText()).isEqualTo("DISTANCE");
+        assertThat(estimates.path("sent").get(0).has("budget")).as("no vehicle budget").isFalse();
         assertThat(estimates.path("sent").get(0).path("shippingFee").asInt()).isEqualTo(150_000);
         assertThat(estimates.path("latestBudget").path("estimateId").asText())
                 .isEqualTo(other.path("estimateId").asText());
@@ -152,7 +153,7 @@ class QuoteSendSnapshotIntegrationTest {
         assertThat(staffQuote.path("freight").path("matchesOffer").asBoolean()).as("the latest run is not of the offer")
                 .isFalse();
 
-        // The customer: the address, one fee line - nothing of the budget, the surcharges or the vehicles.
+        // The customer: the address, one fee line - nothing of the estimate, the surcharges or the vehicles.
         String portalQuote = http.asCustomer(portal, get(QUOTES + "/" + quote)).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         assertThat(json.readTree(portalQuote).path("data").path("deliveryAddress").path("line1").asText())
@@ -172,7 +173,7 @@ class QuoteSendSnapshotIntegrationTest {
         JsonNode portalLine = json.readTree(portalQuote).path("data").path("lines").get(0);
         // Null on the customer's copy: written as null, or left out.
         for (JsonNode hidden : List.of(portalLine.path("shippingSurchargePerCarton"), portalLine.path("batchCartons"),
-                portalLine.path("freightBudgetPerCarton"), json.readTree(portalQuote).path("data").path("freight"),
+                json.readTree(portalQuote).path("data").path("freight"),
                 json.readTree(portalQuote).path("data").path("originWarehouseId"))) {
             assertThat(hidden.isNull() || hidden.isMissingNode()).isTrue();
         }

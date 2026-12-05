@@ -142,8 +142,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
             } else {
                 row.applyCartons(line.lineNo(), line.sku().code(), line.uomConversionId(), line.unitsPerCarton(),
                         line.quantity(), tiers, line.acceptedQuantity(), price, line.taxClass(), line.taxRate());
-                row.applyShipping(line.batchCartons(), line.shippingSurchargePerCarton(),
-                        line.freightBudgetPerCarton());
+                row.applyShipping(line.batchCartons(), line.shippingSurchargePerCarton());
                 row.applyCartonSurcharge(
                         com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
                         com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge()));
@@ -619,8 +618,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                         l.getPrintSpec(), l.getQuantity(), tiers, l.getAcceptedQuantity(), price)
                 : QuoteLine.carton(l.getId(), l.getLineNo(), new Sku(l.getSku()), l.getUomConversionId(),
                         l.getUnitsPerCarton(), l.getCartons(), tiers, l.getAcceptedCartons(), price, l.getTaxClass(),
-                        l.getTaxRate(), l.getBatchCartons(), l.getShippingSurchargePerCarton(),
-                        l.getFreightBudgetPerCarton())
+                        l.getTaxRate(), l.getBatchCartons(), l.getShippingSurchargePerCarton())
                         .withCartonSurcharge(l.getCartonSurchargePerCarton() == null ? null
                                 : new com.stockflow.order.internal.domain.CartonSurcharge(
                                         l.getCartonSurchargePerCarton(), l.getCartonSurchargeReason()));

@@ -72,7 +72,7 @@ class DeliveryBatchSplitTest {
     void theAggregateStatesTheRules() {
         assertThatThrownBy(() -> QuoteLine.carton(java.util.UUID.randomUUID(), 1,
                 new com.stockflow.common.domain.Sku("LY12-ACME-01"), java.util.UUID.randomUUID(), 50, 6, List.of(),
-                null, null, null, null, List.of(3, 2), null, null))
+                null, null, null, null, List.of(3, 2), null))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.messageKey()).isEqualTo("refusal.quote.batchCartonsSum"));
     }

@@ -188,7 +188,8 @@ SELECT pg_temp.expect_true('G6 the notifications of the removed features and the
     AND NOT EXISTS (SELECT 1 FROM platform.shedlock WHERE name = 'fulfillment.settleCarrierBookings'));
 
 \echo '--- the permissions of the removed features are gone; the manual milestone has its own'
--- reporting-freight-pnl came back with V20270306000300 (owner decision 2026-12-04); 99_pricing_round2.sql checks it.
+-- reporting-freight-pnl came back with V20270306000300 (owner decision 2026-12-04) and went again with V20270323000100
+-- (owner decision 2026-12-05); 99_pricing_round2.sql checks it.
 SELECT pg_temp.expect_true('H1 no permission of a removed feature is left, nor granted to a role', NOT EXISTS (
     SELECT 1 FROM identity.permission
      WHERE resource IN ('fulfillment-carrier-events', 'fulfillment-delivery-outcome-imports',

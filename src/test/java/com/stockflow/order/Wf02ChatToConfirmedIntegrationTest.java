@@ -96,7 +96,7 @@ class Wf02ChatToConfirmedIntegrationTest {
     @Autowired DesignProjectQuoteRequestService quoteRequests;
     @Autowired ChatCardActions cardActions;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingBudgetService freightBudgets;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;

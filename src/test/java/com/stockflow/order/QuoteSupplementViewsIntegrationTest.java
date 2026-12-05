@@ -13,7 +13,7 @@ import com.stockflow.order.api.FeeKind;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.service.QuoteShippingBudgetService;
+import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.QuoteSupplementService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.order.internal.service.SalesContracts;
@@ -74,7 +74,7 @@ class QuoteSupplementViewsIntegrationTest {
 
     @Autowired Quotes quotes;
     @Autowired QuoteSupplementService supplements;
-    @Autowired QuoteShippingBudgetService freightBudgets;
+    @Autowired QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;

@@ -5,7 +5,7 @@ import com.stockflow.customer.api.CustomerAddressSummary;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.SaveAddressCommand;
 import com.stockflow.order.api.FeeKind;
-import com.stockflow.order.internal.service.QuoteShippingBudgetService;
+import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.Quotes;
 
 import java.math.BigDecimal;
@@ -16,12 +16,12 @@ import java.util.UUID;
 /**
  * Makes a draft quote sendable as the shipping fee plan of 2026-12-01 wants it, for the integration tests that are about
  * something else: a delivery address of the customer's (VC-7, added to its book when it has none of the test's), the
- * demo HCM warehouse as the origin (VC-9), every line's surcharge (VC-2) and a budget estimated for exactly that offer
- * (VC-14). A shipping fee the draft typed becomes the first line's surcharge when it divides evenly, else a surcharge of
+ * demo HCM warehouse as the origin (VC-9), every line's surcharge (VC-2) and a shipping fee estimated for exactly
+ * that offer (VC-14). A shipping fee the draft typed becomes the first line's surcharge when it divides evenly, else a surcharge of
  * 0 on every line and no fee.
  *
- * <p>Through the services, as Sales would: an edit, then {@code POST /quote-shipping-estimates/budget}'s service. The
- * budget is the real planner's on the demo vehicle types, with no API carrier in the test database: rental prices.</p>
+ * <p>Through the services, as Sales would: an edit, then {@code POST /quote-shipping-estimates/budget}'s service, which
+ * since 2026-12-05 prices by distance band x m3 only (no vehicle budget).</p>
  */
 public final class SendableQuotes {
 
@@ -29,10 +29,10 @@ public final class SendableQuotes {
     public static final String PROVINCE = "79";
 
     private final Quotes quotes;
-    private final QuoteShippingBudgetService budgets;
+    private final QuoteShippingFeeEstimateService budgets;
     private final CustomerService customers;
 
-    public SendableQuotes(Quotes quotes, QuoteShippingBudgetService budgets, CustomerService customers) {
+    public SendableQuotes(Quotes quotes, QuoteShippingFeeEstimateService budgets, CustomerService customers) {
         this.quotes = quotes;
         this.budgets = budgets;
         this.customers = customers;
@@ -114,10 +114,10 @@ public final class SendableQuotes {
 
     /** Estimates the budget of the quote as it stands now (its address, warehouse, batches and lines). */
     public void estimate(CurrentUser sales, Quotes.QuoteView quote) {
-        budgets.estimate(sales, new QuoteShippingBudgetService.Request(quote.id(), null, quote.originWarehouseId(),
+        budgets.estimate(sales, new QuoteShippingFeeEstimateService.Request(quote.id(), null, quote.originWarehouseId(),
                 quote.deliveryAddressId(), quote.deliveryAddress() == null ? quote.deliveryProvinceCode() : null,
                 quote.plannedDeliveryBatches() == null ? 1 : quote.plannedDeliveryBatches(),
-                quote.lines().stream().map(l -> new QuoteShippingBudgetService.RequestLine(l.sku(), l.cartons(),
+                quote.lines().stream().map(l -> new QuoteShippingFeeEstimateService.RequestLine(l.sku(), l.cartons(),
                         l.batchCartons())).toList()));
     }
 }
