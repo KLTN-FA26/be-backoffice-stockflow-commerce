@@ -69,6 +69,19 @@ class ReturnRequestTest {
         return order;
     }
 
+    /** As {@link #order(OrderStatus)}, the 100 printed cups ordered as 4 cartons of 25 (4B-2). */
+    private static Order orderInCartons() {
+        Order order = new Order(new OrderId(UUID.randomUUID()), OrderNumber.of(LocalDate.of(2026, 10, 15), 3), CUSTOMER,
+                UUID.randomUUID(), List.of(
+                new OrderLine(PRINTED_LINE, new Sku("CUP-12OZ"), 100, Money.vnd(2_000), UUID.randomUUID(), List.of())
+                        .withCartons(UUID.randomUUID(), 4, 25),
+                new OrderLine(STOCK_LINE, new Sku("LID-90"), 50, Money.vnd(500), null, List.of(), 10)),
+                OrderStatus.DELIVERED, DELIVERED.minus(Duration.ofDays(10)), null, 3L);
+        order.restoreLifecycle(null, null, null, DELIVERED.minus(Duration.ofDays(1)), DELIVERED, null, null, null,
+                null);
+        return order;
+    }
+
     private static ReturnRequest open(ReturnReason reason, ReturnResolution wanted, ReturnRequest.Claim... claims) {
         return ReturnRequest.open("RMA-20261022-0001", UUID.randomUUID(), order(OrderStatus.DELIVERED),
                 ReturnChannel.PORTAL, reason, "Mực in bị lem", wanted, List.of(claims), Map.of(), Set.of(), CUSTOMER,
@@ -263,6 +276,27 @@ class ReturnRequestTest {
                     ReturnResolution.REFUND, List.of(new ReturnRequest.Claim(PRINTED_LINE, 31)),
                     Map.of(PRINTED_LINE, 70), Set.of(), CUSTOMER, NOW, POLICY))))
                     .as("a line already partly returned").isEqualTo(ErrorCode.RETURN_QUANTITY_EXCEEDED);
+        }
+
+        @Test
+        @DisplayName("the portal returns a line in cartons in whole cartons; Sales may claim a loose count")
+        void wholeCartons() {
+            assertThat(code(catchThrowable(() -> ReturnRequest.open("RMA-1", UUID.randomUUID(), orderInCartons(),
+                    ReturnChannel.PORTAL, ReturnReason.PRINT_DEFECT, null, ReturnResolution.REFUND,
+                    List.of(new ReturnRequest.Claim(PRINTED_LINE, 30)), Map.of(), Set.of(), CUSTOMER, NOW, POLICY))))
+                    .as("30 is not whole cartons of 25").isEqualTo(ErrorCode.RETURN_QUANTITY_NOT_WHOLE_CARTONS);
+            assertThat(line(ReturnRequest.open("RMA-1", UUID.randomUUID(), orderInCartons(), ReturnChannel.PORTAL,
+                    ReturnReason.PRINT_DEFECT, null, ReturnResolution.REFUND,
+                    List.of(new ReturnRequest.Claim(PRINTED_LINE, 50)), Map.of(), Set.of(), CUSTOMER, NOW, POLICY),
+                    PRINTED_LINE).requestedQuantity()).as("2 cartons").isEqualTo(50);
+            assertThat(line(ReturnRequest.open("RMA-1", UUID.randomUUID(), orderInCartons(), ReturnChannel.PORTAL,
+                    ReturnReason.DAMAGED_IN_TRANSIT, null, ReturnResolution.REFUND,
+                    List.of(new ReturnRequest.Claim(STOCK_LINE, 3)), Map.of(), Set.of(), CUSTOMER, NOW, POLICY),
+                    STOCK_LINE).requestedQuantity()).as("a line not in cartons, in pieces").isEqualTo(3);
+            assertThat(line(ReturnRequest.open("RMA-2", UUID.randomUUID(), orderInCartons(),
+                    ReturnChannel.BACK_OFFICE, ReturnReason.PRINT_DEFECT, null, ReturnResolution.REFUND,
+                    List.of(new ReturnRequest.Claim(PRINTED_LINE, 30)), Map.of(), Set.of(), SALES, NOW, POLICY),
+                    PRINTED_LINE).requestedQuantity()).as("Sales take the loose rest").isEqualTo(30);
         }
 
         @Test
@@ -742,11 +776,11 @@ class ReturnRequestTest {
 
         assertThat(code(catchThrowable(() -> ReturnRequest.open("RMA-20261022-0009", UUID.randomUUID(), order,
                 ReturnChannel.PORTAL, ReturnReason.OTHER, "Không thích", ReturnResolution.REFUND,
-                List.of(new ReturnRequest.Claim(ownLine, 1)), Map.of(), Set.of(), CUSTOMER, NOW, POLICY))))
+                List.of(new ReturnRequest.Claim(ownLine, 50)), Map.of(), Set.of(), CUSTOMER, NOW, POLICY))))
                 .isEqualTo(ErrorCode.RETURN_CUSTOM_ITEM_NOT_DEFECTIVE);
         ReturnRequest misprint = ReturnRequest.open("RMA-20261022-0010", UUID.randomUUID(), order, ReturnChannel.PORTAL,
                 ReturnReason.PRINT_DEFECT, "Mực in bị lem", ReturnResolution.REFUND,
-                List.of(new ReturnRequest.Claim(ownLine, 10)), Map.of(), Set.of(), CUSTOMER, NOW, POLICY);
+                List.of(new ReturnRequest.Claim(ownLine, 50)), Map.of(), Set.of(), CUSTOMER, NOW, POLICY);
         assertThat(misprint.lines()).singleElement().satisfies(l -> assertThat(l.customPrinted()).isTrue());
     }
 

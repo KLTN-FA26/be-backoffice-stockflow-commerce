@@ -298,6 +298,7 @@ public final class ReturnRequest extends AggregateRoot {
      *         {@code RETURN_ORDER_NOT_RETURNABLE}, {@code RETURN_WINDOW_CLOSED} (BR-RMA-001);
      *         {@code RETURN_SHIPMENT_NOT_DELIVERED}, {@code RETURN_SHIPMENT_REQUIRED};
      *         {@code RETURN_LINE_ALREADY_OPEN}; {@code RETURN_QUANTITY_EXCEEDED};
+     *         {@code RETURN_QUANTITY_NOT_WHOLE_CARTONS} for a portal claim on a line in cartons;
      *         {@code RETURN_CUSTOM_ITEM_NOT_DEFECTIVE} (BR-RMA-002); {@code RETURN_REASON_NOT_ACCEPTED} for a change of
      *         mind the policy refuses, and for a short delivery - nothing to send back, so no return;
      *         {@code RETURN_QUANTITIES_INVALID}, {@code VALIDATION_FAILED}
@@ -389,6 +390,15 @@ public final class ReturnRequest extends AggregateRoot {
                         + "this shipment, %d already claimed by its other returns; %d cannot be returned")
                         .formatted(line.sku().code(), allowance.onShipment(), allowance.claimedOnShipment(),
                                 claim.quantity()));
+            }
+            // Decision 2026-12-05: the portal returns a line ordered in cartons (4B-2) in whole cartons - the warehouse
+            // takes them back carton by carton (17 §4.10 step 39, BR-18). A loose rest goes through Sales, who may
+            // open a claim of any count.
+            if (channel != ReturnChannel.BACK_OFFICE && line.unitsPerCarton() != null
+                    && claim.quantity() % line.unitsPerCarton() != 0) {
+                throw new BusinessException(ErrorCode.RETURN_QUANTITY_NOT_WHOLE_CARTONS,
+                        "%s is returned in whole cartons of %d pieces; %d is not".formatted(line.sku().code(),
+                                line.unitsPerCarton(), claim.quantity()));
             }
             if (!reason.isNamedFault() && line.printedToCustomerDesign()) {
                 throw new BusinessException(ErrorCode.RETURN_CUSTOM_ITEM_NOT_DEFECTIVE, ("%s was printed to the "
