@@ -330,7 +330,9 @@ public class SalesFollowUpService {
      * Flow audit L4 (00 §6 FLOW-2): the order has just become CONFIRMED - whoever looks after its customer is told now,
      * after the commit that confirmed it, to choose the shipping warehouse. The same notice and dedupe key as the hourly
      * run's ({@code confirmed:<orderId>}), which stays as the safety net for an event that was lost: one notice per
-     * order, whichever comes first. An order that already has its warehouse (chosen while it waited) is told nothing.
+     * order, whichever comes first. An order that already has its warehouse - chosen by the system from its quote
+     * (owner decision 2026-12-06), or by Sales while it waited - is told nothing: the notice is for the orders the
+     * system could not place.
      *
      * @return how many recipients were newly told
      */

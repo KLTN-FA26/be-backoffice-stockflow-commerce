@@ -66,8 +66,10 @@ public final class Quote {
      * @param deliveryAddress       VC-7, VC-8: the address the goods go to, a snapshot of the customer's book entry -
      *                              what the customer accepts and the order is delivered to. Required to send; null on
      *                              an offer written before, and on a draft without one yet
-     * @param originWarehouseId     VC-9: the warehouse Sales expect the goods to leave from, for the route the vehicles
-     *                              are priced on only. Required to send
+     * @param originWarehouseId     VC-9: the warehouse Sales expect the goods to leave from - the route the shipping is
+     *                              priced on, and since the owner's decision of 2026-12-06 the warehouse the order ships
+     *                              from: chosen for it when it is confirmed, unless Sales change it then (the fee stays
+     *                              priced from here). Required to send
      */
     public record Offer(Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate,
                         List<QuoteLine> lines, List<QuoteFee> fees, Integer plannedDeliveryBatches,
