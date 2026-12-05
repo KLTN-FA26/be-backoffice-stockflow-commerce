@@ -30,10 +30,10 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The put-back queue (kltn-docs 07 §4.5 step 13, WF04 G8) against a real PostgreSQL: the cartons of the task cancelled
- * earliest come first, whatever order they were picked in; the cartons of one task keep the order they were picked in.
- * The rows are written directly, in a warehouse of their own: how a task comes to be cancelled and its cartons to be
- * waiting is the cancellation's and the picking's tests', not the queue's.
+ * The put-back queue (kltn-docs 07 §4.5 step 13, WF04 G8) against a real PostgreSQL: the carton whose row - its own, or
+ * its task's - changed last comes first, as every list opens (owner decision SORT-COL-0303, WF04); it was the task cancelled
+ * earliest first. The rows are written directly, in a warehouse of their own: how a task comes to be cancelled and its
+ * cartons to be waiting is the cancellation's and the picking's tests', not the queue's.
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
@@ -98,8 +98,9 @@ class PutBackQueueIntegrationTest {
             jdbc.execute("SET LOCAL session_replication_role = replica");
             jdbc.update("""
                     INSERT INTO fulfillment.pick (id, order_id, order_number, warehouse_id, status, created_at,
-                                                  needs_put_back, cancelled_at)
-                    VALUES (?, ?, 'SO-X', ?, 'CANCELLED', NOW(), TRUE, ?)""", pick, order, warehouse,
+                                                  needs_put_back, cancelled_at, last_modified_at)
+                    VALUES (?, ?, 'SO-X', ?, 'CANCELLED', ?, TRUE, ?, ?)""", pick, order, warehouse,
+                    Timestamp.from(cancelledAt.minus(1, ChronoUnit.DAYS)), Timestamp.from(cancelledAt),
                     Timestamp.from(cancelledAt));
             int no = 0;
             for (Instant picked : pickedAt) {
@@ -107,9 +108,11 @@ class PutBackQueueIntegrationTest {
                 lines.add(line);
                 jdbc.update("""
                         INSERT INTO fulfillment.pick_line (id, pick_id, order_line_id, sku, location_code, lot_number,
-                            sequence_no, allocated_qty, picked_qty, status, lpn, whole_carton, picked_by, picked_at)
-                        VALUES (?, ?, ?, 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-A01-1-A', 'L1', ?, 1, 1, 'PICKED', ?, TRUE, ?, ?)""", line,
-                        pick, orderLine, ++no, "LPN-" + line.toString().substring(0, 8), UUID.randomUUID(),
+                            sequence_no, allocated_qty, picked_qty, status, lpn, whole_carton, picked_by, picked_at,
+                            created_at, last_modified_at)
+                        VALUES (?, ?, ?, 'LY-GIAY-DEMO-12OZ-XANH', 'HCM-A01-1-A', 'L1', ?, 1, 1, 'PICKED', ?, TRUE, ?, ?,
+                                ?, ?)""", line, pick, orderLine, ++no, "LPN-" + line.toString().substring(0, 8),
+                        UUID.randomUUID(), Timestamp.from(picked), Timestamp.from(picked.minus(1, ChronoUnit.HOURS)),
                         Timestamp.from(picked));
             }
             jdbc.execute("SET LOCAL session_replication_role = origin");
@@ -124,17 +127,30 @@ class PutBackQueueIntegrationTest {
     }
 
     @Test
-    @DisplayName("the task cancelled earliest comes first, even when its cartons were picked last; a task's own cartons "
-            + "go by when they were picked")
-    void earliestCancellationFirst() {
-        // A: picked first, cancelled last.  B: picked last, cancelled first.  C: between, two cartons.
+    @DisplayName("the carton whose row changed last comes first: its own scan, or its task's cancellation, whichever is "
+            + "newer")
+    void changedLastFirst() {
+        // A: picked first, cancelled last.  B: picked last, cancelled first.  C: between.
         List<UUID> a = cancelledTask(base.plus(3, ChronoUnit.HOURS), base);
         List<UUID> b = cancelledTask(base.plus(1, ChronoUnit.HOURS), base.plus(2, ChronoUnit.HOURS));
-        List<UUID> c = cancelledTask(base.plus(2, ChronoUnit.HOURS), base.plus(40, ChronoUnit.MINUTES),
-                base.plus(30, ChronoUnit.MINUTES));
+        List<UUID> c = cancelledTask(base.plus(150, ChronoUnit.MINUTES), base.plus(40, ChronoUnit.MINUTES));
 
-        assertThat(queue()).as("B (cancelled first), then C's two by pick time, then A")
-                .containsExactly(b.get(0), c.get(1), c.get(0), a.get(0));
+        assertThat(queue()).as("A (task cancelled at 3h), C (task at 2.5h), B (carton picked at 2h)")
+                .containsExactly(a.get(0), c.get(0), b.get(0));
+    }
+
+    @Test
+    @DisplayName("a step at the check station touches the task, and its carton comes to the top of the queue")
+    void aTouchedTaskComesFirst() {
+        List<UUID> a = cancelledTask(base.plus(3, ChronoUnit.HOURS), base);
+        List<UUID> b = cancelledTask(base.plus(1, ChronoUnit.HOURS), base.plus(2, ChronoUnit.HOURS));
+        assertThat(queue()).containsExactly(a.get(0), b.get(0));
+
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.pick SET last_modified_at = ? WHERE id = "
+                + "(SELECT pick_id FROM fulfillment.pick_line WHERE id = ?)",
+                Timestamp.from(base.plus(5, ChronoUnit.HOURS)), b.get(0)));
+
+        assertThat(queue()).as("B's task was touched last").containsExactly(b.get(0), a.get(0));
     }
 
     @Test

@@ -293,6 +293,21 @@ public class DeliveryBatchService {
         return schedules;
     }
 
+    /**
+     * The batches already released to {@code warehouseIds} (any when null), the order changed last first, at most
+     * {@code limit}: the rows "Tất cả" adds to the releasable batches (WF04).
+     */
+    @Transactional(readOnly = true)
+    public List<DeliveryBatchRecords.ReleasedBatch> releasedBatches(java.util.Collection<UUID> warehouseIds, int limit) {
+        return records.releasedBatches(warehouseIds, limit);
+    }
+
+    /** When each of these orders last changed, the key every list of orders is read by; an unknown order is absent. */
+    @Transactional(readOnly = true)
+    public Map<UUID, Instant> orderChangedAt(java.util.Collection<UUID> orderIds) {
+        return records.orderChangedAt(orderIds);
+    }
+
     /** @param staffNames name who moved each window (the back office's view); the customer's carries no name */
     private Schedule scheduleOf(Order order, boolean staffNames) {
         return scheduleOf(order, staffNames, staffNames);

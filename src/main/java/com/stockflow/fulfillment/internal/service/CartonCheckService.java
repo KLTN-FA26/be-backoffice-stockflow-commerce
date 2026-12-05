@@ -89,6 +89,11 @@ class CartonCheckService implements CartonChecks {
     private static final Set<OrderStatus> WORKABLE = EnumSet.of(OrderStatus.READY_TO_FULFILL, OrderStatus.PICKING,
             OrderStatus.PARTIALLY_FULFILLED);
     private static final EnumSet<PackStatus> QUEUED = EnumSet.of(PackStatus.PENDING, PackStatus.IN_PROGRESS);
+    /** The queue's filter values that stand for more than one check status ({@code status=} on the packing queue). */
+    static final String STATUS_ALL = "ALL";
+    static final String STATUS_QUEUED = "QUEUED";
+    /** Finished checks: the queue shows their task whatever its order became since (packed, shipped, ...). */
+    private static final EnumSet<PackStatus> FINISHED = EnumSet.of(PackStatus.COMPLETED, PackStatus.CANCELLED);
     /** The most picked-but-unchecked tasks the queue reads at once; far above what one warehouse has waiting. */
     private static final int QUEUE_WORKING_SET = Pages.MAX_PAGE_SIZE * 10;
 
@@ -163,7 +168,7 @@ class CartonCheckService implements CartonChecks {
         if (warehouseId != null) {
             WarehouseScope.requireWarehouse(warehouseId);
         }
-        Set<PackStatus> statuses = status == null || status.isBlank() ? QUEUED : EnumSet.of(parse(status));
+        Set<PackStatus> statuses = statusesOf(status);
         var filters = new ArrayList<Specification<PickJpaEntity>>();
         filters.add(WarehouseScope.warehousesIn("warehouseId"));
         filters.add((root, q, cb) -> cb.equal(root.get("status"), PickStatus.PICKED));
@@ -177,10 +182,12 @@ class CartonCheckService implements CartonChecks {
                     pack.get("status").in(statuses));
             return cb.exists(waiting);
         });
-        // The pick touched last first (SORT-FIFO-0303; it was the oldest pick first). Orders live in another module, so
-        // the candidates - picked, not completed, in the caller's warehouses: a bounded working set - are read whole,
-        // asked about in one call, and paged here; an order out of reach is left out, one on hold is shown with its
-        // reason (WF4-K2: the queue never hides it, only labelling and completing are refused).
+        // The pick touched last first (SORT-FIFO-0303; it was the oldest pick first) - and every step of the check touches
+        // its pick (PickTouch), so the order just worked on is on top. Orders live in another module, so the candidates -
+        // picked, in the caller's warehouses, in the status asked for: a bounded working set, the most recently touched -
+        // are read whole, asked about in one call, and paged here; an order out of reach is left out, one on hold is
+        // shown with its reason (WF4-K2: the queue never hides it, only labelling and completing are refused). A
+        // finished check (status ALL, or COMPLETED) stays whatever its order became.
         List<PickJpaEntity> candidates = picks.findAll(Specification.allOf(filters),
                 PageRequest.of(0, QUEUE_WORKING_SET, com.stockflow.common.persistence.SortWhitelist.updatedFirst())).getContent();
         Map<UUID, OrderHoldState> states = orders.holdStates(candidates.stream().map(PickJpaEntity::getOrderId)
@@ -188,9 +195,11 @@ class CartonCheckService implements CartonChecks {
         Set<UUID> replacing = replacingPicks(candidates.stream().filter(pick -> states.get(pick.getOrderId()) != null
                 && replacementStatus(states.get(pick.getOrderId()).status(), states.get(pick.getOrderId()).holdReason()))
                 .map(PickJpaEntity::getId).toList());
+        Set<UUID> finished = finishedPicks(candidates, statuses);
         List<PickJpaEntity> shown = candidates.stream()
                 .filter(pick -> states.get(pick.getOrderId()) != null
-                        && (workable(states.get(pick.getOrderId()).status(),
+                        && (finished.contains(pick.getId())
+                        || workable(states.get(pick.getOrderId()).status(),
                                 states.get(pick.getOrderId()).allowPartialShipment())
                         || states.get(pick.getOrderId()).status() == OrderStatus.ON_HOLD
                         || replacing.contains(pick.getId())))
@@ -860,6 +869,9 @@ class CartonCheckService implements CartonChecks {
                     + "carton is at the dispatch area (08 BR-01)").formatted(pick.getStatus()));
         }
         OrderSummary order = TaskAccess.orderInFulfilment(orders, pick);
+        // Every step of the check - start, check, label, print, remove, complete, hand to another worker - goes through
+        // here with the task locked: the task is the row the queue lists, and the session's own rows change below it.
+        pick.recordActivity(clock.instant());
         return new Context(pick, requirePack(pick), order);
     }
 
@@ -1080,6 +1092,30 @@ class CartonCheckService implements CartonChecks {
     /** May work another worker's session: {@code fulfillment-packing:APPROVE} (warehouse manager, 08 BR-06). */
     private static boolean isManager(CurrentUser actor) {
         return actor.can(FulfillmentPermissions.PACKING, Action.APPROVE);
+    }
+
+    /**
+     * What the queue's {@code status} stands for: nothing or {@code QUEUED} the checks still to do (pending and in
+     * progress: what the station worked from), {@code ALL} every check, finished ones too, or one {@link PackStatus}.
+     */
+    private static Set<PackStatus> statusesOf(String status) {
+        if (status == null || status.isBlank() || STATUS_QUEUED.equalsIgnoreCase(status.trim())) {
+            return QUEUED;
+        }
+        if (STATUS_ALL.equalsIgnoreCase(status.trim())) {
+            return EnumSet.allOf(PackStatus.class);
+        }
+        return EnumSet.of(parse(status));
+    }
+
+    /** Of these picks, the ones whose check is finished - when the queue was asked for finished checks at all. */
+    private Set<UUID> finishedPicks(List<PickJpaEntity> candidates, Set<PackStatus> asked) {
+        if (candidates.isEmpty() || FINISHED.stream().noneMatch(asked::contains)) {
+            return Set.of();
+        }
+        return packs.findByPickIdIn(candidates.stream().map(PickJpaEntity::getId).toList()).stream()
+                .filter(pack -> FINISHED.contains(pack.getStatus())).map(PackJpaEntity::getPickId)
+                .collect(Collectors.toSet());
     }
 
     private static PackStatus parse(String status) {
