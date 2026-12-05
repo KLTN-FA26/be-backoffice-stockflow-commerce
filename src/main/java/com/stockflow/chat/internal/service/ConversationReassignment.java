@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.UUID;
@@ -41,7 +42,8 @@ import java.util.UUID;
  * another owner since: that later change carries the truth. The agents the conversations were taken from no longer
  * read them (role screens §C-C): each moved conversation's live subscriptions are judged again once the move commits
  * ({@link ConversationWriter#changed}, {@link SocketRevocations}), so a subscription made while they still had them
- * does not outlive it.</p>
+ * does not outlive it. A conversation handed to someone else after the change was made - a supervisor took it over
+ * (D6.3) before the change reached the chat - stays with them: that hand-over is the newer decision.</p>
  *
  * <p><b>An agent's account was locked or disabled</b>: their open conversations go back to the queue, flagged first
  * ({@link Conversation#requeueFrom}), and the supervisors hear how many. A redelivered event finds none left; one that
@@ -111,6 +113,13 @@ public class ConversationReassignment {
             }
             for (Conversation c : locked) {
                 UUID before = c.assignedAgentId();
+                if (c.givenAfter(changed.at()) && !Objects.equals(before, changed.fromUserId())) {
+                    // Handed to someone after the change was made (a supervisor took it over, D6.3): that is newer.
+                    // One the former owner got meanwhile (routed while the change was still committing) follows.
+                    log.info("Conversation {} was handed over after the owner change of customer {} at {}: it stays",
+                            c.id(), changed.customerId(), changed.at());
+                    continue;
+                }
                 if (c.followOwner(changed.toUserId(), FOLLOWED_OWNER_NOTE, detail, now)) {
                     writer.save(c, before);
                     systemLine(c, line, Visibility.STAFF);
