@@ -28,7 +28,7 @@ public final class CustomerDesignRules {
 
     /**
      * Who reads a design (BR-03, B38, plan D7): its owner, while it is not archived; someone who may review designs,
-     * while a customer's design waits for review; and someone who reads quote requests, while a customer's design waits
+     * while a customer's design waits for review or once it is approved; and someone who reads quote requests, while a customer's design waits
      * for review or is approved and its project's open quote request names it - the sales staff answering it (kltn-docs
      * 16 §4.2).
      * A returned design is a draft again, its owner's alone, even with its request still open (B40). Anyone else is
@@ -44,7 +44,10 @@ public final class CustomerDesignRules {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
         boolean owns = actor.equals(owner) && status != DesignStatus.ARCHIVED;
-        boolean reviews = rights.reviewer() && customerDesign && status == DesignStatus.PENDING_REVIEW;
+        // BR-03 (kltn-docs 12 §6): a reviewer reads a customer's design while it waits for review, and keeps reading it
+        // once approved - the Production Coordinator looks an approved design up to raise its production order.
+        boolean reviews = rights.reviewer() && customerDesign
+                && (status == DesignStatus.PENDING_REVIEW || status == DesignStatus.APPROVED);
         boolean quotes = !owns && !reviews && rights.quotes() && customerDesign
                 && (status == DesignStatus.PENDING_REVIEW || status == DesignStatus.APPROVED)
                 && quoteRequestOpen.getAsBoolean();
