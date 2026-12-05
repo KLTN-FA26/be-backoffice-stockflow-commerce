@@ -391,6 +391,7 @@ class PickListService implements PickLists {
         if (outcome.repeated()) {
             return view(taskId, line, barcode);
         }
+        pick.recordActivity(now);
         if (line.status() == PickLineStatus.STAGED) {
             // A STAGING task (4C-5): the carton moves to the staging area, still held - pick, then SKU, carton, row.
             consumption.stage(new StageCommand(line.id(), requireHold(line, "staged"), line.lpn(),
@@ -478,14 +479,19 @@ class PickListService implements PickLists {
             allowed.ifPresent(ids -> liveWhere.add(ids.isEmpty() ? cb.disjunction()
                     : livePick.get("warehouseId").in(ids)));
             live.select(livePick.get("id")).where(liveWhere.toArray(Predicate[]::new));
-            // 07 §4.5 step 13: the task cancelled earliest first, its cartons by when they were picked. A carton the
-            // check station removed from a task that was not cancelled has no cancellation to wait since: after them.
+            // Owner decision SORT-COL-0303 (WF04): the carton touched last first, the way every list opens. A carton waits
+            // because its task was cancelled, or the check station removed it: news that lands on the task (cancelled,
+            // checked - each step touches it) at least as often as on the line, so a row is as new as the newer of the two.
+            // The tie is by id, as every list's is. It was the task cancelled earliest first, then by when picked (07 §4.5
+            // step 13).
             if (!Long.class.equals(query.getResultType())) {
-                var cancelled = query.subquery(java.time.Instant.class);
-                var owner = cancelled.from(PickJpaEntity.class);
-                cancelled.select(owner.<java.time.Instant>get("cancelledAt"))
+                var taskChanged = query.subquery(java.time.Instant.class);
+                var owner = taskChanged.from(PickJpaEntity.class);
+                taskChanged.select(owner.<java.time.Instant>get(com.stockflow.common.persistence.AuditableEntity.UPDATED_SORT))
                         .where(cb.equal(owner.get("id"), root.get("pickId")));
-                query.orderBy(cb.asc(cancelled), cb.asc(root.get("pickedAt")), cb.asc(root.get("id")));
+                query.orderBy(cb.desc(cb.function("greatest", java.time.Instant.class,
+                        root.<java.time.Instant>get(com.stockflow.common.persistence.AuditableEntity.UPDATED_SORT),
+                        taskChanged)), cb.desc(root.get("id")));
             }
             // WF-05 redelivery review round 2 N1: never a line whose carton left in a shipment - it is with the carrier,
             // the customer, or back through a return receipt; putting it back would book stock that is not there.
@@ -556,6 +562,7 @@ class PickListService implements PickLists {
         if (outcome.repeated()) {
             return view(taskId, line, barcode);
         }
+        pick.recordActivity(clock.instant());
         // A line put back names its carton (PickList#putBack), so it has the hold that took it (tg_pick_line_carton).
         // A staged line's carton was never deducted: it is moved back from the staging area instead (4C-5).
         PutBackCommand command = new PutBackCommand(line.id(), requireHold(line, "put back"), line.lpn(),
@@ -663,6 +670,7 @@ class PickListService implements PickLists {
         if (outcome.repeated()) {
             return view(taskId, line, barcode);
         }
+        pick.recordActivity(clock.instant());
         writeBack(list, stored, Set.of(line.id()));
         // 07 §4.4 step 9, BR-09: the order stops (INVENTORY); it does not cancel, and no stock is deducted.
         holdForInventory(pick.getOrderId(), actor.userId(), "Short pick: carton %s (%d x %s) at %s, %s".formatted(
@@ -718,6 +726,7 @@ class PickListService implements PickLists {
                     carton != null && carton.wholeCarton());
         }).toList();
         List<PickLine> added = list.replaceShort(lineId, holds, Identifiers::newId);
+        pick.recordActivity(clock.instant());
         // The superseded line first: only one live line may hold an allocation (uk_pick_line_reservation_live), and a
         // flush inserts before it updates.
         writeBack(list, stored, Set.of(lineId));

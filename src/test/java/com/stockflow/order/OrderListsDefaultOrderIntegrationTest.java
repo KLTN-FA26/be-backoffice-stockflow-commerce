@@ -98,6 +98,12 @@ class OrderListsDefaultOrderIntegrationTest {
                 List.of(), null, 0, 20, null)));
         SqlLog.assertUpdatedFirst("ordering.order_cancellation_request", () -> asAdmin(() -> cancellationRequests.list(
                 null, null, null, null, 0, 20, null)));
+        // "Khách tôi phụ trách" (responsibleToMe): the customers the caller owns, and a status - the order does not change
+        SqlLog.assertUpdatedFirst("ordering.order_cancellation_request", () -> asAdmin(() -> cancellationRequests.list(
+                null, null, null, java.util.Set.of(DemoData.CUSTOMER_ID), 0, 20, null)));
+        SqlLog.assertUpdatedFirst("ordering.order_cancellation_request", () -> asAdmin(() -> cancellationRequests.list(
+                com.stockflow.order.internal.domain.CancellationRequestStatus.PENDING, null, null,
+                java.util.Set.of(DemoData.CUSTOMER_ID), 0, 20, null)));
     }
 
     @Test
