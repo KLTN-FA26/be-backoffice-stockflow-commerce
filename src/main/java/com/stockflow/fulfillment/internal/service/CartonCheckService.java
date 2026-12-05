@@ -483,13 +483,15 @@ class CartonCheckService implements CartonChecks {
 
     @Override
     public PrintedSet printSet(UUID taskId, CurrentUser actor) {
-        Context ctx = forWork(taskId);
-        CartonCheck check = load(ctx);
+        Context printing = forPrint(taskId);
+        // Printed again after "Đã kiểm thùng" (owner decision 05/12/2026), handed over or not: every carton has its
+        // label, nothing is issued and no label changes, so the order may be PACKED, shipped or delivered - which the
+        // station's other writes refuse - and only a hold stops it, as it stops every print. A session still running is
+        // worked as every other write of the station.
+        CartonCheck check = load(printing);
+        Context ctx = check.status() == PackStatus.COMPLETED ? printing : forWork(taskId);
         check.requirePrintable();
         if (check.status() == PackStatus.COMPLETED) {
-            // Printed again after "Đã kiểm thùng" (owner decision 05/12/2026): every carton has its label, nothing is
-            // issued and no label changes - the order is PACKED now, which the station's other writes refuse - so only
-            // a hold stops it, as it stops every print. The cartons handed over are no longer printed (printSet).
             requireNotOnHold(ctx);
         } else {
             requireNotHeld(ctx);
@@ -531,16 +533,16 @@ class CartonCheckService implements CartonChecks {
     /**
      * The cartons whose labels print: the ones named - any that has a label and is not removed, shipped or not, so a
      * label of a carton already in a shipment can be printed again - or every carton with a label, not removed, in no
-     * shipment yet.
+     * shipment yet or in one waiting at dispatch - all of them again once every one is handed over
+     * ({@link CartonCheck#printable}).
      */
     private static List<CartonCheck.Carton> chosenForPrint(CartonCheck check, List<String> lpns, String orderNumber,
                                                            Set<UUID> waitingShipments) {
         List<CartonCheck.Carton> chosen;
         if (lpns == null || lpns.isEmpty()) {
-            // Not handed over yet: in no shipment, or in one waiting at dispatch (LC-INALL2).
-            chosen = check.cartons().stream().filter(c -> c.labelVersion() > 0
-                    && c.status() != PackageStatus.REMOVED
-                    && (c.shipmentId() == null || waitingShipments.contains(c.shipmentId()))).toList();
+            // Not handed over yet: in no shipment, or in one waiting at dispatch (LC-INALL2); once every one is handed
+            // over, all of them again (owner decision 05/12/2026: the labels stay printable after the handover).
+            chosen = check.printable(waitingShipments);
         } else {
             Map<UUID, CartonCheck.Carton> named = new LinkedHashMap<>();
             for (String lpn : lpns) {
@@ -582,7 +584,8 @@ class CartonCheckService implements CartonChecks {
         CartonCheck check = store.load(requirePack(pick), order.orderId(), order.orderNumber());
         // LC-INALL2 (owner decision, 2026-12-02): the sheet keeps every live carton with a label until its shipment is
         // handed over - a carton already in a shipment waiting at dispatch stays on it - at its latest label version;
-        // removed cartons are left out. The 100 x 150 mm labels without names take the same cartons.
+        // removed cartons are left out. Once every carton is handed over, the sheet lists them all again (owner decision
+        // 05/12/2026). The 100 x 150 mm labels without names take the same cartons.
         List<CartonCheck.Carton> onSheet = chosenForPrint(check, null, order.orderNumber(), waitingShipments(pick));
         List<LabelSheetRow> rows = onSheet.stream()
                 .sorted(java.util.Comparator.comparingInt(CartonCheck.Carton::packageNo))
@@ -873,6 +876,19 @@ class CartonCheckService implements CartonChecks {
     // ------------------------------------------------------------------ internals
 
     private record Context(PickJpaEntity pick, PackJpaEntity pack, OrderSummary order) { }
+
+    /**
+     * What printing a completed session needs: the pick locked (as every write of the station), the warehouse, a task not
+     * cancelled - and the order in any status, since the set prints until and after the handover.
+     */
+    private Context forPrint(UUID taskId) {
+        PickJpaEntity pick = picks.lockById(taskId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        WarehouseScope.requireWarehouse(pick.getWarehouseId());
+        if (pick.getStatus() == PickStatus.CANCELLED) {
+            throw new BusinessException(ErrorCode.PICK_TASK_STATE_CONFLICT, "The task was cancelled with its order");
+        }
+        return new Context(pick, requirePack(pick), requireOrder(pick.getOrderId()));
+    }
 
     /** Locks the pick, checks the warehouse, needs picking done (08 BR-01) and the order still in fulfilment. */
     private Context forWork(UUID taskId) {

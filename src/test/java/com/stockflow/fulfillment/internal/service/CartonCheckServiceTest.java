@@ -544,7 +544,7 @@ class CartonCheckServiceTest {
 
         @Test
         @DisplayName("printed again after \"Đã kiểm thùng\" (order PACKED): the cartons of the shipment waiting at "
-                + "dispatch, at their version, one more print on record; a hold refuses it; handed over, nothing to print")
+                + "dispatch, at their version, one more print on record; a hold refuses it; after delivery, every carton")
         void printedAgainAfterTheCheck() {
             service.start(pick.getId(), actor);
             service.printSet(pick.getId(), actor);
@@ -567,11 +567,12 @@ class CartonCheckServiceTest {
             assertThat(refusal(() -> service.printSet(pick.getId(), actor)).errorCode())
                     .isEqualTo(ErrorCode.PACK_ORDER_ON_HOLD);
 
-            orderIs(order(OrderStatus.PACKED, BigDecimal.ZERO));
-            when(row.getStatus()).thenReturn(com.stockflow.fulfillment.internal.domain.ShipmentStatus.HANDED_OVER);
-            assertThat(refusal(() -> service.printSet(pick.getId(), actor)).errorCode())
-                    .isEqualTo(ErrorCode.LABEL_NOT_PRINTED);
-            assertThat(check.printSets()).hasSize(2);
+            // Handed over and delivered: the order left fulfilment, the set still prints (every carton, same version)
+            orderIs(order(OrderStatus.DELIVERED, BigDecimal.ZERO));
+            when(row.getStatus()).thenReturn(com.stockflow.fulfillment.internal.domain.ShipmentStatus.DELIVERED);
+            assertThat(service.printSet(pick.getId(), actor).pdf()).isEqualTo(pdf);
+            assertThat(check.printSets()).hasSize(3);
+            assertThat(check.cartons()).allSatisfy(c -> assertThat(c.labelVersion()).isEqualTo(1));
         }
 
         @Test
