@@ -75,9 +75,9 @@ public interface PaymentSchedules extends CustomerPaymentSchedules {
                       DefaultPaymentSchedule schedule) { }
 
     /**
-     * Accounting's queue (role screens S-3): the schedules awaiting approval ({@code awaitingApproval}) or the other
-     * configured ones, oldest {@code setAt} first, of {@code customerIds} only unless null - an empty set is an empty
+     * Accounting's queue (role screens S-3): the schedules awaiting approval ({@code awaitingApproval} true), the other
+     * configured ones (false) or all of them (null), the one changed last first (SORT-COL-0303), of {@code customerIds} only unless null - an empty set is an empty
      * page without a query. A fixed number of statements whatever the page holds.
      */
-    PageResponse<QueueEntry> queue(boolean awaitingApproval, Set<UUID> customerIds, int page, int size);
+    PageResponse<QueueEntry> queue(Boolean awaitingApproval, Set<UUID> customerIds, int page, int size);
 }

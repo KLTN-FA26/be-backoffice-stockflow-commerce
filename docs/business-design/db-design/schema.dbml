@@ -44,11 +44,8 @@ Enum product.product_attributes_role {
 
 Enum product.products_status {
   DRAFT
-  PENDING_APPROVAL
-  APPROVED
-  ACTIVE
   PUBLISHED
-  INACTIVE
+  UNPUBLISHED
   DISCONTINUED
 }
 
@@ -60,8 +57,8 @@ Enum product.products_tax_class {
 
 Enum product.variants_status {
   DRAFT
-  ACTIVE
-  BLOCKED
+  PUBLISHED
+  UNPUBLISHED
   OBSOLETE
 }
 
@@ -1631,11 +1628,6 @@ Table product.products [headercolor: #2E86AB] {
   tax_class           product.products_tax_class
   kind                varchar(16) [not null, default: 'CUSTOMIZABLE']
   status              product.products_status [not null, default: 'DRAFT']
-  rejection_reason    text
-  submitted_by        uuid
-  submitted_at        timestamptz
-  approved_by         uuid
-  approved_at         timestamptz
   published_at        timestamptz
   discontinued_at     timestamptz
   version             bigint [not null, default: 0]
@@ -1644,9 +1636,8 @@ Table product.products [headercolor: #2E86AB] {
   last_modified_at    timestamptz
   last_modified_by    varchar(100)
   discontinue_reason  varchar(500)
-  suspended_at        timestamptz
-  suspend_reason      varchar(500)
-  self_approved       boolean [not null, default: false]
+  unpublished_at      timestamptz
+  unpublish_reason    varchar(500)
   image_key           varchar(500)
   image_original_name varchar(255)
   image_content_type  varchar(100)
@@ -1712,6 +1703,7 @@ Table product.variants [headercolor: #2E86AB] {
   published_at        timestamptz
   published_by        varchar(100)
   first_published_at  timestamptz
+  unpublished_cause   varchar(16)
   indexes {
     (product_id, attribute_signature) [unique]
   }
@@ -6164,9 +6156,9 @@ Ref: product.product_categories.category_id > product.categories.id [delete: res
 Ref: product.product_categories.product_id > product.products.id [delete: cascade]
 Ref: product.product_change_log.actor_id > identity.app_user.id
 Ref: product.product_change_log.product_id > product.products.id [delete: cascade]
-Ref: product.products.approved_by > identity.app_user.id
+Ref: product.product_descriptive_values.attribute_value_id > product.attribute_values.id [delete: restrict]
+Ref: product.product_descriptive_values.product_attribute_id > product.product_attributes.id [delete: cascade]
 Ref: product.products.brand_id > product.brands.id [delete: set null]
-Ref: product.products.submitted_by > identity.app_user.id
 Ref: product.variant_attribute_values.product_attribute_option_id > product.product_attribute_options.id [delete: restrict]
 Ref: product.variant_attribute_values.variant_id > product.variants.id [delete: cascade]
 Ref: product.variant_descriptive_values.attribute_value_id > product.attribute_values.id [delete: restrict]

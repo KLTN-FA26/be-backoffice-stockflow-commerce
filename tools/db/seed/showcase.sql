@@ -420,19 +420,20 @@ SELECT DISTINCT ON (category) pg_temp.sid('category:' || category), NULL::uuid, 
        lower(replace(category, '_', '-')), '/' || category, 0, idx, TRUE, 0, pg_temp.at(230, '09:00'), 'seed'
   FROM s_product ORDER BY category, idx;
 
-INSERT INTO product.products (id, code, name, short_description, tax_class, kind, status, submitted_by,
-                              submitted_at, approved_by, approved_at, published_at, version, created_at, created_by)
+INSERT INTO product.products (id, code, name, short_description, tax_class, kind, status, published_at, version,
+                              created_at, created_by)
 SELECT pg_temp.sid('product:' || code), code, name, name || ', in theo thiết kế của khách hàng.', 'STANDARD',
-       'CUSTOMIZABLE', 'PUBLISHED', pg_temp.staff('sales1'), pg_temp.at(228, '10:00'), pg_temp.staff('truongkd'),
-       pg_temp.at(227, '10:00'), pg_temp.at(227, '10:00'), 0, pg_temp.at(228, '09:00'),
+       'CUSTOMIZABLE', 'PUBLISHED', pg_temp.at(227, '10:00'), 0, pg_temp.at(228, '09:00'),
        pg_temp.staff('sales1')::text
   FROM s_product;
 
 -- Whether its cartons may be turned is the variant's (owner decision Q9, V20270104000200).
-INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, rotatable,
-                              version, created_at, created_by)
-SELECT pg_temp.sid('variant:' || variant_sku), pg_temp.sid('product:' || code), variant_sku, variant_name, 'ACTIVE',
-       TRUE, signature, 0, rotatable, 0, pg_temp.at(228, '09:00'), pg_temp.staff('sales1')::text
+-- Published with its product (kltn-docs 01 §5, chốt lại 2026-12-04): designs and customer SKUs are drawn on it.
+INSERT INTO product.variants (id, product_id, sku, name, status, published_at, published_by, is_default,
+                              attribute_signature, position, rotatable, version, created_at, created_by)
+SELECT pg_temp.sid('variant:' || variant_sku), pg_temp.sid('product:' || code), variant_sku, variant_name, 'PUBLISHED',
+       pg_temp.at(227, '10:00'), 'truongkd', TRUE, signature, 0, rotatable, 0, pg_temp.at(228, '09:00'),
+       pg_temp.staff('sales1')::text
   FROM s_product;
 
 -- Each printable product's carton specification (01 BR-03), declared by the warehouse manager on its blank variant:
@@ -2263,9 +2264,8 @@ SELECT pg_temp.sid('dpc:product-history:' || p.code || ':' || h.n), pg_temp.sid(
        (2, 'VARIANT_ADDED', 'VARIANT', 'variant', NULL, 'DRAFT', '{}', 'sales1', 228, '09:00:01'),
        (3, 'UPDATED', 'PRODUCT', NULL, NULL, NULL, '{descriptiveAttributes}', 'sales1', 228, '09:05:00'),
        (4, 'MEDIA', 'MEDIA', 'media', NULL, NULL, '{uploaded}', 'sales1', 228, '09:20:00'),
-       (5, 'SUBMITTED', 'PRODUCT', NULL, 'DRAFT', 'PENDING_APPROVAL', '{}', 'sales1', 228, '10:00:00'),
-       (6, 'VARIANT_STATUS', 'VARIANT', 'variant', 'DRAFT', 'ACTIVE', '{}', 'truongkd', 227, '10:00:00'),
-       (7, 'APPROVED', 'PRODUCT', NULL, 'PENDING_APPROVAL', 'APPROVED', '{}', 'truongkd', 227, '10:00:01'),
+       (5, 'PUBLISHED', 'PRODUCT', NULL, 'DRAFT', 'PUBLISHED', '{}', 'truongkd', 227, '10:00:00'),
+       (6, 'VARIANT_STATUS', 'VARIANT', 'variant', 'DRAFT', 'PUBLISHED', '{}', 'truongkd', 227, '10:00:01'),
        (8, 'MEDIA', 'MEDIA', 'media', NULL, NULL, '{published}', 'truongkd', 227, '10:00:02'))
        AS h (n, change_type, subject_type, subject, from_status, to_status, fields, actor, days, hhmi);
 
@@ -2287,7 +2287,7 @@ SET CONSTRAINTS ALL DEFERRED;
 -- ---------------------------------------------------------------------------------------------
 -- dpc.4 The storefront listing, exactly as CatalogProjectionService.project leaves a published product (it re-runs on
 --       every start and leaves these rows alone only when they equal its own output): the listing at the product's
---       version, enabled, its title and description published; one entry per ACTIVE blank variant (customer SKUs are
+--       version, enabled, its title and description published; one entry per PUBLISHED blank variant (customer SKUs are
 --       never listed), slug 'sku-<variant id>', no price, no stock figure.
 -- ---------------------------------------------------------------------------------------------
 INSERT INTO catalog.product_listing (product_id, revision, projected_revision, enabled, ever_published,
@@ -2304,7 +2304,7 @@ SELECT pg_temp.sid('dpc:catalog-entry:' || v.sku), v.sku, p.name, 'sku-' || v.id
   FROM product.variants v
   JOIN product.products p ON p.id = v.product_id
   JOIN catalog.product_listing l ON l.product_id = p.id
- WHERE p.status = 'PUBLISHED' AND v.status = 'ACTIVE';
+ WHERE p.status = 'PUBLISHED' AND v.status = 'PUBLISHED';
 
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;

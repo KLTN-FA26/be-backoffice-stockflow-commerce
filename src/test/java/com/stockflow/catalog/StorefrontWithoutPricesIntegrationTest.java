@@ -169,7 +169,7 @@ class StorefrontWithoutPricesIntegrationTest {
     void theIndicatorCountsWholeCartonsOfTheCustomersOwnSkusAcrossEveryWarehouse() throws Exception {
         Buyer owner = buyer("ACTIVE");
         Buyer other = buyer("ACTIVE");
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
 
         // Pieces on hand -> indicator, cartons of 10, low at 5 cartons or fewer. A figure that is not whole cartons of 10
         // is stocked as one carton of that count (CustomerSkuRows.stock), and a carton of another count is no carton the
@@ -241,7 +241,7 @@ class StorefrontWithoutPricesIntegrationTest {
     @Test
     void theRemovedPriceRoutesAreGoneForEveryoneAndWriteNothing() throws Exception {
         Buyer owner = buyer("ACTIVE");
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
         String own = CustomerSkuRows.issueOn(jdbc, tx, owner.customerId(), product, CARTON).sku();
         mvc.perform(post(customerPrice(owner.customerId(), own)).header("Authorization", bearer(manager))
                         .contentType("application/json")
@@ -416,7 +416,7 @@ class StorefrontWithoutPricesIntegrationTest {
      * approved by someone other than its uploader: everything publication asks for (kltn-docs 01 §4.5) - and no price.
      */
     private ReferenceRows.ProductRow approvedWithGallery(String marker) {
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
         tx.executeWithoutResult(s -> {
             jdbc.update("""
                     UPDATE product.products SET name = ?, description = 'Ly giay in theo thiet ke cua khach',
@@ -435,9 +435,8 @@ class StorefrontWithoutPricesIntegrationTest {
     /** Publishes as the Sales Manager does in the back office (13 §4.1): the listing's slug, then publication. */
     private String publish(ReferenceRows.ProductRow product) throws Exception {
         String path = "/api/v1/products/" + product.productId();
-        // Its variants marked for the storefront first (kltn-docs 13 BR-19, Q13), then the product.
-        tx.executeWithoutResult(s -> jdbc.update("update product.variants set published_at=now(), published_by='qa' "
-                + "where product_id=? and status='ACTIVE'", product.productId()));
+        // Its variant is PUBLISHED already (ReferenceRows.publishedProduct, kltn-docs 13 BR-19, 01 §5): publishing the
+        // published product again changes nothing but the listing.
         mvc.perform(post(path + "/publication").header("Authorization", bearer(manager))).andExpect(status().isOk());
         return jdbc.queryForObject("select slug from product.variants where sku=?", String.class, product.sku());
     }

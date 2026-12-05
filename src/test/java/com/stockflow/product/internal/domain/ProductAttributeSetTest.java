@@ -64,7 +64,7 @@ class ProductAttributeSetTest {
 
     @Test
     void addingOrRemovingAnAxisIsLockedOnceTheProductLeftDraft() {
-        var set = approved(axis(CAPACITY, OZ12));
+        var set = published(axis(CAPACITY, OZ12));
         assertCode(() -> set.replaceAxes(List.of(spec(CAPACITY, OZ12), spec(COLOR, CLEAR)), dictionary(), Set.of(), ids()),
                 PRODUCT_AXES_LOCKED);
         assertCode(() -> set.replaceAxes(List.of(), dictionary(), Set.of(), ids()), PRODUCT_AXES_LOCKED);
@@ -84,16 +84,17 @@ class ProductAttributeSetTest {
     }
 
     @Test
-    void anApprovedProductMayGainAnOptionAndReorder() {
-        var set = approved(axis(CAPACITY, OZ12));
+    void aPublishedProductMayGainAnOptionAndReorder() {
+        var set = published(axis(CAPACITY, OZ12));
         set.replaceAxes(List.of(new AxisSpec(CAPACITY.id(), 5, List.of(OZ12, OZ16))), dictionary(), Set.of(), ids());
         assertThat(set.axes().getFirst().options()).extracting(AxisOption::valueId).containsExactly(OZ12, OZ16);
         assertThat(set.axes().getFirst().sortOrder()).isEqualTo(5);
     }
 
     @Test
-    void aPendingOrDiscontinuedProductAcceptsNoChange() {
-        for (var status : List.of(ProductStatus.PENDING_APPROVAL, ProductStatus.DISCONTINUED)) {
+    void aDiscontinuedProductAcceptsNoChange() {
+        // Every status but DISCONTINUED is maintained (kltn-docs 01 §4.6 step 2, chốt lại 2026-12-04, vòng đời mới).
+        for (var status : List.of(ProductStatus.DISCONTINUED)) {
             var set = new ProductAttributeSet(Identifiers.newId(), status, List.of(axis(CAPACITY, OZ12)), List.of());
             assertCode(() -> set.replaceAxes(List.of(spec(CAPACITY, OZ12)), dictionary(), Set.of(), ids()),
                     INVALID_PRODUCT_STATUS_TRANSITION);
@@ -227,7 +228,7 @@ class ProductAttributeSetTest {
         set.replaceDescriptives(List.of(decl(MATERIAL)), d, ids());
         assertCode(() -> values(set, sel(MATERIAL, PET), sel(MATERIAL, KRAFT)), VALIDATION_FAILED);
         assertCode(() -> values(set, new DescriptiveValueSpec(NOTE.id(), List.of(), "x", null, null)), VALIDATION_FAILED);
-        var pending = new ProductAttributeSet(Identifiers.newId(), ProductStatus.PENDING_APPROVAL, List.of(),
+        var pending = new ProductAttributeSet(Identifiers.newId(), ProductStatus.DISCONTINUED, List.of(),
                 set.descriptives());
         assertCode(() -> values(pending, sel(MATERIAL, PET)), ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION);
     }
@@ -274,8 +275,8 @@ class ProductAttributeSetTest {
         return new ProductAttributeSet(Identifiers.newId(), ProductStatus.DRAFT, List.of(axes), List.of());
     }
 
-    private ProductAttributeSet approved(ProductAxis... axes) {
-        return new ProductAttributeSet(Identifiers.newId(), ProductStatus.APPROVED, List.of(axes), List.of());
+    private ProductAttributeSet published(ProductAxis... axes) {
+        return new ProductAttributeSet(Identifiers.newId(), ProductStatus.PUBLISHED, List.of(axes), List.of());
     }
 
     private static ProductAxis axis(Attribute attribute, UUID... valueIds) {

@@ -108,6 +108,7 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/design-fonts", "the fonts the design studio offers (BE-18): a fixed system list, no "
                     + "customer's data at all"),
             Map.entry("GET /api/v1/orders/me", "the caller's own orders, selected by the customer profile of the token"),
+            Map.entry("GET /api/v1/orders/me/contracts", "visible contracts of the customer profile resolved from the token"),
             Map.entry("GET /api/v1/returns/me", "the caller's own returns, selected by the customer profile of the token"),
             Map.entry("GET /api/v1/orders/credit-position/me", "the caller's own credit, selected by the customer profile of "
                     + "the token (4B-10: replaces GET /orders/payment-terms)"),
@@ -405,10 +406,16 @@ class PermissionMatrixTest {
             Map.entry("fulfillment-delivery-corrections:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // RTM-RTDCANCEL, kltn-docs 09 §5.1 "Cancelled": the warehouse manager cancels a shipment before dispatch.
             // SCRUM-716 (V20261227000100; kltn-docs 12 BR-03, 01 §5.2): every Sales Staff member, the Sales Manager and
-            // the coordinator look a customer's own SKUs up; Sales block one; only the Sales Manager unblocks or retires.
+            // the coordinator look a customer's own SKUs up; only the Sales Manager unblocks or retires. Since
+            // V20270316000100 (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới) only the Sales Manager and the admin
+            // write products and variants, blocking a customer's SKU included: Sales Staff only read the catalogue.
             Map.entry("product-variants:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
-            Map.entry("product-variants:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("product-variants:CREATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("product-variants:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("product-products:CREATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("product-products:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("product-products:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("product-variants:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-shipment-cancellations:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 09B G13, kltn-docs 09 §2: Sales send the customer the POD / waybill file; never the customer (BR-05).
@@ -1113,6 +1120,7 @@ class PermissionMatrixTest {
         expected.put("GET /api/v1/orders/{orderId}/contract/revisions", "sales-contracts:READ");
         expected.put("GET /api/v1/orders/{orderId}/contract/revisions/{revision}/document", "sales-contracts:READ");
         expected.put("GET /api/v1/sales-contracts", "sales-contracts:READ");
+        expected.put("GET /api/v1/orders/me/contracts", "sales-orders:READ");
         expected.put("GET /api/v1/sales-contracts/summary", "sales-contracts:READ");
         expected.put("POST /api/v1/orders/me/{orderId}/contract/change-request", "sales-orders:UPDATE");
         expected.put("GET /api/v1/orders/me/{orderId}/contract/revisions", "sales-orders:READ");
@@ -1125,6 +1133,7 @@ class PermissionMatrixTest {
         });
         assertThat(byKey.get("POST /api/v1/orders/me/{orderId}/contract/change-request").rp().scope())
                 .isEqualTo(DataScope.OWN);
+        assertThat(byKey.get("GET /api/v1/orders/me/contracts").rp().scope()).isEqualTo(DataScope.OWN);
         assertThat(roles.resolve(List.of(Role.SALES_STAFF.authority())).permissions())
                 .contains(PermissionCode.parse("sales-contracts:UPDATE"))
                 .doesNotContain(PermissionCode.parse("sales-contract-terms:APPROVE"),
@@ -1316,26 +1325,32 @@ class PermissionMatrixTest {
     }
 
     /**
-     * kltn-docs 01 §5.1: suspending, resuming and discontinuing a product are the System Admin's. The three handlers
-     * need {@code product-lifecycle:APPROVE}, and the seeded matrix grants it to SYSTEM_ADMIN and nobody else - not
-     * the Sales Manager, who approves and publishes with {@code product-products:APPROVE}.
+     * kltn-docs 01 §5 (chốt lại 2026-12-04, vòng đời mới): publishing, unpublishing and discontinuing a product are
+     * the Sales Manager's (and the admin's), under {@code product-products:APPROVE}; {@code product-lifecycle} is
+     * retired, and the old suspension and resumption endpoints are gone.
      */
     @Test
-    void onlyTheSystemAdminSuspendsResumesAndDiscontinuesAProduct() {
-        PermissionCode lifecycle = PermissionCode.of("product-lifecycle", com.stockflow.common.security.Action.APPROVE);
+    void theSalesManagerPublishesUnpublishesAndDiscontinuesAProduct() {
+        PermissionCode approve = PermissionCode.of("product-products", com.stockflow.common.security.Action.APPROVE);
         Map<String, PermissionCode> guards = new TreeMap<>();
         for (Handler h : handlers()) {
-            if (h.key().matches("POST /api/v1/products/\\{productId}/(suspension|resumption|discontinuation)")) {
+            if (h.key().matches("POST /api/v1/products/\\{productId}/[a-z-]+")
+                    && h.key().matches(".*/(publication|unpublication|discontinuation|suspension|resumption)")) {
                 guards.put(h.key(), h.rp() == null ? null : PermissionCode.of(h.rp().resource(), h.rp().action()));
             }
         }
-        assertThat(guards).hasSize(3).allSatisfy((key, guard) -> assertThat(guard).as(key).isEqualTo(lifecycle));
+        assertThat(guards.keySet()).containsExactlyInAnyOrder(
+                "POST /api/v1/products/{productId}/publication",
+                "POST /api/v1/products/{productId}/unpublication",
+                "POST /api/v1/products/{productId}/discontinuation");
+        assertThat(guards).allSatisfy((key, guard) -> assertThat(guard).as(key).isEqualTo(approve));
         List<Role> holders = Arrays.stream(Role.values())
-                .filter(role -> roles.resolve(List.of(role.authority())).permissions().contains(lifecycle))
+                .filter(role -> roles.resolve(List.of(role.authority())).permissions().contains(approve))
                 .toList();
-        assertThat(holders).containsExactly(Role.SYSTEM_ADMIN);
-        assertThat(roles.resolve(List.of(Role.SALES_MANAGER.authority())).permissions())
-                .contains(PermissionCode.of("product-products", com.stockflow.common.security.Action.APPROVE));
+        assertThat(holders).containsExactlyInAnyOrder(Role.SALES_MANAGER, Role.SYSTEM_ADMIN);
+        assertThat(Arrays.stream(Role.values()).flatMap(role -> roles.resolve(List.of(role.authority()))
+                .permissions().stream()).map(PermissionCode::toString))
+                .as("product-lifecycle is retired").noneMatch(code -> code.startsWith("product-lifecycle"));
     }
 
     /**

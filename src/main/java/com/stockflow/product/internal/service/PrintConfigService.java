@@ -354,7 +354,7 @@ public class PrintConfigService implements PrintConfigs {
             return List.of();
         }
         List<VariantJpaEntity> active = variants.findByProductIdOrderByPositionAscIdAsc(productId).stream()
-                .filter(v -> v.getStatus() == VariantStatus.ACTIVE)
+                .filter(v -> v.getStatus() == VariantStatus.PUBLISHED)
                 .toList();
         if (active.isEmpty()) {
             return List.of();
@@ -387,13 +387,29 @@ public class PrintConfigService implements PrintConfigs {
 
     @Override
     @Transactional(readOnly = true)
+    public Optional<PrintConfig> revisable(UUID templateId) {
+        return templates.findById(templateId)
+                .filter(CustomizationTemplateJpaEntity::isActive)
+                .flatMap(template -> variants.findById(template.getVariantId())
+                        .filter(variant -> variant.getStatus() == VariantStatus.PUBLISHED
+                                || variant.getStatus() == VariantStatus.UNPUBLISHED)
+                        .filter(variant -> products.findById(variant.getProductId())
+                                .filter(product -> product.getKind() == ProductKind.CUSTOMIZABLE
+                                        && (product.getStatus() == ProductStatus.PUBLISHED
+                                        || product.getStatus() == ProductStatus.UNPUBLISHED))
+                                .isPresent())
+                        .map(variant -> assemble(List.of(template), Map.of(variant.getId(), variant)).get(0)));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public boolean designable(UUID templateId) {
         return templates.findById(templateId)
                 .flatMap(template -> variants.findById(template.getVariantId()))
-                .filter(variant -> variant.getStatus() == VariantStatus.ACTIVE)
+                .filter(variant -> variant.getStatus() == VariantStatus.PUBLISHED)
                 .flatMap(variant -> products.findById(variant.getProductId()))
                 .filter(product -> product.getKind() == ProductKind.CUSTOMIZABLE
-                        && (product.getStatus() == ProductStatus.APPROVED || product.getStatus() == ProductStatus.PUBLISHED))
+                        && product.getStatus() == ProductStatus.PUBLISHED)
                 .isPresent();
     }
 

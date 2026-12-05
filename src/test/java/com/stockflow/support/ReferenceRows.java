@@ -102,7 +102,7 @@ public final class ReferenceRows {
     }
 
     /**
-     * A DRAFT {@code product.products} row with its default ACTIVE variant - a catalogue variant, which has no
+     * A DRAFT {@code product.products} row with its default DRAFT variant - a catalogue variant, which has no
      * inventory item and holds no stock (V20270105000100): a test that stocks, quotes or orders goods issues a
      * customer's SKU on it ({@link CustomerSkuRows}). Since C1 a design draft's {@code product_id} is a foreign key
      * to these.
@@ -120,7 +120,7 @@ public final class ReferenceRows {
         em.createNativeQuery("""
                         INSERT INTO product.variants (id, product_id, sku, name, status, is_default,
                                                       attribute_signature, position, version, created_at)
-                        VALUES (?1, ?2, ?3, 'Test product', 'ACTIVE', TRUE, 'DEFAULT', 0, 0, NOW())""")
+                        VALUES (?1, ?2, ?3, 'Test product', 'DRAFT', TRUE, 'DEFAULT', 0, 0, NOW())""")
                 .setParameter(1, variantId)
                 .setParameter(2, productId)
                 .setParameter(3, code)
@@ -129,20 +129,21 @@ public final class ReferenceRows {
     }
 
     /**
-     * An APPROVED {@code product.products} row, approved by someone other than who submitted it, with its default
-     * ACTIVE variant: a SKU a purchase order line may take (kltn-docs 02 BR-01, SCRUM-461). {@link #product} is a DRAFT,
-     * which a purchase order refuses.
+     * A PUBLISHED {@code product.products} row with its default variant PUBLISHED: a SKU a quote or an order line may
+     * take, and a customer's SKU drawn on it is sellable (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới).
+     * {@link #product} is a DRAFT, which a quote refuses. Both rows are written in the caller's transaction, so the
+     * deferred check that a PUBLISHED variant's product is PUBLISHED sees them together at commit.
      */
-    public static ProductRow approvedProduct(EntityManager em) {
+    public static ProductRow publishedProduct(EntityManager em) {
         ProductRow row = product(em);
-        UUID submitter = user(em);
-        UUID approver = user(em);
         em.createNativeQuery("""
-                        UPDATE product.products SET status = 'APPROVED', submitted_by = ?1, submitted_at = NOW(),
-                               approved_by = ?2, approved_at = NOW() WHERE id = ?3""")
-                .setParameter(1, submitter)
-                .setParameter(2, approver)
-                .setParameter(3, row.productId())
+                        UPDATE product.products SET status = 'PUBLISHED', published_at = NOW() WHERE id = ?1""")
+                .setParameter(1, row.productId())
+                .executeUpdate();
+        em.createNativeQuery("""
+                        UPDATE product.variants SET status = 'PUBLISHED', published_at = NOW(), published_by = 'fixture'
+                         WHERE id = ?1""")
+                .setParameter(1, row.variantId())
                 .executeUpdate();
         standardPriceOfOne(em, row.sku());
         return row;
@@ -151,7 +152,7 @@ public final class ReferenceRows {
     /**
      * 14 BR-10 (2026-11-26): {@code variantSku} gets a standard price of 1 VND a piece from 1 carton, so a quote of a
      * customer's SKU drawn on it, priced as a test prices it, is sent rather than held for the Sales Manager. Every
-     * {@link #approvedProduct} has it; a test of the approval removes or raises it. Nothing when it has one already.
+     * {@link #publishedProduct} has it; a test of the approval removes or raises it. Nothing when it has one already.
      */
     public static void standardPriceOfOne(EntityManager em, String variantSku) {
         em.createNativeQuery("""

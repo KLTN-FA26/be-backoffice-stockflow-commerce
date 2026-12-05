@@ -92,11 +92,9 @@ class DesignSubmissionIntegrationTest {
         UUID productId = products.create(new CreateProductCommand(code, "Ly giấy 12oz", null, null,
                 "Ly", null, TaxClass.STANDARD, List.of())).productId();
         tx.executeWithoutResult(s -> {
-            jdbc.update("UPDATE product.products SET status = 'APPROVED', submitted_by = ?, submitted_at = NOW(), "
-                    + "approved_by = ?, approved_at = NOW() WHERE id = ?", ReferenceRows.user(entityManager),
-                    ReferenceRows.user(entityManager), productId);
+            jdbc.update("UPDATE product.products SET status = 'PUBLISHED', published_at = NOW() WHERE id = ?", productId);
             // Marked for the storefront: a design starts only on such a variant (kltn-docs 12 BR-02, 13 BR-19).
-            jdbc.update("UPDATE product.variants SET status = 'ACTIVE', published_at = NOW(), published_by = 'qa' "
+            jdbc.update("UPDATE product.variants SET status = 'PUBLISHED', published_at = NOW(), published_by = 'qa' "
                     + "WHERE product_id = ?", productId);
         });
         var variant = variants.list(productId, 0, 1).items().getFirst();
@@ -293,7 +291,7 @@ class DesignSubmissionIntegrationTest {
                 .andExpect(jsonPath("$.data.designable").value(true))
                 .andExpect(jsonPath("$.data.hasCartonSpec").value(true));
         tx.executeWithoutResult(s -> {
-            jdbc.update("UPDATE product.variants SET status = 'BLOCKED' WHERE sku = ?", sku);
+            jdbc.update("UPDATE product.variants SET status = 'UNPUBLISHED', unpublished_cause = 'OWN', published_at = NULL, published_by = NULL WHERE sku = ?", sku);
             // The variant has no inventory item (V20270105000100): its cartons are found by its own id.
             jdbc.update("UPDATE inventory.uom_conversions SET active = FALSE WHERE variant_id = "
                     + "(SELECT id FROM product.variants WHERE sku = ?)", sku);

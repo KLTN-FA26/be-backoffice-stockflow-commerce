@@ -10,7 +10,7 @@ import java.util.UUID;
  * with its {@code customizationDtoSchema} - every length in millimetres, the model and shapes discriminated by
  * {@code kind} and {@code type}.
  */
-@Schema(description = "The templates a customer may design on, one per ACTIVE variant that has an active template")
+@Schema(description = "The templates a customer may design on, one per PUBLISHED variant that has an active template")
 public record CatalogCustomizationResponse(
         UUID productId, String kind, List<Template> templates,
         @Schema(description = "The variant page's title: the same value as `title` on GET "

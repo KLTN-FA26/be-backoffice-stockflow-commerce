@@ -63,7 +63,7 @@ INSERT INTO product.products (id, code, name, status, kind, tax_class, version, 
 VALUES (md5('qasg:product')::uuid, 'QASG', 'QA ly bang chung chu ky', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
-VALUES (md5('qasg:blank')::uuid, md5('qasg:product')::uuid, 'QA-SG-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,
+VALUES (md5('qasg:blank')::uuid, md5('qasg:product')::uuid, 'QA-SG-BLANK', 'QA ly', 'DRAFT', TRUE, 'DEFAULT', 0, 0,
         NOW());
 INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
 VALUES (md5('qasg:draft')::uuid, md5('qasg:customer')::uuid, md5('qasg:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(md5('qasg:customer')::uuid));

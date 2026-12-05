@@ -8,41 +8,36 @@ import java.util.EnumSet;
 import java.util.Map;
 import java.util.Set;
 
-import static com.stockflow.product.api.ProductStatus.APPROVED;
 import static com.stockflow.product.api.ProductStatus.DISCONTINUED;
 import static com.stockflow.product.api.ProductStatus.DRAFT;
-import static com.stockflow.product.api.ProductStatus.INACTIVE;
-import static com.stockflow.product.api.ProductStatus.PENDING_APPROVAL;
 import static com.stockflow.product.api.ProductStatus.PUBLISHED;
+import static com.stockflow.product.api.ProductStatus.UNPUBLISHED;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The whole transition table, every ordered pair of the six statuses (36 cases), written out so that adding
- * a status or an edge fails here until the table is revisited (kltn-docs 01 §5.1, SCRUM-461).
+ * The whole transition table, every ordered pair of the four statuses (16 cases), written out so that adding a status
+ * or an edge fails here until the table is revisited (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới).
  */
 class ProductStatusTest {
 
     private static final Map<ProductStatus, Set<ProductStatus>> ALLOWED = new EnumMap<>(ProductStatus.class);
 
     static {
-        ALLOWED.put(DRAFT, EnumSet.of(PENDING_APPROVAL));
-        ALLOWED.put(PENDING_APPROVAL, EnumSet.of(APPROVED, DRAFT));
-        ALLOWED.put(APPROVED, EnumSet.of(PUBLISHED, DISCONTINUED, INACTIVE));
-        ALLOWED.put(PUBLISHED, EnumSet.of(APPROVED, DISCONTINUED, INACTIVE));
-        ALLOWED.put(INACTIVE, EnumSet.of(APPROVED, DISCONTINUED));
+        ALLOWED.put(DRAFT, EnumSet.of(PUBLISHED, DISCONTINUED));
+        ALLOWED.put(PUBLISHED, EnumSet.of(UNPUBLISHED, DISCONTINUED));
+        ALLOWED.put(UNPUBLISHED, EnumSet.of(PUBLISHED, DISCONTINUED));
         ALLOWED.put(DISCONTINUED, EnumSet.noneOf(ProductStatus.class));
     }
 
     @Test
-    @DisplayName("there are six statuses, and the table below covers each")
-    void sixStatuses() {
-        assertThat(ProductStatus.values()).containsExactlyInAnyOrder(
-                DRAFT, PENDING_APPROVAL, APPROVED, PUBLISHED, INACTIVE, DISCONTINUED);
+    @DisplayName("there are four statuses, and the table below covers each")
+    void fourStatuses() {
+        assertThat(ProductStatus.values()).containsExactlyInAnyOrder(DRAFT, PUBLISHED, UNPUBLISHED, DISCONTINUED);
         assertThat(ALLOWED.keySet()).containsExactlyInAnyOrder(ProductStatus.values());
     }
 
     @Test
-    @DisplayName("canTransitionTo answers exactly the table, for all 36 pairs")
+    @DisplayName("canTransitionTo answers exactly the table, for all 16 pairs")
     void everyPair() {
         for (ProductStatus from : ProductStatus.values()) {
             for (ProductStatus to : ProductStatus.values()) {
@@ -63,11 +58,9 @@ class ProductStatusTest {
     }
 
     @Test
-    @DisplayName("INACTIVE comes from APPROVED or PUBLISHED only, and leaves to APPROVED or DISCONTINUED")
-    void inactiveEdges() {
-        for (ProductStatus from : ProductStatus.values()) {
-            assertThat(from.canTransitionTo(INACTIVE)).isEqualTo(from == APPROVED || from == PUBLISHED);
-        }
-        assertThat(INACTIVE.canTransitionTo(PUBLISHED)).as("resume goes to APPROVED, publishing is the catalog's").isFalse();
+    @DisplayName("UNPUBLISHED never goes back to DRAFT: a product once published stays out of the draft")
+    void unpublishedNeverDraft() {
+        assertThat(UNPUBLISHED.canTransitionTo(DRAFT)).isFalse();
+        assertThat(PUBLISHED.canTransitionTo(DRAFT)).isFalse();
     }
 }

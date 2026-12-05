@@ -1,6 +1,7 @@
 package com.stockflow.chat.internal.controller;
 
 import com.stockflow.chat.internal.controller.dto.ChatRequests;
+import com.stockflow.chat.internal.domain.InternalRequestSide;
 import com.stockflow.chat.internal.domain.InternalRequestStatus;
 import com.stockflow.chat.internal.service.InternalRequestView;
 import com.stockflow.chat.internal.service.InternalRequests;
@@ -39,21 +40,15 @@ class ChatInternalRequestController {
         this.requests = requests;
     }
 
-    /** Which side of a question the caller lists. */
-    enum Side {
-        ASSIGNED,
-        ASKED
-    }
-
     @GetMapping
-    @Operation(summary = "My internal questions: asked of me (side=ASSIGNED, the default) or asked by me (ASKED), of a "
-            + "status or any, the newest first. The question only, never the conversation")
+    @Operation(summary = "My internal questions: asked of me (side=ASSIGNED, the default), asked by me (ASKED) or both "
+            + "(ALL), of a status or any, the one changed last first. The question only, never the conversation")
     @RequiresPermission(resource = ChatInternalRequestsResourceDeclaration.CODE, action = Action.READ)
     public ApiResponse<PageResponse<InternalRequestView>> mine(@AuthenticatedUser CurrentUser user,
-            @RequestParam(defaultValue = "ASSIGNED") Side side,
+            @RequestParam(defaultValue = "ASSIGNED") InternalRequestSide side,
             @RequestParam(required = false) InternalRequestStatus status,
             @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(requests.mine(user, side == Side.ASSIGNED, status, page, size));
+        return ApiResponse.ok(requests.mine(user, side, status, page, size));
     }
 
     @GetMapping("/{requestId}")

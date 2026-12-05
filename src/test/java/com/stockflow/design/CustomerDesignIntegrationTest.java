@@ -87,7 +87,7 @@ class CustomerDesignIntegrationTest {
     void customizableProductWithAnActiveTemplateAndACustomer() throws Exception {
         staff = tx.execute(s -> ReferenceRows.user(entityManager));
         as(staff);
-        productId = approvedProduct(ProductKind.CUSTOMIZABLE);
+        productId = publishedProduct(ProductKind.CUSTOMIZABLE);
         var variant = variants.list(productId, 0, 1).items().getFirst();
         sku = variant.sku();
         templatesBase = "/api/v1/products/" + productId + "/variants/" + variant.id() + "/customization-templates";
@@ -121,16 +121,14 @@ class CustomerDesignIntegrationTest {
         });
     }
 
-    private UUID approvedProduct(ProductKind kind) {
+    private UUID publishedProduct(ProductKind kind) {
         String code = "CDS-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
         UUID id = products.create(new CreateProductCommand(code, "Ly giấy 12oz", null, null, "Ly",
                 null, TaxClass.STANDARD, List.of())).productId();
         tx.executeWithoutResult(s -> {
-            jdbc.update("UPDATE product.products SET status = 'APPROVED', submitted_by = ?, submitted_at = NOW(), "
-                    + "approved_by = ?, approved_at = NOW() WHERE id = ?", ReferenceRows.user(entityManager),
-                    ReferenceRows.user(entityManager), id);
+            jdbc.update("UPDATE product.products SET status = 'PUBLISHED', published_at = NOW() WHERE id = ?", id);
             // Marked for the storefront: a design starts only on such a variant (kltn-docs 12 BR-02, 13 BR-19).
-            jdbc.update("UPDATE product.variants SET status = 'ACTIVE', published_at = NOW(), published_by = 'qa' "
+            jdbc.update("UPDATE product.variants SET status = 'PUBLISHED', published_at = NOW(), published_by = 'qa' "
                     + "WHERE product_id = ?", id);
         });
         return id;
@@ -462,16 +460,18 @@ class CustomerDesignIntegrationTest {
                                 + "\"projectId\":\"" + project + "\"}"))
                 .andExpect(status().isBadRequest());
 
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'BLOCKED' WHERE sku = ?", sku));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'UNPUBLISHED', unpublished_cause = 'OWN', published_at = NULL, published_by = NULL WHERE sku = ?", sku));
         start("x").andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("PRINT_CONFIG_NOT_FOUND"));
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'ACTIVE' WHERE sku = ?", sku));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.variants SET status = 'PUBLISHED', unpublished_cause = NULL, published_at = NOW(), published_by = 'qa' WHERE sku = ?", sku));
 
         // Taken off the storefront: no new design starts on it, whatever button a page still shows (12 BR-02, Q10).
         tx.executeWithoutResult(s -> jdbc.update(
-                "UPDATE product.variants SET published_at = NULL, published_by = NULL WHERE sku = ?", sku));
+                "UPDATE product.variants SET status = 'UNPUBLISHED', unpublished_cause = 'OWN', published_at = NULL, "
+                        + "published_by = NULL WHERE sku = ?", sku));
         start("x").andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("PRINT_CONFIG_NOT_FOUND"));
         tx.executeWithoutResult(s -> jdbc.update(
-                "UPDATE product.variants SET published_at = NOW(), published_by = 'qa' WHERE sku = ?", sku));
+                "UPDATE product.variants SET status = 'PUBLISHED', unpublished_cause = NULL, published_at = NOW(), "
+                        + "published_by = 'qa' WHERE sku = ?", sku));
 
         tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.customer SET status = 'BLOCKED' WHERE id = ?",
                 customerId));
@@ -542,6 +542,27 @@ class CustomerDesignIntegrationTest {
         // The copy is a draft of its own: its layout saves, the approved one's does not move.
         save(copy, revision.get("version").asLong(), layout(image("i1", logo.toString()))).andExpect(status().isOk());
         assertThat(storedLayout(id)).contains("t1");
+
+        // kltn-docs 12 BR-02 (owner 2026-12-04): while the product and its variants are UNPUBLISHED no new design starts,
+        // but what was approved is still revised; submitting the revision is what waits for the product.
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE product.products SET status = 'UNPUBLISHED', unpublished_at = NOW(), "
+                    + "unpublish_reason = 'QA' WHERE id = ?", productId);
+            jdbc.update("UPDATE product.variants SET status = 'UNPUBLISHED', unpublished_cause = 'PRODUCT', "
+                    + "published_at = NULL, published_by = NULL WHERE product_id = ? AND status = 'PUBLISHED'",
+                    productId);
+        });
+        start("Bản mới khi ngừng xuất bản").andExpect(status().isNotFound());
+        mvc.perform(post("/api/v1/designs/" + id + "/revisions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DRAFT"));
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE product.products SET status = 'PUBLISHED', unpublished_at = NULL, "
+                    + "unpublish_reason = NULL WHERE id = ?", productId);
+            jdbc.update("UPDATE product.variants SET status = 'PUBLISHED', unpublished_cause = NULL, "
+                    + "published_at = NOW(), published_by = 'qa' WHERE product_id = ? AND unpublished_cause = 'PRODUCT'",
+                    productId);
+        });
 
         // Once the template is retired, the approved layout has nothing to be drawn on: no revision.
         as(staff);

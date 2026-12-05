@@ -192,7 +192,7 @@ public class ProductionReceivables {
     /** A customer SKU as the design approval leaves it, with its logistics complete and a CARTON of {@code per}. */
     private Issued issue(UUID customerId, ReferenceRows.ProductRow given, int cartons, int per) throws Exception {
         ReferenceRows.ProductRow product = given != null ? given
-                : tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
+                : tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
         tx.executeWithoutResult(s -> jdbc.update(
                 "UPDATE product.products SET tax_class = 'STANDARD', kind = 'CUSTOMIZABLE' WHERE id = ?",
                 product.productId()));

@@ -152,7 +152,7 @@ class PaymentScheduleService implements PaymentSchedules {
 
     @Override
     @Transactional(readOnly = true)
-    public PageResponse<QueueEntry> queue(boolean awaitingApproval, Set<UUID> customerIds, int page, int size) {
+    public PageResponse<QueueEntry> queue(Boolean awaitingApproval, Set<UUID> customerIds, int page, int size) {
         PageResponse<PaymentSchedule> found = schedules.queue(awaitingApproval, customerIds, page, size);
         if (found.items().isEmpty()) {
             return PageResponse.of(List.of(), found.page(), found.size(), found.totalElements());

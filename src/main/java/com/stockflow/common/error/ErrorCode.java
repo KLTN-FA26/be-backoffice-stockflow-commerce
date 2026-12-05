@@ -23,17 +23,20 @@ public enum ErrorCode {
     INVENTORY_POLICY_STOCK_CONFLICT("This stock cannot be used this way; reconcile it first", 409),
     CATALOG_SLUG_EXISTS("This storefront URL is already reserved", 409),
     CATALOG_LISTING_REQUIRED("Configure the storefront listing before publishing", 409),
-    /** Publishing, or a quote or order line (the field error carries this code): the product is not approved. */
-    PRODUCT_NOT_APPROVED("The product is not approved", 409),
-    PRODUCT_NOT_PUBLISHED("Publish the product before its variants", 409),
+    /**
+     * Publishing a variant of a product that is not PUBLISHED, or a quote or order line on one (the field error carries
+     * the purchasability verdict of the same name). kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới.
+     */
+    PRODUCT_NOT_PUBLISHED("The product is not published", 409),
     PRODUCT_CATEGORY_REQUIRED("A valid product category is required", 409),
-    PRODUCT_GALLERY_REQUIRED("An approved non-empty product gallery is required", 409),
+    /** kltn-docs 01 §5 (chốt lại 2026-12-04): a variant is published only with a published image of its own. */
+    PRODUCT_GALLERY_REQUIRED("The variant needs a published image of its own", 409),
     /** Review of #109, item 6: a quote, its acceptance or its order, or a new sample, on a SKU no longer ACTIVE. */
     SKU_NOT_SELLABLE("The SKU is no longer active; change the line to an active SKU", 409),
-    /** SCRUM-461, kltn-docs 01 §3: a product is identified by its brand too, so it is chosen before approval. */
-    PRODUCT_BRAND_REQUIRED("A brand is required before submitting for approval", 409),
-    /** SCRUM-87: the request requires them, so a product reaching approval without them is a legacy row. */
-    PRODUCT_DETAILS_REQUIRED("A tax class is required before submitting for approval", 409),
+    /** SCRUM-461, kltn-docs 01 §3 and §5: a product is identified by its brand too, so it is chosen before publishing. */
+    PRODUCT_BRAND_REQUIRED("A brand is required before publishing", 409),
+    /** SCRUM-87: the request requires a tax class, so a product reaching publication without one is a legacy row. */
+    PRODUCT_DETAILS_REQUIRED("A tax class is required before publishing", 409),
     /** SCRUM-87: a retired brand stays on the products that chose it, but no product newly chooses it. */
     BRAND_INACTIVE("This brand is inactive and cannot be chosen for a product", 409),
     /** SCRUM-87: a retired category stays on the products that chose it, but no product newly chooses it. */
@@ -1491,7 +1494,6 @@ public enum ErrorCode {
     PRODUCT_AXES_LOCKED("Variant axes can only change while the product is a draft", 409),
     VARIANT_OPTIONS_INVALID("The options do not name one value per axis of this product", 400),
     VARIANT_MATRIX_TOO_LARGE("Too many variants for one generation", 400),
-    SELF_APPROVAL_NOT_ALLOWED("A product cannot be approved by the person who submitted it", 409),
     CUSTOMER_EMAIL_ALREADY_EXISTS("A customer account with this email already exists", 409),
     /** kltn-docs 18 BR-01: one pending or active customer per tax code. */
     CUSTOMER_TAX_CODE_ALREADY_EXISTS("A customer with this tax code already exists", 409),

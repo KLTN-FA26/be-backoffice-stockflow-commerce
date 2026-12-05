@@ -9,6 +9,7 @@ import com.stockflow.chat.internal.domain.ConversationRepository;
 import com.stockflow.chat.internal.domain.ConversationStatus;
 import com.stockflow.chat.internal.domain.InternalRequest;
 import com.stockflow.chat.internal.domain.InternalRequestRepository;
+import com.stockflow.chat.internal.domain.InternalRequestSide;
 import com.stockflow.chat.internal.domain.InternalRequestStatus;
 import com.stockflow.chat.internal.domain.Slice;
 import com.stockflow.common.api.PageResponse;
@@ -242,17 +243,18 @@ public class InternalRequests {
     // ---- the question's side ------------------------------------------------------------------------------------
 
     /**
-     * The caller's questions: asked of them ({@code assigned}) or by them, of a status or any, the newest first. Back
+     * The caller's questions: asked of them, by them or either ({@code side}), of a status or any, the one changed last
+     * first. Back
      * office only; nothing of any conversation but the question.
      */
     @Transactional(readOnly = true)
-    public PageResponse<InternalRequestView> mine(CurrentUser user, boolean assigned, InternalRequestStatus status,
+    public PageResponse<InternalRequestView> mine(CurrentUser user, InternalRequestSide side, InternalRequestStatus status,
                                                   int page, Integer size) {
         ScopeGuards.requireBackOffice(user);
         Actor staff = callers.staff(user);
         int pageSize = properties.pageSize(size, 20);
         int number = Math.max(0, page);
-        Slice<InternalRequest> slice = requests.of(user.userId(), assigned, status, number, pageSize);
+        Slice<InternalRequest> slice = requests.of(user.userId(), side, status, number, pageSize);
         Map<UUID, Conversation> byId = new java.util.HashMap<>();
         conversations.findAllById(slice.items().stream().map(InternalRequest::conversationId).toList())
                 .forEach(c -> byId.put(c.id(), c));

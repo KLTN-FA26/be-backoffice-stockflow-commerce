@@ -9,7 +9,7 @@ import java.util.UUID;
 public record PublicationProduct(UUID productId, String name, String description, UUID categoryId,
         ProductStatus status, List<PublicationSku> skus, ProductKind kind) {
     /**
-     * One ACTIVE variant marked for the storefront (kltn-docs 13 BR-19): its id, SKU code and name, and its own page -
+     * One PUBLISHED variant (kltn-docs 13 BR-19; 01 §5, chốt lại 2026-12-04): its id, SKU code and name, and its own page -
      * slug, SEO and the TEXT of its own description (null when it has none; the product's then stands in).
      */
     public record PublicationSku(UUID skuId, String sku, String name, String slug, String seoTitle,

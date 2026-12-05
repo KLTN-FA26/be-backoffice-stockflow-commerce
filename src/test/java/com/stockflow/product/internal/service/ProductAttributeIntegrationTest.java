@@ -212,9 +212,9 @@ class ProductAttributeIntegrationTest {
     }
 
     @Test
-    void aPendingProductAcceptsNoChange() {
+    void aDiscontinuedProductAcceptsNoChange() {
         UUID product = draftProduct();
-        products.submit(product, user);
+        products.discontinue(product, "End of line", products.findById(product).orElseThrow().version());
 
         assertThat(errorOf(() -> service.replaceDescriptives(product, List.of(select(MATERIAL, 0, PAPER)))))
                 .isEqualTo(ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION);

@@ -106,18 +106,18 @@ class PaymentScheduleController {
     }
 
     /**
-     * Accounting's queue (role screens S-3): the schedules awaiting approval by default, oldest first, so the one
-     * waiting longest is approved first; {@code awaitingApproval=false} lists the configured schedules that wait for
-     * nothing. {@code responsibleToMe} keeps the customers the caller answers for today (owned or covered, read per
+     * Accounting's queue (role screens S-3): every schedule when {@code awaitingApproval} is left out, the row changed last
+     * first (SORT-COL-0303); {@code awaitingApproval=true} lists only those awaiting approval, {@code false} the
+     * configured schedules that wait for nothing. {@code responsibleToMe} keeps the customers the caller answers for today (owned or covered, read per
      * request); for a caller who answers for nobody that is an empty page.
      */
     @GetMapping("/payment-schedules")
-    @Operation(summary = "Default payment schedules awaiting accounting's approval (or, awaitingApproval=false, the "
-            + "other configured ones), oldest first")
+    @Operation(summary = "Default payment schedules, all of them or - awaitingApproval=true - those awaiting "
+            + "accounting's approval, or - awaitingApproval=false - the other configured ones; the one changed last first")
     @RequiresPermission(resource = CustomerResources.PAYMENT_SCHEDULES, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<PageResponse<PaymentScheduleQueueRow>> queue(
             @AuthenticatedUser CurrentUser user,
-            @RequestParam(defaultValue = "true") boolean awaitingApproval,
+            @RequestParam(required = false) Boolean awaitingApproval,
             @RequestParam(defaultValue = "false") boolean responsibleToMe,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {

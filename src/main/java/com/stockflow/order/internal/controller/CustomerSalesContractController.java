@@ -1,6 +1,8 @@
 package com.stockflow.order.internal.controller;
 
 import com.stockflow.common.api.ApiResponse;
+import com.stockflow.common.api.PageResponse;
+import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.Action;
@@ -12,7 +14,9 @@ import com.stockflow.common.storage.DownloadLink;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.common.ratelimit.RateLimit;
 import com.stockflow.order.internal.service.ContractSigning;
+import com.stockflow.order.internal.domain.CustomerContractRow;
 import com.stockflow.order.internal.service.SalesContracts;
+import com.stockflow.order.internal.service.CustomerContractListService;
 import com.stockflow.order.internal.service.signing.ContractSignOtps;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -31,29 +35,50 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
+import java.util.List;
 
 /**
- * The contract of one of the signed-in customer's own orders, once Sales has sent it (4B-4; kltn-docs 14 §4.3 step 13:
- * the customer reads the contract on the portal). The customer is resolved from the sign-in, never from the request;
- * someone else's order, a draft or no contract is 404 either way. Handlers are public so the permission proxy advises
- * them.
+ * Contracts of the signed-in customer's own orders, once Sales has sent them (4B-4). The customer is resolved from
+ * the sign-in, never from the request; someone else's order, an initial draft or no live contract is 404 on detail
+ * and absent from the list. Reopened drafts remain visible as CHANGES_REQUESTED. Handlers are public so the
+ * permission proxy advises them.
  */
 @RestController
-@RequestMapping("/api/v1/orders/me/{orderId}/contract")
+@RequestMapping("/api/v1/orders/me")
 @Tag(name = "Orders")
 class CustomerSalesContractController {
 
     private final SalesContracts contracts;
     private final ContractSigning signing;
     private final CustomerService customers;
+    private final CustomerContractListService list;
 
-    CustomerSalesContractController(SalesContracts contracts, ContractSigning signing, CustomerService customers) {
+    CustomerSalesContractController(SalesContracts contracts, ContractSigning signing, CustomerService customers,
+                                    CustomerContractListService list) {
         this.contracts = contracts;
         this.signing = signing;
         this.customers = customers;
+        this.list = list;
     }
 
-    @GetMapping
+    /**
+     * A collection under the own-orders prefix keeps navigation beside the per-order detail while avoiding one
+     * HTTP request per order. The customer id comes from the same profile lookup as that detail.
+     */
+    @GetMapping("/contracts")
+    @Operation(summary = "The signed-in customer's visible contracts, newest first")
+    @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
+    public ApiResponse<PageResponse<CustomerContractRow>> list(
+            @AuthenticatedUser CurrentUser user,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(required = false) Integer size,
+            @RequestParam(name = "status", required = false) List<String> statuses,
+            @RequestParam(required = false) String search) {
+        return ApiResponse.ok(list.list(ownCustomerId(user), page,
+                size == null ? Pages.DEFAULT_PAGE_SIZE : size, statuses, search));
+    }
+
+    @GetMapping("/{orderId}/contract")
     @Operation(summary = "The contract of one of the signed-in customer's own orders, once sent")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<SalesContracts.ContractView> get(@PathVariable UUID orderId,
@@ -61,7 +86,7 @@ class CustomerSalesContractController {
         return ApiResponse.ok(contracts.customerContract(ownCustomerId(user), orderId));
     }
 
-    @GetMapping("/document")
+    @GetMapping("/{orderId}/contract/document")
     @Operation(summary = "A short-lived link to the contract as signed once it is, else as sent; copy=sent asks for the "
             + "PDF as sent even after signing")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
@@ -71,7 +96,7 @@ class CustomerSalesContractController {
         return ApiResponse.ok(contracts.customerDocument(ownCustomerId(user), orderId, "sent".equalsIgnoreCase(copy)));
     }
 
-    @GetMapping("/revisions")
+    @GetMapping("/{orderId}/contract/revisions")
     @Operation(summary = "The revisions of the contract that were sent to the signed-in customer, with what they asked "
             + "for after reading each; no sender is named")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
@@ -80,7 +105,7 @@ class CustomerSalesContractController {
         return ApiResponse.ok(contracts.customerRevisions(ownCustomerId(user), orderId));
     }
 
-    @GetMapping("/revisions/{revision}/document")
+    @GetMapping("/{orderId}/contract/revisions/{revision}/document")
     @Operation(summary = "A short-lived link to the PDF that revision was sent as")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<DownloadLink> revisionDocument(@PathVariable UUID orderId, @PathVariable int revision,
@@ -88,7 +113,7 @@ class CustomerSalesContractController {
         return ApiResponse.ok(contracts.customerRevisionDocument(ownCustomerId(user), orderId, revision));
     }
 
-    @PostMapping("/change-request")
+    @PostMapping("/{orderId}/contract/change-request")
     @Operation(summary = "Send the contract back for changes: what to change, 10 to 2000 characters. SENT -> DRAFT as the "
             + "next revision (the sent PDF is kept as the revision's), and the salesperson who looks after the "
             + "customer is told. 409 SALES_CONTRACT_STATUS_INVALID unless the contract is sent and not yet signed by "
@@ -103,7 +128,7 @@ class CustomerSalesContractController {
                 request.reason()));
     }
 
-    @PostMapping("/sign/otp")
+    @PostMapping("/{orderId}/contract/sign/otp")
     @Operation(summary = "Mail a one-time code to the signed-in customer's own e-mail address, to sign the contract with "
             + "(QD-3). The answer says where it went (masked), when it stops working and when another may be asked for. "
             + "409 CONTRACT_NOT_SIGNABLE unless the contract is sent; 409 CONTRACT_SIGN_DEADLINE_PASSED past the day to "
@@ -116,7 +141,7 @@ class CustomerSalesContractController {
         return ApiResponse.ok(signing.requestOtp(user, orderId, request.getRemoteAddr()));
     }
 
-    @PostMapping("/sign")
+    @PostMapping("/{orderId}/contract/sign")
     @Operation(summary = "Sign the contract with the code: SENT -> CUSTOMER_SIGNED. Signing is agreeing to the contract as "
             + "it reads, so there is no separate step. The version read, the six digits, the signer's name and title and "
             + "consent:true to sign electronically. The address and browser of the request and the SHA-256 of the PDF "
@@ -132,7 +157,7 @@ class CustomerSalesContractController {
                 request.signerName(), request.signerTitle(), Boolean.TRUE.equals(request.consent()), origin(http)));
     }
 
-    @PostMapping(path = "/sign/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PostMapping(path = "/{orderId}/contract/sign/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "Sign the contract by sending back a signed PDF (multipart: file, version, signerName, "
             + "signerTitle): a scan of the paper signed by hand is accepted and marked as having no digital signature; a "
             + "digital signature must hold and be over exactly the contract that was sent. 422 "
@@ -151,7 +176,7 @@ class CustomerSalesContractController {
                 SignedFileUploads.name(file), SignedFileUploads.read(file), origin(http)));
     }
 
-    @GetMapping("/signature-page")
+    @GetMapping("/{orderId}/contract/signature-page")
     @Operation(summary = "A short-lived link to the one-page certificate of the signed contract: who signed, how and when, "
             + "the SHA-256 of the sent PDF, the verification code. 404 until the company has signed")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)

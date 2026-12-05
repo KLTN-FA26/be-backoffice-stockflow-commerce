@@ -8,8 +8,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.SortWhitelist;
-import com.stockflow.common.security.Action;
-import com.stockflow.common.security.CurrentUserProvider;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.inventory.api.InventoryService;
 import com.stockflow.product.api.CreateProductCommand;
@@ -62,9 +60,11 @@ import java.util.stream.IntStream;
  * from other tables, and the audit columns are set by the flush.</p>
  *
  * <p>Every change to the product also goes to its history ({@code product_change_log}) in the same
- * transaction. A move that an edit makes of its own ({@code suspend}, {@code discontinue}, {@code delete})
- * locks the product row first and checks the version the caller read, so two people acting on one
- * screen cannot both win.</p>
+ * transaction. Every move locks the product row first; the ones a person makes from the product's own screen
+ * ({@code discontinue}, {@code delete}) also check the version the caller read, so two people acting on one
+ * screen cannot both win. Publishing and unpublishing are {@link ProductPublishing}'s, called by the catalog
+ * ({@code ProductPublication}), which quotes no version: either one only ever moves the product to where the person
+ * asked it to be.</p>
  *
  * <p>What other modules hold against the product's SKUs (open production order lines, order lines not yet
  * shipped) is asked of every {@link SkuReferenceProbe} Spring hands in. The product module cannot call
@@ -89,7 +89,6 @@ class ProductServiceImpl implements ProductService {
     private final ProductCommerceRepository commerce;
     private final InventoryService inventory;
     private final IdentityService identity;
-    private final CurrentUserProvider users;
     private final List<SkuReferenceProbe> probes;
     private final Clock clock;
     /** The description is the back office editor's HTML, cleaned before it is stored (ADR-0013). */
@@ -98,7 +97,7 @@ class ProductServiceImpl implements ProductService {
     ProductServiceImpl(ProductRepository products, ProductSearchRepository search, ProductVariantService variants,
                        ProductMediaService media, ProductAttributeService attributes, ProductEventPublisher events,
                        ProductChangeLogRepository history, ProductCommerceRepository commerce,
-                       InventoryService inventory, IdentityService identity, CurrentUserProvider users,
+                       InventoryService inventory, IdentityService identity,
                        List<SkuReferenceProbe> probes, RichTextPolicy richText, Clock clock) {
         this.richText = richText;
         this.products = products;
@@ -111,7 +110,6 @@ class ProductServiceImpl implements ProductService {
         this.commerce = commerce;
         this.inventory = inventory;
         this.identity = identity;
-        this.users = users;
         this.probes = probes;
         this.clock = clock;
     }
@@ -241,49 +239,6 @@ class ProductServiceImpl implements ProductService {
         return summaryOf(command.productId());
     }
 
-    @Override
-    @Auditable(action = AuditAction.TRANSITION, resourceType = "product", resourceId = "#productId")
-    public ProductSummary submit(UUID productId, UUID submittedBy) {
-        Product product = requireProduct(productId);
-        ProductStatus from = product.status();
-        product.submit(submittedBy, clock.instant());
-        ProductSummary saved = saveAndPublish(product);
-        history.record(productId, ProductChangeType.SUBMITTED, null, from.name(), saved.status().name(), null, List.of());
-        return saved;
-    }
-
-    /**
-     * Approval makes the product sellable, and its draft variants with it. Only an approver holding
-     * {@code product-lifecycle:APPROVE} (SYSTEM_ADMIN's) may approve what they submitted themselves (BR-PRD-003) -
-     * a permission of the caller, never a role name, and only when the caller is the approver named.
-     */
-    @Override
-    @Auditable(action = AuditAction.APPROVE, resourceType = "product", resourceId = "#productId")
-    public ProductSummary approve(UUID productId, UUID approverId) {
-        Product product = requireProduct(productId);
-        ProductStatus from = product.status();
-        boolean mayApproveOwn = approverId != null && approverId.equals(product.submittedBy())
-                && users.current().filter(actor -> approverId.equals(actor.userId()))
-                        .map(actor -> actor.can(ProductPermissions.LIFECYCLE, Action.APPROVE)).orElse(false);
-        product.approve(approverId, mayApproveOwn, clock.instant());
-        variants.activateDrafts(productId);
-        ProductSummary saved = saveAndPublish(product);
-        history.record(productId, ProductChangeType.APPROVED, null, from.name(), saved.status().name(), null, List.of());
-        return saved;
-    }
-
-    @Override
-    @Auditable(action = AuditAction.REJECT, resourceType = "product", resourceId = "#productId")
-    public ProductSummary reject(UUID productId, UUID approverId, String reason) {
-        Product product = requireProduct(productId);
-        ProductStatus from = product.status();
-        product.reject(approverId, reason, clock.instant());
-        ProductSummary saved = saveAndPublish(product);
-        history.record(productId, ProductChangeType.REJECTED, null, from.name(), saved.status().name(), reason,
-                List.of());
-        return saved;
-    }
-
     /**
      * {@inheritDoc}
      *
@@ -307,31 +262,6 @@ class ProductServiceImpl implements ProductService {
         history.record(productId, ProductChangeType.DISCONTINUED, null, from.name(), saved.status().name(),
                 product.discontinueReason(), List.of());
         return new ProductDiscontinuation(saved, warningsOf(open), open);
-    }
-
-    @Override
-    @Auditable(action = AuditAction.TRANSITION, resourceType = "product", resourceId = "#productId")
-    public ProductSummary suspend(UUID productId, String reason, long version) {
-        Product product = requireProductForUpdate(productId);
-        product.requireVersion(version);
-        ProductStatus from = product.status();
-        product.suspend(reason, clock.instant());
-        ProductSummary saved = saveAndPublish(product);
-        history.record(productId, ProductChangeType.SUSPENDED, null, from.name(), saved.status().name(),
-                product.suspendReason(), List.of());
-        return saved;
-    }
-
-    @Override
-    @Auditable(action = AuditAction.TRANSITION, resourceType = "product", resourceId = "#productId")
-    public ProductSummary resume(UUID productId, long version) {
-        Product product = requireProductForUpdate(productId);
-        product.requireVersion(version);
-        ProductStatus from = product.status();
-        product.resume(clock.instant());
-        ProductSummary saved = saveAndPublish(product);
-        history.record(productId, ProductChangeType.RESUMED, null, from.name(), saved.status().name(), null, List.of());
-        return saved;
     }
 
     /**

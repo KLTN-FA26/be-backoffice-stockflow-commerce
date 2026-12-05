@@ -17,6 +17,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.List;
 import java.util.UUID;
 
 import static com.stockflow.chat.ChatOverhaulHttp.STAFF;
@@ -273,12 +274,54 @@ class ChatInternalRequestIntegrationTest {
     }
 
     @Test
+    @DisplayName("side=ALL: the questions asked of me and by me in one list, the one changed last first in every side")
+    void bothSidesInOneListChangedLastFirst() throws Exception {
+        UUID byMe = chat.id(chat.ask(Role.SALES_STAFF, sales, chat.active(alice, sales), accountant, "Cong no?", false));
+        UUID ofMe = chat.id(chat.ask(Role.SALES_STAFF, otherSales, chat.active(chat.portal(), otherSales), sales,
+                "Giup toi?", false));
+        UUID byMeToo = chat.id(chat.ask(Role.SALES_STAFF, sales, chat.active(chat.portal(), sales), accountant,
+                "Hoa don?", false));
+        // The order of asking is byMe, ofMe, byMeToo; the order of the last change is the other way about, whatever
+        // asked_at says (SORT-COL-0303).
+        stamp(byMeToo, 1);
+        stamp(ofMe, 2);
+        stamp(byMe, 3);
+
+        assertThat(sidesIds(sales, "ALL")).containsExactly(byMe, ofMe, byMeToo);
+        assertThat(sidesIds(sales, "ASKED")).containsExactly(byMe, byMeToo);
+        assertThat(sidesIds(sales, "ASSIGNED")).containsExactly(ofMe);
+        assertThat(sidesIds(sales, null)).as("without a side: asked of me").containsExactly(ofMe);
+        assertThat(sidesIds(accountant, "ALL")).as("the accountant asked nobody").containsExactly(byMe, byMeToo);
+        // A change is what moves a question up: answering the oldest one puts it first.
+        chat.staff(Role.ACCOUNTANT, accountant, answer(byMeToo, "Da gui")).andExpect(status().isOk());
+        assertThat(sidesIds(sales, "ALL")).first().isEqualTo(byMeToo);
+    }
+
+    private List<UUID> sidesIds(UUID user, String side) throws Exception {
+        Role role = user.equals(accountant) ? Role.ACCOUNTANT : Role.SALES_STAFF;
+        var request = get(REQUESTS).param("size", "50");
+        if (side != null) {
+            request = request.param("side", side);
+        }
+        List<UUID> ids = new java.util.ArrayList<>();
+        chat.data(chat.staff(role, user, request).andExpect(status().isOk())).path("items")
+                .forEach(item -> ids.add(UUID.fromString(item.path("id").asText())));
+        return ids;
+    }
+
+    /** The question last changed {@code days} days into 2001: later means higher in a list, and any real change is later still. */
+    private void stamp(UUID request, int days) {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE chat.internal_request SET last_modified_at = "
+                + "TIMESTAMPTZ '2001-01-01 00:00:00+00' + make_interval(days => ?) WHERE id = ?", days, request));
+    }
+
+    @Test
     @DisplayName("review MAJOR 3: a page of questions is a fixed number of statements, however many rows")
     void aPageOfQuestionsIsAFixedNumberOfStatements() throws Exception {
         UUID first = chat.active(alice, sales);
         chat.ask(Role.SALES_STAFF, sales, first, accountant, "Mot?", false).andExpect(status().isCreated());
         long one = statementsOf(() -> requests.mine(com.stockflow.support.SalesOwners.caller(accountant,
-                Role.ACCOUNTANT), true, null, 0, 20));
+                Role.ACCOUNTANT), com.stockflow.chat.internal.domain.InternalRequestSide.ASSIGNED, null, 0, 20));
         for (int i = 0; i < 3; i++) {
             ChatOverhaulHttp.Portal other = chat.portal();
             UUID conversation = chat.active(other, sales);
@@ -286,7 +329,7 @@ class ChatInternalRequestIntegrationTest {
                     .andExpect(status().isCreated());
         }
         long four = statementsOf(() -> requests.mine(com.stockflow.support.SalesOwners.caller(accountant,
-                Role.ACCOUNTANT), true, null, 0, 20));
+                Role.ACCOUNTANT), com.stockflow.chat.internal.domain.InternalRequestSide.ASSIGNED, null, 0, 20));
         assertThat(four).as("statements for 4 rows, as for 1").isEqualTo(one);
     }
 

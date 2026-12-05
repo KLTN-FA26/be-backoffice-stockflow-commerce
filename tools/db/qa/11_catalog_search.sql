@@ -35,7 +35,7 @@ END $$;
 INSERT INTO product.products (id, code, name, status, version, created_at)
 VALUES (md5('qa11:product')::uuid, 'QA11', 'QA 11', 'DRAFT', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, attribute_signature, version, created_at)
-VALUES (md5('qa11:entry')::uuid, md5('qa11:product')::uuid, 'QA11-CUP', 'QA 11 cup', 'ACTIVE', '', 0, NOW());
+VALUES (md5('qa11:entry')::uuid, md5('qa11:product')::uuid, 'QA11-CUP', 'QA 11 cup', 'DRAFT', '', 0, NOW());
 INSERT INTO catalog.catalog_entry (id, sku, title, slug, description, published, version, created_at)
 VALUES (md5('qa11:entry')::uuid, 'QA11-CUP', 'Ly giấy', 'qa11-cup', NULL, false, 0, NOW());
 

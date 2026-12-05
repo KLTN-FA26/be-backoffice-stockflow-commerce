@@ -16,7 +16,6 @@ import com.stockflow.common.storage.StoredFile;
 import com.stockflow.common.storage.UploadInspection;
 import com.stockflow.product.api.ProductStatus;
 import com.stockflow.product.internal.domain.ImageRendition;
-import com.stockflow.product.internal.domain.Product;
 import com.stockflow.product.internal.domain.ProductChangeType;
 import com.stockflow.product.internal.domain.VariantStatus;
 import com.stockflow.product.internal.entity.MediaJpaEntity;
@@ -353,8 +352,9 @@ public class ProductMediaService {
     // ------------------------------------------------------------------ publication
 
     /**
-     * Puts images on the storefront. The product must be approved; each image must be a stored file with
-     * display renditions. Whoever uploaded it may publish it (ADR-0012). The renditions are copied to the CDN
+     * Puts images on the storefront. Any product that still takes changes may publish its images (kltn-docs 01 §5,
+     * chốt lại 2026-12-04, vòng đời mới: there is no approval any more, and a variant needs its own published
+     * image before it can itself be published); each image must be a stored file with display renditions. Whoever uploaded it may publish it (ADR-0012). The renditions are copied to the CDN
      * prefix in this transaction.
      */
     @Auditable(action = AuditAction.APPROVE, resourceType = "product-media", resourceId = "#variantId")
@@ -362,10 +362,7 @@ public class ProductMediaService {
         if (actor == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
-        Product product = variants.requireChangeable(productId);
-        if (product.status() != ProductStatus.APPROVED && product.status() != ProductStatus.PUBLISHED) {
-            throw new BusinessException(ErrorCode.PRODUCT_NOT_APPROVED, "Approve the product before publishing its images");
-        }
+        variants.requireChangeable(productId);
         if (mediaIds == null || mediaIds.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Name at least one image to publish");
         }
@@ -409,7 +406,7 @@ public class ProductMediaService {
     /**
      * The anonymous storefront gallery: the published images of the variant named by {@code sku}, or
      * of the default variant. A variant with no published image of its own shows the default
-     * variant's. Only for a published product and an active variant.
+     * variant's. Only for a published product and a published variant (13 BR-19).
      */
     @Transactional(readOnly = true)
     public PublicGallery publicGallery(UUID productId, String sku) {
@@ -423,12 +420,12 @@ public class ProductMediaService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         // A customer's own SKU is not a variant (V20270105000100), so this anonymous gallery never shows one (13 BR-02).
         // 13 BR-19: only a variant marked for the storefront is shown, and only a marked default stands in for it.
-        if (variant == null || variant.getStatus() != VariantStatus.ACTIVE || !variant.isPublished()) {
+        if (variant == null || !variant.isPublished()) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
         List<PublicImage> images = publishedImages(variant.getId());
         if (images.isEmpty() && defaultVariant != null && !defaultVariant.getId().equals(variant.getId())
-                && defaultVariant.getStatus() == VariantStatus.ACTIVE && defaultVariant.isPublished()) {
+                && defaultVariant.isPublished()) {
             images = publishedImages(defaultVariant.getId());
         }
         if (images.isEmpty()) {

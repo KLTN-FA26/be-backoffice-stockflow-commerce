@@ -37,7 +37,7 @@ INSERT INTO product.products (id, code, name, status, kind, version, created_at)
 VALUES (md5('qa:sp:product')::uuid, 'QASP', 'QA ly giay chuan', 'DRAFT', 'CUSTOMIZABLE', 0, NOW());
 INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, position, version,
                               created_at)
-VALUES (md5('qa:sp:blank')::uuid, md5('qa:sp:product')::uuid, 'QA-SP-BLANK', 'QA ly', 'ACTIVE', TRUE, 'DEFAULT', 0, 0,
+VALUES (md5('qa:sp:blank')::uuid, md5('qa:sp:product')::uuid, 'QA-SP-BLANK', 'QA ly', 'DRAFT', TRUE, 'DEFAULT', 0, 0,
         NOW());
 SELECT pg_temp.expect_ok('SP1 a standard price for a catalogue variant', $q$
     INSERT INTO catalog.standard_price (id, sku, created_at)

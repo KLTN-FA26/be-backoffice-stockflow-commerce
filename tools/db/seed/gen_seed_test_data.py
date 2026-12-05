@@ -347,8 +347,7 @@ for pcode, pname, cat, taxc, model, axis, variants in PRODUCTS:
     pid = uid("product:" + pcode)
     ins("product.products", at(date(2026, 8, 22), 9), id=pid, brand_id=uid("brand:SFC"), code=pcode, name=pname,
         short_description=f"{pname}, in theo thiết kế của khách hàng.", tax_class=taxc,
-        kind="CUSTOMIZABLE", status="PUBLISHED", submitted_by=U["sales1"], submitted_at=at(date(2026, 8, 22), 10),
-        approved_by=U["truongkd"], approved_at=at(date(2026, 8, 23), 9), published_at=at(date(2026, 8, 23), 9))
+        kind="CUSTOMIZABLE", status="PUBLISHED", published_at=at(date(2026, 8, 23), 9))
     ins("product.product_categories", id=uid("pc:" + pcode), product_id=pid, category_id=uid("cat:" + cat),
         is_primary=True)
     ins("product.product_attributes", id=uid(f"pa:{pcode}:{axis}"), product_id=pid, attribute_id=ATTR_ID(axis),
@@ -364,7 +363,8 @@ for pcode, pname, cat, taxc, model, axis, variants in PRODUCTS:
         ins("product.product_attribute_options", id=uid(f"po:{pcode}:{vcode}"),
             product_attribute_id=uid(f"pa:{pcode}:{axis}"), attribute_value_id=value)
         ins("product.variants", at(date(2026, 8, 22), 9), id=vid, product_id=pid, sku=sku, name=f"{pname} - {label}",
-            status="ACTIVE", is_default=v_no == 0, attribute_signature=f"{axis}={vcode}", position=v_no)
+            status="PUBLISHED", published_at=at(date(2026, 8, 23), 9), published_by="truongkd",
+            is_default=v_no == 0, attribute_signature=f"{axis}={vcode}", position=v_no)
         ins("product.variant_attribute_values", id=uid("vav:" + sku), variant_id=vid,
             product_attribute_option_id=uid(f"po:{pcode}:{vcode}"))
         tid = uid("template:" + sku)

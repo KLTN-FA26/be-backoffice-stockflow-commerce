@@ -18,8 +18,8 @@ import java.util.UUID;
 
 /**
  * Every customer's SKUs of one product, for the product page (the "customer SKUs" tab): whose designs are printed on
- * the product, or on one of its catalogue variants, before a blank is blocked - which stops those SKUs from being
- * ordered ({@code SOURCE_VARIANT_NOT_ACTIVE}) - or the product is discontinued, which retires them. Paged, because a
+ * the product, or on one of its catalogue variants, before a blank is unpublished - which stops those SKUs from being
+ * ordered ({@code VARIANT_NOT_PUBLISHED}) - or the product is discontinued, which retires them. Paged, because a
  * common blank carries many customers' SKUs; each row names its owner, so the page needs no customer lookup.
  *
  * <p>Its own endpoint rather than another shape of {@code GET /customer-skus}, which answers one customer's list for

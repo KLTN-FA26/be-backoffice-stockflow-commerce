@@ -30,7 +30,7 @@ class ProductAdminWebMapper {
                 v.attributeSignature(), v.position(), v.obsoletedAt(), v.version(),
                 v.options().stream().map(o -> new VariantOptionResponse(o.attributeId(), o.attributeCode(),
                         o.valueId(), o.valueCode(), o.label())).toList(), v.rotatable(), v.description(), v.slug(),
-                v.publishedAt());
+                v.publishedAt(), v.unpublishedCause() == null ? null : v.unpublishedCause().name());
 
     }
 

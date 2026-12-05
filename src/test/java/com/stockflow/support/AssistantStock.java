@@ -51,14 +51,15 @@ public final class AssistantStock {
      * carton ({@link CartonRows}).
      */
     public String sku(String sku, UUID customerId) {
-        UUID approver = tx.execute(s -> ReferenceRows.user(entityManager));
         tx.executeWithoutResult(s -> {
             UUID product = Identifiers.newId();
             UUID variant = Identifiers.newId();
-            jdbc.update("insert into product.products(id,code,name,status,approved_by,approved_at)"
-                    + " values (?,?,?,'APPROVED',?,now())", product, sku, "Assistant fixture", approver);
-            jdbc.update("insert into product.variants(id,product_id,sku,name,attribute_signature,status)"
-                    + " values (?,?,?,'Assistant fixture','','ACTIVE')", variant, product, sku + "-BLANK");
+            // Sellable (kltn-docs 01 §5, chốt lại 2026-12-04): the product and its variant PUBLISHED.
+            jdbc.update("insert into product.products(id,code,name,status,published_at)"
+                    + " values (?,?,?,'PUBLISHED',now())", product, sku, "Assistant fixture");
+            jdbc.update("insert into product.variants(id,product_id,sku,name,attribute_signature,status,published_at,"
+                    + "published_by) values (?,?,?,'Assistant fixture','','PUBLISHED',now(),'fixture')", variant, product,
+                    sku + "-BLANK");
             StockedSkus.customerSkuOf(jdbc, customerId, product, variant, sku, "Assistant fixture");
         });
         return sku;

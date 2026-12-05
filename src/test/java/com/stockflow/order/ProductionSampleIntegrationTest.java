@@ -199,7 +199,7 @@ class ProductionSampleIntegrationTest {
 
     /** The test's own customer SKU on a design the customer really confirmed: it was never produced (BR-24). */
     private IssuedSku issueSku() throws Exception {
-        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.approvedProduct(entityManager));
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
         tx.executeWithoutResult(s -> jdbc.update(
                 "UPDATE product.products SET tax_class = 'STANDARD', kind = 'CUSTOMIZABLE' WHERE id = ?",
                 product.productId()));
