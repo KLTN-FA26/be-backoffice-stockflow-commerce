@@ -417,13 +417,18 @@ class ShipmentService implements Shipments {
         loadRows.values().forEach(l -> loadCodes.put(l.getId(), l.getCode()));
         Map<UUID, UUID> tasks = context.tasks(found);
         Map<UUID, ShipmentContext.PlanRef> planOf = context.loadPlans(found);
+        // The delivery batch of each shipment: the one its pick was made for
+        Map<UUID, UUID> batchOfTask = new java.util.HashMap<>();
+        picks.findAllById(tasks.values().stream().filter(Objects::nonNull).collect(Collectors.toSet()))
+                .forEach(pick -> batchOfTask.put(pick.getId(), pick.getDeliveryBatchId()));
         return found.stream().map(s -> new ShipmentRow(s.getId(), s.getCode(), s.getOrderId(),
                 numbers.get(s.getOrderId()), tasks.get(s.getId()), s.getWarehouseId(), s.getStatus().name(),
                 s.getPackageCount(), loadOf.get(s.getId()), loadCodes.get(loadOf.get(s.getId())), s.isPartial(), s.getReadyAt(),
                 s.getHandedOverAt(), s.getOutcomeAt(), s.getFailureReason() == null ? null : s.getFailureReason().name(),
                 s.isWholeOrderHandover(), s.getVersion(),
                 planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planId() : null,
-                planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planCode() : null)).toList();
+                planOf.containsKey(s.getId()) ? planOf.get(s.getId()).planCode() : null,
+                tasks.get(s.getId()) == null ? null : batchOfTask.get(tasks.get(s.getId())))).toList();
     }
 
     private static ShipmentStatus status(String raw) {
