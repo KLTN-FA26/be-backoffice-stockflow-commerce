@@ -235,13 +235,18 @@ class DesignReviewIntegrationTest {
                 .andExpect(jsonPath("$.data.code").value("CUP12-BODY"));
         mvc.perform(get(base + "/assets")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].assetId").value(logo));
-        mvc.perform(get(base + "/artifacts")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(3));
+        String artifact = data(mvc.perform(get(base + "/artifacts")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(3))).get(0).get("id").asText();
+        // "Xem" opens the file in a tab: a link of its own, given to whoever may read the design.
+        mvc.perform(get(base + "/artifacts/" + artifact + "/view-url")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.url").isNotEmpty()).andExpect(jsonPath("$.data.expiresAt").exists());
+        mvc.perform(get(base + "/artifacts/" + UUID.randomUUID() + "/view-url")).andExpect(status().isNotFound());
         mvc.perform(get(base + "/history")).andExpect(status().isOk());
 
         as(staff, false);
         mvc.perform(get(base)).andExpect(status().isNotFound());
         mvc.perform(get(base + "/document")).andExpect(status().isNotFound());
+        mvc.perform(get(base + "/artifacts/" + artifact + "/view-url")).andExpect(status().isNotFound());
     }
 
     @Test

@@ -210,10 +210,29 @@ public class DesignArtifactService {
     @Auditable(action = AuditAction.EXPORT, resourceType = "design-artifact", resourceId = "#artifactId",
             details = "{designId: #designId}")
     public DownloadLink downloadLink(UUID designId, UUID artifactId, UUID userId, DesignReadRights rights) {
+        var artifact = handedOut(designId, artifactId, userId, rights);
+        return files.downloadLink(artifact.file().key(), artifact.file().originalName());
+    }
+
+    /**
+     * The same file shown by the browser ({@code inline}) instead of saved: the reviewer's "Xem" opens a print PDF in
+     * a tab, which a download link cannot do - the store would answer {@code attachment} and the browser would save
+     * it. Same checks as {@link #downloadLink(UUID, UUID, UUID, DesignReadRights)}, and audited the same way, since a
+     * file the browser shows can be saved from there too.
+     */
+    @Transactional(readOnly = true)
+    @Auditable(action = AuditAction.EXPORT, resourceType = "design-artifact", resourceId = "#artifactId",
+            details = "{designId: #designId}")
+    public DownloadLink viewLink(UUID designId, UUID artifactId, UUID userId, DesignReadRights rights) {
+        return files.viewLink(handedOut(designId, artifactId, userId, rights).file().key());
+    }
+
+    /** The artifact if this reader may read it and, when it is part of an approved bundle, it is still intact. */
+    private DesignArtifact handedOut(UUID designId, UUID artifactId, UUID userId, DesignReadRights rights) {
         var artifact = list(designId, userId, rights).stream().filter(file -> file.id().equals(artifactId))
                 .findFirst().orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         integrity.requireApprovedFileIntact(designId, artifactId);
-        return files.downloadLink(artifact.file().key(), artifact.file().originalName());
+        return artifact;
     }
 
     /** Without a lock: the artifact this key made already, or - when none - a draft that still takes files. */
