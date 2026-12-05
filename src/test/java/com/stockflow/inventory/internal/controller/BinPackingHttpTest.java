@@ -158,4 +158,47 @@ class BinPackingHttpTest {
                         get(TASKS + "/" + task + "/suggestions/" + suggested + "/packing"))
                 .andExpect(status().isForbidden());
     }
+    @Test
+    @DisplayName("a shelf's packing lists every bin of the shelf, the suggested one among them")
+    void shelfListsItsBins() throws Exception {
+        String shelfCode = suggested.split("-")[1];
+        mvc.asRole(Role.WAREHOUSE_STAFF, clerk, get(BIN_PACKING + "/shelf")
+                        .param("warehouseId", WAREHOUSE_HCM.toString()).param("shelfCode", shelfCode.toLowerCase()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.bins[*].locationCode").value(Matchers.hasItem(suggested)))
+                .andExpect(jsonPath("$.data.bins[*].locationCode")
+                        .value(Matchers.everyItem(Matchers.startsWith(suggested.substring(0, suggested.indexOf('-'))
+                                + "-" + shelfCode + "-"))))
+                .andExpect(jsonPath("$.data.bins[*].countHidden").value(Matchers.everyItem(Matchers.is(false))))
+                .andExpect(jsonPath("$.data.bins[*].refusal").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a warehouse's packing lists only bins holding something, every carton with its real size")
+    void warehouseListsTheBinsHoldingSomething() throws Exception {
+        mvc.asRole(Role.WAREHOUSE_STAFF, clerk, get(BIN_PACKING + "/warehouse")
+                        .param("warehouseId", WAREHOUSE_HCM.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.bins").isArray())
+                .andExpect(jsonPath("$.data.bins[*].placed[*].widthMm")
+                        .value(Matchers.everyItem(Matchers.greaterThan(0))))
+                .andExpect(jsonPath("$.data.bins[?(@.placed.length() == 0 && @.left.length() == 0 "
+                        + "&& @.countHidden == false)]").isEmpty());
+    }
+
+    @Test
+    @DisplayName("an unknown shelf has no bins; staff of another warehouse are refused both batch readings")
+    void batchEdges() throws Exception {
+        mvc.asRole(Role.WAREHOUSE_STAFF, clerk, get(BIN_PACKING + "/shelf")
+                        .param("warehouseId", WAREHOUSE_HCM.toString()).param("shelfCode", "ZZ9"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.bins").isEmpty());
+        UUID stranger = outsider();
+        mvc.asRole(Role.WAREHOUSE_STAFF, stranger, get(BIN_PACKING + "/warehouse")
+                        .param("warehouseId", WAREHOUSE_HCM.toString()))
+                .andExpect(status().isForbidden());
+        mvc.asRole(Role.WAREHOUSE_STAFF, stranger, get(BIN_PACKING + "/shelf")
+                        .param("warehouseId", WAREHOUSE_HCM.toString()).param("shelfCode", "A01"))
+                .andExpect(status().isForbidden());
+    }
 }

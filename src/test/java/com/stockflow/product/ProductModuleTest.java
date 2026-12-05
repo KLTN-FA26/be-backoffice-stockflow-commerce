@@ -34,6 +34,7 @@ class ProductModuleTest {
     @MockitoBean com.stockflow.warehouse.api.PutawayTasks putawayTasksMock;
     @MockitoBean com.stockflow.warehouse.api.PutawayTrips putawayTripsMock;
     @MockitoBean com.stockflow.warehouse.api.WalkingRoutes walkingRoutesMock;
+    @MockitoBean com.stockflow.warehouse.api.WarehouseCapacities warehouseCapacitiesMock;
 
     @Test
     @DisplayName("product starts and answers through its api with the other modules absent")

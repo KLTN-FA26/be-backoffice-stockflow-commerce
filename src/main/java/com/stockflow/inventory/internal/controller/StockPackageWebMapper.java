@@ -14,6 +14,8 @@ import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.ReportingPolicy;
 
+import java.util.List;
+
 @Mapper(componentModel = "spring", unmappedTargetPolicy = ReportingPolicy.ERROR)
 interface StockPackageWebMapper {
 
@@ -39,6 +41,8 @@ interface StockPackageWebMapper {
     PutawaySuggestionResponse toResponse(PutawayRanker.Suggestion suggestion);
 
     BinPackingResponse toResponse(BinPackingService.BinPackingView packing);
+
+    List<BinPackingResponse> toBinPackingResponses(List<BinPackingService.BinPackingView> packings);
 
     BinPackingResponse.PlacedCarton toResponse(BinPackingService.PlacedCarton carton);
 

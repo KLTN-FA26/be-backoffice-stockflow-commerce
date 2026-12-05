@@ -14,10 +14,12 @@ import java.util.List;
  * @param refusal     for a putaway task: DOES_NOT_FIT, NO_ROOM (room or load) or null when the bin takes the carton
  * @param placed      each carton drawn, kind STANDING, RESERVED (a putaway trip's) or INCOMING (the task's)
  * @param left        the cartons without a place: UNMEASURED (no size recorded, not judged) or NO_SPACE
+ * @param countHidden never for a putaway task's bin: a carton in the bin is under a blind count the caller may not
+ *                    see the books of (kltn-docs 20 BR-07), so nothing is placed or left and there is no fill
  */
 public record BinPackingResponse(String locationCode, BigDecimal widthM, BigDecimal lengthM, BigDecimal heightM,
                                  boolean drawable, boolean fits, BigDecimal fillPercent, String refusal,
-                                 List<PlacedCarton> placed, List<LeftCarton> left) {
+                                 List<PlacedCarton> placed, List<LeftCarton> left, boolean countHidden) {
 
     public record PlacedCarton(String lpn, String sku, String kind, int xMm, int yMm, int zMm, int widthMm,
                                int lengthMm, int heightMm, boolean turned) {

@@ -11,6 +11,7 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.inventory.internal.controller.dto.BinPackingResponse;
+import com.stockflow.inventory.internal.controller.dto.BinPackingsResponse;
 import com.stockflow.inventory.internal.controller.dto.CustomerCustodyResponse;
 import com.stockflow.inventory.internal.controller.dto.EndCustodyRequest;
 import com.stockflow.inventory.internal.controller.dto.MoveSuggestionResponse;
@@ -186,10 +187,39 @@ class StockPackageController {
                     + "there, arranged as putaway judges room: upright, 10 mm apart and from the walls, each on the "
                     + "floor or wholly on cartons of one height. One arrangement that exists, not where the cartons "
                     + "stand. fits=false for a bin over-filled before the rule: the cartons without a place are in "
-                    + "left (NO_SPACE). 404 LOCATION_NOT_FOUND for an unknown code or an area; 403 OUT_OF_DATA_SCOPE.")
+                    + "left (NO_SPACE). A bin holding a carton under a blind count the caller may not see the books of comes "
+                    + "back empty with countHidden=true (kltn-docs 20 BR-07). 404 LOCATION_NOT_FOUND for an unknown "
+                    + "code or an area; 403 OUT_OF_DATA_SCOPE.")
     @RequiresPermission(resource = InventoryResources.STOCK_PACKAGES, action = Action.READ)
     public ApiResponse<BinPackingResponse> binPacking(@RequestParam String locationCode) {
         return ApiResponse.ok(mapper.toResponse(binPackings.ofBin(locationCode)));
+    }
+
+    /** Owner request 2026-12-05: every carton of a warehouse at its real size, for the warehouse 3D map. */
+    @GetMapping("/bin-packing/warehouse")
+    @Operation(summary = "The trial packing of every bin of a warehouse that holds something (the 3D map)",
+            description = "Each bin as /bin-packing reads it, by location code, only the bins holding a carton or a "
+                    + "place a putaway trip holds. Positions are a reference arrangement, not where the cartons "
+                    + "stand. A bin holding a carton under a blind count the caller may not see the books of comes "
+                    + "back empty with countHidden=true (kltn-docs 20 BR-07). An unknown warehouse has no bins. "
+                    + "403 OUT_OF_DATA_SCOPE.")
+    @RequiresPermission(resource = InventoryResources.STOCK_PACKAGES, action = Action.READ)
+    public ApiResponse<BinPackingsResponse> warehouseBinPacking(@RequestParam UUID warehouseId) {
+        return ApiResponse.ok(new BinPackingsResponse(
+                mapper.toBinPackingResponses(binPackings.ofWarehouse(warehouseId))));
+    }
+
+    /** Owner request 2026-12-05: one shelf's bins, for the shelf detail of the warehouse 3D map. */
+    @GetMapping("/bin-packing/shelf")
+    @Operation(summary = "The trial packing of every bin of one shelf (the 3D map's shelf view)",
+            description = "shelfCode is the shelf's own code (A01), in either case. Every bin of the shelf, empty "
+                    + "ones too, as /bin-packing/warehouse reads them. An unknown shelf has no bins. "
+                    + "403 OUT_OF_DATA_SCOPE.")
+    @RequiresPermission(resource = InventoryResources.STOCK_PACKAGES, action = Action.READ)
+    public ApiResponse<BinPackingsResponse> shelfBinPacking(@RequestParam UUID warehouseId,
+                                                            @RequestParam String shelfCode) {
+        return ApiResponse.ok(new BinPackingsResponse(
+                mapper.toBinPackingResponses(binPackings.ofShelf(warehouseId, shelfCode))));
     }
 
     @GetMapping("/{lpn}")

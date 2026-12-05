@@ -34,6 +34,7 @@ class CatalogModuleTest {
     @MockitoBean com.stockflow.warehouse.api.PutawayTasks putawayTasksMock;
     @MockitoBean com.stockflow.warehouse.api.PutawayTrips putawayTripsMock;
     @MockitoBean com.stockflow.warehouse.api.WalkingRoutes walkingRoutesMock;
+    @MockitoBean com.stockflow.warehouse.api.WarehouseCapacities warehouseCapacitiesMock;
     // customer (bootstrapped) invites portal accounts and mails the invitation (SCRUM-429): its ports, not the modules.
     @MockitoBean com.stockflow.identity.api.PortalAccountService portalAccountServiceMock;
     @MockitoBean com.stockflow.notification.api.NotificationService notificationServiceMock;
