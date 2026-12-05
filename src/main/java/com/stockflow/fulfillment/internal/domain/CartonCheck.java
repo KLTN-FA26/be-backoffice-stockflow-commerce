@@ -609,9 +609,9 @@ public final class CartonCheck {
      * The session's set is printed (XUAT3-KT): the labels of every carton that is not removed and not handed over - in
      * no shipment, or in one still waiting at dispatch - at the version each has now, and the print-all sheet. Each of
      * those cartons now has its current label version printed (who, when) and the session has a print of its set on
-     * record - what completing asks for. Printed again, it is another print of the same set, as many times as wanted,
-     * "Đã kiểm thùng" done or not, and after the handover too ({@link #printable}; owner decision 05/12/2026): no label
-     * version goes up and no label is voided, the print is only recorded. The cartons added since are included, a carton whose label
+     * record - what completing asks for. Printed again, it is another print of the same set, as many times as wanted
+     * until the cartons are handed over, "Đã kiểm thùng" done or not (owner decision 05/12/2026): no label version goes
+     * up and no label is voided, the print is only recorded. The cartons added since are included, a carton whose label
      * was printed again is printed at its new version, and a carton removed since is left out - which is what makes a
      * set that is out of date ({@link #printSetStale()}) current again.
      *
@@ -621,12 +621,15 @@ public final class CartonCheck {
      *                         not handed over yet, so their labels print with the set (LC-INALL2)
      * @return the cartons printed, in carton order
      * @throws BusinessException {@code PACK_STATE_CONFLICT} while PENDING or once CANCELLED; {@code LABEL_NOT_PRINTED}
-     *         when no carton has a label
+     *         when no carton qualifies (every one handed over, say)
      */
     public List<Carton> printSet(UUID actor, Instant now, Set<UUID> waitingShipments) {
         requirePrintable();
         Objects.requireNonNull(waitingShipments, "waitingShipments");
-        List<Carton> toPrint = printable(waitingShipments);
+        List<Carton> toPrint = cartons.stream()
+                .filter(c -> c.status != PackageStatus.REMOVED && c.labelVersion > 0
+                        && (c.shipmentId == null || waitingShipments.contains(c.shipmentId)))
+                .sorted(java.util.Comparator.comparingInt(Carton::packageNo)).toList();
         if (toPrint.isEmpty()) {
             throw new BusinessException(ErrorCode.LABEL_NOT_PRINTED,
                     "No carton of order %s has a shipping label to print".formatted(orderNumber));
@@ -635,23 +638,6 @@ public final class CartonCheck {
         printSetMade = new PrintSet(now, Objects.requireNonNull(actor, "actor"), toPrint.size());
         printSets.add(printSetMade);
         return toPrint;
-    }
-
-    /**
-     * The cartons the set prints, in carton order: every carton not removed that has a label and is not handed over yet -
-     * in no shipment, or in one still waiting at dispatch. Once every one of them is handed over, the set prints them all
-     * again, a copy of what left (owner decision 05/12/2026: "Xem / In / Tải mã vận đơn" stay available after the
-     * handover too), still at the version each carries.
-     *
-     * @param waitingShipments the session's shipments still waiting at dispatch
-     */
-    public List<Carton> printable(Set<UUID> waitingShipments) {
-        List<Carton> labelled = cartons.stream()
-                .filter(c -> c.status != PackageStatus.REMOVED && c.labelVersion > 0)
-                .sorted(java.util.Comparator.comparingInt(Carton::packageNo)).toList();
-        List<Carton> notHandedOver = labelled.stream()
-                .filter(c -> c.shipmentId == null || waitingShipments.contains(c.shipmentId)).toList();
-        return notHandedOver.isEmpty() ? labelled : notHandedOver;
     }
 
     /**

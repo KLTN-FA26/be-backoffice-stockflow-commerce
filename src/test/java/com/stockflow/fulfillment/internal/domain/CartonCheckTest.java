@@ -723,7 +723,7 @@ class CartonCheckTest {
 
         @Test
         @DisplayName("printed again after \"Đã kiểm thùng\": the cartons of the shipment waiting at dispatch, at the "
-                + "label version they have - none goes up, none is voided; once handed over, every carton again")
+                + "label version they have - none goes up, none is voided; once handed over there is nothing to print")
         void printedAgainAfterTheCheckUntilHandover() {
             CartonCheck check = started();
             check.label(null, specs(), DIVISOR, WORKER, NOW);
@@ -747,10 +747,7 @@ class CartonCheckTest {
             assertThat(check.printSets()).extracting(CartonCheck.PrintSet::printedAt).containsExactly(NOW, later);
             assertThat(check.printSetStale()).isFalse();
             assertThat(check.currentPrintSet().printedAt()).as("the same set, printed again").isEqualTo(NOW);
-            // Handed over (no shipment waiting any more): the set still prints, every carton again, a copy of what left
-            Instant after = later.plusSeconds(600);
-            assertThat(check.printSet(OTHER, after, Set.of())).extracting(Carton::labelVersion).containsOnly(1);
-            assertThat(check.printSets()).hasSize(3);
+            assertCode(() -> check.printSet(OTHER, later, Set.of()), ErrorCode.LABEL_NOT_PRINTED);
         }
 
         @Test

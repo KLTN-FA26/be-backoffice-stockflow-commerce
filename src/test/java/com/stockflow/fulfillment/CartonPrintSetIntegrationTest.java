@@ -411,8 +411,8 @@ class CartonPrintSetIntegrationTest {
         assertThat(session.path("printSetCreated").path("printedAt").asText())
                 .isEqualTo(session.path("printSetHistory").get(0).path("printedAt").asText());
         assertThat(session.path("printSetStale").asBoolean()).isFalse();
-        // After the handover the set still prints, every carton again (CartonCheckServiceTest pins it: a real handover
-        // needs a booked vehicle this test does not build).
+        // Once handed over nothing of the session is left to print (409 LABEL_NOT_PRINTED): CartonCheckServiceTest
+        // pins it, a real handover needs a booked vehicle this test does not build.
     }
 
     @Test

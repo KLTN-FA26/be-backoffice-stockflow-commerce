@@ -239,17 +239,16 @@ class CartonCheckController {
 
     /**
      * "In bộ mẫu in" (XUAT3-KT): the session's whole set as ONE PDF - every 100 x 150 mm label of the cartons not removed
-     * and not handed over (in no shipment, or in one waiting at dispatch; once every one is handed over, all of them
-     * again), then the A4 "In toàn bộ" sheet - and the print
+     * and not handed over (in no shipment, or in one waiting at dispatch), then the A4 "In toàn bộ" sheet - and the print
      * is recorded: the set (who, when, how many labels) and, on each of those cartons, the version of its label printed.
      * The first print makes the set ("Tạo mẫu in"); printed again it is the same set, as often as wanted and after "Đã
-     * kiểm thùng" and after the handover too ("In / Xem / Tải mã vận đơn") - no label version goes up, nothing is voided, each print is
+     * kiểm thùng" too, until the cartons are handed over - no label version goes up, nothing is voided, each print is
      * one more row of {@code printSetHistory} (owner decision 05/12/2026). Printed while out of date
      * ({@code printSetStale}) it is made again ("Tạo lại mẫu in"). Issues the labels of the cartons that have
      * none first, with the rules and refusals of {@code carton-labels}: 409 PACK_ORDER_ON_HOLD, 422 CARTON_SPEC_UNMEASURED
      * (naming the SKUs). Anyone who works at the station may print it (no owner check; {@code fulfillment-packing:UPDATE});
      * printed again it is another print, with the cartons received since. 409 PACK_STATE_CONFLICT while the session is
-     * not started or was cancelled; 409 LABEL_NOT_PRINTED when no carton has a label. The answer is the file
+     * not started or was cancelled; 409 LABEL_NOT_PRINTED when no carton qualifies (every one handed over). The answer is the file
      * {@code bo-mau-in-<order number>.pdf}, not stored; read {@code printSet} of the session for the record. Send
      * {@code Accept: application/pdf, application/json}: errors come as the JSON envelope.
      */
