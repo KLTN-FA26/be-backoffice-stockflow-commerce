@@ -149,6 +149,31 @@ class ChatDealIntegrationTest {
     }
 
     @Test
+    @DisplayName("a retried send answers with the message the first attempt stored, even once its deal is no longer "
+            + "one the customer sees; a new message naming that deal is refused")
+    void retryAfterTheDealWentOutOfSight() throws Exception {
+        UUID project = project(alice, "Du an thu lai");
+        UUID quote = quote(alice, project, "SENT", true);
+        UUID conversation = open(alice, project);
+        String body = "{\"text\":\"Gia nay con khong?\",\"clientMessageId\":\"retry-deal-1\",\"deal\":\"" + quote
+                + "\"}";
+        JsonNode first = data(customerSends(conversation, body).andExpect(status().isCreated()));
+        assertThat(first.path("deal").path("key").asText()).isEqualTo(quote.toString());
+
+        // The quote leaves the customer's sight (taken back before it was ever sent, as far as the portal goes).
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.quote SET status = 'DRAFT', sent_at = NULL, "
+                + "sent_by = NULL WHERE id = ?", quote));
+
+        JsonNode retried = data(customerSends(conversation, body).andExpect(status().isCreated()));
+        assertThat(retried.path("id").asText()).isEqualTo(first.path("id").asText());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.message WHERE conversation_id = ? AND "
+                + "client_message_id = 'retry-deal-1'", Long.class, conversation)).isEqualTo(1L);
+        customerSends(conversation, "{\"text\":\"Gia nay con khong?\",\"clientMessageId\":\"retry-deal-2\","
+                + "\"deal\":\"" + quote + "\"}")
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("CHAT_DEAL_NOT_FOUND"));
+    }
+
+    @Test
     @DisplayName("Sales who steer the conversation tag a message of no deal afterwards, once (the same tag again "
             + "changes nothing), logged MESSAGE_TAGGED; the customer tags nothing; a card or a tagged message is not "
             + "tagged; the customer reads a draft's tag as no deal")

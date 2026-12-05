@@ -176,7 +176,10 @@ public class CustomerChatService {
         ChatCallers.CustomerCaller caller = callers.customer(user);
         Conversation c = writer.lockOwnToWrite(conversationId, caller.customerId());
         boolean resolved = c.status() == com.stockflow.chat.internal.domain.ConversationStatus.RESOLVED;
-        ChatDeals.Thread thread = deals.thread(c, Audience.CUSTOMER, replyToId, deal);
+        // A retry answers with what the first attempt stored even when its deal is no longer one the customer sees:
+        // the dedupe first, the deal after.
+        ChatDeals.Thread thread = writer.replayOf(c, caller.actor(), clientMessageId, text).isPresent()
+                ? ChatDeals.Thread.NONE : deals.thread(c, Audience.CUSTOMER, replyToId, deal);
         ConversationWriter.Posted posted = postText(c, caller, text, clientMessageId, thread);
         if (resolved) {
             cards.closeSurveysUnlessResolved(c);   // audit B1: a word within the window reopened it

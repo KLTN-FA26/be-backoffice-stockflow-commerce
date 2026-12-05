@@ -167,7 +167,9 @@ public class ChatAttachmentService {
                 Conversation c = customerId == null ? writer.lock(conversationId)
                         : writer.lockOwnToWrite(conversationId, customerId);
                 mayWrite.accept(c);
-                ChatDeals.Thread thread = deals.thread(c, audience, replyToId, deal);
+                // The dedupe before the deal: a retry gets the stored message even if its deal has gone from view.
+                ChatDeals.Thread thread = writer.replayOf(c, sender, clientMessageId, caption).isPresent()
+                        ? ChatDeals.Thread.NONE : deals.thread(c, audience, replyToId, deal);
                 boolean resolved = c.status() == ConversationStatus.RESOLVED;
                 PreparedFiles.PreparedFile file = prepared.single();
                 ChatMessage.Attachment attachment = new ChatMessage.Attachment(Identifiers.newId(),
