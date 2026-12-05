@@ -389,8 +389,8 @@ class QuoteShippingEstimateServiceTest {
         String fingerprint = QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, ADDRESS.toString(), 2,
                 freight(120000).lines());
         QuoteShippingEstimateJpaEntity asked = distanceRow(fingerprint);
-        when(repository.findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
-                "ON_DEMAND", "DISTANCE", fingerprint)).thenReturn(Optional.of(asked));
+        when(repository.findFirstByQuoteIdAndKindAndMethodInAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
+                "ON_DEMAND", List.of("DISTANCE", "BUDGET"), fingerprint)).thenReturn(Optional.of(asked));
         UUID sender = UUID.randomUUID();
         Instant sentAt = NOW.plusSeconds(60);
 
@@ -414,11 +414,45 @@ class QuoteShippingEstimateServiceTest {
     }
 
     @Test
+    @DisplayName("review of PR #647: a vehicle budget estimate made before 2026-12-05 for exactly the offer still "
+            + "matches - a quote then waiting for its price approval goes out - and its SENT copy is a DISTANCE row with "
+            + "its lines as read (no budget per carton) and, estimated before the fee by distance, no fee by distance")
+    void aLegacyBudgetEstimateStillMatches() {
+        String fingerprint = QuoteShippingEstimateService.budgetFingerprint(WAREHOUSE, ADDRESS.toString(), 2,
+                freight(120000).lines());
+        QuoteShippingEstimateJpaEntity legacy = new QuoteShippingEstimateJpaEntity(UUID.randomUUID(), quoteId, 3,
+                "ON_DEMAND", fingerprint, 2, 10, new BigDecimal("0.600"), new BigDecimal("65.0"),
+                json.valueToTree(List.of()), null, null, salesId, NOW);
+        // As the vehicle budget wrote it: no longer writable through the entity, so set as the table holds it.
+        org.springframework.test.util.ReflectionTestUtils.setField(legacy, "method", "BUDGET");
+        org.springframework.test.util.ReflectionTestUtils.setField(legacy, "originWarehouseId", WAREHOUSE);
+        org.springframework.test.util.ReflectionTestUtils.setField(legacy, "deliveryProvinceCode", "79");
+        org.springframework.test.util.ReflectionTestUtils.setField(legacy, "lineBudgets", json.valueToTree(List.of(
+                Map.of("sku", "CUP-A", "cartons", 10, "batchCartons", List.of(5, 5), "cartonVolumeM3", 0.06,
+                        "volumeM3", 0.6, "estimable", true, "budgetShare", 1100000, "budgetPerCarton", 110000,
+                        "budgetSurchargePerCarton", 110000))));
+        when(repository.findFirstByQuoteIdAndKindAndMethodInAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
+                "ON_DEMAND", List.of("DISTANCE", "BUDGET"), fingerprint)).thenReturn(Optional.of(legacy));
+
+        service.requireEstimateMatches(quoteId, "QT-1", 2, freight(120000));
+        service.recordAtSend(quoteId, 3, 2, freight(120000).lines(), salesId, NOW, freight(120000));
+
+        QuoteShippingEstimateJpaEntity sent = saved.getLast();
+        assertThat(sent.getMethod()).isEqualTo("DISTANCE");
+        assertThat(sent.getKind()).isEqualTo("SENT");
+        assertThat(sent.getLinesFingerprint()).isEqualTo(fingerprint);
+        assertThat(sent.getShippingFee()).isEqualByComparingTo("1200000");
+        assertThat(sent.getFreightStatus()).isNull();
+        assertThat(sent.getLineBudgets().get(0).path("sku").asText()).isEqualTo("CUP-A");
+        assertThat(sent.getLineBudgets().get(0).has("budgetPerCarton")).as("no vehicle budget copied").isFalse();
+    }
+
+    @Test
     @DisplayName("at send: no fee estimated for exactly the offer (never asked, or a batch, the address or the "
             + "warehouse changed since) refuses the send with QUOTE_SHIPPING_ESTIMATE_STALE and writes nothing")
     void noMatchingEstimateIsStale() {
-        when(repository.findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(any(),
-                anyString(), anyString(), anyString())).thenReturn(Optional.empty());
+        when(repository.findFirstByQuoteIdAndKindAndMethodInAndLinesFingerprintOrderByComputedAtDescIdDesc(any(),
+                anyString(), any(), anyString())).thenReturn(Optional.empty());
 
         BusinessException refused = refusal(() -> service.recordAtSend(quoteId, 3, 2, freight(0).lines(), salesId,
                 NOW, freight(0)));
@@ -468,8 +502,8 @@ class QuoteShippingEstimateServiceTest {
         when(repository.findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId, "ON_DEMAND",
                 "VEHICLES")).thenReturn(Optional.of(asked));
         QuoteShippingEstimateJpaEntity budget = distanceRow("f".repeat(64));
-        when(repository.findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId, "ON_DEMAND",
-                "DISTANCE")).thenReturn(Optional.of(budget));
+        when(repository.findFirstByQuoteIdAndKindAndMethodInOrderByComputedAtDescIdDesc(quoteId, "ON_DEMAND",
+                List.of("DISTANCE", "BUDGET"))).thenReturn(Optional.of(budget));
         when(repository.findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(quoteId, "SENT")).thenReturn(List.of(sent));
 
         var found = service.estimates(sales, quoteId);

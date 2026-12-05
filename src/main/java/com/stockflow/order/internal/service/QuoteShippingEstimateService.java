@@ -53,9 +53,10 @@ import java.util.stream.Collectors;
  * (pricing plan 2026-12-03 section 2). Staff figures, never shown to the customer.
  *
  * <p><b>No vehicle budget</b> (owner decision 2026-12-05): the quote's estimate no longer plans vehicles nor prices them
- * with a contingency; it writes {@code DISTANCE} rows. The {@code BUDGET} rows written before stay as history: a sent
- * one is still read for the fee and surcharges it went out with, an on-demand one never matches a send again, so a
- * quote estimated before is simply estimated once more.</p>
+ * with a contingency; it writes {@code DISTANCE} rows. The {@code BUDGET} rows written before stay, read for what this
+ * service still keeps of them - their lines, their fee by distance and, on a SENT one, the fee and surcharges it went
+ * out with - and an on-demand one still matches a send of exactly its offer ({@link #MATCHABLE}), so no quote estimated
+ * before is blocked; none of the vehicle budget's figures is read.</p>
  *
  * <p><b>Cartons from the catalogue, never from the client.</b> Each line's carton is its SKU's one carton unit
  * ({@code UomConversion.cartonOf}, measured by {@link CartonMeasures}) as {@link UomConversionService#conversionsOf}
@@ -383,8 +384,8 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots, Quo
                         QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.VEHICLES)
                 .orElse(null);
         QuoteShippingEstimateJpaEntity budget = estimates
-                .findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId,
-                        QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.DISTANCE)
+                .findFirstByQuoteIdAndKindAndMethodInOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.ON_DEMAND, MATCHABLE)
                 .orElse(null);
         List<QuoteShippingEstimateJpaEntity> sent = estimates.findAllByQuoteIdAndKindOrderByComputedAtDescIdDesc(
                 quoteId, QuoteShippingEstimateJpaEntity.SENT);
@@ -483,8 +484,8 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots, Quo
     @Override
     @Transactional(readOnly = true)
     public Optional<Quotes.ShippingFeeDetail> latest(UUID quoteId, SentFreight offer) {
-        return estimates.findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId,
-                        QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.DISTANCE)
+        return estimates.findFirstByQuoteIdAndKindAndMethodInOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.ON_DEMAND, MATCHABLE)
                 .map(row -> feeDetail(row, false, offer));
     }
 
@@ -602,9 +603,12 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots, Quo
     /**
      * {@inheritDoc}
      *
-     * <p>Looks up the newest ON_DEMAND DISTANCE row of the quote with the offer's v3 fingerprint, whatever its revision
-     * (a revision re-sent with its offer unchanged keeps the estimate Sales made on an earlier one), and appends a SENT
-     * row copying it, with the fee sent and each line's surcharge (HOP-DONG-API §1.8). No age limit (O-12).</p>
+     * <p>Looks up the newest ON_DEMAND row of the quote with the offer's v3 fingerprint ({@link #MATCHABLE}), whatever
+     * its revision (a revision re-sent with its offer unchanged keeps the estimate Sales made on an earlier one), and
+     * appends a SENT DISTANCE row copying it, with the fee sent and each line's surcharge (HOP-DONG-API §1.8). No age
+     * limit (O-12). A BUDGET row matched gives its lines as this service reads them - the vehicle budget's figures in
+     * its JSON are not copied - and its fee by distance, or nothing when it was estimated before that fee
+     * (V20270319000200).</p>
      */
     @Override
     @Transactional
@@ -618,7 +622,8 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots, Quo
                 QuoteShippingEstimateJpaEntity.SENT, asked.getLinesFingerprint(), asked.getPlannedDeliveryBatches(),
                 asked.getCartons(), asked.getVolumeM3(), asked.getWeightKg(), asked.getMissing(), null, null, sentBy,
                 sentAt).distance(asked.getOriginWarehouseId(), asked.getDeliveryProvinceCode(),
-                asked.getLineBudgets(), freight.shippingFee().setScale(0, java.math.RoundingMode.UNNECESSARY),
+                QuoteShippingEstimateJpaEntity.BUDGET.equals(asked.getMethod())
+                        ? json.valueToTree(lineBudgets(asked)) : asked.getLineBudgets(), freight.shippingFee().setScale(0, java.math.RoundingMode.UNNECESSARY),
                 json.valueToTree(surcharges)).freight(asked.getFreightPolicyId(), asked.getFreightPolicyVersion(),
                 asked.getFreightStatus(), asked.getFreightKm(), asked.getFreightBandCode(), asked.getFreightBatches(),
                 asked.getFreightFee()).freightOrigin(asked.getFreightOriginKey()));
@@ -634,8 +639,8 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots, Quo
     @Override
     @Transactional(readOnly = true)
     public Optional<LatestEstimate> latestEstimate(UUID quoteId) {
-        return estimates.findFirstByQuoteIdAndKindAndMethodOrderByComputedAtDescIdDesc(quoteId,
-                        QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.DISTANCE)
+        return estimates.findFirstByQuoteIdAndKindAndMethodInOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.ON_DEMAND, MATCHABLE)
                 .map(row -> new LatestEstimate(row.getId(), row.getLinesFingerprint(),
                         suggestedFeeOf(lineBudgets(row)), row.getComputedAt(), row.getComputedBy()));
     }
@@ -646,8 +651,16 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots, Quo
     }
 
     /**
-     * @throws BusinessException 409 {@code QUOTE_SHIPPING_ESTIMATE_STALE} when no DISTANCE row has the fingerprint: a
-     *         BUDGET row estimated before 2026-12-05 never matches, the quote is estimated again
+     * What a send matches: a DISTANCE row, or a BUDGET row estimated before 2026-12-05 for exactly the offer - a quote
+     * then waiting for its price approval, which Sales cannot estimate again while it waits, or withdrawn and sent
+     * again unchanged, goes out as it would have (owner rule: never block the quote flow; review of PR #647).
+     */
+    static final List<String> MATCHABLE = List.of(QuoteShippingEstimateJpaEntity.DISTANCE,
+            QuoteShippingEstimateJpaEntity.BUDGET);
+
+    /**
+     * @throws BusinessException 409 {@code QUOTE_SHIPPING_ESTIMATE_STALE} when no {@link #MATCHABLE} row has the
+     *         fingerprint, or it was priced under a policy or from a departure point since replaced
      */
     private QuoteShippingEstimateJpaEntity matching(UUID quoteId, Integer plannedDeliveryBatches, SentFreight freight,
                                                     String quoteNumber) {
@@ -655,8 +668,8 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots, Quo
                 plannedDeliveryBatches == null ? 0 : plannedDeliveryBatches, freight.lines());
         String named = quoteNumber == null ? quoteId.toString() : quoteNumber;
         QuoteShippingEstimateJpaEntity found = estimates
-                .findFirstByQuoteIdAndKindAndMethodAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
-                        QuoteShippingEstimateJpaEntity.ON_DEMAND, QuoteShippingEstimateJpaEntity.DISTANCE, fingerprint)
+                .findFirstByQuoteIdAndKindAndMethodInAndLinesFingerprintOrderByComputedAtDescIdDesc(quoteId,
+                        QuoteShippingEstimateJpaEntity.ON_DEMAND, MATCHABLE, fingerprint)
                 .orElseThrow(() -> stale(named));
         // Pricing plan section 2: a quote goes out priced under the shipping fee policy of its day. An estimate priced
         // under a version since replaced is estimated again; one from before the policy existed priced nothing by
@@ -726,8 +739,8 @@ public class QuoteShippingEstimateService implements QuoteShippingSnapshots, Quo
      * </pre>
      * Validity, terms, prices and surcharges are not in it: they do not change the carriage. A send matches it, so the
      * estimate kept is of exactly the cartons, batches, route and warehouse offered. Rows stored under v2 (the address
-     * book entry's id alone) stay readable and simply never match a v3 send; nor do BUDGET rows, since the send asks
-     * for a DISTANCE row - which is why the text did not need a new version when the vehicle budget went.
+     * book entry's id alone) stay readable and simply never match a v3 send. The text names nothing of the vehicle
+     * budget, so it kept its version when the budget went: a BUDGET row of exactly the offer still matches.
      *
      * @param addressKey {@link #addressKey}
      */

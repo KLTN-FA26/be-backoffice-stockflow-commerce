@@ -142,7 +142,7 @@ class QuoteSupplementIntegrationTest {
     void aQuoteSentWithTheVehicleBudgetStillGoesThrough() {
         Quotes.QuoteView control = sentWithAShippingFee();
         Quotes.QuoteView legacy = sentWithAShippingFee();
-        asSentBeforeTheBudgetWent(legacy.id());
+        com.stockflow.support.LegacyBudgetEstimates.rewrite(jdbc, tx, legacy.id(), true);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote_shipping_estimate WHERE quote_id = ? "
                 + "AND method <> 'BUDGET'", Long.class, legacy.id())).as("only vehicle budget rows").isZero();
 
@@ -160,7 +160,8 @@ class QuoteSupplementIntegrationTest {
             assertThat(s.lines()).hasSize(2);
             assertThat(s.surcharges()).hasSize(2);
         });
-        assertThat(history.latestBudget()).as("a vehicle budget is not the estimate a send matches").isNull();
+        assertThat(history.latestBudget()).as("the estimate it was sent with, read without the vehicle budget")
+                .satisfies(b -> assertThat(b.lines()).hasSize(2));
         assertThat(quoteDocuments.document(sales, legacy.id()).content()).isNotEmpty();
         assertThat(quoteDocuments.document(portal, legacy.id()).content()).isNotEmpty();
 
@@ -621,39 +622,6 @@ class QuoteSupplementIntegrationTest {
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         return sent;
-    }
-
-    /**
-     * The quote's estimates as the vehicle budget wrote them until 2026-12-05 (V20270204000220 - V20270319000100): a
-     * BUDGET row asked on demand and the SENT one copied from it, with the route, the contingency, the budget and each
-     * line's budget per carton in its JSON; no DISTANCE row. The table is append-only, so its trigger is set aside for
-     * this one rewrite of the test's own rows.
-     */
-    private void asSentBeforeTheBudgetWent(UUID quoteId) {
-        tx.executeWithoutResult(s -> {
-            jdbc.execute("SET LOCAL session_replication_role = replica");
-            jdbc.update("CREATE TEMP TABLE legacy_estimate ON COMMIT DROP AS SELECT * FROM "
-                    + "ordering.quote_shipping_estimate WHERE quote_id = ?", quoteId);
-            jdbc.update("DELETE FROM ordering.quote_shipping_estimate WHERE quote_id = ?", quoteId);
-            jdbc.update("""
-                    INSERT INTO ordering.quote_shipping_estimate (id, quote_id, revision, kind, lines_fingerprint,
-                        planned_delivery_batches, cartons, volume_m3, weight_kg, missing, whole_vehicles,
-                        per_batch_vehicles, method, origin_warehouse_id, delivery_province_code, route_kind,
-                        contingency_percent, status, not_priced_reason, estimated_cost, budget, batches, line_budgets,
-                        shipping_fee, surcharges, computed_by, computed_at, created_at, freight_policy_id,
-                        freight_policy_version, freight_status, freight_km, freight_band_code, freight_batches,
-                        freight_fee, freight_origin_key)
-                    SELECT gen_random_uuid(), quote_id, revision, kind, lines_fingerprint, planned_delivery_batches,
-                        cartons, volume_m3, weight_kg, missing, NULL, NULL, 'BUDGET', origin_warehouse_id,
-                        delivery_province_code, 'INTRA_PROVINCE', 10.00, 'PRICED', NULL, 1000000, 1100000, '[]',
-                        (SELECT jsonb_agg(x || '{"budgetShare": 550000, "budgetPerCarton": 91666.6667,
-                                                  "budgetSurchargePerCarton": 91667}'::jsonb)
-                           FROM jsonb_array_elements(e.line_budgets) x),
-                        shipping_fee, surcharges, computed_by, computed_at, created_at, freight_policy_id,
-                        freight_policy_version, freight_status, freight_km, freight_band_code, freight_batches,
-                        freight_fee, freight_origin_key
-                      FROM legacy_estimate e""");
-        });
     }
 
     /** Accepted by the customer as offered, then converted by Sales; the order's id. */

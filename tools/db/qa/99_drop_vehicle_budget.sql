@@ -1,6 +1,6 @@
 -- =============================================================================
--- Adversarial checks of the vehicle budget's removal (V20270319000100, owner decision 2026-12-05):
---   - a quote's estimate is now a DISTANCE row: its route and lines, a fee status always said, and none of the vehicle
+-- Adversarial checks of the vehicle budget's removal (V20270319000100 and V20270319000200, owner decision 2026-12-05):
+--   - a quote's estimate is now a DISTANCE row: its route and lines, a fee status said when asked on demand, and none of the vehicle
 --     budget's columns (route kind, contingency, status, reason, cost, budget, batches) - ck_quote_shipping_estimate_budget_shape;
 --   - a SENT DISTANCE row, and only a SENT one, carries the fee and the surcharges sent (ck_..._sent_fee); an ON_DEMAND
 --     DISTANCE row needs no vehicles (ck_..._on_demand); it prices by distance (ck_..._freight_shape); append-only;
@@ -111,8 +111,11 @@ SELECT pg_temp.expect_fail_by('D10 no lines', 'ck_quote_shipping_estimate_budget
     pg_temp.estimate(lines => NULL));
 SELECT pg_temp.expect_fail_by('D11 lines that are not an array', 'ck_quote_shipping_estimate_budget_shape',
     pg_temp.estimate(lines => '''{}''::jsonb'));
-SELECT pg_temp.expect_fail_by('D12 nothing said of the fee by distance', 'ck_quote_shipping_estimate_budget_shape',
-    pg_temp.estimate(freight => NULL));
+SELECT pg_temp.expect_fail_by('D12 an on-demand estimate saying nothing of the fee by distance',
+    'ck_quote_shipping_estimate_budget_shape', pg_temp.estimate(freight => NULL));
+-- V20270319000200: the SENT copy of a vehicle budget estimate made before the fee by distance says nothing of it either.
+SELECT pg_temp.expect_ok('D13 a sent copy of an estimate from before the fee by distance',
+    pg_temp.estimate(kind => 'SENT', fee => '180000', surcharges => '''[]''::jsonb', freight => NULL));
 
 \echo '--- only a sent row carries the fee sent (ck_quote_shipping_estimate_sent_fee)'
 SELECT pg_temp.expect_fail_by('E1 a sent estimate without the fee', 'ck_quote_shipping_estimate_sent_fee',
