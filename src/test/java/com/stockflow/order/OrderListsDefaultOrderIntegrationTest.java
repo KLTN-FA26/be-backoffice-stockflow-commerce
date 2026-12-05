@@ -111,10 +111,6 @@ class OrderListsDefaultOrderIntegrationTest {
                 customers, false, 20)));
         SqlLog.assertUpdatedFirst("ordering.delivery_failure_case", () -> asAdmin(() -> deliveryFailures.list(
                 com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN, null, customers, true, 20)));
-        SqlLog.assertUpdatedFirst("ordering.delivery_failure_case", () -> asAdmin(() -> deliveryFailures.withRefundOwed(
-                null, null, 20)));
-        SqlLog.assertUpdatedFirst("ordering.delivery_failure_case", () -> asAdmin(() -> deliveryFailures.withRefundOwed(
-                null, customers, 20)));
         for (var statuses : List.of(
                 List.of(com.stockflow.order.internal.domain.ReturnStatus.REQUESTED,
                         com.stockflow.order.internal.domain.ReturnStatus.AWAITING_RETURN),

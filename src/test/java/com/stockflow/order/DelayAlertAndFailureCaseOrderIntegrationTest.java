@@ -255,4 +255,30 @@ class DelayAlertAndFailureCaseOrderIntegrationTest {
                     .isLessThan(mine.indexOf(newer));
         }
     }
+
+    @Test
+    @DisplayName("WF-05: cartons of a late receipt join a case that was terminated before it - the final case is not "
+            + "written (the trigger refuses it), so the receipt is not rolled back")
+    void aLateReceiptJoinsATerminatedCaseWithoutWritingIt() {
+        UUID owner = tx.execute(s -> ReferenceRows.user(entityManager));
+        UUID order = anOrder();
+        UUID terminated = openCase(order, owner);
+        tx.executeWithoutResult(s -> {
+            var handled = cases.find(terminated).orElseThrow();
+            handled.cancel("Khach khong nhan nua", DeliveryFailureReason.REFUSED, owner, Instant.now());
+            cases.save(handled);
+        });
+        Instant stamped = jdbc.queryForObject("SELECT last_modified_at FROM ordering.delivery_failure_case WHERE id = ?",
+                java.sql.Timestamp.class, terminated).toInstant();
+
+        later();
+        int added = tx.execute(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            return cases.appendCartons(terminated, List.of(new com.stockflow.order.internal.domain.DeliveryFailureCase.Carton(
+                    "LPN-FINAL-" + terminated.toString().substring(24), "SKU-LATE", null, 5, null)));
+        });
+        assertThat(added).as("the carton joins the terminated case").isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT last_modified_at FROM ordering.delivery_failure_case WHERE id = ?",
+                java.sql.Timestamp.class, terminated).toInstant()).as("a final case is not stamped").isEqualTo(stamped);
+    }
 }

@@ -226,8 +226,11 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             // A later receipt of the same shipment brings cartons to a case without writing its row (WF-05, owner
             // decision SORT-COL-0303: the list is the case changed last first). The database clock at this statement:
             // NOW() is the start of the transaction, and would tie with the stamp of a save made a moment before in it.
+            // Only a case that can still change: ordering.check_delivery_failure_case refuses any update of a
+            // REDELIVERED or CANCELLED one ("it is CANCELLED and does not change"), which would roll the receipt back
+            // (a termination before the receipt, FtlDispatchIntegrationTest.aTerminationBeforeTheReceipt).
             entityManager.createNativeQuery("UPDATE ordering.delivery_failure_case SET "
-                            + "last_modified_at = clock_timestamp() WHERE id = :id")
+                            + "last_modified_at = clock_timestamp() WHERE id = :id AND status IN ('OPEN', 'REDELIVERY')")
                     .setParameter("id", caseId).executeUpdate();
         }
         return added;
@@ -281,7 +284,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                     + "(:customers))");
             parameters.put("customers", customers);
         }
-        return query(where + " ORDER BY coalesce(c.last_modified_at, c.created_at) DESC, c.id DESC", parameters, limit);
+        return query(where + " ORDER BY c.redelivered_at DESC, c.id DESC", parameters, limit);
     }
 
     @Override

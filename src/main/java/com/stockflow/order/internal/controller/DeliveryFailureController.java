@@ -104,7 +104,7 @@ class DeliveryFailureController {
 
     @GetMapping("/delivery-failures/refunds-owed")
     @Operation(summary = "Round 3/4: the delivery failure cases still owing the customer back what was paid on a "
-            + "redelivery fee item cancelled since (redeliveryFeeRefundOwed above 0), changed last first - Accounting's "
+            + "redelivery fee item cancelled since (redeliveryFeeRefundOwed above 0), newest first - Accounting's "
             + "worklist: they refund it by hand and record it (POST .../redelivery-fee-refunds), which takes the case "
             + "off this list. Not part of the order's refund (GET /api/v1/refunds). A warehouse-bound caller sees the "
             + "cases of their warehouses only; responsibleToMe as for the list")
