@@ -26,6 +26,14 @@ import java.util.UUID;
  * @param printSet              the latest print of the session's set - when, by whom, how many labels - or null while
  *                              it was never printed: "Đã kiểm thùng" is refused ({@code PACK_PRINT_SET_NOT_PRINTED}).
  *                              Always present in the answer, null included
+ * @param printSetCreated       the print that made the current set - "Tạo mẫu in", or "Tạo lại mẫu in" once it was
+ *                              out of date - when, by whom; the prints after it are the same set printed again. Null
+ *                              while the set was never printed or is out of date (always present)
+ * @param printSetStale         the set was printed, and since then a carton was added, removed, or given a new label
+ *                              version: it is made again ({@code print-set}) before "Đã kiểm thùng", which is refused
+ *                              meanwhile ({@code PACK_PRINT_SET_STALE}; owner decision 05/12/2026)
+ * @param printSetHistory       every print of the session's set, oldest first - who printed it, when, how many labels
+ *                              (append-only; printed again as often as wanted until the cartons are handed over)
  */
 public record CartonCheckSessionResponse(UUID taskId, UUID orderId, String orderNumber, UUID warehouseId,
                                          String status, UUID startedBy, String startedByName, Instant startedAt,
@@ -35,7 +43,9 @@ public record CartonCheckSessionResponse(UUID taskId, UUID orderId, String order
                                          List<String> skusWithoutCartonSpec,
                                          @JsonInclude(JsonInclude.Include.NON_NULL) String holdReason,
                                          int labelsToPrint, String labelMatch,
-                                         @JsonInclude(JsonInclude.Include.ALWAYS) PrintSet printSet) {
+                                         @JsonInclude(JsonInclude.Include.ALWAYS) PrintSet printSet,
+                                         @JsonInclude(JsonInclude.Include.ALWAYS) PrintSet printSetCreated,
+                                         boolean printSetStale, List<PrintSet> printSetHistory) {
 
     /**
      * @param wantedUnits  what the order still wants of the line

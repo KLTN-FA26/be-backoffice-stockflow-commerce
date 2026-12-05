@@ -43,7 +43,12 @@ class CartonCheckWebMapper {
                 session.paymentDue() == null ? null : new CartonCheckSessionResponse.PaymentDue(
                         session.paymentDue().amount(), session.paymentDue().currency()),
                 session.skusWithoutCartonSpec(), session.holdReason(), session.labelsToPrint(), session.labelMatch(),
-                session.printSet() == null ? null : new CartonCheckSessionResponse.PrintSet(
-                        session.printSet().printedAt(), session.printSet().printedByName(), session.printSet().count()));
+                printSet(session.printSet()), printSet(session.printSetCreated()), session.printSetStale(),
+                session.printSetHistory().stream().map(CartonCheckWebMapper::printSet).toList());
+    }
+
+    private static CartonCheckSessionResponse.PrintSet printSet(CartonChecks.PrintSet printed) {
+        return printed == null ? null
+                : new CartonCheckSessionResponse.PrintSet(printed.printedAt(), printed.printedByName(), printed.count());
     }
 }

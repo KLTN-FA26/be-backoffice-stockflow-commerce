@@ -191,7 +191,7 @@ class FulfillmentServiceImpl implements FulfillmentService {
     /**
      * WF-05 redelivery (team decision 2026-12-03, {@code RedeliveryReadyForCheck}): goods released to be delivered again
      * on a trip of their own while every carton waits in the dispatch area they came back to skip picking. Their task
-     * is opened - assigned to whoever released them, to dispatch - and each carton is taken where it waits
+     * is opened - to dispatch, with no assignee - and each carton is taken where it waits
      * ({@link PickListService#takeAllWhereTheyWait}), so the task is PICKED and its check session waits at the carton
      * check. The order stays PARTIALLY_FULFILLED, as a later batch's does.
      *
@@ -216,11 +216,10 @@ class FulfillmentServiceImpl implements FulfillmentService {
                 .numbered(numbers.next(BusinessCalendar.date(now)))
                 .forDeliveryBatch(redelivery.get().deliveryBatchId())
                 .forRedelivery(caseId);
-        pick.assign(releasedBy, now);
         picks.saveAndFlush(pick);      // the pick row first: its lines' trigger and foreign key look for it
         packs.save(new PackJpaEntity(Identifiers.newId(), pick.getId(), PackStatus.PENDING, null));
         pickLists.planLines(pick, order, releasedBy);
-        pick.start(releasedBy, now);
+        pick.startUnassigned(now);
         picks.save(pick);
         if (!pickLists.takeAllWhereTheyWait(pick, releasedBy)) {
             log.warn("Order {}: the cartons of case {} are not all in the dispatch area; task {} is left to a picker",
@@ -228,7 +227,7 @@ class FulfillmentServiceImpl implements FulfillmentService {
             return;
         }
         pickLists.requireAllPicked(pick, order);
-        pick.complete(releasedBy, now);
+        pick.completeUnassigned(now);
         picks.save(pick);
         log.info("Order {}: case {} delivered again straight from the dispatch area; task {} waits at the carton check",
                 order.orderNumber(), caseId, pick.getId());
@@ -339,7 +338,8 @@ class FulfillmentServiceImpl implements FulfillmentService {
         Map<UUID, WarehouseView> warehouseById = warehouses.findWarehouses(selected.getContent().stream()
                 .map(PickJpaEntity::getWarehouseId).collect(Collectors.toSet()));
         return Pages.toResponse(selected, pick -> toTask(pick, packByPick.get(pick.getId()),
-                names.get(pick.getAssignedUserId()), null, warehouseById.get(pick.getWarehouseId())));
+                pick.getAssignedUserId() == null ? null : names.get(pick.getAssignedUserId()), null,
+                warehouseById.get(pick.getWarehouseId())));
     }
 
     @Override

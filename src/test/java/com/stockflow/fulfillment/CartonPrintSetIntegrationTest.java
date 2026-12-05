@@ -361,7 +361,88 @@ class CartonPrintSetIntegrationTest {
                 .containsEntry("label_printed_by", colleague);
         assertThat(carton(session(task), lpn).path("needsReprint").asBoolean()).isFalse();
         assertThat(printSets(task)).as("a lone label is not the set").isEqualTo(1);
+        // The set predates version 2: it is out of date until it is made again (owner decision 05/12/2026).
+        assertThat(session(task).path("printSetStale").asBoolean()).isTrue();
+        send("/tasks/" + task + "/packing-completion", "{}").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PACK_PRINT_SET_STALE"));
+        printSet(task).andExpect(status().isOk());
+        assertThat(cartonRows(task).get(0).get("label_version")).as("making it again prints, no new version")
+                .isEqualTo(2);
         send("/tasks/" + task + "/packing-completion", "{}").andExpect(status().isOk());
+    }
+
+    // ---- printed again, history, out of date (owner decision 05/12/2026) ------------------------------
+
+    @Test
+    @DisplayName("print-set after \"Đã kiểm thùng\": 200 with the labels of the shipment waiting at dispatch, the same "
+            + "label version, one more print row, no label voided; the session lists every print")
+    void printedAgainAfterTheCheckUntilHandover() throws Exception {
+        UUID task = startedTask();
+        printSet(task).andExpect(status().isOk());
+        var done = data(send("/tasks/" + task + "/packing-completion", "{}").andExpect(status().isOk()));
+        UUID shipment = UUID.fromString(done.path("shipmentId").asText());
+        List<Map<String, Object>> before = cartonRows(task);
+
+        var again = other(post(BASE + "/tasks/" + task + "/print-set").header(HttpHeaders.ACCEPT, PDF_OR_JSON))
+                .andExpect(status().isOk()).andReturn().getResponse();
+
+        try (PDDocument pdf = Loader.loadPDF(again.getContentAsByteArray())) {
+            assertThat(pdf.getNumberOfPages()).as("the two labels and the sheet, again").isEqualTo(3);
+        }
+        assertThat(printSets(task)).isEqualTo(2);
+        List<Map<String, Object>> after = cartonRows(task);
+        for (int i = 0; i < after.size(); i++) {
+            assertThat(after.get(i).get("label_version")).as("no new version").isEqualTo(before.get(i).get(
+                    "label_version"));
+            assertThat(after.get(i).get("label_printed_by")).isEqualTo(colleague);
+            assertThat(after.get(i).get("status")).isEqualTo("LABELED");
+            assertThat(after.get(i).get("shipment_id")).isEqualTo(shipment);
+        }
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM fulfillment.package_label_print l JOIN fulfillment.package p ON p.id = l.package_id
+                  JOIN fulfillment.pack k ON k.id = p.pack_id WHERE k.pick_id = ? AND l.kind = 'REPRINT'""", Long.class,
+                task)).as("no label voided").isZero();
+        JsonNode session = session(task);
+        assertThat(session.path("status").asText()).isEqualTo("COMPLETED");
+        assertThat(session.path("printSetHistory")).hasSize(2);
+        assertThat(session.path("printSetHistory").get(0).path("printedByName").asText()).isNotBlank();
+        assertThat(session.path("printSetHistory").get(1).path("printedAt").asText())
+                .isEqualTo(session.path("printSet").path("printedAt").asText());
+        assertThat(session.path("printSetCreated").path("printedAt").asText())
+                .isEqualTo(session.path("printSetHistory").get(0).path("printedAt").asText());
+        assertThat(session.path("printSetStale").asBoolean()).isFalse();
+        // Once handed over nothing of the session is left to print (409 LABEL_NOT_PRINTED): CartonCheckServiceTest
+        // pins it, a real handover needs a booked vehicle this test does not build.
+    }
+
+    @Test
+    @DisplayName("out of date: a carton removed after the set (partial delivery allowed, so no hold) makes it stale - "
+            + "printSetCreated null, completion 409 PACK_PRINT_SET_STALE - until it is made again without that carton")
+    void staleAfterARemovalUntilMadeAgain() throws Exception {
+        UUID task = startedTask();
+        printSet(task).andExpect(status().isOk());
+        JsonNode printed = session(task);
+        assertThat(printed.path("printSetStale").asBoolean()).isFalse();
+        assertThat(printed.path("printSetCreated").path("count").asInt()).isEqualTo(2);
+        UUID orderId = UUID.fromString(printed.path("orderId").asText());
+        tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE ordering.customer_order SET allow_partial_shipment = true WHERE id = ?", orderId));
+        String lpn = (String) cartonRows(task).get(1).get("lpn");
+        send("/tasks/" + task + "/cartons/" + lpn + "/removal", "{\"note\":\"móp góc\"}").andExpect(status().isOk());
+
+        JsonNode stale = session(task);
+        assertThat(stale.path("printSetStale").asBoolean()).isTrue();
+        assertThat(stale.path("printSetCreated").isNull()).isTrue();
+        send("/tasks/" + task + "/packing-completion", "{\"partial\":true,\"note\":\"thùng móp\"}")
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PACK_PRINT_SET_STALE"));
+
+        printSet(task).andExpect(status().isOk());
+        JsonNode remade = session(task);
+        assertThat(remade.path("printSetStale").asBoolean()).isFalse();
+        assertThat(remade.path("printSetCreated").path("count").asInt()).as("made again, one carton").isEqualTo(1);
+        assertThat(remade.path("printSetHistory")).hasSize(2);
+        send("/tasks/" + task + "/packing-completion", "{\"partial\":true,\"note\":\"thùng móp\"}")
+                .andExpect(status().isOk());
     }
 
     // ---- Thử quét ----------------------------------------------------------------------------
