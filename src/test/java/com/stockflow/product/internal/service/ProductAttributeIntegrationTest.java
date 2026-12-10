@@ -75,12 +75,10 @@ class ProductAttributeIntegrationTest {
 
     private UUID draftProduct() {
         String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        // A product cannot be submitted without a category and a brand (BR-PRD-001).
-        UUID category = taxonomy.createCategory("CAT-" + suffix, null,
-                new ProductTaxonomyService.CategoryDetails("Ly", 0, null, null, null, true)).id();
+        // A product cannot be published without a brand (kltn-docs 01 BR-05).
         UUID brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null).id();
-        return products.create(new CreateProductCommand("ATTR-" + suffix, "Ten " + suffix, brand,
-                category, null, null, TaxClass.STANDARD, List.of())).productId();
+        return products.create(new CreateProductCommand("ATTR-" + suffix, "Ten " + suffix, brand, null, null,
+                TaxClass.STANDARD, List.of())).productId();
     }
 
     private static ErrorCode errorOf(Supplier<?> call) {

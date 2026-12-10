@@ -3,13 +3,11 @@ package com.stockflow.product;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.stockflow.common.security.RoleMatrixView;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.identity.api.UpdateRolePermissionsCommand;
-import com.stockflow.support.DemoData;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -40,7 +38,6 @@ import java.util.UUID;
 @TestPropertySource(properties = "stockflow.security.enabled=true")
 class AttributeSecurityIntegrationTest {
     private static final String TEST_ROLE = "ACCOUNTANT";
-    private static final UUID PAPER_BOXES = DemoData.demoId("demo:cups:category:HOP_GIAY");
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -104,19 +101,6 @@ class AttributeSecurityIntegrationTest {
     @Test
     void productProductsAloneDoesNotOpenTheDictionary() throws Exception {
         mvc.perform(get("/api/v1/attributes").header("Authorization", token("product-products:READ")))
-                .andExpect(status().isForbidden());
-    }
-
-    @Test
-    void categoryAttributesNeedUpdateToReplace() throws Exception {
-        String reader = token("product-attributes:READ");
-        mvc.perform(get("/api/v1/categories/{id}/attributes", PAPER_BOXES).header("Authorization", reader))
-                .andExpect(status().isOk());
-        mvc.perform(
-                        put("/api/v1/categories/{id}/attributes", PAPER_BOXES)
-                                .header("Authorization", reader)
-                                .contentType("application/json")
-                                .content("{\"attributes\":[]}"))
                 .andExpect(status().isForbidden());
     }
 }

@@ -14,8 +14,8 @@ package com.stockflow.product.api;
  * </pre>
  *
  * <p>There is no submission and no approval any more (kltn-docs 01 §4.4, owner decision 2026-12-04): the Sales
- * Manager or the System Admin publishes a draft directly, and what submitting used to check (category, brand, tax
- * class) is checked when publishing. {@code PENDING_APPROVAL}, {@code APPROVED} and {@code INACTIVE} are gone with
+ * Manager or the System Admin publishes a draft directly, and what submitting used to check (brand, tax class) is
+ * checked when publishing. {@code PENDING_APPROVAL}, {@code APPROVED} and {@code INACTIVE} are gone with
  * it: V20270316000100 moved every row off them, so unlike other historical constants they are not kept here - the
  * product's history keeps them as text ({@code product_change_log.from_status}), never as this enum.</p>
  */

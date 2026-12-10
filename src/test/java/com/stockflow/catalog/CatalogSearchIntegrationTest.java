@@ -74,8 +74,6 @@ class CatalogSearchIntegrationTest {
                     insert into product.products(id,code,name,status,description)
                     values (?,?,?,'DRAFT',?)
                     """, id, "SRCH-" + id.toString().toUpperCase(Locale.ROOT), name, description);
-            jdbc.update("insert into product.product_categories(id,product_id,category_id,is_primary)"
-                    + " values (?,?,md5('demo:wf02:category:LY_GIAY')::uuid,true)", UUID.randomUUID(), id);
             // Marked for the storefront (kltn-docs 13 BR-19): an unmarked variant is not shown with its product.
             // Named as its product, so its card's title is the product's name (CatalogProjectionService.variantTitle).
             jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,published_at,"
@@ -129,7 +127,6 @@ class CatalogSearchIntegrationTest {
                 jdbc.update("delete from catalog.product_listing where product_id=?", id);
                 jdbc.update("delete from product.media where variant_id in (select id from product.variants where product_id=?)", id);
                 jdbc.update("delete from product.variants where product_id=?", id);
-                jdbc.update("delete from product.product_categories where product_id=?", id);
                 jdbc.update("update product.products set status='DRAFT' where id=?", id);
                 jdbc.update("delete from product.products where id=?", id);
             }

@@ -18,8 +18,6 @@ public record UpdateProductRequest(
 
         UUID brandId,
 
-        UUID categoryId,
-
         String shortDescription,
 
         String description,

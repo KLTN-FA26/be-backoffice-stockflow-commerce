@@ -17,13 +17,12 @@ final class ProductPersistenceMapper {
 
     static Product toDomain(ProductJpaEntity e) {
         return new Product(new ProductId(e.getId()), e.getCode(), e.getName(), e.getBrandId(),
-                e.getCategoryId(), e.getShortDescription(), e.getDescription(), e.getTaxClass(), e.getKind(),
+                e.getShortDescription(), e.getDescription(), e.getTaxClass(), e.getKind(),
                 e.getStatus(), e.getVersion(), e.getPublishedAt(), e.getDiscontinuedAt(), e.getDiscontinueReason(),
                 e.getUnpublishedAt(), e.getUnpublishReason());
     }
 
-    /** Everything the aggregate owns. The primary category is not a column of this row; the
-     *  adapter writes it to {@code product_categories}. */
+    /** Everything the aggregate owns. */
     static void applyToEntity(Product p, ProductJpaEntity e) {
         e.setDetails(p.name(), p.brandId(), p.shortDescription(), p.description(), p.taxClass(), p.kind());
         e.setWorkflow(p.status(), p.publishedAt(), p.discontinuedAt(), p.discontinueReason(), p.unpublishedAt(),
@@ -32,10 +31,10 @@ final class ProductPersistenceMapper {
 
     static ProductSummary toSummary(ProductJpaEntity e) {
         return new ProductSummary(e.getId(), e.getCode(), e.getName(), e.getBrandId(),
-                e.getBrandName(), e.getCategoryId(), e.getShortDescription(), e.getDescription(),
+                e.getBrandName(), e.getShortDescription(), e.getDescription(),
                 e.getTaxClass(), e.getKind(), e.getStatus(), e.getCreatedAt(),
                 e.getCreatedBy(), e.getLastModifiedAt(), e.getLastModifiedBy(), e.getPublishedAt(),
                 e.getDiscontinuedAt(), e.getVersion(), e.getDiscontinueReason(), e.getUnpublishedAt(),
-                e.getUnpublishReason(), e.getCategoryName());
+                e.getUnpublishReason());
     }
 }

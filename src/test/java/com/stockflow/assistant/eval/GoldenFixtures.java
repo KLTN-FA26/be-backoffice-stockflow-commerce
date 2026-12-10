@@ -351,8 +351,6 @@ final class GoldenFixtures {
                     insert into product.products(id,code,name,status,description)
                     values (?,'EVAL-KRAFT','Cốc giấy kraft 12oz in logo','DRAFT',
                             'Cốc giấy kraft hai lớp, in logo theo thiết kế của khách')""", product);
-            jdbc.update("insert into product.product_categories(id,product_id,category_id,is_primary)"
-                    + " values (?,?,md5('demo:wf02:category:LY_GIAY')::uuid,true)", UUID.randomUUID(), product);
             // PUBLISHED (kltn-docs 13 BR-19, 01 §5): only a published variant is shown; checked with its product at commit.
             jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,"
                     + "published_at,published_by) values (?,?,'EVAL-KRAFT-12OZ','Cốc kraft 12oz','PUBLISHED','',now(),'qa')",

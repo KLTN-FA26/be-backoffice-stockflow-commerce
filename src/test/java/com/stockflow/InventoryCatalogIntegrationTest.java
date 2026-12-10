@@ -116,32 +116,18 @@ class InventoryCatalogIntegrationTest {
     }
 
     /**
-     * A DRAFT product with a brand, a category and a tax class - all publishing asks for (kltn-docs 01 §5, chốt lại
+     * A DRAFT product with a brand and a tax class - all publishing asks for (kltn-docs 01 §5, chốt lại
      * 2026-12-04, vòng đời mới) - and its DRAFT variant.
      */
     Fixture fixture() {
         UUID product = UUID.randomUUID(),
                 sku = UUID.randomUUID(),
-                category = UUID.randomUUID(),
                 brand = UUID.randomUUID();
         String code = ("TEST-" + sku.toString().substring(0, 12)).toUpperCase(Locale.ROOT);
-        write(
-                "insert into product.categories(id,code,name,slug,path) values (?,?,?,?,?)",
-                category,
-                code,
-                code,
-                code.toLowerCase(),
-                "/" + code);
         write("insert into product.brands(id,code,name,slug) values (?,?,?,?)", brand, code, code,
                 code.toLowerCase(Locale.ROOT));
         write("insert into product.products(id,code,name,tax_class,status,brand_id) values (?,?,?,'STANDARD','DRAFT',?)",
                 product, code, "Test paper cup", brand);
-        write(
-                "insert into product.product_categories(id,product_id,category_id,is_primary)"
-                        + " values (?,?,?,true)",
-                UUID.randomUUID(),
-                product,
-                category);
         write(
                 "insert into product.variants(id,product_id,sku,name,status,attribute_signature)"
                         + " values (?,?,?,'Standard','DRAFT','')",

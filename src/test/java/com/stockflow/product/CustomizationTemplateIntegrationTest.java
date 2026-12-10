@@ -91,7 +91,7 @@ class CustomizationTemplateIntegrationTest {
 
     private ProductSummary create(ProductKind kind) {
         String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        return products.create(new CreateProductCommand("TPL-" + suffix, "Ly giấy 12oz", null, null,
+        return products.create(new CreateProductCommand("TPL-" + suffix, "Ly giấy 12oz", null,
                 "Ly", null, TaxClass.STANDARD, List.of()));
     }
 
@@ -538,9 +538,6 @@ class CustomizationTemplateIntegrationTest {
     /** Publishes a product straight in the source, as the catalogue search tests do, and returns the variant page's slug. */
     private String publish(UUID product, String variantSku) {
         tx.executeWithoutResult(s -> {
-            jdbc.update("INSERT INTO product.product_categories (id, product_id, category_id, is_primary) "
-                    + "VALUES (?, ?, md5('demo:wf02:category:LY_GIAY')::uuid, TRUE) ON CONFLICT DO NOTHING",
-                    UUID.randomUUID(), product);
             // Marked for the storefront too (kltn-docs 13 BR-19): only a marked variant is shown.
             jdbc.update("UPDATE product.variants SET status = 'PUBLISHED', published_at = NOW(), published_by = 'qa'"
                     + " WHERE product_id = ?", product);

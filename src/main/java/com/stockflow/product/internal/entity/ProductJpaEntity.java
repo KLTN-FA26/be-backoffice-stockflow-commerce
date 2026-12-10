@@ -20,11 +20,8 @@ import java.util.UUID;
  * <p>Two kinds of column, on purpose:</p>
  * <ul>
  *   <li>the master data the {@code Product} aggregate owns, read and written here;</li>
- *   <li>{@code categoryId}, {@code categoryName}, {@code brandName}: read-only. The primary category lives in
- *       {@code product.product_categories} and is
- *       written by the repository adapter; the brand and category names are read for display. The
- *       {@code @Formula}s are scalar subqueries, so the paginated list reads them without a join
- *       fetch or an N+1.</li>
+ *   <li>{@code brandName}: read-only, for display. The {@code @Formula} is a scalar subquery, so the
+ *       paginated list reads it without a join fetch or an N+1.</li>
  * </ul>
  *
  * <p>A product has no storefront slug or SEO of its own: the storefront shows its variants, each with its own
@@ -45,14 +42,6 @@ public class ProductJpaEntity extends BaseEntity {
 
     @Formula("(select b.name from product.brands b where b.id = brand_id)")
     private String brandName;
-
-    @Formula("(select pc.category_id from product.product_categories pc where pc.product_id = id and pc.is_primary)")
-    private UUID categoryId;
-
-    /** The primary category's name, read like the brand's so a list row carries it without a lookup. */
-    @Formula("(select c.name from product.product_categories pc join product.categories c on c.id = pc.category_id"
-            + " where pc.product_id = id and pc.is_primary)")
-    private String categoryName;
 
     @Column(name = "short_description", columnDefinition = "text")
     private String shortDescription;
@@ -121,8 +110,6 @@ public class ProductJpaEntity extends BaseEntity {
     public String getName() { return name; }
     public UUID getBrandId() { return brandId; }
     public String getBrandName() { return brandName; }
-    public UUID getCategoryId() { return categoryId; }
-    public String getCategoryName() { return categoryName; }
     public String getShortDescription() { return shortDescription; }
     public String getDescription() { return description; }
     public TaxClass getTaxClass() { return taxClass; }

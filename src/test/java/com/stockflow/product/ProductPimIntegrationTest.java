@@ -20,7 +20,6 @@ import com.stockflow.product.api.UpdateProductCommand;
 import com.stockflow.product.internal.domain.VariantStatus;
 import com.stockflow.product.internal.service.ProductMediaService;
 import com.stockflow.product.internal.service.ProductTaxonomyService;
-import com.stockflow.product.internal.service.ProductTaxonomyService.CategoryDetails;
 import com.stockflow.product.internal.service.ProductVariantService;
 import com.stockflow.product.internal.service.ProductVariantService.NewVariant;
 import com.stockflow.inventory.api.InventoryService;
@@ -92,26 +91,19 @@ class ProductPimIntegrationTest {
                 DataScope.ALL, Set.of())));
     }
 
-    ProductSummary create(UUID brand, UUID category) {
+    ProductSummary create(UUID brand) {
         return products.create(new CreateProductCommand("CUP-" + suffix, "Ly giấy 12oz", brand,
-                category, "Ly in logo", null, TaxClass.STANDARD, List.of()));
+                "Ly in logo", null, TaxClass.STANDARD, List.of()));
     }
 
     @Test
     @DisplayName("create writes product.products, the default variant and its inventory item; nothing legacy")
     void createWritesThePimTables() {
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null);
-        var root = taxonomy.createCategory("CAT-" + suffix, null, new CategoryDetails("Ly", 0, null, null, null, true));
-        var child = taxonomy.createCategory("CAT-" + suffix + "-P", root.id(),
-                new CategoryDetails("Ly giấy", 1, null, null, null, true));
-        assertThat(child.path()).isEqualTo("/CAT-" + suffix + "/CAT-" + suffix + "-P");
-        assertThat(child.depth()).isEqualTo(1);
-
-        ProductSummary created = create(brand.id(), child.id());
+        ProductSummary created = create(brand.id());
 
         assertThat(created.code()).isEqualTo("CUP-" + suffix);
         assertThat(created.brandName()).isEqualTo("Brand " + suffix);
-        assertThat(created.categoryId()).isEqualTo(child.id());
         assertThat(created.kind()).isEqualTo(ProductKind.CUSTOMIZABLE);
         assertThat(created.status()).isEqualTo(ProductStatus.DRAFT);
         assertThat(created.createdAt()).isNotNull();
@@ -128,20 +120,17 @@ class ProductPimIntegrationTest {
         assertThat(products.containsSku(created.productId(), "CUP-" + suffix)).isTrue();
         assertThat(products.nameForSku("cup-" + suffix)).contains("Ly giấy 12oz");
 
-        assertThat(products.list(new ListProductsQuery(0, 20, "CUP-" + suffix, null, child.id(), brand.id(), null))
+        assertThat(products.list(new ListProductsQuery(0, 20, "CUP-" + suffix, null, brand.id(), null))
                 .items()).extracting(ProductSummary::productId).containsExactly(created.productId());
 
-        assertThatThrownBy(() -> create(null, null)).isInstanceOfSatisfying(BusinessException.class,
+        assertThatThrownBy(() -> create(null)).isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.PRODUCT_CODE_ALREADY_EXISTS));
-        assertThatThrownBy(() -> create(UUID.randomUUID(), null)).isInstanceOfSatisfying(BusinessException.class,
+        assertThatThrownBy(() -> create(UUID.randomUUID())).isInstanceOfSatisfying(BusinessException.class,
                 e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.BRAND_NOT_FOUND));
 
         var updated = products.update(new UpdateProductCommand(created.productId(), created.version(), "Ly giấy 16oz",
-                null, root.id(), null, null, TaxClass.REDUCED));
-        assertThat(updated.categoryId()).isEqualTo(root.id());
+                null, null, null, TaxClass.REDUCED));
         assertThat(updated.brandId()).isNull();
-        assertThat(jdbc.queryForObject("select count(*) from product.product_categories where product_id = ?",
-                Long.class, created.productId())).isOne();
     }
 
     @Test
@@ -171,9 +160,8 @@ class ProductPimIntegrationTest {
     @DisplayName("publishing the product publishes no DRAFT variant; a variant is published on its own, with an image of"
             + " its own, and its SKU is fixed from then on (01 §5, chốt lại 2026-12-04, vòng đời mới)")
     void variantsArePublishedOneByOne() {
-        var category = taxonomy.createCategory("CAT-" + suffix, null, new CategoryDetails("Ly", 0, null, null, null, true));
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null);
-        var created = create(brand.id(), category.id());
+        var created = create(brand.id());
         var extra = variants.add(created.productId(), new NewVariant("cup-" + suffix + "-16", "16oz", null, null));
         assertThat(extra.sku()).isEqualTo("CUP-" + suffix + "-16");
         assertThat(extra.position()).isEqualTo(1);
@@ -209,9 +197,8 @@ class ProductPimIntegrationTest {
     @Test
     @DisplayName("an uploaded image reaches the storefront once published, by its own uploader too (ADR-0012)")
     void imagesArePublishedByHand() throws Exception {
-        var category = taxonomy.createCategory("CAT-" + suffix, null, new CategoryDetails("Ly", 0, null, null, null, true));
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null);
-        var created = create(brand.id(), category.id());
+        var created = create(brand.id());
         UUID productId = created.productId();
         UUID variantId = variants.list(productId, 0, 1).items().getFirst().id();
 

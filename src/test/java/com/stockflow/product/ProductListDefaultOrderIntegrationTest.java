@@ -50,10 +50,10 @@ class ProductListDefaultOrderIntegrationTest {
     @DisplayName("no sort: changed last first, ties by id; name asked for: by name")
     void productList() {
         SqlLog.assertUpdatedFirst("product.products", () -> asAdmin(() -> products.list(new ListProductsQuery(0, 20,
-                null, null, null, null, null))));
-        SqlLog.assertOrder("product.products", () -> asAdmin(() -> products.list(new ListProductsQuery(0, 20, null, null,
+                null, null, null, null))));
+        SqlLog.assertOrder("product.products", () -> asAdmin(() -> products.list(new ListProductsQuery(0, 20, null,
                 null, null, "name,asc"))), SqlLog.ascendingBy("name"));
-        SqlLog.assertOrder("product.products", () -> asAdmin(() -> products.list(new ListProductsQuery(0, 20, null, null,
+        SqlLog.assertOrder("product.products", () -> asAdmin(() -> products.list(new ListProductsQuery(0, 20, null,
                 null, null, "lastModifiedAt,desc"))), SqlLog.UPDATED_DESC);
     }
 
@@ -72,7 +72,7 @@ class ProductListDefaultOrderIntegrationTest {
             for (int page = 0; ; page++) {
                 final int number = page;
                 var items = WithCurrentUser.call(TestUsers.admin(), DataScope.ALL, () -> products.list(
-                        new ListProductsQuery(number, 200, null, null, null, null, sort))).items();
+                        new ListProductsQuery(number, 200, null, null, null, sort))).items();
                 if (items.isEmpty()) {
                     return found;
                 }

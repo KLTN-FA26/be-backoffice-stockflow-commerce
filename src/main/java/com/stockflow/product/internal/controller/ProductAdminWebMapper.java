@@ -2,7 +2,6 @@ package com.stockflow.product.internal.controller;
 
 import com.stockflow.common.storage.DownloadLink;
 import com.stockflow.product.internal.controller.dto.BrandResponse;
-import com.stockflow.product.internal.controller.dto.CategoryResponse;
 import com.stockflow.product.internal.controller.dto.GeneratedVariantsResponse;
 import com.stockflow.product.internal.controller.dto.ImageDownloadResponse;
 import com.stockflow.product.internal.controller.dto.MediaResponse;
@@ -18,8 +17,8 @@ import org.springframework.stereotype.Component;
 
 
 /**
- * Hand-written DTO mapping for the product module's secondary resources: variants, media, brands,
- * categories. Each is a one-to-one copy of a service view that MapStruct would not
+ * Hand-written DTO mapping for the product module's secondary resources: variants, media, brands.
+ * Each is a one-to-one copy of a service view that MapStruct would not
  * make shorter, and the media one has to unwrap the stored file.
  */
 @Component
@@ -69,11 +68,6 @@ class ProductAdminWebMapper {
 
     BrandResponse toResponse(ProductTaxonomyService.BrandView b) {
         return new BrandResponse(b.id(), b.code(), b.name(), b.slug(), b.logoUrl(), b.active(), b.version());
-    }
-
-    CategoryResponse toResponse(ProductTaxonomyService.CategoryView c) {
-        return new CategoryResponse(c.id(), c.parentId(), c.code(), c.name(), c.slug(), c.path(), c.depth(),
-                c.sortOrder(), c.imageUrl(), c.seoTitle(), c.seoDescription(), c.active(), c.version());
     }
 
     ImageDownloadResponse toResponse(DownloadLink link) {

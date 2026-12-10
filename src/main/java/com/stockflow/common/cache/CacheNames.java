@@ -38,9 +38,6 @@ public final class CacheNames {
     /** Product master data: name, attributes, dimensions. Changes when someone edits a product. */
     public static final String PRODUCTS = "products";
 
-    /** Storefront category tree. Rebuilt rarely, read on every page. */
-    public static final String CATEGORIES = "categories";
-
     /** The permission matrix, derived from annotations at startup. Effectively immutable. */
     public static final String PERMISSION_CATALOG = "permissionCatalog";
 
@@ -71,7 +68,6 @@ public final class CacheNames {
     public static Map<String, Duration> ttls() {
         Map<String, Duration> ttls = new LinkedHashMap<>();
         ttls.put(PRODUCTS, Duration.ofMinutes(30));
-        ttls.put(CATEGORIES, Duration.ofHours(6));
         ttls.put(PERMISSION_CATALOG, Duration.ofHours(12));
         // Short enough that revoking someone's access takes effect within a coffee break, long
         // enough that the identity module is not queried on every single request.

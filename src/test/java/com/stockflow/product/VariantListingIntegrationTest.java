@@ -9,7 +9,6 @@ import com.stockflow.product.api.ProductSummary;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.domain.VariantStatus;
 import com.stockflow.product.internal.service.ProductTaxonomyService;
-import com.stockflow.product.internal.service.ProductTaxonomyService.CategoryDetails;
 import com.stockflow.product.internal.service.ProductVariantService;
 import com.stockflow.product.internal.service.ProductVariantService.NewVariant;
 import com.stockflow.product.internal.service.VariantListingService;
@@ -56,8 +55,6 @@ class VariantListingIntegrationTest {
 
     String suffix;
     UUID brand;
-    UUID cups;
-    UUID boxes;
     ProductSummary paperCup;
     ProductSummary box;
 
@@ -68,12 +65,10 @@ class VariantListingIntegrationTest {
                 DataScope.ALL, Set.of())));
         suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
         brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null).id();
-        cups = taxonomy.createCategory("CUP-" + suffix, null, new CategoryDetails("Ly", 0, null, null, null, true)).id();
-        boxes = taxonomy.createCategory("BOX-" + suffix, null, new CategoryDetails("Hộp", 0, null, null, null, true)).id();
-        paperCup = products.create(new CreateProductCommand("LG-" + suffix, "Ly giấy " + suffix, brand, cups,
+        paperCup = products.create(new CreateProductCommand("LG-" + suffix, "Ly giấy " + suffix, brand,
                 "Ly in logo", null, TaxClass.STANDARD, List.of()));
         variants.add(paperCup.productId(), new NewVariant("LG-" + suffix + "-16", "Ly giấy 16oz", null, null));
-        box = products.create(new CreateProductCommand("HG-" + suffix, "Hộp giấy " + suffix, brand, boxes,
+        box = products.create(new CreateProductCommand("HG-" + suffix, "Hộp giấy " + suffix, brand,
                 "Hộp in logo", null, TaxClass.STANDARD, List.of()));
     }
 
@@ -82,11 +77,11 @@ class VariantListingIntegrationTest {
     }
 
     private VariantSearch ofBrand() {
-        return new VariantSearch(null, null, null, null, null, brand, null);
+        return new VariantSearch(null, null, null, null, brand, null);
     }
 
     @Test
-    @DisplayName("lists the variants of every product, each row with its product's code, name, brand and category")
+    @DisplayName("lists the variants of every product, each row with its product's code, name and brand")
     void listsAcrossProducts() {
         var rows = list(ofBrand());
         assertThat(rows).extracting(VariantRow::sku)
@@ -96,41 +91,38 @@ class VariantListingIntegrationTest {
         assertThat(extra.product().code()).isEqualTo("LG-" + suffix);
         assertThat(extra.product().name()).isEqualTo("Ly giấy " + suffix);
         assertThat(extra.product().brandName()).isEqualTo("Brand " + suffix);
-        assertThat(extra.product().categoryName()).isEqualTo("Ly");
         assertThat(extra.status()).isEqualTo(VariantStatus.DRAFT);
     }
 
     @Test
     @DisplayName("q matches the SKU, the variant's name and the product's name or code, ignoring case")
     void searchText() {
-        assertThat(list(new VariantSearch("lg-" + suffix.toLowerCase() + "-16", null, null, null, null, brand, null)))
+        assertThat(list(new VariantSearch("lg-" + suffix.toLowerCase() + "-16", null, null, null, brand, null)))
                 .extracting(VariantRow::sku).containsExactly("LG-" + suffix + "-16");
-        assertThat(list(new VariantSearch("16OZ", null, null, null, null, brand, null)))
+        assertThat(list(new VariantSearch("16OZ", null, null, null, brand, null)))
                 .extracting(VariantRow::sku).containsExactly("LG-" + suffix + "-16");
-        assertThat(list(new VariantSearch("hộp giấy", null, null, null, null, brand, null)))
+        assertThat(list(new VariantSearch("hộp giấy", null, null, null, brand, null)))
                 .extracting(VariantRow::sku).containsExactly("HG-" + suffix);
-        assertThat(list(new VariantSearch("hg-" + suffix, null, null, null, null, brand, null)))
+        assertThat(list(new VariantSearch("hg-" + suffix, null, null, null, brand, null)))
                 .extracting(VariantRow::sku).containsExactly("HG-" + suffix);
     }
 
     @Test
-    @DisplayName("filters by SKU, product, status and category")
+    @DisplayName("filters by SKU, product and status")
     void filters() {
-        assertThat(list(new VariantSearch(null, "-16", null, null, null, brand, null)))
+        assertThat(list(new VariantSearch(null, "-16", null, null, brand, null)))
                 .extracting(VariantRow::sku).containsExactly("LG-" + suffix + "-16");
-        assertThat(list(new VariantSearch(null, null, box.productId(), null, null, null, null)))
+        assertThat(list(new VariantSearch(null, null, box.productId(), null, null, null)))
                 .extracting(VariantRow::sku).containsExactly("HG-" + suffix);
-        assertThat(list(new VariantSearch(null, null, null, null, cups, brand, null)))
-                .extracting(VariantRow::sku).containsExactly("LG-" + suffix, "LG-" + suffix + "-16");
 
         // The box published and its variant with it (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới); the
         // variant is published directly, its image beside the point here.
         publication.publish(box.productId());
         tx.executeWithoutResult(s -> jdbc.update("update product.variants set status = 'PUBLISHED', "
                 + "published_at = now(), published_by = 'qa' where product_id = ?", box.productId()));
-        assertThat(list(new VariantSearch(null, null, null, List.of(VariantStatus.PUBLISHED), null, brand, null)))
+        assertThat(list(new VariantSearch(null, null, null, List.of(VariantStatus.PUBLISHED), brand, null)))
                 .extracting(VariantRow::sku).containsExactly("HG-" + suffix);
-        assertThat(list(new VariantSearch(null, null, null, List.of(), null, brand, null))).isEmpty();
+        assertThat(list(new VariantSearch(null, null, null, List.of(), brand, null))).isEmpty();
     }
 
     @Test

@@ -93,7 +93,7 @@ class AttributeRepositoryAdapter implements AttributeRepository {
     }
 
     /**
-     * Cascades to the value rows. A reference from a product or category is a foreign-key violation
+     * Cascades to the value rows. A reference from a product is a foreign-key violation
      * (RESTRICT); the service checks {@link #isInUse} first, this is the net for a reference added in
      * between.
      */

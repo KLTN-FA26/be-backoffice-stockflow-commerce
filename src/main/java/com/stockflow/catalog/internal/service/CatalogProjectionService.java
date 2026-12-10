@@ -51,11 +51,11 @@ public class CatalogProjectionService {
     /**
      * The entries a published product shows: one per marked variant, or none while a card cannot be whole. Publishing
      * and marking come in either order (kltn-docs 13 chốt lại 2026-12-04, Q13), so a product with nothing marked, or
-     * whose category or every variant image went away after publishing, is hidden and settled, not refused: a refusal
+     * whose every variant image went away after publishing, is hidden and settled, not refused: a refusal
      * would roll the hiding back and leave the last card listed.
      */
     private java.util.List<Entry> shown(com.stockflow.product.api.PublicationProduct product) {
-        if (product.skus().isEmpty() || product.categoryId() == null
+        if (product.skus().isEmpty()
                 || products.publishedImages(product.productId()).isEmpty())
             return java.util.List.of();
         return entries(product);

@@ -179,7 +179,7 @@ class ProductPublicationAdapter implements ProductPublication {
                                         .toList(), d.text(), d.number(), d.bool()))
                                 .toList()))
                 .toList();
-        return new StorefrontProduct(id, facts.descriptionHtml(), facts.brand(), facts.category(), sold);
+        return new StorefrontProduct(id, facts.descriptionHtml(), facts.brand(), sold);
     }
 
     /** A declared attribute the variant has no value for is not shown. */

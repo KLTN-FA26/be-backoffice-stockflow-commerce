@@ -24,7 +24,7 @@ import java.util.regex.Pattern;
  * so the caller gets a reason instead of a constraint violation. The attribute code has no hyphen
  * because it is used as a key in expressions; a value code may have one ({@code 12OZ-HOT}).</p>
  *
- * <p>Whether an attribute or value is in use by a product or category is not known here; the
+ * <p>Whether an attribute or value is in use by a product is not known here; the
  * service asks {@link AttributeRepository} before a delete.</p>
  */
 public final class Attribute extends AggregateRoot {

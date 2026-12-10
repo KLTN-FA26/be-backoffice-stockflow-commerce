@@ -78,7 +78,6 @@ class RoleScreensPermissionsIntegrationTest {
         return "{\"code\":\"RS" + UUID.randomUUID().toString().substring(0, 8) + "\",\"name\":\"Role screens\"}";
     }
 
-    private static final String CATEGORY_UPDATE = "{\"name\":\"Role screens\",\"active\":true}";
     private static final String ON_SIGNING = "{\"installments\":[{\"name\":\"Ký\",\"percent\":100,"
             + "\"milestone\":\"ON_SIGNING\",\"dueDays\":0}]}";
     private static final String TRIAL = "{\"lines\":[{\"lengthMm\":400,\"widthMm\":300,\"heightMm\":300,"
@@ -93,21 +92,15 @@ class RoleScreensPermissionsIntegrationTest {
         return "{\"sources\":[{\"type\":\"ORDER\",\"id\":\"" + UUID.randomUUID() + "\"}]}";
     }
 
-    // ---- P-1, P-2: brands, categories and the storefront listing -----------------------------------------------------
+    // ---- P-1, P-2: brands and the storefront listing ----------------------------------------------------------------
 
     @Test
-    @DisplayName("P-1/P-2: Sales keep product-products:CREATE/UPDATE but no longer write brands, categories or the "
+    @DisplayName("P-1/P-2: Sales keep product-products:CREATE/UPDATE but no longer write brands or the "
             + "storefront slug and SEO (403 on every taxonomy write and on a variant's PUT /ecommerce)")
     void salesNoLongerWriteTheTaxonomyOrTheListing() throws Exception {
         UUID someId = UUID.randomUUID();
         as("SALES_STAFF", json(post("/api/v1/brands"), brand())).andExpect(status().isForbidden());
         as("SALES_STAFF", json(put("/api/v1/brands/" + someId), "{\"name\":\"x\",\"active\":true}"))
-                .andExpect(status().isForbidden());
-        as("SALES_STAFF", json(post("/api/v1/categories"), "{\"code\":\"RS-CAT\",\"name\":\"x\"}"))
-                .andExpect(status().isForbidden());
-        as("SALES_STAFF", json(put("/api/v1/categories/" + someId), CATEGORY_UPDATE))
-                .andExpect(status().isForbidden());
-        as("SALES_STAFF", json(put("/api/v1/categories/" + someId + "/parent"), "{}"))
                 .andExpect(status().isForbidden());
         as("SALES_STAFF", json(put(variantPage()), "{\"version\":0,\"slug\":\"rs-sales\"}"))
                 .andExpect(status().isForbidden());

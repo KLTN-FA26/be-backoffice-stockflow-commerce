@@ -63,8 +63,7 @@ public interface ProductService {
      * current one.
      *
      * @throws com.stockflow.common.error.BusinessException {@code PRODUCT_NOT_FOUND}, {@code OPTIMISTIC_LOCK},
-     *         {@code INVALID_PRODUCT_STATUS_TRANSITION} (not a draft), {@code BRAND_NOT_FOUND},
-     *         {@code CATEGORY_NOT_FOUND}
+     *         {@code INVALID_PRODUCT_STATUS_TRANSITION} (not a draft), {@code BRAND_NOT_FOUND}
      */
     ProductSummary update(UpdateProductCommand command);
 

@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * The product's own image (one per product, ADR-0012): what the storefront's lists and category pages show for the
+ * The product's own image (one per product, ADR-0012): what the storefront's lists show for the
  * product. The original is private and its key is never sent; each rendition carries a short-lived link showing it on
  * a read ({@code url} is null on the answer to a write).
  */

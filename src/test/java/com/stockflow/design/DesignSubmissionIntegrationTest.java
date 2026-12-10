@@ -89,7 +89,7 @@ class DesignSubmissionIntegrationTest {
         staff = tx.execute(s -> ReferenceRows.user(entityManager));
         as(staff);
         String code = "SUB-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        UUID productId = products.create(new CreateProductCommand(code, "Ly giấy 12oz", null, null,
+        UUID productId = products.create(new CreateProductCommand(code, "Ly giấy 12oz", null,
                 "Ly", null, TaxClass.STANDARD, List.of())).productId();
         tx.executeWithoutResult(s -> {
             jdbc.update("UPDATE product.products SET status = 'PUBLISHED', published_at = NOW() WHERE id = ?", productId);

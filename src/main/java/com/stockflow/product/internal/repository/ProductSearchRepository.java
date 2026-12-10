@@ -19,8 +19,8 @@ import java.util.UUID;
  * lives here instead, next to the port rather than on it — implemented by the same adapter class,
  * reachable only by this module's own service.</p>
  *
- * <p>The summary carries the brand name and the primary category, which are not the aggregate's;
- * both come from scalar subqueries on the entity, so a page of products is one query.</p>
+ * <p>The summary carries the brand name, which is not the aggregate's; it comes from a scalar subquery on the
+ * entity, so a page of products is one query.</p>
  */
 public interface ProductSearchRepository {
 
@@ -30,10 +30,10 @@ public interface ProductSearchRepository {
     Optional<ProductSummary> summary(UUID productId);
 
     /**
-     * Every product of this brand whose primary category is this one, except the discontinued: the
-     * candidates a possible duplicate is looked for among (SCRUM-88). Both ids are required.
+     * Every product of this brand, except the discontinued: the candidates a possible duplicate is looked for among
+     * (SCRUM-88; kltn-docs 01 §4.3, chốt lại 2026-12-10: no category any more). The id is required.
      */
-    List<ProductSummary> sameBrandAndCategory(UUID brandId, UUID categoryId);
+    List<ProductSummary> sameBrand(UUID brandId);
 
     /** The products named, in one query; an unknown id is left out. For a list of variants across products. */
     List<ProductSummary> summaries(Collection<UUID> productIds);

@@ -22,9 +22,6 @@ public record ProductResponse(
         UUID brandId,
         String brandName,
 
-        @Schema(description = "The primary category")
-        UUID categoryId,
-
         String shortDescription,
         String description,
         TaxClass taxClass,
@@ -55,14 +52,10 @@ public record ProductResponse(
         @Schema(description = "Why it was unpublished; set while UNPUBLISHED")
         String unpublishReason,
 
-        @Schema(description = "Products of the same brand and primary category whose name normalises to the same "
+        @Schema(description = "Products of the same brand whose name normalises to the same "
                 + "key: a warning, never a refusal. Filled only by create (POST), update (PUT) and detail (GET one); "
                 + "null on every other response, lists and the publish and unpublish answers included, "
                 + "and and when the lookup itself failed. Ask GET /api/v1/products/duplicates to check again.")
-        List<ProductMatchResponse> possibleDuplicates,
-
-        @Schema(description = "The primary category's name, read with the row so a screen needs no category list; "
-                + "null when the product has no primary category")
-        String categoryName
+        List<ProductMatchResponse> possibleDuplicates
 ) {
 }

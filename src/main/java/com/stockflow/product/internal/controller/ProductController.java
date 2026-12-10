@@ -96,8 +96,7 @@ class ProductController {
     private ProductResponse detail(ProductSummary product) {
         List<ProductSummary> possible;
         try {
-            possible = duplicates.possibleDuplicates(product.name(), product.brandId(), product.categoryId(),
-                    product.productId());
+            possible = duplicates.possibleDuplicates(product.name(), product.brandId(), product.productId());
         } catch (DataAccessException | TransactionException lookupFailed) {
             log.warn("Possible duplicates of product {} could not be read; answering without them",
                     product.productId(), lookupFailed);
@@ -114,11 +113,10 @@ class ProductController {
             @RequestParam(required = false) Integer size,
             @RequestParam(name = "q", required = false) String search,
             @RequestParam(required = false) List<ProductStatus> status,
-            @RequestParam(required = false) UUID categoryId,
             @RequestParam(required = false) UUID brandId,
             @RequestParam(required = false) String sort) {
         var query = new ListProductsQuery(
-                page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, search, status, categoryId, brandId, sort);
+                page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, search, status, brandId, sort);
         return ApiResponse.ok(responses.toResponses(productService.list(query)));
     }
 
@@ -143,18 +141,17 @@ class ProductController {
 
     /**
      * The products a name would duplicate, before anything is saved: the form asks while the name is typed.
-     * Without a brand or a category the answer is empty, as it is on create.
+     * Without a brand the answer is empty, as it is on create.
      */
     @GetMapping("/duplicates")
-    @Operation(summary = "Products of the same brand and primary category whose name has the same key as this one "
+    @Operation(summary = "Products of the same brand whose name has the same key as this one "
             + "(case, diacritics, spaces and punctuation ignored); a warning, never a refusal")
     @RequiresPermission(resource = ProductResources.PRODUCTS, action = Action.READ)
     public ApiResponse<List<ProductMatchResponse>> duplicates(
             @RequestParam String name,
             @RequestParam(required = false) UUID brandId,
-            @RequestParam(required = false) UUID categoryId,
             @RequestParam(required = false) UUID excludeProductId) {
-        return ApiResponse.ok(duplicates.possibleDuplicates(name, brandId, categoryId, excludeProductId).stream()
+        return ApiResponse.ok(duplicates.possibleDuplicates(name, brandId, excludeProductId).stream()
                 .map(mapper::toMatch).toList());
     }
 

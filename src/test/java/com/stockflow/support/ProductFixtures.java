@@ -6,7 +6,6 @@ import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.ProductSummary;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductTaxonomyService;
-import com.stockflow.product.internal.service.ProductTaxonomyService.CategoryDetails;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -14,7 +13,7 @@ import java.util.UUID;
 
 /**
  * Products as the product module itself makes them, for tests of what happens around a product's life
- * (SCRUM-461): created with a brand and a category, then published - the product, then its default variant, which
+ * (SCRUM-461): created with a brand, then published - the product, then its default variant, which
  * needs a published image of its own (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới). A catalogue variant has no
  * inventory item (V20270105000100).
  */
@@ -23,21 +22,19 @@ public final class ProductFixtures {
     private ProductFixtures() {
     }
 
-    /** A new brand and a root category, for a product that can be published. */
-    public record Taxonomy(UUID brandId, UUID categoryId) {
+    /** A new brand, for a product that can be published. */
+    public record Taxonomy(UUID brandId) {
     }
 
     public static Taxonomy taxonomy(ProductTaxonomyService taxonomy, String suffix) {
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null);
-        var category = taxonomy.createCategory("CAT-" + suffix, null,
-                new CategoryDetails("Category " + suffix, 0, null, null, null, true));
-        return new Taxonomy(brand.id(), category.id());
+        return new Taxonomy(brand.id());
     }
 
     /** A DRAFT product with the given taxonomy; its code, and its default variant's SKU, is {@code FX-<suffix>}. */
     public static ProductSummary draft(ProductService products, Taxonomy taxonomy, String suffix) {
         return products.create(new CreateProductCommand("FX-" + suffix, "Fixture " + suffix,
-                taxonomy.brandId(), taxonomy.categoryId(), null, null, TaxClass.STANDARD, null));
+                taxonomy.brandId(), null, null, TaxClass.STANDARD, null));
     }
 
     /**

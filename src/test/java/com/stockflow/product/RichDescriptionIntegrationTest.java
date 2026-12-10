@@ -18,7 +18,6 @@ import com.stockflow.product.internal.service.ProductAttributeService;
 import com.stockflow.product.internal.domain.DescriptiveSpec;
 import com.stockflow.product.internal.domain.DescriptiveValueSpec;
 import com.stockflow.product.internal.service.ProductTaxonomyService;
-import com.stockflow.product.internal.service.ProductTaxonomyService.CategoryDetails;
 import com.stockflow.product.internal.service.ProductVariantService;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
@@ -51,7 +50,7 @@ import static org.mockito.Mockito.when;
 /**
  * Rich-text descriptions and the storefront page's facts (V20270106000300, ADR-0013): the editor's HTML is cleaned
  * before it is stored, a variant has its own, an image for a description is public at once, and the page shows the
- * brand, the category, the descriptive attributes and each variant with its options.
+ * brand, the descriptive attributes and each variant with its options.
  */
 @IntegrationTest
 @Import(PostgresContainer.class)
@@ -94,7 +93,7 @@ class RichDescriptionIntegrationTest {
     @Test
     @DisplayName("the product's HTML is cleaned before it is stored, and the catalog reads only its text")
     void productDescriptionIsCleaned() {
-        var created = products.create(new CreateProductCommand("RT-" + suffix, "Ly giấy", null, null, null,
+        var created = products.create(new CreateProductCommand("RT-" + suffix, "Ly giấy", null, null,
                 "<h2>Ly giấy</h2><p onclick=\"x()\">In <strong>logo</strong></p><script>x()</script>",
                 TaxClass.STANDARD, List.of()));
 
@@ -106,13 +105,11 @@ class RichDescriptionIntegrationTest {
     }
 
     @Test
-    @DisplayName("the storefront page shows the HTML, brand, category and each variant with its own text and attributes")
+    @DisplayName("the storefront page shows the HTML, brand and each variant with its own text and attributes")
     void storefrontPage() throws Exception {
-        var category = taxonomy.createCategory("CAT-" + suffix, null,
-                new CategoryDetails("Ly giấy", 0, null, null, null, true));
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null);
         UUID productId = products.create(new CreateProductCommand("RT-" + suffix, "Ly giấy 12oz", brand.id(),
-                category.id(), null, "<p>Ly giấy <em>12oz</em></p>", TaxClass.STANDARD, List.of())).productId();
+                null, "<p>Ly giấy <em>12oz</em></p>", TaxClass.STANDARD, List.of())).productId();
         attributes.replaceDescriptives(productId, List.of(new DescriptiveSpec(MATERIAL, 0)));
         UUID variantId = variants.list(productId, 0, 1).items().getFirst().id();
         attributes.replaceVariantValues(productId, variantId,
@@ -139,8 +136,6 @@ class RichDescriptionIntegrationTest {
         StorefrontProduct page = publication.storefront(productId);
         assertThat(page.descriptionHtml()).isEqualTo("<p>Ly giấy <em>12oz</em></p>");
         assertThat(page.brand().name()).isEqualTo("Brand " + suffix);
-        assertThat(page.category().id()).isEqualTo(category.id());
-        assertThat(page.category().name()).isEqualTo("Ly giấy");
         assertThat(page.variants()).singleElement().satisfies(v -> {
             assertThat(v.variantId()).isEqualTo(variantId);
             // The variant's own values (kltn-docs 13 chốt lại 2026-12-04).
@@ -167,10 +162,8 @@ class RichDescriptionIntegrationTest {
     @Test
     @DisplayName("a discontinued product takes no description image and no variant description")
     void discontinuedProductTakesNoChange() throws Exception {
-        var category = taxonomy.createCategory("CAT-" + suffix, null,
-                new CategoryDetails("Ly", 0, null, null, null, true));
         var brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null);
-        UUID productId = products.create(new CreateProductCommand("RT-" + suffix, "Ly", brand.id(), category.id(),
+        UUID productId = products.create(new CreateProductCommand("RT-" + suffix, "Ly", brand.id(),
                 null, null, TaxClass.STANDARD, List.of())).productId();
         UUID variantId = variants.list(productId, 0, 1).items().getFirst().id();
         products.discontinue(productId, "End of line", products.findById(productId).orElseThrow().version());

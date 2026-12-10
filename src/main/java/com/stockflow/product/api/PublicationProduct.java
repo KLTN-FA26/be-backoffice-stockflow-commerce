@@ -6,7 +6,7 @@ import java.util.UUID;
  * the product's description, tags gone (ADR-0013): the catalog indexes it for search. The HTML a product page shows is
  * {@link ProductPublication#storefront}'s.
  */
-public record PublicationProduct(UUID productId, String name, String description, UUID categoryId,
+public record PublicationProduct(UUID productId, String name, String description,
         ProductStatus status, List<PublicationSku> skus, ProductKind kind) {
     /**
      * One PUBLISHED variant (kltn-docs 13 BR-19; 01 §5, chốt lại 2026-12-04): its id, SKU code and name, and its own page -

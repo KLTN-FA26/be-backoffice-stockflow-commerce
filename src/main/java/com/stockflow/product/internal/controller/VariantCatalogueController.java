@@ -54,12 +54,10 @@ class VariantCatalogueController {
             @RequestParam(required = false) String sku,
             @RequestParam(required = false) UUID productId,
             @RequestParam(required = false) List<VariantStatus> status,
-            @RequestParam(required = false) UUID categoryId,
             @RequestParam(required = false) UUID brandId,
             @RequestParam(required = false) ProductKind kind,
             @RequestParam(required = false) String sort) {
-        var criteria = new VariantListingService.VariantSearch(search, sku, productId, status, categoryId, brandId,
-                kind);
+        var criteria = new VariantListingService.VariantSearch(search, sku, productId, status, brandId, kind);
         var found = listing.list(criteria, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort);
         return ApiResponse.ok(found.map(VariantCatalogueController::response));
     }
@@ -81,7 +79,6 @@ class VariantCatalogueController {
                 p == null ? null : p.name(),
                 p == null ? null : p.status().name(),
                 p == null || p.kind() == null ? null : p.kind().name(),
-                p == null ? null : p.brandName(),
-                p == null ? null : p.categoryName());
+                p == null ? null : p.brandName());
     }
 }

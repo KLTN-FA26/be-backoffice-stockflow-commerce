@@ -412,7 +412,7 @@ class StorefrontWithoutPricesIntegrationTest {
     }
 
     /**
-     * An APPROVED, CUSTOMIZABLE product named after {@code marker}, in a demo category, whose variant has an image
+     * An APPROVED, CUSTOMIZABLE product named after {@code marker}, whose variant has an image
      * approved by someone other than its uploader: everything publication asks for (kltn-docs 01 §4.5) - and no price.
      */
     private ReferenceRows.ProductRow approvedWithGallery(String marker) {
@@ -421,9 +421,6 @@ class StorefrontWithoutPricesIntegrationTest {
             jdbc.update("""
                     UPDATE product.products SET name = ?, description = 'Ly giay in theo thiet ke cua khach',
                            kind = 'CUSTOMIZABLE' WHERE id = ?""", "Ly giay " + marker, product.productId());
-            jdbc.update("INSERT INTO product.product_categories(id, product_id, category_id, is_primary)"
-                    + " VALUES (?, ?, md5('demo:wf02:category:LY_GIAY')::uuid, TRUE)", Identifiers.newId(),
-                    product.productId());
             jdbc.update("""
                     INSERT INTO product.media(id, variant_id, url, is_published, published_at, published_by, created_by)
                     VALUES (?, ?, 'https://example.test/ly-giay.jpg', TRUE, NOW(), md5('demo:user:approver')::uuid,

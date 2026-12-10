@@ -26,27 +26,26 @@ import static org.mockito.Mockito.when;
 class ProductDuplicateServiceTest {
 
     private static final UUID BRAND = UUID.randomUUID();
-    private static final UUID CATEGORY = UUID.randomUUID();
     private static final Instant NOW = Instant.parse("2026-10-28T03:00:00Z");
 
     private final ProductSearchRepository search = mock(ProductSearchRepository.class);
     private final ProductDuplicateService service = new ProductDuplicateService(search);
 
     private static ProductSummary product(String code, String name) {
-        return new ProductSummary(UUID.randomUUID(), code, name, BRAND, "Brand", CATEGORY,
+        return new ProductSummary(UUID.randomUUID(), code, name, BRAND, "Brand",
                 null, null, TaxClass.STANDARD, ProductKind.CUSTOMIZABLE, ProductStatus.DRAFT, NOW, "u", NOW, "u",
-                null, null, 0L, null, null, null, "Category");
+                null, null, 0L, null, null, null);
     }
 
     @Test
-    @DisplayName("of the same brand and category, only the products whose name has the same key are reported, by code")
+    @DisplayName("of the same brand, only the products whose name has the same key are reported, by code")
     void matchesSameKeyOnly() {
         ProductSummary second = product("CUP-B", "LY GIẤY 12 OZ");
         ProductSummary first = product("CUP-A", "Ly giay 12oz");
         ProductSummary bigger = product("CUP-C", "Ly giấy 16oz");
-        when(search.sameBrandAndCategory(BRAND, CATEGORY)).thenReturn(List.of(second, bigger, first));
+        when(search.sameBrand(BRAND)).thenReturn(List.of(second, bigger, first));
 
-        assertThat(service.possibleDuplicates("Ly giấy 12oz", BRAND, CATEGORY, null))
+        assertThat(service.possibleDuplicates("Ly giấy 12oz", BRAND, null))
                 .extracting(ProductSummary::code).containsExactly("CUP-A", "CUP-B");
     }
 
@@ -54,24 +53,23 @@ class ProductDuplicateServiceTest {
     @DisplayName("the product being edited is never its own duplicate")
     void excludesTheProductItself() {
         ProductSummary self = product("CUP-A", "Ly giấy 12oz");
-        when(search.sameBrandAndCategory(BRAND, CATEGORY)).thenReturn(List.of(self));
+        when(search.sameBrand(BRAND)).thenReturn(List.of(self));
 
-        assertThat(service.possibleDuplicates("Ly giấy 12oz", BRAND, CATEGORY, self.productId())).isEmpty();
+        assertThat(service.possibleDuplicates("Ly giấy 12oz", BRAND, self.productId())).isEmpty();
     }
 
     @Test
-    @DisplayName("without a brand or a category there is nothing to compare with yet, and nothing is loaded")
-    void noBrandOrCategoryNoCandidates() {
-        assertThat(service.possibleDuplicates("Ly giấy 12oz", null, CATEGORY, null)).isEmpty();
-        assertThat(service.possibleDuplicates("Ly giấy 12oz", BRAND, null, null)).isEmpty();
-        verify(search, never()).sameBrandAndCategory(any(), any());
+    @DisplayName("without a brand there is nothing to compare with yet, and nothing is loaded")
+    void noBrandNoCandidates() {
+        assertThat(service.possibleDuplicates("Ly giấy 12oz", null, null)).isEmpty();
+        verify(search, never()).sameBrand(any());
     }
 
     @Test
     @DisplayName("a name that is only punctuation matches nothing, not every other such name")
     void emptyKeyMatchesNothing() {
-        assertThat(service.possibleDuplicates("!!!", BRAND, CATEGORY, null)).isEmpty();
-        assertThat(service.possibleDuplicates(null, BRAND, CATEGORY, null)).isEmpty();
-        verify(search, never()).sameBrandAndCategory(any(), any());
+        assertThat(service.possibleDuplicates("!!!", BRAND, null)).isEmpty();
+        assertThat(service.possibleDuplicates(null, BRAND, null)).isEmpty();
+        verify(search, never()).sameBrand(any());
     }
 }

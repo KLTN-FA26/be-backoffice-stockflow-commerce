@@ -22,7 +22,7 @@ CREATE FUNCTION pg_temp.holders(code TEXT) RETURNS TEXT[] LANGUAGE sql AS $$
 $$;
 
 \echo '--- new permissions, copied from the code each splits (F3)'
-SELECT pg_temp.expect_true('RS1 brands and categories are written by the Sales Manager (and the admin), not Sales',
+SELECT pg_temp.expect_true('RS1 brands are written by the Sales Manager (and the admin), not Sales',
     pg_temp.holders('product-taxonomy:CREATE') = ARRAY['SALES_MANAGER', 'SYSTEM_ADMIN']
     AND pg_temp.holders('product-taxonomy:UPDATE') = ARRAY['SALES_MANAGER', 'SYSTEM_ADMIN']);
 SELECT pg_temp.expect_true('RS2 the storefront slug and SEO are the Sales Manager''s (and the admin''s)',

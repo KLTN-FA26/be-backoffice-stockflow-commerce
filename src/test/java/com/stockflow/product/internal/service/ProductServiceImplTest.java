@@ -66,8 +66,6 @@ class ProductServiceImplTest {
 
     private static final Instant NOW = Instant.parse("2026-10-14T03:00:00Z");
     private static final UUID BRAND = UUID.randomUUID();
-    private static final UUID CATEGORY = UUID.randomUUID();
-    private static final UUID PEOPLE = UUID.randomUUID();
 
     private final ProductRepository products = mock(ProductRepository.class);
     private final ProductSearchRepository search = mock(ProductSearchRepository.class);
@@ -96,7 +94,7 @@ class ProductServiceImplTest {
     }
 
     private static Product productIn(ProductStatus status, long version) {
-        return new Product(ProductId.newId(), "CUP-12OZ", "Ly giấy", BRAND, CATEGORY, null, null,
+        return new Product(ProductId.newId(), "CUP-12OZ", "Ly giấy", BRAND, null, null,
                 TaxClass.STANDARD, ProductKind.CUSTOMIZABLE, status, version,
                 status == ProductStatus.DRAFT ? null : NOW,
                 status == ProductStatus.DISCONTINUED ? NOW : null, status == ProductStatus.DISCONTINUED ? "old" : null,
@@ -114,9 +112,9 @@ class ProductServiceImplTest {
     }
 
     private static ProductSummary summary(Product product, ProductStatus status) {
-        return new ProductSummary(product.id().value(), product.code(), product.name(), BRAND, "Brand",
-                CATEGORY, null, null, TaxClass.STANDARD, ProductKind.CUSTOMIZABLE, status, NOW, "u", NOW, "u", null, null,
-                product.version() + 1, null, null, null, "Category");
+        return new ProductSummary(product.id().value(), product.code(), product.name(), BRAND, "Brand", null, null,
+                TaxClass.STANDARD, ProductKind.CUSTOMIZABLE, status, NOW, "u", NOW, "u", null, null,
+                product.version() + 1, null, null, null);
     }
 
     private static SkuReference po(int n) {
@@ -424,7 +422,7 @@ class ProductServiceImplTest {
         Product product = locked(ProductStatus.DRAFT, 5, ProductStatus.DRAFT);
 
         BusinessException refused = refusal(catchThrowable(() -> service.update(new UpdateProductCommand(product.id().value(), 4,
-                "Ly mới", BRAND, CATEGORY, null, null, TaxClass.STANDARD))));
+                "Ly mới", BRAND, null, null, TaxClass.STANDARD))));
 
         assertThat(refused.errorCode()).isEqualTo(ErrorCode.OPTIMISTIC_LOCK);
         assertThat(product.name()).isEqualTo("Ly giấy");
@@ -437,57 +435,44 @@ class ProductServiceImplTest {
     void updateRecordsChangedFields() {
         Product product = locked(ProductStatus.DRAFT, 5, ProductStatus.DRAFT);
         when(products.brandStatus(BRAND)).thenReturn(ReferenceStatus.ACTIVE);
-        when(products.categoryStatus(CATEGORY)).thenReturn(ReferenceStatus.ACTIVE);
-
-        service.update(new UpdateProductCommand(product.id().value(), 5, "Ly mới", BRAND, CATEGORY, null,
+        service.update(new UpdateProductCommand(product.id().value(), 5, "Ly mới", BRAND, null,
                 null, TaxClass.STANDARD));
 
         verify(history).record(product.id().value(), ProductChangeType.UPDATED, null, null, null, null, List.of("name"));
 
-        service.update(new UpdateProductCommand(product.id().value(), 5, "Ly mới", BRAND, CATEGORY, null,
+        service.update(new UpdateProductCommand(product.id().value(), 5, "Ly mới", BRAND, null,
                 null, TaxClass.STANDARD));
 
         verify(history, org.mockito.Mockito.times(1)).record(any(), eq(ProductChangeType.UPDATED), any(), any(), any(), any(), anyList());
     }
 
-    // ------------------------------------------------------------------ the brand and category chosen (SCRUM-87)
+    // ------------------------------------------------------------------ the brand chosen (SCRUM-87)
 
-    private static CreateProductCommand create(UUID brand, UUID category) {
-        return new CreateProductCommand("CUP-NEW", "Ly mới", brand, category, null, null,
+    private static CreateProductCommand create(UUID brand) {
+        return new CreateProductCommand("CUP-NEW", "Ly mới", brand, null, null,
                 TaxClass.STANDARD, List.of());
     }
 
     @Test
-    @DisplayName("create: an inactive brand is BRAND_INACTIVE on brandId, an inactive category CATEGORY_INACTIVE on categoryId")
+    @DisplayName("create: an inactive brand is BRAND_INACTIVE on brandId")
     void createRefusesInactiveReferences() {
-        UUID otherCategory = UUID.randomUUID();
         when(products.brandStatus(BRAND)).thenReturn(ReferenceStatus.INACTIVE);
-        when(products.categoryStatus(CATEGORY)).thenReturn(ReferenceStatus.ACTIVE);
-        when(products.brandStatus(PEOPLE)).thenReturn(ReferenceStatus.ACTIVE);
-        when(products.categoryStatus(otherCategory)).thenReturn(ReferenceStatus.INACTIVE);
 
-        BusinessException brand = refusal(catchThrowable(() -> service.create(create(BRAND, CATEGORY))));
-        BusinessException category = refusal(catchThrowable(() -> service.create(create(PEOPLE, otherCategory))));
+        BusinessException brand = refusal(catchThrowable(() -> service.create(create(BRAND))));
 
         assertThat(brand.errorCode()).isEqualTo(ErrorCode.BRAND_INACTIVE);
         assertThat(brand.fieldErrors()).extracting(f -> f.field()).containsExactly("brandId");
-        assertThat(category.errorCode()).isEqualTo(ErrorCode.CATEGORY_INACTIVE);
-        assertThat(category.fieldErrors()).extracting(f -> f.field()).containsExactly("categoryId");
         verify(products, never()).save(any());
         verifyNoInteractions(history);
     }
 
     @Test
-    @DisplayName("create: an unknown brand or category is still 404 BRAND_NOT_FOUND / CATEGORY_NOT_FOUND")
+    @DisplayName("create: an unknown brand is still 404 BRAND_NOT_FOUND")
     void createStillAnswersNotFound() {
         when(products.brandStatus(BRAND)).thenReturn(ReferenceStatus.MISSING);
-        when(products.brandStatus(PEOPLE)).thenReturn(ReferenceStatus.ACTIVE);
-        when(products.categoryStatus(CATEGORY)).thenReturn(ReferenceStatus.MISSING);
 
-        assertThat(refusal(catchThrowable(() -> service.create(create(BRAND, null)))).errorCode())
+        assertThat(refusal(catchThrowable(() -> service.create(create(BRAND)))).errorCode())
                 .isEqualTo(ErrorCode.BRAND_NOT_FOUND);
-        assertThat(refusal(catchThrowable(() -> service.create(create(PEOPLE, CATEGORY)))).errorCode())
-                .isEqualTo(ErrorCode.CATEGORY_NOT_FOUND);
         verify(products, never()).save(any());
     }
 
@@ -496,29 +481,12 @@ class ProductServiceImplTest {
     void keptInactiveBrandIsAccepted() {
         Product product = locked(ProductStatus.DRAFT, 5, ProductStatus.DRAFT);
         when(products.brandStatus(BRAND)).thenReturn(ReferenceStatus.INACTIVE);
-        when(products.categoryStatus(CATEGORY)).thenReturn(ReferenceStatus.INACTIVE);
 
-        service.update(new UpdateProductCommand(product.id().value(), 5, "Ly mới", BRAND, CATEGORY, null,
+        service.update(new UpdateProductCommand(product.id().value(), 5, "Ly mới", BRAND, null,
                 null, TaxClass.STANDARD));
 
         assertThat(product.name()).isEqualTo("Ly mới");
         verify(products).save(product);
-    }
-
-    @Test
-    @DisplayName("update: moving to an inactive category is CATEGORY_INACTIVE, and nothing changes")
-    void changingToInactiveCategoryIsRefused() {
-        Product product = locked(ProductStatus.DRAFT, 5, ProductStatus.DRAFT);
-        UUID retired = UUID.randomUUID();
-        when(products.brandStatus(BRAND)).thenReturn(ReferenceStatus.ACTIVE);
-        when(products.categoryStatus(retired)).thenReturn(ReferenceStatus.INACTIVE);
-
-        BusinessException refused = refusal(catchThrowable(() -> service.update(new UpdateProductCommand(
-                product.id().value(), 5, "Ly mới", BRAND, retired, null, null, TaxClass.STANDARD))));
-
-        assertThat(refused.errorCode()).isEqualTo(ErrorCode.CATEGORY_INACTIVE);
-        assertThat(product.categoryId()).isEqualTo(CATEGORY);
-        verify(products, never()).save(any());
     }
 
     // ------------------------------------------------------------------ purchasability and history

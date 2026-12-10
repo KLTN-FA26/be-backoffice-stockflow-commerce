@@ -68,7 +68,6 @@ class ProductVariantOptionsIntegrationTest {
     @MockitoBean CurrentUserProvider users;
 
     private UUID user;
-    private UUID category;
     private UUID brand;
     private UUID capacity;
     private UUID color;
@@ -83,8 +82,6 @@ class ProductVariantOptionsIntegrationTest {
         when(users.current()).thenReturn(Optional.of(new CurrentUser(user, "test-" + user, Set.of(), Set.of(),
                 DataScope.ALL, Set.of())));
         String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
-        category = taxonomy.createCategory("CAT-" + suffix, null,
-                new ProductTaxonomyService.CategoryDetails("Ly", 0, null, null, null, true)).id();
         // A product needs a brand before it is submitted (BR-PRD-001).
         brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null).id();
 
@@ -110,7 +107,8 @@ class ProductVariantOptionsIntegrationTest {
 
     private UUID product(String code) {
         newCode = code;
-        return products.create(new CreateProductCommand(code, "Ly giay", brand, category, null, null, TaxClass.STANDARD, List.of())).productId();
+        return products.create(new CreateProductCommand(code, "Ly giay", brand, null, null, TaxClass.STANDARD,
+                List.of())).productId();
     }
 
     private UUID productWithAxes() {
@@ -397,7 +395,8 @@ class ProductVariantOptionsIntegrationTest {
 
     private UUID createWithAxes(String code, List<CreateProductCommand.Axis> axes) {
         newCode = code;
-        return products.create(new CreateProductCommand(code, "Ly giay", null, category, null, null, TaxClass.STANDARD, axes)).productId();
+        return products.create(new CreateProductCommand(code, "Ly giay", null, null, null, TaxClass.STANDARD,
+                axes)).productId();
     }
 
     @Test

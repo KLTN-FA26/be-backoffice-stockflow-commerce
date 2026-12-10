@@ -177,10 +177,7 @@ SELECT pg_temp.expect_fail('P8b a variant takes a value of another product''s de
 -- 2026-12-04): there is no submitter or approver to compare; 99_product_lifecycle_publish checks the columns are gone.
 SELECT pg_temp.expect_fail('P10 PUBLISHED without published_at', $q$
     UPDATE product.products SET published_at = NULL WHERE code = 'HOP-GIAY-DEMO' $q$);
-SELECT pg_temp.expect_fail('P11 a second primary category', $q$
-    INSERT INTO product.product_categories (id, product_id, category_id, is_primary)
-    VALUES (gen_random_uuid(), md5('demo:cups:product:HOP-GIAY-DEMO')::uuid, md5('demo:wf02:category:LY_GIAY')::uuid,
-            TRUE) $q$);
+-- P11 (a second primary category) went with the categories (kltn-docs open-questions A12, 2026-12-10).
 SELECT pg_temp.expect_fail('P12 a second default variant', $q$
     INSERT INTO product.variants (id, product_id, sku, name, is_default, attribute_signature)
     VALUES (gen_random_uuid(), md5('demo:cups:product:HOP-GIAY-DEMO')::uuid, 'HOP-GIAY-DEMO-BEIGE-PAPER', 'x', TRUE,
@@ -355,18 +352,7 @@ SELECT pg_temp.expect_ok('P16am an open request and a closed one of one project'
     INSERT INTO design.design_project_quote_request (id, project_id, requested_by, created_at)
     SELECT gen_random_uuid(), md5('qa:project:CUP')::uuid, u.id, NOW()
     FROM identity.app_user u ORDER BY u.id LIMIT 1 $q$);
--- The demo categories are two roots (LY_GIAY, HOP_GIAY): a child of the cups, to move its parent under.
-INSERT INTO product.categories (id, parent_id, code, name, slug, path, depth)
-VALUES (md5('qa:cat:LY_GIAY_12OZ')::uuid, md5('demo:wf02:category:LY_GIAY')::uuid, 'LY_GIAY_12OZ', 'Ly giấy 12 oz',
-        'ly-giay-12oz', '/LY_GIAY/LY_GIAY_12OZ', 1);
-SELECT pg_temp.expect_fail('P17 category path not under its parent', $q$
-    INSERT INTO product.categories (id, parent_id, code, name, slug, path, depth)
-    VALUES (gen_random_uuid(), md5('demo:wf02:category:LY_GIAY')::uuid, 'LY_GIAY_16OZ', 'Ly giấy 16 oz', 'ly-giay-16oz',
-            '/HOP_GIAY/LY_GIAY_16OZ', 1) $q$);
-SELECT pg_temp.expect_fail('P18 category moved under its own child', $q$
-    UPDATE product.categories SET parent_id = md5('qa:cat:LY_GIAY_12OZ')::uuid, depth = 2,
-           path = '/LY_GIAY/LY_GIAY_12OZ/LY_GIAY'
-     WHERE code = 'LY_GIAY' $q$);
+-- P17, P18 (the category tree's path and cycle guards) went with the categories (open-questions A12, 2026-12-10).
 SELECT pg_temp.expect_fail('P19 stored media without its file metadata', $q$
     INSERT INTO product.media (id, variant_id, storage_key)
     VALUES (gen_random_uuid(), md5('demo:cups:variant:HOP-GIAY-DEMO-GREY-PAPER')::uuid, 'k/1.png') $q$);

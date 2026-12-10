@@ -56,8 +56,8 @@ import java.util.stream.IntStream;
  * bypass the port by autowiring the concrete class.</p>
  *
  * <p>Every write answers with {@link ProductSearchRepository#summary}, read after the write, rather
- * than with a summary built from the aggregate: the brand name and the primary category are read
- * from other tables, and the audit columns are set by the flush.</p>
+ * than with a summary built from the aggregate: the brand name is read
+ * from another table, and the audit columns are set by the flush.</p>
  *
  * <p>Every change to the product also goes to its history ({@code product_change_log}) in the same
  * transaction. Every move locks the product row first; the ones a person makes from the product's own screen
@@ -162,7 +162,7 @@ class ProductServiceImpl implements ProductService {
     @Override
     @Auditable(action = AuditAction.CREATE, resourceType = "product", resourceId = "#result?.productId()")
     public ProductSummary create(CreateProductCommand command) {
-        requireReferences(command.brandId(), command.categoryId(), null, null);
+        requireReferences(command.brandId(), null);
         if (products.existsByCode(command.code())) {
             throw new BusinessException(ErrorCode.PRODUCT_CODE_ALREADY_EXISTS,
                     "A product with code " + command.code() + " already exists");
@@ -173,7 +173,7 @@ class ProductServiceImpl implements ProductService {
                     "SKU " + command.code() + " already belongs to another product's variant");
         }
         Product product = Product.draft(command.code(), command.name(), command.brandId(),
-                command.categoryId(), command.shortDescription(), richText.clean(command.description(), "description"),
+                command.shortDescription(), richText.clean(command.description(), "description"),
                 command.taxClass());
         products.save(product);
         UUID productId = product.id().value();
@@ -206,7 +206,7 @@ class ProductServiceImpl implements ProductService {
     @Transactional(readOnly = true)
     public PageResponse<ProductSummary> list(ListProductsQuery query) {
         var pageable = Pages.of(query.page(), query.size(), SORT.parse(query.sort()));
-        var criteria = new ProductSearchCriteria(query.search(), query.statuses(), query.categoryId(), query.brandId());
+        var criteria = new ProductSearchCriteria(query.search(), query.statuses(), query.brandId());
         return Pages.toResponse(search.search(criteria, pageable));
     }
 
@@ -214,7 +214,7 @@ class ProductServiceImpl implements ProductService {
     @Transactional(readOnly = true)
     public List<ProductSummary> searchProducts(String q, int limit) {
         return list(new ListProductsQuery(0, Math.max(1, Math.min(limit, 50)), q == null || q.isBlank() ? null
-                : q.strip(), null, null, null, null)).items();
+                : q.strip(), null, null, null)).items();
     }
 
     /**
@@ -228,9 +228,9 @@ class ProductServiceImpl implements ProductService {
     public ProductSummary update(UpdateProductCommand command) {
         Product product = requireProductForUpdate(command.productId());
         product.requireVersion(command.version());
-        requireReferences(command.brandId(), command.categoryId(), product.brandId(), product.categoryId());
+        requireReferences(command.brandId(), product.brandId());
         List<String> changed = product.updateDetails(command.name(), command.brandId(),
-                command.categoryId(), command.shortDescription(), richText.clean(command.description(), "description"),
+                command.shortDescription(), richText.clean(command.description(), "description"),
                 command.taxClass());
         products.save(product);
         if (!changed.isEmpty()) {
@@ -387,12 +387,12 @@ class ProductServiceImpl implements ProductService {
     }
 
     /**
-     * The brand and category must exist, and one the product newly chooses must be active (SCRUM-87). One it
-     * already points at ({@code keptBrandId}, {@code keptCategoryId}) is accepted even if deactivated since:
-     * deactivating retires a brand or category without touching the products that chose it. The rule spans
+     * The brand must exist, and one the product newly chooses must be active (SCRUM-87). One it already points at
+     * ({@code keptBrandId}) is accepted even if deactivated since: deactivating retires a brand without touching the
+     * products that chose it. The rule spans
      * two rows, so it has no {@code CHECK} of its own; the foreign keys still refuse an id that does not exist.
      */
-    private void requireReferences(UUID brandId, UUID categoryId, UUID keptBrandId, UUID keptCategoryId) {
+    private void requireReferences(UUID brandId, UUID keptBrandId) {
         if (brandId != null) {
             ReferenceStatus brand = products.brandStatus(brandId);
             if (brand == ReferenceStatus.MISSING) {
@@ -400,15 +400,6 @@ class ProductServiceImpl implements ProductService {
             }
             if (brand == ReferenceStatus.INACTIVE && !brandId.equals(keptBrandId)) {
                 throw inactive(ErrorCode.BRAND_INACTIVE, "brandId", "Brand " + brandId + " is inactive");
-            }
-        }
-        if (categoryId != null) {
-            ReferenceStatus category = products.categoryStatus(categoryId);
-            if (category == ReferenceStatus.MISSING) {
-                throw new BusinessException(ErrorCode.CATEGORY_NOT_FOUND, "No category with id " + categoryId);
-            }
-            if (category == ReferenceStatus.INACTIVE && !categoryId.equals(keptCategoryId)) {
-                throw inactive(ErrorCode.CATEGORY_INACTIVE, "categoryId", "Category " + categoryId + " is inactive");
             }
         }
     }
