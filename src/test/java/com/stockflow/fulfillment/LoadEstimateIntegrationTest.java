@@ -162,6 +162,8 @@ class LoadEstimateIntegrationTest {
                     inner_height_mm, gusset_mm, max_payload_kg, available_count, is_preset, status, created_at)
                 VALUES (?, ?, 'Estimate test 40HC', 'CONTAINER', 12032, 2352, 2698, 150, 26500, 3, FALSE, ?, NOW())""",
                 id, "EST" + UUID.randomUUID().toString().substring(0, 6).toUpperCase(Locale.ROOT), status);
+        // BR-12 (XR-1): three of it at every warehouse an estimate may ship from.
+        com.stockflow.support.Fleet.giveEveryWarehouse(jdbc, id, 3);
         return id;
     }
 

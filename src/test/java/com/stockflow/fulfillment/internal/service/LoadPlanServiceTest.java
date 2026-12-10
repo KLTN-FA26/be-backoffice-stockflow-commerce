@@ -99,6 +99,14 @@ class LoadPlanServiceTest {
     private final ShipmentJpaRepository shipments = mock(ShipmentJpaRepository.class);
     private final ShipmentLocks shipmentLocks = mock(ShipmentLocks.class);
     private final VehicleTypeJpaRepository vehicleTypes = mock(VehicleTypeJpaRepository.class);
+    /** BR-12 (XR-1): the AVAILABLE vehicles by type at the plan's warehouse; a test puts its own. */
+    private final java.util.Map<java.util.UUID, Integer> fleetCounts = new java.util.HashMap<>();
+    private final AvailableVehicles availableVehicles = new AvailableVehicles(null) {
+        @Override
+        public java.util.Map<java.util.UUID, Integer> byType(java.util.UUID warehouseId) {
+            return fleetCounts;
+        }
+    };
     private final DispatchLoadJpaRepository loads = mock(DispatchLoadJpaRepository.class);
     private final DispatchLoadStore loadStore = mock(DispatchLoadStore.class);
     private final LoadNumbers loadNumbers = mock(LoadNumbers.class);
@@ -111,7 +119,7 @@ class LoadPlanServiceTest {
     /** A labelled carton's corrected spec on planning (4C-6, review M2): CartonMeasuresTest's; a no-op here. */
     private final CartonMeasures cartonMeasures = mock(CartonMeasures.class);
     private final LoadPlanService service = new LoadPlanService(plans, members, planVehicles, store, numbers, parcels,
-            packages, shipments, shipmentLocks, vehicleTypes, loads, loadStore, loadNumbers, warehouses, identities, estimates, picks,
+            packages, shipments, shipmentLocks, vehicleTypes, availableVehicles, loads, loadStore, loadNumbers, warehouses, identities, estimates, picks,
             packageLines, loadMembers, cartonMeasures, Clock.fixed(NOW, ZoneOffset.UTC), Duration.ofSeconds(2), Duration.ofSeconds(12), mock(PlatformTransactionManager.class));
 
     private final CurrentUser actor = FulfillmentFixtures.user();
@@ -142,7 +150,8 @@ class LoadPlanServiceTest {
         });
         useAsStoredPlan(planned.plan());
         truckType = new VehicleTypeJpaEntity(TRUCK_TYPE, "TRUCK-TEST");
-        truckType.apply("Truck", "TRUCK", 2000, 1000, 1000, 0, null, null, new BigDecimal("1000"), 1, null, "ACTIVE");
+        truckType.apply("Truck", "TRUCK", 2000, 1000, 1000, 0, null, null, new BigDecimal("1000"), "ACTIVE");
+        fleetCounts.put(truckType.getId(), 1);
         when(vehicleTypes.findAllById(any())).thenReturn(List.of(truckType));
         when(parcels.of(any())).thenAnswer(call -> parcelsOf(call.getArgument(0)));
         when(loads.findByLoadPlanVehicleIdIn(any())).thenReturn(List.of());
@@ -378,7 +387,8 @@ class LoadPlanServiceTest {
             assertThat(refusal(() -> service.create(request(null, List.of(row.getId()), List.of(unknownType)), actor))
                     .errorCode()).isEqualTo(ErrorCode.VEHICLE_TYPE_NOT_FOUND);
 
-            truckType.apply("Truck", "TRUCK", 2000, 1000, 1000, 0, null, null, new BigDecimal("1000"), 1, null, "INACTIVE");
+            truckType.apply("Truck", "TRUCK", 2000, 1000, 1000, 0, null, null, new BigDecimal("1000"), "INACTIVE");
+            fleetCounts.put(truckType.getId(), 1);
             when(vehicleTypes.findAllById(any())).thenReturn(List.of(truckType));
             assertThat(refusal(() -> service.create(request(null, List.of(row.getId()), List.of(TRUCK_TYPE)), actor))
                     .errorCode()).isEqualTo(ErrorCode.VEHICLE_TYPE_INACTIVE);
@@ -513,7 +523,8 @@ class LoadPlanServiceTest {
         @Test
         @DisplayName("a vehicle type switched off since is VEHICLE_TYPE_INACTIVE")
         void typesMustBeActive() {
-            truckType.apply("Truck", "TRUCK", 2000, 1000, 1000, 0, null, null, new BigDecimal("1000"), 1, null, "INACTIVE");
+            truckType.apply("Truck", "TRUCK", 2000, 1000, 1000, 0, null, null, new BigDecimal("1000"), "INACTIVE");
+            fleetCounts.put(truckType.getId(), 1);
 
             assertThat(refusal(() -> service.calculate(plan.id(), 0L, actor)).errorCode())
                     .isEqualTo(ErrorCode.VEHICLE_TYPE_INACTIVE);
@@ -582,7 +593,7 @@ class LoadPlanServiceTest {
 
         private final RecordingTransactions transactions = new RecordingTransactions();
         private final LoadPlanService withTransactions = new LoadPlanService(plans, members, planVehicles, store,
-                numbers, parcels, packages, shipments, shipmentLocks, vehicleTypes, loads, loadStore, loadNumbers,
+                numbers, parcels, packages, shipments, shipmentLocks, vehicleTypes, availableVehicles, loads, loadStore, loadNumbers,
                 warehouses, identities, estimates, picks, packageLines, loadMembers, cartonMeasures, Clock.fixed(NOW, ZoneOffset.UTC),
                 Duration.ofSeconds(2), Duration.ofSeconds(12), transactions);
         private final List<Boolean> activeDuringSearch = new ArrayList<>();

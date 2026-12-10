@@ -18,11 +18,11 @@ class VehicleTypeWebMapper {
 
     VehicleTypes.SaveVehicleType toCommand(VehicleTypeRequest r) {
         return new VehicleTypes.SaveVehicleType(r.code(), r.name(), r.kind(), r.innerLengthMm(), r.innerWidthMm(),
-                r.innerHeightMm(), r.gussetMm(), r.doorWidthMm(), r.doorHeightMm(), r.maxPayloadKg(), r.availableCount(), r.rentalPrice(), r.status(), null);
+                r.innerHeightMm(), r.gussetMm(), r.doorWidthMm(), r.doorHeightMm(), r.maxPayloadKg(), r.status(), null);
     }
 
     VehicleTypes.SaveVehicleType toCommand(VehicleTypeUpdateRequest r) {
         return new VehicleTypes.SaveVehicleType(r.code(), r.name(), r.kind(), r.innerLengthMm(), r.innerWidthMm(),
-                r.innerHeightMm(), r.gussetMm(), r.doorWidthMm(), r.doorHeightMm(), r.maxPayloadKg(), r.availableCount(), r.rentalPrice(), r.status(), r.version());
+                r.innerHeightMm(), r.gussetMm(), r.doorWidthMm(), r.doorHeightMm(), r.maxPayloadKg(), r.status(), r.version());
     }
 }

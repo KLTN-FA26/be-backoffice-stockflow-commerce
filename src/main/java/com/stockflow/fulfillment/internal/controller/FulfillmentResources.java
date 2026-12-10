@@ -15,6 +15,7 @@ final class FulfillmentResources {
     static final String PACKING_ASSIGNMENT = FulfillmentPermissions.PACKING_ASSIGNMENT;
     static final String WAYBILL_IMPORTS = FulfillmentPermissions.WAYBILL_IMPORTS;
     static final String VEHICLE_TYPES = FulfillmentPermissions.VEHICLE_TYPES;
+    static final String VEHICLES = FulfillmentPermissions.VEHICLES;
     /** SCRUM-287 PR D (V20261022001300): READ plans and candidates; CREATE a plan; UPDATE everything else. */
     static final String LOAD_PLANS = "fulfillment-load-plans";
     static final String LOAD_ESTIMATES = FulfillmentPermissions.LOAD_ESTIMATES;

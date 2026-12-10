@@ -152,6 +152,8 @@ class LoadEstimateWarehouseChangeIntegrationTest {
                 VALUES (?, ?, 'Warehouse change 40HC', 'CONTAINER', 12032, 2352, 2698, 150, 26500, 3, FALSE,
                         'ACTIVE', NOW())""",
                 id, "WCH" + UUID.randomUUID().toString().substring(0, 6).toUpperCase(Locale.ROOT));
+        // BR-12 (XR-1): three of it at every warehouse, as the estimate moves between them.
+        com.stockflow.support.Fleet.giveEveryWarehouse(jdbc, id, 3);
         return id;
     }
 

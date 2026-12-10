@@ -14,7 +14,7 @@ import java.math.BigDecimal;
 
 /**
  * Changes a vehicle type as a full replace, like a carrier: every field but the code is sent; an optional field left out
- * is cleared ({@code rentalPrice} and the door to none, {@code gussetMm} to 0), and only a missing {@code status} keeps the current
+ * is cleared (the door to none, {@code gussetMm} to 0), and only a missing {@code status} keeps the current
  * one. A preset also keeps its {@code kind}. Setting {@code status} to INACTIVE retires the type.
  *
  * @param code    optional; a type's code never changes, so only its current code (any case) is accepted
@@ -36,8 +36,6 @@ public record VehicleTypeUpdateRequest(
         @Min(1) @Max(30000) Integer doorHeightMm,
         @NotNull @DecimalMin(value = "0", inclusive = false) @DecimalMax("100000") @Digits(integer = 6, fraction = 3)
         BigDecimal maxPayloadKg,
-        @NotNull @Min(0) @Max(10000) Integer availableCount,
-        @DecimalMin("0") @Digits(integer = 15, fraction = 4) BigDecimal rentalPrice,
         @Pattern(regexp = "^(ACTIVE|INACTIVE)$") String status,
         @NotNull Long version) {
 }

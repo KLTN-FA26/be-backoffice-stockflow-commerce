@@ -76,6 +76,8 @@ class LoadEstimateTrialIntegrationTest {
                     inner_height_mm, gusset_mm, max_payload_kg, available_count, is_preset, status, created_at)
                 VALUES (?, ?, 'Trial test 40HC', 'CONTAINER', 12032, 2352, 2698, 150, ?::numeric, 1, FALSE, ?, NOW())""",
                 id, "TRL" + UUID.randomUUID().toString().substring(0, 6).toUpperCase(Locale.ROOT), payloadKg, status);
+        // A trial ships from no warehouse and counts every warehouse's vehicles (XR-1): one vehicle in all.
+        com.stockflow.support.Fleet.give(jdbc, id, com.stockflow.support.DemoData.WAREHOUSE_HCM, 1);
         return id;
     }
 

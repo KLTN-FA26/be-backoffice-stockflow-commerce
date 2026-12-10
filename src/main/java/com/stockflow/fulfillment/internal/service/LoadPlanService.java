@@ -122,6 +122,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
     private final ShipmentJpaRepository shipments;
     private final ShipmentLocks shipmentLocks;
     private final VehicleTypeJpaRepository vehicleTypes;
+    private final AvailableVehicles availableVehicles;
     private final DispatchLoadJpaRepository loads;
     private final DispatchLoadStore loadStore;
     private final LoadNumbers loadNumbers;
@@ -159,8 +160,8 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                     LoadPlanStore store,
                     LoadPlanNumbers numbers, LoadPlanParcels parcels, PackageJpaRepository packages,
                     ShipmentJpaRepository shipments, ShipmentLocks shipmentLocks,
-                    VehicleTypeJpaRepository vehicleTypes, DispatchLoadJpaRepository loads,
-                    DispatchLoadStore loadStore, LoadNumbers loadNumbers, WarehouseService warehouses,
+                    VehicleTypeJpaRepository vehicleTypes, AvailableVehicles availableVehicles,
+                    DispatchLoadJpaRepository loads, DispatchLoadStore loadStore, LoadNumbers loadNumbers, WarehouseService warehouses,
                     com.stockflow.identity.api.IdentityService identities, LoadPlanEstimateComparison estimates,
                     com.stockflow.fulfillment.internal.repository.PickJpaRepository picks,
                     com.stockflow.fulfillment.internal.repository.ParcelContents packageLines,
@@ -183,6 +184,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         this.shipments = shipments;
         this.shipmentLocks = shipmentLocks;
         this.vehicleTypes = vehicleTypes;
+        this.availableVehicles = availableVehicles;
         this.loads = loads;
         this.loadStore = loadStore;
         this.loadNumbers = loadNumbers;
@@ -666,8 +668,10 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         Map<UUID, LoadPlanParcels.Parcel> held = parcels.of(plan.activePackageIds());
         LoadPlanParcels.requireMeasured(held.values());
         Map<UUID, VehicleSpec> specs = new LinkedHashMap<>();
+        // BR-12 (XR-1): as many vehicles of a type as the plan's warehouse has AVAILABLE.
+        Map<UUID, Integer> fleet = availableVehicles.byType(plan.warehouseId());
         for (VehicleTypeJpaEntity t : requireUsableTypes(plan.vehicleTypeIds())) {
-            specs.put(t.getId(), spec(t));
+            specs.put(t.getId(), spec(t, fleet.getOrDefault(t.getId(), 0)));
         }
         Map<UUID, CargoPackage> cartons = cartons(held);
         // 09 §3: the main / filler split is read by PRIORITY_FILL only (the plan has no filler under another mode).
@@ -1520,9 +1524,10 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         return out;
     }
 
-    private static VehicleSpec spec(VehicleTypeJpaEntity t) {
+    /** The type as the solver sees it, with {@code available} vehicles of it (BR-12). */
+    private static VehicleSpec spec(VehicleTypeJpaEntity t, int available) {
         return new VehicleSpec(t.getId(), t.getCode(), VehicleKind.valueOf(t.getKind()), t.getInnerLengthMm(),
-                t.getInnerWidthMm(), t.getInnerHeightMm(), t.getMaxPayloadKg(), t.getAvailableCount(),
+                t.getInnerWidthMm(), t.getInnerHeightMm(), t.getMaxPayloadKg(), available,
                 t.getGussetMm(), t.getDoorWidthMm(), t.getDoorHeightMm());
     }
 
@@ -1625,9 +1630,11 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         });
         Map<UUID, VehicleTypeJpaEntity> typeRows = vehicleTypes.findAllById(plan.vehicleTypeIds()).stream()
                 .collect(Collectors.toMap(VehicleTypeJpaEntity::getId, Function.identity()));
+        Map<UUID, Integer> fleet = plan.vehicleTypeIds().isEmpty() ? Map.of()
+                : availableVehicles.byType(plan.warehouseId());
         List<VehicleTypeChoice> typeViews = plan.vehicleTypeIds().stream().map(typeRows::get).filter(Objects::nonNull)
                 .map(t -> new VehicleTypeChoice(t.getId(), t.getCode(), t.getName(), t.getKind(),
-                        t.getAvailableCount(), t.getStatus())).toList();
+                        fleet.getOrDefault(t.getId(), 0), t.getStatus())).toList();
         Map<UUID, DispatchLoadJpaEntity> loadOf = new HashMap<>();
         List<DispatchLoadJpaEntity> allLoads = known != null ? List.of() : loadsOf(plan);
         allLoads.stream().sorted(Comparator.comparing(DispatchLoadJpaEntity::getCreatedAt,

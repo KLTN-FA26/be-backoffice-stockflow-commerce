@@ -75,8 +75,10 @@ class QuoteShippingEstimatorRealPlannerTest {
     private void seed(String code, String kind, int l, int w, int h, int gusset, String payload, Integer doorW,
                       Integer doorH, String price) {
         VehicleTypeJpaEntity t = new VehicleTypeJpaEntity(UUID.randomUUID(), code);
-        t.apply(code, kind, l, w, h, gusset, doorW, doorH, new BigDecimal(payload), 10, new BigDecimal(price),
+        t.apply(code, kind, l, w, h, gusset, doorW, doorH, new BigDecimal(payload),
                 "ACTIVE");
+        org.springframework.test.util.ReflectionTestUtils.setField(t, "availableCount", 10);
+        org.springframework.test.util.ReflectionTestUtils.setField(t, "rentalPrice", new BigDecimal(price));
         catalogue.add(t);
     }
 

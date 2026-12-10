@@ -42,6 +42,8 @@ public final class FulfillmentPermissions {
 
     /** READ: the vehicle-type catalogue of load planning; UPDATE: declare and edit vehicle types (V20261022000700). */
     public static final String VEHICLE_TYPES = "fulfillment-vehicle-types";
+    /** The company's vehicles by warehouse (kltn-docs 09 BR-48; V20270327000200). */
+    public static final String VEHICLES = "fulfillment-vehicles";
 
     /**
      * CREATE: estimate how an order loads before packing (advisory, LP2-1); READ: an estimate, the current estimate

@@ -62,6 +62,10 @@ class VehicleTypeIntegrationTest {
         return "T" + ThreadLocalRandom.current().nextInt(100_000, 999_999);
     }
 
+    /**
+     * A truck as an old client still sends it, with {@code availableCount} and {@code rentalPrice}: since XR-1
+     * (10/12/2026) both are ignored - not refused - and the count shown is the AVAILABLE vehicles of the type.
+     */
     private static String truck(String code) {
         return """
                 {"code":"%s","name":"Truck 9 t","kind":"TRUCK","innerLengthMm":6200,"innerWidthMm":2350,
@@ -131,7 +135,9 @@ class VehicleTypeIntegrationTest {
 
         as(Role.WAREHOUSE_STAFF, get(BASE + "/" + id)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.maxPayloadKg").value(9000))
-                .andExpect(jsonPath("$.data.rentalPrice").value(2500000));
+                // XR-1: the price sent is not kept, and a new type has no vehicle yet.
+                .andExpect(jsonPath("$.data.rentalPrice").doesNotExist())
+                .andExpect(jsonPath("$.data.availableCount").value(0));
         as(Role.WAREHOUSE_STAFF, get(BASE).param("search", code.substring(1)).param("status", "ACTIVE"))
                 .andExpect(jsonPath("$.data.items[0].code").value(code));
 
@@ -144,7 +150,7 @@ class VehicleTypeIntegrationTest {
                 .formatted(code, created.get("version").asLong());
         JsonNode updated = data(send(Role.WAREHOUSE_MANAGER, put(BASE + "/" + id), change).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.name").value("Truck 9.5 t"))
-                .andExpect(jsonPath("$.data.availableCount").value(5))
+                .andExpect(jsonPath("$.data.availableCount").value(0))
                 .andExpect(jsonPath("$.data.gussetMm").value(0))
                 .andExpect(jsonPath("$.data.rentalPrice").doesNotExist())
                 .andExpect(jsonPath("$.data.status").value("ACTIVE")));
@@ -196,7 +202,7 @@ class VehicleTypeIntegrationTest {
     }
 
     @Test
-    @DisplayName("a code and a preset's kind never change, a preset is never deleted, but a preset's availability can be set")
+    @DisplayName("a code and a preset's kind never change, a preset is never deleted, and a count sent is ignored (XR-1)")
     void presetsAndCodes() throws Exception {
         JsonNode preset = data(as(Role.WAREHOUSE_MANAGER, get(BASE).param("search", "20DC")))
                 .get("items").get(0);
@@ -229,7 +235,7 @@ class VehicleTypeIntegrationTest {
                     .andExpect(jsonPath("$.data.code").value("20DC"))
                     .andExpect(jsonPath("$.data.preset").value(true))
                     .andExpect(jsonPath("$.data.gussetMm").value(150))
-                    .andExpect(jsonPath("$.data.availableCount").value(7));
+                    .andExpect(jsonPath("$.data.availableCount").value(original));
 
             // No DELETE endpoint; the database also refuses, whoever writes (psql, a script).
             as(Role.SYSTEM_ADMIN, delete(BASE + "/" + id)).andExpect(status().is4xxClientError());
@@ -243,7 +249,7 @@ class VehicleTypeIntegrationTest {
                             () -> jdbc.update("UPDATE fulfillment.vehicle_type SET kind = 'TRUCK' WHERE code = '20DC'"))
                     .hasMessageContaining("kind of preset");
         } finally {
-            // The preset belongs to every test of the shared database: put its availability back.
+            // The preset belongs to every test of the shared database: put it back as it was.
             JsonNode now = data(as(Role.WAREHOUSE_MANAGER, get(BASE + "/" + id)));
             send(Role.WAREHOUSE_MANAGER, put(BASE + "/" + id),
                     replaceBody(now, "20DC", "CONTAINER", original, now.get("version").asLong()))
@@ -465,17 +471,15 @@ class VehicleTypeIntegrationTest {
     }
 
     @Test
-    @DisplayName("validation: dimensions and payload above 0, count not negative, kind and code well-formed")
+    @DisplayName("validation: dimensions and payload above 0, kind and code well-formed")
     void validation() throws Exception {
         for (String bad : List.of(
                 truck(code()).replace("\"innerLengthMm\":6200", "\"innerLengthMm\":0"),
                 truck(code()).replace("\"innerWidthMm\":2350", "\"innerWidthMm\":-5"),
                 truck(code()).replace("\"innerHeightMm\":2400", "\"innerHeightMm\":null"),
                 truck(code()).replace("\"maxPayloadKg\":9000", "\"maxPayloadKg\":0"),
-                truck(code()).replace("\"availableCount\":3", "\"availableCount\":-1"),
                 truck(code()).replace("\"kind\":\"TRUCK\"", "\"kind\":\"BIKE\""),
                 truck(code()).replace("\"gussetMm\":40", "\"gussetMm\":-1"),
-                truck(code()).replace("\"rentalPrice\":2500000", "\"rentalPrice\":-1"),
                 truck("a b"),
                 truck(code()).replace("\"name\":\"Truck 9 t\"", "\"name\":\" \""))) {
             send(Role.WAREHOUSE_MANAGER, post(BASE), bad).andExpect(status().isBadRequest())

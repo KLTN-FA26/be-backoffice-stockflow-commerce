@@ -97,6 +97,14 @@ class LoadPlanPreviewServiceTest {
     private final ShipmentJpaRepository shipments = mock(ShipmentJpaRepository.class);
     private final ShipmentLocks shipmentLocks = mock(ShipmentLocks.class);
     private final VehicleTypeJpaRepository vehicleTypes = mock(VehicleTypeJpaRepository.class);
+    /** BR-12 (XR-1): the AVAILABLE vehicles by type at the plan's warehouse; a test puts its own. */
+    private final java.util.Map<java.util.UUID, Integer> fleetCounts = new java.util.HashMap<>();
+    private final AvailableVehicles availableVehicles = new AvailableVehicles(null) {
+        @Override
+        public java.util.Map<java.util.UUID, Integer> byType(java.util.UUID warehouseId) {
+            return fleetCounts;
+        }
+    };
     private final DispatchLoadJpaRepository loads = mock(DispatchLoadJpaRepository.class);
     private final DispatchLoadStore loadStore = mock(DispatchLoadStore.class);
     private final LoadNumbers loadNumbers = mock(LoadNumbers.class);
@@ -137,7 +145,8 @@ class LoadPlanPreviewServiceTest {
         });
         useAsStoredPlan(planned.plan());
         VehicleTypeJpaEntity truckType = new VehicleTypeJpaEntity(TRUCK_TYPE, "TRUCK-TEST");
-        truckType.apply("Truck", "TRUCK", 2000, 1000, 1000, 0, null, null, new BigDecimal("1000"), 1, null, "ACTIVE");
+        truckType.apply("Truck", "TRUCK", 2000, 1000, 1000, 0, null, null, new BigDecimal("1000"), "ACTIVE");
+        fleetCounts.put(truckType.getId(), 1);
         when(vehicleTypes.findAllById(any())).thenReturn(List.of(truckType));
         when(parcels.of(any())).thenAnswer(call -> parcelsOf(call.getArgument(0), "100"));
         when(loads.findByLoadPlanVehicleIdIn(any())).thenReturn(List.of());
@@ -168,7 +177,7 @@ class LoadPlanPreviewServiceTest {
 
     private LoadPlanService serviceAt(Instant at) {
         LoadPlanService built = new LoadPlanService(plans, members, planVehicles, store, numbers, parcels, packages,
-                shipments, shipmentLocks, vehicleTypes, loads, loadStore, loadNumbers, warehouses, identities, estimates,
+                shipments, shipmentLocks, vehicleTypes, availableVehicles, loads, loadStore, loadNumbers, warehouses, identities, estimates,
                 picks, packageLines, loadMembers, cartonMeasures, Clock.fixed(at, ZoneOffset.UTC), Duration.ofSeconds(2),
                 Duration.ofSeconds(12), transactions);
         built.consolidationSettings(consolidation);

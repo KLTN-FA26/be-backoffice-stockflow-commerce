@@ -62,6 +62,14 @@ class LoadEstimateServiceTest {
 
     private final LoadEstimateJpaRepository estimates = mock(LoadEstimateJpaRepository.class);
     private final VehicleTypeJpaRepository vehicleTypes = mock(VehicleTypeJpaRepository.class);
+    /** BR-12 (XR-1): the AVAILABLE vehicles by type at the plan's warehouse; a test puts its own. */
+    private final java.util.Map<java.util.UUID, Integer> fleetCounts = new java.util.HashMap<>();
+    private final AvailableVehicles availableVehicles = new AvailableVehicles(null) {
+        @Override
+        public java.util.Map<java.util.UUID, Integer> byType(java.util.UUID warehouseId) {
+            return fleetCounts;
+        }
+    };
     private final OrderService orders = mock(OrderService.class);
     private final DeliveryBatchEstimates batches = mock(DeliveryBatchEstimates.class);
     private final WarehouseService warehouses = mock(WarehouseService.class);
@@ -69,7 +77,7 @@ class LoadEstimateServiceTest {
     private final InventoryService inventory = mock(InventoryService.class);
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
-    private final LoadEstimateService service = new LoadEstimateService(estimates, vehicleTypes, orders, batches,
+    private final LoadEstimateService service = new LoadEstimateService(estimates, vehicleTypes, availableVehicles, orders, batches,
             packaging, inventory, warehouses, json, transactions, Duration.ofSeconds(2), Duration.ofSeconds(12));
 
     private final UUID orderId = UUID.randomUUID();
@@ -82,7 +90,8 @@ class LoadEstimateServiceTest {
     void anOrderToEstimate() {
         when(transactions.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
         truck = new VehicleTypeJpaEntity(truckId, "TRUCK-5T");
-        truck.apply("Truck 5t", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("5000"), 3, null, "ACTIVE");
+        truck.apply("Truck 5t", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("5000"), "ACTIVE");
+        fleetCounts.put(truck.getId(), 3);
         when(vehicleTypes.findAll(any(org.springframework.data.domain.Sort.class))).thenReturn(List.of(truck));
         when(vehicleTypes.findById(truckId)).thenReturn(Optional.of(truck));
         when(orders.findById(orderId)).thenReturn(Optional.of(order(OrderStatus.READY_TO_FULFILL, WAREHOUSE, 10, 0, 0)));
@@ -130,10 +139,10 @@ class LoadEstimateServiceTest {
     @Test
     @DisplayName("a solver budget that is not positive is refused at start-up")
     void budgetMustBePositive() {
-        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, orders, batches, packaging, inventory,
+        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, availableVehicles, orders, batches, packaging, inventory,
                 warehouses, json, transactions, Duration.ZERO, Duration.ofSeconds(12)))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, orders, batches, packaging, inventory,
+        assertThatThrownBy(() -> new LoadEstimateService(estimates, vehicleTypes, availableVehicles, orders, batches, packaging, inventory,
                 warehouses, json, transactions, null, Duration.ofSeconds(12)))
                 .isInstanceOf(IllegalArgumentException.class);
     }
@@ -288,7 +297,8 @@ class LoadEstimateServiceTest {
             assertThat(service.create(new LoadEstimates.CreateEstimate(source, null, null, null)).vehicleTypeIds())
                     .containsExactly(truckId);
 
-            truck.apply("Truck 5t", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("5000"), 3, null, "INACTIVE");
+            truck.apply("Truck 5t", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("5000"), "INACTIVE");
+            fleetCounts.put(truck.getId(), 3);
             var thrown = refusal(() -> service.create(new LoadEstimates.CreateEstimate(source, null, List.of(), null)));
             assertThat(thrown.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
             assertThat(thrown.fieldErrors()).extracting(f -> f.field()).containsExactly("vehicleTypeIds");
@@ -303,7 +313,8 @@ class LoadEstimateServiceTest {
             assertThat(refusal(() -> service.create(new LoadEstimates.CreateEstimate(source, null, List.of(unknown), null)))
                     .errorCode()).isEqualTo(ErrorCode.VEHICLE_TYPE_NOT_FOUND);
 
-            truck.apply("Truck 5t", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("5000"), 3, null, "INACTIVE");
+            truck.apply("Truck 5t", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("5000"), "INACTIVE");
+            fleetCounts.put(truck.getId(), 3);
             assertThat(refusal(() -> service.create(new LoadEstimates.CreateEstimate(source, null, List.of(truckId), null)))
                     .errorCode()).isEqualTo(ErrorCode.VEHICLE_TYPE_INACTIVE);
         }
@@ -717,8 +728,9 @@ class LoadEstimateServiceTest {
         @DisplayName("WF4-TRIAL-EST: each box weighs its line's total over its quantity, and the payload is checked")
         void payloadIsChecked() {
             // One 100 kg truck; 20 boxes weighing 200 kg in all, 10 kg each: only 10 fit its payload.
-            truck.apply("Truck 100kg", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("100"), 1, null,
+            truck.apply("Truck 100kg", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("100"),
                     "ACTIVE");
+            fleetCounts.put(truck.getId(), 1);
 
             var view = service.trial(trial(weighed(600, 400, 300, 20, new BigDecimal("200"), false)));
 
@@ -769,8 +781,9 @@ class LoadEstimateServiceTest {
         @Test
         @DisplayName("KEEP_LINES: a sheet row is a line, its boxes ride in one vehicle")
         void keepLinesByRow() {
-            truck.apply("Truck 5t", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("5000"), 3, null,
+            truck.apply("Truck 5t", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("5000"),
                     "ACTIVE");
+            fleetCounts.put(truck.getId(), 3);
             // 2 x 2 x 6 = 24 cubes a truck; rows of 14 and 14 cannot share one.
             var view = service.trial(trial(SelectionMode.KEEP_LINES,
                     weighed(1000, 1000, 1000, 14, new BigDecimal("140"), false),
@@ -817,8 +830,9 @@ class LoadEstimateServiceTest {
         @Test
         @DisplayName("an inactive or unknown vehicle type is refused as for an estimate")
         void vehicleTypes() {
-            truck.apply("Truck 5t", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("5000"), 3, null,
+            truck.apply("Truck 5t", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("5000"),
                     "INACTIVE");
+            fleetCounts.put(truck.getId(), 3);
             assertThat(refusal(() -> service.trial(trial(line(600, 400, 300, 1)))).errorCode())
                     .isEqualTo(ErrorCode.VEHICLE_TYPE_INACTIVE);
             var unknown = new LoadEstimates.TrialEstimate(List.of(line(600, 400, 300, 1)),

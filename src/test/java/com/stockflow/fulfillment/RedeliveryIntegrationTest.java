@@ -486,6 +486,7 @@ class RedeliveryIntegrationTest {
                     inner_height_mm, max_payload_kg, available_count, status)
                 VALUES (?, ?, 'Two cartons', 'TRUCK', ?, ?, ?, 5000, 5, 'ACTIVE')""", twoCartons,
                 "TWO-" + twoCartons.toString().substring(0, 8).toUpperCase(), l + 20, 2 * w + 20, h + 20));
+        tx.executeWithoutResult(st -> com.stockflow.support.Fleet.give(jdbc, twoCartons, HCM, 5));
         JsonNode plan = data(dispatch(body(post(PLANS), "{\"requestId\":\"" + UUID.randomUUID()
                 + "\",\"warehouseId\":\"" + HCM + "\",\"shipmentIds\":" + ids(List.of(rider[0], next[0]))
                 + ",\"vehicleTypeIds\":[\"" + twoCartons + "\"],\"selectionMode\":\"SINGLE_TYPE\"}"))
@@ -581,6 +582,7 @@ class RedeliveryIntegrationTest {
                     inner_height_mm, max_payload_kg, available_count, status)
                 VALUES (?, ?, 'Two cartons', 'TRUCK', ?, ?, ?, 5000, 5, 'ACTIVE')""", twoCartons,
                 "TWO-" + twoCartons.toString().substring(0, 8).toUpperCase(), l + 20, 2 * w + 20, h + 20));
+        tx.executeWithoutResult(st -> com.stockflow.support.Fleet.give(jdbc, twoCartons, HCM, 5));
         JsonNode plan = data(dispatch(body(post(PLANS), "{\"requestId\":\"" + UUID.randomUUID()
                 + "\",\"warehouseId\":\"" + HCM + "\",\"shipmentIds\":" + ids(List.of(next[0], other[0]))
                 + ",\"vehicleTypeIds\":[\"" + twoCartons + "\"],\"selectionMode\":\"SINGLE_TYPE\"}"))
