@@ -200,10 +200,10 @@ class ProductHistoryAndRemovalIntegrationTest {
         UUID defaultId = defaultVariant(id);
 
         ProductSummary renamed = products.update(new UpdateProductCommand(id, created.version(), "Ly giấy mới",
-                tax.brandId(), tax.categoryId(), "Mô tả ngắn", null, TaxClass.STANDARD));
+                tax.brandId(), "Mô tả ngắn", null, TaxClass.STANDARD));
         // Nothing changed, nothing recorded.
-        products.update(new UpdateProductCommand(id, renamed.version(), "Ly giấy mới", tax.brandId(),
-                tax.categoryId(), "Mô tả ngắn", null, TaxClass.STANDARD));
+        products.update(new UpdateProductCommand(id, renamed.version(), "Ly giấy mới", tax.brandId(), "Mô tả ngắn",
+                null, TaxClass.STANDARD));
 
         var extra = variants.add(id, new NewVariant("FX-" + suffix + "-16", "16oz", null, null));
         variants.update(id, extra.id(), new NewVariant(extra.sku(), "16oz renamed", null, null));
@@ -484,7 +484,7 @@ class ProductHistoryAndRemovalIntegrationTest {
         long version = products.findById(id).orElseThrow().version();
 
         assertThat(refusal(org.assertj.core.api.Assertions.catchThrowable(() -> products.update(new UpdateProductCommand(id,
-                version, "x", tax.brandId(), tax.categoryId(), null, null, TaxClass.STANDARD))))
+                version, "x", tax.brandId(), null, null, TaxClass.STANDARD))))
                 .errorCode()).isEqualTo(ErrorCode.INVALID_PRODUCT_STATUS_TRANSITION);
         assertThat(refusal(org.assertj.core.api.Assertions.catchThrowable(() -> publication.publishVariant(id,
                 defaultVariant(id)))).errorCode()).isEqualTo(ErrorCode.PRODUCT_NOT_PUBLISHED);
@@ -497,8 +497,10 @@ class ProductHistoryAndRemovalIntegrationTest {
         ProductSummary other = published("Y");
         publication.unpublish(unpublished.productId(), "recall");
 
-        var off = products.list(new ListProductsQuery(0, 50, null, List.of(ProductStatus.UNPUBLISHED), tax.categoryId(), tax.brandId(), null));
-        var on = products.list(new ListProductsQuery(0, 50, null, List.of(ProductStatus.PUBLISHED), tax.categoryId(), tax.brandId(), null));
+        var off = products.list(new ListProductsQuery(0, 50, null, List.of(ProductStatus.UNPUBLISHED), tax.brandId(),
+                null));
+        var on = products.list(new ListProductsQuery(0, 50, null, List.of(ProductStatus.PUBLISHED), tax.brandId(),
+                null));
 
         assertThat(off.items()).extracting(ProductSummary::productId).containsExactly(unpublished.productId());
         assertThat(on.items()).extracting(ProductSummary::productId).containsExactly(other.productId());
@@ -646,11 +648,10 @@ class ProductHistoryAndRemovalIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM product.variants WHERE product_id = ?", Long.class, id)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM product.media WHERE id IN (?, ?)", Long.class, first.id(), second.id())).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM product.product_change_log WHERE product_id = ?", Long.class, id)).isZero();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM product.product_categories WHERE product_id = ?", Long.class, id)).isZero();
         keys.forEach(key -> assertThat(stored(key)).as(key).isFalse());
         // The product's code and SKU can be used again.
         ProductSummary again = products.create(new com.stockflow.product.api.CreateProductCommand(created.code(), "Again",
-                tax.brandId(), tax.categoryId(), null, null, TaxClass.STANDARD, null));
+                tax.brandId(), null, null, TaxClass.STANDARD, null));
         assertThat(again.status()).isEqualTo(ProductStatus.DRAFT);
     }
 

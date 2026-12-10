@@ -319,13 +319,6 @@ for name, p in USER_WH:
 section("3. catalogue: customizable products, their blanks and print templates")
 ATTR_ID = lambda code: Raw(f"(SELECT id FROM product.attributes WHERE code = '{code}')")
 ins("product.brands", id=uid("brand:SFC"), code="SFC", name="StockFlow Cups", slug="stockflow-cups")
-ins("product.categories", id=uid("cat:BAO-BI-IN"), parent_id=None, code="BAO-BI-IN", name="Bao bì in theo yêu cầu",
-    slug="bao-bi-in-theo-yeu-cau", path="/BAO-BI-IN", depth=0, sort_order=1)
-SUBCATS = [("LY-GIAY", "Ly giấy", "ly-giay"), ("LY-NHUA", "Ly nhựa", "ly-nhua"), ("HOP-GIAY", "Hộp giấy", "hop-giay"),
-           ("TUI-GIAY", "Túi giấy", "tui-giay")]
-for i, (code, name, slug) in enumerate(SUBCATS):
-    ins("product.categories", id=uid("cat:" + code), parent_id=uid("cat:BAO-BI-IN"), code=code, name=name,
-        slug=slug, path=f"/BAO-BI-IN/{code}", depth=1, sort_order=i + 1)
 for code, name, unit in (("DUNG_TICH", "Dung tích", "oz"), ("KICH_THUOC", "Kích thước", None)):
     raw(f"INSERT INTO product.attributes (id, code, name, data_type, unit, is_filterable, created_at, created_by) "
         f"VALUES ({q(uid('attr:' + code))}, {q(code)}, {q(name)}, 'SELECT', {q(unit)}, TRUE, "
@@ -348,8 +341,6 @@ for pcode, pname, cat, taxc, model, axis, variants in PRODUCTS:
     ins("product.products", at(date(2026, 8, 22), 9), id=pid, brand_id=uid("brand:SFC"), code=pcode, name=pname,
         short_description=f"{pname}, in theo thiết kế của khách hàng.", tax_class=taxc,
         kind="CUSTOMIZABLE", status="PUBLISHED", published_at=at(date(2026, 8, 23), 9))
-    ins("product.product_categories", id=uid("pc:" + pcode), product_id=pid, category_id=uid("cat:" + cat),
-        is_primary=True)
     ins("product.product_attributes", id=uid(f"pa:{pcode}:{axis}"), product_id=pid, attribute_id=ATTR_ID(axis),
         role="VARIANT_AXIS")
     for v_no, (vcode, label, kg) in enumerate(variants):

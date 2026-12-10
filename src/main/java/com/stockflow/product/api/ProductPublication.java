@@ -25,7 +25,7 @@ public interface ProductPublication {
     Map<UUID, PublishedProductCard> cards(Set<UUID> productIds);
 
     /**
-     * The product page's facts of a published product (ADR-0013): description HTML, brand, category and the PUBLISHED
+     * The product page's facts of a published product (ADR-0013): description HTML, brand and the PUBLISHED
      * variants with their options, descriptions and their own descriptive attributes (13 chốt lại 2026-12-04). {@code NOT_FOUND} for a product that is
      * not published, or unknown.
      */
@@ -36,9 +36,8 @@ public interface ProductPublication {
 
     /**
      * DRAFT or UNPUBLISHED → PUBLISHED (kltn-docs 01 §4.5 step 1, §4.9 step 2, chốt lại 2026-12-04, vòng đời mới): the
-     * product needs a category, a brand and a tax class ({@code PRODUCT_CATEGORY_REQUIRED},
-     * {@code PRODUCT_BRAND_REQUIRED}, {@code PRODUCT_DETAILS_REQUIRED}, each with its field error), never a published
-     * variant, and publishes none of its DRAFT variants. Published again, every variant that was unpublished because the
+     * product needs a brand and a tax class ({@code PRODUCT_BRAND_REQUIRED}, {@code PRODUCT_DETAILS_REQUIRED}, each
+     * with its field error), never a published variant, and publishes none of its DRAFT variants. Published again, every variant that was unpublished because the
      * product was comes back if it still may be published on its own; the ids of those that may not (no published image
      * of their own any more, kltn-docs open question G19) are returned, and they stay UNPUBLISHED. Publishing a
      * PUBLISHED product changes nothing; a DISCONTINUED one is {@code INVALID_PRODUCT_STATUS_TRANSITION}.

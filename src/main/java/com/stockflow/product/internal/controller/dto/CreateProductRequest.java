@@ -23,9 +23,8 @@ import java.util.UUID;
  * {@code inventory-inventory-items:UPDATE}, the warehouse manager). Catalog roles hold no grant on that resource by
  * design.
  *
- * <p>{@code code} is upper-cased by the server. {@code categoryId} is not {@code @NotNull}: a product
- * can be created without one, and {@code submit()} is what refuses to move it to approval without a
- * category. Requiring it here too would duplicate that rule at two layers that could drift apart.</p>
+ * <p>{@code code} is upper-cased by the server. Products have no category (kltn-docs open-questions A12,
+ * 2026-12-10).</p>
  */
 @Schema(description = "Create a product master row")
 public record CreateProductRequest(
@@ -41,8 +40,6 @@ public record CreateProductRequest(
         String name,
 
         UUID brandId,
-
-        UUID categoryId,
 
         String shortDescription,
 

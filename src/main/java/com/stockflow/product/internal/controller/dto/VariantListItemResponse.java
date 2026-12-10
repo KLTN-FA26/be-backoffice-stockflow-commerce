@@ -22,6 +22,5 @@ public record VariantListItemResponse(
         String productName,
         String productStatus,
         String productKind,
-        String brandName,
-        String categoryName) {
+        String brandName) {
 }

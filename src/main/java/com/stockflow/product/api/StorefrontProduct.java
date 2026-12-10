@@ -6,16 +6,15 @@ import java.util.UUID;
 
 /**
  * What a storefront product page shows of a published product beyond its title and SEO (ADR-0013): the description as
- * HTML, the brand, the primary category, and the variants a customer is shown - each with its options, its own
+ * HTML, the brand, and the variants a customer is shown - each with its options, its own
  * description and its own descriptive attributes (kltn-docs 13 chốt lại 2026-12-04: what a variant says of itself is
  * its own, not its product's). Never a price or a stock figure (kltn-docs 13 BR-04, BR-11).
  *
  * @param descriptionHtml the product's description: HTML the server cleaned to its allow-list; null when none
  * @param brand           null when the product has none
- * @param category        the primary category; null when none
  * @param variants        the PUBLISHED variants, in display order
  */
-public record StorefrontProduct(UUID productId, String descriptionHtml, Brand brand, Category category,
+public record StorefrontProduct(UUID productId, String descriptionHtml, Brand brand,
                                 List<Variant> variants) {
 
     public StorefrontProduct {
@@ -23,9 +22,6 @@ public record StorefrontProduct(UUID productId, String descriptionHtml, Brand br
     }
 
     public record Brand(UUID id, String name, String slug, String logoUrl) {
-    }
-
-    public record Category(UUID id, String name, String slug) {
     }
 
     /**

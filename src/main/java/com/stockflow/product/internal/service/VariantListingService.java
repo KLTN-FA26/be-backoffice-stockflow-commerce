@@ -29,7 +29,7 @@ import java.util.stream.Collectors;
 
 /**
  * The catalogue variants of every product, for the back-office variant list (plan 2026-12-02 §5.2.1): one query
- * for a page of variants, one for the products they belong to. A filter on the product (category, brand, kind, its
+ * for a page of variants, one for the products they belong to. A filter on the product (brand, kind, its
  * name or code in the search text) is a subquery on {@code product.products}; there is no JPA association to join.
  *
  * <p>Options are not listed: a variant's name already reads them out ("Ly giấy · 12oz · Trắng"), and resolving
@@ -52,7 +52,7 @@ public class VariantListingService {
 
     /** Every field optional; {@code search} matches the SKU, the variant's name and the product's name or code. */
     public record VariantSearch(String search, String sku, UUID productId, List<VariantStatus> statuses,
-                                UUID categoryId, UUID brandId, ProductKind kind) {
+                                UUID brandId, ProductKind kind) {
     }
 
     /** One row: the variant with the product it belongs to (null only if the product row vanished meanwhile). */
@@ -91,9 +91,8 @@ public class VariantListingService {
                 .and(Specs.contains("sku", c.sku()))
                 .and(Specs.eq("productId", c.productId()))
                 .and(Specs.in("status", c.statuses()));
-        if (c.categoryId() != null || c.brandId() != null || c.kind() != null) {
-            spec = spec.and(productWhere(Specification.<ProductJpaEntity>where(Specs.eq("categoryId", c.categoryId()))
-                    .and(Specs.eq("brandId", c.brandId()))
+        if (c.brandId() != null || c.kind() != null) {
+            spec = spec.and(productWhere(Specification.<ProductJpaEntity>where(Specs.eq("brandId", c.brandId()))
                     .and(Specs.eq("kind", c.kind()))));
         }
         return spec;

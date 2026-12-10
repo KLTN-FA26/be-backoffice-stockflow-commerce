@@ -16,7 +16,6 @@ public record CreateProductCommand(
         String code,
         String name,
         UUID brandId,
-        UUID categoryId,
         String shortDescription,
         String description,
         TaxClass taxClass,

@@ -22,9 +22,10 @@ public final class ProductResources {
      */
     public static final String TAX_CLASS = "product-tax-class";
     /**
-     * Brands and categories, declared on ProductTaxonomyController (V20270130000100): CREATE and UPDATE for the Sales
-     * Manager and the administrator. Reading them stays {@link #PRODUCTS} READ, since every product form shows them;
-     * writing them is its own resource, the reference data every product is filed under (role screens, KE-HOACH §2.5).
+     * Brands, declared on ProductTaxonomyController (V20270130000100): CREATE and UPDATE for the Sales Manager and the
+     * administrator. Reading them stays {@link #PRODUCTS} READ, since every product form shows them; writing them is
+     * its own resource, the shared reference data (role screens, KE-HOACH §2.5). Categories are gone (kltn-docs
+     * open-questions A12, 2026-12-10).
      */
     public static final String TAXONOMY = "product-taxonomy";
 

@@ -39,9 +39,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * The product's own image (ADR-0012): one per product, the product's face on the storefront's lists and category
- * pages. Uploading replaces the image the product had; deleting leaves it with none, and its cards fall back to the
- * variants' lead image. The product page is not this image's business: it leads with the variants' own images
+ * The product's own image (ADR-0012): one per product, the product's face on the storefront's lists. Uploading
+ * replaces the image the product had; deleting leaves it with none, and its cards fall back to the variants' lead
+ * image. The product page is not this image's business: it leads with the variants' own images
  * ({@link ProductMediaService}, many per variant).
  *
  * <p><b>No publish step.</b> Unlike a variant's image, which is published by hand, this one shows wherever the

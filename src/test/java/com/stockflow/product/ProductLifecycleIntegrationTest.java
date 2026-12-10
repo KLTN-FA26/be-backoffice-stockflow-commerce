@@ -149,11 +149,10 @@ class ProductLifecycleIntegrationTest {
         return product(id).path("version").asLong();
     }
 
-    private String createBody(String code, UUID brand, UUID category) {
+    private String createBody(String code, UUID brand) {
         return """
-                {"code":"%s","name":"Product %s","taxClass":"STANDARD"%s%s}"""
-                .formatted(code, code, brand == null ? "" : ",\"brandId\":\"" + brand + "\"",
-                        category == null ? "" : ",\"categoryId\":\"" + category + "\"");
+                {"code":"%s","name":"Product %s","taxClass":"STANDARD"%s}"""
+                .formatted(code, code, brand == null ? "" : ",\"brandId\":\"" + brand + "\"");
     }
 
     /** A product made through the module's own service and published, its default variant PUBLISHED with it. */
@@ -199,7 +198,7 @@ class ProductLifecycleIntegrationTest {
     @DisplayName("a DRAFT is saved without a brand, but publishing it is 409 PRODUCT_BRAND_REQUIRED naming brandId;"
             + " with one it publishes at once, no approval (01 §5, BR-05)")
     void brandIsRequiredToPublish() throws Exception {
-        JsonNode created = data(send("POST", editor(), "/api/v1/products", createBody("BRD-" + suffix, null, tax.categoryId()))
+        JsonNode created = data(send("POST", editor(), "/api/v1/products", createBody("BRD-" + suffix, null))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.data.status").value("DRAFT")));
         UUID id = UUID.fromString(created.path("productId").asText());
         String publish = "/api/v1/products/" + id + "/publication";
@@ -214,8 +213,8 @@ class ProductLifecycleIntegrationTest {
                 + "AND change_type = 'PUBLISHED'", Long.class, id)).isZero();
 
         String update = """
-                {"name":"Product","taxClass":"STANDARD","brandId":"%s","categoryId":"%s","version":%d}"""
-                .formatted(tax.brandId(), tax.categoryId(), created.path("version").asLong());
+                {"name":"Product","taxClass":"STANDARD","brandId":"%s","version":%d}"""
+                .formatted(tax.brandId(), created.path("version").asLong());
         send("PUT", editor(), "/api/v1/products/" + id, update).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.brandId").value(tax.brandId().toString()));
         // Sales Staff read products and write none (01 §2, chốt lại 2026-12-04).
@@ -226,7 +225,7 @@ class ProductLifecycleIntegrationTest {
         JsonNode published = product(id);
         assertThat(published.path("status").asText()).isEqualTo("PUBLISHED");
         assertThat(published.path("publishedAt").asText()).isNotEmpty();
-        assertThat(published.path("categoryName").asText()).isEqualTo("Category " + suffix);
+        assertThat(published.has("categoryId")).as("products have no category (A12)").isFalse();
         for (String gone : List.of("submittedBy", "submittedByName", "approvedBy", "approvedByName", "canApprove",
                 "rejectionReason", "suspendReason")) {
             assertThat(published.has(gone)).as(gone + " is gone with the approval").isFalse();
@@ -235,8 +234,7 @@ class ProductLifecycleIntegrationTest {
         // The list row carries the same.
         send("GET", admin(), "/api/v1/products?q=BRD-" + suffix, null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].productId").value(id.toString()))
-                .andExpect(jsonPath("$.data.items[0].status").value("PUBLISHED"))
-                .andExpect(jsonPath("$.data.items[0].categoryName").value("Category " + suffix));
+                .andExpect(jsonPath("$.data.items[0].status").value("PUBLISHED"));
         // The approval endpoints are gone.
         for (String gone : List.of("submission", "approval", "rejection", "suspension", "resumption")) {
             assertThat(send("POST", editor(), "/api/v1/products/" + id + "/" + gone, "{}").andReturn().getResponse()
@@ -252,27 +250,27 @@ class ProductLifecycleIntegrationTest {
         ProductSummary draft = draftProduct();
         String path = "/api/v1/products/" + draft.productId();
         String withoutVersion = """
-                {"name":"Renamed","taxClass":"STANDARD","brandId":"%s","categoryId":"%s"}"""
-                .formatted(tax.brandId(), tax.categoryId());
+                {"name":"Renamed","taxClass":"STANDARD","brandId":"%s"}"""
+                .formatted(tax.brandId());
         assertRefused(send("PUT", editor(), path, withoutVersion), 400, "VALIDATION_FAILED");
         send("PUT", editor(), path, withoutVersion).andExpect(jsonPath("$.fieldErrors[0].field").value("version"));
 
         String update = """
-                {"name":"Renamed","taxClass":"STANDARD","brandId":"%s","categoryId":"%s","version":%d}""";
-        JsonNode first = data(send("PUT", editor(), path, update.formatted(tax.brandId(), tax.categoryId(), draft.version()))
+                {"name":"Renamed","taxClass":"STANDARD","brandId":"%s","version":%d}""";
+        JsonNode first = data(send("PUT", editor(), path, update.formatted(tax.brandId(), draft.version()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.name").value("Renamed")));
         assertThat(first.path("version").asLong()).isGreaterThan(draft.version());
 
         // The version the caller read is now stale.
-        assertRefused(send("PUT", editor(), path, update.formatted(tax.brandId(), tax.categoryId(), draft.version())),
+        assertRefused(send("PUT", editor(), path, update.formatted(tax.brandId(), draft.version())),
                 409, "OPTIMISTIC_LOCK");
         // The current one passes the version check, and a published product is then refused on its status (BR-13).
         ProductSummary published = publishedProduct();
         assertRefused(send("PUT", editor(), "/api/v1/products/" + published.productId(),
-                update.formatted(tax.brandId(), tax.categoryId(), published.version())),
+                update.formatted(tax.brandId(), published.version())),
                 409, "INVALID_PRODUCT_STATUS_TRANSITION");
         assertRefused(send("PUT", editor(), "/api/v1/products/" + UUID.randomUUID(),
-                update.formatted(tax.brandId(), tax.categoryId(), 0)), 404, "PRODUCT_NOT_FOUND");
+                update.formatted(tax.brandId(), 0)), 404, "PRODUCT_NOT_FOUND");
     }
 
     // ------------------------------------------------------------------ unpublish / publish again
@@ -452,8 +450,6 @@ class ProductLifecycleIntegrationTest {
                     INSERT INTO product.products (id, code, name, status, brand_id, tax_class, published_at, version,
                         created_at)
                     VALUES (?, ?, 'Published', 'PUBLISHED', ?, 'STANDARD', NOW(), 0, NOW())""", id, sku, tax.brandId());
-            jdbc.update("INSERT INTO product.product_categories (id, product_id, category_id, is_primary) VALUES (?, ?, ?, true)",
-                    Identifiers.newId(), id, tax.categoryId());
             // On the storefront (kltn-docs 13 BR-19): PUBLISHED, with a published image of its own.
             jdbc.update("INSERT INTO product.variants (id, product_id, sku, name, status, is_default, attribute_signature, "
                     + "published_at, published_by) VALUES (?, ?, ?, 'Published', 'PUBLISHED', TRUE, 'DEFAULT', now(), 'qa')",

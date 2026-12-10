@@ -101,8 +101,6 @@ values (?,?,'Table','DRAFT')
         String sku = "BACKFILL-" + id.toString().substring(0, 8).toUpperCase(java.util.Locale.ROOT);
         UUID variant = UUID.randomUUID();
         tx.executeWithoutResult(s -> {
-            jdbc.update("insert into product.product_categories(id,product_id,category_id,is_primary)"
-                    + " values (?,?,md5('demo:wf02:category:LY_GIAY')::uuid,true)", UUID.randomUUID(), id);
             // Marked for the storefront (kltn-docs 13 BR-19), as the backfill leaves today's storefront.
             jdbc.update("insert into product.variants(id,product_id,sku,name,status,attribute_signature,published_at,"
                     + "published_by) values (?,?,?,'Backfill','PUBLISHED','',now(),'qa')", variant, id, sku);

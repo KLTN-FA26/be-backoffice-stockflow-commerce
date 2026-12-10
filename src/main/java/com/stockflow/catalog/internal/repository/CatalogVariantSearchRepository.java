@@ -10,9 +10,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
  * The storefront's variant pages (kltn-docs 13 chốt lại 2026-12-02): one catalog entry per variant marked for the
@@ -43,10 +41,10 @@ public class CatalogVariantSearchRepository {
     }
 
     /**
-     * A page of visible variant pages, among {@code only} products when not null, matching {@code query} when it is
-     * not empty. Ties break on the variant id, so pages never overlap.
+     * A page of visible variant pages, matching {@code query} when it is not empty. Ties break on the variant id, so
+     * pages never overlap.
      */
-    public Page search(SearchQuery query, Order order, Set<UUID> only, int page, int size) {
+    public Page search(SearchQuery query, Order order, int page, int size) {
         List<Object> args = new ArrayList<>();
         StringBuilder where = new StringBuilder(" from catalog.catalog_entry x");
         String rank = "0::float8";
@@ -54,10 +52,6 @@ public class CatalogVariantSearchRepository {
             where.append(" cross join (select ").append(tsquery(query, args)).append(" as q) tsq");
         }
         where.append(" where x.published and x.product_id is not null");
-        if (only != null) {
-            where.append(" and x.product_id = any(?::uuid[])");
-            args.add(only.stream().map(UUID::toString).collect(Collectors.joining(",", "{", "}")));
-        }
         if (!query.isEmpty()) {
             where.append(" and (x.search_document @@ tsq.q or ").append(FOLDED_TITLE)
                     .append(" operator(public.%) ?");

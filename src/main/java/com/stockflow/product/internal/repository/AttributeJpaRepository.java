@@ -24,7 +24,6 @@ public interface AttributeJpaRepository extends BaseJpaRepository<AttributeJpaEn
 
     @Query(value = """
             select exists (select 1 from product.product_attributes where attribute_id = :id)
-                or exists (select 1 from product.category_attributes where attribute_id = :id)
             """, nativeQuery = true)
     boolean isReferenced(@Param("id") UUID attributeId);
 

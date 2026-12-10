@@ -44,8 +44,8 @@ class ProductControllerCreateHttpTest {
     void created() {
         Instant now = Instant.parse("2026-10-28T03:00:00Z");
         when(service.create(any())).thenReturn(new ProductSummary(UUID.randomUUID(), "CUP-12", "Ly",
-                null, null, null, null, null, TaxClass.STANDARD, ProductKind.CUSTOMIZABLE, ProductStatus.DRAFT, now,
-                "u", now, "u", null, null, 0L, null, null, null, null));
+                null, null, null, null, TaxClass.STANDARD, ProductKind.CUSTOMIZABLE, ProductStatus.DRAFT, now,
+                "u", now, "u", null, null, 0L, null, null, null));
     }
 
     @Test
@@ -91,7 +91,7 @@ class ProductControllerCreateHttpTest {
     /** The product is saved by then: a failed duplicate read must not turn the create into a 5xx (SCRUM-88). */
     @Test
     void aFailedDuplicateLookupStillAnswersTheCreate() throws Exception {
-        when(duplicates.possibleDuplicates(any(), any(), any(), any()))
+        when(duplicates.possibleDuplicates(any(), any(), any()))
                 .thenThrow(new QueryTimeoutException("statement timeout"));
 
         mvc.perform(post("/api/v1/products").contentType("application/json").content("""

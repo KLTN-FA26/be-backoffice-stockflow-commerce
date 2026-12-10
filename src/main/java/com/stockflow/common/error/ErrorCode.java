@@ -28,7 +28,6 @@ public enum ErrorCode {
      * the purchasability verdict of the same name). kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới.
      */
     PRODUCT_NOT_PUBLISHED("The product is not published", 409),
-    PRODUCT_CATEGORY_REQUIRED("A valid product category is required", 409),
     /** kltn-docs 01 §5 (chốt lại 2026-12-04): a variant is published only with a published image of its own. */
     PRODUCT_GALLERY_REQUIRED("The variant needs a published image of its own", 409),
     /** Review of #109, item 6: a quote, its acceptance or its order, or a new sample, on a SKU no longer ACTIVE. */
@@ -39,8 +38,6 @@ public enum ErrorCode {
     PRODUCT_DETAILS_REQUIRED("A tax class is required before publishing", 409),
     /** SCRUM-87: a retired brand stays on the products that chose it, but no product newly chooses it. */
     BRAND_INACTIVE("This brand is inactive and cannot be chosen for a product", 409),
-    /** SCRUM-87: a retired category stays on the products that chose it, but no product newly chooses it. */
-    CATEGORY_INACTIVE("This category is inactive and cannot be chosen for a product", 409),
     /** SCRUM-461, kltn-docs 01 BR-02: only a draft is deleted. */
     PRODUCT_NOT_DELETABLE("Only a draft product can be deleted", 409),
     /** SCRUM-461: stock, a production order, an order or a design already points at the product. */
@@ -76,7 +73,6 @@ public enum ErrorCode {
     ROLE_NOT_FOUND("Role not found", 404),
     USER_NOT_FOUND("User not found", 404),
     PRODUCT_NOT_FOUND("Product not found", 404),
-    CATEGORY_NOT_FOUND("Category not found", 404),
     BRAND_NOT_FOUND("Brand not found", 404),
     VARIANT_NOT_FOUND("Variant not found", 404),
     /** A customization template that does not exist, or not on this variant (kltn-docs 01 §4.10). */
@@ -1520,10 +1516,9 @@ public enum ErrorCode {
     ASSISTANT_MCP_TOKEN_LIMIT("You already have as many MCP tokens as allowed; revoke one first", 409),
     PRODUCT_CODE_ALREADY_EXISTS("A product with this code already exists", 409),
     BRAND_CODE_ALREADY_EXISTS("A brand with this code or slug already exists", 409),
-    CATEGORY_CODE_ALREADY_EXISTS("A category with this code or slug already exists", 409),
     VARIANT_SKU_ALREADY_EXISTS("A variant with this SKU or attribute combination already exists", 409),
     ATTRIBUTE_CODE_ALREADY_EXISTS("An attribute or value with this code already exists", 409),
-    ATTRIBUTE_IN_USE("This attribute or value is used by a product or category", 409),
+    ATTRIBUTE_IN_USE("This attribute or value is used by a product", 409),
     INVALID_VARIANT_TRANSITION("This variant cannot move to that status right now", 409),
     /** kltn-docs 01 §5.2: an obsolete SKU is only shipped or adjusted to clear its stock; its settings stay as they are. */
     VARIANT_OBSOLETE("This variant is obsolete; its inventory settings can no longer be changed", 409),

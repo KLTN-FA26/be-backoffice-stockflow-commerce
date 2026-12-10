@@ -15,8 +15,6 @@ public final class CatalogFacts {
 
     public record Brand(UUID id, String name, String slug, String logoUrl) {}
 
-    public record Category(UUID id, String name, String slug) {}
-
     /**
      * One descriptive attribute: {@code values} (labels) for a choice, else {@code text}, {@code number} (in
      * {@code unit}) or {@code bool}.

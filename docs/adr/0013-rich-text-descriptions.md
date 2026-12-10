@@ -43,6 +43,8 @@ renders it with DOMPurify.
 5. **The storefront product page shows the product's facts.** `GET /api/v1/catalog/products/{slug}` adds `brand`,
    `category` (the primary one), `attributes` (the descriptive attributes and their values) and, per ACTIVE variant,
    `variantId`, `options` (axis and value) and `descriptionHtml` with `ownDescription`. `description` is now HTML.
+   *Superseded in part (2026-12-10, kltn-docs open-questions A12, `V20270326000100`):* products have no category any
+   more, so the page carries no `category`.
 
 ## Consequences
 

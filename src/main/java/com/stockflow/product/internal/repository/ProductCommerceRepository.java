@@ -39,22 +39,12 @@ public class ProductCommerceRepository {
                                         id,
                                         r.getString("name"),
                                         textOf(r.getString("description")),
-                                        null,
                                         ProductStatus.valueOf(r.getString("status")),
                                         List.of(),
                                         kind(r.getString("kind"))),
                         id);
         if (rows.isEmpty()) throw new BusinessException(ErrorCode.PRODUCT_NOT_FOUND);
         var p = rows.getFirst();
-        var categories =
-                jdbc.query(
-                        """
-select pc.category_id from product.product_categories pc
-join product.categories c on c.id=pc.category_id where pc.product_id=? and c.is_active
-order by pc.is_primary desc, pc.id limit 1
-""",
-                        (r, n) -> r.getObject(1, UUID.class),
-                        id);
         var skus =
                 jdbc.query(
                         // kltn-docs 01 BR-04, 13 BR-19 (chốt lại 2026-12-04): only a PUBLISHED variant is on the storefront.
@@ -69,7 +59,6 @@ order by pc.is_primary desc, pc.id limit 1
                 id,
                 p.name(),
                 p.description(),
-                categories.isEmpty() ? null : categories.getFirst(),
                 p.status(),
                 skus,
                 p.kind());
@@ -183,27 +172,22 @@ order by pc.is_primary desc, pc.id limit 1
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
     }
 
-    /** A product's description HTML, brand and primary category, as its storefront page shows them. */
-    public record StorefrontFacts(String descriptionHtml, com.stockflow.product.api.StorefrontProduct.Brand brand,
-                                  com.stockflow.product.api.StorefrontProduct.Category category) {}
+    /** A product's description HTML and brand, as its storefront page shows them. */
+    public record StorefrontFacts(String descriptionHtml, com.stockflow.product.api.StorefrontProduct.Brand brand) {}
 
     /** {@link StorefrontFacts} in one query; empty for an unknown product. */
     public java.util.Optional<StorefrontFacts> storefrontFacts(UUID id) {
         return jdbc.query(
                         """
-select p.description, b.id, b.name, b.slug, b.logo_url, c.id, c.name, c.slug
+select p.description, b.id, b.name, b.slug, b.logo_url
 from product.products p
 left join product.brands b on b.id = p.brand_id
-left join product.product_categories pc on pc.product_id = p.id and pc.is_primary
-left join product.categories c on c.id = pc.category_id
 where p.id = ?
 """,
                         (r, n) -> new StorefrontFacts(
                                 r.getString(1),
                                 r.getObject(2) == null ? null : new com.stockflow.product.api.StorefrontProduct.Brand(
-                                        r.getObject(2, UUID.class), r.getString(3), r.getString(4), r.getString(5)),
-                                r.getObject(6) == null ? null : new com.stockflow.product.api.StorefrontProduct.Category(
-                                        r.getObject(6, UUID.class), r.getString(7), r.getString(8))),
+                                        r.getObject(2, UUID.class), r.getString(3), r.getString(4), r.getString(5))),
                         id)
                 .stream()
                 .findFirst();

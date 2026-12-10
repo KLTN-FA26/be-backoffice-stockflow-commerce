@@ -33,19 +33,17 @@ import java.util.UUID;
 class ProductRepositoryAdapter implements ProductRepository, ProductSearchRepository {
 
     private final ProductJpaRepository jpa;
-    private final CategoryJpaRepository categories;
     private final BrandJpaRepository brands;
     private final VariantJpaRepository variants;
     private final CustomerSkuJpaRepository customerSkus;
     private final JdbcTemplate jdbc;
     private final EntityManager entityManager;
 
-    ProductRepositoryAdapter(ProductJpaRepository jpa, CategoryJpaRepository categories, BrandJpaRepository brands,
+    ProductRepositoryAdapter(ProductJpaRepository jpa, BrandJpaRepository brands,
                              VariantJpaRepository variants, CustomerSkuJpaRepository customerSkus, JdbcTemplate jdbc,
                              EntityManager entityManager) {
         this.customerSkus = customerSkus;
         this.jpa = jpa;
-        this.categories = categories;
         this.brands = brands;
         this.variants = variants;
         this.jdbc = jdbc;
@@ -154,13 +152,6 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
     }
 
     @Override
-    public ReferenceStatus categoryStatus(UUID categoryId) {
-        return categories.findById(categoryId)
-                .map(c -> c.isActive() ? ReferenceStatus.ACTIVE : ReferenceStatus.INACTIVE)
-                .orElse(ReferenceStatus.MISSING);
-    }
-
-    @Override
     public ReferenceStatus brandStatus(UUID brandId) {
         return brands.findById(brandId)
                 .map(b -> b.isActive() ? ReferenceStatus.ACTIVE : ReferenceStatus.INACTIVE)
@@ -196,10 +187,9 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
     }
 
     /**
-     * Insert or update, then the primary category, then a refresh.
+     * Insert or update, then a refresh.
      *
-     * <p>The flush comes first because the category row references the product. The refresh comes
-     * last because the entity's brand name and primary category are subqueries and its audit
+     * <p>The refresh comes last because the entity's brand name is a subquery and its audit
      * columns are set at flush time: without it, the summary read right after a write would show
      * what was there before it.</p>
      */
@@ -210,7 +200,6 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
                 .orElseGet(() -> new ProductJpaEntity(id, product.code()));
         ProductPersistenceMapper.applyToEntity(product, entity);
         entity = jpa.saveAndFlush(entity);
-        writePrimaryCategory(id, product.categoryId());
         entityManager.refresh(entity);
         return ProductPersistenceMapper.toDomain(entity);
     }
@@ -221,7 +210,6 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
                 .<ProductJpaEntity>where(Specs.<ProductJpaEntity>contains("name", criteria.search())
                         .or(Specs.contains("code", criteria.search())))
                 .and(Specs.in("status", criteria.statuses()))
-                .and(Specs.eq("categoryId", criteria.categoryId()))
                 .and(Specs.eq("brandId", criteria.brandId()));
         return jpa.findAll(spec, pageable).map(ProductPersistenceMapper::toSummary);
     }
@@ -231,12 +219,11 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
         return jpa.findById(productId).map(ProductPersistenceMapper::toSummary);
     }
 
-    /** Both ids are checked: {@link Specs#eq} with a null value matches every row, the whole catalogue here. */
+    /** The id is checked: {@link Specs#eq} with a null value matches every row, the whole catalogue here. */
     @Override
-    public List<ProductSummary> sameBrandAndCategory(UUID brandId, UUID categoryId) {
+    public List<ProductSummary> sameBrand(UUID brandId) {
         Specification<ProductJpaEntity> spec = Specification.allOf(List.of(
                 Specs.eq("brandId", Objects.requireNonNull(brandId, "brandId")),
-                Specs.eq("categoryId", Objects.requireNonNull(categoryId, "categoryId")),
                 Specs.notEq("status", ProductStatus.DISCONTINUED)));
         return jpa.findAll(spec).stream().map(ProductPersistenceMapper::toSummary).toList();
     }
@@ -247,20 +234,5 @@ class ProductRepositoryAdapter implements ProductRepository, ProductSearchReposi
             return List.of();
         }
         return jpa.findAllById(productIds).stream().map(ProductPersistenceMapper::toSummary).toList();
-    }
-
-    /** The one primary category ({@code uk_product_categories_primary}); secondary ones are kept. */
-    private void writePrimaryCategory(UUID productId, UUID categoryId) {
-        jdbc.update("""
-                delete from product.product_categories
-                 where product_id = ? and is_primary and category_id is distinct from ?
-                """, productId, categoryId);
-        if (categoryId != null) {
-            jdbc.update("""
-                    insert into product.product_categories (id, product_id, category_id, is_primary, created_at)
-                    values (?, ?, ?, true, now())
-                    on conflict (product_id, category_id) do update set is_primary = true, last_modified_at = now()
-                    """, com.stockflow.common.id.Identifiers.newId(), productId, categoryId);
-        }
     }
 }

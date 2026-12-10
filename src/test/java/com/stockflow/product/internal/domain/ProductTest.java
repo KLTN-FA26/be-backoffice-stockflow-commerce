@@ -21,23 +21,22 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The product's own lifecycle (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới): DRAFT → PUBLISHED ⇄ UNPUBLISHED,
- * any of them → DISCONTINUED. No approval: publishing checks the category, the brand and the tax class (BR-05).
+ * any of them → DISCONTINUED. No approval: publishing checks the brand and the tax class (BR-05).
  * Same style as {@code StockPackageTest}: no Spring, no database, the aggregate's own guarantees only.
  */
 class ProductTest {
 
-    private static final UUID CATEGORY = UUID.randomUUID();
     private static final UUID BRAND = UUID.randomUUID();
     private static final Instant NOW = Instant.parse("2026-12-04T10:00:00Z");
 
     private static Product draft() {
-        return Product.draft("CUP-12OZ", "Ly giấy 12oz", BRAND, CATEGORY, null, null, TaxClass.STANDARD);
+        return Product.draft("CUP-12OZ", "Ly giấy 12oz", BRAND, null, null, TaxClass.STANDARD);
     }
 
     /** A row as stored, in any status, with what its CHECKs require of that status. */
-    private static Product storedAs(ProductStatus status, UUID brand, UUID category, TaxClass taxClass) {
+    private static Product storedAs(ProductStatus status, UUID brand, TaxClass taxClass) {
         boolean wasPublished = status != ProductStatus.DRAFT;
-        return new Product(ProductId.newId(), "CUP-12OZ", "Ly giấy 12oz", brand, category, null, null, taxClass,
+        return new Product(ProductId.newId(), "CUP-12OZ", "Ly giấy 12oz", brand, null, null, taxClass,
                 ProductKind.CUSTOMIZABLE, status, 3L, wasPublished ? NOW.minusSeconds(3600) : null,
                 status == ProductStatus.DISCONTINUED ? NOW : null,
                 status == ProductStatus.DISCONTINUED ? "end of line" : null,
@@ -46,7 +45,7 @@ class ProductTest {
     }
 
     private static Product storedAs(ProductStatus status) {
-        return storedAs(status, BRAND, CATEGORY, TaxClass.STANDARD);
+        return storedAs(status, BRAND, TaxClass.STANDARD);
     }
 
     private static void assertRefused(Runnable call, ErrorCode code, String field) {
@@ -100,13 +99,11 @@ class ProductTest {
         }
 
         @Test
-        @DisplayName("needs a category, then a brand, then a tax class, each refused on its own field")
-        void needsCategoryBrandAndTaxClass() {
-            assertRefused(() -> storedAs(ProductStatus.DRAFT, null, null, null).publish(NOW),
-                    ErrorCode.PRODUCT_CATEGORY_REQUIRED, "categoryId");
-            assertRefused(() -> storedAs(ProductStatus.DRAFT, null, CATEGORY, null).publish(NOW),
+        @DisplayName("needs a brand, then a tax class, each refused on its own field; no category (A12)")
+        void needsBrandAndTaxClass() {
+            assertRefused(() -> storedAs(ProductStatus.DRAFT, null, null).publish(NOW),
                     ErrorCode.PRODUCT_BRAND_REQUIRED, "brandId");
-            Product withoutClass = storedAs(ProductStatus.UNPUBLISHED, BRAND, CATEGORY, null);
+            Product withoutClass = storedAs(ProductStatus.UNPUBLISHED, BRAND, null);
             assertRefused(() -> withoutClass.publish(NOW), ErrorCode.PRODUCT_DETAILS_REQUIRED, "taxClass");
             assertThat(withoutClass.status()).as("nothing moved").isEqualTo(ProductStatus.UNPUBLISHED);
             assertThat(withoutClass.unpublishReason()).isEqualTo("recall");
@@ -115,7 +112,7 @@ class ProductTest {
         @Test
         @DisplayName("an UNPUBLISHED product with no brand is published again: the brand can no longer be chosen")
         void republishedWithoutBrand() {
-            Product product = storedAs(ProductStatus.UNPUBLISHED, null, CATEGORY, TaxClass.STANDARD);
+            Product product = storedAs(ProductStatus.UNPUBLISHED, null, TaxClass.STANDARD);
 
             assertThat(product.publish(NOW)).isTrue();
 
@@ -125,10 +122,10 @@ class ProductTest {
         @Test
         @DisplayName("a DRAFT may be saved without a brand, and publishes once one is chosen")
         void brandChosenLater() {
-            Product product = Product.draft("CUP-12OZ", "Ly", null, CATEGORY, null, null, TaxClass.STANDARD);
+            Product product = Product.draft("CUP-12OZ", "Ly", null, null, null, TaxClass.STANDARD);
             assertRefused(() -> product.publish(NOW), ErrorCode.PRODUCT_BRAND_REQUIRED, "brandId");
 
-            product.updateDetails("Ly", BRAND, CATEGORY, null, null, TaxClass.STANDARD);
+            product.updateDetails("Ly", BRAND, null, null, TaxClass.STANDARD);
 
             assertThat(product.publish(NOW)).isTrue();
         }
@@ -188,7 +185,7 @@ class ProductTest {
         void updateWhileDraftSucceeds() {
             Product product = draft();
 
-            product.updateDetails("Ly mới", null, CATEGORY, null, null, TaxClass.REDUCED);
+            product.updateDetails("Ly mới", null, null, null, TaxClass.REDUCED);
 
             assertThat(product.name()).isEqualTo("Ly mới");
             assertThat(product.kind()).isEqualTo(ProductKind.CUSTOMIZABLE);
@@ -200,11 +197,11 @@ class ProductTest {
         void updateReportsChangedFields() {
             Product product = draft();
 
-            assertThat(product.updateDetails("Ly mới", BRAND, CATEGORY, "mô tả", null, TaxClass.REDUCED))
+            assertThat(product.updateDetails("Ly mới", BRAND, "mô tả", null, TaxClass.REDUCED))
                     .containsExactly("name", "shortDescription", "taxClass");
-            assertThat(product.updateDetails("Ly mới", BRAND, CATEGORY, "mô tả", null, TaxClass.REDUCED)).isEmpty();
-            assertThat(product.updateDetails("Ly mới", null, null, "mô tả", null, TaxClass.REDUCED))
-                    .containsExactly("brandId", "categoryId");
+            assertThat(product.updateDetails("Ly mới", BRAND, "mô tả", null, TaxClass.REDUCED)).isEmpty();
+            assertThat(product.updateDetails("Ly mới", null, "mô tả", null, TaxClass.REDUCED))
+                    .containsExactly("brandId");
         }
 
         @ParameterizedTest(name = "while {0}")
@@ -213,7 +210,7 @@ class ProductTest {
         void refusedOncePublished(ProductStatus status) {
             Product product = storedAs(status);
 
-            assertThatThrownBy(() -> product.updateDetails("x", null, CATEGORY, null, null, TaxClass.STANDARD))
+            assertThatThrownBy(() -> product.updateDetails("x", null, null, null, TaxClass.STANDARD))
                     .isInstanceOf(InvalidProductStatusTransitionException.class);
         }
 
@@ -222,7 +219,7 @@ class ProductTest {
         void requiresDetails() {
             Product product = draft();
 
-            assertThatThrownBy(() -> product.updateDetails("Ly", BRAND, CATEGORY, null, null, null))
+            assertThatThrownBy(() -> product.updateDetails("Ly", BRAND, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("taxClass");
             assertThat(product.taxClass()).isEqualTo(TaxClass.STANDARD);
         }
@@ -235,18 +232,18 @@ class ProductTest {
         @Test
         @DisplayName("must fit ck_products_code: upper case, at most 50 characters")
         void codeRules() {
-            assertThatThrownBy(() -> Product.draft("cup-12oz", "Ly", null, null, null, null, TaxClass.STANDARD))
+            assertThatThrownBy(() -> Product.draft("cup-12oz", "Ly", null, null, null, TaxClass.STANDARD))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> Product.draft("C".repeat(51), "Ly", null, null, null, null, TaxClass.STANDARD))
+            assertThatThrownBy(() -> Product.draft("C".repeat(51), "Ly", null, null, null, TaxClass.STANDARD))
                     .isInstanceOf(IllegalArgumentException.class);
-            assertThat(Product.draft("CUP_12-OZ", "Ly", null, null, null, null, TaxClass.STANDARD).kind())
+            assertThat(Product.draft("CUP_12-OZ", "Ly", null, null, null, TaxClass.STANDARD).kind())
                     .isEqualTo(ProductKind.CUSTOMIZABLE);
         }
 
         @Test
         @DisplayName("a new draft needs a tax class (SCRUM-87)")
         void draftRequiresDetails() {
-            assertThatThrownBy(() -> Product.draft("CUP-12OZ", "Ly", null, null, null, null, null))
+            assertThatThrownBy(() -> Product.draft("CUP-12OZ", "Ly", null, null, null, null))
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("taxClass");
         }
     }

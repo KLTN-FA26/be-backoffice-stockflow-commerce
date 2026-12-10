@@ -39,7 +39,7 @@ public class CatalogCommerceService {
 
     /**
      * Publishes a DRAFT or UNPUBLISHED product (kltn-docs 01 §5, chốt lại 2026-12-04, vòng đời mới): the product
-     * module checks category, brand and tax class, and on republishing brings back the variants its unpublication took
+     * module checks brand and tax class, and on republishing brings back the variants its unpublication took
      * down. Answers the ids of those that stay UNPUBLISHED because they no longer have a published image of their own
      * (open question G19), for the back office to list.
      */

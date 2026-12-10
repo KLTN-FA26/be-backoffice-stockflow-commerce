@@ -14,7 +14,7 @@ public interface AttributeRepository extends AggregateRepository<Attribute, UUID
 
     boolean existsByCode(String code);
 
-    /** Whether a product or category refers to the attribute; a used attribute cannot be deleted. */
+    /** Whether a product refers to the attribute; a used attribute cannot be deleted. */
     boolean isInUse(UUID attributeId);
 
     /** Whether a variant or product refers to the value; a used value cannot be removed. */

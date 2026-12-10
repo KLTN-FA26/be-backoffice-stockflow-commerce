@@ -58,7 +58,6 @@ public final class Product extends AggregateRoot {
 
     private String name;
     private UUID brandId;
-    private UUID categoryId;
     private String shortDescription;
     private String description;
     private TaxClass taxClass;
@@ -72,7 +71,7 @@ public final class Product extends AggregateRoot {
     private Instant unpublishedAt;
     private String unpublishReason;
 
-    public Product(ProductId id, String code, String name, UUID brandId, UUID categoryId,
+    public Product(ProductId id, String code, String name, UUID brandId,
                    String shortDescription, String description, TaxClass taxClass,
                    ProductKind kind, ProductStatus status, long version, Instant publishedAt,
                    Instant discontinuedAt, String discontinueReason, Instant unpublishedAt, String unpublishReason) {
@@ -80,7 +79,6 @@ public final class Product extends AggregateRoot {
         this.code = requireCode(code);
         this.name = requireNonBlank(name, "name");
         this.brandId = brandId;
-        this.categoryId = categoryId;
         this.shortDescription = shortDescription;
         this.description = description;
         this.taxClass = taxClass;
@@ -99,9 +97,9 @@ public final class Product extends AggregateRoot {
      * as the request requires it; the constructor still accepts a row without one, because legacy rows are
      * loaded through it.
      */
-    public static Product draft(String code, String name, UUID brandId, UUID categoryId,
+    public static Product draft(String code, String name, UUID brandId,
                                 String shortDescription, String description, TaxClass taxClass) {
-        return new Product(ProductId.newId(), code, name, brandId, categoryId,
+        return new Product(ProductId.newId(), code, name, brandId,
                 shortDescription, description, requireTaxClass(taxClass), ProductKind.CUSTOMIZABLE,
                 ProductStatus.DRAFT,
                 0L, null, null, null, null, null);
@@ -111,12 +109,12 @@ public final class Product extends AggregateRoot {
      * Replace every editable field. {@code code} is not a parameter: it is fixed at creation. Returns the
      * names of the fields whose value changed, for the product's history.
      *
-     * <p>{@code DRAFT}-only (kltn-docs 01 BR-13, §4.6 step 1): the name, tax class, category and brand are what
+     * <p>{@code DRAFT}-only (kltn-docs 01 BR-13, §4.6 step 1): the name, tax class and brand are what
      * quotes, invoices and the storefront already show once the product is published; a wrong one is corrected by a
      * new product and the old one discontinued (01 edge cases). The variants' selling content (slug, SEO) is edited
      * through the catalog and is not affected.</p>
      */
-    public List<String> updateDetails(String name, UUID brandId, UUID categoryId,
+    public List<String> updateDetails(String name, UUID brandId,
                                       String shortDescription, String description, TaxClass taxClass) {
         requireStatus(ProductStatus.DRAFT, "edited");
         String newName = requireNonBlank(name, "name");
@@ -124,13 +122,11 @@ public final class Product extends AggregateRoot {
         List<String> changed = new ArrayList<>();
         if (!Objects.equals(this.name, newName)) changed.add("name");
         if (!Objects.equals(this.brandId, brandId)) changed.add("brandId");
-        if (!Objects.equals(this.categoryId, categoryId)) changed.add("categoryId");
         if (!Objects.equals(this.shortDescription, shortDescription)) changed.add("shortDescription");
         if (!Objects.equals(this.description, description)) changed.add("description");
         if (this.taxClass != newTaxClass) changed.add("taxClass");
         this.name = newName;
         this.brandId = brandId;
-        this.categoryId = categoryId;
         this.shortDescription = shortDescription;
         this.description = description;
         this.taxClass = newTaxClass;
@@ -176,18 +172,14 @@ public final class Product extends AggregateRoot {
     /**
      * DRAFT or UNPUBLISHED to PUBLISHED (kltn-docs 01 §4.5 step 1, §4.9 step 2, BR-05, chốt lại 2026-12-04, vòng đời
      * mới). What submitting for approval used to require is required here, in the order the docs check it: a
-     * category, then a brand (a product is identified by name, code, category and brand, 01 §3), then a tax class
+     * brand (a product is identified by name, code and brand, 01 §3), then a tax class
      * (SCRUM-87; a draft always has one since then, but a row written another way may not). Each refusal names its
      * field. No published variant is required, and none is published by this: the variants that come back are the
      * ones the product took off with it, which {@code ProductVariantService} decides. Publishing a published product
      * changes nothing and answers false, so a retried request does not fail.
      *
-     * <p><b>The category rule is stated once, here.</b> The category lives in
-     * {@code product.product_categories}, which a {@code CHECK} cannot see; the only database statement
-     * would be a trigger whose body names that table and {@code is_primary} as text, so a later rename
-     * would pass its migration and then fail every publication at runtime. Only this aggregate writes
-     * the primary category, and only while DRAFT, so the trigger would guard a path nothing takes. The brand and the
-     * tax class are on the row but are not stated again as a {@code CHECK} either: a published product may have
+     * <p>No category is asked any more: products have none (kltn-docs open-questions A12, 2026-12-10). The brand and
+     * the tax class are on the row but are not stated again as a {@code CHECK} either: a published product may have
      * neither (the demo seed's were approved before a brand was asked for, and WF-05 D-8 met published products with
      * no tax class), and {@code fk_products_brand} sets the brand to null when a brand row goes. They are asked only
      * at the moment of publishing, which is what 01 BR-05 says - the brand only of a first publication (from DRAFT):
@@ -201,11 +193,6 @@ public final class Product extends AggregateRoot {
             return false;
         }
         requireCanTransitionTo(ProductStatus.PUBLISHED);
-        if (categoryId == null) {
-            String message = "A category is required before publishing";
-            throw new BusinessException(ErrorCode.PRODUCT_CATEGORY_REQUIRED, message,
-                    List.of(new FieldError("categoryId", message, ErrorCode.PRODUCT_CATEGORY_REQUIRED.name())));
-        }
         // The brand is asked of a first publication only: it can be chosen only while DRAFT (BR-13), so asking it
         // again of an UNPUBLISHED product whose brand was never set (the demo seed) or was cleared by
         // fk_products_brand would leave it unpublished for good.
@@ -338,7 +325,6 @@ public final class Product extends AggregateRoot {
     public String code() { return code; }
     public String name() { return name; }
     public UUID brandId() { return brandId; }
-    public UUID categoryId() { return categoryId; }
     public String shortDescription() { return shortDescription; }
     public String description() { return description; }
     public TaxClass taxClass() { return taxClass; }

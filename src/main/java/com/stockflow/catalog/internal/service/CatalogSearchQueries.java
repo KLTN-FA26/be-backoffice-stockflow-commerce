@@ -32,7 +32,7 @@ class CatalogSearchQueries implements CatalogSearch {
         if (limit < 1 || limit > MAX_RESULTS) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "limit must be between 1 and " + MAX_RESULTS);
         }
-        return variants.search(text.strip(), "relevance", null, 0, limit).items().stream()
+        return variants.search(text.strip(), "relevance", 0, limit).items().stream()
                 .map(card -> new CatalogMatch(card.title(), card.slug(),
                         List.of(new CatalogMatch.Variant(card.sku(), card.title()))))
                 .toList();

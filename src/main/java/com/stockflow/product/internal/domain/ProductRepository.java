@@ -7,10 +7,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Domain port of the {@link Product} aggregate. {@code save} also writes the product's primary
- * category ({@code product.product_categories}); the reference checks below exist so the service
- * can answer 404 with a real error code before the foreign key would answer 500, and 409 for a brand or
- * category retired by deactivation (SCRUM-87).
+ * Domain port of the {@link Product} aggregate. The reference check below exists so the service can answer 404
+ * with a real error code before the foreign key would answer 500, and 409 for a brand retired by deactivation
+ * (SCRUM-87).
  */
 public interface ProductRepository extends AggregateRepository<Product, ProductId> {
 
@@ -42,8 +41,6 @@ public interface ProductRepository extends AggregateRepository<Product, ProductI
     /** Whether a variant or a customer's own SKU anywhere already carries {@code sku}: the default variant of a
      *  product created without axes takes the code, and a code names one thing (tg_variants_code_free). */
     boolean skuExists(String sku);
-
-    ReferenceStatus categoryStatus(UUID categoryId);
 
     ReferenceStatus brandStatus(UUID brandId);
 

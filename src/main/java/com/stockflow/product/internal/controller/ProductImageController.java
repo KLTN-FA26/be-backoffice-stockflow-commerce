@@ -34,7 +34,7 @@ import java.io.IOException;
 import java.util.UUID;
 
 /**
- * The product's own image (ADR-0012): one per product, shown on the storefront's lists and category pages as soon as
+ * The product's own image (ADR-0012): one per product, shown on the storefront's lists as soon as
  * the product is published - no second person. A variant's images, many per variant and published by hand, are
  * {@link ProductMediaController}'s.
  */

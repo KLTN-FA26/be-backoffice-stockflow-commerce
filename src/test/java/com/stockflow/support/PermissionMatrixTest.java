@@ -177,8 +177,6 @@ class PermissionMatrixTest {
                     "public: a producer's link to a customer's original image of a design of its production order; the "
                             + "signed link is the authorisation, the image's recorded digest checked before it is handed "
                             + "out (permitAll for GET, FE request 2026-11-18 BE-6)"),
-            Map.entry("GET /api/v1/catalog/categories",
-                    "any signed-in user: the storefront category navigation, visible categories only (SCRUM-171)"),
             Map.entry("GET /api/v1/catalog/variants", "any signed-in user: the storefront's variant pages (13 BR-19)"),
             Map.entry("GET /api/v1/catalog/designable-products",
                     "any signed-in user: products with the variants a design may start on (13 §4.5)"),

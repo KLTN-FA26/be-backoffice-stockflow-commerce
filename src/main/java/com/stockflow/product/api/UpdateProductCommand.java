@@ -12,7 +12,6 @@ public record UpdateProductCommand(
         long version,
         String name,
         UUID brandId,
-        UUID categoryId,
         String shortDescription,
         String description,
         TaxClass taxClass

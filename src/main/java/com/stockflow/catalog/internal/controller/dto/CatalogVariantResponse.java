@@ -13,8 +13,7 @@ import java.util.UUID;
  */
 public record CatalogVariantResponse(UUID variantId, UUID productId, String sku, String slug, String title,
         String productName, String descriptionHtml, boolean ownDescription, String seoTitle, String seoDescription,
-        List<CatalogFacts.Option> options, CatalogFacts.Brand brand,
-        CatalogFacts.Category category, List<CatalogFacts.Attribute> attributes,
+        List<CatalogFacts.Option> options, CatalogFacts.Brand brand, List<CatalogFacts.Attribute> attributes,
         List<Sibling> siblings, String galleryUrl, com.stockflow.product.api.ProductKind kind) {
 
     public record Sibling(UUID variantId, String sku, String slug, String name,

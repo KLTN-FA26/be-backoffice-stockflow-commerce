@@ -9,7 +9,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.api.FieldError;
 import com.stockflow.common.persistence.Pages;
-import com.stockflow.product.api.CategoryNavigation;
 import com.stockflow.product.api.ProductKind;
 import com.stockflow.product.api.ProductPublication;
 import com.stockflow.product.api.ProductStatus;
@@ -72,17 +71,15 @@ public class CatalogVariantService {
 
     private final CatalogVariantSearchRepository entries;
     private final ProductPublication products;
-    private final CategoryNavigation categories;
     private final CatalogCustomizationService customizations;
     private final com.stockflow.product.api.PrintConfigs printConfigs;
     private final SearchProperties properties;
 
     public CatalogVariantService(CatalogVariantSearchRepository entries, ProductPublication products,
-                                 CategoryNavigation categories, CatalogCustomizationService customizations,
+                                 CatalogCustomizationService customizations,
                                  com.stockflow.product.api.PrintConfigs printConfigs, SearchProperties properties) {
         this.entries = entries;
         this.products = products;
-        this.categories = categories;
         this.customizations = customizations;
         this.printConfigs = printConfigs;
         this.properties = properties;
@@ -90,18 +87,11 @@ public class CatalogVariantService {
 
     /**
      * A page of variant cards, searched when {@code q} is given. {@code sort} as the product search reads it:
-     * {@code relevance} (default with a text), {@code newest} (default without) or {@code title}. {@code category} (a
-     * slug) narrows to that category and those under it.
+     * {@code relevance} (default with a text), {@code newest} (default without) or {@code title}. There is no
+     * category filter: products have none (kltn-docs 13 §4.1, chốt lại 2026-12-10).
      */
-    public PageResponse<Card> search(String q, String sort, String category, int page, int size) {
+    public PageResponse<Card> search(String q, String sort, int page, int size) {
         var paging = Pages.of(page, size);
-        Set<UUID> only = null;
-        if (category != null && !category.isBlank()) {
-            Set<UUID> subtree = categories.visibleSubtree(category).orElseThrow(() ->
-                    new BusinessException(ErrorCode.CATEGORY_NOT_FOUND, "No category " + category.strip()));
-            only = categories.productsIn(subtree);
-            if (only.isEmpty()) return PageResponse.empty(page, size);
-        }
         Sort requested = Sort.parse(sort);
         SearchQuery query = SearchQueryNormalizer.normalize(q);
         boolean hasText = q != null && !q.isBlank();
@@ -116,7 +106,7 @@ public class CatalogVariantService {
         // The best rankingWindow matches are read and the ones whose product left publication dropped before paging:
         // the projection may lag a hidden product by an event, and a page must stay full and the total true, as the
         // product search did (SearchProperties.rankingWindow).
-        var found = entries.search(query, order, only, 0, properties.rankingWindow());
+        var found = entries.search(query, order, 0, properties.rankingWindow());
         Set<UUID> live = products.published(found.rows().stream().map(CatalogVariantSearchRepository.Row::productId)
                 .collect(Collectors.toSet()));
         List<CatalogVariantSearchRepository.Row> visible = found.rows().stream()

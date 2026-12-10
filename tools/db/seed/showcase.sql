@@ -385,7 +385,7 @@ SELECT pg_temp.sid('boundary:' || q.prefix || ':' || b.key), pg_temp.sid('wh:' |
  WHERE q.code = 'QC01';
 
 -- ---------------------------------------------------------------------------------------------
--- 3. The five printable products: category, blank variant, approved image, print template (01 §4, 12 §4)
+-- 3. The five printable products: blank variant, approved image, print template (01 §4, 12 §4)
 -- ---------------------------------------------------------------------------------------------
 CREATE TEMP TABLE s_product (code TEXT PRIMARY KEY, idx INTEGER, short TEXT, name TEXT, slug TEXT, category TEXT,
                              category_name TEXT, variant_sku TEXT, variant_name TEXT, signature TEXT, unit_word TEXT,
@@ -414,12 +414,6 @@ INSERT INTO s_product VALUES
      2800, TRUE,
      '{"kind": "parametric-bag", "widthMm": 320, "gussetMm": 110, "heightMm": 220, "topFoldMm": 40, "bottomMarginMm": 0, "material": "kraft-brown"}');
 
-INSERT INTO product.categories (id, parent_id, code, name, slug, path, depth, sort_order, is_active, version,
-                                created_at, created_by)
-SELECT DISTINCT ON (category) pg_temp.sid('category:' || category), NULL::uuid, category, category_name,
-       lower(replace(category, '_', '-')), '/' || category, 0, idx, TRUE, 0, pg_temp.at(230, '09:00'), 'seed'
-  FROM s_product ORDER BY category, idx;
-
 INSERT INTO product.products (id, code, name, short_description, tax_class, kind, status, published_at, version,
                               created_at, created_by)
 SELECT pg_temp.sid('product:' || code), code, name, name || ', in theo thiết kế của khách hàng.', 'STANDARD',
@@ -445,11 +439,6 @@ INSERT INTO inventory.uom_conversions (id, variant_id, unit_of_measure, factor, 
 SELECT pg_temp.sid('unit:' || p.variant_sku), pg_temp.sid('variant:' || p.variant_sku), 'THUNG', p.units, p.carton_kg,
        p.length_cm, p.width_cm, p.height_cm, TRUE, 0, pg_temp.at(228, '10:30'), pg_temp.staff('quanly.bd')::text
   FROM s_product p;
-
-INSERT INTO product.product_categories (id, product_id, category_id, is_primary, version, created_at, created_by)
-SELECT pg_temp.sid('product-category:' || code), pg_temp.sid('product:' || code), pg_temp.sid('category:' || category),
-       TRUE, 0, pg_temp.at(228, '09:00'), pg_temp.staff('sales1')::text
-  FROM s_product;
 
 -- The storefront shows a product only with an image approved by someone other than its uploader; the image is a
 -- placeholder URL, not a stored file.
@@ -2093,38 +2082,6 @@ SELECT pg_temp.sid('dpc:attribute-value:' || v.attr || ':' || v.code), pg_temp.s
        v.label, v.num, v.hex, v.sort, TRUE, 0, pg_temp.at(229, '14:10') + a.sort * interval '1 second',
        pg_temp.staff('truongkd')::text
   FROM x_dpc_val v JOIN x_dpc_attr a ON a.code = v.attr;
-
-SET CONSTRAINTS ALL IMMEDIATE;
-SET CONSTRAINTS ALL DEFERRED;
-
--- What each category's products are expected to carry: it pre-fills the product form, nothing more (spec D9).
-CREATE TEMP TABLE x_dpc_cat_attr (category TEXT, attr TEXT, role TEXT, required BOOLEAN, sort INTEGER) ON COMMIT DROP;
-INSERT INTO x_dpc_cat_attr VALUES
-    ('LY_GIAY', 'DUNG_TICH', 'VARIANT_AXIS', TRUE, 0), ('LY_GIAY', 'CHAT_LIEU', 'DESCRIPTIVE', TRUE, 1),
-    ('LY_GIAY', 'KIEU_THANH', 'DESCRIPTIVE', TRUE, 2), ('LY_GIAY', 'MAU_NEN', 'DESCRIPTIVE', FALSE, 3),
-    ('LY_GIAY', 'DINH_LUONG_GIAY', 'DESCRIPTIVE', FALSE, 4), ('LY_GIAY', 'DUONG_KINH_MIENG', 'DESCRIPTIVE', FALSE, 5),
-    ('LY_GIAY', 'SO_MAU_IN_TOI_DA', 'DESCRIPTIVE', FALSE, 6), ('LY_GIAY', 'DUNG_DO_NONG', 'DESCRIPTIVE', FALSE, 7),
-    ('LY_GIAY', 'CHUNG_NHAN', 'DESCRIPTIVE', FALSE, 8), ('LY_GIAY', 'QUY_CACH_DONG_GOI', 'DESCRIPTIVE', FALSE, 9),
-    ('LY_NHUA', 'DUNG_TICH', 'VARIANT_AXIS', TRUE, 0), ('LY_NHUA', 'CHAT_LIEU', 'DESCRIPTIVE', TRUE, 1),
-    ('LY_NHUA', 'KIEU_THANH', 'DESCRIPTIVE', FALSE, 2), ('LY_NHUA', 'MAU_NEN', 'DESCRIPTIVE', FALSE, 3),
-    ('LY_NHUA', 'DUONG_KINH_MIENG', 'DESCRIPTIVE', FALSE, 4), ('LY_NHUA', 'SO_MAU_IN_TOI_DA', 'DESCRIPTIVE', FALSE, 5),
-    ('LY_NHUA', 'DUNG_DO_NONG', 'DESCRIPTIVE', FALSE, 6), ('LY_NHUA', 'CHUNG_NHAN', 'DESCRIPTIVE', FALSE, 7),
-    ('LY_NHUA', 'QUY_CACH_DONG_GOI', 'DESCRIPTIVE', FALSE, 8),
-    ('TO_HOP', 'DUNG_TICH', 'VARIANT_AXIS', FALSE, 0), ('TO_HOP', 'KICH_THUOC', 'VARIANT_AXIS', FALSE, 1),
-    ('TO_HOP', 'CHAT_LIEU', 'DESCRIPTIVE', TRUE, 2), ('TO_HOP', 'MAU_NEN', 'DESCRIPTIVE', FALSE, 3),
-    ('TO_HOP', 'DINH_LUONG_GIAY', 'DESCRIPTIVE', FALSE, 4), ('TO_HOP', 'SO_MAU_IN_TOI_DA', 'DESCRIPTIVE', FALSE, 5),
-    ('TO_HOP', 'DUNG_DO_NONG', 'DESCRIPTIVE', FALSE, 6), ('TO_HOP', 'CHUNG_NHAN', 'DESCRIPTIVE', FALSE, 7),
-    ('TO_HOP', 'QUY_CACH_DONG_GOI', 'DESCRIPTIVE', FALSE, 8),
-    ('TUI_GIAY', 'KICH_THUOC', 'VARIANT_AXIS', TRUE, 0), ('TUI_GIAY', 'CHAT_LIEU', 'DESCRIPTIVE', TRUE, 1),
-    ('TUI_GIAY', 'MAU_NEN', 'DESCRIPTIVE', FALSE, 2), ('TUI_GIAY', 'DINH_LUONG_GIAY', 'DESCRIPTIVE', FALSE, 3),
-    ('TUI_GIAY', 'SO_MAU_IN_TOI_DA', 'DESCRIPTIVE', FALSE, 4), ('TUI_GIAY', 'QUY_CACH_DONG_GOI', 'DESCRIPTIVE', FALSE, 5);
-
-INSERT INTO product.category_attributes (id, category_id, attribute_id, default_role, is_required, sort_order, version,
-                                         created_at, created_by)
-SELECT pg_temp.sid('dpc:category-attribute:' || category || ':' || attr), pg_temp.sid('category:' || category),
-       pg_temp.sid('dpc:attribute:' || attr), role, required, sort, 0, pg_temp.at(229, '15:00'),
-       pg_temp.staff('truongkd')::text
-  FROM x_dpc_cat_attr;
 
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;

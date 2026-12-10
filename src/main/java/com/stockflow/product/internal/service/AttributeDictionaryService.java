@@ -108,7 +108,7 @@ public class AttributeDictionaryService {
         return view(attributes.save(attribute));
     }
 
-    /** Values go with the attribute (cascade); a product or category that uses it blocks the delete. */
+    /** Values go with the attribute (cascade); a product that uses it blocks the delete. */
     @Auditable(action = AuditAction.DELETE, resourceType = "product-attribute", resourceId = "#attributeId")
     public void delete(UUID attributeId, long version) {
         Attribute attribute = require(attributeId);

@@ -40,17 +40,15 @@ class StorefrontVariantController {
     }
 
     @GetMapping
-    @Operation(summary = "List or search the variants on the storefront, optionally inside one category",
-            description = "sort: relevance (default with q), newest (default without) or title; category: a slug of "
-                    + "GET /api/v1/catalog/categories.")
+    @Operation(summary = "List or search the variants on the storefront",
+            description = "sort: relevance (default with q), newest (default without) or title.")
     public ResponseEntity<ApiResponse<PageResponse<CatalogVariantCardResponse>>> list(
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String sort,
-            @RequestParam(required = false) String category,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(
-                variants.search(q, sort, category, page, size).map(StorefrontVariantController::card)));
+                variants.search(q, sort, page, size).map(StorefrontVariantController::card)));
     }
 
     @GetMapping("/{slug}")
@@ -64,8 +62,6 @@ class StorefrontVariantController {
                 v.entry().seoDescription(), options(v.variant()),
                 page.brand() == null ? null : new CatalogFacts.Brand(page.brand().id(), page.brand().name(),
                         page.brand().slug(), page.brand().logoUrl()),
-                page.category() == null ? null : new CatalogFacts.Category(page.category().id(),
-                        page.category().name(), page.category().slug()),
                 v.variant().attributes().stream().map(a -> new CatalogFacts.Attribute(a.code(), a.name(),
                         a.dataType(), a.unit(), a.values(), a.text(), a.number(), a.bool())).toList(),
                 v.siblings().stream().map(s -> new CatalogVariantResponse.Sibling(s.variant().variantId(),

@@ -12,7 +12,6 @@ import com.stockflow.product.api.ProductSummary;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.api.VariantCommerce;
 import com.stockflow.product.internal.service.ProductTaxonomyService;
-import com.stockflow.product.internal.service.ProductTaxonomyService.CategoryDetails;
 import com.stockflow.product.internal.service.ProductVariantService;
 import com.stockflow.product.internal.service.ProductVariantService.NewVariant;
 import com.stockflow.support.IntegrationTest;
@@ -70,9 +69,7 @@ class VariantPublicationIntegrationTest {
                 DataScope.ALL, Set.of())));
         suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
         UUID brand = taxonomy.createBrand("BR-" + suffix, "Brand " + suffix, null).id();
-        UUID category = taxonomy.createCategory("CAT-" + suffix, null,
-                new CategoryDetails("Ly", 0, null, null, null, true)).id();
-        cup = products.create(new CreateProductCommand("LG-" + suffix, "Ly giấy " + suffix, brand, category,
+        cup = products.create(new CreateProductCommand("LG-" + suffix, "Ly giấy " + suffix, brand,
                 "Ly in logo", null, TaxClass.STANDARD, List.of()));
         extra = variants.add(cup.productId(), new NewVariant("LG-" + suffix + ".16", "Ly 16oz", null, null)).id();
     }
@@ -238,10 +235,10 @@ class VariantPublicationIntegrationTest {
         catalog.publishVariant(cup.productId(), extra);
         projection.project(cup.productId());
 
-        var byName = storefront.search("ly giay " + suffix.toLowerCase(), null, null, 0, 20).items();
+        var byName = storefront.search("ly giay " + suffix.toLowerCase(), null, 0, 20).items();
         assertThat(byName).extracting(c -> c.sku()).containsExactlyInAnyOrder("LG-" + suffix, "LG-" + suffix + ".16");
         assertThat(byName).allSatisfy(c -> assertThat(c.primaryImageUrl()).isNotNull());
-        assertThat(storefront.search("lg-" + suffix.toLowerCase() + ".1", null, null, 0, 20).items())
+        assertThat(storefront.search("lg-" + suffix.toLowerCase() + ".1", null, 0, 20).items())
                 .as("a SKU prefix finds the variant").extracting(c -> c.sku()).contains("LG-" + suffix + ".16");
 
         String slug = read().slug();
@@ -259,7 +256,7 @@ class VariantPublicationIntegrationTest {
         catalog.unpublishVariant(cup.productId(), extra);
         projection.project(cup.productId());
         refused(() -> storefront.detail(slug), ErrorCode.NOT_FOUND);
-        assertThat(storefront.search("ly giay " + suffix.toLowerCase(), null, null, 0, 20).items())
+        assertThat(storefront.search("ly giay " + suffix.toLowerCase(), null, 0, 20).items())
                 .extracting(c -> c.sku()).containsExactly("LG-" + suffix);
 
         // 13 Q8: the slug taken off still finds its product's variants on the storefront, itself excluded.
@@ -275,7 +272,7 @@ class VariantPublicationIntegrationTest {
     }
 
     private List<String> listed() {
-        return storefront.search("ly giay " + suffix.toLowerCase(), null, null, 0, 20).items().stream()
+        return storefront.search("ly giay " + suffix.toLowerCase(), null, 0, 20).items().stream()
                 .map(c -> c.sku()).toList();
     }
 
