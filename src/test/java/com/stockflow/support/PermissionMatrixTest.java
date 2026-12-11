@@ -314,6 +314,13 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/assignment", "fulfillment-dispatch:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/unassignment", "fulfillment-dispatch:UPDATE"),
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/assignments", "fulfillment-shipments:READ"),
+            // Delivery round P4 (V20270330000300, contract P4): the driver's own trips on the app, driver-trips - the
+            // role DRIVER's alone; every call answers about the caller's trips only (another's is 404).
+            Map.entry("GET /api/v1/driver/trips", "driver-trips:READ"),
+            Map.entry("GET /api/v1/driver/trips/{loadId}", "driver-trips:READ"),
+            Map.entry("POST /api/v1/driver/trips/{loadId}/departed", "driver-trips:UPDATE"),
+            Map.entry("POST /api/v1/driver/trips/{loadId}/shipments/{shipmentId}/arrived", "driver-trips:UPDATE"),
+            Map.entry("POST /api/v1/driver/trips/{loadId}/returned", "driver-trips:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome-correction",
                     "fulfillment-delivery-corrections:UPDATE"),
             // 09B G12 (09 edge "hoàn hàng khi còn Handed Over"): the warehouse manager corrects the failure reason.
@@ -407,6 +414,10 @@ class PermissionMatrixTest {
             Map.entry("fulfillment-drivers:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-drivers:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
+            // V20270330000300 (delivery round P4): the driver's own trips - the role DRIVER only.
+            Map.entry("driver-trips:VIEW_PAGE", Set.of(Role.DRIVER, Role.SYSTEM_ADMIN)),
+            Map.entry("driver-trips:READ", Set.of(Role.DRIVER, Role.SYSTEM_ADMIN)),
+            Map.entry("driver-trips:UPDATE", Set.of(Role.DRIVER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-load-plans:VIEW_PAGE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-load-plans:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
@@ -1547,15 +1558,18 @@ class PermissionMatrixTest {
     /**
      * V20261129000100: only SYSTEM_ADMIN manages staff accounts, roles and permissions (kltn-docs 00 §2.5.3 item 7),
      * and every staff role reads its own inbox - the Production Coordinator was left without it. DRIVER
-     * (V20270328000100, owner decision 11/12/2026) holds nothing at all until the driver's own screens come with the
-     * delivery rounds, which grant it what they need, the inbox included.
+     * (V20270328000100, owner decision 11/12/2026) holds exactly its own trips on the app, driver-trips:*
+     * (V20270330000300, delivery round P4) - no account, no inbox, nothing of the warehouse: the later delivery rounds
+     * grant it what they need.
      */
     @Test
     void onlyTheAdministratorManagesAccountsAndEveryStaffRoleReadsItsInbox() {
         for (Role role : Role.values()) {
             Set<PermissionCode> granted = roles.resolve(List.of(role.authority())).permissions();
             if (role == Role.DRIVER) {
-                assertThat(granted).as("DRIVER holds no permission yet").isEmpty();
+                assertThat(granted).as("DRIVER holds exactly its own trips").containsExactlyInAnyOrder(
+                        PermissionCode.parse("driver-trips:VIEW_PAGE"), PermissionCode.parse("driver-trips:READ"),
+                        PermissionCode.parse("driver-trips:UPDATE"));
                 continue;
             }
             boolean identityGrant = granted.stream().anyMatch(code -> code.toString().startsWith("identity-users:")

@@ -50,8 +50,9 @@ import java.util.UUID;
  * @param bookedPrice          VC-11: the price agreed for the booking, whole VND excluding VAT, with
  *                             {@code bookedPriceAt}, when it was recorded; null while not booked, or booked before the
  *                             price was recorded
- * @param trackingMilestones   09 §4.5 (decision 2026-12-02): the milestones of the journey the warehouse manager
- *                             recorded, oldest first; empty when none
+ * @param trackingMilestones   09 §4.5, BR-51: the trip's journey in the order recorded - DEPARTED, ARRIVED (per
+ *                             shipment), RETURNED, tapped by the driver or entered on the driver's behalf (GT-16) -
+ *                             and the PICKED_UP / IN_TRANSIT typed before; empty when none
  * @param orders               the orders of {@code shipments}, each once, by order number - the same list the load's row
  *                             in {@code GET /loads} carries
  * @param documentPack         the latest print of the vehicle's handover document pack; null while none was printed, and
@@ -62,6 +63,9 @@ import java.util.UUID;
  *                             {@code REPRINT} (a carton whose label is to be printed again); a LOADING trip of before
  *                             also {@code DRIVER}, {@code PLATE}, {@code WAYBILL}; empty when nothing, and on a trip not
  *                             assigned. Only the load's detail carries it
+ * @param completedAt          "Về kho" (BR-55): when the trip came back to its warehouse (COMPLETED), by
+ *                             {@code completedByName}; {@code completedOnBehalf} when the warehouse manager entered it for
+ *                             the driver (GT-16). Null / false until then
  */
 public record LoadResponse(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
                            String vehiclePlate, String driverName,
@@ -83,7 +87,8 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                            List<LoadOrderResponse> orders, DocumentPack documentPack, List<String> missingForPack,
                            String bookingNote, Vehicle vehicle, AssignedVehicleResponse assignedVehicle,
                            AssignedDriverResponse assignedDriver, Instant assignedAt, UUID assignedBy,
-                           String assignedByName, String assignmentNote) {
+                           String assignedByName, String assignmentNote, Instant completedAt,
+                           String completedByName, boolean completedOnBehalf) {
 
     /**
      * The vehicle of the load plan (decision NC-1b): its type and the cargo box the plan was calculated for.
@@ -127,12 +132,17 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
     }
 
     /**
-     * A milestone of the journey (09 §4.5): PICKED_UP or IN_TRANSIT, when the carrier said it happened
-     * ({@code reportedAt}), when and by whom it was typed ({@code recordedBy} null on the rows the carrier's webhook
-     * wrote before 2026-12-02).
+     * A milestone of the journey (09 §4.5, BR-51): DEPARTED, ARRIVED (of {@code shipmentId} / {@code shipmentCode}) or
+     * RETURNED at {@code recordedAt}, the moment it was tapped, by {@code recordedBy} / {@code recordedByName} - the
+     * driver, or the warehouse manager on the driver's behalf ({@code enteredOnBehalf}, with {@code note}, GT-16). On a
+     * milestone of before (PICKED_UP, IN_TRANSIT; read-only) {@code carrierReportedAt} is when the carrier said it
+     * happened and {@code recordedAt} when it was typed ({@code recordedBy} null on the rows the carrier's webhook wrote
+     * before 2026-12-02); {@code reportedAt} is the same as {@code carrierReportedAt}, kept for the screens that read
+     * it.
      */
-    public record TrackingMilestone(String milestone, Instant reportedAt, Instant recordedAt, UUID recordedBy,
-                                    String recordedByName) {
+    public record TrackingMilestone(String milestone, Instant reportedAt, Instant carrierReportedAt,
+                                    Instant recordedAt, UUID recordedBy, String recordedByName, UUID shipmentId,
+                                    String shipmentCode, boolean enteredOnBehalf, String note) {
     }
 
     /**

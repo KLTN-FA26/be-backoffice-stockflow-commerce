@@ -85,13 +85,17 @@ class DispatchWebMapper {
                         w.windowStart())).toList(), d.loadingStartedByName(), d.bookedByName(), d.warehouseCode(),
                 price == null ? null : price.price(), price == null ? null : price.at(),
                 d.trackingMilestones().stream().map(m -> new LoadResponse.TrackingMilestone(m.milestone(),
-                        m.reportedAt(), m.recordedAt(), m.recordedBy(), m.recordedByName())).toList(),
+                        m.carrierReportedAt(), m.carrierReportedAt(), m.recordedAt(), m.recordedBy(),
+                        m.recordedByName(), m.shipmentId(), m.shipmentCode(), m.enteredOnBehalf(), m.note())).toList(),
                 ordersOf(d.shipments()), pack(d.documentPack()), d.missingForPack(), d.bookingNote(), vehicle(d.vehicle()),
                 assignedVehicle(d.assignment()), assignedDriver(d.assignment()),
                 d.assignment() == null ? null : d.assignment().assignedAt(),
                 d.assignment() == null ? null : d.assignment().assignedBy(),
                 d.assignment() == null ? null : d.assignment().assignedByName(),
-                d.assignment() == null ? null : d.assignment().note());
+                d.assignment() == null ? null : d.assignment().note(),
+                d.completion() == null ? null : d.completion().completedAt(),
+                d.completion() == null ? null : d.completion().completedByName(),
+                d.completion() != null && d.completion().onBehalf());
     }
 
     private static LoadResponse.Vehicle vehicle(Dispatching.VehicleView v) {

@@ -266,7 +266,7 @@ class HandoverDocuments {
      */
     Optional<Pack> pack(UUID loadId, LoadStatus status, java.util.function.Supplier<Contents> contents) {
         return latestPrint(loadId).map(print -> {
-            boolean current = status == LoadStatus.DISPATCHED || print.getContentHash().equals(hash(contents.get()));
+            boolean current = status.hasLeft() || print.getContentHash().equals(hash(contents.get()));
             String name = identities.displayNames(List.of(print.getPrintedBy())).get(print.getPrintedBy());
             return new Pack(print.getId(), print.getPrintedAt(), print.getPrintedBy(), name, current,
                     documentsOf(print.getId()));

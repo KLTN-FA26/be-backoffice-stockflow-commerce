@@ -65,6 +65,10 @@ public class DispatchLoadJpaEntity extends BaseEntity {
     @Column(name = "assigned_at") private Instant assignedAt;
     @Column(name = "assigned_by") private UUID assignedBy;
     @Column(name = "assignment_note", length = 500) private String assignmentNote;
+    // BR-55 "Về kho": ck_dispatch_load_completed, tg_dispatch_load_completed (V20270330000200).
+    @Column(name = "completed_at") private Instant completedAt;
+    @Column(name = "completed_by") private UUID completedBy;
+    @Column(name = "completed_on_behalf", nullable = false) private boolean completedOnBehalf;
 
     protected DispatchLoadJpaEntity() {
     }
@@ -115,6 +119,23 @@ public class DispatchLoadJpaEntity extends BaseEntity {
         this.assignedAt = a == null ? null : a.assignedAt();
         this.assignedBy = a == null ? null : a.assignedBy();
         this.assignmentNote = a == null ? null : a.note();
+        DispatchLoad.Completion c = s.completion();
+        this.completedAt = c == null ? null : c.at();
+        this.completedBy = c == null ? null : c.by();
+        this.completedOnBehalf = c != null && c.onBehalf();
+    }
+
+    /** BR-55: the trip's return to its warehouse, or null while it is not COMPLETED. */
+    public DispatchLoad.Completion completion() {
+        return completedAt == null ? null : new DispatchLoad.Completion(completedAt, completedBy, completedOnBehalf);
+    }
+
+    /**
+     * Something the trip's screens show as part of it changed without a column of its own - a milestone of its journey
+     * (09 §4.5): the row is stamped changed, and its version moves (the version the app and the screen send back).
+     */
+    public void touchedAt(Instant at) {
+        touch(at);
     }
 
     /** XR-2: the vehicle and driver of the company on the trip, or null. */
@@ -161,4 +182,7 @@ public class DispatchLoadJpaEntity extends BaseEntity {
     public Instant getAssignedAt() { return assignedAt; }
     public UUID getAssignedBy() { return assignedBy; }
     public String getAssignmentNote() { return assignmentNote; }
+    public Instant getCompletedAt() { return completedAt; }
+    public UUID getCompletedBy() { return completedBy; }
+    public boolean isCompletedOnBehalf() { return completedOnBehalf; }
 }

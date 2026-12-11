@@ -299,6 +299,18 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         return repository.findById(new OrderId(orderId)).map(this::toSummary);
     }
 
+    /** {@inheritDoc} Through {@code findAllForReading}: four statements per chunk of orders (review T-2). */
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, OrderSummary> findAllById(java.util.Collection<UUID> orderIds) {
+        if (orderIds == null || orderIds.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<UUID, OrderSummary> found = new java.util.LinkedHashMap<>();
+        repository.findAllForReading(orderIds).forEach(order -> found.put(order.id().value(), toSummary(order)));
+        return found;
+    }
+
     /**
      * {@inheritDoc}
      *

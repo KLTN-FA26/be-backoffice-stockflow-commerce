@@ -18,6 +18,16 @@ public interface OrderService {
     Optional<OrderSummary> findById(UUID orderId);
 
     /**
+     * The orders of {@code orderIds} that exist, by id, read together (a page of a driver's stops, 09 §2): one read per
+     * chunk of orders, not one per order. An unknown id is left out.
+     */
+    default java.util.Map<UUID, OrderSummary> findAllById(java.util.Collection<UUID> orderIds) {
+        java.util.Map<UUID, OrderSummary> found = new java.util.LinkedHashMap<>();
+        new java.util.LinkedHashSet<>(orderIds).forEach(id -> findById(id).ifPresent(o -> found.put(id, o)));
+        return found;
+    }
+
+    /**
      * Cancel an order and release whatever stock it was holding; {@code OrderCancelled} tells payment,
      * fulfillment and production (SCRUM-460).
      *
