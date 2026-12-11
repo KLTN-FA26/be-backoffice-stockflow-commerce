@@ -272,9 +272,10 @@ BEGIN
         RAISE EXCEPTION 'tg_shipment_outcome_recorded: shipment % left HANDED_OVER for % without its delivery record '
             '(09 BR-50)', s.code, NEW.status USING ERRCODE = 'check_violation';
     END IF;
-    -- Judged on where the transaction leaves it: the outcome the record says.
+    -- Judged on where the transaction leaves it: the outcome the record says. The CASE is in parentheses: PL/pgSQL
+    -- reads an IF's condition up to the first THEN, the CASE's own included.
     IF s.status IN ('DELIVERED', 'DELIVERED_WITH_EXCEPTIONS', 'DELIVERY_FAILED')
-       AND s.status <> CASE r.result WHEN 'FAILED' THEN 'DELIVERY_FAILED' ELSE r.result END THEN
+       AND s.status <> (CASE r.result WHEN 'FAILED' THEN 'DELIVERY_FAILED' ELSE r.result END) THEN
         RAISE EXCEPTION 'tg_shipment_outcome_recorded: shipment % is % but its delivery record says %', s.code,
             s.status, r.result USING ERRCODE = 'check_violation';
     END IF;
