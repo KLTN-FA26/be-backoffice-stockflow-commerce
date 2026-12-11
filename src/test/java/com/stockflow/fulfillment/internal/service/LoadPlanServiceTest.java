@@ -1,6 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
-import com.stockflow.support.Bookings;
+import com.stockflow.support.TripAssignments;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
@@ -23,7 +23,6 @@ import com.stockflow.fulfillment.internal.entity.VehicleTypeJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
-import com.stockflow.fulfillment.internal.repository.LoadNumbers;
 import com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository;
 import com.stockflow.fulfillment.internal.repository.LoadPlanNumbers;
 import com.stockflow.fulfillment.internal.repository.LoadPlanPackageJpaRepository;
@@ -109,7 +108,7 @@ class LoadPlanServiceTest {
     };
     private final DispatchLoadJpaRepository loads = mock(DispatchLoadJpaRepository.class);
     private final DispatchLoadStore loadStore = mock(DispatchLoadStore.class);
-    private final LoadNumbers loadNumbers = mock(LoadNumbers.class);
+    private final TripCodes loadNumbers = mock(TripCodes.class);
     private final WarehouseService warehouses = mock(WarehouseService.class);
     private final com.stockflow.identity.api.IdentityService identities = mock(com.stockflow.identity.api.IdentityService.class);
     private final LoadPlanEstimateComparison estimates = mock(LoadPlanEstimateComparison.class);
@@ -136,6 +135,7 @@ class LoadPlanServiceTest {
         ConsolidationSettings consolidation = mock(ConsolidationSettings.class);
         when(consolidation.allowed()).thenReturn(true);
         service.consolidationSettings(consolidation);
+        service.shipmentsPerVehicle(new ShipmentsPerVehicle(shipments, packages, mock(ShipmentTimeline.class), parcels));
         // The store writes the rows and copies the plan's state onto its header, as LoadPlanStore does.
         when(store.save(any(), any(), any())).thenAnswer(call -> {
             LoadPlanJpaEntity saved = call.getArgument(1);
@@ -787,7 +787,9 @@ class LoadPlanServiceTest {
             ShipmentJpaEntity row = shipmentRow(ShipmentStatus.READY_TO_DISPATCH);
             when(shipmentLocks.lock(any())).thenReturn(List.of(row));
             when(shipments.findAllById(any())).thenReturn(List.of(row));
-            when(loadNumbers.next(any())).thenReturn("LD-20261022-0001");
+            when(loadNumbers.issue(any(), any(), any())).thenReturn("LD-20261022-0001");
+            when(warehouses.findWarehouse(any())).thenReturn(Optional.of(
+                    new WarehouseView(WAREHOUSE, "HCM", "HCM warehouse", "1 Le Loi", true)));
 
             var detail = service.confirm(plan.id(), 0L, actor);
 
@@ -800,13 +802,76 @@ class LoadPlanServiceTest {
         }
 
         @Test
+        @DisplayName("BR-56: a shipment placed on two vehicles is split at the confirmation - the new shipment written "
+                + "before the plan, the cartons moved after it - and each vehicle's trip lists only its own shipment")
+        void confirmSplitsAShipmentPerVehicle() {
+            planned = FulfillmentFixtures.plannedPlan(4, 2);
+            useAsStoredPlan(planned.plan());
+            var s = com.stockflow.fulfillment.internal.domain.Shipment.ready(planned.shipmentId(), "SO-1-S1",
+                    UUID.randomUUID(), UUID.randomUUID(), WAREHOUSE, null, 4, null, actor.userId(), NOW);
+            ShipmentJpaEntity row = FulfillmentFixtures.row(s);
+            when(shipmentLocks.lock(any())).thenReturn(List.of(row));
+            List<ShipmentJpaEntity> written = new java.util.ArrayList<>(List.of(row));
+            when(shipments.saveAndFlush(any())).thenAnswer(call -> {
+                ShipmentJpaEntity saved = call.getArgument(0);
+                if (!written.contains(saved)) {
+                    written.add(saved);
+                }
+                return saved;
+            });
+            when(shipments.findAllById(any())).thenAnswer(call -> {
+                java.util.Collection<UUID> ids = call.getArgument(0);
+                return written.stream().filter(r -> ids.contains(r.getId())).toList();
+            });
+            List<PackageJpaEntity> cartons = plan.members().stream().map(m -> {
+                PackageJpaEntity carton = new PackageJpaEntity(m.packageId(), UUID.randomUUID(), 1, "PKG");
+                FulfillmentFixtures.applyCarton(carton, PackageStatus.SEALED, planned.shipmentId(), new BigDecimal("100"),
+                        new BigDecimal("100"), new BigDecimal("100"), new BigDecimal("100"));
+                return carton;
+            }).toList();
+            when(packages.findByShipmentIdOrderByPackageNoAsc(row.getId())).thenReturn(cartons);
+            when(packages.findAllById(any())).thenAnswer(call -> {
+                java.util.Collection<UUID> ids = call.getArgument(0);
+                return cartons.stream().filter(p -> ids.contains(p.getId())).toList();
+            });
+            when(loadNumbers.issue(any(), any(), any())).thenReturn("LD-20261022-0001", "LD-20261022-0002");
+            when(warehouses.findWarehouse(any())).thenReturn(Optional.of(
+                    new WarehouseView(WAREHOUSE, "HCM", "HCM warehouse", "1 Le Loi", true)));
+
+            assertThat(service.confirm(plan.id(), 0L, actor).status()).isEqualTo("CONFIRMED");
+
+            assertThat(written).hasSize(2);
+            ShipmentJpaEntity own = written.get(1);
+            assertThat(row.getPackageCount()).isEqualTo(2);
+            assertThat(own.getPackageCount()).isEqualTo(2);
+            assertThat(own.getOrderId()).isEqualTo(row.getOrderId());
+            ArgumentCaptor<DispatchLoad> opened = ArgumentCaptor.forClass(DispatchLoad.class);
+            verify(loadStore, org.mockito.Mockito.times(2)).insert(opened.capture());
+            Map<UUID, List<UUID>> tripOf = new java.util.HashMap<>();
+            opened.getAllValues().forEach(l -> tripOf.put(l.loadPlanVehicleId(), l.activeShipments()));
+            assertThat(tripOf.get(plan.requireVehicle(1).id())).containsExactly(row.getId());
+            assertThat(tripOf.get(plan.requireVehicle(2).id())).containsExactly(own.getId());
+            plan.requireVehicle(2).placements().forEach(p -> assertThat(cartons.stream()
+                    .filter(c -> c.getId().equals(p.packageId())).findFirst().orElseThrow().getShipmentId())
+                    .isEqualTo(own.getId()));
+            assertThat(plan.shipmentsSpanningVehicles()).isEmpty();
+            org.mockito.InOrder order = org.mockito.Mockito.inOrder(shipments, store, packages, loadStore);
+            order.verify(shipments).saveAndFlush(own);
+            order.verify(store).save(eq(plan), eq(header), eq(NOW));
+            order.verify(packages).flush();
+            order.verify(loadStore, org.mockito.Mockito.times(2)).insert(any());
+        }
+
+        @Test
         @DisplayName("a shipment already on another plan's load cannot also be on this plan's vehicle: "
                 + "SHIPMENT_ON_ANOTHER_LOAD, naming that load")
         void shipmentOnAnotherLoad() {
             ShipmentJpaEntity row = shipmentRow(ShipmentStatus.READY_TO_DISPATCH);
             when(shipmentLocks.lock(any())).thenReturn(List.of(row));
             when(shipments.findAllById(any())).thenReturn(List.of(row));
-            when(loadNumbers.next(any())).thenReturn("LD-20261022-0001");
+            when(loadNumbers.issue(any(), any(), any())).thenReturn("LD-20261022-0001");
+            when(warehouses.findWarehouse(any())).thenReturn(Optional.of(
+                    new WarehouseView(WAREHOUSE, "HCM", "HCM warehouse", "1 Le Loi", true)));
             UUID otherLoad = UUID.randomUUID();
             var onLoad = new com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity(UUID.randomUUID(),
                     otherLoad, row.getId());
@@ -853,7 +918,9 @@ class LoadPlanServiceTest {
             ShipmentJpaEntity row = shipmentRow(ShipmentStatus.READY_TO_DISPATCH);
             when(shipmentLocks.lock(any())).thenReturn(List.of(row));
             when(shipments.findAllById(any())).thenReturn(List.of(row));
-            when(loadNumbers.next(any())).thenReturn("LD-20261111-0001");
+            when(loadNumbers.issue(any(), any(), any())).thenReturn("LD-20261111-0001");
+            when(warehouses.findWarehouse(any())).thenReturn(Optional.of(
+                    new WarehouseView(WAREHOUSE, "HCM", "HCM warehouse", "1 Le Loi", true)));
             OrderSummary order = FulfillmentFixtures.order(UUID.randomUUID(), List.of());
             var lifecycle = new OrderSummary.Lifecycle(null, null, null, null, null, null, null, null, null,
                     BigDecimal.ZERO, BigDecimal.ZERO, List.of(), List.of(), false);
@@ -926,14 +993,15 @@ class LoadPlanServiceTest {
         }
 
         @Test
-        @DisplayName("reopening a confirmed plan sends it back to PLANNED and cancels its vehicles' loads that are not loading")
+        @DisplayName("reopening a confirmed plan sends it back to PLANNED and cancels its vehicles' loads that are not "
+                + "loading, an assigned one included (BR-14, XR-2)")
         void reopensAndCancelsTheLoads() {
             confirmed();
-            DispatchLoadJpaEntity loadHeader = vehicleLoad(LoadStatus.VEHICLE_BOOKED);
+            DispatchLoadJpaEntity loadHeader = vehicleLoad(LoadStatus.ASSIGNED);
             when(loads.findByLoadPlanVehicleIdIn(any())).thenReturn(List.of(loadHeader));
             DispatchLoad load = DispatchLoad.planFullTruckload(UUID.randomUUID(), "LD-V1", UUID.randomUUID(), WAREHOUSE,
                     plan.vehicles().getFirst().id());
-            Bookings.book(load, "51C", null, null, actor.userId(), NOW);
+            TripAssignments.assign(load, "51C", null, null, actor.userId(), NOW);
             when(loads.lockById(loadHeader.getId())).thenReturn(Optional.of(loadHeader));
             when(loadStore.load(loadHeader)).thenReturn(load);
 

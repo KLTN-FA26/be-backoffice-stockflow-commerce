@@ -58,8 +58,9 @@ Ràng buộc:
 | CHECK mới | `ASSIGNED` ⇒ `vehicle_id`, `driver_user_id`, `assigned_at` not null; `COMPLETED` ⇒ `completed_at` not null và đã có xe + tài xế; `DISPATCHED` ⇒ (xe + tài xế) **hoặc** `vehicle_plate` (chuyến cũ) |
 | **Chặn trùng (BR-49)** | unique index một phần `(vehicle_id) WHERE status IN ('ASSIGNED','DISPATCHED')` và `(driver_user_id) WHERE status IN ('ASSIGNED','DISPATCHED')` |
 | Trigger | xe và tài xế cùng `warehouse_id` với chuyến; xe `AVAILABLE`, đúng loại xe của `load_plan_vehicle`; tài xế `ACTIVE` (lúc phân) |
-| (cũ) | `vehicle_plate`, `driver_name`, `driver_phone`, `booked_*`, `booking_*`, `waybill_no`, `booked_price*`, `loading_started_*`, `carrier_representative`, `signature_ref` — không ghi mới |
-| Cần xem lại ở P3 | `ck_dispatch_load_dispatched` đang bắt `carrier_representative` và `vehicle_plate` not null → nới cho chuyến có `vehicle_id` |
+| Chụp lại lúc phân *(q2 P2, 11/12/2026)* | `vehicle_plate`, `driver_name`, `driver_phone` **ghi lại** từ danh mục xe / hồ sơ tài xế mỗi lần phân (chứng từ, thông báo, cổng khách đọc từ đây; dấu nội dung bộ chứng từ đổi khi phân lại — BR-37) |
+| (cũ) | `booked_*`, `booking_*`, `waybill_no`, `booked_price*`, `loading_started_*`, `carrier_representative`, `signature_ref` — không ghi mới |
+| Cần xem lại ở P2 *(P3 gộp vào P2 — q1 P2)* | `ck_dispatch_load_dispatched` đang bắt `carrier_representative` và `vehicle_plate` not null → nới cho chuyến có `vehicle_id` |
 
 **Mã chuyến (BR-24):** `dispatch_load.code` giữ làm mã chuyến. P2 kiểm: nếu `code` hiện chưa theo định dạng `<cty>-<kho>-<YYMMDD>-<NNN>-<Luhn>` (định dạng đang dùng cho `waybill_no`) thì đổi bộ sinh mã của chuyến mới sang định dạng đó; chuyến cũ giữ mã.
 
@@ -71,9 +72,23 @@ Lịch sử phân / bỏ phân xe: `id`, `load_id`, `action` (`ASSIGN` / `UNASSI
 
 Chủ dự án quyết 11/12/2026: **lịch hẹn giao do người làm ngoài app** (gọi điện, Zalo…), cả phía công ty lẫn phía khách. Không có bảng lịch hẹn, không chặn phân xe theo lịch hẹn, không in lịch hẹn trên biên bản giao nhận, khách không xác nhận lịch hẹn trên cổng. **Bỏ luôn lý do giao thất bại `LATE`** (C1). Nhóm lỗi "vắng / từ chối dù đã hẹn" giữ — căn cứ là cuộc hẹn ngoài app, Sale ghi chú trên ca.
 
-### A5. Chứng từ bàn giao — [P3]
+### A5. Chứng từ bàn giao — [P2] *(gộp từ P3 — q1 P2)*
 
 `dispatch_load_document_print.load_status`: thêm `ASSIGNED` (`VEHICLE_BOOKED`, `LOADING` cũ). Nội dung băm (`content_hash`) thêm `vehicle_id`, `driver_user_id` (đổi xe / tài xế ⇒ phải in lại — BR-37).
+
+### A6. Mỗi xe một shipment — [P2] *(BR-56, XR-7 — chủ dự án chốt 11/12/2026)*
+
+Khi **chốt kế hoạch xếp xe**, shipment có thùng xếp trên nhiều xe được **tách**: giữ phần thùng trên xe đầu tiên (`seq` nhỏ nhất), phần thùng trên mỗi xe khác thành **shipment mới** — cùng đơn, cùng `pack_id` (nên cùng đợt giao), cùng kho, `READY_TO_DISPATCH`, mã `<số đơn>-S<n>` kế tiếp còn trống, `partial` + ghi chú nêu shipment gốc, một dòng `shipment_event` `READY_TO_DISPATCH`. Nhãn thùng không ghi mã shipment ⇒ không in lại. Mỗi chuyến chỉ liệt kê shipment của riêng nó; shipment `HANDED_OVER` cùng xe của nó. Mở lại / huỷ kế hoạch: shipment đã tách giữ nguyên. Kiện để lại (không xếp) vẫn tách ở lần bàn giao đầu tiên như cũ. Code: `ShipmentsPerVehicle` (trong `LoadPlanService.confirm`, cùng giao dịch, thứ tự khoá: kế hoạch → shipment theo id → ghi shipment mới → ghi kế hoạch → ghi thùng → chuyến).
+
+| Thay đổi | Chi tiết |
+|---|---|
+| (+) `load_plan.shipments_span_vehicles` boolean not null default false | `true` chỉ cho kế hoạch `CONFIRMED` đã có chuyến `LOADING` / `DISPATCHED` / `COMPLETED` lúc chạy migration và còn shipment trên nhiều xe — giữ cách cũ "LP-3" (`HANDED_OVER` ở xe cuối). Không bao giờ đổi (trigger `tg_load_plan_shipments_span`; trừ `fulfillment.replay_history = 'on'`) |
+| Trigger `tg_dispatch_load_shipment_check` (+) | một shipment **active** trên tối đa **một** chuyến chưa `CANCELLED`; ngoại lệ: hai chuyến cùng một kế hoạch có `shipments_span_vehicles`, hoặc `replay_history`. Kiểm cả khi đổi `shipment_id` của dòng (trigger thêm `UPDATE OF shipment_id`) |
+| Trigger `tg_package_in_load_plan` (+) | thùng đang trong kế hoạch chỉ đổi shipment sang đúng shipment mà dòng `load_plan_package` của nó đã ghi (tách: ghi dòng kế hoạch trước, thùng sau) |
+| Trigger `tg_load_plan_package_check` (+) | dòng kế hoạch đang active chỉ đổi sang shipment `READY_TO_DISPATCH` **cùng đơn**, cùng kho với kế hoạch; ràng buộc trễ `tg_load_plan_package_shipment_agrees` (DEFERRABLE INITIALLY DEFERRED): lúc commit, dòng active và thùng của nó cùng một shipment |
+| Bất biến hai lần | aggregate `LoadPlan.moveToShipment` / `shipmentsSpanningVehicles`, `DispatchLoad.addShipment` (`SHIPMENT_ON_ANOTHER_LOAD`) + các trigger trên |
+
+Hệ quả chấp nhận: nhiều mã shipment hơn; mỗi lần xe giao một hoá đơn nháp. Đơn không cho giao một phần: các shipment còn lại của đơn trong cùng kế hoạch được tính là "đi cùng" (`ShipmentHandover.leavingWith`), nên shipment của xe đầu được bàn giao ngay.
 
 ---
 
@@ -84,10 +99,10 @@ Chủ dự án quyết 11/12/2026: **lịch hẹn giao do người làm ngoài a
 | Thay đổi | Chi tiết |
 |---|---|
 | (+) `milestone` | thêm `DEPARTED`, `ARRIVED`, `RETURNED`; `PICKED_UP`, `IN_TRANSIT` (cũ) |
-| (+) `shipment_id` uuid, `attempt_no` int | bắt buộc với `ARRIVED`, null với `DEPARTED` / `RETURNED` |
+| (+) `shipment_id` uuid | bắt buộc với `ARRIVED`, null với `DEPARTED` / `RETURNED` *(bỏ `attempt_no` — q2 P5, 11/12/2026: không giao lại tại chỗ)* |
 | (+) `entered_on_behalf` boolean not null default false | |
 | `carrier_reported_at` | nullable cho mốc mới (chỉ chuyến cũ có) |
-| Unique | bỏ unique `(load_id, milestone)`; thay bằng: `(load_id, milestone) WHERE milestone IN ('DEPARTED','RETURNED','PICKED_UP','IN_TRANSIT')` và `(shipment_id, attempt_no) WHERE milestone = 'ARRIVED'` |
+| Unique | bỏ unique `(load_id, milestone)`; thay bằng: `(load_id, milestone) WHERE milestone IN ('DEPARTED','RETURNED','PICKED_UP','IN_TRANSIT')` và `(shipment_id) WHERE milestone = 'ARRIVED'` |
 | Chỉ ghi thêm | trigger chặn UPDATE / DELETE |
 
 `RETURNED` ghi cùng transaction với `dispatch_load.status = COMPLETED`.
@@ -99,14 +114,14 @@ Chủ dự án quyết 11/12/2026: **lịch hẹn giao do người làm ngoài a
 ### C1. `fulfillment.shipment` (+)
 
 - `status`: thêm `DELIVERED_WITH_EXCEPTIONS`.
-- `current_attempt_no` int not null default 0; `delivered_on` date (ngày giao = ngày tài xế ghi = ngày lập hoá đơn — 21 §4.1).
+- ~~`current_attempt_no`~~ (bỏ — q2 P5); `delivered_on` date (ngày giao = ngày tài xế ghi = ngày lập hoá đơn — 21 §4.1).
 - `failure_reason`: tập mới `CUSTOMER_ABSENT`, `REFUSED`, `WRONG_ADDRESS`, `VEHICLE_ISSUE`, `OTHER`; `LOST`, `DAMAGED` (cũ). *(11/12/2026: bỏ `LATE` — tới trễ ghi `OTHER` kèm ghi chú.)* `OTHER` ⇒ `failure_note` not blank (giữ).
 
-### C2. `fulfillment.delivery_attempt` (mới)
+### C2. `fulfillment.delivery_record` (mới) — *đổi từ `delivery_attempt` (q2 P5, 11/12/2026): bỏ giao lại tại chỗ ⇒ mỗi shipment **một** bản ghi giao, unique `shipment_id`; bảng dưới giữ để đối chiếu, bỏ `attempt_no`*
 
 | Cột | Ghi chú |
 |---|---|
-| `id`, `shipment_id`, `attempt_no` | unique `(shipment_id, attempt_no)` |
+| `id`, `shipment_id` | unique `(shipment_id)` |
 | `load_id` | chuyến chở lần giao này |
 | `arrived_milestone_id` | mốc `ARRIVED` của lần giao |
 | `result` | `DELIVERED` / `DELIVERED_WITH_EXCEPTIONS` / `FAILED` |
@@ -114,13 +129,13 @@ Chủ dự án quyết 11/12/2026: **lịch hẹn giao do người làm ngoài a
 | `receipt_reservation` varchar(1000) | nội dung bảo lưu khách ghi |
 | `recorded_by`, `recorded_at`, `entered_on_behalf` | |
 
-Chỉ ghi thêm. Ràng buộc trigger: chuyến của lần giao chưa `COMPLETED` (BR-54, BR-55); lần giao mới chỉ khi kết quả hiện hành là `HANDED_OVER` hoặc `DELIVERY_FAILED`.
+Chỉ ghi thêm. Ràng buộc trigger: chuyến chưa `COMPLETED` (BR-55); chỉ ghi khi shipment còn `HANDED_OVER` (một lần mỗi shipment — q2 P5).
 
 ### C3. `fulfillment.shipment_carton_outcome` (mới)
 
-`id`, `shipment_id`, `attempt_no`, `package_id` (thùng — `fulfillment.package`), `outcome` (`RECEIVED` / `REFUSED` / `MISSING`), `refusal_reason` (`WET` / `TORN` / `CRUSHED` / `WRONG_ITEM` / `CUSTOMER_OTHER`), `note`, `recorded_by`, `recorded_at`, `correction_id` (null = do tài xế ghi), `superseded_at`.
+`id`, `shipment_id`, `package_id` (thùng — `fulfillment.package`), `outcome` (`RECEIVED` / `REFUSED` / `MISSING`), `refusal_reason` (`WET` / `TORN` / `CRUSHED` / `WRONG_ITEM` *(bỏ `CUSTOMER_OTHER` — q1 P7)*), `note`, `recorded_by`, `recorded_at`, `correction_id` (null = do tài xế ghi), `superseded_at`.
 - CHECK `outcome = 'REFUSED'` ⇔ `refusal_reason IS NOT NULL`.
-- Unique một phần `(shipment_id, attempt_no, package_id) WHERE superseded_at IS NULL`.
+- Unique một phần `(shipment_id, package_id) WHERE superseded_at IS NULL`.
 - Sửa kết quả từng thùng (P6) = bộ dòng mới có `correction_id`, bộ cũ `superseded_at`.
 - Deferred trigger: lần giao `DELIVERED_WITH_EXCEPTIONS` có ≥ 1 `RECEIVED` và ≥ 1 `REFUSED`/`MISSING`, phủ **đủ mọi thùng** của shipment; `DELIVERED` không cần dòng thùng.
 
@@ -128,8 +143,8 @@ Chỉ ghi thêm. Ràng buộc trigger: chuyến của lần giao chưa `COMPLETE
 
 | Loại | Chỗ lưu |
 |---|---|
-| POD (1–5, ảnh / PDF) | `fulfillment.shipment_pod_file` (+) `attempt_id` — dòng mới có đúng một trong `attempt_id` / `correction_id` |
-| Ảnh giao thất bại (1–5), ảnh thùng từ chối (≥ 1 / thùng), ảnh sự cố | `fulfillment.delivery_photo` (mới): `id`, `kind` (`FAILURE_EVIDENCE` / `REFUSAL` / `INCIDENT`), `attempt_id?`, `carton_outcome_id?`, `incident_id?`, storage (`storage_key`, `file_name`, `content_type`, `size_bytes`), `uploaded_by`, `uploaded_at`; CHECK đúng một khoá theo `kind` |
+| POD (1–5, ảnh / PDF) | `fulfillment.shipment_pod_file` (+) `delivery_record_id` — dòng mới có đúng một trong `delivery_record_id` / `correction_id` |
+| Ảnh giao thất bại (1–5), ảnh thùng từ chối (≥ 1 / thùng), ảnh sự cố | `fulfillment.delivery_photo` (mới): `id`, `kind` (`FAILURE_EVIDENCE` / `REFUSAL` / `INCIDENT`), `delivery_record_id?`, `carton_outcome_id?`, `incident_id?`, storage (`storage_key`, `file_name`, `content_type`, `size_bytes`), `uploaded_by`, `uploaded_at`; CHECK đúng một khoá theo `kind` |
 | File chứng cứ khi sửa (1–5) | giữ `delivery_outcome_correction_file` |
 
 Deferred trigger kiểm số file như `V20270311000100`.
@@ -158,7 +173,7 @@ Ràng buộc (deferred, P5): thùng `MISSING` hoặc `REFUSED` vì `WET` / `TORN
 | Thay đổi | Chi tiết |
 |---|---|
 | (+) `status` | thêm `AWAITING_CUSTOMER` (Chờ khách hẹn lại) |
-| (+) `origin` | `SHIPMENT_FAILED` / `CARTONS_REFUSED_BY_CUSTOMER` (thùng `CUSTOMER_OTHER` — ⚠️ GT-15) |
+| ~~(+) `origin`~~ | bỏ (q1 P7, 11/12/2026): không còn `CUSTOMER_OTHER`, ca chỉ cho shipment `Delivery Failed` |
 | (+) `fault_group` | `CUSTOMER` / `SELLER` (Sale ghi — GT-1); `decided_cause` (cũ) |
 | (+) `first_failed_on` date, `reply_due_on` date | hạn N ngày từ lần thất bại đầu, không reset (GT-4) |
 | (+) `closed_reason` | `REDELIVERED_ON_SITE` / `REDELIVERED` / `TERMINATED` / … |
@@ -170,7 +185,7 @@ Cờ "Giao thất bại — chờ xử lý" của đợt giao: **suy ra** từ c
 
 ### D2. Thẻ "Giao thiếu N thùng" (mới)
 
-`ordering.delivery_shortfall_card`: `id`, `order_id`, `shipment_id`, `attempt_no`, `delivery_batch_id`, `missing_cartons`, `threshold_cartons`, `above_threshold`, `status` (`SENT` / `ANSWERED` / `EXECUTED` / `SUPERSEDED` / `EXPIRED`), `choice` (`MAKE_UP_WITH_NEXT_BATCH` / `REDUCE`), `choice_source` (`CUSTOMER` / `UNDER_THRESHOLD` / `EXPIRED` / `NO_NEXT_BATCH`), `chosen_by`, `chosen_at`, `choice_snapshot` jsonb (bằng chứng), `choose_due_on`, `target_batch_id`, `make_up_shipment_id`, `payable_choice` (`REFUND` / `CREDIT`), `executed_by`, `executed_at`, `on_behalf`, `superseded_by_id`, `chat_message_id`.
+`ordering.delivery_shortfall_card`: `id`, `order_id`, `shipment_id`, `delivery_batch_id`, `missing_cartons`, `threshold_cartons`, `above_threshold`, `status` (`SENT` / `ANSWERED` / `EXECUTED` / `SUPERSEDED` / `EXPIRED`), `choice` (`MAKE_UP_WITH_NEXT_BATCH` / `REDUCE`), `choice_source` (`CUSTOMER` / `UNDER_THRESHOLD` / `EXPIRED` / `NO_NEXT_BATCH`), `chosen_by`, `chosen_at`, `choice_snapshot` jsonb (bằng chứng), `choose_due_on`, `target_batch_id`, `make_up_shipment_id`, `payable_choice` (`REFUND` / `CREDIT`), `executed_by`, `executed_at`, `on_behalf`, `superseded_by_id`, `chat_message_id`.
 `ordering.delivery_shortfall_card_line`: `card_id`, `order_line_id`, `sku`, `shipment_cartons`, `received_cartons`, `missing_cartons`, `reason`.
 
 ### D3. Bớt — "giảm do bớt" (mới)
@@ -181,7 +196,7 @@ Số thùng của `delivery_batch_line` / dòng đơn giảm trực tiếp, bả
 
 ### D4. Điều khoản hợp đồng (14 BR-50) — điều kiện trước của P7
 
-`ordering.sales_contract` đã có `failed_delivery_reply_days`, `return_window_days`. Cần (+) `shortfall_threshold_percent` (⚠️ GT-18, mặc định 2), `shortfall_choice_days` (⚠️ GT-19, mặc định 7), `failed_delivery_fee_clause` boolean; hợp đồng ký trước 10/12/2026 để null (⚠️ GT-27, GT-28). `quantity_tolerance_percent` (cũ — GN-4).
+`ordering.sales_contract` đã có `failed_delivery_reply_days`, `return_window_days`. Ngưỡng thiếu nhỏ = **`quantity_tolerance_percent` "Dung sai số lượng (%)"** có sẵn (Sale nhập khi lập hợp đồng; hợp đồng trước 10/12/2026 không áp — GT-27; q2/q3 P7, 11/12/2026); cần (+) `shortfall_choice_days` (Sale nhập, mặc định 7), `failed_delivery_fee_clause` boolean; hợp đồng ký trước 10/12/2026 để null (⚠️ GT-27, GT-28). *(`quantity_tolerance_percent` trước đây coi là cũ theo GN-4 — nay dùng lại làm ngưỡng, 11/12/2026.)*
 
 ### D5. Hàng hoàn (03) — `procurement.goods_receipt_return_cartons` (+)
 
@@ -215,21 +230,25 @@ Không thêm trạng thái. Không ghi mới `DELIVERY_FAILED`, `REFUNDED`, `PAR
 | Dữ liệu | Khi nào | Cách |
 |---|---|---|
 | Chuyến `VEHICLE_BOOKED` | P2 | → `PLANNED`; giữ `waybill_no`, biển số, tài xế, giá, file vận đơn chỉ đọc (09 §5.2 ⚠️) |
-| Chuyến `LOADING` | P3 | để nguyên; in chứng từ + xác nhận bàn giao như `ASSIGNED` (09 §4.2 bước 8) |
+| Chuyến `LOADING` | P2 | để nguyên; in chứng từ + xác nhận bàn giao như `ASSIGNED` (09 §4.2 bước 8) |
 | Chuyến `DISPATCHED` không có tài xế trên app | P4 | Quản lý kho nhập thay kết quả và "Về kho" (GT-16) |
 | Mốc `PICKED_UP` / `IN_TRANSIT` | P4 | giữ, chỉ đọc |
 | Lý do `LOST` / `DAMAGED` | P5 | giữ trên shipment / ca cũ, chỉ đọc |
 | Ca giao thất bại cũ (D58) | P7 | giữ, không mở lại (17 §4.6 bước 20) |
 | Đơn `DELIVERY_FAILED` / `REFUNDED` / `PARTIALLY_REFUNDED` | P9 | giữ; `REFUNDED`/`PARTIALLY_REFUNDED` tự đóng sau 30 ngày như cũ |
 | `vehicle_type.available_count`, `rental_price` | — | đã chỉ đọc (#668); gỡ khi làm GT-23 |
+| Kế hoạch `CONFIRMED` chưa xe nào `LOADING` / `DISPATCHED` / `COMPLETED` có shipment trên nhiều xe | P2 | migration tách như lúc chốt (A6): shipment mới, dòng kế hoạch, thùng, chuyến của xe đó; chuyến đổi `version` ⇒ bộ chứng từ đã in phải in lại |
+| Kế hoạch `CONFIRMED` đã có xe đi / đang xếp, shipment trên nhiều xe | P2 | giữ cách cũ "LP-3" (`shipments_span_vehicles = true`), chỉ tới khi xe cuối rời kho |
 
 ## I. Migration theo phần
+
+*(11/12/2026 — q3 P2, q2 P4, q1 P5: **P2 → P8 merge một đợt**, nhánh nối tiếp nhau.)*
 
 | Phần | Migration |
 |---|---|
 | P1 | A1 (role `DRIVER` + quyền, `driver_profile`, `driver_profile_change`) |
-| P2 | A2 (phân xe), A3, chuyển `VEHICLE_BOOKED` |
-| P3 | A5, nới `ck_dispatch_load_dispatched` |
+| P2 | A2 (phân xe, chặn trùng `ASSIGNED` + `DISPATCHED`), A3, A5, nới `ck_dispatch_load_dispatched`, chuyển `VEHICLE_BOOKED`; A6 mỗi xe một shipment (`V20270329000500`) |
+| P3 | *(gộp vào P2 — 11/12/2026)* |
 | P4 | B, A2 phần `COMPLETED` |
 | P5 | C1–C5, C7 |
 | P6 | C6, F |

@@ -137,8 +137,12 @@ class NoRoleNameAccessTest {
             new Allowed("fulfillment/internal/service/DriverService.java",
                     "private static final String DRIVER_ROLE = Role.DRIVER.authority();",
                     "who may have a driver profile (the account's eligibility, kltn-docs 09 BR-48), not the caller"),
+            new Allowed("fulfillment/internal/service/LoadAssignments.java",
+                    "private static final String DRIVER_ROLE = Role.DRIVER.authority();",
+                    "who may drive a trip (the assigned account's eligibility, kltn-docs 09 BR-49, XR-2), not the "
+                            + "caller"),
             new Allowed("fulfillment/internal/service/DispatchService.java", "missing.add(\"DRIVER\");",
-                    "what a booked vehicle lacks before its pack is printed (09 BR-37): the load's driver field, not "
+                    "what a LOADING trip of before lacks before its pack is printed (09 BR-37): the load's driver field, not "
                             + "the role"),
             new Allowed("identity/internal/controller/MeController.java", "!authority.startsWith(\"ROLE_\")",
                     "GET /me/permissions lists permissions: role-prefixed authorities are left out"),

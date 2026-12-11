@@ -12,7 +12,6 @@ import com.stockflow.fulfillment.internal.service.FulfillmentPermissions;
 import com.stockflow.fulfillment.internal.service.Dispatching;
 import com.stockflow.fulfillment.internal.service.LoadPlans;
 import com.stockflow.fulfillment.internal.service.Shipments;
-import com.stockflow.fulfillment.internal.service.WaybillImports;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RowClones;
@@ -32,7 +31,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Owner decision SORT-COL-0303 for the fulfillment lists: tasks, loads, load plans, shipments, waybill imports and the
+ * Owner decision SORT-COL-0303 for the fulfillment lists: tasks, loads, load plans, shipments and the
  * packing queue (SORT-FIFO-0303: it was the oldest pick first) come by the one changed last. The {@code ORDER BY} each
  * sends to the database is read ({@link SqlLog}). The pick lines and the route of a task keep their walking order, a
  * load's cartons their sequence: a route is the point of those lists.
@@ -49,7 +48,6 @@ class FulfillmentListsDefaultOrderIntegrationTest {
     @Autowired Dispatching loads;
     @Autowired LoadPlans loadPlans;
     @Autowired Shipments shipments;
-    @Autowired WaybillImports waybillImports;
     @Autowired CartonChecks packingQueue;
     @Autowired VehicleTypes vehicleTypes;
     @Autowired JdbcTemplate jdbc;
@@ -67,15 +65,13 @@ class FulfillmentListsDefaultOrderIntegrationTest {
     }
 
     @Test
-    @DisplayName("GET /fulfillment/tasks, /loads, /load-plans, /waybill-imports: changed last first")
+    @DisplayName("GET /fulfillment/tasks, /loads, /load-plans: changed last first (the waybill imports went with XR-2)")
     void lists() {
         SqlLog.assertUpdatedFirst("fulfillment.pick", () -> asAdmin(() -> tasks.listTasks(overseer(),
                 new FulfillmentTaskQuery(null, null, null, 0, 20))));
         SqlLog.assertUpdatedFirst("fulfillment.dispatch_load", () -> asAdmin(() -> loads.list(null, null, null, 0,
                 20)));
         SqlLog.assertUpdatedFirst("fulfillment.load_plan", () -> asAdmin(() -> loadPlans.list(null, null, null, 0, 20)));
-        SqlLog.assertUpdatedFirst("fulfillment.waybill_import", () -> asAdmin(() -> waybillImports.list(0, 20,
-                overseer())));
     }
 
     @Test

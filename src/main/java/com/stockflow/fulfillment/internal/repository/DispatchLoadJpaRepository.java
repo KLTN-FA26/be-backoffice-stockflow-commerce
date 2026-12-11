@@ -24,6 +24,9 @@ public interface DispatchLoadJpaRepository extends BaseJpaRepository<DispatchLoa
     /** The loads with these codes (the lines of a vehicle import name loads by code). */
     List<DispatchLoadJpaEntity> findByCodeIn(Collection<String> codes);
 
+    /** The trip of a code ({@code uk_dispatch_load_code}): a trip code (BR-24) or an {@code LD-...} code of before. */
+    Optional<DispatchLoadJpaEntity> findByCode(String code);
+
     /**
      * The id, code and warehouse of the loads with these codes, read without loading the entities: a row lock taken next
      * must read the loads fresh, not hand back copies already in the persistence context.
@@ -60,4 +63,12 @@ public interface DispatchLoadJpaRepository extends BaseJpaRepository<DispatchLoa
 
     /** The loads opened for these load-plan vehicles (SCRUM-287 PR D), cancelled ones included. */
     List<DispatchLoadJpaEntity> findByLoadPlanVehicleIdIn(Collection<UUID> loadPlanVehicleIds);
+
+    /** The trips holding any of these vehicles (09 BR-49: pass ASSIGNED and DISPATCHED). */
+    List<DispatchLoadJpaEntity> findByVehicleIdInAndStatusIn(java.util.Collection<UUID> vehicleIds,
+            java.util.Collection<com.stockflow.fulfillment.internal.domain.LoadStatus> statuses);
+
+    /** The trips holding any of these drivers (09 BR-49: pass ASSIGNED and DISPATCHED). */
+    List<DispatchLoadJpaEntity> findByDriverUserIdInAndStatusIn(java.util.Collection<UUID> driverUserIds,
+            java.util.Collection<com.stockflow.fulfillment.internal.domain.LoadStatus> statuses);
 }

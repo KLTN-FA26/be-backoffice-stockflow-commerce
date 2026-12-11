@@ -29,8 +29,9 @@ import java.util.stream.Collectors;
 
 /**
  * How the goods of a customer's own order travel, vehicle by vehicle (3-6; kltn-docs 17 BR-27, §5.2 "theo dõi giao
- * hàng"; 09 §4.5 step 9): for each vehicle that left with goods of the order - one carrying only part of a shipment too
- * (LP-3: a shipment's parcels may span vehicles), as soon as it leaves - the waybill number,
+ * hàng"; 09 §4.5 step 9): for each vehicle that left with goods of the order, as soon as it leaves - each shipment on
+ * one vehicle since BR-56 (11/12/2026), or, on a plan confirmed before, part of a shipment spread over several (the
+ * legacy "LP-3" model) - the waybill number,
  * the plate (never a carrier's name: none is kept, decision NC-7), the journey's milestones the warehouse manager recorded as the carrier told them (picked up, on its way)
  * with their times, and each of the order's shipments on it with its outcome and when (delivered, not delivered,
  * back). A vehicle with no milestone recorded shows none: the shipments' outcomes are the journey.
@@ -48,9 +49,14 @@ public class OrderShippingTracking {
     /** One of the order's shipments on the vehicle and where it stands. */
     public record ShipmentProgress(String shipmentCode, String status, Instant outcomeAt) { }
 
-    /** One vehicle with goods of the order. */
+    /**
+     * One vehicle with goods of the order: the trip code (09 BR-24), the plate and the driver's name as copied onto the
+     * trip (XR-2; BR-05: what the customer sees, never the driver's phone); a trip of before has its waybill number and
+     * no driver.
+     */
     public record Vehicle(String loadCode, String waybillNo, String vehiclePlate,
-                          Instant handedOverAt, List<Milestone> milestones, List<ShipmentProgress> shipments) { }
+                          Instant handedOverAt, List<Milestone> milestones, List<ShipmentProgress> shipments,
+                          String driverName) { }
 
     private final CustomerService customers;
     private final OrderService orders;
@@ -58,17 +64,20 @@ public class OrderShippingTracking {
     private final DispatchLoadJpaRepository loads;
     private final TrackingMilestoneJpaRepository milestones;
     private final com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository loaded;
+    private final com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository members;
 
     public OrderShippingTracking(CustomerService customers, OrderService orders, ShipmentJpaRepository shipments,
                                  DispatchLoadJpaRepository loads,
                                  TrackingMilestoneJpaRepository milestones,
-                                 com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository loaded) {
+                                 com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository loaded,
+                                 com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository members) {
         this.customers = customers;
         this.orders = orders;
         this.shipments = shipments;
         this.loads = loads;
         this.milestones = milestones;
         this.loaded = loaded;
+        this.members = members;
     }
 
     /**
@@ -88,15 +97,20 @@ public class OrderShippingTracking {
         if (ofOrder.isEmpty()) {
             return List.of();
         }
-        // The vehicles the order's parcels are on (a shipment may span several), and the one each shipment that left
-        // records (a shipment of the parcel era has no parcel rows on a load).
+        // The vehicles carrying the order's shipments (one each since BR-56; several for a legacy LP-3 shipment): each
+        // trip's manifest - since the handover stopped scanning parcels (04/12/2026) it is the only record of a legacy
+        // shipment on every vehicle but its last - plus the parcels scanned onto a load before that, and the one each shipment that left records (a
+        // shipment of the parcel era has no parcel rows on a load).
         Map<UUID, Set<UUID>> shipmentsByLoad = new LinkedHashMap<>();
+        members.findByShipmentIdInAndActiveTrue(ofOrder.keySet()).forEach(m -> shipmentsByLoad
+                .computeIfAbsent(m.getLoadId(), k -> new java.util.LinkedHashSet<>()).add(m.getShipmentId()));
         loaded.findByShipmentIdInAndActiveTrue(ofOrder.keySet()).forEach(p -> shipmentsByLoad
                 .computeIfAbsent(p.getLoadId(), k -> new java.util.LinkedHashSet<>()).add(p.getShipmentId()));
         ofOrder.values().stream().filter(s -> s.getLoadId() != null).forEach(s -> shipmentsByLoad
                 .computeIfAbsent(s.getLoadId(), k -> new java.util.LinkedHashSet<>()).add(s.getId()));
         List<DispatchLoadJpaEntity> left = loads.findByIdIn(shipmentsByLoad.keySet()).stream()
-                .filter(l -> l.getStatus() == LoadStatus.DISPATCHED && l.getDispatchedAt() != null)
+                .filter(l -> (l.getStatus() == LoadStatus.DISPATCHED || l.getStatus() == LoadStatus.COMPLETED)
+                        && l.getDispatchedAt() != null)
                 .sorted(Comparator.comparing(DispatchLoadJpaEntity::getDispatchedAt)
                         .thenComparing(DispatchLoadJpaEntity::getId)).toList();
         if (left.isEmpty()) {
@@ -106,7 +120,8 @@ public class OrderShippingTracking {
                 milestones.findByLoadIdOrderByCarrierReportedAtAsc(load.getId()).stream()
                         .map(m -> new Milestone(m.getMilestone(), m.getCarrierReportedAt())).toList(),
                 shipmentsByLoad.get(load.getId()).stream().map(ofOrder::get).filter(Objects::nonNull)
-                        .map(s -> new ShipmentProgress(s.getCode(), s.getStatus().name(), s.getOutcomeAt())).toList()))
+                        .map(s -> new ShipmentProgress(s.getCode(), s.getStatus().name(), s.getOutcomeAt())).toList(),
+                load.getDriverUserId() == null ? null : load.getDriverName()))
                 .toList();
     }
 }

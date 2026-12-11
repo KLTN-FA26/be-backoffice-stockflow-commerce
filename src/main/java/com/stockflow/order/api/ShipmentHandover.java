@@ -14,9 +14,11 @@ import java.util.UUID;
  * @param handedOverBy  who signed it for the warehouse
  * @param carriage      what the customer may read of the shipment besides its status (G4-2a, 09 BR-05): its number,
  *                      parcels. Null from callers that do not know them
- * @param leavingWith   the units of the order's other shipments handed over in the same signature after this one
- *                      (PACK-PARTIAL): an order that does not allow partial shipments lets this one go only when, with
- *                      them, nothing of the order is left behind. Empty when there are none
+ * @param leavingWith   the units of the order's other shipments handed over in the same signature after this one, and
+ *                      of those still waiting in the same load plan on its other vehicles (one shipment per vehicle,
+ *                      BR-56: the plan carries them, checked by {@code recordGoodsLeft}) (PACK-PARTIAL): an order that
+ *                      does not allow partial shipments lets this one go only when, with them, nothing of the order is
+ *                      left behind. Empty when there are none
  * @param redeliveryCaseId the delivery failure case whose goods this shipment delivers again (WF-05 fix plan, section
  *                      2): its pick was a redelivery's. The order closes that case with the handover and records the
  *                      batch delivered again; null for any other shipment

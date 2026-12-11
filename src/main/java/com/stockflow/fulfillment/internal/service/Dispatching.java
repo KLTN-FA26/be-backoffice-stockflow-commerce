@@ -9,9 +9,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Booking and handover (SCRUM-288/292/293, SCRUM-392; kltn-docs 09 §4.2): a load is one vehicle of a confirmed load
- * plan at one warehouse - every order ships as a full truckload (09 BR-08, 2026-11-05). The dispatcher books the
- * vehicle, prints the vehicle's document pack ({@link DocumentPackService}: a phiếu xuất kho per order, the manifest,
+ * Assignment and handover (SCRUM-288/292/293, SCRUM-392; kltn-docs 09 §4.2, XR-2): a load - the trip - is one vehicle
+ * of a confirmed load plan at one warehouse - every order ships as a full truckload (09 BR-08, 2026-11-05). The
+ * dispatcher assigns a vehicle and a driver of the company (BR-42, BR-49), prints the vehicle's document pack ({@link DocumentPackService}: a phiếu xuất kho per order, the manifest,
  * a delivery note per shipment, the loading sheet), ticks every document and confirms: nobody scans a parcel onto the
  * vehicle (decision 04/12/2026), the signatures are on the paper. The confirmation hands the shipments over - each
  * with all its parcels (BR-03) - and tells the order in the same transaction, so the order turns PARTIALLY_FULFILLED
@@ -39,11 +39,19 @@ public interface Dispatching {
                    String vehiclePlate, String driverName, int shipmentCount, int packageCount,
                    int expectedPackageCount, Instant loadingStartedAt, Instant dispatchedAt, long version, UUID loadPlanId, String loadPlanCode,
                    Integer vehicleSeq, String waybillNo, String warehouseCode, String warehouseName,
-                   List<LoadOrder> orders) {
+                   List<LoadOrder> orders, AssignmentView assignment) {
         public LoadRow {
             orders = orders == null ? List.of() : List.copyOf(orders);
         }
     }
+
+    /**
+     * The vehicle and driver of the company on a trip (XR-2): the plate and the driver's name and phone as copied onto it
+     * at the assignment (q2), who assigned them and when, the optional note. Null on a trip not assigned (PLANNED) and
+     * on trips of before.
+     */
+    record AssignmentView(UUID vehicleId, String vehiclePlate, UUID driverUserId, String driverName, String driverPhone,
+                          Instant assignedAt, UUID assignedBy, String assignedByName, String note) { }
 
     /**
      * A parcel still to take off a vehicle (SCRUM-392: its order was cancelled; SCRUM-474: its vehicle was called off
@@ -84,7 +92,7 @@ public interface Dispatching {
                       String loadingStartedByName, String bookedByName, String warehouseCode,
                       BookedPriceView bookedPrice, List<TrackingMilestoneView> trackingMilestones,
                       DocumentPack documentPack, List<String> missingForPack, String bookingNote,
-                      VehicleView vehicle) {
+                      VehicleView vehicle, AssignmentView assignment) {
 
         public LoadDetail {
             handoverWarnings = handoverWarnings == null ? List.of() : List.copyOf(handoverWarnings);
@@ -109,7 +117,7 @@ public interface Dispatching {
                     expectedPackageCount, loadedPackageCount, version, shipments, loadPlanId, loadPlanCode, vehicleSeq,
                     vehicleTypeCode, bookedAt, bookedBy, bookingCancelledAt, bookingCancelReason, pendingUnloads,
                     carrierBookingToCancel, cancelReasonCode, replacementLoadId, replacementLoadCode, waybillNo,
-                    List.of(), null, null, null, null, List.of(), null, List.of(), null, null);
+                    List.of(), null, null, null, null, List.of(), null, List.of(), null, null, null);
         }
 
         /** The same load with the warnings found for the orders on the vehicle. */
@@ -121,7 +129,7 @@ public interface Dispatching {
                     loadPlanCode, vehicleSeq, vehicleTypeCode, bookedAt, bookedBy, bookingCancelledAt,
                     bookingCancelReason, pendingUnloads, carrierBookingToCancel, cancelReasonCode, replacementLoadId,
                     replacementLoadCode, waybillNo, warnings, loadingStartedByName, bookedByName, warehouseCode,
-                    bookedPrice, trackingMilestones, documentPack, missingForPack, bookingNote, vehicle);
+                    bookedPrice, trackingMilestones, documentPack, missingForPack, bookingNote, vehicle, assignment);
         }
     }
 
@@ -175,7 +183,7 @@ public interface Dispatching {
 
     /**
      * 4B-8 (kltn-docs 08 BR-11, 17 §4.4 step 17, 09 BR-18): an order on the vehicle whose goods may not leave yet, found
-     * on every read of a booked vehicle (decision 04/12/2026: there is no "start loading" any more) - the handover
+     * on every read of an assigned vehicle (decision 04/12/2026: there is no "start loading" any more) - the handover
      * will refuse the vehicle until the order may leave.
      *
      * @param reasonCode  the first of {@code reasonCodes} (ORDER_BALANCE_NOT_PAID, ORDER_ON_HOLD, ...)
@@ -251,23 +259,6 @@ public interface Dispatching {
                           boolean loaded) { }
 
     /**
-     * A load plan's vehicle booked outside the system and recorded here (09 §4.2 step 6; decisions NC-1, NC-2): no
-     * carrier is named. The plate, the driver's name and phone and the agreed price are required; the note is optional.
-     * The waybill number is not here: the system makes it.
-     *
-     * @param agreedPrice the price agreed for the vehicle, whole VND excluding VAT (VC-11, O-8)
-     */
-    record Booking(String vehiclePlate, String driverName, String driverPhone, BigDecimal agreedPrice, String note) { }
-
-    /**
-     * The driver of a booked or loading vehicle, typed by the dispatcher (WF4-DRIVER; 09 §4.2 steps 6 and 8).
-     *
-     * @param driverName  required
-     * @param driverPhone null keeps the phone the load has
-     */
-    record DriverEntry(String driverName, String driverPhone) { }
-
-    /**
      * The warehouse confirms the handover of a vehicle (09 §4.2 step 8, decision XUAT4-TICK 04/12/2026).
      *
      * @param version            the load's version as the dispatcher saw it
@@ -276,12 +267,38 @@ public interface Dispatching {
      */
     record Handover(Long version, UUID printId, java.util.Collection<String> confirmedDocuments, String note) { }
 
-    /** A shipment taken off a booked vehicle ({@link #removeShipments}). */
+    /**
+     * The vehicle and driver picked for a trip (09 BR-42): ids of the company's vehicle and of the driver's account, an
+     * optional note, and the trip's version as the dispatcher saw it.
+     */
+    record AssignmentRequest(UUID vehicleId, UUID driverUserId, String note, Long version) { }
+
+    /** Why the trip loses its vehicle and driver (required), and its version as the dispatcher saw it. */
+    record UnassignmentRequest(String reason, Long version) { }
+
+    /**
+     * What the assignment form offers (09 BR-42): the plan vehicle's type, cargo box and payload, read-only, and the
+     * vehicles and drivers that may be picked - a candidate on another trip not back yet comes with that trip
+     * ({@code busyLoadId}, {@code busyLoadCode}) and cannot be picked.
+     */
+    record AssignmentOptions(VehicleView vehicleType, List<VehicleOption> vehicles, List<DriverOption> drivers) { }
+
+    record VehicleOption(UUID vehicleId, String plate, String status, UUID busyLoadId, String busyLoadCode) { }
+
+    record DriverOption(UUID userId, String name, String phone, String licenseClass, UUID busyLoadId,
+                        String busyLoadCode) { }
+
+    /** One assignment or unassignment of the trip (09 BR-49), newest first. */
+    record AssignmentEntry(UUID id, String action, UUID vehicleId, String vehiclePlate, UUID driverUserId,
+                           String driverName, String driverPhone, String note, String reason, UUID actedBy,
+                           String actedByName, Instant actedAt) { }
+
+    /** A shipment taken off an assigned vehicle ({@link #removeShipments}). */
     record ShipmentRemoval(Long expectedVersion, java.util.Collection<UUID> shipmentIds, String note) { }
 
     /**
-     * Loads of the caller's warehouses, changed last first; filters optional ({@code search}: load code, plate, waybill
-     * number, the load plan's code, the number of an order on the load or the code of a shipment on it - the last two
+     * Loads of the caller's warehouses, changed last first; filters optional ({@code search}: trip code - one in the
+     * system's layout must carry its check digit - plate, driver's name, waybill number of before, the load plan's code, the number of an order on the load or the code of a shipment on it - the last two
      * among the shipments on the manifest now, cancelled ones left out).
      *
      * @throws com.stockflow.common.error.BusinessException {@code UNSUPPORTED_PARAMETER} for an unknown status
@@ -309,11 +326,13 @@ public interface Dispatching {
      * SHIPPED). One transaction, all or nothing: the checks of a vehicle that is not loaded by scanning (partial
      * shipment, left-behind parcels split into a new shipment, what {@code startLoading} did) run here too, and one
      * shipment the order refuses (unpaid, on hold) refuses the handover, naming it. Already dispatched: answered as it
-     * is. A booked vehicle and one that was LOADING before the change are handed over the same way.
+     * is. An ASSIGNED trip and one that was LOADING before the change are handed over the same way; the driver of an
+     * assigned trip is checked again (the account may have lost the warehouse since).
      *
      * @throws com.stockflow.common.error.BusinessException {@code INVALID_LOAD_TRANSITION}, {@code OPTIMISTIC_LOCK}
      *         (the load changed since {@code version}), {@code LOAD_UNLOAD_PENDING}, {@code LOAD_WAYBILL_MISSING},
-     *         {@code LOAD_DRIVER_MISSING}, {@code LOAD_PLATE_MISSING}, {@code LOAD_EMPTY},
+     *         {@code LOAD_DRIVER_MISSING}, {@code LOAD_PLATE_MISSING} (a LOADING trip of before),
+     *         {@code LOAD_NOT_ASSIGNED}, {@code LOAD_DRIVER_NOT_ELIGIBLE}, {@code LOAD_EMPTY},
      *         {@code LOAD_DOCUMENTS_NOT_PRINTED}, {@code LOAD_DOCUMENTS_OUTDATED}, {@code LOAD_DOCUMENTS_NOT_CONFIRMED},
      *         {@code LABEL_REPRINT_NEEDED}, {@code ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED}, {@code ORDER_BALANCE_NOT_PAID}
      *         / {@code LOAD_HANDOVER_BLOCKED}, {@code ORDER_INVALID_TRANSITION}, {@code ORDER_CANCELLED}
@@ -323,52 +342,43 @@ public interface Dispatching {
     /** The manifest to print: shipments, parcels, recipients. */
     Manifest manifest(UUID loadId);
 
-    // ---- the vehicle's booking, loading and controlled cancel (SCRUM-392; 09 §4.2 step 5, BR-14, BR-15) ----------
+    // ---- the vehicle and driver of the company (09 §4.2 step 6, BR-42, BR-49; XR-2) ---------------------------------
 
     /**
-     * A confirmed plan's vehicle booked outside the system: PLANNED → VEHICLE_BOOKED; again before loading, the
-     * booking's details are replaced. The system makes the waybill number here (once: a vehicle booked again keeps it),
-     * {@code <company>-<warehouse prefix>-<YYMMDD>-<sequence>-<check digit>}; nobody types it.
+     * What the assignment form offers for the trip: the vehicles of its warehouse of the plan vehicle's type and
+     * AVAILABLE, the drivers with an ACTIVE profile there and an account still active and assigned to it; those on
+     * another trip ASSIGNED or DISPATCHED marked busy with that trip.
      *
-     * <p>VC-11: the price agreed, excluding VAT (O-8), is required and recorded on the load; booked again, it is
-     * replaced. Every vehicle is booked outside the system and declared by hand (decision 2026-12-02).</p>
-     *
-     * @throws com.stockflow.common.error.BusinessException {@code INVALID_LOAD_TRANSITION} (loading started),
-     *         {@code INVALID_LOAD_PLAN_TRANSITION} (the plan is not CONFIRMED), {@code WAYBILL_DUPLICATE},
-     *         {@code VALIDATION_FAILED} (no agreed price)
+     * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE}
      */
-    LoadDetail book(UUID loadId, Booking booking, CurrentUser actor);
-
-    /** What {@link #bookInBatch} answers: the waybill number the load has now, and whether the booking changed it. */
-    record BookedLoad(String waybillNo, boolean changed) { }
+    AssignmentOptions assignmentOptions(UUID loadId);
 
     /**
-     * {@link #book} for a file of bookings (one transaction for the whole file): the same rules and locks, the answer
-     * only what a line records. A refusal throws, as {@link #book} does - the import checks its lines first, so a line
-     * that would be refused is not sent here.
-     */
-    BookedLoad bookInBatch(UUID loadId, Booking booking, CurrentUser actor);
-
-    /**
-     * The booking fell through before loading: back to PLANNED with the reason, the vehicle, price, note and waybill
-     * number cleared (the cancelled booking keeps the number, in load_booking_cancellation); {@code INVALID_LOAD_TRANSITION} once loading. The vehicle
-     * booked outside the system is cancelled there by the warehouse.
-     */
-    LoadDetail cancelBooking(UUID loadId, String reason, CurrentUser actor);
-
-    // ---- the waybill number (3-2; 09 §4.4, BR-23, BR-24) --------------------------------------------------------------
-
-    /**
-     * Records the driver's name (and phone) on a booked or loading load, when the driver is named after the
-     * booking (a vehicle booked before the booking asked for it); without one the handover is refused ({@code LOAD_DRIVER_MISSING}). Only the driver changes, never the
-     * waybill number. The same values again change nothing. Who and when are in the audit log, as for every dispatch
-     * call.
+     * A vehicle and a driver of the warehouse for a trip of a confirmed plan: PLANNED → ASSIGNED, the plate and the
+     * driver's name and phone copied onto it (q2). An ASSIGNED trip given another vehicle or driver is assigned again
+     * (its document pack is then outdated, BR-37). The same again changes nothing. Recorded in the trip's history.
      *
      * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE};
-     *         {@code INVALID_LOAD_TRANSITION} (no vehicle booked, cancelled, or the vehicle left: the driver is on the
-     *         signed manifest); {@code VALIDATION_FAILED} (blank name)
+     *         {@code OPTIMISTIC_LOCK}; {@code INVALID_LOAD_TRANSITION} (not PLANNED or ASSIGNED);
+     *         {@code INVALID_LOAD_PLAN_TRANSITION} (plan not CONFIRMED); {@code LOAD_VEHICLE_NOT_ELIGIBLE};
+     *         {@code LOAD_VEHICLE_BUSY}; {@code LOAD_DRIVER_NOT_ELIGIBLE}; {@code LOAD_DRIVER_BUSY};
+     *         {@code VALIDATION_FAILED}
      */
-    LoadDetail recordDriver(UUID loadId, DriverEntry entry, CurrentUser actor);
+    LoadDetail assign(UUID loadId, AssignmentRequest request, CurrentUser actor);
+
+    /**
+     * The trip loses its vehicle and driver before the handover, with the reason: ASSIGNED → PLANNED. PLANNED already:
+     * answered as it is.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE};
+     *         {@code OPTIMISTIC_LOCK}; {@code INVALID_LOAD_TRANSITION}; {@code VALIDATION_FAILED} (no reason)
+     */
+    LoadDetail unassign(UUID loadId, UnassignmentRequest request, CurrentUser actor);
+
+    /** The trip's assignments and unassignments, newest first. */
+    List<AssignmentEntry> assignments(UUID loadId);
+
+    // ---- loading of before and the controlled cancel (SCRUM-392; 09 §4.2 step 5, BR-14, BR-15) ---------------------
 
     /**
      * A milestone of the vehicle's journey the carrier told the warehouse about outside the system (09 §4.5, decision
@@ -415,17 +425,17 @@ public interface Dispatching {
                                             CurrentUser actor);
 
     /**
-     * <b>"Gỡ lô khỏi xe"</b> (decision XUAT5-GOLO 04/12/2026; 09 BR-40): takes shipments off a booked vehicle of a
+     * <b>"Gỡ lô khỏi xe"</b> (decision XUAT5-GOLO 04/12/2026; 09 BR-40): takes shipments off an assigned vehicle of a
      * confirmed plan before its handover, without calling the vehicle off. Each shipment leaves the vehicle and the plan
      * ({@code REMOVED_FROM_VEHICLE}); its cartons wait at the dispatch area for another plan; only this vehicle is laid
-     * out again; the booking and the status stay; the document pack becomes outdated (its parcels changed).
+     * out again; the assignment and the status stay; the document pack becomes outdated (its parcels changed).
      *
      * <p>Built from the pieces of the controlled cancel: the kept parcels are laid out again with no transaction open
      * (SOLVER-TX), and the writes follow in a second transaction that checks the load and the plan did not change meanwhile
      * ({@code OPTIMISTIC_LOCK}).</p>
      *
-     * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code INVALID_LOAD_TRANSITION} (not
-     *         VEHICLE_BOOKED); {@code INVALID_LOAD_PLAN_TRANSITION}; {@code VALIDATION_FAILED} (a shipment not on the
+     * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code LOAD_NOT_ASSIGNED} (PLANNED);
+     *         {@code INVALID_LOAD_TRANSITION} (left or cancelled); {@code INVALID_LOAD_PLAN_TRANSITION}; {@code VALIDATION_FAILED} (a shipment not on the
      *         manifest, or every shipment of it); {@code LOAD_REMOVAL_SPLITS_SHIPMENT}; {@code OPTIMISTIC_LOCK};
      *         {@code LOAD_PLAN_RELAYOUT_INCOMPLETE}; {@code ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED}
      */

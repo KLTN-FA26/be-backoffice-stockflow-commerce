@@ -9,6 +9,8 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- The booking of a vehicle is history since V20270329000100 (XR-2): these checks write it on purpose.
+SET LOCAL fulfillment.replay_history = 'on';
 CREATE FUNCTION pg_temp.expect_fail_by(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN
@@ -70,8 +72,8 @@ SELECT pg_temp.expect_true('N1 no carrier table, no carrier column on a load, a 
 SELECT pg_temp.expect_true('N2 no permission of the carrier catalogue or of correcting a waybill number is left', NOT EXISTS (
     SELECT 1 FROM identity.permission
      WHERE code LIKE 'fulfillment-carriers:%' OR code LIKE 'fulfillment-waybill-corrections:%'));
-SELECT pg_temp.expect_true('N3 the bulk import (its permission) is the dispatcher''s and the manager''s still',
-    pg_temp.holders('fulfillment-waybill-imports:CREATE') = ARRAY['SYSTEM_ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF']);
+SELECT pg_temp.expect_true('N3 the bulk import of bookings went with the bookings (XR-2, V20270329000400): no permission of it is left',
+    NOT EXISTS (SELECT 1 FROM identity.permission WHERE code LIKE 'fulfillment-waybill-imports:%'));
 
 \echo '--- the waybill number is unique across the system'
 SELECT pg_temp.expect_ok('N4 a live load with a number', $q$
@@ -101,30 +103,29 @@ SELECT pg_temp.expect_true('N8 the waybill history table no longer exists',
 
 \echo '--- the daily counter of a warehouse'
 SELECT pg_temp.expect_ok('N12 a counter row of a warehouse and day', $q$
-    INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq)
+    INSERT INTO fulfillment.trip_code_counter (warehouse_id, day, last_seq)
     VALUES (md5('demo:wh:HCM')::uuid, DATE '2026-12-04', 1) $q$);
-SELECT pg_temp.expect_fail_by('N13 two rows for one warehouse and day', 'pk_waybill_counter', $q$
-    INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq)
+SELECT pg_temp.expect_fail_by('N13 two rows for one warehouse and day', 'pk_trip_code_counter', $q$
+    INSERT INTO fulfillment.trip_code_counter (warehouse_id, day, last_seq)
     VALUES (md5('demo:wh:HCM')::uuid, DATE '2026-12-04', 5) $q$);
-SELECT pg_temp.expect_fail_by('N14 a sequence below 1', 'ck_waybill_counter_seq', $q$
-    INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq)
+SELECT pg_temp.expect_fail_by('N14 a sequence below 1', 'ck_trip_code_counter_seq', $q$
+    INSERT INTO fulfillment.trip_code_counter (warehouse_id, day, last_seq)
     VALUES (md5('demo:wh:HCM')::uuid, DATE '2026-12-05', 0) $q$);
-SELECT pg_temp.expect_fail_by('N15 a warehouse that does not exist', 'fk_waybill_counter_warehouse', $q$
-    INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq)
+SELECT pg_temp.expect_fail_by('N15 a warehouse that does not exist', 'fk_trip_code_counter_warehouse', $q$
+    INSERT INTO fulfillment.trip_code_counter (warehouse_id, day, last_seq)
     VALUES (gen_random_uuid(), DATE '2026-12-05', 1) $q$);
 SELECT pg_temp.expect_ok('N16 the booking''s upsert takes the next number of the day', $q$
-    INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq)
+    INSERT INTO fulfillment.trip_code_counter (warehouse_id, day, last_seq)
     VALUES (md5('demo:wh:HCM')::uuid, DATE '2026-12-04', 1)
-    ON CONFLICT (warehouse_id, day) DO UPDATE SET last_seq = fulfillment.waybill_counter.last_seq + 1 $q$);
+    ON CONFLICT (warehouse_id, day) DO UPDATE SET last_seq = fulfillment.trip_code_counter.last_seq + 1 $q$);
 SELECT pg_temp.expect_true('N17 it is 2: the row was 1 and no number repeats', (
-    SELECT last_seq FROM fulfillment.waybill_counter
+    SELECT last_seq FROM fulfillment.trip_code_counter
      WHERE warehouse_id = md5('demo:wh:HCM')::uuid AND day = DATE '2026-12-04') = 2);
 
 \echo '--- the booking''s note'
 SELECT pg_temp.expect_ok('N18 a booked load with its note', $q$
     UPDATE fulfillment.dispatch_load SET booking_note = 'cổng 3' WHERE id = md5('qa99nc:a')::uuid $q$);
-SELECT pg_temp.expect_fail_by('N19 a note on a load still PLANNED', 'ck_dispatch_load_booking_note', $q$
-    UPDATE fulfillment.dispatch_load SET status = 'PLANNED', booking_note = 'x' WHERE id = md5('qa99nc:c')::uuid $q$);
+-- N19 (a note on a PLANNED load) went with ck_dispatch_load_booking_note in V20270329000100.
 
 \echo '--- the import rows keep the price as written'
 SELECT pg_temp.expect_ok('N20 an import line with its price and a refusal of the new kind', $q$

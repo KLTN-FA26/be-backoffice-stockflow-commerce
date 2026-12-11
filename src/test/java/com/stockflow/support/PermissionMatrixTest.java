@@ -302,19 +302,18 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/orders/{orderId}/issue-voucher",
                     "fulfillment-shipments:READ"),
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/scan-preview", "fulfillment-shipments:READ"),
-            // 3-2 (V20261108001400): the waybill files are loading work; the number itself is the system's (04/12/2026,
-            // V20270317000100: no call sets or corrects it).
-            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/waybill-files", "fulfillment-dispatch:UPDATE"),
-            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/waybill-files/uploads", "fulfillment-dispatch:UPDATE"),
+            // 3-2 (V20261108001400): the waybill files of trips of before, read only since XR-2 (V20270329000100: the
+            // attaching calls, the booking, its cancellation and the driver typed by hand are gone).
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/waybill-files", "fulfillment-shipments:READ"),
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/waybill-files/{fileId}/download-url",
                     "fulfillment-shipments:READ"),
-            // 3-3 (V20261108001500): vehicles booked in bulk from a file (since 04/12/2026 a line is a booking).
-            Map.entry("GET /api/v1/fulfillment/waybill-imports/template", "fulfillment-waybill-imports:READ"),
-            Map.entry("POST /api/v1/fulfillment/waybill-imports/preview", "fulfillment-waybill-imports:CREATE"),
-            Map.entry("POST /api/v1/fulfillment/waybill-imports", "fulfillment-waybill-imports:CREATE"),
-            Map.entry("GET /api/v1/fulfillment/waybill-imports", "fulfillment-waybill-imports:READ"),
-            Map.entry("GET /api/v1/fulfillment/waybill-imports/{importId}", "fulfillment-waybill-imports:READ"),
+            // XR-2 (V20270329000100, contract P2): a trip is given the company's vehicle and driver with the dispatch
+            // permission the booking had - no new code; its history is read as the trip is. The bulk import of bookings
+            // went with its permission (V20270329000400).
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/assignment-options", "fulfillment-dispatch:UPDATE"),
+            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/assignment", "fulfillment-dispatch:UPDATE"),
+            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/unassignment", "fulfillment-dispatch:UPDATE"),
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/assignments", "fulfillment-shipments:READ"),
             Map.entry("POST /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome-correction",
                     "fulfillment-delivery-corrections:UPDATE"),
             // 09B G12 (09 edge "hoàn hàng khi còn Handed Over"): the warehouse manager corrects the failure reason.
@@ -421,11 +420,6 @@ class PermissionMatrixTest {
             // SCRUM-474 UNLOAD-DESIGN point 6: only the warehouse manager (and the admin) calls off after loading started.
             Map.entry("fulfillment-controlled-cancellations:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 3-2, kltn-docs 09 BR-24: after the vehicle left, only the warehouse manager (and the admin) corrects it.
-            // 3-3, kltn-docs 09 §4.4: dispatch staff and the warehouse manager import waybill numbers.
-            Map.entry("fulfillment-waybill-imports:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
-                    Role.SYSTEM_ADMIN)),
-            Map.entry("fulfillment-waybill-imports:CREATE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
-                    Role.SYSTEM_ADMIN)),
             // Decision 2026-12-02 (no carrier integration): the warehouse manager types the milestones a carrier
             // tells them about by phone or message.
             Map.entry("fulfillment-tracking-milestones:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),

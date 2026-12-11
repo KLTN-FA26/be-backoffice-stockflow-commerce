@@ -13,7 +13,6 @@ final class FulfillmentResources {
     static final String PICKING = FulfillmentPermissions.PICKING;
     static final String PACKING = FulfillmentPermissions.PACKING;
     static final String PACKING_ASSIGNMENT = FulfillmentPermissions.PACKING_ASSIGNMENT;
-    static final String WAYBILL_IMPORTS = FulfillmentPermissions.WAYBILL_IMPORTS;
     static final String VEHICLE_TYPES = FulfillmentPermissions.VEHICLE_TYPES;
     static final String VEHICLES = FulfillmentPermissions.VEHICLES;
     static final String DRIVERS = FulfillmentPermissions.DRIVERS;

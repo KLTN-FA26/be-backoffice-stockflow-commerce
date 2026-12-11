@@ -1204,6 +1204,13 @@ public enum ErrorCode {
     DRIVER_WAREHOUSE_NOT_ASSIGNED("The driver's account is not assigned to this warehouse", 409),
     DRIVER_TRANSFER_SAME_WAREHOUSE("The driver already belongs to this warehouse", 409),
     /**
+     * XR-2 (09 BR-49): the vehicle is on a trip ASSIGNED or DISPATCHED, so it is not stopped, sent to maintenance or
+     * moved to another warehouse; {@code details.loadCode} names the trip.
+     */
+    VEHICLE_ON_TRIP("The vehicle is on a trip that is not back yet", 409),
+    /** XR-2 (09 BR-49): the driver is on a trip ASSIGNED or DISPATCHED: not stopped or moved; {@code details.loadCode}. */
+    DRIVER_ON_TRIP("The driver is on a trip that is not back yet", 409),
+    /**
      * SCRUM-287 PR EST: the advisory load estimate (design v2 §2, LP2-1 to LP2-5). PACKAGING_MISSING names each blocked
      * line's inventory item in the field errors, so the screen links to the item to complete.
      */
@@ -1324,6 +1331,25 @@ public enum ErrorCode {
     LOAD_DRIVER_MISSING("Record the driver's name before the handover", 409),
     /** 09 §4.2 step 8 (decision 04/12/2026): the paper names the vehicle, so its plate is on the load before it is printed. */
     LOAD_PLATE_MISSING("Record the vehicle plate before the handover", 409),
+    /**
+     * XR-2 (09 BR-42, BR-49): the vehicle is not of the trip's warehouse, not of the type its plan put it on, or not
+     * AVAILABLE.
+     */
+    LOAD_VEHICLE_NOT_ELIGIBLE("This vehicle cannot be assigned to the trip", 409),
+    /**
+     * XR-2 (09 BR-48, BR-49): the driver has no ACTIVE profile at the trip's warehouse, the account is not active, or the
+     * account is no longer assigned to that warehouse ("Lệch kho") - at the assignment, and again at the handover.
+     */
+    LOAD_DRIVER_NOT_ELIGIBLE("This driver cannot drive the trip", 409),
+    /** XR-2 (09 BR-49): the vehicle is on another trip ASSIGNED or DISPATCHED; {@code details.loadCode} names it. */
+    LOAD_VEHICLE_BUSY("This vehicle is on another trip that is not back yet", 409),
+    /** XR-2 (09 BR-49): the driver is on another trip ASSIGNED or DISPATCHED; {@code details.loadCode} names it. */
+    LOAD_DRIVER_BUSY("This driver is on another trip that is not back yet", 409),
+    /**
+     * XR-2 (09 BR-23): the documents are printed, the trip handed over and shipments taken off it only once a vehicle and
+     * a driver of the company are assigned.
+     */
+    LOAD_NOT_ASSIGNED("Assign a vehicle and a driver to the trip first", 409),
     /** 09 BR-37 (XUAT3-BG): the handover confirms a printed document pack; none was printed for this vehicle. */
     LOAD_DOCUMENTS_NOT_PRINTED("Print the handover documents before the handover", 409),
     /**
@@ -1336,8 +1362,11 @@ public enum ErrorCode {
     LOAD_DOCUMENTS_NOT_CONFIRMED("Tick every document of the printed pack before the handover", 409),
     /** 3-2 (09 BR-23): a waybill number is unique among loads not cancelled (the system makes them; this is the index's word). */
     WAYBILL_DUPLICATE("Another load has this waybill number", 409),
-    /** NC-2c: a waybill number typed or scanned in the system's own layout whose check digit does not match: mistyped or misread. */
-    WAYBILL_CHECK_DIGIT_INVALID("The waybill number's check digit does not match: check it and try again", 400),
+    /**
+     * NC-2c, 09 §4.4 (BR-24): a trip code - or a waybill number of before - typed or scanned in the system's own layout
+     * whose check digit does not match: mistyped or misread. The name stays the waybill's, for the clients that know it.
+     */
+    WAYBILL_CHECK_DIGIT_INVALID("The code's check digit does not match: check it and try again", 400),
     /**
      * 3-6 (09 §4.3 step 5, E17): a delivery is corrected while its order is not completed, and only one that billed
      * nothing (a billed delivery's receivable is taken back by the instalments, not here).

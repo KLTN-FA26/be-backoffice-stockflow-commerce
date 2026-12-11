@@ -17,6 +17,8 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- The booking of a vehicle is history since V20270329000100 (XR-2): these checks write it on purpose.
+SET LOCAL fulfillment.replay_history = 'on';
 CREATE FUNCTION pg_temp.expect_fail_by(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN
@@ -78,10 +80,9 @@ INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, statu
 VALUES (md5('qa99m:load2')::uuid, 'LD-QA-99M2', gen_random_uuid(), md5('demo:wh:HCM')::uuid,
         'CANCELLED', NOW(), 'qa');
 
-\echo '--- the booked price of a load (ck_dispatch_load_booked_price, ck_dispatch_load_price_planned)'
-SELECT pg_temp.expect_fail_by('M1 a price on a load still PLANNED', 'ck_dispatch_load_price_planned', $q$
-    UPDATE fulfillment.dispatch_load SET booked_price = 1900000, booked_price_at = NOW()
-     WHERE id = md5('qa99m:load')::uuid $q$);
+\echo '--- the booked price of a load (ck_dispatch_load_booked_price)'
+-- M1 / M8 (a price on a PLANNED load) went with ck_dispatch_load_price_planned in V20270329000100: a trip
+-- brought back from VEHICLE_BOOKED keeps its booking, read-only (99_load_assignment.sql).
 UPDATE fulfillment.dispatch_load SET status = 'VEHICLE_BOOKED',
        booked_at = NOW(), booked_by = md5('demo:user:editor')::uuid WHERE id = md5('qa99m:load')::uuid;
 SELECT pg_temp.expect_fail_by('M2 a price without the time it was recorded', 'ck_dispatch_load_booked_price', $q$
@@ -99,9 +100,6 @@ SELECT pg_temp.expect_ok('M6 the agreed price with the time it was recorded', $q
      WHERE id = md5('qa99m:load')::uuid $q$);
 SELECT pg_temp.expect_ok('M7 a price of zero (a free trip) is a price', $q$
     UPDATE fulfillment.dispatch_load SET booked_price = 0 WHERE id = md5('qa99m:load')::uuid $q$);
-SELECT pg_temp.expect_fail_by('M8 back to PLANNED keeping the price', 'ck_dispatch_load_price_planned', $q$
-    UPDATE fulfillment.dispatch_load SET status = 'PLANNED', booked_at = NULL, booked_by = NULL
-     WHERE id = md5('qa99m:load')::uuid $q$);
 
 \echo '--- the price of a cancelled booking (ck_load_booking_cancellation_price)'
 SELECT pg_temp.expect_fail_by('C1 a cancelled booking with a negative price', 'ck_load_booking_cancellation_price', $q$

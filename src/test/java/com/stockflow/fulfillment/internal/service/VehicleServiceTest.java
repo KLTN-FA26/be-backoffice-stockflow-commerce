@@ -51,7 +51,9 @@ class VehicleServiceTest {
     private final VehicleTypeJpaRepository types = mock(VehicleTypeJpaRepository.class);
     private final WarehouseService warehouses = mock(WarehouseService.class);
     private final ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
-    private final VehicleService service = new VehicleService(vehicles, changes, types, warehouses, publisher);
+    private final com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository trips =
+            mock(com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository.class);
+    private final VehicleService service = new VehicleService(vehicles, changes, types, warehouses, publisher, trips);
 
     private final CurrentUser actor = FulfillmentFixtures.user();
     private final List<VehicleChangeJpaEntity> logged = new ArrayList<>();
@@ -220,6 +222,56 @@ class VehicleServiceTest {
             DataScopeContext.set(DataScope.WAREHOUSE, FulfillmentFixtures.userOf(HAN));
 
             assertThat(refusal(() -> service.get(v.getId())).errorCode()).isEqualTo(ErrorCode.VEHICLE_NOT_FOUND);
+        }
+    }
+
+    @Nested
+    @DisplayName("a vehicle on a trip ASSIGNED or DISPATCHED (09 BR-49, XR-2)")
+    class OnATrip {
+
+        private VehicleJpaEntity onTrip() {
+            VehicleJpaEntity v = existing("29C-123.45", HCM);
+            var trip = mock(com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity.class);
+            when(trip.getId()).thenReturn(UUID.randomUUID());
+            when(trip.getCode()).thenReturn("SFC-HCM-261211-001-4");
+            when(trips.findByVehicleIdInAndStatusIn(List.of(v.getId()), LoadAssignments.ON_TRIP))
+                    .thenReturn(List.of(trip));
+            return v;
+        }
+
+        @Test
+        @DisplayName("is not sent to maintenance or stopped, by the status call or a full update: VEHICLE_ON_TRIP naming "
+                + "the trip; nothing is saved")
+        void staysAvailable() {
+            VehicleJpaEntity v = onTrip();
+
+            BusinessException e = refusal(() -> service.changeStatus(v.getId(), "MAINTENANCE", 0L, actor));
+            assertThat(e.errorCode()).isEqualTo(ErrorCode.VEHICLE_ON_TRIP);
+            assertThat(e.details()).containsEntry("loadCode", "SFC-HCM-261211-001-4");
+            assertThat(refusal(() -> service.update(v.getId(), new Vehicles.SaveVehicle("29C-123.45", truck.getId(),
+                    null, "INACTIVE", null, 0L), actor)).errorCode()).isEqualTo(ErrorCode.VEHICLE_ON_TRIP);
+            verify(vehicles, never()).saveAndFlush(any());
+        }
+
+        @Test
+        @DisplayName("is not moved to another warehouse: VEHICLE_ON_TRIP, nothing published")
+        void staysAtItsWarehouse() {
+            VehicleJpaEntity v = onTrip();
+
+            assertThat(refusal(() -> service.transfer(v.getId(), HAN, "Điều xe", 0L, actor)).errorCode())
+                    .isEqualTo(ErrorCode.VEHICLE_ON_TRIP);
+            assertThat(v.getWarehouseId()).isEqualTo(HCM);
+            verify(publisher, never()).publishEvent(any(Object.class));
+        }
+
+        @Test
+        @DisplayName("may still have its note corrected, or be set AVAILABLE again")
+        void noteAndAvailable() {
+            VehicleJpaEntity v = onTrip();
+
+            assertThat(service.update(v.getId(), new Vehicles.SaveVehicle("29C-123.45", truck.getId(), null, null,
+                    "lốp mới", 0L), actor).note()).isEqualTo("lốp mới");
+            assertThat(service.changeStatus(v.getId(), "AVAILABLE", 0L, actor).status()).isEqualTo(Vehicles.AVAILABLE);
         }
     }
 

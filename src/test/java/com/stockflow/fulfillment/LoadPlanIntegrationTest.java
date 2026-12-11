@@ -15,6 +15,7 @@ import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.TripCrews;
 import jakarta.persistence.EntityManager;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -485,10 +486,13 @@ class LoadPlanIntegrationTest {
         assertThat(plan.path("packageCount").asInt()).isEqualTo(2);
         assertThat(plan.path("vehicles").get(0).path("load").path("status").asText()).isEqualTo("PLANNED");
         UUID vehicleId = UUID.fromString(plan.path("vehicles").get(0).path("loadPlanVehicleId").asText());
-        Map<String, Object> load = jdbc.queryForMap("SELECT id, status, code FROM "
+        Map<String, Object> load = jdbc.queryForMap("SELECT id, status, code, waybill_no FROM "
                 + "fulfillment.dispatch_load WHERE load_plan_vehicle_id = ?", vehicleId);
         assertThat(load).containsEntry("status", "PLANNED");
-        assertThat((String) load.get("code")).startsWith("LD-");
+        // 09 BR-24 (XR-2): the trip is given its trip code at confirmation, with its Luhn digit; no waybill number.
+        assertThat((String) load.get("code")).matches("SFC-[A-Z0-9]+-\\d{6}-\\d{3,}-\\d");
+        assertThat(com.stockflow.fulfillment.internal.domain.TripCode.isValid((String) load.get("code"))).isTrue();
+        assertThat(load.get("waybill_no")).isNull();
         assertThat(jdbc.queryForObject("SELECT release_reason FROM fulfillment.load_plan_package WHERE package_id = "
                 + "?::uuid", String.class, carton)).isEqualTo("LEFT_BEHIND");
         JsonNode again = data(dispatch(get(BASE + "/load-plan-candidates?warehouseId=" + HCM)).andExpect(status().isOk()));
@@ -574,27 +578,29 @@ class LoadPlanIntegrationTest {
                 load.get("id"))).containsEntry("status", "CANCELLED")
                 .satisfies(row -> assertThat((String) row.get("cancel_reason")).contains("the 5 t truck is not available"));
 
-        // Confirmed again; once its vehicle is loading (PR E), neither reopened nor cancelled (BR-14).
+        // Confirmed again; once its vehicle is loading, neither reopened nor cancelled (BR-14). Nothing reaches LOADING
+        // any more (XR-2: an assigned trip locks the plan at its handover), so this is a trip loaded before the change.
         plan = step(plan, "/confirmation", version(plan));
         UUID loadId = jdbc.queryForObject("SELECT id FROM fulfillment.dispatch_load WHERE load_plan_vehicle_id = ? AND "
                 + "status = 'PLANNED'", UUID.class, vehicleId);
-        // PR E (SCRUM-392): booked, then loading.
-        dispatch(body(post(BASE + "/loads/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\",\"vehiclePlate\":\"51C-123.45\",\"waybillNo\":\"WB-" + loadId + "\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("VEHICLE_BOOKED"));
-        dispatch(post(BASE + "/loads/" + loadId + "/loading-start")).andExpect(status().isOk())
+        dispatch(post(BASE + "/loads/" + loadId + "/loading-start")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
+        tx.executeWithoutResult(s -> TripCrews.loadingOfBefore(jdbc, loadId, "51C-123.45", "Tai", "WB-" + loadId));
+        dispatch(get(BASE + "/loads/" + loadId)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("LOADING"));
         dispatch(body(post(PLANS + "/" + id + "/reopening"), reason(plan, "x"))).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_LOADING_STARTED"));
         dispatch(body(post(PLANS + "/" + id + "/cancellation"), reason(plan, "x"))).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_LOADING_STARTED"));
 
-        // Not loading after all: cancelled - the parcels are free, the load cancelled. Back to PLANNED by hand, the
-        // booking's price goes with the booking, as on every path back (VC-11, ck_dispatch_load_price_planned).
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE fulfillment.dispatch_load SET status = 'PLANNED', "
-                + "loading_started_at = NULL, loading_started_by = NULL, booked_at = NULL, "
-                + "booked_by = NULL, waybill_no = NULL, booked_price = NULL, booked_price_at = NULL "
-                + "WHERE id = ?", loadId));
+        // Not loading after all: cancelled - the parcels are free, the load cancelled. Back to PLANNED by hand, its
+        // booking of before with it - history written on purpose (fulfillment.replay_history, V20270329000100).
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL fulfillment.replay_history = 'on'");
+            jdbc.update("UPDATE fulfillment.dispatch_load SET status = 'PLANNED', loading_started_at = NULL, "
+                    + "loading_started_by = NULL, booked_at = NULL, booked_by = NULL, waybill_no = NULL, "
+                    + "vehicle_plate = NULL, driver_name = NULL, driver_phone = NULL WHERE id = ?", loadId);
+        });
         plan = step(plan, "/cancellation", reason(plan, "customer will collect"));
         assertThat(plan.path("status").asText()).isEqualTo("CANCELLED");
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.dispatch_load WHERE id = ?", String.class,

@@ -156,9 +156,11 @@ class ManifestDocument {
         if ("CANCELLED".equals(m.status())) {
             blocks.add(Paragraph.bold(t.getString("manifest.pdf.cancelled")).align(Align.CENTRE));
         }
-        // NC-2b: the waybill number is printed as a barcode and a QR code, what a scanner at the dock reads.
-        if (m.waybillNo() != null && m.waybillNo().matches("[A-Z0-9-]+")) {
-            blocks.add(BusinessDocument.codes(m.waybillNo()));
+        // 09 BR-24, §4.2 step 8 (XR-2): the trip code is printed as a barcode and a QR code, what a scanner at the dock
+        // and the driver's app read; a trip of before keeps the waybill number it was printed with (NC-2b).
+        String scanned = m.waybillNo() != null ? m.waybillNo() : m.loadCode();
+        if (scanned != null && scanned.matches("[A-Z0-9-]+")) {
+            blocks.add(BusinessDocument.codes(scanned));
         }
         String blank = t.getString("document.blank");
         List<Field> head1 = new ArrayList<>();
@@ -183,7 +185,10 @@ class ManifestDocument {
         if (!box.isEmpty()) {
             head1.add(Field.of(t.getString("manifest.pdf.boxLabel"), box));
         }
-        head1.add(Field.of(t.getString("manifest.pdf.waybill"), DocumentParts.orBlank(t, m.waybillNo())));
+        if (m.waybillNo() != null) {
+            // History: a trip booked before XR-2 names its waybill number; a trip assigned has its trip code only.
+            head1.add(Field.of(t.getString("manifest.pdf.waybill"), m.waybillNo()));
+        }
         String printed = DocumentFormats.moment(m.printedAt());
         head1.add(Field.of(t.getString("manifest.pdf.printedAt"), DocumentParts.filled(names.printedBy())
                 ? printed + " " + t.getString("manifest.pdf.printedBy").formatted(names.printedBy()) : printed));
@@ -289,9 +294,12 @@ class ManifestDocument {
         // Annex: every carton on the vehicle by its LPN and the code its label carries.
         blocks.add(new PageBreak());
         blocks.add(new Title(t.getString("manifest.pdf.annex"), null, null));
-        blocks.add(Paragraph.italic(t.getString("manifest.pdf.annexNote").formatted(m.loadCode(),
-                DocumentParts.orBlank(t, m.vehiclePlate()), DocumentParts.orBlank(t, m.waybillNo()),
-                DocumentFormats.number(all.cartons()))).align(Align.CENTRE));
+        blocks.add(Paragraph.italic(m.waybillNo() != null
+                ? t.getString("manifest.pdf.annexNote").formatted(m.loadCode(),
+                        DocumentParts.orBlank(t, m.vehiclePlate()), m.waybillNo(), DocumentFormats.number(all.cartons()))
+                : t.getString("manifest.pdf.annexNote.trip").formatted(m.loadCode(),
+                        DocumentParts.orBlank(t, m.vehiclePlate()), DocumentParts.orBlank(t, m.driverName()),
+                        DocumentFormats.number(all.cartons()))).align(Align.CENTRE));
         for (OrderGroup order : orders) {
             blocks.add(new Heading(orderHeading(t, order)));
             List<List<Cell>> rows = new ArrayList<>();

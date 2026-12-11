@@ -12,8 +12,7 @@ import org.springframework.stereotype.Component;
 /**
  * The drivers a load of a warehouse may be given (kltn-docs 09 BR-48, BR-49; owner decision 11/12/2026, q5): ACTIVE
  * profiles of that warehouse whose account is still ACTIVE and still assigned to it - a profile "Lệch kho" is not
- * given a load. Ready for the assignment of vehicles and drivers (delivery round P2), which will also leave out the
- * drivers already on a load not yet back.
+ * given a load. The assignment form offers these ({@link LoadAssignments}), marking those already on a trip not back.
  */
 @Component
 public class AvailableDrivers {

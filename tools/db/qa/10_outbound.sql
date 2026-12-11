@@ -11,6 +11,8 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- The booking of a vehicle is history since V20270329000100 (XR-2): these checks write it on purpose.
+SET LOCAL fulfillment.replay_history = 'on';
 -- The moves below use two cartons of the demo cup LY-GIAY-DEMO-12OZ-XANH made here, of 25 and of 8 cups, in a lot of
 -- their own. The carton is the stock (ADR-0011, V20261231000600): each is one row of inventory.stock_package with its
 -- stock status, lot and receipt date. The cups' demo cartons stay beside them; no check here reads a SKU's total.

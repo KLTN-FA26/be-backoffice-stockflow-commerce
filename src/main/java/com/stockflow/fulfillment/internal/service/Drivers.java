@@ -17,8 +17,7 @@ import java.util.UUID;
  * ACTIVE and still assigned to the profile's warehouse ({@code warehouseMismatch}, "Lệch kho"), from
  * {@code identity :: api}, a page at a time.</p>
  *
- * <p>Not yet checked: that a driver on a load not yet back is neither stopped nor moved - loads name no driver until
- * the delivery rounds assign one (P2).</p>
+ * <p>A driver on a trip ASSIGNED or DISPATCHED is neither stopped nor moved ({@code DRIVER_ON_TRIP}, 09 BR-49).</p>
  */
 public interface Drivers {
 
@@ -77,14 +76,18 @@ public interface Drivers {
     /** A full replace of the licence class, the phone and the note. */
     DriverView update(UUID id, SaveDriver driver, CurrentUser actor);
 
-    /** ACTIVE or INACTIVE; a reason is required to stop a driver. */
+    /**
+     * ACTIVE or INACTIVE; a reason is required to stop a driver.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code DRIVER_ON_TRIP} to stop a driver on a trip not back
+     */
     DriverView changeStatus(UUID id, String status, String reason, Long version, CurrentUser actor);
 
     /**
      * Moves the profile to another active warehouse the account is assigned to, in one step; checked against the
      * profile's own warehouse, the destination need not be one of the caller's.
      *
-     * @throws com.stockflow.common.error.BusinessException {@code DRIVER_TRANSFER_SAME_WAREHOUSE};
+     * @throws com.stockflow.common.error.BusinessException {@code DRIVER_TRANSFER_SAME_WAREHOUSE}; {@code DRIVER_ON_TRIP};
      *         {@code DRIVER_WAREHOUSE_NOT_ASSIGNED}; {@code VALIDATION_FAILED} (no reason, an inactive destination);
      *         {@code WAREHOUSE_NOT_FOUND}; {@code OPTIMISTIC_LOCK}
      */

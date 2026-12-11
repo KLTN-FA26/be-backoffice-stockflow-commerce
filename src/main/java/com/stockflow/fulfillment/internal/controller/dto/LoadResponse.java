@@ -18,8 +18,7 @@ import java.util.UUID;
  * @param loadPlanId           the plan this load is a vehicle of (SCRUM-392), with its code, the vehicle's seq and type
  *                             code; the parcels listed are those the plan placed on it. Absent only on a load of the
  *                             parcel shipping that was removed
- * @param bookedAt             when the vehicle was booked (VEHICLE_BOOKED and later); null before or after a booking
- *                             cancellation, whose time and reason are kept in {@code bookingCancelledAt/Reason}
+ * @param bookedAt             history: when the vehicle of before was booked; null on a trip assigned
  * @param pendingUnloads       parcels of cancelled orders still on the vehicle: unload them (POST .../unloads) before
  *                             the handover (409 LOAD_UNLOAD_PENDING)
  * @param cancelReasonCode     XE_HONG, SAI_XE, KIEN_KHONG_VUA or KHAC when it was called off under control (SCRUM-474);
@@ -30,10 +29,19 @@ import java.util.UUID;
  * @param carrierBookingToCancel CANCELLED after it was booked (the plan reopened or cancelled, or the system called it
  *                             off with nothing left to carry - {@code cancelReason} "auto-cancelled: ..."): the
  *                             vehicle booked outside the system is still booked there - cancel it there
- * @param waybillNo            the waybill number the system made when the vehicle was booked, {@code
- *                             <company>-<warehouse code>-<YYMMDD>-<sequence>-<check digit>}; never typed. A load booked
- *                             before the rule keeps the number it had
- * @param bookingNote          the optional note typed with the booking; null when none
+ * @param code                 the trip code (09 BR-24): {@code <company>-<warehouse code>-<YYMMDD>-<sequence>-<check
+ *                             digit>}, made when the plan was confirmed; {@code LD-...} on a trip of before
+ * @param vehiclePlate         the plate, and {@code driverName} / {@code driverPhone} the driver, copied onto the trip
+ *                             when it was assigned (XR-2, q2): what every paper and notification prints; on a trip of
+ *                             before, what its booking recorded
+ * @param waybillNo            history: the waybill number of a vehicle booked before XR-2; read-only, null on a trip
+ *                             assigned. {@code bookedAt}, {@code bookedBy*}, {@code bookedPrice*}, {@code bookingNote}
+ *                             and {@code bookingCancel*} are that booking's, read-only likewise
+ * @param bookingNote          history: the note typed with the booking of before; null when none
+ * @param assignedVehicle      the company's vehicle on the trip (XR-2); null while not assigned and on trips of before
+ * @param assignedDriver       the driver on the trip, name and phone as copied; null likewise
+ * @param assignedAt           when the vehicle and driver were assigned, by {@code assignedBy} / {@code assignedByName};
+ *                             {@code assignmentNote} the optional note
  * @param vehicle              the vehicle the plan put this load on (NC-1b): type name and cargo box, read-only here -
  *                             changed by "Đổi loại xe" in the plan; null on a load with no plan vehicle
  * @param loadingStartedByName the display name of {@code loadingStartedBy}; null before loading started or if unknown
@@ -48,9 +56,12 @@ import java.util.UUID;
  *                             in {@code GET /loads} carries
  * @param documentPack         the latest print of the vehicle's handover document pack; null while none was printed, and
  *                             on a load that is planned or cancelled
- * @param missingForPack       what a booked vehicle still lacks before its pack can be printed: {@code DRIVER},
- *                             {@code PLATE}, {@code WAYBILL}, {@code REPRINT} (a carton whose label is to be printed
- *                             again); empty when nothing, and on a vehicle that is not booked
+ * @param missingForPack       what an assigned vehicle still lacks before its pack can be printed:
+ *                             {@code DRIVER_NOT_ELIGIBLE} (the assigned driver's profile was stopped, moved, the account
+ *                             closed or taken off the warehouse since: the handover would refuse it, assign another),
+ *                             {@code REPRINT} (a carton whose label is to be printed again); a LOADING trip of before
+ *                             also {@code DRIVER}, {@code PLATE}, {@code WAYBILL}; empty when nothing, and on a trip not
+ *                             assigned. Only the load's detail carries it
  */
 public record LoadResponse(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
                            String vehiclePlate, String driverName,
@@ -70,7 +81,9 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                            String loadingStartedByName, String bookedByName, String warehouseCode,
                            BigDecimal bookedPrice, Instant bookedPriceAt, List<TrackingMilestone> trackingMilestones,
                            List<LoadOrderResponse> orders, DocumentPack documentPack, List<String> missingForPack,
-                           String bookingNote, Vehicle vehicle) {
+                           String bookingNote, Vehicle vehicle, AssignedVehicleResponse assignedVehicle,
+                           AssignedDriverResponse assignedDriver, Instant assignedAt, UUID assignedBy,
+                           String assignedByName, String assignmentNote) {
 
     /**
      * The vehicle of the load plan (decision NC-1b): its type and the cargo box the plan was calculated for.
@@ -86,8 +99,8 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
      * The latest print of the vehicle's handover document pack (09 BR-37): who printed it and when, whether the load still
      * says what the paper says, and the documents to tick at the handover.
      *
-     * @param current false once a shipment, a carton, a delivery address, the driver, the plate or the waybill number
-     *                changed after the print: the handover is refused (409 LOAD_DOCUMENTS_OUTDATED) until it is printed
+     * @param current false once a shipment, a carton, a delivery address, the vehicle or the driver (a new
+     *                assignment) changed after the print: the handover is refused (409 LOAD_DOCUMENTS_OUTDATED) until it is printed
      *                again
      */
     public record DocumentPack(UUID printId, Instant printedAt, UUID printedBy, String printedByName, boolean current,

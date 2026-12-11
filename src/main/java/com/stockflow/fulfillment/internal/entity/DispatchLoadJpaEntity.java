@@ -15,7 +15,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * JPA mapping of a load's header (table {@code fulfillment.dispatch_load}). Not the domain model: {@link DispatchLoad}
+ * JPA mapping of a trip's header (table {@code fulfillment.dispatch_load}). Not the domain model: {@link DispatchLoad}
  * holds the rules; the store copies between the two. {@code shipment_count} follows what is on the manifest, so a
  * shipment added or taken off moves the row's version: the version the handover is sent against is the load as the
  * dispatcher saw it. {@code package_count} follows the parcels scanned onto the vehicle on a load that was scanned
@@ -25,7 +25,7 @@ import java.util.UUID;
 @Table(name = "dispatch_load", schema = "fulfillment")
 public class DispatchLoadJpaEntity extends BaseEntity {
 
-    @Column(name = "code", nullable = false, updatable = false, length = 30) private String code;
+    @Column(name = "code", nullable = false, updatable = false, length = 64) private String code;
     @Column(name = "request_id", nullable = false, updatable = false) private UUID requestId;
     @Column(name = "warehouse_id", nullable = false, updatable = false) private UUID warehouseId;
     @Column(name = "load_plan_vehicle_id") private UUID loadPlanVehicleId;
@@ -59,6 +59,12 @@ public class DispatchLoadJpaEntity extends BaseEntity {
     // VC-11: the price agreed for the booking, excluding VAT, and when it was recorded; ck_dispatch_load_booked_price.
     @Column(name = "booked_price", precision = 19, scale = 4) private BigDecimal bookedPrice;
     @Column(name = "booked_price_at") private Instant bookedPriceAt;
+    // XR-2: the company's vehicle and driver on the trip; ck_dispatch_load_assignment_whole, tg_dispatch_load_assignment.
+    @Column(name = "vehicle_id") private UUID vehicleId;
+    @Column(name = "driver_user_id") private UUID driverUserId;
+    @Column(name = "assigned_at") private Instant assignedAt;
+    @Column(name = "assigned_by") private UUID assignedBy;
+    @Column(name = "assignment_note", length = 500) private String assignmentNote;
 
     protected DispatchLoadJpaEntity() {
     }
@@ -103,6 +109,18 @@ public class DispatchLoadJpaEntity extends BaseEntity {
         DispatchLoad.BookedPrice p = s.bookedPrice();
         this.bookedPrice = p == null ? null : p.price();
         this.bookedPriceAt = p == null ? null : p.at();
+        DispatchLoad.Assignment a = s.assignment();
+        this.vehicleId = a == null ? null : a.vehicleId();
+        this.driverUserId = a == null ? null : a.driverUserId();
+        this.assignedAt = a == null ? null : a.assignedAt();
+        this.assignedBy = a == null ? null : a.assignedBy();
+        this.assignmentNote = a == null ? null : a.note();
+    }
+
+    /** XR-2: the vehicle and driver of the company on the trip, or null. */
+    public DispatchLoad.Assignment assignment() {
+        return vehicleId == null ? null
+                : new DispatchLoad.Assignment(vehicleId, driverUserId, assignedAt, assignedBy, assignmentNote);
     }
 
     /** VC-11: the booking's price as recorded, or null (not booked, or booked before the price was recorded). */
@@ -138,4 +156,9 @@ public class DispatchLoadJpaEntity extends BaseEntity {
     public String getCancelReason() { return cancelReason; }
     public UnloadReasonCode getCancelReasonCode() { return cancelReasonCode; }
     public String getWaybillNo() { return waybillNo; }
+    public UUID getVehicleId() { return vehicleId; }
+    public UUID getDriverUserId() { return driverUserId; }
+    public Instant getAssignedAt() { return assignedAt; }
+    public UUID getAssignedBy() { return assignedBy; }
+    public String getAssignmentNote() { return assignmentNote; }
 }

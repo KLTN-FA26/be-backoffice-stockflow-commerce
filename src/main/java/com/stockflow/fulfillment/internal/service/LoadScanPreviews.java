@@ -6,7 +6,7 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.domain.ShippingLabelCode;
-import com.stockflow.fulfillment.internal.domain.WaybillNumber;
+import com.stockflow.fulfillment.internal.domain.TripCode;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.PackageJpaEntity;
@@ -29,7 +29,7 @@ import java.util.UUID;
 /**
  * "Thử quét" at a vehicle (kltn-docs 09 §4.2 step 5; decision 04/12/2026: scanning is a test tool, it writes nothing):
  * what a typed or scanned code is - a carton's LPN, a code its shipping label carries (with its version, and whether that
- * is the newest), or nothing the system knows - and where the carton stands for this vehicle: its order, its number, its
+ * is the newest), a trip code (09 BR-24), or nothing the system knows - and where the carton stands for this vehicle: its order, its number, its
  * SKU, its shipment, the live load whose plan places it and whether that is this one.
  *
  * <p>Read only: no lock, no write, not audited. A carton of a warehouse the caller is not assigned to is answered as
@@ -42,7 +42,10 @@ import java.util.UUID;
 @Transactional(readOnly = true)
 public class LoadScanPreviews {
 
-    /** What a code is. {@code kind}: LPN, LABEL, WAYBILL (its {@code loadCode} is the load holding it) or UNKNOWN. */
+    /**
+     * What a code is. {@code kind}: LPN, LABEL, WAYBILL - a trip code (BR-24) or a waybill number of before, its
+     * {@code loadCode} the trip it names - or UNKNOWN.
+     */
     public record Preview(String kind, String code, String lpn, String labelCode, Integer scannedVersion,
                           Integer currentVersion, Boolean current, String orderNumber, Integer packageNo, String sku,
                           Integer quantity, String cartonStatus, String shipmentCode, String loadCode,
@@ -78,7 +81,8 @@ public class LoadScanPreviews {
     /**
      * @throws BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE} for a load of another warehouse;
      *         {@code VALIDATION_FAILED} for a blank code or one over {@value #MAX_CODE} characters;
-     *         {@code WAYBILL_CHECK_DIGIT_INVALID} for a waybill number with a wrong check digit
+     *         {@code WAYBILL_CHECK_DIGIT_INVALID} for a trip code (or a waybill number of before) with a wrong check
+     *         digit
      */
     public Preview preview(UUID loadId, String code) {
         DispatchLoadJpaEntity header = loads.findById(loadId)
@@ -89,10 +93,13 @@ public class LoadScanPreviews {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A code is 1-%d characters".formatted(MAX_CODE),
                     List.of(FieldError.of("code", "1-%d characters".formatted(MAX_CODE))));
         }
-        if (WaybillNumber.hasShape(typed)) {
-            // NC-2c: a waybill number read in the system's layout must carry the right check digit (400 otherwise).
-            Waybills.requireCheckDigit(typed);
-            return loads.findFirstByWaybillNoAndStatusNot(typed.toUpperCase(Locale.ROOT), LoadStatus.CANCELLED)
+        if (TripCode.hasShape(typed)) {
+            // BR-24, NC-2c: a trip code - or a waybill number of before - read in the system's layout must carry the
+            // right check digit (400 otherwise). The trip it names: by its code, else by the waybill number of before.
+            TripCodes.requireCheckDigit(typed);
+            String upperCode = typed.toUpperCase(Locale.ROOT);
+            return loads.findByCode(upperCode)
+                    .or(() -> loads.findFirstByWaybillNoAndStatusNot(upperCode, LoadStatus.CANCELLED))
                     .filter(l -> WarehouseScope.restriction().map(r -> r.ids().contains(l.getWarehouseId()))
                             .orElse(true))
                     .map(l -> new Preview("WAYBILL", typed, null, null, null, null, null, null, null, null, null, null,
