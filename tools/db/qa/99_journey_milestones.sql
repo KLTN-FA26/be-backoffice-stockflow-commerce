@@ -149,7 +149,9 @@ SELECT pg_temp.expect_fail_by('D9 DEPARTED twice', 'uk_tracking_milestone', $q$
     VALUES (gen_random_uuid(), md5('qa99j:load:1')::uuid, 'DEPARTED', NOW(), pg_temp.driver('demo.taixe.hcm.1')) $q$);
 
 \echo '--- ARRIVED: a shipment on the trip, with no outcome yet, once'
-SELECT pg_temp.expect_fail_by('A1 ARRIVED naming no shipment', 'ck_tracking_milestone_shipment', $q$
+-- The row trigger runs before the CHECK, so it is the one that answers here; ck_tracking_milestone_shipment stays the
+-- second statement of the rule (D4 shows it alone, on a DEPARTED naming a shipment).
+SELECT pg_temp.expect_fail_by('A1 ARRIVED naming no shipment', 'tg_tracking_milestone_journey', $q$
     INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, recorded_at, recorded_by)
     VALUES (gen_random_uuid(), md5('qa99j:load:1')::uuid, 'ARRIVED', NOW(), pg_temp.driver('demo.taixe.hcm.1')) $q$);
 SELECT pg_temp.expect_fail_by('A2 ARRIVED for a shipment of another trip', 'tg_tracking_milestone_journey', $q$

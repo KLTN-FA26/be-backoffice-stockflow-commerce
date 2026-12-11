@@ -35,11 +35,14 @@ BEGIN
                    AND id = 'a0000001-0000-4000-8000-00000000000e') THEN
         RAISE EXCEPTION 'FAIL  R1 the system role DRIVER is missing or not warehouse-bound';
     END IF;
-    IF EXISTS (SELECT 1 FROM identity.role_permission rp JOIN identity.app_role r ON r.id = rp.role_id
-               WHERE r.code = 'DRIVER') THEN
-        RAISE EXCEPTION 'FAIL  R2 DRIVER holds a permission';
+    -- V20270330000300 (delivery round P4): the driver holds exactly its own trips on the app.
+    IF (SELECT array_agg(p.code::text ORDER BY p.code) FROM identity.role_permission rp
+          JOIN identity.app_role r ON r.id = rp.role_id JOIN identity.permission p ON p.id = rp.permission_id
+         WHERE r.code = 'DRIVER') IS DISTINCT FROM ARRAY['driver-trips:READ', 'driver-trips:UPDATE',
+                                                         'driver-trips:VIEW_PAGE'] THEN
+        RAISE EXCEPTION 'FAIL  R2 DRIVER holds something else than its own trips';
     END IF;
-    RAISE NOTICE 'ok    R1 R2 DRIVER is a warehouse-bound system role with no permission';
+    RAISE NOTICE 'ok    R1 R2 DRIVER is a warehouse-bound system role holding its own trips only';
 END $$;
 
 \echo '--- driver_profile'

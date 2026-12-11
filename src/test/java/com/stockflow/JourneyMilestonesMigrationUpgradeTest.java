@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class JourneyMilestonesMigrationUpgradeTest {
 
-    private static final String BEFORE = "20270329000400";
+    private static final String BEFORE = "20270329000500";
     private static final String LAST = "20270330000300";
     private static final String LOAD = "00000000-0000-4000-8000-0000000f1001";
     private static final String SHIPMENT = "00000000-0000-4000-8000-0000000f1002";
