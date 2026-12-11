@@ -117,6 +117,14 @@ class OneShipmentPerVehicleMigrationUpgradeTest {
         for (int n = 1; n <= 2; n++) {
             String plan = id('a', n);
             String shipment = id('b', n);
+            String order = id('7', n);
+            String pack = id('8', n);
+            // The split inserts a shipment of the same order and check session: both must exist for its foreign keys.
+            RawSql.update(db, "INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, "
+                    + "total_amount, currency, placed_at, created_at) VALUES (?::uuid, ?, gen_random_uuid(), "
+                    + "gen_random_uuid(), 'PACKED', 1000000, 'VND', now(), now())", order, "SO-UP-" + n);
+            RawSql.update(db, "INSERT INTO fulfillment.pack (id, pick_id, status, version, created_at) "
+                    + "VALUES (?::uuid, gen_random_uuid(), 'PENDING', 0, now())", pack);
             RawSql.update(db, """
                     INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, source_type, selection_mode,
                         status, calculated_at, confirmed_at, confirmed_by, consolidation_allowed, version, created_at)
@@ -125,8 +133,8 @@ class OneShipmentPerVehicleMigrationUpgradeTest {
             RawSql.update(db, """
                     INSERT INTO fulfillment.shipment (id, pack_id, order_id, status, code, warehouse_id, package_count,
                         ready_at, created_at, created_by)
-                    VALUES (?::uuid, gen_random_uuid(), gen_random_uuid(), 'READY_TO_DISPATCH', ?, %s, 4, now(), now(),
-                        'test')""".formatted(HCM), shipment, "SO-UP-" + n + "-S1");
+                    VALUES (?::uuid, ?::uuid, ?::uuid, 'READY_TO_DISPATCH', ?, %s, 4, now(), now(),
+                        'test')""".formatted(HCM), shipment, pack, order, "SO-UP-" + n + "-S1");
             for (int seq = 1; seq <= 2; seq++) {
                 String vehicle = id(n == 1 ? 'e' : 'f', seq);
                 String trip = id('d', (n - 1) * 2 + seq);
@@ -140,8 +148,8 @@ class OneShipmentPerVehicleMigrationUpgradeTest {
                     RawSql.update(db, """
                             INSERT INTO fulfillment.package (id, pack_id, package_no, label_code, status, sealed_at,
                                 weight_kg, length_cm, width_cm, height_cm, shipment_id)
-                            VALUES (?::uuid, gen_random_uuid(), ?, ?, 'SEALED', now(), 10, 100, 100, 100, ?::uuid)""",
-                            carton, (seq - 1) * 2 + k, "PKG-UP-" + n + "-" + seq + k, shipment);
+                            VALUES (?::uuid, ?::uuid, ?, ?, 'SEALED', now(), 10, 100, 100, 100, ?::uuid)""",
+                            carton, pack, (seq - 1) * 2 + k, "PKG-UP-" + n + "-" + seq + k, shipment);
                     RawSql.update(db, """
                             INSERT INTO fulfillment.load_plan_package (id, load_plan_id, package_id, shipment_id, active,
                                 added_at)
