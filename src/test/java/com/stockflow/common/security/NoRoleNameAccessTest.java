@@ -113,6 +113,11 @@ class NoRoleNameAccessTest {
                     "who is told the projected free room turned negative: kltn-docs 00 §6 picks recipients by role "
                             + "and warehouse at send time, and C42 names only the receiving warehouse's Warehouse "
                             + "Manager - it addresses a message, it grants no access"),
+            new Allowed("notification/internal/service/VehicleTransferNotificationListener.java",
+                    "staff.activeStaff(Role.WAREHOUSE_MANAGER, event.toWarehouseId())",
+                    "who is told a vehicle was moved to their warehouse: kltn-docs 09 BR-48 and the owner's one-step "
+                            + "transfer decision (10/12/2026) tell the destination warehouse's Warehouse Manager - it "
+                            + "addresses a message, it grants no access"),
             new Allowed("notification/internal/service/SalesNotices.java",
                     ".filter(member -> member.roles().stream().allMatch(role -> SalesStaff.SALES_ROLES.contains(",
                     "17 BR-30 (2026-11-28): a delay alert drops only the plain salespeople who do not look after the "

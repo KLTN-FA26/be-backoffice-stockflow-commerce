@@ -80,6 +80,20 @@ SELECT pg_temp.expect_fail('C4 an unknown kind', $q$
       FROM fulfillment.vehicle v WHERE v.id = md5('qa:vehicle:1')::uuid
 $q$);
 
+SELECT pg_temp.expect_fail('C5 a log row naming a warehouse that does not exist (fk_vehicle_change_from_warehouse)', $q$
+    INSERT INTO fulfillment.vehicle_change (id, vehicle_id, kind, plate, vehicle_type_id, warehouse_id,
+        from_warehouse_id, status, reason)
+    SELECT gen_random_uuid(), v.id, 'TRANSFERRED', v.plate, v.vehicle_type_id, v.warehouse_id, gen_random_uuid(),
+        v.status, 'QA'
+      FROM fulfillment.vehicle v WHERE v.id = md5('qa:vehicle:1')::uuid
+$q$);
+SELECT pg_temp.expect_fail('C6 a log row naming a user that does not exist (fk_vehicle_change_changed_by)', $q$
+    INSERT INTO fulfillment.vehicle_change (id, vehicle_id, kind, plate, vehicle_type_id, warehouse_id, status,
+        changed_by_user_id)
+    SELECT gen_random_uuid(), v.id, 'UPDATED', v.plate, v.vehicle_type_id, v.warehouse_id, v.status, gen_random_uuid()
+      FROM fulfillment.vehicle v WHERE v.id = md5('qa:vehicle:1')::uuid
+$q$);
+
 \echo '--- demo seed: every warehouse has the seeded fleet'
 DO $$
 BEGIN
