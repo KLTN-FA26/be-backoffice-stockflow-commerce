@@ -72,11 +72,15 @@ VALUES (md5('qa:osv:shp:S')::uuid, gen_random_uuid(), md5('qa:osv:order:1')::uui
         :'hcm', 1, now(), now(), 'qa'),
        (md5('qa:osv:shp:R')::uuid, gen_random_uuid(), md5('qa:osv:order:3')::uuid, 'READY_TO_DISPATCH', 'QA-OSV-R1',
         :'hcm', 2, now(), now(), 'qa');
+-- A real check session for the cartons: a carton inserted in this transaction has its pack key checked again when it
+-- is updated (H4), even with the key unchanged, so the pack must exist.
+INSERT INTO fulfillment.pack (id, pick_id, status, version, created_at)
+VALUES (md5('qa:osv:pack')::uuid, gen_random_uuid(), 'PENDING', 0, now());
 INSERT INTO fulfillment.package (id, pack_id, package_no, label_code, status, sealed_at, weight_kg, length_cm,
                                  width_cm, height_cm, shipment_id)
-VALUES (md5('qa:osv:pkg:1')::uuid, gen_random_uuid(), 1, 'QA-OSV-PKG-1', 'SEALED', now(), 10, 100, 100, 100,
+VALUES (md5('qa:osv:pkg:1')::uuid, md5('qa:osv:pack')::uuid, 1, 'QA-OSV-PKG-1', 'SEALED', now(), 10, 100, 100, 100,
         md5('qa:osv:shp:S')::uuid),
-       (md5('qa:osv:pkg:2')::uuid, gen_random_uuid(), 1, 'QA-OSV-PKG-2', 'SEALED', now(), 10, 100, 100, 100,
+       (md5('qa:osv:pkg:2')::uuid, md5('qa:osv:pack')::uuid, 2, 'QA-OSV-PKG-2', 'SEALED', now(), 10, 100, 100, 100,
         md5('qa:osv:shp:T')::uuid);
 INSERT INTO fulfillment.load_plan_package (id, load_plan_id, package_id, shipment_id, active, added_at)
 VALUES (md5('qa:osv:member:1')::uuid, md5('qa:osv:plan:P')::uuid, md5('qa:osv:pkg:1')::uuid,

@@ -23,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OneShipmentPerVehicleMigrationUpgradeTest {
 
     private static final String BEFORE = "20270329000400";
-    private static final String LAST = "20270330000100";
+    private static final String LAST = "20270329000500";
     private static final String HCM = "md5('demo:wh:HCM')::uuid";
     private static final String EDITOR = "md5('demo:user:editor')::uuid";
 
@@ -45,7 +45,7 @@ class OneShipmentPerVehicleMigrationUpgradeTest {
                 seed(db);
 
                 var result = flyway(postgres, LAST).migrate();
-                assertThat(result.migrations).extracting(m -> m.version).containsExactly("20270330000100");
+                assertThat(result.migrations).extracting(m -> m.version).containsExactly("20270329000500");
 
                 // The waiting plan: its shipment keeps vehicle 1's two cartons.
                 String kept = id('b', 1);

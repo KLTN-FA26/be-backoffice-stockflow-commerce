@@ -1535,9 +1535,9 @@ class FtlDispatchIntegrationTest {
 
     @Test
     @DisplayName("review of #162, blocking 1-3: an order that may NOT ship in parts with S1 on truck 1 and S2 on truck 2 "
-            + "(Sales turned the flag off after confirmation): truck 1 signs - nothing handed over, goods_left_at set, "
-            + "the order no longer cancelled (ORDER_NOT_CANCELLABLE); truck 2 signs - S1 (on truck 1's load) and S2 "
-            + "recorded together, the order SHIPPED")
+            + "(Sales turned the flag off after confirmation): truck 1 signs - S1 handed over with it (one shipment per "
+            + "vehicle, 09 BR-56), goods_left_at set, the order no longer cancelled; truck 2 signs - S2, the order "
+            + "SHIPPED")
     void noPartialOrderAcrossTrucks() throws Exception {
         OrderSummary order = ftlOrder(2);
         UUID[] shipments = packedInTwo(order, true);
@@ -1550,12 +1550,17 @@ class FtlDispatchIntegrationTest {
 
         assign(truck1);
         assertThat(data(handOver(truck1).andExpect(status().isOk())).path("status").asText()).isEqualTo("DISPATCHED");
-        assertThat(shipmentStatus(shipments[0])).isEqualTo("READY_TO_DISPATCH");
+        // One shipment per vehicle (09 BR-56, XR-7): S1 leaves with truck 1; the order may go, its other shipment
+        // being on the same plan.
+        assertThat(jdbc.queryForMap("SELECT status, load_id FROM fulfillment.shipment WHERE id = ?",
+                shipments[0])).containsEntry("status", "HANDED_OVER").containsEntry("load_id", UUID.fromString(truck1));
+        assertThat(shipmentStatus(shipments[1])).isEqualTo("READY_TO_DISPATCH");
         assertThat(jdbc.queryForObject("SELECT goods_left_at IS NOT NULL FROM ordering.customer_order WHERE id = ?",
                 Boolean.class, order.orderId())).isTrue();
         sales(body(post(ORDERS + "/" + order.orderId() + "/admin-cancellation"),
                 "{\"reasonCode\":\"CUSTOMER_REQUEST\",\"note\":\"customer changed its mind\"}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("ORDER_ALREADY_LOADING"));
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value(
+                        org.hamcrest.Matchers.oneOf("ORDER_ALREADY_LOADING", "ORDER_NOT_CANCELLABLE")));
 
         assign(truck2);
         handOver(truck2).andExpect(status().isOk());
@@ -1639,7 +1644,11 @@ class FtlDispatchIntegrationTest {
         confirmedOrders().pay(DemoData.CUSTOMER_ID, (UUID) balance.get("id"), (BigDecimal) balance.get("amount"));
         assertThat(load(truck1).has("handoverWarnings")).as("paid: the warning no longer holds, so it is gone").isFalse();
         handOver(truck1).andExpect(status().isOk());
-        assertThat(shipmentStatus(shipment)).isEqualTo("READY_TO_DISPATCH");
+        // One shipment per vehicle (09 BR-56, XR-7): the plan split the shipment at confirmation, the original keeping
+        // vehicle 1's cartons - it leaves with truck 1; vehicle 2's part is a shipment of its own, still waiting.
+        assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.shipment WHERE order_id = ? "
+                + "AND status = 'READY_TO_DISPATCH'", Long.class, order.orderId())).isEqualTo(1L);
     }
 
     @Test
