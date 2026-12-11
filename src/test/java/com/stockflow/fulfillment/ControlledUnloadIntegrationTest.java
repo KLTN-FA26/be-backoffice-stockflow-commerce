@@ -1083,8 +1083,9 @@ class ControlledUnloadIntegrationTest {
     }
 
     @Test
-    @DisplayName("UNLOAD-DROP refusals: a vehicle carrying parcels of a shipment that also left on the other vehicle is not "
-            + "dropped (LOAD_PLAN_VEHICLE_SHARES_ORDER, nothing changes); an assigned vehicle (unassign it first), a "
+    @DisplayName("UNLOAD-DROP refusals: a vehicle carrying a shipment of an order that may not ship in parts, whose other "
+            + "shipment (split per vehicle, BR-56) left on the other vehicle, is not dropped (LOAD_PLAN_VEHICLE_SHARES_ORDER, "
+            + "nothing changes); an assigned vehicle (unassign it first), a "
             + "vehicle being loaded (cancel it under control) and a load of no plan (the removed parcel shipping) are "
             + "INVALID_LOAD_TRANSITION")
     void aDropIsRefusedWhenItWouldSplitAShipmentOrTheVehicleIsNotPlanned() throws Exception {
@@ -1096,7 +1097,9 @@ class ControlledUnloadIntegrationTest {
         loadAll(v1);
         handOver(v1).andExpect(status().isOk());
 
-        // The shipment's parcels are on both vehicles; the one on v1 left.
+        // The order's cartons are on both vehicles - its shipment split per vehicle at the confirmation (BR-56) - and
+        // vehicle 1's left; the order may not ship in parts, so vehicle 2 is not dropped.
+        assertThat(load(v2).path("shipments").get(0).path("shipmentId").asText()).isNotEqualTo(shipment.toString());
         dropVehicle(v2, note).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_VEHICLE_SHARES_ORDER"));
         assertThat(load(v2).path("status").asText()).isEqualTo("PLANNED");

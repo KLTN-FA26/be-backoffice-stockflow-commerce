@@ -17,8 +17,9 @@ import java.util.UUID;
  * <b>A load</b>, the trip: one vehicle of a confirmed load plan, given one of the company's vehicles and drivers and
  * handed over to that driver, and the manifest both sides sign for it (kltn-docs 09 §4.2 steps 5-8, §5.2, BR-08,
  * BR-15). Every order ships as a full truckload (09 BR-08, 2026-11-05): there is no parcel load any more. It is created
- * PLANNED from the plan's vehicle, with the shipments whose parcels are placed on that vehicle - one shipment may span
- * several vehicles of the plan (LP-3). The dispatcher assigns a vehicle and a driver of the warehouse ({@link #assign},
+ * PLANNED from the plan's vehicle, with the shipments whose parcels are placed on that vehicle - each on that vehicle
+ * only since BR-56 (11/12/2026: the plan's confirmation splits a shipment per vehicle); a plan confirmed before may
+ * still spread one over several of its vehicles (legacy LP-3). The dispatcher assigns a vehicle and a driver of the warehouse ({@link #assign},
  * ASSIGNED, XR-2; unassigned back to PLANNED with a reason until the handover), prints its document pack and confirms
  * the handover (DISPATCHED): the shipments are handed over, each with all its parcels (BR-03 at the shipment's level) -
  * the parcels the plan placed on the vehicle; nobody scans them (decision 04/12/2026, XUAT4-XEP). Shipments may be
@@ -422,8 +423,8 @@ public final class DispatchLoad {
             throw new BusinessException(ErrorCode.SHIPMENT_NOT_FOR_LOAD,
                     "Shipment %s leaves from another warehouse than load %s".formatted(shipment.code(), code));
         }
-        // A shipment may span the vehicles of its plan (LP-3): the caller leaves those out of otherLoadCode, so what
-        // is left is a load of another plan.
+        // One shipment per vehicle (BR-56): the caller names any other live trip carrying it - only a legacy LP-3 plan's
+        // own vehicles are left out - and the database refuses it too (tg_dispatch_load_shipment_check).
         if (shipment.otherLoadCode() != null) {
             throw new BusinessException(ErrorCode.SHIPMENT_ON_ANOTHER_LOAD,
                     "Shipment %s is on load %s; take it off there first".formatted(shipment.code(),

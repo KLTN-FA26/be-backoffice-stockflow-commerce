@@ -135,6 +135,7 @@ class LoadPlanServiceTest {
         ConsolidationSettings consolidation = mock(ConsolidationSettings.class);
         when(consolidation.allowed()).thenReturn(true);
         service.consolidationSettings(consolidation);
+        service.shipmentsPerVehicle(new ShipmentsPerVehicle(shipments, packages, mock(ShipmentTimeline.class), parcels));
         // The store writes the rows and copies the plan's state onto its header, as LoadPlanStore does.
         when(store.save(any(), any(), any())).thenAnswer(call -> {
             LoadPlanJpaEntity saved = call.getArgument(1);
@@ -798,6 +799,67 @@ class LoadPlanServiceTest {
             assertThat(opened.getValue().status()).isEqualTo(LoadStatus.PLANNED);
             assertThat(opened.getValue().activeShipments()).containsExactly(planned.shipmentId());
             assertThat(opened.getValue().loadPlanVehicleId()).isEqualTo(plan.activeVehicles().getFirst().id());
+        }
+
+        @Test
+        @DisplayName("BR-56: a shipment placed on two vehicles is split at the confirmation - the new shipment written "
+                + "before the plan, the cartons moved after it - and each vehicle's trip lists only its own shipment")
+        void confirmSplitsAShipmentPerVehicle() {
+            planned = FulfillmentFixtures.plannedPlan(4, 2);
+            useAsStoredPlan(planned.plan());
+            var s = com.stockflow.fulfillment.internal.domain.Shipment.ready(planned.shipmentId(), "SO-1-S1",
+                    UUID.randomUUID(), UUID.randomUUID(), WAREHOUSE, null, 4, null, actor.userId(), NOW);
+            ShipmentJpaEntity row = FulfillmentFixtures.row(s);
+            when(shipmentLocks.lock(any())).thenReturn(List.of(row));
+            List<ShipmentJpaEntity> written = new java.util.ArrayList<>(List.of(row));
+            when(shipments.saveAndFlush(any())).thenAnswer(call -> {
+                ShipmentJpaEntity saved = call.getArgument(0);
+                if (!written.contains(saved)) {
+                    written.add(saved);
+                }
+                return saved;
+            });
+            when(shipments.findAllById(any())).thenAnswer(call -> {
+                java.util.Collection<UUID> ids = call.getArgument(0);
+                return written.stream().filter(r -> ids.contains(r.getId())).toList();
+            });
+            List<PackageJpaEntity> cartons = plan.members().stream().map(m -> {
+                PackageJpaEntity carton = new PackageJpaEntity(m.packageId(), UUID.randomUUID(), 1, "PKG");
+                FulfillmentFixtures.applyCarton(carton, PackageStatus.SEALED, planned.shipmentId(), new BigDecimal("100"),
+                        new BigDecimal("100"), new BigDecimal("100"), new BigDecimal("100"));
+                return carton;
+            }).toList();
+            when(packages.findByShipmentIdOrderByPackageNoAsc(row.getId())).thenReturn(cartons);
+            when(packages.findAllById(any())).thenAnswer(call -> {
+                java.util.Collection<UUID> ids = call.getArgument(0);
+                return cartons.stream().filter(p -> ids.contains(p.getId())).toList();
+            });
+            when(loadNumbers.issue(any(), any(), any())).thenReturn("LD-20261022-0001", "LD-20261022-0002");
+            when(warehouses.findWarehouse(any())).thenReturn(Optional.of(
+                    new WarehouseView(WAREHOUSE, "HCM", "HCM warehouse", "1 Le Loi", true)));
+
+            assertThat(service.confirm(plan.id(), 0L, actor).status()).isEqualTo("CONFIRMED");
+
+            assertThat(written).hasSize(2);
+            ShipmentJpaEntity own = written.get(1);
+            assertThat(row.getPackageCount()).isEqualTo(2);
+            assertThat(own.getPackageCount()).isEqualTo(2);
+            assertThat(own.getOrderId()).isEqualTo(row.getOrderId());
+            ArgumentCaptor<DispatchLoad> opened = ArgumentCaptor.forClass(DispatchLoad.class);
+            verify(loadStore, org.mockito.Mockito.times(2)).insert(opened.capture());
+            Map<UUID, List<UUID>> tripOf = new java.util.HashMap<>();
+            opened.getAllValues().forEach(l -> tripOf.put(l.loadPlanVehicleId(), l.activeShipments()));
+            assertThat(tripOf.get(plan.requireVehicle(1).id())).containsExactly(row.getId());
+            assertThat(tripOf.get(plan.requireVehicle(2).id())).containsExactly(own.getId());
+            plan.requireVehicle(2).placements().forEach(p -> assertThat(cartons.stream()
+                    .filter(c -> c.getId().equals(p.packageId())).findFirst().orElseThrow().getShipmentId())
+                    .isEqualTo(own.getId()));
+            assertThat(plan.shipmentsSpanningVehicles()).isEmpty();
+            org.mockito.InOrder order = org.mockito.Mockito.inOrder(shipments, store, packages, loadStore);
+            order.verify(shipments).saveAndFlush(own);
+            order.verify(store).save(eq(plan), eq(header), eq(NOW));
+            order.verify(packages).flush();
+            order.verify(loadStore, org.mockito.Mockito.times(2)).insert(any());
         }
 
         @Test

@@ -445,9 +445,10 @@ class RedeliveryIntegrationTest {
     }
 
     @Test
-    @DisplayName("Round 4 R4-1: an order without partial shipments, its batch and the goods riding with it spread over "
-            + "two vehicles, the rider on each - the first vehicle leaving withdraws nothing; the second hands it all "
-            + "over and the redelivery is REDELIVERED")
+    @DisplayName("Round 4 R4-1, BR-56: an order without partial shipments, its batch and the goods riding with it "
+            + "spread over two vehicles, the rider on each (split per vehicle at the confirmation) - the first vehicle "
+            + "leaving withdraws nothing and hands its part of the rider over: the redelivery is REDELIVERED; the second "
+            + "hands the rest over")
     void aRiderOnTheFirstOfTwoVehiclesIsNotWithdrawn() throws Exception {
         UUID customer = invoicedCustomer();
         UUID orderId = batchedOrder(customer);
@@ -504,15 +505,24 @@ class RedeliveryIntegrationTest {
         String v1 = loadOf(plan, 1);
         String v2 = loadOf(plan, 2);
 
+        // BR-56: each vehicle carries its own part of the rider and of the batch.
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.dispatch_load_shipment ls JOIN "
+                + "fulfillment.shipment s ON s.id = ls.shipment_id WHERE ls.active AND s.pack_id = (SELECT pack_id FROM "
+                + "fulfillment.shipment WHERE id = ?)", Integer.class, rider[0])).as("the rider's two parts, one per trip")
+                .isEqualTo(2);
+
         assign(v1);
         handOver(v1).andExpect(status().isOk());
-        assertThat(caseRow(caseId)).as("the rider left on vehicle 1: never a missed ride")
-                .containsEntry("status", "REDELIVERY").containsEntry("redelivery_withdrawn_reason", null);
+        assertThat(caseRow(caseId)).as("the rider left on vehicle 1 - handed over with it: never a missed ride")
+                .containsEntry("status", "REDELIVERED").containsEntry("redelivery_withdrawn_reason", null);
         assertThat(orders.findById(orderId).orElseThrow().status()).isNotEqualTo(OrderStatus.ON_HOLD);
 
         assign(v2);
         handOver(v2).andExpect(status().isOk());
         assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.shipment WHERE pack_id = (SELECT pack_id FROM "
+                + "fulfillment.shipment WHERE id = ?) AND status = 'HANDED_OVER'", Integer.class, rider[0]))
+                .as("both parts of the rider left").isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pick WHERE id = ?", String.class, rider[1]))
                 .isNotEqualTo("CANCELLED");
     }

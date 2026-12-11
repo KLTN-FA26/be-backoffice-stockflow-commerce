@@ -41,8 +41,8 @@ import java.util.stream.Collectors;
  *   <li>The part name is what the parcel holds: its SKU (several, joined, for a mixed parcel); a kit part is
  *       {@code SKU n/N}, so the parts of a kit keep their own colour and row (LP2-5/LP2-6).</li>
  *   <li>{@code kitGroup} is the kit's group id: the planner keeps each physical set on one vehicle (LP-3).</li>
- *   <li>{@code groupKey} is the shipment; a shipment may span vehicles (LP-3, LP2-7), so the planner does not keep it
- *       together.</li>
+ *   <li>{@code groupKey} is the shipment; the planner does not keep it together (LP2-7): a shipment placed on several
+ *       vehicles is split per vehicle when the plan is confirmed (BR-56, {@link ShipmentsPerVehicle}).</li>
  *   <li>{@code sourceRef} is the order line the parcel holds - the "dòng hàng" that {@code KEEP_LINES} keeps in one
  *       vehicle (09 §4.2 "Giữ nguyên dòng"); a parcel of several lines is keyed by all of them, one with none by
  *       itself.</li>

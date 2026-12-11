@@ -461,4 +461,48 @@ class LoadPlanTest {
         assertThat(code(() -> plan.applyVehicleRecalculation(9, again, cartons, NOW)))
                 .isEqualTo(ErrorCode.LOAD_PLAN_VEHICLE_NOT_FOUND);
     }
+
+    @Test
+    @DisplayName("BR-56: a shipment placed on two vehicles is listed with its cartons per vehicle seq; one wholly on one "
+            + "vehicle is not")
+    void shipmentsSpanningVehicles() {
+        for (int i = 0; i < 4; i++) {
+            cube(shipmentA, null);
+        }
+        LoadPlan plan = planned(2);
+        plan.confirm(DISPATCHER, NOW, cartons);
+
+        var spanning = plan.shipmentsSpanningVehicles();
+
+        assertThat(spanning).containsOnlyKeys(shipmentA);
+        assertThat(spanning.get(shipmentA).keySet()).containsExactly(1, 2);
+        assertThat(spanning.get(shipmentA).get(2)).containsExactlyInAnyOrderElementsOf(plan.requireVehicle(2)
+                .placements().stream().map(LoadPlan.Placed::packageId).toList());
+    }
+
+    @Test
+    @DisplayName("BR-56: the cartons of vehicle 2 move to the shipment split off for it - their places kept; then no "
+            + "shipment spans vehicles. Only a confirmed plan, only cartons it holds")
+    void moveToShipment() {
+        for (int i = 0; i < 4; i++) {
+            cube(shipmentA, null);
+        }
+        LoadPlan plan = planned(2);
+        List<UUID> second = plan.requireVehicle(2).placements().stream().map(LoadPlan.Placed::packageId).toList();
+        assertThat(code(() -> plan.moveToShipment(second, shipmentB)))
+                .as("a plan not confirmed is not split").isEqualTo(ErrorCode.INVALID_LOAD_PLAN_TRANSITION);
+        plan.confirm(DISPATCHER, NOW, cartons);
+
+        plan.moveToShipment(second, shipmentB);
+
+        assertThat(plan.members()).filteredOn(m -> second.contains(m.packageId()))
+                .allSatisfy(m -> assertThat(m.shipmentId()).isEqualTo(shipmentB));
+        assertThat(plan.members()).filteredOn(m -> !second.contains(m.packageId()))
+                .allSatisfy(m -> assertThat(m.shipmentId()).isEqualTo(shipmentA));
+        assertThat(plan.requireVehicle(2).placements()).hasSize(2);
+        assertThat(plan.shipmentsSpanningVehicles()).isEmpty();
+        assertThat(plan.changed()).isTrue();
+        assertThat(catchThrowable(() -> plan.moveToShipment(List.of(UUID.randomUUID()), shipmentB)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

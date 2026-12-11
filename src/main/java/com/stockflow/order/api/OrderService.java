@@ -97,8 +97,9 @@ public interface OrderService {
     OrderSummary recordHandover(UUID orderId, ShipmentHandover handover);
 
     /**
-     * Goods of the order leave on a load plan's vehicle (SCRUM-392 LP-3: part of a shipment that is handed over only
-     * with its last vehicle). The gate of {@link #recordHandover} runs - cancelled, on hold, not picking, money due
+     * Goods of the order leave on a load plan's vehicle (SCRUM-392), before its shipments on it are recorded: the
+     * order's gate and lock as each vehicle carrying it leaves (since BR-56 each shipment on it is handed over right
+     * after; on a plan confirmed before, part of a shipment handed over only with its last vehicle, legacy LP-3). The gate of {@link #recordHandover} runs - cancelled, on hold, not picking, money due
      * before the goods leave - and an order that does not allow partial shipments must have in the plan
      * ({@code inPlan}) every unit it must ship together ({@link #unitsDueTogether}). The first time, the order records it ({@code goodsLeftAt}): from then it is no
      * longer cancelled, only its remainder closed or returned. Takes the order's row lock.

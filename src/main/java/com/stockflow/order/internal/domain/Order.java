@@ -114,8 +114,9 @@ public final class Order extends AggregateRoot {
      */
     private Instant packedAt;
     /**
-     * SCRUM-392 (review of #162): when goods of the order first left the warehouse on a load plan's vehicle - before the
-     * shipment they belong to is handed over at its last vehicle (LP-3). From then the order is no longer cancelled
+     * SCRUM-392 (review of #162): when goods of the order first left the warehouse on a load plan's vehicle - the first
+     * vehicle carrying the order handed over (with its own shipments since BR-56; on a plan confirmed before, possibly
+     * part of a shipment handed over only at its last vehicle, legacy LP-3). From then the order is no longer cancelled
      * (lead's #150 rule: cancel-with-fee only while nothing left), only its remainder closed or returned.
      */
     private Instant goodsLeftAt;
@@ -1440,8 +1441,7 @@ public final class Order extends AggregateRoot {
 
     /**
      * Whether goods of the order may leave the warehouse now - the gate of {@link #recordHandover} without recording
-     * anything (SCRUM-392 LP-3: a vehicle of a load plan leaves with part of a shipment, which is handed over only with
-     * its last vehicle). Refused while the order is cancelled, on hold or not yet picking, and when its terms want money
+     * anything: what {@link #recordGoodsLeft} checks as each vehicle carrying goods of the order leaves (SCRUM-392). Refused while the order is cancelled, on hold or not yet picking, and when its terms want money
      * before the goods leave that has not all arrived ({@code ORDER_BALANCE_NOT_PAID}, G3-Q4).
      *
      * @param installmentsDue as for {@link #markShipped(Instant, UUID, BigDecimal)}
@@ -3336,8 +3336,10 @@ public final class Order extends AggregateRoot {
     public UUID lastClosureId() { return lastClosureId; }
 
     /**
-     * Goods of the order leave on a load plan's vehicle (SCRUM-392, LP-3) - part of a shipment that is handed over only
-     * with its last vehicle. The gate of {@link #recordHandover} runs (cancelled, on hold, not picking, money due before
+     * Goods of the order leave on a load plan's vehicle (SCRUM-392), checked before the vehicle's shipments are recorded:
+     * since BR-56 (11/12/2026) each of them is handed over right after, with its vehicle; on a plan confirmed before, a
+     * shipment spread over vehicles is handed over only with its last one (legacy LP-3) and this is all the order hears
+     * at the others. The gate of {@link #recordHandover} runs (cancelled, on hold, not picking, money due before
      * the goods leave) and the plan must carry everything the order still wants unless it allows partial shipments
      * ({@link #requirePlanCarriesTheRest}). The first time, {@code goodsLeftAt} is set: from then the order is no longer
      * cancelled (review of #162).
