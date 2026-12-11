@@ -1317,7 +1317,7 @@ VEHICLE = {  # preset vehicle types: kind, inner length, width, height (mm), pay
     "TRUCK-1T25": ("TRUCK", 3100, 1600, 1600, 1250), "TRUCK-2T5": ("TRUCK", 4300, 1800, 1800, 2500),
 }
 VEHICLE_PRICE = {"TRUCK-1T25": 1_450_000, "TRUCK-2T5": 2_150_000}  # agreed for the vehicle, VND excluding VAT
-WAYBILL_SEQ = {}  # (warehouse prefix, business day) -> last sequence, written out as fulfillment.waybill_counter
+WAYBILL_SEQ = {}  # (warehouse prefix, business day) -> last sequence, written out as fulfillment.trip_code_counter
 
 
 def luhn_digit(digits):
@@ -2013,9 +2013,9 @@ def epilogue():
                          f"VALUES ({q(kind)}, {q(d)}, {last}) ON CONFLICT (document_type, sequence_date) DO UPDATE "
                          f"SET last_value = GREATEST(platform.document_sequence.last_value, EXCLUDED.last_value);")
     for (p, d), last in sorted(WAYBILL_SEQ.items()):
-        lines.append(f"INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq) "
+        lines.append(f"INSERT INTO fulfillment.trip_code_counter (warehouse_id, day, last_seq) "
                      f"VALUES ({q(WID[p])}, {q(d)}, {last}) ON CONFLICT (warehouse_id, day) DO UPDATE "
-                     f"SET last_seq = GREATEST(fulfillment.waybill_counter.last_seq, EXCLUDED.last_seq);")
+                     f"SET last_seq = GREATEST(fulfillment.trip_code_counter.last_seq, EXCLUDED.last_seq);")
     lines += ["", "COMMIT;", ""]
     return chr(10).join(lines)
 

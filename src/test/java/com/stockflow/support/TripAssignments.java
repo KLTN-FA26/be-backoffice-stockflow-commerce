@@ -48,12 +48,6 @@ public final class TripAssignments {
         return load.assign(crew(plate, driver, phone), null, by, at);
     }
 
-    /** As {@link #assign(DispatchLoad, String, String, String, UUID, Instant)}; {@code ignoredWaybill} is history. */
-    public static boolean assign(DispatchLoad load, String plate, String driver, String phone, String ignoredWaybill,
-                                 UUID by, Instant at) {
-        return assign(load, plate, driver, phone, by, at);
-    }
-
     /**
      * A trip as one loaded by scanning before 04/12/2026 and booked outside the system before XR-2 left it: LOADING,
      * with the plate, driver and waybill number its booking recorded. Nothing makes one any more (the database refuses

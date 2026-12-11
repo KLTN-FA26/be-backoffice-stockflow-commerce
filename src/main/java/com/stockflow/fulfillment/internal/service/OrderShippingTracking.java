@@ -63,17 +63,20 @@ public class OrderShippingTracking {
     private final DispatchLoadJpaRepository loads;
     private final TrackingMilestoneJpaRepository milestones;
     private final com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository loaded;
+    private final com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository members;
 
     public OrderShippingTracking(CustomerService customers, OrderService orders, ShipmentJpaRepository shipments,
                                  DispatchLoadJpaRepository loads,
                                  TrackingMilestoneJpaRepository milestones,
-                                 com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository loaded) {
+                                 com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository loaded,
+                                 com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository members) {
         this.customers = customers;
         this.orders = orders;
         this.shipments = shipments;
         this.loads = loads;
         this.milestones = milestones;
         this.loaded = loaded;
+        this.members = members;
     }
 
     /**
@@ -93,9 +96,13 @@ public class OrderShippingTracking {
         if (ofOrder.isEmpty()) {
             return List.of();
         }
-        // The vehicles the order's parcels are on (a shipment may span several), and the one each shipment that left
-        // records (a shipment of the parcel era has no parcel rows on a load).
+        // The vehicles carrying the order's shipments (a shipment may span several, LP-3): each trip's manifest - since
+        // the handover stopped scanning parcels (04/12/2026) it is the only record of a shipment on every vehicle but
+        // its last - plus the parcels scanned onto a load before that, and the one each shipment that left records (a
+        // shipment of the parcel era has no parcel rows on a load).
         Map<UUID, Set<UUID>> shipmentsByLoad = new LinkedHashMap<>();
+        members.findByShipmentIdInAndActiveTrue(ofOrder.keySet()).forEach(m -> shipmentsByLoad
+                .computeIfAbsent(m.getLoadId(), k -> new java.util.LinkedHashSet<>()).add(m.getShipmentId()));
         loaded.findByShipmentIdInAndActiveTrue(ofOrder.keySet()).forEach(p -> shipmentsByLoad
                 .computeIfAbsent(p.getLoadId(), k -> new java.util.LinkedHashSet<>()).add(p.getShipmentId()));
         ofOrder.values().stream().filter(s -> s.getLoadId() != null).forEach(s -> shipmentsByLoad
