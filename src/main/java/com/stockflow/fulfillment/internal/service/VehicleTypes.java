@@ -13,7 +13,9 @@ public interface VehicleTypes {
 
     record VehicleTypeView(UUID id, String code, String name, String kind, int innerLengthMm, int innerWidthMm,
                            int innerHeightMm, int gussetMm, Integer doorWidthMm, Integer doorHeightMm,
-                           BigDecimal maxPayloadKg, int availableCount, BigDecimal rentalPrice, boolean preset, String status, long version) { }
+                           BigDecimal maxPayloadKg, int availableCount, BigDecimal rentalPrice, boolean preset, String status, long version) {
+        // availableCount: the AVAILABLE vehicles of the type at every warehouse (XR-1); rentalPrice: history, read only.
+    }
 
     /**
      * @param code    create: the code; update: optional, and if given it must be the current one (a code never changes)
@@ -25,8 +27,7 @@ public interface VehicleTypes {
      */
     record SaveVehicleType(String code, String name, String kind, Integer innerLengthMm, Integer innerWidthMm,
                            Integer innerHeightMm, Integer gussetMm, Integer doorWidthMm, Integer doorHeightMm,
-                           BigDecimal maxPayloadKg, Integer availableCount,
-                           BigDecimal rentalPrice, String status, Long version) { }
+                           BigDecimal maxPayloadKg, String status, Long version) { }
 
     /**
      * Paged, the one changed last first (SORT-DM-0303); {@code status} ACTIVE / INACTIVE or null for both; {@code search} in

@@ -63,6 +63,7 @@ public interface LoadPlans {
                    Instant calculatedAt, Instant confirmedAt, long version, String sourceType, String warehouseCode,
                    String warehouseName) { }
 
+    /** {@code availableCount}: the AVAILABLE vehicles of the type at the plan's warehouse (BR-12, XR-1). */
     record VehicleTypeChoice(UUID vehicleTypeId, String code, String name, String kind, int availableCount,
                              String status) { }
 

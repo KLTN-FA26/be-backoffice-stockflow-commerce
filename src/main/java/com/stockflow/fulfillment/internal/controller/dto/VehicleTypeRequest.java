@@ -23,8 +23,9 @@ import java.math.BigDecimal;
  * @param doorHeightMm    clear door opening height, mm (1..30000), optional (none = no door limit); at most the inner height
  * @param innerLengthMm   inner cargo space, mm (1..30000)
  * @param maxPayloadKg    maximum payload, kg (more than 0, at most 100000)
- * @param availableCount  how many vehicles of this type a plan may use (BR-12)
- * @param rentalPrice     reference rental price (VND), optional: the planner does not choose by price
+ * <p>The count and the rental price are gone from the type (XR-1, 10/12/2026): how many vehicles of it a plan
+ * may use is the AVAILABLE vehicles of its warehouse. A client still sending them is not refused; they are ignored.</p>
+ *
  * @param status          ACTIVE (default) or INACTIVE: an inactive type is not offered to new plans
  */
 public record VehicleTypeRequest(
@@ -39,7 +40,5 @@ public record VehicleTypeRequest(
         @Min(1) @Max(30000) Integer doorHeightMm,
         @NotNull @DecimalMin(value = "0", inclusive = false) @DecimalMax("100000") @Digits(integer = 6, fraction = 3)
         BigDecimal maxPayloadKg,
-        @NotNull @Min(0) @Max(10000) Integer availableCount,
-        @DecimalMin("0") @Digits(integer = 15, fraction = 4) BigDecimal rentalPrice,
         @Pattern(regexp = "^(ACTIVE|INACTIVE)$") String status) {
 }

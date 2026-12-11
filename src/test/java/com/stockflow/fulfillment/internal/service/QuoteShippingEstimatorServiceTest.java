@@ -68,8 +68,9 @@ class QuoteShippingEstimatorServiceTest {
 
     private VehicleTypeJpaEntity type(String code, String payload, String status, String rentalPrice) {
         VehicleTypeJpaEntity t = new VehicleTypeJpaEntity(UUID.randomUUID(), code);
-        t.apply("Truck " + code, "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal(payload), 10,
-                rentalPrice == null ? null : new BigDecimal(rentalPrice), status);
+        t.apply("Truck " + code, "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal(payload), status);
+        org.springframework.test.util.ReflectionTestUtils.setField(t, "availableCount", 10);
+        org.springframework.test.util.ReflectionTestUtils.setField(t, "rentalPrice", rentalPrice == null ? null : new BigDecimal(rentalPrice));
         catalogue.add(t);
         return t;
     }
@@ -83,8 +84,9 @@ class QuoteShippingEstimatorServiceTest {
     private VehicleTypeJpaEntity type(String code, String kind, int lengthMm, int widthMm, int heightMm, String payload,
                                       int available, String rentalPrice) {
         VehicleTypeJpaEntity t = new VehicleTypeJpaEntity(UUID.randomUUID(), code);
-        t.apply("Vehicle " + code, kind, lengthMm, widthMm, heightMm, 0, null, null, new BigDecimal(payload),
-                available, rentalPrice == null ? null : new BigDecimal(rentalPrice), "ACTIVE");
+        t.apply("Vehicle " + code, kind, lengthMm, widthMm, heightMm, 0, null, null, new BigDecimal(payload), "ACTIVE");
+        org.springframework.test.util.ReflectionTestUtils.setField(t, "availableCount", available);
+        org.springframework.test.util.ReflectionTestUtils.setField(t, "rentalPrice", rentalPrice == null ? null : new BigDecimal(rentalPrice));
         catalogue.add(t);
         return t;
     }
@@ -529,8 +531,9 @@ class QuoteShippingEstimatorServiceTest {
         VehicleTypeJpaEntity twinLow = new VehicleTypeJpaEntity(new UUID(0, 1), "TWIN");
         VehicleTypeJpaEntity twinHigh = new VehicleTypeJpaEntity(new UUID(0, 2), "TWIN");
         for (VehicleTypeJpaEntity twin : List.of(twinHigh, twinLow)) {
-            twin.apply("Twin", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("7000"), 10,
-                    new BigDecimal("2000000"), "ACTIVE");
+            twin.apply("Twin", "TRUCK", 6000, 2400, 2400, 0, null, null, new BigDecimal("7000"), "ACTIVE");
+            org.springframework.test.util.ReflectionTestUtils.setField(twin, "availableCount", 10);
+            org.springframework.test.util.ReflectionTestUtils.setField(twin, "rentalPrice", new BigDecimal("2000000"));
             catalogue.add(twin);
         }
         // The plans come back in an order of their own: the later in the catalogue, the sooner.

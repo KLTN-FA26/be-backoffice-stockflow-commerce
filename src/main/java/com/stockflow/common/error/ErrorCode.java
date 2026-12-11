@@ -1190,6 +1190,10 @@ public enum ErrorCode {
     /** SCRUM-287 load planning: the vehicle-type catalogue (kltn-docs 09 §3). */
     VEHICLE_TYPE_NOT_FOUND("Vehicle type not found", 404),
     VEHICLE_TYPE_CODE_EXISTS("Vehicle type code already exists", 409),
+    /** The company's own vehicles by warehouse (kltn-docs 09 BR-48, XR-1); another warehouse's answers this too. */
+    VEHICLE_NOT_FOUND("Vehicle not found", 404),
+    /** Another vehicle has this plate, compared on its letters and digits only (uk_vehicle_plate_key). */
+    VEHICLE_PLATE_TAKEN("A vehicle with this plate is already declared", 409),
     /**
      * SCRUM-287 PR EST: the advisory load estimate (design v2 §2, LP2-1 to LP2-5). PACKAGING_MISSING names each blocked
      * line's inventory item in the field errors, so the screen links to the item to complete.

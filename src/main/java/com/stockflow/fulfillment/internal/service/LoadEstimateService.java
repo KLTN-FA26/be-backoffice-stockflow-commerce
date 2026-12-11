@@ -122,6 +122,7 @@ class LoadEstimateService implements LoadEstimates {
 
     private final LoadEstimateJpaRepository estimates;
     private final VehicleTypeJpaRepository vehicleTypes;
+    private final AvailableVehicles availableVehicles;
     private final OrderService orders;
     /** A delivery batch's state and units (HOP-DONG-API-2 LE). */
     private final DeliveryBatchEstimates batches;
@@ -138,6 +139,7 @@ class LoadEstimateService implements LoadEstimates {
     private final LoadPlanner planner = new LoadPlanner();
 
     LoadEstimateService(LoadEstimateJpaRepository estimates, VehicleTypeJpaRepository vehicleTypes,
+                        AvailableVehicles availableVehicles,
                         OrderService orders, DeliveryBatchEstimates batches, PackagingSpecResolver packaging,
                         InventoryService inventory, WarehouseService warehouses, ObjectMapper json,
                         PlatformTransactionManager transactionManager,
@@ -145,6 +147,7 @@ class LoadEstimateService implements LoadEstimates {
                         @Value("${stockflow.fulfillment.load-planning.solver-wall-limit:PT12S}") Duration wallLimit) {
         this.estimates = estimates;
         this.vehicleTypes = vehicleTypes;
+        this.availableVehicles = availableVehicles;
         this.orders = orders;
         this.batches = batches;
         this.packaging = packaging;
@@ -249,7 +252,8 @@ class LoadEstimateService implements LoadEstimates {
                     "The list makes " + boxes + " boxes; an estimate places at most " + EstimateCartons.MAX_BOXES);
         }
         SelectionMode mode = command.selectionMode() == null ? SelectionMode.SINGLE_TYPE : command.selectionMode();
-        List<VehicleSpec> types = reads.execute(s -> vehicleSpecs(command.vehicleTypeIds()));
+        // A carton list ships from no warehouse yet: the vehicles of every warehouse count (XR-1).
+        List<VehicleSpec> types = reads.execute(s -> vehicleSpecs(command.vehicleTypeIds(), null));
 
         List<CargoPackage> cartons = new ArrayList<>();
         Map<String, String> labels = new HashMap<>();
@@ -476,7 +480,7 @@ class LoadEstimateService implements LoadEstimates {
             throw new BusinessException(ErrorCode.LOAD_ESTIMATE_SOURCE_NOT_ELIGIBLE, "Order " + order.orderNumber()
                     + (batch == null ? "" : " batch " + batch.seq()) + " has nothing left to ship");
         }
-        List<VehicleSpec> types = vehicleSpecs(requestedTypes);
+        List<VehicleSpec> types = vehicleSpecs(requestedTypes, warehouseId);
 
         List<OrderSummary.LineSummary> lines = order.lines().stream()
                 .filter(l -> remaining.containsKey(l.lineId())).toList();
@@ -628,9 +632,10 @@ class LoadEstimateService implements LoadEstimates {
 
     /**
      * The requested types in the order given (duplicates dropped), or every active type by code. A type the plan may
-     * not use is refused rather than silently left out: the warehouse manager chose it.
+     * not use is refused rather than silently left out: the warehouse manager chose it. Each with as many vehicles as
+     * {@code warehouseId} has AVAILABLE (BR-12, XR-1), or every warehouse together when there is none.
      */
-    private List<VehicleSpec> vehicleSpecs(List<UUID> requested) {
+    private List<VehicleSpec> vehicleSpecs(List<UUID> requested, UUID warehouseId) {
         List<VehicleTypeJpaEntity> rows = new ArrayList<>();
         if (requested == null || requested.isEmpty()) {
             vehicleTypes.findAll(Sort.by("code")).stream().filter(VehicleTypeJpaEntity::isActive).forEach(rows::add);
@@ -650,12 +655,13 @@ class LoadEstimateService implements LoadEstimates {
                 rows.add(row);
             }
         }
-        return rows.stream().map(LoadEstimateService::spec).toList();
+        Map<UUID, Integer> fleet = availableVehicles.byType(warehouseId);
+        return rows.stream().map(t -> spec(t, fleet.getOrDefault(t.getId(), 0))).toList();
     }
 
-    private static VehicleSpec spec(VehicleTypeJpaEntity t) {
+    private static VehicleSpec spec(VehicleTypeJpaEntity t, int available) {
         return new VehicleSpec(t.getId(), t.getCode(), VehicleKind.valueOf(t.getKind()), t.getInnerLengthMm(),
-                t.getInnerWidthMm(), t.getInnerHeightMm(), t.getMaxPayloadKg(), t.getAvailableCount(),
+                t.getInnerWidthMm(), t.getInnerHeightMm(), t.getMaxPayloadKg(), available,
                 t.getGussetMm(), t.getDoorWidthMm(), t.getDoorHeightMm());
     }
 

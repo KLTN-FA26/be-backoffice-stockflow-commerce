@@ -219,6 +219,8 @@ class LoadPlanModesIntegrationTest {
                 + "is_preset, status, created_at) VALUES (?, ?, 'One 2.5 t truck', 'TRUCK', 4300, 1800, 1800, 0, 2500, "
                 + "1, FALSE, 'ACTIVE', NOW())", id, "ONE" + id.toString().substring(0, 6).toUpperCase(
                 java.util.Locale.ROOT)));
+        // BR-12 (XR-1): its one vehicle is a vehicle of the plan's warehouse.
+        tx.executeWithoutResult(s -> com.stockflow.support.Fleet.give(jdbc, id, HCM, 1));
         return id;
     }
 

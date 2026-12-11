@@ -19,6 +19,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -35,18 +36,19 @@ class VehicleTypeService implements VehicleTypes {
     private static final Set<String> STATUSES = Set.of("ACTIVE", "INACTIVE");
     private static final Set<String> KINDS = Set.of("CONTAINER", "TRUCK", "PICKUP");
     private static final java.util.regex.Pattern CODE = java.util.regex.Pattern.compile("^[A-Z0-9][A-Z0-9_-]{1,31}$");
-    /** Sanity bounds: 30 m on any side, 100 t, 10 000 vehicles. */
+    /** Sanity bounds: 30 m on any side, 100 t. */
     private static final int MAX_SIDE_MM = 30_000;
     private static final int MAX_GUSSET_MM = 1_000;
     private static final BigDecimal MAX_PAYLOAD_KG = new BigDecimal("100000");
-    private static final int MAX_COUNT = 10_000;
 
     private static final SortWhitelist SORT = SortWhitelist.of("name", "code", "status", "createdAt").withDefaultUpdated();
 
     private final VehicleTypeJpaRepository types;
+    private final AvailableVehicles availableVehicles;
 
-    VehicleTypeService(VehicleTypeJpaRepository types) {
+    VehicleTypeService(VehicleTypeJpaRepository types, AvailableVehicles availableVehicles) {
         this.types = types;
+        this.availableVehicles = availableVehicles;
     }
 
     @Override
@@ -60,14 +62,18 @@ class VehicleTypeService implements VehicleTypes {
             Specification<VehicleTypeJpaEntity> byCode = Specs.contains("code", search.trim());
             spec = spec.and(byCode.or(Specs.contains("name", search.trim())));
         }
-        return Pages.toResponse(types.findAll(spec, Pages.of(page, size, SORT.parse(sort))),
-                VehicleTypeService::view);
+        Map<UUID, Integer> fleet = availableVehicles.byType(null);
+        return Pages.toResponse(types.findAll(spec, Pages.of(page, size, SORT.parse(sort))), row -> view(row, fleet));
     }
 
     @Override
     @Transactional(readOnly = true)
     public VehicleTypeView get(UUID id) {
         return view(require(id));
+    }
+
+    private VehicleTypeView view(VehicleTypeJpaEntity row) {
+        return view(row, availableVehicles.byType(null));
     }
 
     @Override
@@ -109,7 +115,8 @@ class VehicleTypeService implements VehicleTypes {
 
     /**
      * PUT is a full replace, as for carriers: required fields are required, an optional field left out is cleared
-     * ({@code rentalPrice} and the door to none, {@code gussetMm} to 0), and only a missing {@code status} keeps the current one.
+     * (the door to none, {@code gussetMm} to 0), and only a missing {@code status} keeps the current one. The count and
+     * the rental price are no longer the type's (XR-1): they are neither read here nor written.
      * A preset keeps its kind.
      */
     private static void fill(VehicleTypeJpaEntity row, SaveVehicleType type, String defaultStatus) {
@@ -144,14 +151,6 @@ class VehicleTypeService implements VehicleTypes {
                     "more than 0 and at most 100000 kg, 3 decimals at most"));
             payload = BigDecimal.ONE;
         }
-        int count = type.availableCount() == null ? 0 : type.availableCount();
-        if (type.availableCount() == null || count < 0 || count > MAX_COUNT) {
-            problems.add(field("availableCount", "VEHICLE_TYPE_COUNT_INVALID", "0 to " + MAX_COUNT));
-        }
-        BigDecimal price = type.rentalPrice();
-        if (price != null && (price.signum() < 0 || price.scale() > 4 || price.precision() - price.scale() > 15)) {
-            problems.add(field("rentalPrice", "VEHICLE_TYPE_PRICE_INVALID", "0 or more, 4 decimals at most"));
-        }
         String status = type.status() == null || type.status().isBlank() ? defaultStatus
                 : type.status().trim().toUpperCase(Locale.ROOT);
         if (!STATUSES.contains(status)) {
@@ -160,7 +159,7 @@ class VehicleTypeService implements VehicleTypes {
         if (!problems.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Invalid vehicle type", problems);
         }
-        row.apply(name, kind, length, width, height, gusset, doorWidth, doorHeight, payload, count, price, status);
+        row.apply(name, kind, length, width, height, gusset, doorWidth, doorHeight, payload, status);
     }
 
     /** An optional door side: null = no limit; otherwise 1 to the sanity bound and not above the inner side (ck_vehicle_type_door_*). */
@@ -191,9 +190,11 @@ class VehicleTypeService implements VehicleTypes {
         return types.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.VEHICLE_TYPE_NOT_FOUND));
     }
 
-    static VehicleTypeView view(VehicleTypeJpaEntity row) {
+    /** {@code fleet}: the AVAILABLE vehicles by type at every warehouse (XR-1). */
+    static VehicleTypeView view(VehicleTypeJpaEntity row, Map<UUID, Integer> fleet) {
         return new VehicleTypeView(row.getId(), row.getCode(), row.getName(), row.getKind(), row.getInnerLengthMm(),
-                row.getInnerWidthMm(), row.getInnerHeightMm(), row.getGussetMm(), row.getDoorWidthMm(), row.getDoorHeightMm(), row.getMaxPayloadKg(), row.getAvailableCount(),
+                row.getInnerWidthMm(), row.getInnerHeightMm(), row.getGussetMm(), row.getDoorWidthMm(), row.getDoorHeightMm(), row.getMaxPayloadKg(),
+                fleet.getOrDefault(row.getId(), 0),
                 row.getRentalPrice(), row.isPreset(), row.getStatus(), row.getVersion());
     }
 
