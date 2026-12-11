@@ -1201,9 +1201,9 @@ class FtlDispatchIntegrationTest {
     }
 
     @Test
-    @DisplayName("09 §4.3 step 2: the warehouse manager enters the delivery time the carrier reported - not in the future, "
-            + "not before the handover - and it is the shipment's, the order's and the draft "
-            + "invoice's date; a correction back to delivered takes one too; none given = now")
+    @DisplayName("09 §4.3 step 1 (P5): a delivery entered on behalf is dated when it is recorded - the delivery day is "
+            + "the shipment's, the order's and the draft invoice's, and the body of before (deliveredAt, LOST) is "
+            + "refused; a correction back to delivered still takes a time (P6 reworks corrections)")
     void theDeliveryTimeIsEnteredByHand() throws Exception {
         OrderSummary order = ftlOrder(1);
         UUID orderId = order.orderId();
@@ -1214,38 +1214,44 @@ class FtlDispatchIntegrationTest {
         Instant handedOver = jdbc.queryForObject("SELECT handed_over_at FROM fulfillment.shipment WHERE id = ?",
                 java.sql.Timestamp.class, shipment).toInstant();
         String outcome = BASE + "/shipments/" + shipment + "/delivery-outcome";
+        long version = jdbc.queryForObject("SELECT version FROM fulfillment.shipment WHERE id = ?", Long.class,
+                shipment);
 
-        oc(body(post(outcome), "{\"outcome\":\"DELIVERED\",\"deliveredAt\":\"" + Instant.now().plusSeconds(3600)
-                + "\"}")).andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_DELIVERY_TIME_IN_FUTURE"))
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("deliveredAt"));
-        oc(body(post(outcome), "{\"outcome\":\"DELIVERED\",\"deliveredAt\":\"" + handedOver.minusSeconds(3600)
-                + "\"}")).andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_DELIVERY_TIME_BEFORE_HANDOVER"))
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("deliveredAt"));
-        oc(body(post(outcome), "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"LOST\",\"deliveredAt\":\""
-                + Instant.now().minusSeconds(60) + "\"}")).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("deliveredAt"));
+        oc(body(post(outcome), "{\"result\":\"FAILED\",\"version\":" + version + ",\"failureReason\":\"LOST\","
+                + "\"evidenceUploadIds\":[\"" + UUID.randomUUID() + "\"],\"onBehalfNote\":\"biên bản giấy\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("DELIVERY_REASON_RETIRED"));
+        oc(body(post(outcome), "{\"result\":\"DELIVERED\",\"version\":" + version + ",\"podUploadIds\":[\""
+                + UUID.randomUUID() + "\"]}")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        oc(body(post(outcome), "{\"result\":\"DELIVERED\",\"version\":" + (version + 7) + ",\"podUploadIds\":[\""
+                + UUID.randomUUID() + "\"],\"onBehalfNote\":\"biên bản giấy\"}")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
         assertThat(shipmentStatus(shipment)).as("nothing was recorded").isEqualTo("HANDED_OVER");
 
-        // A moment between the handover and now: the whole span a delivery time may take.
-        Thread.sleep(2_500);
-        Instant deliveredAt = handedOver.plusSeconds(1).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
-        assertThat(deliveredAt).isAfter(handedOver).isBefore(Instant.now());
-        oc(body(post(outcome), "{\"outcome\":\"DELIVERED\",\"deliveredAt\":\"" + deliveredAt + "\"}"))
+        Instant before = Instant.now();
+        oc(body(post(outcome), "{\"result\":\"DELIVERED\",\"version\":" + version + ",\"podUploadIds\":[\""
+                + UUID.randomUUID() + "\"],\"reservation\":\"2 thùng móp vỏ\",\"onBehalfNote\":\"biên bản giấy\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.shipment.status").value("DELIVERED"))
-                .andExpect(jsonPath("$.data.shipment.outcomeAt").value(org.hamcrest.Matchers
-                        .startsWith(deliveredAt.toString().replace("Z", ""))));
-        assertThat(jdbc.queryForObject("SELECT outcome_at FROM fulfillment.shipment WHERE id = ?",
-                java.sql.Timestamp.class, shipment).toInstant()).isEqualTo(deliveredAt);
-        assertThat(jdbc.queryForObject("SELECT occurred_at FROM fulfillment.shipment_event WHERE shipment_id = ? "
-                + "AND status = 'DELIVERED'", java.sql.Timestamp.class, shipment).toInstant()).isEqualTo(deliveredAt);
+                .andExpect(jsonPath("$.data.deliveryRecord.result").value("DELIVERED"))
+                .andExpect(jsonPath("$.data.deliveryRecord.enteredOnBehalf").value(true))
+                .andExpect(jsonPath("$.data.deliveryRecord.reservation").value("2 thùng móp vỏ"))
+                .andExpect(jsonPath("$.data.deliveryRecord.podFiles.length()").value(1));
+        Instant deliveredAt = jdbc.queryForObject("SELECT outcome_at FROM fulfillment.shipment WHERE id = ?",
+                java.sql.Timestamp.class, shipment).toInstant();
+        assertThat(deliveredAt).isBetween(before.minusSeconds(1), Instant.now().plusSeconds(1));
+        assertThat(jdbc.queryForObject("SELECT delivered_on FROM fulfillment.shipment WHERE id = ?",
+                java.sql.Date.class, shipment).toLocalDate())
+                .isEqualTo(com.stockflow.common.domain.BusinessCalendar.date(deliveredAt));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.tracking_milestone WHERE load_id = ?::uuid "
+                + "AND entered_on_behalf AND milestone IN ('DEPARTED', 'ARRIVED')", Long.class, load))
+                .as("the milestones the record follows, entered with it").isEqualTo(2L);
         assertThat(orders.findById(orderId).orElseThrow().lifecycle().deliveredAt()).isEqualTo(deliveredAt);
         Await.until("the draft invoice drawn up", ASYNC, () -> jdbc.queryForObject(
                 "SELECT count(*) FROM invoicing.einvoice WHERE shipment_id = ?", Long.class, shipment) == 1);
         assertThat(jdbc.queryForObject("SELECT issue_date FROM invoicing.einvoice WHERE shipment_id = ?",
                 java.sql.Date.class, shipment).toLocalDate()).as("the invoice is dated the delivery day")
                 .isEqualTo(com.stockflow.common.domain.BusinessCalendar.date(deliveredAt));
+        Thread.sleep(2_500);
 
         // The manager corrects it to a failure and, once the customer found the goods, back to a delivery of an earlier
         // time. A correction to a failure takes no delivery time.
@@ -3062,10 +3068,17 @@ class FtlDispatchIntegrationTest {
 
     /** 09 §4.3 steps 2-3: the carrier could not deliver, then brought the shipment back. */
     private void failedAndCameBack(UUID shipment, String reason) throws Exception {
+        // P5: LOST / DAMAGED are no longer what a delivery is recorded failed with (09 §4.3 step 5); the shipments of
+        // before that carry them are made the way the warehouse manager still can - OTHER, then the reason corrected.
+        boolean ofBefore = reason.equals("LOST") || reason.equals("DAMAGED");
         oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"DELIVERY_FAILED\","
-                + "\"failureReason\":\"" + reason + "\""
-                + (reason.equals("OTHER") ? ",\"note\":\"The carrier phoned: taken back to the warehouse\"" : "")
-                + "}")).andExpect(status().isOk());
+                + "\"failureReason\":\"" + (ofBefore ? "OTHER" : reason) + "\""
+                + (ofBefore || reason.equals("OTHER") ? ",\"note\":\"The carrier phoned: taken back to the warehouse\""
+                : "") + "}")).andExpect(status().isOk());
+        if (ofBefore) {
+            oc(body(post(BASE + "/shipments/" + shipment + "/failure-reason-correction"), "{\"failureReason\":\""
+                    + reason + "\",\"reason\":\"the carrier's report came\"}")).andExpect(status().isOk());
+        }
         oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"RETURNED\"}"))
                 .andExpect(status().isOk());
     }

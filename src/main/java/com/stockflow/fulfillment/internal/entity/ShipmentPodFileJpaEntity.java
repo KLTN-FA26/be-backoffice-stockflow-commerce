@@ -27,6 +27,8 @@ public class ShipmentPodFileJpaEntity extends BaseEntity {
     @Column(name = "uploaded_at", nullable = false, updatable = false) private Instant uploadedAt;
     /** The correction to DELIVERED this file is the evidence of (09 §4.3 step 5); null for any other proof. */
     @Column(name = "correction_id", updatable = false) private UUID correctionId;
+    /** The delivery record this file proves (P5); null on a correction's proof, or one kept before records existed. */
+    @Column(name = "delivery_record_id", updatable = false) private UUID deliveryRecordId;
 
     protected ShipmentPodFileJpaEntity() {
     }
@@ -57,4 +59,11 @@ public class ShipmentPodFileJpaEntity extends BaseEntity {
     public UUID getUploadedBy() { return uploadedBy; }
     public Instant getUploadedAt() { return uploadedAt; }
     public UUID getCorrectionId() { return correctionId; }
+    public UUID getDeliveryRecordId() { return deliveryRecordId; }
+
+    /** A proof kept with the delivery record it proves (09 §4.3 step 3, BR-28). */
+    public ShipmentPodFileJpaEntity ofRecord(UUID recordId) {
+        this.deliveryRecordId = recordId;
+        return this;
+    }
 }

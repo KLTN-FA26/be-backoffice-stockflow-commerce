@@ -1537,8 +1537,17 @@ class RedeliveryIntegrationTest {
     }
 
     private void failedAndCameBack(UUID shipment, String reason) throws Exception {
+        // P5: LOST / DAMAGED are no longer what a delivery is recorded failed with (09 §4.3 step 5); the shipments of
+        // before that carry them are made the way the warehouse manager still can - OTHER, then the reason corrected.
+        boolean ofBefore = reason.equals("LOST") || reason.equals("DAMAGED");
         oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"DELIVERY_FAILED\","
-                + "\"failureReason\":\"" + reason + "\"}")).andExpect(status().isOk());
+                + "\"failureReason\":\"" + (ofBefore ? "OTHER" : reason) + "\""
+                + (ofBefore || reason.equals("OTHER") ? ",\"note\":\"The carrier phoned: taken back to the warehouse\""
+                : "") + "}")).andExpect(status().isOk());
+        if (ofBefore) {
+            oc(body(post(BASE + "/shipments/" + shipment + "/failure-reason-correction"), "{\"failureReason\":\""
+                    + reason + "\",\"reason\":\"the carrier's report came\"}")).andExpect(status().isOk());
+        }
         oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"RETURNED\"}"))
                 .andExpect(status().isOk());
     }

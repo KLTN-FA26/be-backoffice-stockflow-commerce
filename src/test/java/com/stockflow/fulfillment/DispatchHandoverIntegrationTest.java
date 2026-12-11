@@ -570,7 +570,9 @@ class DispatchHandoverIntegrationTest {
         outcome(shipment, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipment.status").value("DELIVERED"))
                 .andExpect(jsonPath("$.data.timeline[2].recordedBy").value(coordinator.toString()));
-        outcome(shipment, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isOk());
+        // P5: one record per shipment - the same delivery again is SHIPMENT_ALREADY_SETTLED (no longer a no-op).
+        outcome(shipment, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_ALREADY_SETTLED"));
         assertThat(statusOf(order)).isEqualTo(OrderStatus.DELIVERED);
         as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.deliveryState").value("DELIVERED"))
@@ -709,7 +711,8 @@ class DispatchHandoverIntegrationTest {
     }
 
     @Test
-    @DisplayName("09 §4.3: failed (customer absent) then delivered on a retry; another failed then returned; OTHER "
+    @DisplayName("09 §4.3: failed (customer absent) then corrected to delivered (P5: no retry); another refused whole "
+            + "then returned; OTHER "
             + "needs a note; an outcome before the handover is refused; an order on credit, delivered, owes what it pays "
             + "after delivery")
     void outcomesPerShipment() throws Exception {
@@ -717,8 +720,9 @@ class DispatchHandoverIntegrationTest {
         UUID task = pickedTask(order);
         UUID first = ship(task, true, 1);
         UUID second = ship(task, false, 1);
+        // Not handed over yet: on no trip, so no delivery to record (P5).
         outcome(first, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_STATE_CONFLICT"));
+                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_NOT_ON_TRIP"));
         String load = vehicle(first, second).path("loadId").asText();
         scan(load, labels(first).getFirst()).andExpect(status().isOk());
         scan(load, labels(second).getFirst()).andExpect(status().isOk());
@@ -740,7 +744,11 @@ class DispatchHandoverIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         assertThat(view).contains("CUSTOMER_ABSENT").doesNotContain("private note");
 
-        outcome(first, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isOk());
+        // P5: no redelivery on the spot - a failure is recorded once; the warehouse manager corrects it (P6).
+        outcome(first, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_ALREADY_SETTLED"));
+        oc(body(post(BASE + "/shipments/" + first + "/delivery-outcome-correction"),
+                "{\"outcome\":\"DELIVERED\",\"reason\":\"delivered after all\"}")).andExpect(status().isOk());
         as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/shipments/" + second + "/delivery-outcome"),
                 "{\"outcome\":\"RETURNED\"}")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipment.status").value("RETURNED"));
@@ -871,7 +879,9 @@ class DispatchHandoverIntegrationTest {
         as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipments[0].status").value("DELIVERY_FAILED"))
                 .andExpect(jsonPath("$.data.shipments[0].failureReason").value("CUSTOMER_ABSENT"));
-        outcome(shipment, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isOk());
+        // P5: recorded once; the delivery that followed is the warehouse manager's correction.
+        oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome-correction"),
+                "{\"outcome\":\"DELIVERED\",\"reason\":\"delivered after all\"}")).andExpect(status().isOk());
         assertThat(statusOf(order)).isEqualTo(OrderStatus.DELIVERED);
         awaitDueAfterDelivery(order);
         assertThat(afterDelivery(order).get("amount")).isEqualTo(2_000_000L);

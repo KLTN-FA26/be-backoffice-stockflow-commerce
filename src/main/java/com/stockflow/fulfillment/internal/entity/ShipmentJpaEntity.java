@@ -46,6 +46,8 @@ public class ShipmentJpaEntity extends BaseEntity {
     @Column(name = "cancel_reason", length = 500) private String cancelReason;
     @Column(name = "load_id") private UUID loadId;
     @Column(name = "whole_order_handover", nullable = false) private boolean wholeOrderHandover;
+    /** P5: the Vietnam day it was delivered (whole or with exceptions); the delivery and invoice date (21 §4.1). */
+    @Column(name = "delivered_on") private java.time.LocalDate deliveredOn;
 
     protected ShipmentJpaEntity() {
     }
@@ -86,13 +88,14 @@ public class ShipmentJpaEntity extends BaseEntity {
         this.cancelReason = s.cancelReason();
         this.loadId = s.loadId();
         this.wholeOrderHandover = s.wholeOrderHandover();
+        this.deliveredOn = s.deliveredOn();
     }
 
     public Shipment toDomain() {
         return Shipment.restore(new Shipment.Snapshot(getId(), code, orderId, packId, warehouseId, requestId,
                 packageCount, partial, partialNote, status, readyAt, readyBy, handedOverAt, handedOverBy, outcomeAt,
                 outcomeBy, failureReason, failureNote, cancelledAt, cancelReason, loadId,
-                wholeOrderHandover));
+                wholeOrderHandover, deliveredOn));
     }
 
     public UUID getPackId() { return packId; }
@@ -108,6 +111,7 @@ public class ShipmentJpaEntity extends BaseEntity {
     public UUID getReadyBy() { return readyBy; }
     public UUID getOutcomeBy() { return outcomeBy; }
     public UUID getLoadId() { return loadId; }
+    public java.time.LocalDate getDeliveredOn() { return deliveredOn; }
     public boolean isWholeOrderHandover() { return wholeOrderHandover; }
     public Instant getHandedOverAt() { return handedOverAt; }
     public UUID getHandedOverBy() { return handedOverBy; }

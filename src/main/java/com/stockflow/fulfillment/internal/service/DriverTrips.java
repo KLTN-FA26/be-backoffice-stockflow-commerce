@@ -103,13 +103,24 @@ public class DriverTrips {
     /**
      * A delivery point: one shipment on the trip.
      *
-     * @param status      the shipment's status (HANDED_OVER while with the driver, then its outcome)
-     * @param canArrive   "Đã tới nơi" may be tapped now
-     * @param cartonCount the cartons of this shipment on this vehicle
+     * @param status          the shipment's status (HANDED_OVER while with the driver, then its outcome)
+     * @param canArrive       "Đã tới nơi" may be tapped now
+     * @param cartonCount     the cartons of this shipment on this vehicle
+     * @param result          its delivery record's result (DELIVERED, DELIVERED_WITH_EXCEPTIONS, FAILED); null before
+     * @param deliveredOn     the Vietnam day it was delivered; null unless delivered
+     * @param receivedCartons the cartons received, refused, missing ({@code refusedCartons}, {@code missingCartons}) -
+     *                        of a delivery with exceptions or refused whole; null otherwise
+     * @param canRecord       "Ghi kết quả" may be tapped now: out, DEPARTED, ARRIVED, still HANDED_OVER (P5)
      */
     public record Stop(UUID shipmentId, String shipmentCode, String orderNumber, String customerName,
                        String deliveryAddress, String receiverName, String receiverPhone, String status,
-                       Instant arrivedAt, boolean canArrive, List<Line> lines, int cartonCount) { }
+                       Instant arrivedAt, boolean canArrive, List<Line> lines, int cartonCount,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) String result,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) java.time.LocalDate deliveredOn,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Integer receivedCartons,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Integer refusedCartons,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) Integer missingCartons,
+                       boolean canRecord) { }
 
     /** The cartons of one SKU in a stop. */
     public record Line(String sku, String productName, int cartons) { }
@@ -134,6 +145,8 @@ public class DriverTrips {
     private final ProductService products;
     private final WarehouseService warehouses;
     private final IdentityService identities;
+    private final DeliveryRecords deliveries;
+    private final org.springframework.transaction.support.TransactionOperations tx;
     private final Clock clock;
 
     @SuppressWarnings("java:S107")
@@ -142,7 +155,8 @@ public class DriverTrips {
                 TrackingMilestoneJpaRepository milestones, VehicleJpaRepository vehicles,
                 VehicleTypeJpaRepository vehicleTypes, PlanVehicles planVehicles, TripJourneys journeys,
                 OrderService orders, CustomerService customers, ProductService products, WarehouseService warehouses,
-                IdentityService identities, Clock clock) {
+                IdentityService identities, DeliveryRecords deliveries,
+                org.springframework.transaction.support.TransactionOperations tx, Clock clock) {
         this.loads = loads;
         this.members = members;
         this.store = store;
@@ -159,6 +173,8 @@ public class DriverTrips {
         this.products = products;
         this.warehouses = warehouses;
         this.identities = identities;
+        this.deliveries = deliveries;
+        this.tx = tx;
         this.clock = clock;
     }
 
@@ -259,6 +275,35 @@ public class DriverTrips {
         return tap(loadId, Journey.Milestone.RETURNED, null, version, driver);
     }
 
+    // ---- the delivery (09 §4.3, BR-50, BR-53; P5) --------------------------------------------------------------------
+
+    /**
+     * "Ghi kết quả": the driver records one shipment's delivery, once ({@link DeliveryRecords#record}); answers with the
+     * trip as it then is.
+     *
+     * @throws BusinessException as {@link DeliveryRecords#record}
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public DriverTripDetail recordDelivery(UUID loadId, UUID shipmentId, DeliveryRecords.Recording recording,
+                                           CurrentUser driver) {
+        DeliveryRecords.Recorded recorded = deliveries.record(loadId, shipmentId, recording,
+                DeliveryRecords.Recorder.DRIVER, driver);
+        return tx.execute(status -> detail(recorded.header(), recorded.load()));
+    }
+
+    /**
+     * A transport incident on the road (BR-53), on the driver's trip; answers with the trip as it then is.
+     *
+     * @throws BusinessException as {@link DeliveryRecords#recordIncident}
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public DriverTripDetail recordIncident(UUID loadId, com.stockflow.fulfillment.internal.domain.DeliveryRecording
+            .Incident incident, UUID shipmentId, Long version, CurrentUser driver) {
+        DeliveryRecords.Recorded recorded = deliveries.recordIncident(loadId, incident, shipmentId, version,
+                DeliveryRecords.Recorder.DRIVER, driver);
+        return tx.execute(status -> detail(recorded.header(), recorded.load()));
+    }
+
     private DriverTripDetail tap(UUID loadId, Journey.Milestone milestone, UUID shipmentId, Long version,
                                  CurrentUser driver) {
         TripJourneys.Tapped tapped = journeys.tap(loadId, milestone, shipmentId, version, null,
@@ -294,6 +339,7 @@ public class DriverTrips {
         journal.stream().map(TrackingMilestoneJpaEntity::getRecordedBy).filter(Objects::nonNull).forEach(people::add);
         Map<UUID, String> names = people.isEmpty() ? Map.of() : identities.displayNames(people);
 
+        Map<UUID, DeliveryRecords.StopRecord> recordsOf = deliveries.stopRecords(onTrip);
         List<Stop> stops = new ArrayList<>();
         for (UUID shipmentId : onTrip) {
             ShipmentJpaEntity row = rows.get(shipmentId);
@@ -301,6 +347,9 @@ public class DriverTrips {
                 continue;
             }
             OrderSummary order = orderById.get(row.getOrderId());
+            DeliveryRecords.StopRecord record = recordsOf.get(shipmentId);
+            boolean byCarton = record != null && record.receivedCartons() + record.refusedCartons()
+                    + record.missingCartons() > 0;
             OrderSummary.AddressSummary address = order == null ? null : order.shippingAddress();
             Map<String, Integer> bySku = new TreeMap<>();
             List<PackageJpaEntity> own = parcels.getOrDefault(shipmentId, List.of());
@@ -318,7 +367,12 @@ public class DriverTrips {
                     row.getStatus().name(), arrivedAt.get(shipmentId), journey.canArrive(shipmentId),
                     bySku.entrySet().stream().map(e -> new Line(e.getKey().isEmpty() ? null : e.getKey(),
                             e.getKey().isEmpty() ? null : productNames.get(e.getKey()), e.getValue())).toList(),
-                    own.size()));
+                    own.size(), record == null ? null : record.result(), record == null ? null : record.deliveredOn(),
+                    byCarton ? record.receivedCartons() : null, byCarton ? record.refusedCartons() : null,
+                    byCarton ? record.missingCartons() : null,
+                    record == null && header.getStatus() == LoadStatus.DISPATCHED && journey.departed()
+                            && row.getStatus() == com.stockflow.fulfillment.internal.domain.ShipmentStatus.HANDED_OVER
+                            && arrivedAt.containsKey(shipmentId)));
         }
         WarehouseView warehouse = warehouses.findWarehouse(header.getWarehouseId()).orElse(null);
         return new DriverTripDetail(header.getId(), header.getCode(), header.getStatus().name(), header.getVersion(),

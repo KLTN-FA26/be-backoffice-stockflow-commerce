@@ -24,6 +24,12 @@ import java.util.List;
 @Component
 class DispatchWebMapper {
 
+    private final com.stockflow.fulfillment.internal.service.DeliveryRecords deliveries;
+
+    DispatchWebMapper(com.stockflow.fulfillment.internal.service.DeliveryRecords deliveries) {
+        this.deliveries = deliveries;
+    }
+
     LoadRowResponse toResponse(Dispatching.LoadRow r) {
         return new LoadRowResponse(r.loadId(), r.code(), r.warehouseId(), r.status(),
                 r.vehiclePlate(), r.driverName(), r.shipmentCount(), r.packageCount(), r.expectedPackageCount(),
@@ -95,7 +101,13 @@ class DispatchWebMapper {
                 d.assignment() == null ? null : d.assignment().note(),
                 d.completion() == null ? null : d.completion().completedAt(),
                 d.completion() == null ? null : d.completion().completedByName(),
-                d.completion() != null && d.completion().onBehalf());
+                d.completion() != null && d.completion().onBehalf(),
+                deliveries.incidentsOf(d.loadId()).stream().map(i -> new LoadResponse.Incident(i.incidentId(),
+                        i.type(), i.cause(), i.shipmentId(), i.shipmentCode(), i.packages().stream()
+                        .map(p -> new LoadResponse.IncidentPackage(p.packageId(), p.labelCode(), p.lpn())).toList(),
+                        i.photos().stream().map(f -> new LoadResponse.File(f.fileId(), f.fileName(),
+                                f.contentType())).toList(), i.recordedAt(), i.recordedByName(),
+                        i.enteredByManager(), i.cancelledAt())).toList());
     }
 
     private static LoadResponse.Vehicle vehicle(Dispatching.VehicleView v) {
@@ -164,6 +176,25 @@ class DispatchWebMapper {
                         s.recordedByName(), s.note(), s.source())).toList(),
                 d.reasonCorrections().stream().map(c -> new ShipmentResponse.ReasonCorrection(c.fromReason(),
                         c.fromNote(), c.toReason(), c.toNote(), c.reason(), c.correctedBy(), c.correctedByName(),
-                        c.correctedAt())).toList(), d.undoneDeliveredAt());
+                        c.correctedAt())).toList(), d.undoneDeliveredAt(),
+                deliveryRecord(deliveries.view(d.shipment().shipmentId())));
+    }
+
+    private static ShipmentResponse.DeliveryRecord deliveryRecord(
+            com.stockflow.fulfillment.internal.service.DeliveryRecords.RecordView r) {
+        if (r == null) {
+            return null;
+        }
+        return new ShipmentResponse.DeliveryRecord(r.result(), r.recordedAt(), r.recordedByName(), r.enteredOnBehalf(),
+                r.onBehalfNote(), r.deliveredOn(), r.failureReason(), r.failureNote(), r.reservation(),
+                files(r.podFiles()), files(r.evidenceFiles()), r.cartons().stream()
+                .map(c -> new ShipmentResponse.Carton(c.packageId(), c.labelCode(), c.lpn(), c.sku(), c.productName(),
+                        c.outcome(), c.refusalReason(), c.note(), files(c.photos()))).toList(),
+                r.receivedCartons(), r.refusedCartons(), r.missingCartons());
+    }
+
+    private static List<ShipmentResponse.File> files(
+            List<com.stockflow.fulfillment.internal.service.DeliveryRecords.FileView> files) {
+        return files.stream().map(f -> new ShipmentResponse.File(f.fileId(), f.fileName(), f.contentType())).toList();
     }
 }

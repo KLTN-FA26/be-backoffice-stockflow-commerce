@@ -1199,6 +1199,43 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         return summary;
     }
 
+    /**
+     * P5 (09 §4.3 step 4, BR-46): the order keeps the cartons received; its status does not move (stays SHIPPED,
+     * never delivered in full while the shortfall waits (17 §5.1); then {@code ShipmentDeliveredWithExceptions}, after
+     * commit, for the draft invoice (P6), the shortfall card (P7) and the installment split (P8). No
+     * {@code OrderDelivered}: nothing comes due here. Under the order's row lock, after the shipment's (fulfillment
+     * locked it first), as a delivery.
+     */
+    @Override
+    public OrderSummary recordShipmentDeliveredWithExceptions(com.stockflow.order.api.ShipmentExceptions delivery) {
+        Order order = lockOrder(delivery.orderId());
+        java.util.Map<UUID, Integer> received = new java.util.LinkedHashMap<>();
+        delivery.lines().forEach(l -> received.merge(l.orderLineId(), l.receivedCartons(), Integer::sum));
+        if (!order.recordShipmentDeliveredWithExceptions(delivery.shipmentId(), delivery.receivedPackageCount(),
+                received, delivery.deliveredOn(), delivery.at(), delivery.by())) {
+            return toSummary(order);
+        }
+        log.info("Order {}: shipment {} delivered with exceptions ({} received, {} refused, {} missing), order {}",
+                order.orderNumber(), delivery.shipmentId(), delivery.receivedPackageCount(),
+                delivery.refusedPackageCount(), delivery.missingPackageCount(), order.status());
+        followDeliveryFailureHold(order, delivery.by(), delivery.at());
+        OrderSummary summary = saved(order);
+        com.stockflow.order.internal.domain.OrderShipment shipment = order.shipments().stream()
+                .filter(s -> s.id().equals(delivery.shipmentId())).findFirst().orElseThrow();
+        events.publish(new com.stockflow.contracts.ShipmentDeliveredWithExceptions(
+                com.stockflow.common.id.Identifiers.newId(), order.id().value(), order.orderNumber().value(),
+                order.customerId(), delivery.shipmentId(),
+                shipment.carriage() == null ? null : shipment.carriage().shipmentCode(), shipment.deliveryBatchId(),
+                delivery.deliveredOn(), delivery.receivedPackageCount(), delivery.refusedPackageCount(),
+                delivery.missingPackageCount(), delivery.lines().stream()
+                        .map(l -> new com.stockflow.contracts.ShipmentDeliveredWithExceptions.Line(l.orderLineId(),
+                                l.sku(), l.receivedCartons(), l.refusedCartons(), l.missingCartons(),
+                                l.refusedByCriterion()))
+                        .toList(), delivery.by(), delivery.at()));
+        reevaluateTripFees(order, delivery.by(), delivery.at());
+        return summary;
+    }
+
     @Override
     public OrderSummary correctShipmentFailureReason(UUID orderId, UUID shipmentId,
                                                      com.stockflow.order.api.DeliveryFailureReason reason,

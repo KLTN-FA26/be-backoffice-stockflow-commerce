@@ -119,6 +119,15 @@ public class DeliveryOutcomeEvidence {
      */
     @Transactional(readOnly = true)
     public UploadSlot beginUpload(UUID shipmentId, UploadSlotRequest request, UUID by) {
+        return beginUpload(shipmentId, request, by, null);
+    }
+
+    /**
+     * As {@link #beginUpload(UUID, UploadSlotRequest, UUID)}, the slot remembering what the file is for (a delivery
+     * entered on the driver's behalf, P5: {@code delivery:<kind>}, checked by {@link DeliveryRecords}); null: anything.
+     */
+    @Transactional(readOnly = true)
+    public UploadSlot beginUpload(UUID shipmentId, UploadSlotRequest request, UUID by, String purpose) {
         ShipmentJpaEntity shipment = requireShipment(shipmentId);
         ShipmentStatus status = shipment.getStatus();
         if (status != ShipmentStatus.HANDED_OVER && status != ShipmentStatus.DELIVERY_FAILED
@@ -127,7 +136,8 @@ public class DeliveryOutcomeEvidence {
                     + "outcome is uploaded once it left with the carrier (09 §4.3)").formatted(shipment.getCode(),
                     status));
         }
-        return staged.begin(FileCategory.DOCUMENT, by, request);
+        return purpose == null ? staged.begin(FileCategory.DOCUMENT, by, request)
+                : staged.begin(FileCategory.DOCUMENT, by, request, purpose);
     }
 
     /**

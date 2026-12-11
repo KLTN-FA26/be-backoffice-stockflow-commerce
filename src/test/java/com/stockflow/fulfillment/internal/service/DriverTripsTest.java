@@ -85,9 +85,11 @@ class DriverTripsTest {
     private final WarehouseService warehouses = mock(WarehouseService.class);
     private final IdentityService identities = mock(IdentityService.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+    private final DeliveryRecords deliveries = mock(DeliveryRecords.class);
     private final TripJourneys journeys = new TripJourneys(loads, store, shipments, milestones, clock);
     private final DriverTrips trips = new DriverTrips(loads, members, store, shipments, packages, contents, milestones,
-            vehicles, vehicleTypes, planVehicles, journeys, orders, customers, products, warehouses, identities, clock);
+            vehicles, vehicleTypes, planVehicles, journeys, orders, customers, products, warehouses, identities,
+            deliveries, org.springframework.transaction.support.TransactionOperations.withoutTransaction(), clock);
 
     private DispatchLoad load;
     private DispatchLoadJpaEntity header;

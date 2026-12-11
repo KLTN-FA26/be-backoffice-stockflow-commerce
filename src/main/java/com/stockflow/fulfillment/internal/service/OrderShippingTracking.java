@@ -57,8 +57,18 @@ public class OrderShippingTracking {
     /** What the customer sees of the journey (BR-05, BR-51): not RETURNED. */
     private static final Set<String> SHOWN = Set.of("DEPARTED", "ARRIVED", "PICKED_UP", "IN_TRANSIT");
 
-    /** One of the order's shipments on the vehicle and where it stands. */
-    public record ShipmentProgress(String shipmentCode, String status, Instant outcomeAt) { }
+    /**
+     * One of the order's shipments on the vehicle and where it stands. Delivered with exceptions (P5, 09 §4.3 step 4):
+     * the cartons received and those not (refused or missing) - counts only, never a photo, a proof or an incident
+     * (09 §2); null otherwise.
+     */
+    public record ShipmentProgress(String shipmentCode, String status, Instant outcomeAt,
+                                   @com.fasterxml.jackson.annotation.JsonInclude(
+                                           com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                                   Integer receivedCartons,
+                                   @com.fasterxml.jackson.annotation.JsonInclude(
+                                           com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                                   Integer notReceivedCartons) { }
 
     /**
      * One vehicle with goods of the order: the trip code (09 BR-24), the plate and the driver's name as copied onto the
@@ -76,12 +86,15 @@ public class OrderShippingTracking {
     private final TrackingMilestoneJpaRepository milestones;
     private final com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository loaded;
     private final com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository members;
+    private final DeliveryRecords deliveries;
 
     public OrderShippingTracking(CustomerService customers, OrderService orders, ShipmentJpaRepository shipments,
                                  DispatchLoadJpaRepository loads,
                                  TrackingMilestoneJpaRepository milestones,
                                  com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository loaded,
-                                 com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository members) {
+                                 com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository members,
+                                 DeliveryRecords deliveries) {
+        this.deliveries = deliveries;
         this.customers = customers;
         this.orders = orders;
         this.shipments = shipments;
@@ -136,10 +149,18 @@ public class OrderShippingTracking {
                 .forEach(m -> journeys.computeIfAbsent(m.getLoadId(), k -> new java.util.ArrayList<>())
                         .add(new Milestone(m.getMilestone(), m.happenedAt(), m.getShipmentId() == null ? null
                                 : ofOrder.get(m.getShipmentId()).getCode())));
+        Map<UUID, DeliveryRecords.StopRecord> records = deliveries.stopRecords(ofOrder.values().stream()
+                .filter(s -> s.getStatus() == com.stockflow.fulfillment.internal.domain.ShipmentStatus
+                        .DELIVERED_WITH_EXCEPTIONS).map(ShipmentJpaEntity::getId).toList());
         return left.stream().map(load -> new Vehicle(load.getCode(), load.getWaybillNo(), load.getVehiclePlate(), load.getDispatchedAt(),
                 journeys.getOrDefault(load.getId(), List.of()),
                 shipmentsByLoad.get(load.getId()).stream().map(ofOrder::get).filter(Objects::nonNull)
-                        .map(s -> new ShipmentProgress(s.getCode(), s.getStatus().name(), s.getOutcomeAt())).toList(),
+                        .map(s -> {
+                            DeliveryRecords.StopRecord r = records.get(s.getId());
+                            return new ShipmentProgress(s.getCode(), s.getStatus().name(), s.getOutcomeAt(),
+                                    r == null ? null : r.receivedCartons(),
+                                    r == null ? null : r.refusedCartons() + r.missingCartons());
+                        }).toList(),
                 load.getDriverUserId() == null ? null : load.getDriverName()))
                 .toList();
     }

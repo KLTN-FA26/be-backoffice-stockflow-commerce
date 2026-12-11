@@ -88,7 +88,18 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                            String bookingNote, Vehicle vehicle, AssignedVehicleResponse assignedVehicle,
                            AssignedDriverResponse assignedDriver, Instant assignedAt, UUID assignedBy,
                            String assignedByName, String assignmentNote, Instant completedAt,
-                           String completedByName, boolean completedOnBehalf) {
+                           String completedByName, boolean completedOnBehalf, List<Incident> incidents) {
+
+    /** A transport incident of the trip (09 BR-53; P5), oldest first; {@code shipmentCode} null when none named. */
+    public record Incident(UUID incidentId, String type, String cause, UUID shipmentId, String shipmentCode,
+                           List<IncidentPackage> packages, List<File> photos, Instant recordedAt,
+                           String recordedByName, boolean enteredByManager, Instant cancelledAt) { }
+
+    /** A carton of an incident. */
+    public record IncidentPackage(UUID packageId, String labelCode, String lpn) { }
+
+    /** A photo, downloaded through {@code GET /loads/{id}/files/{fileId}/download-url}. */
+    public record File(UUID fileId, String fileName, String contentType) { }
 
     /**
      * The vehicle of the load plan (decision NC-1b): its type and the cargo box the plan was calculated for.
