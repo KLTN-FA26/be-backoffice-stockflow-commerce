@@ -61,7 +61,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * A full truckload's vehicle signing (kltn-docs 09 §4.2 step 5, BR-14, BR-15; SCRUM-392): every parcel the plan placed on
- * the vehicle is on board, a shipment is handed over at its LAST vehicle's signature, the order is told that goods left,
+ * the vehicle is on board, a shipment is handed over with its vehicle (BR-56; at its LAST vehicle's signature on a plan
+ * confirmed before, legacy LP-3), the order is told that goods left,
  * and the plan is DISPATCHED when the last vehicle has left. Every order ships this way (09 BR-08); the rest of dispatch
  * is {@code DispatchServiceTest}'s.
  */
@@ -514,7 +515,53 @@ class DispatchVehicleHandoverTest {
         }
 
         @Test
-        @DisplayName("LP-3: a shipment on two vehicles stays waiting at the first signature and leaves at the second")
+        @DisplayName("BR-56: the shipment split per vehicle at confirmation leaves with its own vehicle - the other one "
+                + "still waits, and counts as leaving with the plan for the order's partial check")
+        void eachShipmentLeavesWithItsVehicle() {
+            confirmedPlan(4, 2);
+            LoadPlan.Vehicle first = plan.activeVehicles().get(0);
+            LoadPlan.Vehicle second = plan.activeVehicles().get(1);
+            // What ShipmentsPerVehicle did at the confirmation: vehicle 2's cartons are a shipment of their own.
+            Shipment split = Shipment.ready(UUID.randomUUID(), "SO-0001-S2", row.getOrderId(), row.getPackId(),
+                    WAREHOUSE, null, 2, "split", actor.userId(), NOW);
+            ShipmentJpaEntity row2 = FulfillmentFixtures.row(split);
+            List<UUID> onSecond = second.placements().stream().map(LoadPlan.Placed::packageId).toList();
+            plan.moveToShipment(onSecond, row2.getId());
+            List<PackageJpaEntity> parcels = sealedParcels(plan, planned.shipmentId());
+            parcels.stream().filter(p -> onSecond.contains(p.getId())).forEach(p -> p.moveToShipment(row2.getId()));
+            when(packageLines.of(any())).thenReturn(parcels.stream()
+                    .map(p -> new ParcelContents.Line(p.getId(), UUID.randomUUID(), 3)).toList());
+            when(locks.lockOfOrders(any())).thenReturn(List.of(row, row2));
+            when(shipments.findByIdIn(any())).thenReturn(List.of(row, row2));
+            Vehicle one = vehicleLoad(plan, first, row.getId(), false, false);
+            Vehicle two = vehicleLoad(plan, second, row2.getId(), false, false);
+
+            service.handOver(one.load().id(), signed(one.header()), actor);
+
+            assertThat(row.getStatus()).as("handed over with its vehicle").isEqualTo(ShipmentStatus.HANDED_OVER);
+            assertThat(row.getLoadId()).isEqualTo(one.load().id());
+            assertThat(row2.getStatus()).as("its vehicle has not left").isEqualTo(ShipmentStatus.READY_TO_DISPATCH);
+            ArgumentCaptor<ShipmentHandover> told = ArgumentCaptor.forClass(ShipmentHandover.class);
+            verify(orders).recordHandover(eq(row.getOrderId()), told.capture());
+            assertThat(told.getValue().shipmentId()).isEqualTo(row.getId());
+            assertThat(told.getValue().carriage().packageCount()).isEqualTo(2);
+            assertThat(told.getValue().leavingWith()).as("the other shipment still in the plan")
+                    .hasSize(2).allSatisfy(l -> assertThat(l.quantity()).isEqualTo(3));
+            verify(planVehicles, never()).liveLoads(any());
+            org.mockito.Mockito.clearInvocations(orders);
+
+            service.handOver(two.load().id(), signed(two.header()), actor);
+
+            assertThat(row2.getStatus()).isEqualTo(ShipmentStatus.HANDED_OVER);
+            assertThat(row2.getLoadId()).isEqualTo(two.load().id());
+            verify(orders).recordHandover(eq(row.getOrderId()), told.capture());
+            assertThat(told.getValue().shipmentId()).isEqualTo(row2.getId());
+            assertThat(told.getValue().leavingWith()).as("nothing of the order left in the plan").isEmpty();
+        }
+
+        @Test
+        @DisplayName("legacy LP-3 (a plan confirmed before BR-56): a shipment on two vehicles stays waiting at the first "
+                + "signature and leaves at the second")
         void shipmentLeavesAtItsLastVehicle() {
             confirmedPlan(4, 2);
             sealedWithContents();

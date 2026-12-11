@@ -253,10 +253,12 @@ class PlanVehicles {
     }
 
     /**
-     * Whether a vehicle carrying the shipment already left (a full truckload spanning vehicles, LP-3): its parcels on it
-     * are with the carrier, so its order's cancellation can no longer void it. Read from the vehicles' manifests, not
-     * from what was scanned onto them - since 04/12/2026 nothing is scanned: a vehicle carries what its plan placed on
-     * it, and a shipment stays on the manifest of every vehicle it spans.
+     * Whether a vehicle carrying the shipment already left while the shipment still waits - only a shipment of a plan
+     * kept on the legacy LP-3 model (spread over vehicles, handed over at the last; BR-56 ended it for plans confirmed
+     * since 11/12/2026, whose shipments leave with their one vehicle): its parcels on it are with the carrier, so its
+     * order's cancellation can no longer void it. Read from the vehicles' manifests, not from what was scanned onto them
+     * - since 04/12/2026 nothing is scanned: a vehicle carries what its plan placed on it, and a legacy shipment stays on
+     * the manifest of every vehicle it spans.
      */
     boolean partlyGone(UUID shipmentId) {
         Set<UUID> loadIds = loadMembers.findByShipmentIdInAndActiveTrue(List.of(shipmentId)).stream()

@@ -76,6 +76,20 @@ Chủ dự án quyết 11/12/2026: **lịch hẹn giao do người làm ngoài a
 
 `dispatch_load_document_print.load_status`: thêm `ASSIGNED` (`VEHICLE_BOOKED`, `LOADING` cũ). Nội dung băm (`content_hash`) thêm `vehicle_id`, `driver_user_id` (đổi xe / tài xế ⇒ phải in lại — BR-37).
 
+### A6. Mỗi xe một shipment — [P2] *(BR-56, XR-7 — chủ dự án chốt 11/12/2026)*
+
+Khi **chốt kế hoạch xếp xe**, shipment có thùng xếp trên nhiều xe được **tách**: giữ phần thùng trên xe đầu tiên (`seq` nhỏ nhất), phần thùng trên mỗi xe khác thành **shipment mới** — cùng đơn, cùng `pack_id` (nên cùng đợt giao), cùng kho, `READY_TO_DISPATCH`, mã `<số đơn>-S<n>` kế tiếp còn trống, `partial` + ghi chú nêu shipment gốc, một dòng `shipment_event` `READY_TO_DISPATCH`. Nhãn thùng không ghi mã shipment ⇒ không in lại. Mỗi chuyến chỉ liệt kê shipment của riêng nó; shipment `HANDED_OVER` cùng xe của nó. Mở lại / huỷ kế hoạch: shipment đã tách giữ nguyên. Kiện để lại (không xếp) vẫn tách ở lần bàn giao đầu tiên như cũ. Code: `ShipmentsPerVehicle` (trong `LoadPlanService.confirm`, cùng giao dịch, thứ tự khoá: kế hoạch → shipment theo id → ghi shipment mới → ghi kế hoạch → ghi thùng → chuyến).
+
+| Thay đổi | Chi tiết |
+|---|---|
+| (+) `load_plan.shipments_span_vehicles` boolean not null default false | `true` chỉ cho kế hoạch `CONFIRMED` đã có chuyến `LOADING` / `DISPATCHED` / `COMPLETED` lúc chạy migration và còn shipment trên nhiều xe — giữ cách cũ "LP-3" (`HANDED_OVER` ở xe cuối). Không bao giờ đổi (trigger `tg_load_plan_shipments_span`; trừ `fulfillment.replay_history = 'on'`) |
+| Trigger `tg_dispatch_load_shipment_check` (+) | một shipment **active** trên tối đa **một** chuyến chưa `CANCELLED`; ngoại lệ: hai chuyến cùng một kế hoạch có `shipments_span_vehicles`, hoặc `replay_history`. Kiểm cả khi đổi `shipment_id` của dòng (trigger thêm `UPDATE OF shipment_id`) |
+| Trigger `tg_package_in_load_plan` (+) | thùng đang trong kế hoạch chỉ đổi shipment sang đúng shipment mà dòng `load_plan_package` của nó đã ghi (tách: ghi dòng kế hoạch trước, thùng sau) |
+| Trigger `tg_load_plan_package_check` (+) | dòng kế hoạch đang active chỉ đổi sang shipment `READY_TO_DISPATCH` **cùng đơn**, cùng kho với kế hoạch; ràng buộc trễ `tg_load_plan_package_shipment_agrees` (DEFERRABLE INITIALLY DEFERRED): lúc commit, dòng active và thùng của nó cùng một shipment |
+| Bất biến hai lần | aggregate `LoadPlan.moveToShipment` / `shipmentsSpanningVehicles`, `DispatchLoad.addShipment` (`SHIPMENT_ON_ANOTHER_LOAD`) + các trigger trên |
+
+Hệ quả chấp nhận: nhiều mã shipment hơn; mỗi lần xe giao một hoá đơn nháp. Đơn không cho giao một phần: các shipment còn lại của đơn trong cùng kế hoạch được tính là "đi cùng" (`ShipmentHandover.leavingWith`), nên shipment của xe đầu được bàn giao ngay.
+
 ---
 
 ## B. Mốc hành trình — [P4]
@@ -227,6 +241,8 @@ Không thêm trạng thái. Không ghi mới `DELIVERY_FAILED`, `REFUNDED`, `PAR
 | Ca giao thất bại cũ (D58) | P7 | giữ, không mở lại (17 §4.6 bước 20) |
 | Đơn `DELIVERY_FAILED` / `REFUNDED` / `PARTIALLY_REFUNDED` | P9 | giữ; `REFUNDED`/`PARTIALLY_REFUNDED` tự đóng sau 30 ngày như cũ |
 | `vehicle_type.available_count`, `rental_price` | — | đã chỉ đọc (#668); gỡ khi làm GT-23 |
+| Kế hoạch `CONFIRMED` chưa xe nào `LOADING` / `DISPATCHED` / `COMPLETED` có shipment trên nhiều xe | P2 | migration tách như lúc chốt (A6): shipment mới, dòng kế hoạch, thùng, chuyến của xe đó; chuyến đổi `version` ⇒ bộ chứng từ đã in phải in lại |
+| Kế hoạch `CONFIRMED` đã có xe đi / đang xếp, shipment trên nhiều xe | P2 | giữ cách cũ "LP-3" (`shipments_span_vehicles = true`), chỉ tới khi xe cuối rời kho |
 
 ## I. Migration theo phần
 
@@ -235,7 +251,7 @@ Không thêm trạng thái. Không ghi mới `DELIVERY_FAILED`, `REFUNDED`, `PAR
 | Phần | Migration |
 |---|---|
 | P1 | A1 (role `DRIVER` + quyền, `driver_profile`, `driver_profile_change`) |
-| P2 | A2 (phân xe, chặn trùng `ASSIGNED` + `DISPATCHED`), A3, A5, nới `ck_dispatch_load_dispatched`, chuyển `VEHICLE_BOOKED` |
+| P2 | A2 (phân xe, chặn trùng `ASSIGNED` + `DISPATCHED`), A3, A5, nới `ck_dispatch_load_dispatched`, chuyển `VEHICLE_BOOKED`; A6 mỗi xe một shipment (`V20270329000500`) |
 | P3 | *(gộp vào P2 — 11/12/2026)* |
 | P4 | B, A2 phần `COMPLETED` |
 | P5 | C1–C5, C7 |

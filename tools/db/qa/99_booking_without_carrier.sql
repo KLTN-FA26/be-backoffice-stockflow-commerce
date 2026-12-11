@@ -72,8 +72,8 @@ SELECT pg_temp.expect_true('N1 no carrier table, no carrier column on a load, a 
 SELECT pg_temp.expect_true('N2 no permission of the carrier catalogue or of correcting a waybill number is left', NOT EXISTS (
     SELECT 1 FROM identity.permission
      WHERE code LIKE 'fulfillment-carriers:%' OR code LIKE 'fulfillment-waybill-corrections:%'));
-SELECT pg_temp.expect_true('N3 the bulk import (its permission) is the dispatcher''s and the manager''s still',
-    pg_temp.holders('fulfillment-waybill-imports:CREATE') = ARRAY['SYSTEM_ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF']);
+SELECT pg_temp.expect_true('N3 the bulk import of bookings went with the bookings (XR-2, V20270329000400): no permission of it is left',
+    NOT EXISTS (SELECT 1 FROM identity.permission WHERE code LIKE 'fulfillment-waybill-imports:%'));
 
 \echo '--- the waybill number is unique across the system'
 SELECT pg_temp.expect_ok('N4 a live load with a number', $q$

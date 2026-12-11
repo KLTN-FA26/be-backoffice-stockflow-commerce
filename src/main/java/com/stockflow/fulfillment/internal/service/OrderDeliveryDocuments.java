@@ -134,7 +134,7 @@ public class OrderDeliveryDocuments {
         }
     }
 
-    /** The vehicles that left with each shipment (a shipment may span vehicles, LP-3), by shipment. */
+    /** The vehicles that left with each shipment (one since BR-56; several for a legacy LP-3 shipment), by shipment. */
     private Map<UUID, List<DispatchLoadJpaEntity>> vehiclesOf(Set<UUID> shipmentIds) {
         if (shipmentIds.isEmpty()) {
             return Map.of();

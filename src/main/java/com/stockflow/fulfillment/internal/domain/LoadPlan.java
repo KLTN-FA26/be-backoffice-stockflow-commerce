@@ -84,6 +84,11 @@ public final class LoadPlan {
             return new Member(packageId, shipmentId, active, unplacedReason, addedAt, addedBy, releasedAt,
                     releaseReason, filler);
         }
+
+        Member withShipment(UUID shipment) {
+            return new Member(packageId, shipment, active, unplacedReason, addedAt, addedBy, releasedAt,
+                    releaseReason, fill);
+        }
     }
 
     /** Where a parcel sits: millimetres, {@code w/h/d} the placed sizes along {@code x/y/z}. */
@@ -936,6 +941,50 @@ public final class LoadPlan {
             }
         }
         return dropped;
+    }
+
+    /**
+     * <b>One shipment per vehicle</b> (kltn-docs 09 §4.2 step 5, BR-15, BR-56; owner decision XR-7, 11/12/2026): the
+     * parcels of {@code packageIds} - the ones a confirmed plan placed on one vehicle - now belong to
+     * {@code shipmentId}, the shipment the service just split off for that vehicle. Only parcels the plan still holds
+     * move; the plan keeps their places. The service moves the parcels' own rows after the plan is stored, and the
+     * database refuses a parcel that moves to another shipment than its plan's (tg_package_in_load_plan).
+     *
+     * @throws IllegalArgumentException when a parcel is not held by the plan
+     */
+    public void moveToShipment(Collection<UUID> packageIds, UUID shipmentId) {
+        requireStatus("have its shipments split per vehicle", LoadPlanStatus.CONFIRMED);
+        Objects.requireNonNull(shipmentId, "shipmentId");
+        for (UUID packageId : packageIds) {
+            Member m = members.get(packageId);
+            if (m == null || !m.active()) {
+                throw new IllegalArgumentException("Package %s is not held by load plan %s".formatted(packageId, code));
+            }
+            if (!shipmentId.equals(m.shipmentId())) {
+                members.put(packageId, m.withShipment(shipmentId));
+                changed = true;
+            }
+        }
+    }
+
+    /**
+     * The shipments whose held parcels the plan placed on more than one active vehicle, each with its parcels per
+     * vehicle seq (ascending). Empty for a plan confirmed under BR-56 (11/12/2026): its confirmation split every such
+     * shipment. A plan confirmed before keeps them (the "LP-3" model: a shipment handed over at its last vehicle).
+     */
+    public Map<UUID, java.util.SortedMap<Integer, List<UUID>>> shipmentsSpanningVehicles() {
+        Map<UUID, Integer> seqOf = new HashMap<>();
+        activeVehicles().forEach(v -> v.placements().forEach(p -> seqOf.put(p.packageId(), v.seq())));
+        Map<UUID, java.util.SortedMap<Integer, List<UUID>>> byShipment = new LinkedHashMap<>();
+        for (Member m : members.values()) {
+            Integer seq = seqOf.get(m.packageId());
+            if (m.active() && seq != null && m.shipmentId() != null) {
+                byShipment.computeIfAbsent(m.shipmentId(), k -> new java.util.TreeMap<>())
+                        .computeIfAbsent(seq, k -> new ArrayList<>()).add(m.packageId());
+            }
+        }
+        byShipment.values().removeIf(vehicles -> vehicles.size() < 2);
+        return byShipment;
     }
 
     /** Recomputes the weight figures of the vehicles after {@link #dropShipment}, once the cartons are known. */

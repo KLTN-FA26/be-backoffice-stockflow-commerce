@@ -722,8 +722,8 @@ class CartonCheckService implements CartonChecks {
                 continue;
             }
             if (planVehicles.partlyGone(row.getId())) {
-                // SCRUM-392 (LP-3): a vehicle of its load plan already left with some of its cartons - they are with
-                // the carrier. The order refuses its cancellation once goods left (goodsLeftAt, review of #162), so
+                // SCRUM-392 (legacy LP-3, plans confirmed before BR-56): a vehicle of its load plan already left with
+                // some of its cartons - they are with the carrier. The order refuses its cancellation once goods left (goodsLeftAt, review of #162), so
                 // this is only a net: left as it is for a person to resolve.
                 log.error("Order {} cancelled, but shipment {} already left in part on a load plan's vehicle: "
                         + "not cancelled - resolve it by hand", pick.getOrderNumber(), row.getCode());

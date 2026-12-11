@@ -1070,7 +1070,8 @@ class DispatchService implements Dispatching {
     /**
      * UNLOAD-DESIGN point 2: the vehicle goes back to PLANNED with the same layout - a new load of the same plan vehicle,
      * with the manifest the called-off load had, to be booked with another truck. The plan's row is locked by the caller;
-     * a shipment on the manifest is on no other plan's load (the plan's own vehicles may share it, LP-3).
+     * a shipment on the manifest is on no other live trip (BR-56), except, on a plan kept on the legacy LP-3 model,
+     * another vehicle of the same plan.
      */
     private DispatchLoadJpaEntity openReplacement(PlanVehicles.PlanOfLoad ctx, DispatchLoad cancelled,
                                                   List<UUID> onManifest, UUID by, Instant at) {
@@ -1151,11 +1152,14 @@ class DispatchService implements Dispatching {
     }
 
     /**
-     * One vehicle of a load plan handed over (09 §4.2 step 8, BR-15, BR-18, LP-3; decision XUAT4-TICK 04/12/2026): its
-     * document pack printed for what it carries now and every document ticked - nobody scans a parcel. A shipment is
-     * handed over at its LAST vehicle's confirmation - an order that does not allow partial shipments with all its
-     * shipments in the plan at once - one shipment at a time (the order told in this transaction, PACK-PARTIAL). Once
-     * every vehicle has left, the plan is DISPATCHED. One transaction, in this order:
+     * One vehicle of a load plan handed over (09 §4.2 step 8, BR-15, BR-18, BR-56; decision XUAT4-TICK 04/12/2026): its
+     * document pack printed for what it carries now and every document ticked - nobody scans a parcel. Each shipment on
+     * it is its own (the confirmation split the others per vehicle, BR-56) and is handed over with it, one shipment at a
+     * time (the order told in this transaction, PACK-PARTIAL; the order's shipments still on the plan's other vehicles
+     * count as leaving with it). A plan confirmed before BR-56 may still spread a shipment over several vehicles: such a
+     * shipment is handed over at its LAST vehicle's confirmation - an order that does not allow partial shipments with
+     * all its shipments in the plan at once ({@link #completingAtLastVehicle}). Once every vehicle has left, the plan is
+     * DISPATCHED. One transaction, in this order:
      * <ol>
      *   <li>status (assigned, or LOADING from before the change), the version the dispatcher saw, the plan confirmed;</li>
      *   <li>the vehicle's facts: nothing left to scan off, a vehicle and driver assigned (waybill, driver, plate on a
@@ -1242,7 +1246,7 @@ class DispatchService implements Dispatching {
         requireEveryOrderMayLeave(onManifest.stream().map(rows::get).filter(Objects::nonNull)
                 .map(ShipmentJpaEntity::getOrderId).collect(Collectors.toCollection(java.util.TreeSet::new)), now);
         requireRidersWithTheirBatch(onManifest, rows, vehiclesOfShipment);
-        // The parcels the plan placed on this vehicle: what it carries, and what package_count is (LP-3). Read after the
+        // The parcels the plan placed on this vehicle: what it carries, and what package_count is. Read after the
         // left-behind parcels were split off.
         Set<UUID> placedHere = ctx.placedHere();
         List<PackageJpaEntity> here = placedHere.isEmpty() ? List.of() : packages.findAllById(placedHere).stream()
@@ -1252,8 +1256,10 @@ class DispatchService implements Dispatching {
         load.handOver(new DispatchLoad.Handover(request.note()), parcelsByShipment, by, now);
 
         Map<UUID, List<ShipmentHandover.Line>> unitsInPlan = unitsInPlan(plan, rows);
-        // LP-3: which shipments have now left with every vehicle carrying them.
-        Map<UUID, DispatchLoadJpaEntity> live = planVehicles.liveLoads(plan);
+        // BR-56 (XR-7, 11/12/2026): a plan confirmed since has each shipment on one vehicle - it leaves with that vehicle.
+        // A plan confirmed before may spread one over several (the legacy "LP-3" model): it leaves with the last of them.
+        boolean legacy = vehiclesOfShipment.values().stream().anyMatch(vehicles -> vehicles.size() > 1);
+        Map<UUID, DispatchLoadJpaEntity> live = legacy ? planVehicles.liveLoads(plan) : Map.of();
         UUID thisVehicle = ctx.vehicle().id();
         java.util.function.Predicate<UUID> gone = v -> v.equals(thisVehicle)
                 || live.get(v) != null && live.get(v).getStatus().hasLeft();
@@ -1269,26 +1275,21 @@ class DispatchService implements Dispatching {
         for (UUID orderId : orderIds) {
             List<ShipmentJpaEntity> ofOrder = byOrder.getOrDefault(orderId, List.of());
             OrderSummary order = orders.findById(orderId).orElse(null);
-            List<ShipmentJpaEntity> completing = new ArrayList<>();
-            if (PartialShipments.mayShipInParts(order)) {
-                ofOrder.stream().filter(row -> vehiclesOfShipment.get(row.getId()).stream().allMatch(gone))
-                        .forEach(completing::add);
-            } else if (ofOrder.stream().allMatch(row -> vehiclesOfShipment.get(row.getId()).stream().allMatch(gone))) {
-                completing.addAll(ofOrder);
-            }
-            // Only what this confirmation completes: a group whose vehicles all left before was handed over then. An
-            // order that may not ship in parts is one group (review of #162): its shipments on vehicles that left
-            // before are handed over now with the ones on this vehicle.
-            if (PartialShipments.mayShipInParts(order)) {
-                completing.removeIf(row -> !vehiclesOfShipment.get(row.getId()).contains(thisVehicle));
-            } else if (completing.stream().noneMatch(row -> vehiclesOfShipment.get(row.getId()).contains(thisVehicle))) {
-                completing.clear();
-            }
+            List<ShipmentJpaEntity> completing = legacy
+                    ? completingAtLastVehicle(ofOrder, PartialShipments.mayShipInParts(order), vehiclesOfShipment, gone,
+                            thisVehicle)
+                    : onManifest.stream().map(rows::get).filter(row -> row.getOrderId().equals(orderId))
+                            .collect(Collectors.toCollection(ArrayList::new));
+            // BR-56: the order's shipments still waiting on the plan's other vehicles leave with the plan (the order's
+            // gate checked that the plan carries the rest, BR-18): an order that may not ship in parts is not "in
+            // parts" because its vehicles leave one by one.
+            List<ShipmentJpaEntity> restInPlan = legacy ? List.of() : ofOrder.stream()
+                    .filter(row -> !onManifest.contains(row.getId())).toList();
             if (ordersOnBoard.contains(orderId)) {
-                // Goods of the order leave on this vehicle (LP-3): the order lets them go now - on hold, cancelled,
-                // unpaid or (no partial shipments) units outside the plan are refused here, at every vehicle - and
-                // records that goods left: from now it is no longer cancelled nor its address changed (review of
-                // #162; LC-HUY / LC-SAUXEP, decision 04/12/2026: the first vehicle carrying the order handed over).
+                // Goods of the order leave on this vehicle: the order lets them go now - on hold, cancelled, unpaid or
+                // (no partial shipments) units outside the plan are refused here, at every vehicle - and records that
+                // goods left: from now it is no longer cancelled nor its address changed (review of #162; LC-HUY /
+                // LC-SAUXEP, decision 04/12/2026: the first vehicle carrying the order handed over).
                 recordGoodsLeft(orderId, unitsInPlan.getOrDefault(orderId, List.of()), now, onManifest.stream()
                         .map(rows::get).filter(row -> row.getOrderId().equals(orderId)).findFirst().orElseThrow());
                 // 17 BR-27 / E23: the customer hears of each vehicle with goods of the order, in the portal's inbox.
@@ -1303,18 +1304,22 @@ class DispatchService implements Dispatching {
                 continue;
             }
             completing.sort(Comparator.comparing(ShipmentJpaEntity::getReadyAt).thenComparing(ShipmentJpaEntity::getId));
-            List<PackageJpaEntity> sealed = packages.findByShipmentIdIn(completing.stream().map(ShipmentJpaEntity::getId)
-                    .toList()).stream().filter(p -> p.getStatus().ships()).toList();
+            List<UUID> read = new ArrayList<>(completing.stream().map(ShipmentJpaEntity::getId).toList());
+            restInPlan.forEach(row -> read.add(row.getId()));
+            List<PackageJpaEntity> sealed = packages.findByShipmentIdIn(read).stream()
+                    .filter(p -> p.getStatus().ships()).toList();
             Map<UUID, List<ShipmentHandover.Line>> linesByShipment = linesOf(sealed);
             Map<UUID, Long> parcelCount = sealed.stream().collect(Collectors.groupingBy(PackageJpaEntity::getShipmentId,
                     Collectors.counting()));
+            List<ShipmentHandover.Line> stillComing = new ArrayList<>();
+            restInPlan.forEach(row -> stillComing.addAll(linesByShipment.getOrDefault(row.getId(), List.of())));
             for (int i = 0; i < completing.size(); i++) {
                 ShipmentJpaEntity row = completing.get(i);
-                List<ShipmentHandover.Line> leavingWith = new ArrayList<>();
+                List<ShipmentHandover.Line> leavingWith = new ArrayList<>(stillComing);
                 completing.subList(i + 1, completing.size()).forEach(later -> leavingWith.addAll(
                         linesByShipment.getOrDefault(later.getId(), List.of())));
-                // The vehicle it left on last: this one, or the last of its vehicles to leave before.
-                DispatchLoadJpaEntity lastLoad = onManifest.contains(row.getId()) ? header
+                // The vehicle it left on last: this one, or (legacy) the last of its vehicles to leave before.
+                DispatchLoadJpaEntity lastLoad = !legacy || onManifest.contains(row.getId()) ? header
                         : vehiclesOfShipment.get(row.getId()).stream().map(live::get).filter(Objects::nonNull)
                         .max(Comparator.comparing(DispatchLoadJpaEntity::getDispatchedAt,
                                 Comparator.nullsLast(Comparator.naturalOrder()))).orElse(header);
@@ -1335,6 +1340,29 @@ class DispatchService implements Dispatching {
                         .mapToInt(Set::size).sum(), handedOver, request.confirmedDocuments().size(),
                 planDone ? "; plan dispatched" : "");
         return detail(header, load);
+    }
+
+    /**
+     * Legacy "LP-3" (plans confirmed before BR-56, 11/12/2026, with a shipment spread over several vehicles): of the
+     * order's shipments waiting in the plan, those this vehicle's confirmation completes - every vehicle carrying them
+     * has now left, and this one carries them. An order that may not ship in parts is one group (review of #162): its
+     * shipments on vehicles that left before are handed over now with the ones on this vehicle. Kept for those plans
+     * only, until their last vehicle leaves; a plan confirmed since hands each shipment over with its one vehicle.
+     */
+    private static List<ShipmentJpaEntity> completingAtLastVehicle(List<ShipmentJpaEntity> ofOrder, boolean inParts,
+                                                                   Map<UUID, Set<UUID>> vehiclesOfShipment,
+                                                                   java.util.function.Predicate<UUID> gone,
+                                                                   UUID thisVehicle) {
+        List<ShipmentJpaEntity> completing = new ArrayList<>();
+        if (inParts) {
+            ofOrder.stream().filter(row -> vehiclesOfShipment.get(row.getId()).stream().allMatch(gone))
+                    .filter(row -> vehiclesOfShipment.get(row.getId()).contains(thisVehicle))
+                    .forEach(completing::add);
+        } else if (ofOrder.stream().allMatch(row -> vehiclesOfShipment.get(row.getId()).stream().allMatch(gone))
+                && ofOrder.stream().anyMatch(row -> vehiclesOfShipment.get(row.getId()).contains(thisVehicle))) {
+            completing.addAll(ofOrder);
+        }
+        return completing;
     }
 
     /**

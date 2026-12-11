@@ -29,10 +29,11 @@ import java.util.stream.Collectors;
 
 /**
  * How the goods of a customer's own order travel, vehicle by vehicle (3-6; kltn-docs 17 BR-27, §5.2 "theo dõi giao
- * hàng"; 09 §4.5 step 3, BR-05, BR-51): for each vehicle that left with goods of the order - one carrying only part of a
- * shipment too (LP-3: a shipment's parcels may span vehicles), as soon as it leaves, and still once it is back - the
- * trip code, the plate and the driver's name (never a carrier's: none is kept, decision NC-7), the journey's milestones
- * with their times, and each of the order's shipments on it with its outcome and when (delivered, not delivered, back).
+ * hàng"; 09 §4.5 step 3, BR-05, BR-51): for each vehicle that left with goods of the order - each shipment on one
+ * vehicle since BR-56 (11/12/2026), or, on a plan confirmed before, part of a shipment spread over several (the legacy
+ * "LP-3" model) -, as soon as it leaves, and still once it is back - the trip code, the plate and the driver's name
+ * (never a carrier's: none is kept, decision NC-7), the journey's milestones with their times, and each of the order's
+ * shipments on it with its outcome and when (delivered, not delivered, back).
  * The milestones the customer sees are "Xe đã rời kho" (DEPARTED) and "Đã tới nơi" (ARRIVED) of the order's own
  * shipments - never another order's stop, never "Về kho" (RETURNED, the warehouse's business); a trip of before shows
  * the PICKED_UP / IN_TRANSIT typed then, at the carrier's time, and its waybill number. A vehicle with no milestone
@@ -107,9 +108,9 @@ public class OrderShippingTracking {
         if (ofOrder.isEmpty()) {
             return List.of();
         }
-        // The vehicles carrying the order's shipments (a shipment may span several, LP-3): each trip's manifest - since
-        // the handover stopped scanning parcels (04/12/2026) it is the only record of a shipment on every vehicle but
-        // its last - plus the parcels scanned onto a load before that, and the one each shipment that left records (a
+        // The vehicles carrying the order's shipments (one each since BR-56; several for a legacy LP-3 shipment): each
+        // trip's manifest - since the handover stopped scanning parcels (04/12/2026) it is the only record of a legacy
+        // shipment on every vehicle but its last - plus the parcels scanned onto a load before that, and the one each shipment that left records (a
         // shipment of the parcel era has no parcel rows on a load).
         Map<UUID, Set<UUID>> shipmentsByLoad = new LinkedHashMap<>();
         members.findByShipmentIdInAndActiveTrue(ofOrder.keySet()).forEach(m -> shipmentsByLoad
