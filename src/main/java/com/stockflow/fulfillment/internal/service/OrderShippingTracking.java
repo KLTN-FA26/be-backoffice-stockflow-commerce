@@ -48,9 +48,14 @@ public class OrderShippingTracking {
     /** One of the order's shipments on the vehicle and where it stands. */
     public record ShipmentProgress(String shipmentCode, String status, Instant outcomeAt) { }
 
-    /** One vehicle with goods of the order. */
+    /**
+     * One vehicle with goods of the order: the trip code (09 BR-24), the plate and the driver's name as copied onto the
+     * trip (XR-2; BR-05: what the customer sees, never the driver's phone); a trip of before has its waybill number and
+     * no driver.
+     */
     public record Vehicle(String loadCode, String waybillNo, String vehiclePlate,
-                          Instant handedOverAt, List<Milestone> milestones, List<ShipmentProgress> shipments) { }
+                          Instant handedOverAt, List<Milestone> milestones, List<ShipmentProgress> shipments,
+                          String driverName) { }
 
     private final CustomerService customers;
     private final OrderService orders;
@@ -96,7 +101,8 @@ public class OrderShippingTracking {
         ofOrder.values().stream().filter(s -> s.getLoadId() != null).forEach(s -> shipmentsByLoad
                 .computeIfAbsent(s.getLoadId(), k -> new java.util.LinkedHashSet<>()).add(s.getId()));
         List<DispatchLoadJpaEntity> left = loads.findByIdIn(shipmentsByLoad.keySet()).stream()
-                .filter(l -> l.getStatus() == LoadStatus.DISPATCHED && l.getDispatchedAt() != null)
+                .filter(l -> (l.getStatus() == LoadStatus.DISPATCHED || l.getStatus() == LoadStatus.COMPLETED)
+                        && l.getDispatchedAt() != null)
                 .sorted(Comparator.comparing(DispatchLoadJpaEntity::getDispatchedAt)
                         .thenComparing(DispatchLoadJpaEntity::getId)).toList();
         if (left.isEmpty()) {
@@ -106,7 +112,8 @@ public class OrderShippingTracking {
                 milestones.findByLoadIdOrderByCarrierReportedAtAsc(load.getId()).stream()
                         .map(m -> new Milestone(m.getMilestone(), m.getCarrierReportedAt())).toList(),
                 shipmentsByLoad.get(load.getId()).stream().map(ofOrder::get).filter(Objects::nonNull)
-                        .map(s -> new ShipmentProgress(s.getCode(), s.getStatus().name(), s.getOutcomeAt())).toList()))
+                        .map(s -> new ShipmentProgress(s.getCode(), s.getStatus().name(), s.getOutcomeAt())).toList(),
+                load.getDriverUserId() == null ? null : load.getDriverName()))
                 .toList();
     }
 }

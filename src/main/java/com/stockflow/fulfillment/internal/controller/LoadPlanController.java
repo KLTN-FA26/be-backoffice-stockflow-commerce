@@ -174,7 +174,7 @@ class LoadPlanController {
     @GetMapping(value = "/load-plans/{loadPlanId}/vehicles/{seq}/loading-sheet.pdf",
             produces = MediaType.APPLICATION_PDF_VALUE)
     @Operation(summary = "One vehicle's loading sheet as a PDF (09 §4.2 step 5): plan, dispatch load, vehicle type, "
-            + "warehouse, carrier and waybill when booked, plate and driver; packages, volume and weight fill; the "
+            + "warehouse, trip code, the assigned plate and driver (a waybill of before); packages, volume and weight fill; the "
             + "placements drawn to scale from above and from the left side; the packages in loading order with LPN, "
             + "order, SKU, size, weight, position and orientation. Any plan status (an unconfirmed or cancelled plan "
             + "says so on the sheet); 404 LOAD_PLAN_NOT_FOUND, LOAD_PLAN_VEHICLE_NOT_FOUND; 403 for another warehouse's "
@@ -295,7 +295,8 @@ class LoadPlanController {
 
     @PostMapping("/load-plans/{loadPlanId}/confirmation")
     @Operation(summary = "Confirm: lock the packages and layout; unplaced ones go back to the dispatch area; one "
-            + "PLANNED dispatch load per vehicle. 409 LOAD_PLAN_UNPLACED_NOT_ACKNOWLEDGED (BR-13), "
+            + "PLANNED dispatch load (trip) per vehicle, each with its trip code <company>-<warehouse>-<YYMMDD>-<seq>-<check "
+            + "digit> (09 BR-24). 409 LOAD_PLAN_UNPLACED_NOT_ACKNOWLEDGED (BR-13), "
             + "ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED (LP-4), LOAD_PLAN_EMPTY, SHIPMENT_STATE_CONFLICT")
     @RequiresPermission(resource = FulfillmentResources.LOAD_PLANS, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "load-plan", resourceId = "#loadPlanId")
@@ -305,7 +306,7 @@ class LoadPlanController {
     }
 
     @PostMapping("/load-plans/{loadPlanId}/reopening")
-    @Operation(summary = "Back to PLANNED while no vehicle loads (BR-14); its dispatch loads, booked ones included, are "
+    @Operation(summary = "Back to PLANNED while no vehicle loads (BR-14); its dispatch loads, assigned ones included, are "
             + "cancelled with the reason (LP-11). 409 LOAD_PLAN_LOADING_STARTED")
     @RequiresPermission(resource = FulfillmentResources.LOAD_PLANS, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "load-plan", resourceId = "#loadPlanId")

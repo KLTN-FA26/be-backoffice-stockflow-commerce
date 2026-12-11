@@ -961,11 +961,12 @@ stockflow:
       quote-estimate-budget: PT2S        # work budget per vehicle type (SE2)
       quote-estimate-wall-limit: PT3S    # real cap per vehicle type
       quote-estimate-max-vehicle-types: 4
-    # The waybill number the system makes when a vehicle is booked (owner decisions NC-2, NC-2c, 04/12/2026):
-    # <company>-<warehouse prefix>-<YYMMDD>-<sequence>-<check digit>, e.g. SFC-HAN-261204-007-7. The company is this short
-    # code (1-10 letters or digits, no UI): STOCKFLOW_WAYBILL_COMPANY_CODE. Read by Waybills.
-    waybill:
-      company-code: ${STOCKFLOW_WAYBILL_COMPANY_CODE:SFC}
+    # The trip code the system makes when a load plan is confirmed (kltn-docs 09 BR-24, XR-2; layout of NC-2, NC-2c):
+    # <company>-<warehouse prefix>-<YYMMDD>-<sequence>-<check digit>, e.g. SFC-HAN-261211-001-4. The company is this short
+    # code (1-10 letters or digits, no UI): STOCKFLOW_TRIP_CODE_COMPANY_CODE, or the STOCKFLOW_WAYBILL_COMPANY_CODE it
+    # replaces. Read by TripCodes.
+    trip-code:
+      company-code: ${STOCKFLOW_TRIP_CODE_COMPANY_CODE:${STOCKFLOW_WAYBILL_COMPANY_CODE:SFC}}
 
   security:
     # Turns on the resource-server filter chain AND RequiresPermissionAspect. Both are behind the

@@ -138,8 +138,10 @@ public class WarehouseFloorService {
                 receipt -> false));
         var loads = read("loadsToLoad", failed, can(user, SHIPMENTS, DISPATCH), () -> {
             PageResponse<FulfillmentFloorQueries.LoadCard> page = fulfillment.loadsToLoad(warehouseId, rows);
-            // A truck at the dock is a call to act; one only planned or booked is not yet.
-            boolean loading = page.items().stream().anyMatch(load -> "LOADING".equals(load.status()));
+            // A trip with its vehicle and driver (XR-2), or a truck at the dock of before, is a call to act - print its
+            // documents and hand it over; one only planned is not yet.
+            boolean loading = page.items().stream().anyMatch(load -> "LOADING".equals(load.status())
+                    || "ASSIGNED".equals(load.status()));
             return section(page, loading ? Severity.WARN : Severity.INFO, load -> false);
         });
         var incoming = read("incomingProduction", failed, user.can(PRODUCTION_ORDERS, Action.READ), () -> section(

@@ -344,8 +344,27 @@ class LoadingSheetDocumentTest {
         LoadingSheetDocument.Facts unbooked = new LoadingSheetDocument.Facts(f.planCode(), null, null, 1, null, null,
                 null, null, null, f.layout(), f.cartons(), Map.of(), f.printedAt());
         String text = DocumentSamples.text(DOCUMENT.render(unbooked));
-        assertThat(text).contains("Mã chuyến Chưa có chuyến", "Mã vận đơn —", "Biển số —", "Tài xế —", "Kho xuất —",
+        assertThat(text).contains("Mã chuyến Chưa có chuyến", "Biển số —", "Tài xế —", "Kho xuất —",
                 "Xe 1/1 · TRUCK", "Số: LP-20261205-0002 #1");
+        assertThat(text).as("no waybill number: no blank row for it (XR-2)").doesNotContain("Mã vận đơn");
+    }
+
+    @Test
+    @DisplayName("XR-2, BR-24: a trip assigned prints its trip code under 'Mã chuyến' and no 'Mã vận đơn' row; a trip of "
+            + "before keeps its waybill number")
+    void tripCodeNotWaybill() throws Exception {
+        LoadingSheetDocument.Facts f = LoadingSheetScenarios.oneSku().facts();
+        LoadingSheetDocument.Facts assigned = new LoadingSheetDocument.Facts(f.planCode(), "SFC-HCM-261211-001-4",
+                f.vehicleType(), 1, f.warehouse(), null, "51C-123.45", "Tài", "0912000001", f.layout(), f.cartons(),
+                f.orders(), f.printedAt());
+        String text = DocumentSamples.text(DOCUMENT.render(assigned));
+        assertThat(text).contains("Mã chuyến SFC-HCM-261211-001-4", "Biển số 51C-123.45").doesNotContain("Mã vận đơn");
+        assertThat(text(DOCUMENT.draw(assigned), "facts.load")).isEqualTo("SFC-HCM-261211-001-4");
+
+        LoadingSheetDocument.Facts ofBefore = new LoadingSheetDocument.Facts(f.planCode(), "LD-20261204-0001",
+                f.vehicleType(), 1, f.warehouse(), "WB-1", "51C-123.45", "Tài", null, f.layout(), f.cartons(),
+                f.orders(), f.printedAt());
+        assertThat(text(DOCUMENT.draw(ofBefore), "facts.waybill")).isEqualTo("WB-1");
     }
 
     @Test

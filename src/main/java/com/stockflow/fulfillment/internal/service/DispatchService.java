@@ -33,7 +33,6 @@ import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
-import com.stockflow.fulfillment.internal.repository.LoadNumbers;
 import com.stockflow.fulfillment.internal.repository.PackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.ParcelContents;
 import com.stockflow.fulfillment.internal.repository.PickJpaRepository;
@@ -54,8 +53,6 @@ import org.springframework.transaction.support.TransactionOperations;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -86,13 +83,12 @@ import java.util.stream.Stream;
 class DispatchService implements Dispatching {
 
     private static final Logger log = LoggerFactory.getLogger(DispatchService.class);
-    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     private final DispatchLoadJpaRepository loads;
     private final DispatchLoadShipmentJpaRepository members;
     private final DispatchLoadPackageJpaRepository loaded;
     private final DispatchLoadStore store;
-    private final LoadNumbers numbers;
+    private final TripCodes tripCodes;
     private final ShipmentJpaRepository shipments;
     private final com.stockflow.fulfillment.internal.repository.ShipmentLocks locks;
     private final PackageJpaRepository packages;
@@ -106,7 +102,6 @@ class DispatchService implements Dispatching {
     private final IdentityService identities;
     private final PlanVehicles planVehicles;
     private final LeftBehindParcels leftBehind;
-    private final Waybills waybills;
     private final com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository milestones;
     private final VehicleRelayout relayouts;
     private final TransactionOperations tx;
@@ -114,21 +109,20 @@ class DispatchService implements Dispatching {
 
     @SuppressWarnings("java:S107")
     DispatchService(DispatchLoadJpaRepository loads, DispatchLoadShipmentJpaRepository members,
-                    DispatchLoadPackageJpaRepository loaded, DispatchLoadStore store, LoadNumbers numbers,
+                    DispatchLoadPackageJpaRepository loaded, DispatchLoadStore store, TripCodes tripCodes,
                     ShipmentJpaRepository shipments, com.stockflow.fulfillment.internal.repository.ShipmentLocks locks,
                     PackageJpaRepository packages,
                     ParcelContents contents, PickJpaRepository picks, VehicleTypeJpaRepository vehicleTypes,
                     ShipmentTimeline timeline, ShipmentContext context, OrderService orders,
                     WarehouseService warehouses,
                     IdentityService identities, PlanVehicles planVehicles, LeftBehindParcels leftBehind,
-                    Waybills waybills,
                     com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository milestones,
                     VehicleRelayout relayouts, TransactionOperations tx, Clock clock) {
         this.loads = loads;
         this.members = members;
         this.loaded = loaded;
         this.store = store;
-        this.numbers = numbers;
+        this.tripCodes = tripCodes;
         this.shipments = shipments;
         this.locks = locks;
         this.packages = packages;
@@ -142,7 +136,6 @@ class DispatchService implements Dispatching {
         this.identities = identities;
         this.planVehicles = planVehicles;
         this.leftBehind = leftBehind;
-        this.waybills = waybills;
         this.milestones = milestones;
         this.relayouts = relayouts;
         this.tx = tx;
@@ -166,10 +159,11 @@ class DispatchService implements Dispatching {
             filters.add(Specs.eq("status", loadStatus(status)));
         }
         if (search != null && !search.isBlank()) {
-            // A waybill number typed or scanned in the system's layout with a wrong check digit is refused (NC-2c).
-            Waybills.requireCheckDigit(search);
+            // A trip code typed or scanned in the system's layout with a wrong check digit is refused (BR-24, NC-2c).
+            TripCodes.requireCheckDigit(search);
             Specification<DispatchLoadJpaEntity> byCode = Specs.contains("code", search.trim());
             filters.add(byCode.or(Specs.contains("vehiclePlate", search.trim()))
+                    .or(Specs.contains("driverName", search.trim()))
                     .or(Specs.contains("waybillNo", search.trim())).or(inPlanCode(search.trim()))
                     .or(onManifestShipment(search.trim(), false)).or(onManifestShipment(search.trim(), true)));
         }
@@ -185,6 +179,8 @@ class DispatchService implements Dispatching {
                         c -> (int) c.getParcels()));
         Map<UUID, List<Dispatching.LoadOrder>> ordersOf = ordersOnLoads(found.getContent().stream()
                 .map(DispatchLoadJpaEntity::getId).collect(Collectors.toSet()));
+        Map<UUID, String> assigners = loadAssignments == null ? Map.of()
+                : loadAssignments.assignerNames(found.getContent());
         return Pages.toResponse(found, row -> {
             PlanVehicles.VehicleRef vehicle = row.getLoadPlanVehicleId() == null ? null
                     : vehicleOf.get(row.getLoadPlanVehicleId());
@@ -195,7 +191,7 @@ class DispatchService implements Dispatching {
                     vehicle == null ? null : vehicle.loadPlanId(), vehicle == null ? null : vehicle.loadPlanCode(),
                     vehicle == null ? null : vehicle.seq(), row.getWaybillNo(),
                     warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
-                    ordersOf.getOrDefault(row.getId(), List.of()));
+                    ordersOf.getOrDefault(row.getId(), List.of()), assignmentOf(row, assigners));
         });
     }
 
@@ -228,14 +224,14 @@ class DispatchService implements Dispatching {
 
     /**
      * The warnings of the handover that hold for a vehicle not handed over yet (kltn-docs 09 section 4.2 step 7, owner
-     * decision WF4-A7-WARN; since 04/12/2026 on every read of a booked vehicle - there is no "start loading" to warn at):
+     * decision WF4-A7-WARN; since 04/12/2026 on every read of an assigned vehicle - there is no "start loading" to warn at):
      * the same check against the orders on board, made now and never stored - money collected or a window opened since
      * makes the warning go. Only a vehicle of a load plan is checked. A vehicle that was LOADING before the change is
      * read the same way.
      */
     private List<Dispatching.HandoverWarning> currentHandoverWarnings(DispatchLoadJpaEntity header, DispatchLoad load) {
-        if ((load.status() != LoadStatus.VEHICLE_BOOKED && load.status() != LoadStatus.LOADING)
-                || header.getLoadPlanVehicleId() == null) {
+        if ((load.status() != LoadStatus.ASSIGNED && load.status() != LoadStatus.VEHICLE_BOOKED
+                && load.status() != LoadStatus.LOADING) || header.getLoadPlanVehicleId() == null) {
             return List.of();
         }
         List<UUID> onBoard = load.activeShipments();
@@ -508,109 +504,127 @@ class DispatchService implements Dispatching {
         return new Locked(header, store.load(header), plan);
     }
 
-    @Override
-    public LoadDetail book(UUID loadId, Booking booking, CurrentUser actor) {
-        Booked booked = bookLoad(loadId, booking, actor);
-        return detail(booked.header(), booked.load());
-    }
+    // ------------------------------------------------------------------ the vehicle and driver (XR-2)
 
     @Override
-    public BookedLoad bookInBatch(UUID loadId, Booking booking, CurrentUser actor) {
-        Booked booked = bookLoad(loadId, booking, actor);
-        return new BookedLoad(booked.load().waybillNo(), booked.changed());
+    @Transactional(readOnly = true)
+    public AssignmentOptions assignmentOptions(UUID loadId) {
+        DispatchLoadJpaEntity header = loads.findById(loadId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.LOAD_NOT_FOUND));
+        WarehouseScope.requireWarehouse(header.getWarehouseId());
+        PlanVehicles.PlanOfLoad ctx = header.getLoadPlanVehicleId() == null ? null : planVehicles.read(header);
+        VehicleView type = vehicleOf(ctx);
+        LoadAssignments assignments = loadAssignments();
+        return new AssignmentOptions(type,
+                assignments.vehicles(header, type == null ? null : type.typeId()).stream()
+                        .map(v -> new VehicleOption(v.vehicleId(), v.plate(), v.status(), v.busyLoadId(),
+                                v.busyLoadCode())).toList(),
+                assignments.drivers(header).stream()
+                        .map(d -> new DriverOption(d.userId(), d.name(), d.phone(), d.licenseClass(), d.busyLoadId(),
+                                d.busyLoadCode())).toList());
     }
 
-    /** What {@link #bookLoad} leaves: the load as saved, and whether the booking changed it. */
-    private record Booked(DispatchLoadJpaEntity header, DispatchLoad load, boolean changed) { }
-
-    private Booked bookLoad(UUID loadId, Booking booking, CurrentUser actor) {
+    /**
+     * 09 §4.2 step 6 (BR-42, BR-49): under the plan's and the trip's locks, the version the dispatcher saw, the plan
+     * confirmed, the crew eligible and free, then the trip assigned and its history written. A vehicle or a driver taken
+     * by another trip between the check and the write meets {@code uk_dispatch_load_*_on_trip}: the same 409.
+     */
+    @Override
+    public LoadDetail assign(UUID loadId, AssignmentRequest request, CurrentUser actor) {
         Locked locked = lockForChange(loadId);
         DispatchLoad load = locked.load();
-        if (locked.plan() != null && (load.status() == LoadStatus.PLANNED
-                || load.status() == LoadStatus.VEHICLE_BOOKED)) {
-            PlanVehicles.requireConfirmed(locked.plan());
-        }
         DispatchLoadJpaEntity header = locked.header();
-        UUID warehouseId = header.getWarehouseId();
-        Instant now = clock.instant();
-        load.requireBookable();
-        requireBookingDetails(booking);
-        // VC-11: the price agreed, recorded on the load; a re-book replaces it.
-        DispatchLoad.BookedPrice price = new DispatchLoad.BookedPrice(agreedPrice(booking.agreedPrice()), now);
-        // The waybill number is the system's, made here, once, under the load's lock (the counter row is the last lock).
-        boolean changed = load.book(booking.vehiclePlate(), booking.driverName(), booking.driverPhone(),
-                booking.note(), actor.userId(), now, price, () -> newWaybill(warehouseId, now));
-        if (changed) {
-            DispatchLoadJpaEntity current = header;
-            header = waybills.saving(() -> store.save(load, current));
-            log.info("Load {} booked (plate {}, waybill {})", load.code(), load.snapshot().vehiclePlate(),
-                    load.waybillNo());
+        requireVersion(load, header, request.version());
+        if (locked.plan() == null || locked.plan().vehicle() == null) {
+            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is no vehicle of a load plan: "
+                    + "nothing is assigned to it").formatted(load.code()));
         }
-        return new Booked(header, load, changed);
+        if (load.status() != LoadStatus.PLANNED && load.status() != LoadStatus.ASSIGNED) {
+            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is %s: a vehicle and a driver are "
+                    + "assigned to a planned or assigned trip").formatted(load.code(), load.status()));
+        }
+        PlanVehicles.requireConfirmed(locked.plan());
+        DispatchLoad.Crew crew = loadAssignments().requireEligible(header, locked.plan().vehicle().spec().typeId(),
+                request.vehicleId(), request.driverUserId());
+        if (load.assign(crew, request.note(), actor.userId(), clock.instant())) {
+            header = onTrip(() -> store.save(load, locked.header()));
+            log.info("Load {} assigned vehicle {} and driver {}", load.code(), crew.vehiclePlate(),
+                    crew.driverUserId());
+        }
+        return detail(header, load);
     }
 
-    /** The next waybill number of the load's warehouse (its prefix is the number's warehouse code). */
-    private String newWaybill(UUID warehouseId, Instant at) {
-        String prefix = warehouses.findWarehouse(warehouseId).map(w -> w.prefix())
-                .orElseThrow(() -> new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND));
-        return waybills.issue(warehouseId, prefix, at);
+    @Override
+    public LoadDetail unassign(UUID loadId, UnassignmentRequest request, CurrentUser actor) {
+        Locked locked = lockForChange(loadId);
+        DispatchLoad load = locked.load();
+        DispatchLoadJpaEntity header = locked.header();
+        requireVersion(load, header, request.version());
+        if (load.unassign(request.reason(), actor.userId(), clock.instant())) {
+            header = store.save(load, header);
+            log.info("Load {}: vehicle and driver unassigned ({})", load.code(), LogSafe.text(request.reason()));
+        }
+        return detail(header, load);
     }
 
-    /** NC-1: the plate, the driver's name and phone are required with the booking. */
-    private static void requireBookingDetails(Booking booking) {
-        List<FieldError> missing = new ArrayList<>();
-        if (booking.vehiclePlate() == null || booking.vehiclePlate().isBlank()) {
-            missing.add(FieldError.of("vehiclePlate", "required"));
-        }
-        if (booking.driverName() == null || booking.driverName().isBlank()) {
-            missing.add(FieldError.of("driverName", "required"));
-        }
-        if (booking.driverPhone() == null || booking.driverPhone().isBlank()) {
-            missing.add(FieldError.of("driverPhone", "required"));
-        }
-        if (!missing.isEmpty()) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "A booking needs the vehicle's plate and the driver's name and phone", missing);
+    @Override
+    @Transactional(readOnly = true)
+    public List<AssignmentEntry> assignments(UUID loadId) {
+        DispatchLoadJpaEntity header = loads.findById(loadId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.LOAD_NOT_FOUND));
+        WarehouseScope.requireWarehouse(header.getWarehouseId());
+        return loadAssignments().history(loadId).stream().map(e -> new AssignmentEntry(e.id(), e.action(),
+                e.vehicleId(), e.vehiclePlate(), e.driverUserId(), e.driverName(), e.driverPhone(), e.note(),
+                e.reason(), e.actedBy(), e.actedByName(), e.actedAt())).toList();
+    }
+
+    /** The trip as the dispatcher saw it, or {@code OPTIMISTIC_LOCK}. */
+    private static void requireVersion(DispatchLoad load, DispatchLoadJpaEntity header, Long version) {
+        if (version == null || version != header.getVersion()) {
+            throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "Load %s changed since version %s (now %d): "
+                    .formatted(load.code(), version, header.getVersion()) + "look at the trip again");
         }
     }
 
     /**
-     * O-8: the price agreed for the vehicle, whole VND excluding VAT - required (VC-11: a booking records
-     * what it costs), 4 decimals as the column.
+     * Saves through {@code save}; a vehicle or a driver taken by another trip meanwhile meets
+     * {@code uk_dispatch_load_*_on_trip}: the 409 the check gives, not an integrity error.
      */
-    private static BigDecimal agreedPrice(BigDecimal agreed) {
-        if (agreed == null || agreed.signum() < 0 || agreed.stripTrailingZeros().scale() > 0) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A booking needs the price agreed for "
-                    + "the vehicle, whole VND excluding VAT", List.of(FieldError.localized("agreedPrice",
-                    "required: the price agreed for the vehicle, whole VND excluding VAT", null,
-                    "refusal.freight.agreedPriceRequired"))).localized("refusal.freight.agreedPriceRequired");
+    private static DispatchLoadJpaEntity onTrip(java.util.function.Supplier<DispatchLoadJpaEntity> save) {
+        try {
+            return save.get();
+        } catch (org.springframework.dao.DataIntegrityViolationException raced) {
+            String message = raced.getMostSpecificCause().getMessage();
+            if (message != null && message.contains("\"uk_dispatch_load_vehicle_on_trip\"")) {
+                throw new BusinessException(ErrorCode.LOAD_VEHICLE_BUSY, "Another trip took the vehicle meanwhile");
+            }
+            if (message != null && message.contains("\"uk_dispatch_load_driver_on_trip\"")) {
+                throw new BusinessException(ErrorCode.LOAD_DRIVER_BUSY, "Another trip took the driver meanwhile");
+            }
+            throw raced;
         }
-        return agreed.setScale(4, java.math.RoundingMode.UNNECESSARY);
     }
 
-    @Override
-    public LoadDetail cancelBooking(UUID loadId, String reason, CurrentUser actor) {
-        Locked locked = lockForChange(loadId);
-        DispatchLoad load = locked.load();
-        DispatchLoadJpaEntity header = locked.header();
-        Instant now = clock.instant();
-        if (load.cancelBooking(reason, actor.userId(), now)) {
-            header = store.save(load, header);
-            log.info("Load {}: booking cancelled ({})", load.code(), reason.trim());
-        }
-        return detail(header, load);
+    private LoadAssignments loadAssignments;
+
+    /** Setter-injected, as {@link #handoverDocuments}: the constructor is the one the unit tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void loadAssignments(LoadAssignments loadAssignments) {
+        this.loadAssignments = loadAssignments;
     }
 
-    @Override
-    public LoadDetail recordDriver(UUID loadId, DriverEntry entry, CurrentUser actor) {
-        Locked locked = lockForChange(loadId);
-        DispatchLoad load = locked.load();
-        DispatchLoadJpaEntity header = locked.header();
-        if (load.recordDriver(entry.driverName(), entry.driverPhone())) {
-            header = store.save(load, header);
-            log.info("Load {}: driver recorded by hand", load.code());
+    private LoadAssignments loadAssignments() {
+        return Objects.requireNonNull(loadAssignments, "the trip assignments are not wired");
+    }
+
+    /** The trip's assignment as the screens show it; null when it has none. */
+    private static AssignmentView assignmentOf(DispatchLoadJpaEntity row, Map<UUID, String> names) {
+        if (row.getVehicleId() == null) {
+            return null;
         }
-        return detail(header, load);
+        return new AssignmentView(row.getVehicleId(), row.getVehiclePlate(), row.getDriverUserId(), row.getDriverName(),
+                row.getDriverPhone(), row.getAssignedAt(), row.getAssignedBy(), names.get(row.getAssignedBy()),
+                row.getAssignmentNote());
     }
 
     @Override
@@ -886,19 +900,16 @@ class DispatchService implements Dispatching {
     }
 
     /**
-     * Step 1 of "Gỡ lô khỏi xe": the load exists and is the caller's warehouse's, is booked and is the vehicle of a
+     * Step 1 of "Gỡ lô khỏi xe": the load exists and is the caller's warehouse's, is assigned and is the vehicle of a
      * confirmed plan; each shipment is on its manifest, none shares a parcel with another vehicle, and not every shipment
-     * of the vehicle is taken off (that is "Huỷ đặt xe" or "Bỏ xe khỏi kế hoạch").
+     * of the vehicle is taken off (that is "Bỏ phân xe" or "Bỏ xe khỏi kế hoạch").
      */
     private Removal removalFromBookedVehicle(UUID loadId, Set<UUID> removed) {
         DispatchLoadJpaEntity header = loads.findById(loadId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.LOAD_NOT_FOUND));
         WarehouseScope.requireWarehouse(header.getWarehouseId());
         DispatchLoad load = store.load(header);
-        if (load.status() != LoadStatus.VEHICLE_BOOKED || header.getLoadPlanVehicleId() == null) {
-            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is %s: shipments are taken off a "
-                    + "booked vehicle before its handover").formatted(load.code(), load.status()));
-        }
+        requireAssignedForRemoval(load, header.getLoadPlanVehicleId() != null);
         PlanVehicles.PlanOfLoad ctx = planVehicles.read(header);
         if (ctx.vehicle() == null || !ctx.vehicle().active()) {
             throw new BusinessException(ErrorCode.INVALID_LOAD_PLAN_TRANSITION, ("Load %s belongs to a vehicle that is "
@@ -908,7 +919,7 @@ class DispatchService implements Dispatching {
         requireOnManifest(load, removed, "shipmentIds");
         if (removed.containsAll(load.activeShipments())) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Taking every shipment off load %s would leave "
-                    + "the vehicle empty: cancel its booking or drop it from the plan instead").formatted(load.code()),
+                    + "the vehicle empty: unassign it or drop it from the plan instead").formatted(load.code()),
                     List.of(FieldError.of("shipmentIds", "not every shipment of the vehicle")));
         }
         return planRemoval(load, ctx, removed, "shipmentIds");
@@ -918,17 +929,15 @@ class DispatchService implements Dispatching {
      * Steps 3 - 4 of "Gỡ lô khỏi xe", under the plan's and the load's locks: the shipments leave the vehicle and the plan
      * (their parcels {@code REMOVED_FROM_VEHICLE}, back at the dispatch area, free for a new plan) and the vehicle keeps the
      * layout laid out for what is left. No cancellation, no replacement load, no unload rows (the vehicle is not being
-     * loaded): the load stays VEHICLE_BOOKED with its booking, and its document pack no longer says what it carries.
+     * loaded): the load stays ASSIGNED with its vehicle and driver, and its document pack no longer says what it
+     * carries.
      */
     private LoadDetail removeShipments(UUID loadId, Long expectedVersion, Removal removal, LoadPlanResult relayout,
                                        String note, CurrentUser actor) {
         Locked locked = lockForChange(loadId);
         DispatchLoad load = locked.load();
         PlanVehicles.PlanOfLoad ctx = locked.plan();
-        if (ctx == null || load.status() != LoadStatus.VEHICLE_BOOKED) {
-            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is %s: shipments are taken off a "
-                    + "booked vehicle before its handover").formatted(load.code(), load.status()));
-        }
+        requireAssignedForRemoval(load, ctx != null);
         PlanVehicles.requireConfirmed(ctx);
         DispatchLoadJpaEntity header = locked.header();
         if (expectedVersion == null || expectedVersion != header.getVersion()
@@ -945,9 +954,22 @@ class DispatchService implements Dispatching {
         removal.shipments().forEach(id -> load.withdrawShipment(id, why, now));
         requireRestOfOrdersCarried(ctx.plan(), removal.shipments());
         header = store.save(load, header);
-        log.info("Load {}: {} shipment(s) taken off the booked vehicle ({})", load.code(), removal.shipments().size(),
+        log.info("Load {}: {} shipment(s) taken off the assigned vehicle ({})", load.code(), removal.shipments().size(),
                 LogSafe.text(why));
         return detail(header, load);
+    }
+
+    /**
+     * "Gỡ lô khỏi xe" (09 BR-40) takes shipments off an ASSIGNED trip of a plan: one not assigned yet is
+     * {@code LOAD_NOT_ASSIGNED}, one that left or was cancelled {@code INVALID_LOAD_TRANSITION}.
+     */
+    private static void requireAssignedForRemoval(DispatchLoad load, boolean ofPlan) {
+        if (load.status() == LoadStatus.ASSIGNED && ofPlan) {
+            return;
+        }
+        throw new BusinessException(load.status() == LoadStatus.PLANNED ? ErrorCode.LOAD_NOT_ASSIGNED
+                : ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is %s: shipments are taken off an assigned vehicle "
+                + "before its handover").formatted(load.code(), load.status()));
     }
 
     /**
@@ -1055,7 +1077,7 @@ class DispatchService implements Dispatching {
     private DispatchLoadJpaEntity openReplacement(PlanVehicles.PlanOfLoad ctx, DispatchLoad cancelled,
                                                   List<UUID> onManifest, UUID by, Instant at) {
         DispatchLoad replacement = DispatchLoad.planFullTruckload(Identifiers.newId(),
-                numbers.next(LocalDate.ofInstant(at, BUSINESS_ZONE)), Identifiers.newId(), cancelled.warehouseId(),
+                tripCode(cancelled.warehouseId(), at), Identifiers.newId(), cancelled.warehouseId(),
                 cancelled.loadPlanVehicleId());
         Map<UUID, ShipmentJpaEntity> rows = shipments.findByIdIn(onManifest).stream()
                 .collect(Collectors.toMap(ShipmentJpaEntity::getId, Function.identity()));
@@ -1064,6 +1086,13 @@ class DispatchService implements Dispatching {
             replacement.addShipment(facts(row, null), by, at);
         }
         return store.insert(replacement);
+    }
+
+    /** A new trip code of the warehouse (BR-24): its prefix is the code's warehouse part. */
+    private String tripCode(UUID warehouseId, Instant at) {
+        String prefix = warehouses.findWarehouse(warehouseId).map(w -> w.prefix())
+                .orElseThrow(() -> new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND));
+        return tripCodes.issue(warehouseId, prefix, at);
     }
 
     /**
@@ -1130,8 +1159,9 @@ class DispatchService implements Dispatching {
      * shipments in the plan at once - one shipment at a time (the order told in this transaction, PACK-PARTIAL). Once
      * every vehicle has left, the plan is DISPATCHED. One transaction, in this order:
      * <ol>
-     *   <li>status (booked, or LOADING from before the change), the version the dispatcher saw, the plan confirmed;</li>
-     *   <li>the vehicle's facts: nothing left to scan off, waybill, driver, plate, something on the manifest;</li>
+     *   <li>status (assigned, or LOADING from before the change), the version the dispatcher saw, the plan confirmed;</li>
+     *   <li>the vehicle's facts: nothing left to scan off, a vehicle and driver assigned (waybill, driver, plate on a
+     *       LOADING trip of before), something on the manifest; the assigned driver still eligible;</li>
      *   <li>the print is the latest and still current;</li>
      *   <li>every document of it ticked, no other;</li>
      *   <li>no carton waiting for its label to be printed again;</li>
@@ -1150,9 +1180,10 @@ class DispatchService implements Dispatching {
             return detail(header, load);
         }
         // 1.
-        if (load.status() != LoadStatus.VEHICLE_BOOKED && load.status() != LoadStatus.LOADING) {
-            throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is %s and cannot be handed over: "
-                    + "a vehicle is booked first").formatted(load.code(), load.status()));
+        if (load.status() != LoadStatus.ASSIGNED && load.status() != LoadStatus.LOADING) {
+            throw new BusinessException(load.status() == LoadStatus.PLANNED ? ErrorCode.LOAD_NOT_ASSIGNED
+                    : ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is %s and cannot be handed over: a vehicle and a "
+                    + "driver are assigned first").formatted(load.code(), load.status()));
         }
         if (request.version() == null || request.version() != header.getVersion()) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "Load %s changed since version %s (now %d): "
@@ -1162,6 +1193,10 @@ class DispatchService implements Dispatching {
         PlanVehicles.requireConfirmed(ctx);
         // 2.
         load.requireReadyToHandOver();
+        if (load.status() == LoadStatus.ASSIGNED) {
+            // The account may have lost the warehouse, or been stopped, since the assignment (contract P2).
+            loadAssignments().requireDriverStillEligible(header);
+        }
         Instant now = clock.instant();
         UUID by = actor.userId();
         LoadPlan plan = ctx.plan();
@@ -1176,10 +1211,10 @@ class DispatchService implements Dispatching {
                     + "print again: %s").formatted(reprint.size(), load.code(), String.join(", ", reprint)),
                     List.of(), Map.of("labelCodes", reprint));
         }
-        // 6. What the vehicle's "start loading" used to do (a vehicle that was LOADING before the change did it then).
-        if (load.status() == LoadStatus.VEHICLE_BOOKED) {
+        // 6. What the vehicle's "start loading" used to do (a vehicle that was LOADING before the change did it then);
+        // the trip's loading_started_at is set by DispatchLoad#handOver below.
+        if (load.status() == LoadStatus.ASSIGNED) {
             requirePlanCarriesTheRest(plan, load.activeShipments());
-            load.startLoading(by, now);
             leftBehind.splitOff(plan, by, now);
         }
         // 7.
@@ -1262,7 +1297,8 @@ class DispatchService implements Dispatching {
                 if (order != null) {
                     timeline.vehicleLeft(new com.stockflow.contracts.VehicleHandedOver(Identifiers.newId(), load.id(),
                             load.code(), load.warehouseId(), orderId, order.orderNumber(), order.customerId(),
-                            load.waybillNo(), load.snapshot().vehiclePlate(), now));
+                            load.waybillNo(), load.vehiclePlate(), now,
+                            load.assignment() == null ? null : load.driverName()));
                 }
             }
             if (completing.isEmpty()) {
@@ -1555,7 +1591,7 @@ class DispatchService implements Dispatching {
                 : ridingTogether.partnersOf(rows.values());
         // Every person the load names - who started loading, booked, dispatched, scanned each parcel on - in one call.
         Set<UUID> people = new HashSet<>();
-        Stream.of(header.getDispatchedBy(), header.getLoadingStartedBy(), header.getBookedBy())
+        Stream.of(header.getDispatchedBy(), header.getLoadingStartedBy(), header.getBookedBy(), header.getAssignedBy())
                 .filter(Objects::nonNull).forEach(people::add);
         onVehicle.values().stream().map(DispatchLoad.Loaded::loadedBy).filter(Objects::nonNull).forEach(people::add);
         Map<UUID, String> names = people.isEmpty() ? new HashMap<>() : new HashMap<>(identities.displayNames(people));
@@ -1599,7 +1635,7 @@ class DispatchService implements Dispatching {
                 header.getWaybillNo(), List.of(), names.get(header.getLoadingStartedBy()),
                 names.get(header.getBookedBy()), warehouse == null ? null : warehouse.prefix(), bookedPrice(load),
                 trackingMilestones(header.getId()), pack.documentPack(), pack.missing(), header.getBookingNote(),
-                vehicleOf(ctx));
+                vehicleOf(ctx), assignmentOf(header, names));
     }
 
     /** NC-1b: the plan vehicle's type name and cargo box (inner length × width × height, mm) and payload, as the plan has them. */
@@ -1620,8 +1656,10 @@ class DispatchService implements Dispatching {
     }
 
     /**
-     * 09 BR-37: what a booked vehicle is missing before its documents can be printed ({@code DRIVER}, {@code PLATE},
-     * {@code WAYBILL}, {@code REPRINT}: a carton with a label to print again), and its latest print - {@code current}
+     * 09 BR-37: what an assigned vehicle is missing before its documents can be printed ({@code DRIVER_NOT_ELIGIBLE}: the
+     * assigned driver would fail the handover's check now; {@code REPRINT}: a carton with a label to print again; a
+     * LOADING trip of before also {@code DRIVER}, {@code PLATE}, {@code WAYBILL}), and its
+     * latest print - {@code current}
      * only while the load still says what the paper says. A vehicle that left has its last print as it was; a load that
      * is not a vehicle of a plan, planned or cancelled has none.
      */
@@ -1650,7 +1688,16 @@ class DispatchService implements Dispatching {
                                 d.refCode())).toList()))
                 .orElse(null);
         List<String> missing = new ArrayList<>();
-        if (status == LoadStatus.VEHICLE_BOOKED || status == LoadStatus.LOADING) {
+        if (status == LoadStatus.ASSIGNED) {
+            // Contract P2: the handover would refuse this driver now (stopped, no longer of the warehouse, account
+            // closed) - the screen asks for another before printing. Only the detail reads it: no call per list row.
+            if (loadAssignments != null && !loadAssignments.driverStillEligible(header)) {
+                missing.add("DRIVER_NOT_ELIGIBLE");
+            }
+            if (!docs.labelsToReprint(contents.get()).isEmpty()) {
+                missing.add("REPRINT");
+            }
+        } else if (status == LoadStatus.VEHICLE_BOOKED || status == LoadStatus.LOADING) {
             if (header.getDriverName() == null) {
                 missing.add("DRIVER");
             }

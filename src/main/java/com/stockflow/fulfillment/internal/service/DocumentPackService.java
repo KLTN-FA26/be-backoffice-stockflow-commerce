@@ -39,8 +39,9 @@ import java.util.stream.Collectors;
  * who, when and the hash of what it says. The handover then ticks each of its documents and confirms
  * ({@link DispatchService#handOver}); a vehicle that changes after the print needs a new one.
  *
- * <p>Printed when the vehicle is {@code VEHICLE_BOOKED} (a vehicle that was LOADING before the change too) with its
- * driver, plate and waybill number on the load and no carton waiting for its label to be printed again; once DISPATCHED
+ * <p>Printed when the trip is {@code ASSIGNED} - a vehicle and a driver of the company, their plate and name copied onto
+ * it (09 BR-23, XR-2) - or LOADING from before the change with its driver, plate and waybill number, and no carton
+ * waiting for its label to be printed again; a PLANNED trip is {@code LOAD_NOT_ASSIGNED}; once DISPATCHED
  * it is a copy for whoever lost theirs, recorded the same and checked for nothing but a manifest.</p>
  *
  * <p>The paper is drawn with <b>no lock held</b> (it takes seconds: five kinds of document, each read and laid out);
@@ -134,15 +135,19 @@ public class DocumentPackService {
     }
 
     /**
-     * The statuses a pack is printed in, and the facts it needs. A vehicle that left (DISPATCHED) prints a copy and needs
-     * only something on its manifest; PLANNED and CANCELLED have no pack (BR-37).
+     * The statuses a pack is printed in, and the facts it needs: ASSIGNED (or LOADING of before). A vehicle that left
+     * (DISPATCHED) prints a copy and needs only something on its manifest; PLANNED and CANCELLED have no pack (BR-37).
      */
     private PlanVehicles.PlanOfLoad requirePrintable(DispatchLoadJpaEntity header, DispatchLoad load) {
         LoadStatus status = load.status();
-        if ((status != LoadStatus.VEHICLE_BOOKED && status != LoadStatus.LOADING && status != LoadStatus.DISPATCHED)
+        if (status == LoadStatus.PLANNED && header.getLoadPlanVehicleId() != null) {
+            throw new BusinessException(ErrorCode.LOAD_NOT_ASSIGNED, ("Load %s is PLANNED: assign a vehicle and a driver "
+                    + "before its handover documents are printed").formatted(load.code()));
+        }
+        if ((status != LoadStatus.ASSIGNED && status != LoadStatus.LOADING && status != LoadStatus.DISPATCHED)
                 || header.getLoadPlanVehicleId() == null) {
             throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, ("Load %s is %s: the handover documents are "
-                    + "printed for a booked vehicle").formatted(load.code(), status));
+                    + "printed for an assigned vehicle").formatted(load.code(), status));
         }
         PlanVehicles.PlanOfLoad ctx = planVehicles.read(header);
         if (status != LoadStatus.DISPATCHED) {

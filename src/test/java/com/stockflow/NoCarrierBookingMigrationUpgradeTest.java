@@ -1,6 +1,6 @@
 package com.stockflow;
 
-import com.stockflow.fulfillment.internal.domain.WaybillNumber;
+import com.stockflow.fulfillment.internal.domain.TripCode;
 import com.stockflow.support.RawSql;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
@@ -69,9 +69,9 @@ class NoCarrierBookingMigrationUpgradeTest {
                 LocalDate day = LocalDate.of(2026, 12, 4);
                 assertThat(RawSql.text(db, "SELECT waybill_no FROM fulfillment.dispatch_load WHERE id = ?::uuid",
                         load(5))).as("booked first, 00:30 on the 4th in Vietnam")
-                        .isEqualTo(WaybillNumber.make("SFC", prefix, day, 1));
+                        .isEqualTo(TripCode.make("SFC", prefix, day, 1));
                 assertThat(RawSql.text(db, "SELECT waybill_no FROM fulfillment.dispatch_load WHERE id = ?::uuid",
-                        load(1))).as("booked second").isEqualTo(WaybillNumber.make("SFC", prefix, day, 2));
+                        load(1))).as("booked second").isEqualTo(TripCode.make("SFC", prefix, day, 2));
                 assertThat(RawSql.text(db, "SELECT waybill_no FROM fulfillment.dispatch_load WHERE id = ?::uuid",
                         load(2))).isEqualTo("XT-1");
                 assertThat(RawSql.text(db, "SELECT waybill_no FROM fulfillment.dispatch_load WHERE id = ?::uuid",

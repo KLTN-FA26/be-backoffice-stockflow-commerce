@@ -1,6 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
-import com.stockflow.support.Bookings;
+import com.stockflow.support.TripAssignments;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
@@ -23,7 +23,6 @@ import com.stockflow.fulfillment.internal.entity.VehicleTypeJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
-import com.stockflow.fulfillment.internal.repository.LoadNumbers;
 import com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository;
 import com.stockflow.fulfillment.internal.repository.LoadPlanNumbers;
 import com.stockflow.fulfillment.internal.repository.LoadPlanPackageJpaRepository;
@@ -109,7 +108,7 @@ class LoadPlanServiceTest {
     };
     private final DispatchLoadJpaRepository loads = mock(DispatchLoadJpaRepository.class);
     private final DispatchLoadStore loadStore = mock(DispatchLoadStore.class);
-    private final LoadNumbers loadNumbers = mock(LoadNumbers.class);
+    private final TripCodes loadNumbers = mock(TripCodes.class);
     private final WarehouseService warehouses = mock(WarehouseService.class);
     private final com.stockflow.identity.api.IdentityService identities = mock(com.stockflow.identity.api.IdentityService.class);
     private final LoadPlanEstimateComparison estimates = mock(LoadPlanEstimateComparison.class);
@@ -787,7 +786,9 @@ class LoadPlanServiceTest {
             ShipmentJpaEntity row = shipmentRow(ShipmentStatus.READY_TO_DISPATCH);
             when(shipmentLocks.lock(any())).thenReturn(List.of(row));
             when(shipments.findAllById(any())).thenReturn(List.of(row));
-            when(loadNumbers.next(any())).thenReturn("LD-20261022-0001");
+            when(loadNumbers.issue(any(), any(), any())).thenReturn("LD-20261022-0001");
+            when(warehouses.findWarehouse(any())).thenReturn(Optional.of(
+                    new WarehouseView(WAREHOUSE, "HCM", "HCM warehouse", "1 Le Loi", true)));
 
             var detail = service.confirm(plan.id(), 0L, actor);
 
@@ -806,7 +807,9 @@ class LoadPlanServiceTest {
             ShipmentJpaEntity row = shipmentRow(ShipmentStatus.READY_TO_DISPATCH);
             when(shipmentLocks.lock(any())).thenReturn(List.of(row));
             when(shipments.findAllById(any())).thenReturn(List.of(row));
-            when(loadNumbers.next(any())).thenReturn("LD-20261022-0001");
+            when(loadNumbers.issue(any(), any(), any())).thenReturn("LD-20261022-0001");
+            when(warehouses.findWarehouse(any())).thenReturn(Optional.of(
+                    new WarehouseView(WAREHOUSE, "HCM", "HCM warehouse", "1 Le Loi", true)));
             UUID otherLoad = UUID.randomUUID();
             var onLoad = new com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity(UUID.randomUUID(),
                     otherLoad, row.getId());
@@ -853,7 +856,9 @@ class LoadPlanServiceTest {
             ShipmentJpaEntity row = shipmentRow(ShipmentStatus.READY_TO_DISPATCH);
             when(shipmentLocks.lock(any())).thenReturn(List.of(row));
             when(shipments.findAllById(any())).thenReturn(List.of(row));
-            when(loadNumbers.next(any())).thenReturn("LD-20261111-0001");
+            when(loadNumbers.issue(any(), any(), any())).thenReturn("LD-20261111-0001");
+            when(warehouses.findWarehouse(any())).thenReturn(Optional.of(
+                    new WarehouseView(WAREHOUSE, "HCM", "HCM warehouse", "1 Le Loi", true)));
             OrderSummary order = FulfillmentFixtures.order(UUID.randomUUID(), List.of());
             var lifecycle = new OrderSummary.Lifecycle(null, null, null, null, null, null, null, null, null,
                     BigDecimal.ZERO, BigDecimal.ZERO, List.of(), List.of(), false);
@@ -926,14 +931,15 @@ class LoadPlanServiceTest {
         }
 
         @Test
-        @DisplayName("reopening a confirmed plan sends it back to PLANNED and cancels its vehicles' loads that are not loading")
+        @DisplayName("reopening a confirmed plan sends it back to PLANNED and cancels its vehicles' loads that are not "
+                + "loading, an assigned one included (BR-14, XR-2)")
         void reopensAndCancelsTheLoads() {
             confirmed();
-            DispatchLoadJpaEntity loadHeader = vehicleLoad(LoadStatus.VEHICLE_BOOKED);
+            DispatchLoadJpaEntity loadHeader = vehicleLoad(LoadStatus.ASSIGNED);
             when(loads.findByLoadPlanVehicleIdIn(any())).thenReturn(List.of(loadHeader));
             DispatchLoad load = DispatchLoad.planFullTruckload(UUID.randomUUID(), "LD-V1", UUID.randomUUID(), WAREHOUSE,
                     plan.vehicles().getFirst().id());
-            Bookings.book(load, "51C", null, null, actor.userId(), NOW);
+            TripAssignments.assign(load, "51C", null, null, actor.userId(), NOW);
             when(loads.lockById(loadHeader.getId())).thenReturn(Optional.of(loadHeader));
             when(loadStore.load(loadHeader)).thenReturn(load);
 

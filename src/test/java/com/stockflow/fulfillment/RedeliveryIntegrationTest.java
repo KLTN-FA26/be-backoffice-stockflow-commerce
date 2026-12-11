@@ -32,6 +32,7 @@ import com.stockflow.support.OutcomeEvidenceUploads;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.TripCrews;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -330,7 +331,7 @@ class RedeliveryIntegrationTest {
         JsonNode plan = confirmed(List.of(returnedAgain[0], next[0]));
         for (int seq = 1; seq <= plan.path("vehicles").size(); seq++) {
             String loadId = loadOf(plan, seq);
-            loadAll(loadId);
+            assign(loadId);
             handOver(loadId).andExpect(status().isOk());
         }
         assertThat(jdbc.queryForObject("SELECT delivery_batch_id FROM ordering.order_shipment WHERE id = ?", UUID.class,
@@ -394,7 +395,7 @@ class RedeliveryIntegrationTest {
         JsonNode plan = confirmed(List.of(next[0]));
         for (int seq = 1; seq <= plan.path("vehicles").size(); seq++) {
             String loadId = loadOf(plan, seq);
-            loadAll(loadId);
+            assign(loadId);
             handOver(loadId).andExpect(status().isOk());
         }
 
@@ -503,13 +504,13 @@ class RedeliveryIntegrationTest {
         String v1 = loadOf(plan, 1);
         String v2 = loadOf(plan, 2);
 
-        loadAll(v1);
+        assign(v1);
         handOver(v1).andExpect(status().isOk());
         assertThat(caseRow(caseId)).as("the rider left on vehicle 1: never a missed ride")
                 .containsEntry("status", "REDELIVERY").containsEntry("redelivery_withdrawn_reason", null);
         assertThat(orders.findById(orderId).orElseThrow().status()).isNotEqualTo(OrderStatus.ON_HOLD);
 
-        loadAll(v2);
+        assign(v2);
         handOver(v2).andExpect(status().isOk());
         assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED");
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.pick WHERE id = ?", String.class, rider[1]))
@@ -599,7 +600,7 @@ class RedeliveryIntegrationTest {
         String v1 = loadOf(plan, 1);
         String v2 = loadOf(plan, 2);
 
-        loadAll(v1);
+        assign(v1);
         handOver(v1).andExpect(status().isOk());
         assertThat(caseRow(caseId)).as("the plan has not finished: nothing decided yet")
                 .containsEntry("status", "REDELIVERY").containsEntry("redelivery_withdrawn_reason", null);
@@ -879,7 +880,7 @@ class RedeliveryIntegrationTest {
 
         UUID shipment = CartonStationSupport.ship(this::dispatch, jdbc, json, task, null);
         String loadId = loadOf(confirmed(List.of(shipment)), 1);
-        loadAll(loadId);
+        assign(loadId);
         handOver(loadId).andExpect(status().isOk());
         assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERED");
         assertThat(data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0).path("straightToCheck")
@@ -1497,18 +1498,14 @@ class RedeliveryIntegrationTest {
         return data(dispatch(get(LOADS + "/" + loadId)).andExpect(status().isOk()));
     }
 
-    private void loadAll(String loadId) throws Exception {
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\",\"vehiclePlate\":"
-                + "\"51C-" + loadId.substring(0, 6) + "\",\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + loadId + "\"}"))
-                .andExpect(status().isOk());
-        dispatch(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isOk());
-        List<String> labels = new ArrayList<>();
-        load(loadId).path("shipments").forEach(s -> s.path("packages")
-                .forEach(p -> labels.add(p.path("labelCode").asText())));
-        for (String label : labels) {
-            dispatch(body(post(LOADS + "/" + loadId + "/scans"), "{\"scanId\":\"" + UUID.randomUUID()
-                    + "\",\"packageCode\":\"" + label + "\"}")).andExpect(status().isOk());
-        }
+    /**
+     * The trip given a fresh vehicle and driver of its warehouse (09 §4.2 step 6, BR-42, XR-2): ASSIGNED, ready for its
+     * documents and handover - nothing is booked or scanned any more.
+     */
+    private void assign(String loadId) throws Exception {
+        TripCrews.Crew crew = tx.execute(s -> TripCrews.forTrip(jdbc, loadId));
+        dispatch(body(post(LOADS + "/" + loadId + "/assignment"), TripCrews.body(crew, TripCrews.version(jdbc, loadId))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("ASSIGNED"));
     }
 
     /** Prints the load's document pack and confirms the handover, every document ticked (09 §4.2 step 8). */
@@ -1519,7 +1516,7 @@ class RedeliveryIntegrationTest {
     private UUID[] handedOver(OrderSummary order) throws Exception {
         UUID[] made = packed(order);
         String loadId = loadOf(confirmed(List.of(made[0])), 1);
-        loadAll(loadId);
+        assign(loadId);
         handOver(loadId).andExpect(status().isOk());
         return made;
     }

@@ -46,7 +46,6 @@ import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.VehicleTypeJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
-import com.stockflow.fulfillment.internal.repository.LoadNumbers;
 import com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository;
 import com.stockflow.fulfillment.internal.repository.LoadPlanNumbers;
 import com.stockflow.fulfillment.internal.repository.LoadPlanPackageJpaRepository;
@@ -110,7 +109,9 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
     private static final Logger log = LoggerFactory.getLogger(LoadPlanService.class);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final Set<LoadStatus> LOADING = Set.of(LoadStatus.LOADING, LoadStatus.DISPATCHED);
-    private static final Set<LoadStatus> CANCELLABLE = Set.of(LoadStatus.PLANNED, LoadStatus.VEHICLE_BOOKED);
+    /** BR-14: reopening or cancelling the plan calls off its trips not loaded yet - assigned ones included (XR-2). */
+    private static final Set<LoadStatus> CANCELLABLE = Set.of(LoadStatus.PLANNED, LoadStatus.ASSIGNED,
+            LoadStatus.VEHICLE_BOOKED);
 
     private final LoadPlanJpaRepository plans;
     private final LoadPlanPackageJpaRepository members;
@@ -125,7 +126,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
     private final AvailableVehicles availableVehicles;
     private final DispatchLoadJpaRepository loads;
     private final DispatchLoadStore loadStore;
-    private final LoadNumbers loadNumbers;
+    private final TripCodes tripCodes;
     private final WarehouseService warehouses;
     private final com.stockflow.identity.api.IdentityService identities;
     private final LoadPlanEstimateComparison estimates;
@@ -161,7 +162,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
                     LoadPlanNumbers numbers, LoadPlanParcels parcels, PackageJpaRepository packages,
                     ShipmentJpaRepository shipments, ShipmentLocks shipmentLocks,
                     VehicleTypeJpaRepository vehicleTypes, AvailableVehicles availableVehicles,
-                    DispatchLoadJpaRepository loads, DispatchLoadStore loadStore, LoadNumbers loadNumbers, WarehouseService warehouses,
+                    DispatchLoadJpaRepository loads, DispatchLoadStore loadStore, TripCodes tripCodes, WarehouseService warehouses,
                     com.stockflow.identity.api.IdentityService identities, LoadPlanEstimateComparison estimates,
                     com.stockflow.fulfillment.internal.repository.PickJpaRepository picks,
                     com.stockflow.fulfillment.internal.repository.ParcelContents packageLines,
@@ -187,7 +188,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         this.availableVehicles = availableVehicles;
         this.loads = loads;
         this.loadStore = loadStore;
-        this.loadNumbers = loadNumbers;
+        this.tripCodes = tripCodes;
         this.warehouses = warehouses;
         this.identities = identities;
         this.estimates = estimates;
@@ -1164,10 +1165,12 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         Map<UUID, String> elsewhereCodes = elsewhere.isEmpty() ? Map.of() : loads.findByIdIn(Set.copyOf(
                 elsewhere.values())).stream().collect(Collectors.toMap(DispatchLoadJpaEntity::getId,
                 DispatchLoadJpaEntity::getCode));
-        LocalDate day = LocalDate.ofInstant(at, BUSINESS_ZONE);
+        // 09 BR-24 (XR-2): each trip is given its trip code now, from the warehouse's counter of the day.
+        String prefix = warehouses.findWarehouse(plan.warehouseId()).map(w -> w.prefix())
+                .orElseThrow(() -> new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND));
         for (LoadPlan.Vehicle v : vehicles) {
-            DispatchLoad load = DispatchLoad.planFullTruckload(Identifiers.newId(), loadNumbers.next(day),
-                    Identifiers.newId(), plan.warehouseId(), v.id());
+            DispatchLoad load = DispatchLoad.planFullTruckload(Identifiers.newId(),
+                    tripCodes.issue(plan.warehouseId(), prefix, at), Identifiers.newId(), plan.warehouseId(), v.id());
             Set<UUID> onVehicle = new java.util.LinkedHashSet<>();
             v.placements().forEach(p -> onVehicle.add(shipmentOf.get(p.packageId())));
             for (UUID shipmentId : onVehicle) {
@@ -1502,7 +1505,10 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         return vehicleLoads.stream().anyMatch(l -> l.getCancelReasonCode() != null);
     }
 
-    /** LP-11: the vehicles' loads not loading yet - booked ones included - are cancelled with the reason. */
+    /**
+     * LP-11: the vehicles' loads not loading yet - assigned ones included, their vehicle and driver free again (BR-49) -
+     * are cancelled with the reason.
+     */
     private void cancelLoads(List<DispatchLoadJpaEntity> vehicleLoads, String reason, UUID by, Instant at) {
         vehicleLoads.stream().filter(l -> CANCELLABLE.contains(l.getStatus())).map(DispatchLoadJpaEntity::getId)
                 .sorted().forEach(id -> loads.lockById(id).ifPresent(header -> {

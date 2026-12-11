@@ -38,7 +38,7 @@ final class FulfillmentWorkResourceDeclarations {
     static final class PackingAssignment { private PackingAssignment() { } }
 
     @PermissionResource(code = FulfillmentResources.DISPATCH, group = "Fulfillment",
-            label = "Dispatch: booking, loading and handover", route = "/fulfillment/loads",
+            label = "Dispatch: assigning vehicles and drivers, loading and handover", route = "/fulfillment/loads",
             apiPath = "/api/v1/fulfillment/loads", actions = {Action.UPDATE})
     static final class Dispatch { private Dispatch() { } }
 
@@ -46,11 +46,6 @@ final class FulfillmentWorkResourceDeclarations {
             label = "Controlled cancel after loading started", route = "/fulfillment/loads",
             apiPath = "/api/v1/fulfillment", actions = {Action.UPDATE})
     static final class ControlledCancellations { private ControlledCancellations() { } }
-
-    @PermissionResource(code = FulfillmentResources.WAYBILL_IMPORTS, group = "Fulfillment",
-            label = "Vehicles booked in bulk from a file", route = "/fulfillment/waybill-imports",
-            apiPath = "/api/v1/fulfillment/waybill-imports", actions = {Action.READ, Action.CREATE})
-    static final class WaybillImports { private WaybillImports() { } }
 
     @PermissionResource(code = FulfillmentResources.TRACKING_MILESTONES, group = "Fulfillment",
             label = "Tracking milestones of a vehicle that left", route = "/fulfillment/loads",

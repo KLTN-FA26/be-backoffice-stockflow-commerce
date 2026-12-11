@@ -16,6 +16,8 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- The booking of a vehicle is history since V20270329000100 (XR-2): these checks write it on purpose.
+SET LOCAL fulfillment.replay_history = 'on';
 CREATE FUNCTION pg_temp.expect_fail_by(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN

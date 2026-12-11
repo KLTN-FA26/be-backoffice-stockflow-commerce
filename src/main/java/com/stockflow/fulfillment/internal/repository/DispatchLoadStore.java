@@ -6,7 +6,7 @@ import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadPackageJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadUnloadJpaEntity;
-import com.stockflow.fulfillment.internal.entity.LoadBookingCancellationJpaEntity;
+import com.stockflow.fulfillment.internal.entity.LoadAssignmentJpaEntity;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -31,16 +31,16 @@ public class DispatchLoadStore {
     private final DispatchLoadShipmentJpaRepository members;
     private final DispatchLoadPackageJpaRepository parcels;
     private final DispatchLoadUnloadJpaRepository unloads;
-    private final LoadBookingCancellationJpaRepository bookingCancellations;
+    private final LoadAssignmentJpaRepository assignments;
 
     DispatchLoadStore(DispatchLoadJpaRepository loads, DispatchLoadShipmentJpaRepository members,
                       DispatchLoadPackageJpaRepository parcels, DispatchLoadUnloadJpaRepository unloads,
-                      LoadBookingCancellationJpaRepository bookingCancellations) {
+                      LoadAssignmentJpaRepository assignments) {
         this.loads = loads;
         this.members = members;
         this.parcels = parcels;
         this.unloads = unloads;
-        this.bookingCancellations = bookingCancellations;
+        this.assignments = assignments;
     }
 
     public DispatchLoad load(DispatchLoadJpaEntity header) {
@@ -71,7 +71,7 @@ public class DispatchLoadStore {
                 // above zero on a load nobody scanned): a later save must keep it.
                 header.getStatus() == com.stockflow.fulfillment.internal.domain.LoadStatus.DISPATCHED
                         ? header.getPackageCount() : null,
-                header.getBookingNote()));
+                header.getBookingNote(), header.assignment()));
     }
 
     /** Inserts a new load (header first: the manifest rows reference it). */
@@ -87,17 +87,21 @@ public class DispatchLoadStore {
     public DispatchLoadJpaEntity save(DispatchLoad load, DispatchLoadJpaEntity header) {
         DispatchLoad.Snapshot s = load.snapshot();
         writeRows(s);
-        writeCancelledBookings(load);
         header.apply(s);
-        return loads.saveAndFlush(header);
+        DispatchLoadJpaEntity saved = loads.saveAndFlush(header);
+        writeAssignmentChanges(load);
+        return saved;
     }
 
-    /** 09 §4.2 step 6: each booking taken off the load since it was read, into its booking history. */
-    private void writeCancelledBookings(DispatchLoad load) {
-        List<LoadBookingCancellationJpaEntity> rows = load.takeCancelledBookings().stream()
-                .map(b -> new LoadBookingCancellationJpaEntity(Identifiers.newId(), load.id(), b)).toList();
+    /**
+     * 09 BR-49: each assignment and unassignment made since the trip was read, into its history - after the header,
+     * whose row the history names and whose trigger checked the vehicle and the driver.
+     */
+    private void writeAssignmentChanges(DispatchLoad load) {
+        List<LoadAssignmentJpaEntity> rows = load.takeAssignmentChanges().stream()
+                .map(c -> new LoadAssignmentJpaEntity(Identifiers.newId(), load.id(), c)).toList();
         if (!rows.isEmpty()) {
-            bookingCancellations.saveAllAndFlush(rows);
+            assignments.saveAllAndFlush(rows);
         }
     }
 

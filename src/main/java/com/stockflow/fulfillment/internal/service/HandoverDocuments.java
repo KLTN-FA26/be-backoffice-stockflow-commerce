@@ -165,8 +165,9 @@ class HandoverDocuments {
 
     /**
      * The SHA-256, in hex, of what the pack states: the shipments on the manifest, the parcels placed on the vehicle
-     * for them, each order's delivery address, the driver, the plate and the waybill number. Label versions are not part
-     * of it.
+     * for them, each order's delivery address, the driver, the plate and the waybill number (of before); for a trip
+     * assigned (XR-2) also the vehicle, the driver's account and phone, so assigning it again outdates the pack (BR-37).
+     * Label versions are not part of it.
      */
     String hash(Contents c) {
         StringBuilder text = new StringBuilder();
@@ -184,6 +185,13 @@ class HandoverDocuments {
         text.append("driver:").append(nullToEmpty(s.driverName())).append('\n');
         text.append("plate:").append(nullToEmpty(s.vehiclePlate())).append('\n');
         text.append("waybill:").append(nullToEmpty(s.waybillNo())).append('\n');
+        // XR-2 (P1a A5, BR-37): the vehicle and the driver assigned, and the phone copied - another assignment means
+        // another paper even under the same plate or name. Left out for a trip of before, whose hashes stay as printed.
+        if (s.assignment() != null) {
+            text.append("vehicle:").append(s.assignment().vehicleId()).append('\n');
+            text.append("driverUser:").append(s.assignment().driverUserId()).append('\n');
+            text.append("phone:").append(nullToEmpty(s.driverPhone())).append('\n');
+        }
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(text.toString().getBytes(StandardCharsets.UTF_8)));

@@ -1,6 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
-import com.stockflow.support.Bookings;
+import com.stockflow.support.TripAssignments;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.domain.Money;
 import com.stockflow.common.error.ErrorCode;
@@ -20,7 +20,6 @@ import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
-import com.stockflow.fulfillment.internal.repository.LoadNumbers;
 import com.stockflow.fulfillment.internal.repository.PackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.ParcelContents;
 import com.stockflow.fulfillment.internal.repository.PickJpaRepository;
@@ -80,11 +79,11 @@ class DispatchVehicleHandoverTest {
     private final WarehouseService warehouses = mock(WarehouseService.class);
     private final LeftBehindParcels leftBehind = mock(LeftBehindParcels.class);
     private final HandoverDocuments docs = mock(HandoverDocuments.class);
+    private final LoadAssignments assignments = mock(LoadAssignments.class);
     private final DispatchService service = new DispatchService(loads, mock(DispatchLoadShipmentJpaRepository.class),
-            mock(DispatchLoadPackageJpaRepository.class), store, mock(LoadNumbers.class), shipments, locks, packages,
+            mock(DispatchLoadPackageJpaRepository.class), store, mock(TripCodes.class), shipments, locks, packages,
             packageLines, mock(PickJpaRepository.class), mock(VehicleTypeJpaRepository.class), timeline, mock(ShipmentContext.class), orders,
             warehouses, mock(IdentityService.class), planVehicles, leftBehind,
-            new Waybills(com.stockflow.support.Bookings.counterOf(1), "SFC"),
             mock(com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository.class),
             mock(VehicleRelayout.class), org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
             Clock.fixed(NOW, ZoneOffset.UTC));
@@ -94,6 +93,8 @@ class DispatchVehicleHandoverTest {
     @BeforeEach
     void aHandoverService() {
         service.handoverDocuments(docs);
+        service.loadAssignments(assignments);
+        when(assignments.driverStillEligible(any())).thenReturn(true);
         when(shipments.saveAndFlush(any())).thenAnswer(call -> call.getArgument(0));
         when(store.save(any(), any())).thenAnswer(call -> {
             DispatchLoadJpaEntity saved = call.getArgument(1);
@@ -109,17 +110,21 @@ class DispatchVehicleHandoverTest {
         return vehicleLoad(plan, vehicle, shipmentKey, scanAll, true);
     }
 
-    /** {@code loading} false: the vehicle is only booked, as every vehicle is since 04/12/2026 (nobody starts loading). */
+    /**
+     * {@code loading} false: the trip is assigned a vehicle and a driver of the company, as every trip is since XR-2
+     * (nobody books, starts loading or scans); true: a trip of before, booked and being scanned.
+     */
     private Vehicle vehicleLoad(LoadPlan plan, LoadPlan.Vehicle vehicle, UUID shipmentKey, boolean scanAll,
                                 boolean loading) {
-        DispatchLoad load = DispatchLoad.planFullTruckload(UUID.randomUUID(), "LD-V" + vehicle.seq(), UUID.randomUUID(),
-                WAREHOUSE, vehicle.id());
-        load.addShipment(new DispatchLoad.ShipmentFacts(shipmentKey, "SHP-" + shipmentKey.toString().substring(0, 4),
+        DispatchLoad planned = DispatchLoad.planFullTruckload(UUID.randomUUID(), "LD-V" + vehicle.seq(),
+                UUID.randomUUID(), WAREHOUSE, vehicle.id());
+        planned.addShipment(new DispatchLoad.ShipmentFacts(shipmentKey, "SHP-" + shipmentKey.toString().substring(0, 4),
                 WAREHOUSE, ShipmentStatus.READY_TO_DISPATCH, null), actor.userId(), NOW);
-        Bookings.book(load, "51C-" + vehicle.seq(), "An", null, "WB-" + vehicle.seq(), actor.userId(), NOW);
-        if (loading) {
-            load.startLoading(actor.userId(), NOW);
+        if (!loading) {
+            TripAssignments.assign(planned, "51C-" + vehicle.seq(), "An", null, actor.userId(), NOW);
         }
+        DispatchLoad load = loading ? TripAssignments.loading(planned, "51C-" + vehicle.seq(), "An",
+                "WB-" + vehicle.seq(), actor.userId(), NOW) : planned;
         if (scanAll) {
             for (LoadPlan.Placed placed : vehicle.placements()) {
                 load.scan(UUID.randomUUID(), new DispatchLoad.ParcelFacts(placed.packageId(), "PKG-" + placed.packageId(),
@@ -169,7 +174,7 @@ class DispatchVehicleHandoverTest {
     private Dispatching.Handover signed(DispatchLoadJpaEntity header) {
         UUID load = header.getId();
         DispatchLoadDocumentPrintJpaEntity print = new DispatchLoadDocumentPrintJpaEntity(UUID.randomUUID(), load, NOW,
-                actor.userId(), LoadStatus.VEHICLE_BOOKED, "hash");
+                actor.userId(), LoadStatus.ASSIGNED, "hash");
         when(docs.latestPrint(load)).thenReturn(Optional.of(print));
         when(docs.hash(any())).thenReturn("hash");
         when(docs.contents(any(), any(), any())).thenAnswer(call -> new HandoverDocuments.Contents(call.getArgument(0),
@@ -255,6 +260,52 @@ class DispatchVehicleHandoverTest {
         }
 
         @Test
+        @DisplayName("XR-2 (contract P2): the driver of an assigned trip is checked again at the handover - stopped, or "
+                + "the account no longer of the warehouse: LOAD_DRIVER_NOT_ELIGIBLE, no order told, the trip stays")
+        void aDriverNoLongerEligibleKeepsTheTripHome() {
+            confirmedPlan(2, 1);
+            sealedWithContents();
+            Vehicle v = vehicleLoad(plan, plan.activeVehicles().getFirst(), planned.shipmentId(), false, false);
+            Dispatching.Handover all = signed(v.header());
+            org.mockito.Mockito.doThrow(new com.stockflow.common.error.BusinessException(
+                    ErrorCode.LOAD_DRIVER_NOT_ELIGIBLE, "the driver left the warehouse"))
+                    .when(assignments).requireDriverStillEligible(v.header());
+
+            assertThat(refusal(() -> service.handOver(v.load().id(), all, actor)).errorCode())
+                    .isEqualTo(ErrorCode.LOAD_DRIVER_NOT_ELIGIBLE);
+            assertThat(v.load().status()).isEqualTo(LoadStatus.ASSIGNED);
+            verify(orders, never()).recordGoodsLeft(any(), any(), any());
+            verify(docs, never()).confirm(any(), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("contract P2: the detail of an assigned trip whose driver would now fail the handover's check says "
+                + "so before printing (missingForPack DRIVER_NOT_ELIGIBLE); an eligible driver adds nothing")
+        void theDetailFlagsADriverNoLongerEligible() {
+            confirmedPlan(2, 1);
+            sealedWithContents();
+            Vehicle v = vehicleLoad(plan, plan.activeVehicles().getFirst(), planned.shipmentId(), false, false);
+            when(store.load(v.header())).thenReturn(v.load());
+
+            assertThat(service.get(v.load().id()).missingForPack()).doesNotContain("DRIVER_NOT_ELIGIBLE");
+            when(assignments.driverStillEligible(v.header())).thenReturn(false);
+            assertThat(service.get(v.load().id()).missingForPack()).contains("DRIVER_NOT_ELIGIBLE");
+        }
+
+        @Test
+        @DisplayName("a trip still PLANNED is not handed over: LOAD_NOT_ASSIGNED")
+        void aPlannedTripIsNotHandedOver() {
+            confirmedPlan(2, 1);
+            sealedWithContents();
+            Vehicle v = vehicleLoad(plan, plan.activeVehicles().getFirst(), planned.shipmentId(), false, false);
+            v.load().unassign("the truck broke down", actor.userId(), NOW);
+            v.header().apply(v.load().snapshot());
+
+            assertThat(refusal(() -> service.handOver(v.load().id(), new Dispatching.Handover(v.header().getVersion(),
+                    UUID.randomUUID(), List.of(), null), actor)).errorCode()).isEqualTo(ErrorCode.LOAD_NOT_ASSIGNED);
+        }
+
+        @Test
         @DisplayName("nothing printed is LOAD_DOCUMENTS_NOT_PRINTED; another print than the latest, or a load that changed "
                 + "since its print, is LOAD_DOCUMENTS_OUTDATED with when it was printed")
         void theLatestPrintMustBeCurrent() {
@@ -297,11 +348,12 @@ class DispatchVehicleHandoverTest {
         }
 
         @Test
-        @DisplayName("no plate, driver or waybill number: refused with its own code before anything else is read")
+        @DisplayName("a LOADING trip of before with no plate, driver or waybill number: refused with its own code before "
+                + "anything else is read (an assigned trip always has its plate and driver copied)")
         void theVehicleFactsComeFirst() {
             confirmedPlan(2, 1);
             sealedWithContents();
-            Vehicle v = vehicleLoad(plan, plan.activeVehicles().getFirst(), planned.shipmentId(), false, false);
+            Vehicle v = vehicleLoad(plan, plan.activeVehicles().getFirst(), planned.shipmentId(), false, true);
             Dispatching.Handover all = signed(v.header());
             org.springframework.test.util.ReflectionTestUtils.setField(v.load(), "vehiclePlate", null);
 
@@ -323,14 +375,14 @@ class DispatchVehicleHandoverTest {
         }
 
         @Test
-        @DisplayName("a vehicle that was only booked - nobody scanned or started loading - leaves with the parcels the plan "
-                + "placed on it: the partial-shipment check and the left-behind split run first, loading_started_at is "
-                + "set, package_count is the parcels placed, and every document is ticked")
-        void aBookedVehicleLeavesByItsDocuments() {
+        @DisplayName("an assigned trip (XR-2) - nobody scanned or started loading - leaves with the parcels the plan "
+                + "placed on it: the partial-shipment check and the left-behind split run first, the driver is checked "
+                + "again, loading_started_at is set, package_count is the parcels placed, and every document is ticked")
+        void anAssignedTripLeavesByItsDocuments() {
             confirmedPlan(2, 1);
             sealedWithContents();
             Vehicle v = vehicleLoad(plan, plan.activeVehicles().getFirst(), planned.shipmentId(), false, false);
-            assertThat(v.load().status()).isEqualTo(LoadStatus.VEHICLE_BOOKED);
+            assertThat(v.load().status()).isEqualTo(LoadStatus.ASSIGNED);
             when(planVehicles.completeIfDispatched(any(), eq(plan), any(), any())).thenReturn(true);
 
             var detail = service.handOver(v.load().id(), signed(v.header()), actor);
@@ -517,36 +569,6 @@ class DispatchVehicleHandoverTest {
             assertThat(thrown.errorCode()).isEqualTo(ErrorCode.ORDER_PARTIAL_SHIPMENT_NOT_ALLOWED);
             assertThat(thrown.getMessage()).startsWith("Shipment " + row.getCode() + ": units stay outside the plan");
             verify(orders, never()).recordHandover(any(), any());
-        }
-
-        @Test
-        @DisplayName("loading starts only on a confirmed plan's booked vehicle, asking the order whether the plan carries the rest")
-        void startLoadingAsksTheOrder() {
-            confirmedPlan(2, 1);
-            sealedWithContents();
-            LoadPlan.Vehicle vehicle = plan.activeVehicles().getFirst();
-            DispatchLoad load = DispatchLoad.planFullTruckload(UUID.randomUUID(), "LD-V1", UUID.randomUUID(), WAREHOUSE,
-                    vehicle.id());
-            load.addShipment(new DispatchLoad.ShipmentFacts(planned.shipmentId(), row.getCode(), WAREHOUSE,
-                    ShipmentStatus.READY_TO_DISPATCH, null), actor.userId(), NOW);
-            Bookings.book(load, "51C", null, null, "WB-1", actor.userId(), NOW);
-            DispatchLoadJpaEntity header = new DispatchLoadJpaEntity(load.snapshot());
-            header.apply(load.snapshot());
-            when(loads.lockById(load.id())).thenReturn(Optional.of(header));
-            when(store.load(header)).thenReturn(load);
-            var key = mock(DispatchLoadJpaRepository.LoadKey.class);
-            when(key.getWarehouseId()).thenReturn(WAREHOUSE);
-            when(key.getLoadPlanVehicleId()).thenReturn(vehicle.id());
-            when(loads.findKeyById(load.id())).thenReturn(Optional.of(key));
-            LoadPlanJpaEntity planHeader = new LoadPlanJpaEntity(plan.snapshot());
-            when(planVehicles.lock(vehicle.id())).thenReturn(new PlanVehicles.PlanOfLoad(planHeader, plan, vehicle));
-            when(planVehicles.read(any())).thenReturn(new PlanVehicles.PlanOfLoad(planHeader, plan, vehicle));
-            when(packageLines.of(any())).thenReturn(List.of());
-
-            service.startLoading(load.id(), actor);
-
-            verify(orders).requirePlanCarriesTheRest(eq(row.getOrderId()), any());
-            assertThat(load.status()).isEqualTo(LoadStatus.LOADING);
         }
     }
 }

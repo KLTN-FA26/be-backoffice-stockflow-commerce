@@ -416,19 +416,26 @@ class LoadingSheetDocument {
                     : f.driverPhone() == null || f.driverPhone().isBlank() ? f.driver()
                     : f.driver() + " · " + f.driverPhone();
             Layout.Dims inner = f.layout().innerMm();
-            String[][] left = {{"plan", f.planCode()},
-                    {"load", f.loadCode() == null ? t("noLoad") : f.loadCode()},
-                    {"waybill", or(f.waybill())},
-                    {"inner", t("inner").formatted(cm(inner.l()), cm(inner.w()), cm(inner.h()))}};
+            // XR-2, BR-24: the trip code is the "load" row; the waybill number row is a trip of before's only, so a trip
+            // assigned prints no blank "Mã vận đơn".
+            String[] innerRow = {"inner", t("inner").formatted(cm(inner.l()), cm(inner.w()), cm(inner.h()))};
+            String[] loadRow = {"load", f.loadCode() == null ? t("noLoad") : f.loadCode()};
+            String[][] left = f.waybill() == null || f.waybill().isBlank()
+                    ? new String[][] {{"plan", f.planCode()}, loadRow, innerRow}
+                    : new String[][] {{"plan", f.planCode()}, loadRow, {"waybill", f.waybill()}, innerRow};
             String[][] right = {{"plate", or(f.plate())}, {"driver", or(driver)}, {"warehouse", or(f.warehouse())},
                     {"printedOn", DocumentFormats.moment(f.printedAt())}};
             float size = 8.6f;
             float column = (WIDTH - 16) / 2;
             float label = 96;
-            for (int i = 0; i < left.length; i++) {
+            for (int i = 0; i < Math.max(left.length, right.length); i++) {
                 float h = 0;
                 for (int side = 0; side < 2; side++) {
-                    String[] pair = side == 0 ? left[i] : right[i];
+                    String[][] column0 = side == 0 ? left : right;
+                    if (i >= column0.length) {
+                        continue;
+                    }
+                    String[] pair = column0[i];
                     float x = LEFT + side * (column + 16);
                     pen.paragraph(List.of(Run.muted(t("label." + pair[0]))), size, x, y, label - 6, Align.LEFT,
                             "facts." + pair[0] + ".label");

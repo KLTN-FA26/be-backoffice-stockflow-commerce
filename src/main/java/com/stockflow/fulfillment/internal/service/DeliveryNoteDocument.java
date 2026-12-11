@@ -161,13 +161,17 @@ class DeliveryNoteDocument {
         blocks.add(new Together(handoverHeight(f.vehicles().size())));
         blocks.add(Paragraph.of(Run.bold(t.getString("delivery-note.pdf.carriage"))).align(Align.LEFT).after(0));
         if (f.vehicles().isEmpty()) {
-            blocks.add(point(t.getString("delivery-note.pdf.noVehicle").formatted(blank, blank, blank, blank)));
+            blocks.add(point(t.getString("delivery-note.pdf.noVehicle").formatted(blank, blank, blank)));
         }
         for (Vehicle v : f.vehicles()) {
-            blocks.add(point(t.getString("delivery-note.pdf.vehicle").formatted(v.loadCode(),
-                    DocumentParts.orBlank(t, v.plate()),
-                    DocumentParts.orBlank(t, v.driverName()), DocumentParts.orBlank(t, v.driverPhone()),
-                    DocumentParts.orBlank(t, v.waybillNo()))));
+            // A trip of before names its waybill number; a trip assigned (XR-2) has its trip code only (BR-24).
+            blocks.add(point(v.waybillNo() == null
+                    ? t.getString("delivery-note.pdf.vehicle.trip").formatted(v.loadCode(),
+                            DocumentParts.orBlank(t, v.plate()), DocumentParts.orBlank(t, v.driverName()),
+                            DocumentParts.orBlank(t, v.driverPhone()))
+                    : t.getString("delivery-note.pdf.vehicle").formatted(v.loadCode(),
+                            DocumentParts.orBlank(t, v.plate()), DocumentParts.orBlank(t, v.driverName()),
+                            DocumentParts.orBlank(t, v.driverPhone()), v.waybillNo())));
         }
         int cartons = CartonTypes.total(f.goods()).cartons();
         blocks.add(condition(t.getString("delivery-note.pdf.condition"),

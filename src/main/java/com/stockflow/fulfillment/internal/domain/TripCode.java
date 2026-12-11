@@ -7,31 +7,34 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The waybill number the system makes when a vehicle is booked (owner decisions NC-2 and NC-2c, 04/12/2026):
+ * The trip code the system makes when a load plan is confirmed, one per trip (kltn-docs 09 §4.1, §4.4, BR-24; XR-2,
+ * 10/12/2026), in the layout the waybill number had (owner decisions NC-2 and NC-2c, 04/12/2026):
  *
  * <pre>{@code <company>-<warehouse prefix>-<YYMMDD>-<3-digit sequence of the warehouse that day>-<check digit>}</pre>
  *
  * for example {@code SFC-HAN-261204-007-7}. The check digit is the Luhn digit of the digits of the date and the
- * sequence, {@code YYMMDD} and {@code 007} (the company and the warehouse code are not in it; owner decision NC-2c): a number typed or scanned wrongly is then refused instead of finding another load. Numbers of loads booked
- * before this rule keep whatever they have; {@link #hasShape} tells the two apart, so only a number of this shape is
- * checked.
+ * sequence, {@code YYMMDD} and {@code 007} (the company and the warehouse code are not in it; owner decision NC-2c): a
+ * code typed or scanned wrongly is then refused instead of finding another trip. Trips of before keep their
+ * {@code LD-yyyyMMdd-nnnn} code, and their waybill numbers (this layout, or whatever was typed) stay as history;
+ * {@link #hasShape} tells the kinds apart, so only a code of this shape is checked.
  *
- * <p>Pure Java. The sequence is the service's: one counter row per warehouse and day, locked by the booking.</p>
+ * <p>Pure Java. The sequence is the service's: one counter row per warehouse and day ({@code trip_code_counter}),
+ * locked by the plan's confirmation.</p>
  */
-public final class WaybillNumber {
+public final class TripCode {
 
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyMMdd", Locale.ROOT);
 
     /** {@code <company>-<prefix>-<YYMMDD>-<sequence>-<check digit>}; the sequence is 3 digits, wider past 999. */
     private static final Pattern SHAPE = Pattern.compile("^([A-Z0-9]{1,10})-([A-Z0-9]{1,10})-(\\d{6})-(\\d{3,})-(\\d)$");
 
-    private WaybillNumber() {
+    private TripCode() {
     }
 
     /**
-     * @param company         the short code of the company ({@code stockflow.fulfillment.waybill.company-code})
+     * @param company         the short code of the company ({@code stockflow.fulfillment.trip-code.company-code})
      * @param warehousePrefix the warehouse's prefix
-     * @param day             the day the vehicle was booked, in Vietnam
+     * @param day             the day the code is made (the plan confirmed), in Vietnam
      * @param sequence        1, 2, 3 ... of that warehouse on that day
      */
     public static String make(String company, String warehousePrefix, LocalDate day, int sequence) {
@@ -66,14 +69,14 @@ public final class WaybillNumber {
         return (10 - sum % 10) % 10;
     }
 
-    /** Whether {@code text} is laid out as a number the system makes (its check digit may still be wrong). */
+    /** Whether {@code text} is laid out as a code the system makes (its check digit may still be wrong). */
     public static boolean hasShape(String text) {
         return text != null && SHAPE.matcher(text.strip().toUpperCase(Locale.ROOT)).matches();
     }
 
     /**
-     * Whether {@code text} is a number the system made: the shape, and the check digit that goes with the rest.
-     * False for a number of the old kind, whatever it says; ask {@link #hasShape} first to tell a wrong digit from
+     * Whether {@code text} is a code the system made: the shape, and the check digit that goes with the rest.
+     * False for a code of the old kind, whatever it says; ask {@link #hasShape} first to tell a wrong digit from
      * another kind of number.
      */
     public static boolean isValid(String text) {

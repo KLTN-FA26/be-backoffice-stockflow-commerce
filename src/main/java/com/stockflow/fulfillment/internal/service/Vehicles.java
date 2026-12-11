@@ -15,8 +15,8 @@ import java.util.UUID;
  * once and keeps its status; a reason is required and the destination's managers are told. The driver does not move
  * with it: drivers are a list of their own, and a vehicle and a driver meet only on a load (XR-2).</p>
  *
- * <p>Not yet checked: that a vehicle on a load not yet back is neither moved nor taken out of service (09 BR-48
- * assumption) - loads do not name a vehicle of this list until vehicles are assigned to them (XR-2).</p>
+ * <p>A vehicle on a trip ASSIGNED or DISPATCHED is neither moved, taken out of service nor given another type
+ * ({@code VEHICLE_ON_TRIP}, 09 BR-48, BR-49; XR-2).</p>
  */
 public interface Vehicles {
 

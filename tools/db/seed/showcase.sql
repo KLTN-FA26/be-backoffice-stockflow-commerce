@@ -62,6 +62,9 @@ SET statement_timeout = 0;
 SET lock_timeout = 0;
 BEGIN;
 SET CONSTRAINTS ALL DEFERRED;
+-- The trips here were booked outside the system and loaded by scanning, before XR-2 (10/12/2026): the history
+-- they replay is written on purpose (V20270329000100, tg_dispatch_load_assignment).
+SET LOCAL fulfillment.replay_history = 'on';
 
 DO $$
 BEGIN

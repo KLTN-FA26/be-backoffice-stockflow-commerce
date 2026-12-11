@@ -34,8 +34,9 @@ import java.util.UUID;
  * about 450 characters, so
  * {@value #MAX_ROWS} rows stay under the result limit.</p>
  *
- * <p><b>No tracking number, on purpose.</b> The list carries none: the waybill number is on the load, not on
- * the shipment row; the description says so, rather than let a model make one up from the shipment code. Every order ships as a full truckload through a load plan since the rescope, with nothing
+ * <p><b>No tracking number, on purpose.</b> The one code a customer is told is the trip code, the load the row names
+ * (09 BR-24; there is no waybill number since XR-2); the description says so, rather than let a model make one up from
+ * the shipment code. Every order ships as a full truckload through a load plan since the rescope, with nothing
  * collected on delivery (V20261108000400), so a row has no delivery mode and no COD amount. A failure reason stays on
  * a shipment delivered or returned after a retry, so the description says what it means then. The staff note beside
  * it is on the shipment's detail, not here.</p>
@@ -56,16 +57,16 @@ class FindShipmentsTool implements AssistantTool {
     private static final ToolSpec SPEC = new ToolSpec("findShipments",
             "Shipments of customer orders: shipment code (the order number and -S with a number), order number, "
                     + "warehouse, status, packageCount (cartons), the truckload (load) it is on, partial "
-                    + "(part of an order sent while the rest waits), and when it was ready, handed to the carrier and when the outcome was recorded. status is READY_TO_DISPATCH "
-                    + "(packed, waiting for the carrier), HANDED_OVER (with the carrier), DELIVERED, DELIVERY_FAILED "
+                    + "(part of an order sent while the rest waits), and when it was ready, handed to the driver and when the outcome was recorded. status is READY_TO_DISPATCH "
+                    + "(packed, waiting for its trip), HANDED_OVER (with the company's driver), DELIVERED, DELIVERY_FAILED "
                     + "(not delivered; it may still be delivered or come back), RETURNED (back at the warehouse) or "
                     + "CANCELLED, as it is now, whenever it got there: there is no date filter, so never call a list "
                     + "today's. failureReason (CUSTOMER_ABSENT, REFUSED, WRONG_ADDRESS, LOST, DAMAGED or OTHER) is "
                     + "why the last failed attempt failed: on a DELIVERED or RETURNED shipment it is an earlier "
                     + "attempt's, not the outcome. Under READY_TO_DISPATCH, HANDED_OVER or DELIVERY_FAILED the longest "
                     + "waiting come first; otherwise the most recently ready. Count cartons with packageCount, not "
-                    + "rows. Every order ships as a full truckload and nothing is collected on delivery. The rows "
-                    + "carry no tracking number, so never give one or invent one. Filter by status and by text in the shipment code, such as an order number. When "
+                    + "rows. Every order ships as a full truckload and nothing is collected on delivery. The load is the "
+                    + "trip code the customer is told; there is no other tracking number, so never give or invent one. Filter by status and by text in the shipment code, such as an order number. When "
                     + "total is above the shipments returned, say how many were left out. A user limited to some "
                     + "warehouses sees only theirs.",
             ToolSchema.object()
