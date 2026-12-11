@@ -49,8 +49,10 @@ BEGIN
     RAISE NOTICE 'ok    %', label;
 END $$;
 
-CREATE FUNCTION pg_temp.driver(username TEXT) RETURNS uuid LANGUAGE sql STABLE AS
-$$ SELECT u.id FROM identity.app_user u WHERE u.username = username $$;
+-- The parameter is not called username: in a SQL function the column of that name would win, and the lookup would
+-- match every account.
+CREATE FUNCTION pg_temp.driver(wanted TEXT) RETURNS uuid LANGUAGE sql STABLE AS
+$$ SELECT u.id FROM identity.app_user u WHERE u.username = wanted $$;
 
 -- A confirmed plan of HCM with two TRUCK-2T5 vehicles, a PLANNED trip on each.
 INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, status, calculated_at, confirmed_at, confirmed_by,
