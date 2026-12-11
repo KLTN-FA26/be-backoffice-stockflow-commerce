@@ -208,6 +208,9 @@ class VehicleTypeIntegrationTest {
                 .get("items").get(0);
         String id = preset.get("vehicleTypeId").asText();
         int original = preset.get("availableCount").asInt();
+        // The old typed count is history (XR-1): never written by the API again, whatever a client sends.
+        Integer storedCount = jdbc.queryForObject(
+                "SELECT available_count FROM fulfillment.vehicle_type WHERE code = '20DC'", Integer.class);
         long version = preset.get("version").asLong();
 
         send(Role.WAREHOUSE_MANAGER, put(BASE + "/" + id), replaceBody(preset, "OTHER", "CONTAINER", 7, version))
@@ -256,7 +259,7 @@ class VehicleTypeIntegrationTest {
                     .andExpect(status().isOk());
         }
         assertThat(jdbc.queryForObject("SELECT available_count FROM fulfillment.vehicle_type WHERE code = '20DC'",
-                Integer.class)).isEqualTo(original);
+                Integer.class)).isEqualTo(storedCount);
 
         // A created type cannot become a preset through the API: the body has no such field, and the column is fixed.
         String code = code();
