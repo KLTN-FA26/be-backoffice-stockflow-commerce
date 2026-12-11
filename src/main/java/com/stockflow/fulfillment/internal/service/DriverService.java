@@ -231,7 +231,7 @@ class DriverService implements Drivers {
         if (!problems.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Invalid driver transfer", problems);
         }
-        if (toWarehouseId.equals(row.getWarehouseId())) {
+        if (row.getWarehouseId().equals(toWarehouseId)) {
             throw new BusinessException(ErrorCode.DRIVER_TRANSFER_SAME_WAREHOUSE,
                     "The driver already belongs to warehouse " + toWarehouseId);
         }

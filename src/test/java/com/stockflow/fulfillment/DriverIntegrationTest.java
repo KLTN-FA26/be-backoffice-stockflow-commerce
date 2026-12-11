@@ -195,7 +195,7 @@ class DriverIntegrationTest {
                 {"licenseClass":"CE","phone":"+84912345678","version":%d}""".formatted(created.get("version").asLong()))
                 .andExpect(status().isOk()));
         assertThat(changed.get("licenseClass").asText()).isEqualTo("CE");
-        assertThat(changed.get("note").isNull()).isTrue();
+        assertThat(changed.hasNonNull("note")).isFalse();
         send(managerHcm, put(BASE + "/" + id), """
                 {"licenseClass":"C","phone":"0912345678","version":%d}""".formatted(created.get("version").asLong()))
                 .andExpect(status().isConflict())
