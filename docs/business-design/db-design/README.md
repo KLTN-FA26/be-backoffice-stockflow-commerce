@@ -15,6 +15,7 @@ Mỗi người **chỉ viết code** (entity, repository, service, controller). 
 | [`2026-09-28-traceability.md`](2026-09-28-traceability.md) | Mỗi bảng ↔ bước nào trong docs (dùng khi bảo vệ) |
 | [`schema.dbml`](schema.dbml) | Sơ đồ, **sinh từ DB thật** (`tools/db/gen_dbml.py`), dán vào dbdiagram.io |
 | [`2026-09-27-catalog-warehouse-phase2-qa.md`](2026-09-27-catalog-warehouse-phase2-qa.md) | Ghi chép QA đã dẫn tới thiết kế này |
+| [`delivery-flow-redesign.md`](delivery-flow-redesign.md) | *(11/12/2026)* Thiết kế dữ liệu luồng giao hàng từ phân xe tới kết thúc đơn (xe & tài xế của công ty, kết quả giao từng thùng, ca giao thất bại, thẻ giao thiếu, tiền); migration vào theo từng phần P1…P9 |
 
 ---
 

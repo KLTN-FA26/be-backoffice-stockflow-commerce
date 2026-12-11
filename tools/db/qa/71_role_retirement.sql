@@ -26,8 +26,8 @@ $$;
 \echo '--- the roles'
 SELECT pg_temp.expect_true('RR1 the three roles are gone, with every grant and holding',
     NOT EXISTS (SELECT 1 FROM identity.app_role WHERE code IN ('ORDER_COORDINATOR', 'INVENTORY_PLANNER', 'PROCUREMENT_STAFF')));
-SELECT pg_temp.expect_true('RR2 what is left: the seven staff roles of 00 §2.1 and the customer''s (PRODUCTION_COORDINATOR is 4A''s)',
-    (SELECT array_agg(code::text ORDER BY code) FROM identity.app_role) = ARRAY['ACCOUNTANT', 'CUSTOMER',
+SELECT pg_temp.expect_true('RR2 what is left: the seven staff roles of 00 §2.1 and the customer''s (PRODUCTION_COORDINATOR is 4A''s, DRIVER is 09 BR-48''s)',
+    (SELECT array_agg(code::text ORDER BY code) FROM identity.app_role) = ARRAY['ACCOUNTANT', 'CUSTOMER', 'DRIVER',
         'PRODUCTION_COORDINATOR', 'SALES_MANAGER', 'SALES_STAFF', 'SYSTEM_ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_STAFF']);
 SELECT pg_temp.expect_true('RR3 the roles that took the work say so in their description (00 §2.1)',
     (SELECT description FROM identity.app_role WHERE code = 'WAREHOUSE_MANAGER') LIKE '%order release%'

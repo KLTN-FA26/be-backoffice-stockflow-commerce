@@ -118,6 +118,11 @@ class NoRoleNameAccessTest {
                     "who is told a vehicle was moved to their warehouse: kltn-docs 09 BR-48 and the owner's one-step "
                             + "transfer decision (10/12/2026) tell the destination warehouse's Warehouse Manager - it "
                             + "addresses a message, it grants no access"),
+            new Allowed("notification/internal/service/DriverTransferNotificationListener.java",
+                    "staff.activeStaff(Role.WAREHOUSE_MANAGER, event.toWarehouseId())",
+                    "who is told a driver profile was moved to their warehouse: kltn-docs 09 BR-48 and the owner's "
+                            + "decision q5 (11/12/2026) tell the destination warehouse's Warehouse Manager, as for a "
+                            + "vehicle - it addresses a message, it grants no access"),
             new Allowed("notification/internal/service/SalesNotices.java",
                     ".filter(member -> member.roles().stream().allMatch(role -> SalesStaff.SALES_ROLES.contains(",
                     "17 BR-30 (2026-11-28): a delay alert drops only the plain salespeople who do not look after the "
@@ -129,6 +134,12 @@ class NoRoleNameAccessTest {
             new Allowed("inventory/internal/service/CycleCountService.java",
                     "Set.of(Role.WAREHOUSE_STAFF.authority(), Role.WAREHOUSE_MANAGER.authority())",
                     "who a count can be assigned to (the assignee's eligibility), not the caller"),
+            new Allowed("fulfillment/internal/service/DriverService.java",
+                    "private static final String DRIVER_ROLE = Role.DRIVER.authority();",
+                    "who may have a driver profile (the account's eligibility, kltn-docs 09 BR-48), not the caller"),
+            new Allowed("fulfillment/internal/service/DispatchService.java", "missing.add(\"DRIVER\");",
+                    "what a booked vehicle lacks before its pack is printed (09 BR-37): the load's driver field, not "
+                            + "the role"),
             new Allowed("identity/internal/controller/MeController.java", "!authority.startsWith(\"ROLE_\")",
                     "GET /me/permissions lists permissions: role-prefixed authorities are left out"),
             new Allowed("identity/internal/controller/dto/CreateUserRequest.java", "example = \"[\\\"WAREHOUSE_STAFF\\\"]\"",

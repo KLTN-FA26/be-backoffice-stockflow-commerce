@@ -44,6 +44,8 @@ public final class FulfillmentPermissions {
     public static final String VEHICLE_TYPES = "fulfillment-vehicle-types";
     /** The company's vehicles by warehouse (kltn-docs 09 BR-48; V20270327000200). */
     public static final String VEHICLES = "fulfillment-vehicles";
+    /** The driver profiles by warehouse (kltn-docs 09 BR-48; V20270328000300). */
+    public static final String DRIVERS = "fulfillment-drivers";
 
     /**
      * CREATE: estimate how an order loads before packing (advisory, LP2-1); READ: an estimate, the current estimate
