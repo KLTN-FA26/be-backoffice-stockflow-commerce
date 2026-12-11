@@ -18,6 +18,8 @@ public final class Roles {
     /** Added by V20261108002600 (kltn-docs 00 §2.1, decision 2026-11-07). */
     public static final String PRODUCTION_COORDINATOR = "PRODUCTION_COORDINATOR";
     public static final String ACCOUNTANT          = "ACCOUNTANT";
+    /** Added by V20270328000100 (kltn-docs 09 BR-48, 11/12/2026). No permission yet. */
+    public static final String DRIVER              = "DRIVER";
     public static final String SYSTEM_ADMIN        = "SYSTEM_ADMIN";
 
     private Roles() {

@@ -248,6 +248,14 @@ class PermissionMatrixTest {
             Map.entry("PUT /api/v1/fulfillment/vehicles/{vehicleId}", "fulfillment-vehicles:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/vehicles/{vehicleId}/status", "fulfillment-vehicles:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/vehicles/{vehicleId}/transfer", "fulfillment-vehicles:UPDATE"),
+            Map.entry("GET /api/v1/fulfillment/drivers", "fulfillment-drivers:READ"),
+            Map.entry("GET /api/v1/fulfillment/drivers/{driverId}", "fulfillment-drivers:READ"),
+            Map.entry("GET /api/v1/fulfillment/drivers/{driverId}/changes", "fulfillment-drivers:READ"),
+            Map.entry("GET /api/v1/fulfillment/drivers/candidates", "fulfillment-drivers:UPDATE"),
+            Map.entry("POST /api/v1/fulfillment/drivers", "fulfillment-drivers:UPDATE"),
+            Map.entry("PUT /api/v1/fulfillment/drivers/{driverId}", "fulfillment-drivers:UPDATE"),
+            Map.entry("POST /api/v1/fulfillment/drivers/{driverId}/status", "fulfillment-drivers:UPDATE"),
+            Map.entry("POST /api/v1/fulfillment/drivers/{driverId}/transfer", "fulfillment-drivers:UPDATE"),
             // SCRUM-287 PR D (V20261022001300): born permission-guarded; listed so the guards cannot drift.
             Map.entry("GET /api/v1/fulfillment/load-plan-candidates", "fulfillment-load-plans:READ"),
             Map.entry("GET /api/v1/fulfillment/load-plans", "fulfillment-load-plans:READ"),
@@ -395,6 +403,11 @@ class PermissionMatrixTest {
             Map.entry("fulfillment-vehicles:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-vehicles:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("fulfillment-drivers:VIEW_PAGE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("fulfillment-drivers:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("fulfillment-drivers:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-load-plans:VIEW_PAGE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-load-plans:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
@@ -1539,12 +1552,18 @@ class PermissionMatrixTest {
 
     /**
      * V20261129000100: only SYSTEM_ADMIN manages staff accounts, roles and permissions (kltn-docs 00 §2.5.3 item 7),
-     * and every staff role reads its own inbox - the Production Coordinator was left without it.
+     * and every staff role reads its own inbox - the Production Coordinator was left without it. DRIVER
+     * (V20270328000100, owner decision 11/12/2026) holds nothing at all until the driver's own screens come with the
+     * delivery rounds, which grant it what they need, the inbox included.
      */
     @Test
     void onlyTheAdministratorManagesAccountsAndEveryStaffRoleReadsItsInbox() {
         for (Role role : Role.values()) {
             Set<PermissionCode> granted = roles.resolve(List.of(role.authority())).permissions();
+            if (role == Role.DRIVER) {
+                assertThat(granted).as("DRIVER holds no permission yet").isEmpty();
+                continue;
+            }
             boolean identityGrant = granted.stream().anyMatch(code -> code.toString().startsWith("identity-users:")
                     || code.toString().startsWith("identity-roles:") || code.toString().startsWith("identity-rbac:"));
             assertThat(identityGrant).as(role.name() + " manages accounts").isEqualTo(role == Role.SYSTEM_ADMIN);

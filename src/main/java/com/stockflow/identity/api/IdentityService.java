@@ -106,6 +106,14 @@ public interface IdentityService {
     java.util.Map<UUID, UserLabel> userLabels(java.util.Collection<UUID> userIds);
 
     /**
+     * The accounts that exist among {@code userIds}, with their assigned warehouses, in two queries whatever
+     * their number: for a module that lists its own rows about staff (the driver profiles, kltn-docs 09 BR-48) and must
+     * say, per row, who the account is and whether it still holds the warehouse the row names. Like
+     * {@link #userLabels} it reveals no e-mail or phone, so it needs no user-management permission.
+     */
+    java.util.Map<UUID, StaffAccount> staffAccounts(java.util.Collection<UUID> userIds);
+
+    /**
      * Create a staff account with its roles. The password is temporary: the user must change it.
      *
      * @throws com.stockflow.common.error.BusinessException {@code USERNAME_ALREADY_EXISTS},

@@ -676,6 +676,28 @@ class IdentityServiceImpl implements IdentityService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, com.stockflow.identity.api.StaffAccount> staffAccounts(
+            java.util.Collection<UUID> userIds) {
+        var ids = userIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return java.util.Map.of();
+        }
+        List<UserJpaEntity> found = users.findAllById(ids);
+        List<UUID> existing = found.stream().map(UserJpaEntity::getId).toList();
+        Map<UUID, List<UUID>> warehousesByUser = new java.util.HashMap<>();
+        if (!existing.isEmpty()) {
+            userWarehouses.findByUserIdIn(existing).forEach(row -> warehousesByUser
+                    .computeIfAbsent(row.getUserId(), id -> new java.util.ArrayList<>()).add(row.getWarehouseId()));
+        }
+        var accounts = new java.util.HashMap<UUID, com.stockflow.identity.api.StaffAccount>();
+        found.forEach(user -> accounts.put(user.getId(), new com.stockflow.identity.api.StaffAccount(user.getId(),
+                user.getUsername(), user.getFullName(), user.getStatus() == UserStatus.ACTIVE,
+                warehousesByUser.getOrDefault(user.getId(), List.of()))));
+        return accounts;
+    }
+
+    @Override
     @Auditable(action = AuditAction.CREATE, resourceType = "user", resourceId = "#result?.user()?.userId()")
     public CreatedStaffUser createStaffUser(CreateStaffUserCommand command) {
         String username = command.username().trim();

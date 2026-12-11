@@ -1194,6 +1194,15 @@ public enum ErrorCode {
     VEHICLE_NOT_FOUND("Vehicle not found", 404),
     /** Another vehicle has this plate, compared on its letters and digits only (uk_vehicle_plate_key). */
     VEHICLE_PLATE_TAKEN("A vehicle with this plate is already declared", 409),
+    /** The driver profiles by warehouse (kltn-docs 09 BR-48, XR-1); another warehouse's answers this too. */
+    DRIVER_NOT_FOUND("Driver not found", 404),
+    /** The account already has a driver profile, at this or another warehouse (uk_driver_profile_user). */
+    DRIVER_PROFILE_EXISTS("This account already has a driver profile", 409),
+    /** The account does not exist, is not ACTIVE or does not hold the role DRIVER. */
+    DRIVER_USER_NOT_DRIVER("The account is not an active driver account", 409),
+    /** The warehouse of the profile (made or moved to) is not one the System Admin assigned the account to (q5). */
+    DRIVER_WAREHOUSE_NOT_ASSIGNED("The driver's account is not assigned to this warehouse", 409),
+    DRIVER_TRANSFER_SAME_WAREHOUSE("The driver already belongs to this warehouse", 409),
     /**
      * SCRUM-287 PR EST: the advisory load estimate (design v2 §2, LP2-1 to LP2-5). PACKAGING_MISSING names each blocked
      * line's inventory item in the field errors, so the screen links to the item to complete.

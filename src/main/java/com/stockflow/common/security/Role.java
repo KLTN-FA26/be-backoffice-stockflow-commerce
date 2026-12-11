@@ -39,6 +39,12 @@ public enum Role {
             "Production orders for what a confirmed order lacks: producers, lead times, print samples, progress"),
     ACCOUNTANT(Roles.ACCOUNTANT,
             "Receipts against contract instalments, receivables and refunds, credit approval, e-invoices"),
+    /**
+     * Added by V20270328000100 (kltn-docs 09 §2, BR-48; owner decisions 11/12/2026): a company driver, created by the
+     * System Admin and assigned to warehouses like any warehouse-bound account; the warehouse manager keeps the driver
+     * profile in fulfillment. No permission yet: the driver's own screens come with the delivery rounds.
+     */
+    DRIVER(Roles.DRIVER, "Company driver: drives the company's vehicles of the assigned warehouses"),
     /** Holds every permission, and its grants cannot be edited at runtime (V20260929000200). */
     SYSTEM_ADMIN(Roles.SYSTEM_ADMIN, "Every permission: users, roles, permissions and all modules");
 
