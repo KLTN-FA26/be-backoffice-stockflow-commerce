@@ -6,7 +6,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.storage.DownloadLink;
 import com.stockflow.common.storage.FileTransfers;
-import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadWaybillFileJpaEntity;
@@ -142,7 +141,7 @@ public class OrderDeliveryDocuments {
         }
         List<DispatchLoadShipmentJpaEntity> rows = manifests.findByShipmentIdIn(shipmentIds);
         Map<UUID, DispatchLoadJpaEntity> left = loads.findByIdIn(rows.stream().map(DispatchLoadShipmentJpaEntity::getLoadId)
-                        .collect(Collectors.toSet())).stream().filter(l -> l.getStatus() == LoadStatus.DISPATCHED)
+                        .collect(Collectors.toSet())).stream().filter(l -> l.getStatus().hasLeft())
                 .collect(Collectors.toMap(DispatchLoadJpaEntity::getId, Function.identity()));
         return rows.stream().filter(r -> left.containsKey(r.getLoadId())).collect(Collectors.groupingBy(
                 DispatchLoadShipmentJpaEntity::getShipmentId, Collectors.collectingAndThen(Collectors.toList(),

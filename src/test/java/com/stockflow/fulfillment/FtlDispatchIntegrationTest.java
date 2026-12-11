@@ -909,29 +909,30 @@ class FtlDispatchIntegrationTest {
         dispatch(get(documents)).andExpect(status().isForbidden());
     }
 
-    // ---- the journey typed by hand (09 §4.5; decision 2026-12-02: no carrier integration) --------------------
+    // ---- the journey entered on the driver's behalf (09 §4.5, BR-51, BR-55; GT-16; delivery round P4) -----------
 
-    private ResultActions milestone(UUID user, String role, String loadId, String milestone, Instant reportedAt)
-            throws Exception {
+    /** {@code POST .../tracking-milestones} on the driver's behalf, against the trip's version now. */
+    private ResultActions milestone(UUID user, String role, String loadId, String milestone, UUID shipmentId,
+                                    String note) throws Exception {
         return as(user, role, body(post(LOADS + "/" + loadId + "/tracking-milestones"), "{\"milestone\":\""
-                + milestone + "\",\"reportedAt\":\"" + reportedAt + "\"}"));
-    }
-
-    private Instant leftAt(String loadId) {
-        return jdbc.queryForObject("SELECT dispatched_at FROM fulfillment.dispatch_load WHERE id = ?::uuid",
-                java.sql.Timestamp.class, loadId).toInstant();
+                + milestone + "\"" + (shipmentId == null ? "" : ",\"shipmentId\":\"" + shipmentId + "\"")
+                + (note == null ? "" : ",\"note\":" + json.writeValueAsString(note))
+                + ",\"version\":" + TripCrews.version(jdbc, loadId) + "}"));
     }
 
     @Test
-    @DisplayName("09 §4.5: the warehouse manager types PICKED_UP then IN_TRANSIT on a vehicle that left - each once, "
-            + "never before it left nor in the future, never 'delivered' - and the load, the customer's vehicles and "
-            + "the shipment's status answer as they should; only the warehouse manager of the load's warehouse may")
-    void milestonesAreTypedByHand() throws Exception {
+    @DisplayName("09 §4.5, BR-51, BR-55, GT-16: the warehouse manager enters DEPARTED, ARRIVED and RETURNED on the "
+            + "driver's behalf - with a note, in order, each once, never the milestones of before - and RETURNED "
+            + "completes the trip once its shipment has its outcome; the load, the customer's vehicles (never "
+            + "RETURNED) and the shipment answer as they should; only the warehouse manager of the load's warehouse "
+            + "may")
+    void milestonesAreEnteredOnTheDriversBehalf() throws Exception {
         UUID[] mine = portalCustomer();
         OrderSummary order = ftlOrder(1, mine[0]);
         UUID shipment = packed(order, false)[0];
         String loadId = loadOf(confirmed(List.of(shipment), truck5t), 1);
         String vehicles = BASE + "/orders/me/" + order.orderId() + "/vehicles";
+        String note = "Tài xế mất sóng, gọi về báo";
 
         // An assigned trip carries none of what the carrier integration put on it, no booking price (VC-11 is
         // history, XR-2), and an empty journey.
@@ -939,6 +940,8 @@ class FtlDispatchIntegrationTest {
         assertThat(booked.path("trackingMilestones").isArray()).isTrue();
         assertThat(booked.path("trackingMilestones")).isEmpty();
         assertThat(booked.hasNonNull("bookedPrice") || booked.hasNonNull("bookedPriceAt")).isFalse();
+        assertThat(booked.hasNonNull("completedAt")).isFalse();
+        assertThat(booked.path("completedOnBehalf").asBoolean()).isFalse();
         for (String removed : List.of("carrierId", "carrierName", "carrierCode", "carrierConnectionType", "carrierBooking", "driverReleasedAt", "bookedPriceVat",
                 "bookedPriceSource", "freightBudget", "freightBudgetStatus", "overrunThresholdPercent",
                 "overrunReviewId", "freightCheck")) {
@@ -946,78 +949,99 @@ class FtlDispatchIntegrationTest {
         }
 
         // Not before the vehicle left.
-        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", Instant.now())
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "DEPARTED", null, note)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("TRACKING_MILESTONE_LOAD_NOT_DISPATCHED"));
 
         leave(loadId);
-        Instant left = leftAt(loadId);
 
-        // Refused: a time before the vehicle left or well in the future, a milestone that is not one, "delivered".
-        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", left.minusSeconds(60))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("reportedAt"));
-        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", Instant.now().plus(Duration.ofHours(1)))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
-                .andExpect(jsonPath("$.fieldErrors[0].field").value("reportedAt"));
-        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "RETURNED", left.plusSeconds(60))
+        // Refused: the milestones of before, one that is not a milestone, no note, ARRIVED / RETURNED before DEPARTED,
+        // ARRIVED naming no shipment, a stale version.
+        for (String before : List.of("PICKED_UP", "IN_TRANSIT", "DELIVERED")) {
+            milestone(coordinator, "WAREHOUSE_MANAGER", loadId, before, null, note)
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        }
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "DEPARTED", null, null)
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
-        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "DELIVERED", left.plusSeconds(60))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "ARRIVED", shipment, note)
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("TRIP_NOT_DEPARTED"));
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "RETURNED", null, note)
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("TRIP_NOT_DEPARTED"));
         as(coordinator, "WAREHOUSE_MANAGER", body(post(LOADS + "/" + loadId + "/tracking-milestones"),
-                "{\"milestone\":\"PICKED_UP\"}")).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+                "{\"milestone\":\"DEPARTED\",\"note\":\"x\",\"version\":0}")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.tracking_milestone WHERE load_id = ?::uuid",
                 Long.class, loadId)).as("nothing recorded by a refusal").isZero();
 
-        // Only the warehouse manager of the load's warehouse: not the dispatcher, Sales, the customer, or a manager
-        // of another warehouse.
+        // Only the warehouse manager of the load's warehouse: not the dispatcher, Sales, the customer, a manager of
+        // another warehouse, or a driver (the app's own endpoints are /driver/trips).
         UUID managerElsewhere = staff("WAREHOUSE_MANAGER", elsewhereWarehouse);
-        milestone(dispatcher, "WAREHOUSE_STAFF", loadId, "PICKED_UP", left.plusSeconds(60))
-                .andExpect(status().isForbidden());
-        milestone(sales, "SALES_STAFF", loadId, "PICKED_UP", left.plusSeconds(60)).andExpect(status().isForbidden());
-        milestone(mine[1], "CUSTOMER", loadId, "PICKED_UP", left.plusSeconds(60)).andExpect(status().isForbidden());
-        milestone(managerElsewhere, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", left.plusSeconds(60))
+        milestone(dispatcher, "WAREHOUSE_STAFF", loadId, "DEPARTED", null, note).andExpect(status().isForbidden());
+        milestone(sales, "SALES_STAFF", loadId, "DEPARTED", null, note).andExpect(status().isForbidden());
+        milestone(mine[1], "CUSTOMER", loadId, "DEPARTED", null, note).andExpect(status().isForbidden());
+        milestone(managerElsewhere, "WAREHOUSE_MANAGER", loadId, "DEPARTED", null, note)
                 .andExpect(status().isForbidden());
         assertThat(data(as(mine[1], "CUSTOMER", get(vehicles)).andExpect(status().isOk())).get(0)
                 .path("milestones")).isEmpty();
 
-        // PICKED_UP, then IN_TRANSIT: the full load answers with both, oldest first, and who typed them.
-        JsonNode first = data(milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", left.plusSeconds(60))
+        // DEPARTED, then ARRIVED: the load answers with both, in order, who entered them, on behalf, with the note.
+        JsonNode first = data(milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "DEPARTED", null, note)
                 .andExpect(status().isOk()));
         assertThat(first.path("trackingMilestones")).singleElement().satisfies(m -> {
-            assertThat(m.path("milestone").asText()).isEqualTo("PICKED_UP");
-            assertThat(Instant.parse(m.path("reportedAt").asText())).isEqualTo(left.plusSeconds(60));
+            assertThat(m.path("milestone").asText()).isEqualTo("DEPARTED");
+            assertThat(m.hasNonNull("carrierReportedAt")).isFalse();
             assertThat(m.path("recordedBy").asText()).isEqualTo(coordinator.toString());
             assertThat(m.path("recordedByName").asText()).isEqualTo("test-" + coordinator);
+            assertThat(m.path("enteredOnBehalf").asBoolean()).isTrue();
+            assertThat(m.path("note").asText()).isEqualTo(note);
             assertThat(m.hasNonNull("recordedAt")).isTrue();
         });
-        JsonNode both = data(milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "IN_TRANSIT", left.plusSeconds(120))
+        JsonNode both = data(milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "ARRIVED", shipment, note)
                 .andExpect(status().isOk()));
         assertThat(both.path("trackingMilestones")).extracting(m -> m.path("milestone").asText())
-                .containsExactly("PICKED_UP", "IN_TRANSIT");
-        assertThat(both.path("trackingMilestones").get(1).path("recordedByName").asText())
-                .isEqualTo("test-" + coordinator);
-        assertThat(load(loadId).path("trackingMilestones")).hasSize(2);
+                .containsExactly("DEPARTED", "ARRIVED");
+        assertThat(both.path("trackingMilestones").get(1).path("shipmentId").asText()).isEqualTo(shipment.toString());
+        assertThat(both.path("trackingMilestones").get(1).path("shipmentCode").asText()).isNotBlank();
 
-        // Each once: the same milestone again is refused, whatever its time, and nothing is added.
-        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "PICKED_UP", left.plusSeconds(180))
+        // Each once: the same milestone again is refused, and nothing is added.
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "DEPARTED", null, note)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("TRACKING_MILESTONE_ALREADY_RECORDED"));
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "ARRIVED", shipment, note)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("TRACKING_MILESTONE_ALREADY_RECORDED"));
         assertThat(load(loadId).path("trackingMilestones")).hasSize(2);
 
-        // A milestone moves no shipment or order: the shipment is still HANDED_OVER.
+        // A milestone moves no shipment or order: the shipment is still HANDED_OVER, and "Về kho" waits for it.
         assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
+        milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "RETURNED", null, note)
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("TRIP_SHIPMENTS_PENDING"))
+                .andExpect(jsonPath("$.details.shipmentCodes[0]").isNotEmpty());
 
-        // The customer's vehicles show the milestones at the time the carrier gave.
+        // The customer's vehicles show "left" and "arrived" of the order's shipment.
         JsonNode seen = data(as(mine[1], "CUSTOMER", get(vehicles)).andExpect(status().isOk()));
         assertThat(seen).singleElement().satisfies(v -> {
             assertThat(v.path("milestones")).extracting(m -> m.path("milestone").asText())
-                    .containsExactly("PICKED_UP", "IN_TRANSIT");
-            assertThat(Instant.parse(v.path("milestones").get(0).path("at").asText())).isEqualTo(left.plusSeconds(60));
-            assertThat(Instant.parse(v.path("milestones").get(1).path("at").asText()))
-                    .isEqualTo(left.plusSeconds(120));
+                    .containsExactly("DEPARTED", "ARRIVED");
+            assertThat(v.path("milestones").get(1).path("shipmentCode").asText()).isNotBlank();
         });
+
+        // The outcome (fixture: the warehouse manager's own web form, Part 5 moves it to the driver), then "Về kho".
+        oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), "{\"outcome\":\"DELIVERY_FAILED\","
+                + "\"failureReason\":\"CUSTOMER_ABSENT\"}")).andExpect(status().isOk());
+        JsonNode back = data(milestone(coordinator, "WAREHOUSE_MANAGER", loadId, "RETURNED", null, note)
+                .andExpect(status().isOk()));
+        assertThat(back.path("status").asText()).isEqualTo("COMPLETED");
+        assertThat(back.hasNonNull("completedAt")).isTrue();
+        assertThat(back.path("completedByName").asText()).isEqualTo("test-" + coordinator);
+        assertThat(back.path("completedOnBehalf").asBoolean()).isTrue();
+        assertThat(back.path("trackingMilestones")).extracting(m -> m.path("milestone").asText())
+                .containsExactly("DEPARTED", "ARRIVED", "RETURNED");
+
+        // The customer never sees "Về kho"; the vehicle stays on the order's page once it is back.
+        JsonNode after = data(as(mine[1], "CUSTOMER", get(vehicles)).andExpect(status().isOk()));
+        assertThat(after).singleElement().satisfies(v -> assertThat(v.path("milestones"))
+                .extracting(m -> m.path("milestone").asText()).containsExactly("DEPARTED", "ARRIVED"));
     }
 
     @Test

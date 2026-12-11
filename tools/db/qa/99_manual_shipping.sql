@@ -124,7 +124,9 @@ SELECT pg_temp.expect_ok('T2 on its way', $q$
 SELECT pg_temp.expect_fail_by('T3 the same milestone twice for one load', 'uk_tracking_milestone', $q$
     INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, recorded_at, recorded_by)
     VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, 'PICKED_UP', NOW(), NOW(), md5('demo:user:editor')::uuid) $q$);
-SELECT pg_temp.expect_fail_by('T4 RETURNED: only a webhook could report it', 'ck_tracking_milestone_kind', $q$
+-- Since V20270330000100 RETURNED is the driver's "Về kho" (BR-55), tapped on a trip that is out: never typed with a
+-- carrier's time on a trip that is not (99_journey_milestones attacks the rest).
+SELECT pg_temp.expect_fail_by('T4 RETURNED of a trip not out, with a carrier''s time', 'tg_tracking_milestone_journey', $q$
     INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, recorded_at, recorded_by)
     VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, 'RETURNED', NOW(), NOW(), md5('demo:user:editor')::uuid) $q$);
 SELECT pg_temp.expect_fail_by('T5 RETURNING likewise', 'ck_tracking_milestone_kind', $q$

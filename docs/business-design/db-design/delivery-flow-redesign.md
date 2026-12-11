@@ -55,7 +55,7 @@ Ràng buộc:
 | (+) `driver_user_id` uuid | FK `fulfillment.driver_profile(user_id)` |
 | (+) `assigned_at`, `assigned_by`, `assignment_note` varchar(500) | |
 | (+) `completed_at`, `completed_by`, `completed_on_behalf` boolean | "Về kho" (BR-55); `on_behalf` = Quản lý kho nhập thay (GT-16) |
-| CHECK mới | `ASSIGNED` ⇒ `vehicle_id`, `driver_user_id`, `assigned_at` not null; `COMPLETED` ⇒ `completed_at` not null và đã có xe + tài xế; `DISPATCHED` ⇒ (xe + tài xế) **hoặc** `vehicle_plate` (chuyến cũ) |
+| CHECK mới | `ASSIGNED` ⇒ `vehicle_id`, `driver_user_id`, `assigned_at` not null; `COMPLETED` ⇒ `completed_at`, `completed_by` not null, không trước `dispatched_at`, và đã có tài xế **hoặc** `completed_on_behalf` *(P4, V20270330000200 — lệch bản đầu "đã có xe + tài xế": q3 P4 cho Quản lý kho "Về kho" nhập thay chuyến cũ không có tài xế; `ck_dispatch_load_vehicle` cũng nhận `COMPLETED` cho chuyến không có xe kế hoạch)*; `DISPATCHED` ⇒ (xe + tài xế) **hoặc** `vehicle_plate` (chuyến cũ) |
 | **Chặn trùng (BR-49)** | unique index một phần `(vehicle_id) WHERE status IN ('ASSIGNED','DISPATCHED')` và `(driver_user_id) WHERE status IN ('ASSIGNED','DISPATCHED')` |
 | Trigger | xe và tài xế cùng `warehouse_id` với chuyến; xe `AVAILABLE`, đúng loại xe của `load_plan_vehicle`; tài xế `ACTIVE` (lúc phân) |
 | Chụp lại lúc phân *(q2 P2, 11/12/2026)* | `vehicle_plate`, `driver_name`, `driver_phone` **ghi lại** từ danh mục xe / hồ sơ tài xế mỗi lần phân (chứng từ, thông báo, cổng khách đọc từ đây; dấu nội dung bộ chứng từ đổi khi phân lại — BR-37) |
@@ -90,8 +90,12 @@ Chủ dự án quyết 11/12/2026: **lịch hẹn giao do người làm ngoài a
 | `carrier_reported_at` | nullable cho mốc mới (chỉ chuyến cũ có) |
 | Unique | bỏ unique `(load_id, milestone)`; thay bằng: `(load_id, milestone) WHERE milestone IN ('DEPARTED','RETURNED','PICKED_UP','IN_TRANSIT')` và `(shipment_id) WHERE milestone = 'ARRIVED'` |
 | Chỉ ghi thêm | trigger chặn UPDATE / DELETE |
+| (+) `note` varchar(500) *(P4)* | bắt buộc khi `entered_on_behalf` (lý do nhập thay, GT-16) |
+| Trigger *(P4, V20270330000100)* | `tg_tracking_milestone_journey`: không ghi mới mốc cũ (trừ `fulfillment.replay_history`); mốc mới chỉ khi chuyến `DISPATCHED`; `ARRIVED` / `RETURNED` sau `DEPARTED`; `ARRIVED` cho shipment trên chuyến chưa có kết quả; `RETURNED` khi không còn shipment chờ kết quả. `tg_tracking_milestone_returned` (deferred): `RETURNED` ⇔ chuyến `COMPLETED` lúc commit |
 
 `RETURNED` ghi cùng transaction với `dispatch_load.status = COMPLETED`.
+
+*(P4 — diễn giải "còn `HANDED_OVER`")*: shipment "chờ kết quả" = `HANDED_OVER`, **hoặc** `READY_TO_DISPATCH` khi nó trải trên nhiều xe (LP-3) và xe này rời kho trước xe cuối — shipment chỉ thành `HANDED_OVER` khi xe cuối chở nó rời kho. Với một chuyến thường hai cách hiểu trùng nhau.
 
 ---
 

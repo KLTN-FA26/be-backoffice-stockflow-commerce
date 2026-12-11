@@ -1325,8 +1325,22 @@ public enum ErrorCode {
     LOAD_WAYBILL_MISSING("The load has no waybill number: book the vehicle first", 409),
     /** 09 §4.5 (decision 2026-12-02): a milestone of the journey is typed once the vehicle has left. */
     TRACKING_MILESTONE_LOAD_NOT_DISPATCHED("A milestone of the journey is recorded once the vehicle has left", 409),
-    /** 09 §4.5: each milestone is recorded once per load, append-only. */
+    /**
+     * 09 §4.5, BR-51: DEPARTED and RETURNED are recorded once per trip, ARRIVED once per shipment, append-only. The
+     * driver's app takes it as recorded and reloads the trip.
+     */
     TRACKING_MILESTONE_ALREADY_RECORDED("This milestone is already recorded for this vehicle", 409),
+    /** 09 §4.5, BR-51 (XR-4): ARRIVED and RETURNED ("Về kho") come after the trip's DEPARTED milestone. */
+    TRIP_NOT_DEPARTED("The trip has not left the warehouse yet: record its departure first", 409),
+    /**
+     * 09 BR-55: "Về kho" once every shipment on the trip has its outcome; {@code details.shipmentCodes} names those
+     * still with the driver (HANDED_OVER).
+     */
+    TRIP_SHIPMENTS_PENDING("Some shipments on the trip have no delivery outcome yet", 409),
+    /** 09 §4.5, BR-51: ARRIVED names a shipment on the trip's manifest. */
+    SHIPMENT_NOT_ON_TRIP("This shipment is not on the trip", 409),
+    /** 09 §4.5, BR-51, BR-55: ARRIVED is recorded before the shipment's outcome; this one has it already. */
+    SHIPMENT_ALREADY_SETTLED("This shipment already has its delivery outcome", 409),
     /** WF4-DRIVER (owner decision 12/11; 09 §4.2 step 8): documents are printed and the vehicle leaves only once the load carries the driver's name. */
     LOAD_DRIVER_MISSING("Record the driver's name before the handover", 409),
     /** 09 §4.2 step 8 (decision 04/12/2026): the paper names the vehicle, so its plate is on the load before it is printed. */

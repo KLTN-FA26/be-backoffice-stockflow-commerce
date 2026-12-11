@@ -69,9 +69,8 @@ public class DispatchLoadStore {
                 header.bookedPrice(),
                 // Once handed over the count is the parcels placed on the vehicle (ck_dispatch_load_dispatched needs it
                 // above zero on a load nobody scanned): a later save must keep it.
-                header.getStatus() == com.stockflow.fulfillment.internal.domain.LoadStatus.DISPATCHED
-                        ? header.getPackageCount() : null,
-                header.getBookingNote(), header.assignment()));
+                header.getStatus().hasLeft() ? header.getPackageCount() : null,
+                header.getBookingNote(), header.assignment(), header.completion()));
     }
 
     /** Inserts a new load (header first: the manifest rows reference it). */

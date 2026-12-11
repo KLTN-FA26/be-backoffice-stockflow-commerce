@@ -5,9 +5,9 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.CustomerSummary;
-import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.ShipmentJpaEntity;
+import com.stockflow.fulfillment.internal.entity.TrackingMilestoneJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.ShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository;
@@ -29,11 +29,14 @@ import java.util.stream.Collectors;
 
 /**
  * How the goods of a customer's own order travel, vehicle by vehicle (3-6; kltn-docs 17 BR-27, §5.2 "theo dõi giao
- * hàng"; 09 §4.5 step 9): for each vehicle that left with goods of the order - one carrying only part of a shipment too
- * (LP-3: a shipment's parcels may span vehicles), as soon as it leaves - the waybill number,
- * the plate (never a carrier's name: none is kept, decision NC-7), the journey's milestones the warehouse manager recorded as the carrier told them (picked up, on its way)
- * with their times, and each of the order's shipments on it with its outcome and when (delivered, not delivered,
- * back). A vehicle with no milestone recorded shows none: the shipments' outcomes are the journey.
+ * hàng"; 09 §4.5 step 3, BR-05, BR-51): for each vehicle that left with goods of the order - one carrying only part of a
+ * shipment too (LP-3: a shipment's parcels may span vehicles), as soon as it leaves, and still once it is back - the
+ * trip code, the plate and the driver's name (never a carrier's: none is kept, decision NC-7), the journey's milestones
+ * with their times, and each of the order's shipments on it with its outcome and when (delivered, not delivered, back).
+ * The milestones the customer sees are "Xe đã rời kho" (DEPARTED) and "Đã tới nơi" (ARRIVED) of the order's own
+ * shipments - never another order's stop, never "Về kho" (RETURNED, the warehouse's business); a trip of before shows
+ * the PICKED_UP / IN_TRANSIT typed then, at the carrier's time, and its waybill number. A vehicle with no milestone
+ * shows none: the shipments' outcomes are the journey.
  *
  * <p>The customer is the one signed in, resolved here; another customer's order, or none, is 404 either way. Never the
  * driver, the waybill files or the proof of delivery (17 BR-27: asked of Sales through the chat).</p>
@@ -42,8 +45,16 @@ import java.util.stream.Collectors;
 @Transactional(readOnly = true)
 public class OrderShippingTracking {
 
-    /** A milestone of the journey, at the carrier's time. */
-    public record Milestone(String milestone, Instant at) { }
+    /**
+     * A milestone of the journey: DEPARTED at the moment the driver tapped it, ARRIVED of one of the order's shipments
+     * ({@code shipmentCode}), or PICKED_UP / IN_TRANSIT of before at the carrier's time.
+     */
+    public record Milestone(String milestone, Instant at,
+                            @com.fasterxml.jackson.annotation.JsonInclude(
+                                    com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String shipmentCode) { }
+
+    /** What the customer sees of the journey (BR-05, BR-51): not RETURNED. */
+    private static final Set<String> SHOWN = Set.of("DEPARTED", "ARRIVED", "PICKED_UP", "IN_TRANSIT");
 
     /** One of the order's shipments on the vehicle and where it stands. */
     public record ShipmentProgress(String shipmentCode, String status, Instant outcomeAt) { }
@@ -108,16 +119,24 @@ public class OrderShippingTracking {
         ofOrder.values().stream().filter(s -> s.getLoadId() != null).forEach(s -> shipmentsByLoad
                 .computeIfAbsent(s.getLoadId(), k -> new java.util.LinkedHashSet<>()).add(s.getId()));
         List<DispatchLoadJpaEntity> left = loads.findByIdIn(shipmentsByLoad.keySet()).stream()
-                .filter(l -> (l.getStatus() == LoadStatus.DISPATCHED || l.getStatus() == LoadStatus.COMPLETED)
-                        && l.getDispatchedAt() != null)
+                .filter(l -> l.getStatus().hasLeft() && l.getDispatchedAt() != null)
                 .sorted(Comparator.comparing(DispatchLoadJpaEntity::getDispatchedAt)
                         .thenComparing(DispatchLoadJpaEntity::getId)).toList();
         if (left.isEmpty()) {
             return List.of();
         }
+        Map<UUID, List<Milestone>> journeys = new LinkedHashMap<>();
+        milestones.findByLoadIdInOrderByRecordedAtAscIdAsc(left.stream().map(DispatchLoadJpaEntity::getId).toList())
+                .stream()
+                .filter(m -> SHOWN.contains(m.getMilestone()))
+                .filter(m -> m.getShipmentId() == null || ofOrder.containsKey(m.getShipmentId()))
+                .sorted(Comparator.comparing(TrackingMilestoneJpaEntity::happenedAt)
+                        .thenComparing(TrackingMilestoneJpaEntity::getId))
+                .forEach(m -> journeys.computeIfAbsent(m.getLoadId(), k -> new java.util.ArrayList<>())
+                        .add(new Milestone(m.getMilestone(), m.happenedAt(), m.getShipmentId() == null ? null
+                                : ofOrder.get(m.getShipmentId()).getCode())));
         return left.stream().map(load -> new Vehicle(load.getCode(), load.getWaybillNo(), load.getVehiclePlate(), load.getDispatchedAt(),
-                milestones.findByLoadIdOrderByCarrierReportedAtAsc(load.getId()).stream()
-                        .map(m -> new Milestone(m.getMilestone(), m.getCarrierReportedAt())).toList(),
+                journeys.getOrDefault(load.getId(), List.of()),
                 shipmentsByLoad.get(load.getId()).stream().map(ofOrder::get).filter(Objects::nonNull)
                         .map(s -> new ShipmentProgress(s.getCode(), s.getStatus().name(), s.getOutcomeAt())).toList(),
                 load.getDriverUserId() == null ? null : load.getDriverName()))

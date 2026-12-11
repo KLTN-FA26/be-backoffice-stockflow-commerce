@@ -136,7 +136,26 @@ public final class DispatchLoad {
                            long version, List<Member> members, List<Loaded> loaded, Instant bookedAt, UUID bookedBy,
                            Instant bookingCancelledAt, UUID bookingCancelledBy, String bookingCancelReason,
                            List<Unload> unloads, UnloadReasonCode cancelReasonCode, String waybillNo,
-                           BookedPrice bookedPrice, Integer parcelCount, String bookingNote, Assignment assignment) {
+                           BookedPrice bookedPrice, Integer parcelCount, String bookingNote, Assignment assignment,
+                           Completion completion) {
+
+        /** Not back at the warehouse ({@link #complete} not called): every trip but a COMPLETED one. */
+        public Snapshot(UUID id, String code, UUID requestId, UUID warehouseId,
+                        UUID loadPlanVehicleId, String vehiclePlate, String driverName, String driverPhone,
+                        LoadStatus status, Instant loadingStartedAt, UUID loadingStartedBy, Instant dispatchedAt,
+                        UUID dispatchedBy, String carrierRepresentative, String signatureRef, String handoverNote,
+                        Instant cancelledAt, UUID cancelledBy, String cancelReason,
+                        long version, List<Member> members, List<Loaded> loaded, Instant bookedAt, UUID bookedBy,
+                        Instant bookingCancelledAt, UUID bookingCancelledBy, String bookingCancelReason,
+                        List<Unload> unloads, UnloadReasonCode cancelReasonCode, String waybillNo,
+                        BookedPrice bookedPrice, Integer parcelCount, String bookingNote, Assignment assignment) {
+            this(id, code, requestId, warehouseId, loadPlanVehicleId, vehiclePlate, driverName,
+                    driverPhone, status, loadingStartedAt, loadingStartedBy, dispatchedAt, dispatchedBy,
+                    carrierRepresentative, signatureRef, handoverNote, cancelledAt, cancelledBy,
+                    cancelReason, version, members, loaded, bookedAt, bookedBy, bookingCancelledAt,
+                    bookingCancelledBy, bookingCancelReason, unloads, cancelReasonCode, waybillNo, bookedPrice,
+                    parcelCount, bookingNote, assignment, null);
+        }
 
         /** Without an assignment: a trip not assigned yet, or of before XR-2. */
         public Snapshot(UUID id, String code, UUID requestId, UUID warehouseId,
@@ -272,6 +291,8 @@ public final class DispatchLoad {
     private Assignment assignment;
     /** The assignments and unassignments since this trip was read, until the store writes them. */
     private final List<AssignmentChange> assignmentChanges = new ArrayList<>();
+    /** "Về kho" (BR-55): when the trip came back, by whom, on the driver's behalf or not; null until then. */
+    private Completion completion;
     /** The parcels the plan placed on the vehicle, set by the handover; null before it (see {@link #handOver}). */
     private Integer parcelCount;
     /** History: what the warehouse noted with the booking of before; read-only. */
@@ -306,6 +327,18 @@ public final class DispatchLoad {
         public Crew {
             Objects.requireNonNull(vehicleId, "vehicleId");
             Objects.requireNonNull(driverUserId, "driverUserId");
+        }
+    }
+
+    /**
+     * The trip back at its warehouse (09 BR-55, "Về kho"): when, by whom - the driver, or the warehouse manager on the
+     * driver's behalf ({@code onBehalf}, GT-16). Stated again as {@code ck_dispatch_load_completed}.
+     */
+    public record Completion(Instant at, UUID by, boolean onBehalf) {
+
+        public Completion {
+            Objects.requireNonNull(at, "at");
+            Objects.requireNonNull(by, "by");
         }
     }
 
@@ -371,6 +404,7 @@ public final class DispatchLoad {
         this.parcelCount = s.parcelCount();
         this.bookingNote = s.bookingNote();
         this.assignment = s.assignment();
+        this.completion = s.completion();
         this.version = s.version();
         if (s.members() != null) {
             s.members().forEach(m -> members.put(m.shipmentId(), m));
@@ -787,7 +821,7 @@ public final class DispatchLoad {
      * ticked every document and confirms - nobody scanned a parcel onto the vehicle, so the parcels it carries are the
      * ones its plan placed on it ({@code parcelsByShipment}: the sealed parcels placed on this vehicle for each
      * shipment). A shipment with none is refused ({@code PACKAGE_NOT_READY}). An ASSIGNED trip; a LOADING trip of before
-     * is handed over the same way. Already dispatched: nothing changes.
+     * is handed over the same way. Already dispatched (or back, COMPLETED): nothing changes.
      *
      * <p>An ASSIGNED trip gets its {@code loading_started_at} here (the plan stays locked from this first handover
      * on, BR-14). The caller has checked the printed documents and the ticks, the driver still eligible, and the
@@ -798,7 +832,7 @@ public final class DispatchLoad {
      * @return the shipments to hand over, in the order they were put on; empty when it was dispatched before
      */
     public List<UUID> handOver(Handover handover, Map<UUID, Set<UUID>> parcelsByShipment, UUID by, Instant at) {
-        if (status == LoadStatus.DISPATCHED) {
+        if (status.hasLeft()) {
             return List.of();
         }
         if (status != LoadStatus.ASSIGNED && status != LoadStatus.LOADING) {
@@ -944,6 +978,42 @@ public final class DispatchLoad {
         return true;
     }
 
+    /**
+     * <b>"Về kho"</b> (09 §4.3 step 7, §5.2, BR-55): the vehicle is back at its warehouse - DISPATCHED → COMPLETED, final;
+     * its vehicle and driver are free again (BR-49). The caller has recorded the RETURNED milestone in the same
+     * transaction and checked, through {@link Journey}, that it departed and that no shipment on it waits for its outcome
+     * ({@code tg_dispatch_load_completed} and {@code tg_tracking_milestone_journey} say it again). A trip that has no
+     * driver on the app - one that left before vehicles were assigned - comes back only on the driver's behalf, by the
+     * warehouse manager (q3 of P4, GT-16; {@code ck_dispatch_load_completed}). COMPLETED already: nothing changes.
+     *
+     * @param onBehalf the warehouse manager tapped it for the driver
+     * @return whether it changed the trip
+     * @throws BusinessException {@code TRACKING_MILESTONE_LOAD_NOT_DISPATCHED} for a trip that is not out;
+     *         {@code VALIDATION_FAILED} for a trip with no driver completed by someone else than on its behalf
+     */
+    public boolean complete(UUID by, boolean onBehalf, Instant at) {
+        Objects.requireNonNull(by, "by");
+        Objects.requireNonNull(at, "at");
+        if (status == LoadStatus.COMPLETED) {
+            return false;
+        }
+        if (status != LoadStatus.DISPATCHED) {
+            throw new BusinessException(ErrorCode.TRACKING_MILESTONE_LOAD_NOT_DISPATCHED, ("Load %s is %s: it comes back "
+                    + "to its warehouse once it left (DISPATCHED)").formatted(code, status));
+        }
+        if (assignment == null && !onBehalf) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Load %s left before vehicles were assigned and "
+                    + "has no driver on the app: the warehouse manager brings it back on the driver's behalf")
+                    .formatted(code));
+        }
+        if (dispatchedAt != null && at.isBefore(dispatchedAt)) {
+            throw new IllegalArgumentException("a trip comes back after it left");
+        }
+        completion = new Completion(at, by, onBehalf);
+        status = LoadStatus.COMPLETED;
+        return true;
+    }
+
     // ---- reading -------------------------------------------------------------------------------------------------
 
     public List<UUID> activeShipments() {
@@ -981,7 +1051,7 @@ public final class DispatchLoad {
                 carrierRepresentative, signatureRef, handoverNote, cancelledAt, cancelledBy, cancelReason,
                 version, List.copyOf(members.values()), List.copyOf(loaded.values()), bookedAt, bookedBy,
                 bookingCancelledAt, bookingCancelledBy, bookingCancelReason, List.copyOf(unloads.values()),
-                cancelReasonCode, waybillNo, bookedPrice, parcelCount, bookingNote, assignment);
+                cancelReasonCode, waybillNo, bookedPrice, parcelCount, bookingNote, assignment, completion);
     }
 
     private void requireOpen(String what) {
@@ -1016,6 +1086,8 @@ public final class DispatchLoad {
     public String waybillNo() { return waybillNo; }
     /** The vehicle and driver of the company on the trip, or null (not assigned, or a trip of before). */
     public Assignment assignment() { return assignment; }
+    /** "Về kho" (BR-55): null until the trip is COMPLETED. */
+    public Completion completion() { return completion; }
     public String vehiclePlate() { return vehiclePlate; }
     public String driverName() { return driverName; }
     public String driverPhone() { return driverPhone; }

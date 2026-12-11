@@ -159,7 +159,7 @@ class PlanVehicles {
             if (load == null) {
                 continue;
             }
-            if (load.getStatus() != LoadStatus.DISPATCHED) {
+            if (!load.getStatus().hasLeft()) {
                 return false;
             }
             anyLeft = true;
@@ -173,7 +173,7 @@ class PlanVehicles {
         if (missedRides != null) {
             Set<UUID> carried = new HashSet<>();
             plan.activeVehicles().stream().filter(v -> live.get(v.id()) != null
-                            && live.get(v.id()).getStatus() == LoadStatus.DISPATCHED)
+                            && live.get(v.id()).getStatus().hasLeft())
                     .forEach(v -> v.placements().forEach(p -> carried.add(p.packageId())));
             missedRides.afterPlanFinished(carried, by, at);
         }
@@ -203,7 +203,7 @@ class PlanVehicles {
             if (other.id().equals(ctx.vehicle().id()) || load == null) {
                 continue;
             }
-            if (load.getStatus() != LoadStatus.DISPATCHED) {
+            if (!load.getStatus().hasLeft()) {
                 throw new BusinessException(ErrorCode.LOAD_PLAN_OTHER_VEHICLES_NOT_LEFT, ("Vehicle %d of load plan %s "
                         + "has not left yet (%s): a vehicle is dropped only once every other vehicle left")
                         .formatted(other.seq(), plan.code(), load.getStatus()));
@@ -262,7 +262,7 @@ class PlanVehicles {
         Set<UUID> loadIds = loadMembers.findByShipmentIdInAndActiveTrue(List.of(shipmentId)).stream()
                 .map(DispatchLoadShipmentJpaEntity::getLoadId).collect(Collectors.toSet());
         return !loadIds.isEmpty() && loads.findByIdIn(loadIds).stream()
-                .anyMatch(l -> l.getStatus() == LoadStatus.DISPATCHED);
+                .anyMatch(l -> l.getStatus().hasLeft());
     }
 
     /**
