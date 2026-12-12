@@ -41,7 +41,9 @@ public class TransportIncidentJpaEntity extends BaseEntity {
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "transport_incident_package", schema = "fulfillment",
             joinColumns = @JoinColumn(name = "incident_id"))
-    @Column(name = "package_id", nullable = false, updatable = false)
+    // Hibernate wants the element column and the collection's join column with the same insertable / updatable
+    // attributes; the rows are replaced whole (Part 6) and the table's own rules guard them.
+    @Column(name = "package_id", nullable = false)
     private Set<UUID> packageIds = new LinkedHashSet<>();
 
     protected TransportIncidentJpaEntity() {
