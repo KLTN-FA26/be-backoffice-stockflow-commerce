@@ -631,6 +631,23 @@ public class DeliveryFailureService {
     private com.stockflow.payment.api.RedeliveryFees redeliveryFees;
     private com.stockflow.order.internal.repository.OrderAddressChangeJpaRepository addressChanges;
 
+    private com.stockflow.order.internal.domain.SalesContractRepository contracts;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void contracts(com.stockflow.order.internal.domain.SalesContractRepository contracts) {
+        this.contracts = contracts;
+    }
+
+    /**
+     * P7b (14 BR-50): whether the order's contract lets a redelivery fee be charged - its fee clause, or for a contract
+     * from before the term, whether it states the reply days (as {@code ordering.contract_charges_failed_delivery}).
+     */
+    private boolean chargesFailedDelivery(UUID orderId) {
+        Boolean clause = contracts == null ? null : contracts.findLiveByOrderId(orderId)
+                .map(com.stockflow.order.internal.domain.SalesContract::failedDeliveryFeeClause).orElse(null);
+        return clause != null ? clause : replyDays.of(orderId).printed();
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     void gtCollaborators(com.stockflow.payment.api.RedeliveryFees redeliveryFees,
                          com.stockflow.order.internal.repository.OrderAddressChangeJpaRepository addressChanges) {
@@ -693,7 +710,7 @@ public class DeliveryFailureService {
             throw fieldError("redeliveryFee", "Only a redelivery carries a redelivery fee");
         }
         if (fee.signum() > 0 && (command.faultGroup() != DeliveryFailureDecision.FaultGroup.CUSTOMER
-                || !replyDays.of(orderId).printed())) {
+                || !chargesFailedDelivery(orderId))) {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT, ("Order %s: a redelivery fee is "
                     + "charged only for the customer's fault, under a contract printing the failed-delivery clause")
                     .formatted(order.orderNumber()));

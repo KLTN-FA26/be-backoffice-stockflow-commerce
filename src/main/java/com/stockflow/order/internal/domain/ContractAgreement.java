@@ -17,13 +17,46 @@ import com.stockflow.common.error.ErrorCode;
  * @param penaltyPercent              0 to 8; null = the configured default
  * @param quantityTolerancePercent    0 to 10; null = the configured default
  * @param warrantyMonths              0 to 36; null = the configured default
+ * @param shortfallChoiceDays         P7b (14 BR-50, GT-19): the days the customer has to choose on a shortfall card above
+ *                                    the threshold ({@code quantityTolerancePercent}, which is that threshold since
+ *                                    impl-giao-p7-nguong-dung-sai), 1 to 30. Null only on a contract of before the rule
+ *                                    (GT-27): a contract drawn up since is given the standard
+ *                                    ({@link #withShortfallTerms}), so null never means "the default" here
+ * @param failedDeliveryFeeClause     P7b (14 BR-50): the contract prints the clause charging a redelivery after the
+ *                                    customer's failure; null only on a contract of before the rule, as above
  */
 public record ContractAgreement(String specialTerms, Integer penaltyPercent, Integer quantityTolerancePercent,
-                                Integer warrantyMonths, SellerSigner seller, BuyerSigner buyer) {
+                                Integer warrantyMonths, SellerSigner seller, BuyerSigner buyer,
+                                Integer shortfallChoiceDays, Boolean failedDeliveryFeeClause) {
+
+    /** The standard days to choose on a shortfall card (GT-19), and the clause printed unless Sales take it out. */
+    public static final int STANDARD_SHORTFALL_CHOICE_DAYS = 7;
 
     /** Nothing agreed beyond the standard terms. */
     public static final ContractAgreement NONE = new ContractAgreement(null, null, null, null, SellerSigner.NONE,
             BuyerSigner.NONE);
+
+    /** Of before the shortfall terms (GT-27), or an agreement that says nothing of them. */
+    public ContractAgreement(String specialTerms, Integer penaltyPercent, Integer quantityTolerancePercent,
+                             Integer warrantyMonths, SellerSigner seller, BuyerSigner buyer) {
+        this(specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths, seller, buyer, null, null);
+    }
+
+    /**
+     * P7b: the shortfall terms a draft carries - those it has, else the standard ones: 7 days to choose, the fee clause
+     * printed. Called when a contract is drawn up or a draft saved, so every contract signed from now on carries them
+     * (GT-27 leaves only the contracts of before the rule without).
+     */
+    public ContractAgreement withShortfallTerms() {
+        return new ContractAgreement(specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths, seller,
+                buyer, shortfallChoiceDays == null ? STANDARD_SHORTFALL_CHOICE_DAYS : shortfallChoiceDays,
+                failedDeliveryFeeClause == null ? Boolean.TRUE : failedDeliveryFeeClause);
+    }
+
+    /** Whether it is of before the shortfall terms (GT-27): no threshold applied, nothing reduced by itself. */
+    public boolean beforeShortfallTerms() {
+        return shortfallChoiceDays == null;
+    }
 
     /** The seller's signer: their name and title, and the authorization they sign under when they are not the legal representative. */
     public record SellerSigner(String name, String title, String authorizationRef) {
@@ -78,7 +111,8 @@ public record ContractAgreement(String specialTerms, Integer penaltyPercent, Int
                 ? new SellerSigner(sellerParty.representative(), sellerParty.representativeTitle(), null) : seller;
         BuyerSigner b = buyer.isNone() && buyerParty != null
                 ? new BuyerSigner(buyerParty.representative(), buyerParty.representativeTitle()) : buyer;
-        return new ContractAgreement(specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths, s, b);
+        return new ContractAgreement(specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths, s, b,
+                shortfallChoiceDays, failedDeliveryFeeClause);
     }
 
     /**
@@ -187,20 +221,26 @@ public record ContractAgreement(String specialTerms, Integer penaltyPercent, Int
         quantityTolerancePercent = within(quantityTolerancePercent, 0, 10, "refusal.contract.tolerancePercent",
                 "Quantity tolerance");
         warrantyMonths = within(warrantyMonths, 0, 36, "refusal.contract.warrantyMonths", "Warranty");
+        shortfallChoiceDays = within(shortfallChoiceDays, 1, 30, "refusal.contract.shortfallChoiceDays",
+                "Days to choose on a shortfall");
         seller = seller == null ? SellerSigner.NONE : seller;
         buyer = buyer == null ? BuyerSigner.NONE : buyer;
     }
 
     /**
      * Whether it deviates from the standard terms (QĐ-4): special terms always do, an override only when it differs from
-     * the configured default - writing the default down changes nothing.
+     * the configured default - writing the default down changes nothing. P7b (14 BR-50): so do days to choose on a
+     * shortfall other than 7, and a contract that takes the failed-delivery fee clause out - the customer's position
+     * changes in both, and a Sales Manager approves it as they approve another tolerance.
      */
     public boolean deviates(Standard standard) {
         return specialTerms != null
                 || (penaltyPercent != null && penaltyPercent != standard.penaltyPercent())
                 || (quantityTolerancePercent != null
                 && quantityTolerancePercent != standard.quantityTolerancePercent())
-                || (warrantyMonths != null && warrantyMonths != standard.warrantyMonths());
+                || (warrantyMonths != null && warrantyMonths != standard.warrantyMonths())
+                || (shortfallChoiceDays != null && shortfallChoiceDays != STANDARD_SHORTFALL_CHOICE_DAYS)
+                || Boolean.FALSE.equals(failedDeliveryFeeClause);
     }
 
     /** The text stripped; null when blank. @throws BusinessException {@code VALIDATION_FAILED} past {@code max} */

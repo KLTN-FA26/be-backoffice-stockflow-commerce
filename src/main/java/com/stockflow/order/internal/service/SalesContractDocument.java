@@ -327,7 +327,9 @@ class SalesContractDocument {
         clauses.point("quality.rounds", c.freeSampleRounds());
         int tolerance = c.quantityTolerancePercent() != null ? c.quantityTolerancePercent()
                 : terms.quantityTolerancePercent();
-        if (tolerance > 0) {
+        // P7b (impl-giao-p7-nguong-dung-sai): on a contract of the shortfall rule the tolerance is the small-shortfall
+        // threshold, printed with the delivery (delivery.shortfall) - no longer a quantity paid "as delivered".
+        if (tolerance > 0 && !shortfallRule(c)) {
             clauses.point("quality.tolerance", tolerance);
         }
         clauses.point("quality.colour");
@@ -375,6 +377,14 @@ class SalesContractDocument {
         }
         clauses.point("delivery.record");
         clauses.point("delivery.check");
+        // P7b (14 BR-28, BR-50; 17 §4.16): the tolerance is used only to reduce a small shortfall at delivery, and the
+        // customer chooses above it within the contract's days. Printed on every contract of the rule - a tolerance of 0
+        // too (every shortfall is then the customer's choice); a contract of before the rule never shows it (GT-27).
+        if (shortfallRule(c)) {
+            int threshold = c.quantityTolerancePercent() != null ? c.quantityTolerancePercent()
+                    : terms.quantityTolerancePercent();
+            clauses.point("delivery.shortfall", threshold, c.shortfallTerms().shortfallChoiceDays());
+        }
         clauses.point("delivery.risk");
         // CT1 (QUYET-DINH C1, C2): what the shipping fee covers, and that a change of place, schedule or batches costing
         // more, or goods kept past their window, are agreed in an appendix. The three are printed on every contract
@@ -388,8 +398,17 @@ class SalesContractDocument {
         // Redelivery spec R4: what a delivery the customer made fail costs and how long they have to answer. Printed
         // only with the contract's own days: a contract sent without it is never shown it, not even in a preview.
         if (facts.failedDeliveryReplyDays() != null) {
-            clauses.point("delivery.failed", facts.failedDeliveryReplyDays());
+            // P7b (14 BR-50): a contract that took the fee clause out prints the answer period without the redelivery
+            // cost borne by the customer.
+            boolean feeClause = c.shortfallTerms() == null || c.shortfallTerms().failedDeliveryFeeClause() == null
+                    || c.shortfallTerms().failedDeliveryFeeClause();
+            clauses.point(feeClause ? "delivery.failed" : "delivery.failedNoFee", facts.failedDeliveryReplyDays());
         }
+    }
+
+    /** P7b (GT-27): whether the contract is of the shortfall rule - its terms written down. */
+    private static boolean shortfallRule(SalesContracts.ContractView c) {
+        return c.shortfallTerms() != null && c.shortfallTerms().shortfallChoiceDays() != null;
     }
 
     /**

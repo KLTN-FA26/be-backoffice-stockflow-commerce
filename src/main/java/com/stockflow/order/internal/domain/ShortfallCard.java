@@ -1,0 +1,302 @@
+package com.stockflow.order.internal.domain;
+
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * The "Giao thiếu N thùng" card of a delivery with exceptions (P7b; kltn-docs 17 §4.16, §5.8, BR-40 - BR-43; GT-18 ...
+ * GT-28 as the owner changed them on 11/12/2026). The cartons the customer refused (WET, TORN, CRUSHED, WRONG_ITEM) or
+ * that went missing are the seller's to put right: the customer chooses to have them delivered again - with the next
+ * batch, or separately (always offered, q2) - or reduced off the order; at or under the contract's quantity tolerance
+ * the choice is made for them (REDUCE), and past the day to choose too, under a contract of the rule (GT-27).
+ *
+ * <pre>
+ *   drawn up ─▶ SENT (above the threshold, or a contract from before the rule)
+ *            ─▶ ANSWERED (at or under the threshold: REDUCE, UNDER_THRESHOLD)
+ *   SENT ─customer chooses / past the day (REDUCE, EXPIRED)─▶ ANSWERED ─Sales carry it out─▶ EXECUTED
+ *   SENT, ANSWERED ─a correction of the delivery─▶ SUPERSEDED (by the next card) or EXPIRED (nothing missing)
+ * </pre>
+ *
+ * <p>{@code ordering.delivery_shortfall_card}, its CHECKs and {@code check_delivery_shortfall_card} say every rule
+ * again.</p>
+ */
+public final class ShortfallCard {
+
+    public enum Status { SENT, ANSWERED, EXECUTED, SUPERSEDED, EXPIRED;
+
+        /** Waiting for the customer or for Sales: the shipment's one live card. */
+        public boolean live() {
+            return this == SENT || this == ANSWERED;
+        }
+    }
+
+    /** The three directions (17 §4.16 step 72). */
+    public enum Choice { MAKE_UP_WITH_NEXT_BATCH, MAKE_UP_SEPARATE, REDUCE }
+
+    /** Who made the choice. */
+    public enum ChoiceSource { CUSTOMER, UNDER_THRESHOLD, EXPIRED, SALES }
+
+    /** One order line's shortfall: what the shipment carried, what the customer kept, what is missing and why. */
+    public record Line(UUID orderLineId, String sku, int shipmentCartons, int receivedCartons, int missingCartons,
+                       List<String> reasons) {
+        public Line {
+            Objects.requireNonNull(orderLineId, "orderLineId");
+            reasons = reasons == null ? List.of() : List.copyOf(reasons);
+            if (missingCartons <= 0 || receivedCartons < 0 || receivedCartons + missingCartons != shipmentCartons) {
+                throw new IllegalArgumentException("A shortfall line is missing cartons out of what the shipment carried");
+            }
+        }
+    }
+
+    /** One direction as the customer is offered it; {@code targetBatchSeq} for the next batch. */
+    public record Option(Choice choice, boolean available, Integer targetBatchSeq) {
+    }
+
+    private final UUID id;
+    private final String code;
+    private final UUID orderId;
+    private final UUID shipmentId;
+    private final UUID deliveryBatchId;
+    private final LocalDate deliveredOn;
+    private final int shipmentCartons;
+    private final int missingCartons;
+    private final Integer thresholdPercent;
+    private final Integer thresholdCartons;
+    private final boolean aboveThreshold;
+    private final boolean legacyContract;
+    private final LocalDate chooseDueOn;
+    private final List<Line> lines;
+    private Status status;
+    private Choice choice;
+    private ChoiceSource choiceSource;
+    private UUID chosenBy;
+    private Instant chosenAt;
+    private String choiceSnapshot;
+    private UUID targetBatchId;
+    private UUID reductionId;
+    private UUID makeUpShipmentId;
+    private UUID executedBy;
+    private Instant executedAt;
+    private boolean onBehalf;
+    private UUID supersededById;
+    private Instant closedAt;
+    private final long version;
+
+    /** Restores one as stored. */
+    public ShortfallCard(UUID id, String code, UUID orderId, UUID shipmentId, UUID deliveryBatchId,
+                         LocalDate deliveredOn, int shipmentCartons, int missingCartons, Integer thresholdPercent,
+                         Integer thresholdCartons, boolean aboveThreshold, boolean legacyContract,
+                         LocalDate chooseDueOn, List<Line> lines, Status status, Choice choice,
+                         ChoiceSource choiceSource, UUID chosenBy, Instant chosenAt, String choiceSnapshot,
+                         UUID targetBatchId, UUID reductionId, UUID makeUpShipmentId, UUID executedBy,
+                         Instant executedAt, boolean onBehalf, UUID supersededById, Instant closedAt, long version) {
+        this.id = Objects.requireNonNull(id, "id");
+        this.code = Objects.requireNonNull(code, "code");
+        this.orderId = Objects.requireNonNull(orderId, "orderId");
+        this.shipmentId = Objects.requireNonNull(shipmentId, "shipmentId");
+        this.deliveryBatchId = deliveryBatchId;
+        this.deliveredOn = Objects.requireNonNull(deliveredOn, "deliveredOn");
+        this.shipmentCartons = shipmentCartons;
+        this.missingCartons = missingCartons;
+        this.thresholdPercent = thresholdPercent;
+        this.thresholdCartons = thresholdCartons;
+        this.aboveThreshold = aboveThreshold;
+        this.legacyContract = legacyContract;
+        this.chooseDueOn = Objects.requireNonNull(chooseDueOn, "chooseDueOn");
+        this.lines = List.copyOf(lines);
+        this.status = Objects.requireNonNull(status, "status");
+        this.choice = choice;
+        this.choiceSource = choiceSource;
+        this.chosenBy = chosenBy;
+        this.chosenAt = chosenAt;
+        this.choiceSnapshot = choiceSnapshot;
+        this.targetBatchId = targetBatchId;
+        this.reductionId = reductionId;
+        this.makeUpShipmentId = makeUpShipmentId;
+        this.executedBy = executedBy;
+        this.executedAt = executedAt;
+        this.onBehalf = onBehalf;
+        this.supersededById = supersededById;
+        this.closedAt = closedAt;
+        this.version = version;
+    }
+
+    /**
+     * The threshold of a shipment of {@code shipmentCartons} under a tolerance of {@code percent}: rounded down, so a
+     * shipment too small for the tolerance to make a whole carton has none (GT-18 as changed by q2).
+     */
+    public static int thresholdCartons(int shipmentCartons, int percent) {
+        return shipmentCartons * percent / 100;
+    }
+
+    /**
+     * Draws the card of a delivery with exceptions up (GT-28): SENT, or ANSWERED with REDUCE chosen when the missing
+     * cartons are at or under the contract's threshold. {@code thresholdPercent} null: a contract from before the rule -
+     * no threshold, every card goes to the customer (GT-27).
+     *
+     * @param chooseDays the contract's days to choose; the day to choose is the delivery day plus them
+     */
+    public static ShortfallCard drawUp(UUID id, String code, UUID orderId, UUID shipmentId, UUID deliveryBatchId,
+                                       LocalDate deliveredOn, int shipmentCartons, List<Line> lines,
+                                       Integer thresholdPercent, int chooseDays, Instant at) {
+        if (lines.isEmpty()) {
+            throw new IllegalArgumentException("A shortfall card is about missing cartons");
+        }
+        int missing = lines.stream().mapToInt(Line::missingCartons).sum();
+        boolean legacy = thresholdPercent == null;
+        Integer threshold = legacy ? null : thresholdCartons(shipmentCartons, thresholdPercent);
+        boolean above = legacy || missing > threshold;
+        ShortfallCard card = new ShortfallCard(id, code, orderId, shipmentId, deliveryBatchId, deliveredOn,
+                shipmentCartons, missing, thresholdPercent, threshold, above, legacy,
+                deliveredOn.plusDays(chooseDays), lines, Status.SENT, null, null, null, null, null, null, null, null,
+                null, null, false, null, null, 0L);
+        if (!above) {
+            card.chooseFor(Choice.REDUCE, ChoiceSource.UNDER_THRESHOLD, null, null, at);
+            card.status = Status.ANSWERED;
+        }
+        return card;
+    }
+
+    /**
+     * What the customer may choose (q2): the next batch only while one is left to take the cartons along
+     * ({@code nextBatchSeq}); separately and reducing always.
+     */
+    public List<Option> options(Integer nextBatchSeq) {
+        return List.of(new Option(Choice.MAKE_UP_WITH_NEXT_BATCH, nextBatchSeq != null, nextBatchSeq),
+                new Option(Choice.MAKE_UP_SEPARATE, true, null), new Option(Choice.REDUCE, true, null));
+    }
+
+    /**
+     * The customer's choice (17 §4.16 step 72): only on a SENT card, by the day to choose or after it while it is still
+     * SENT (a contract from before the rule is never reduced by itself); with the next batch naming it.
+     *
+     * @param snapshot what the customer was shown and chose, kept as evidence (JSON)
+     */
+    public void choose(Choice chosen, UUID by, UUID nextBatchId, String snapshot, Instant at) {
+        if (status != Status.SENT) {
+            throw notActionable("is %s; only a card sent to the customer is chosen".formatted(status));
+        }
+        if (chosen == Choice.MAKE_UP_WITH_NEXT_BATCH && nextBatchId == null) {
+            throw notActionable("has no batch left to take the cartons along");
+        }
+        chooseFor(chosen, ChoiceSource.CUSTOMER, Objects.requireNonNull(by, "by"),
+                chosen == Choice.MAKE_UP_WITH_NEXT_BATCH ? nextBatchId : null, at);
+        this.choiceSnapshot = Objects.requireNonNull(snapshot, "snapshot");
+        this.status = Status.ANSWERED;
+    }
+
+    /** GT-19: past the day to choose, a card under the rule is reduced for the customer; one from before is not. */
+    public boolean expiresToReduce(LocalDate today) {
+        return status == Status.SENT && !legacyContract && today.isAfter(chooseDueOn);
+    }
+
+    /** Past the day to choose under a contract from before the rule: Sales are reminded, nothing chosen (GT-27). */
+    public boolean overdueForSales(LocalDate today) {
+        return status == Status.SENT && legacyContract && today.isAfter(chooseDueOn);
+    }
+
+    /** The day passed: REDUCE chosen for the customer (EXPIRED). */
+    public void expireToReduce(Instant at) {
+        if (status != Status.SENT || legacyContract) {
+            throw new IllegalStateException("Shortfall card " + code + " is not reduced by its due day");
+        }
+        chooseFor(Choice.REDUCE, ChoiceSource.EXPIRED, null, null, at);
+        this.status = Status.ANSWERED;
+    }
+
+    private void chooseFor(Choice chosen, ChoiceSource source, UUID by, UUID target, Instant at) {
+        this.choice = Objects.requireNonNull(chosen, "choice");
+        this.choiceSource = source;
+        this.chosenBy = by;
+        this.chosenAt = Objects.requireNonNull(at, "at");
+        this.targetBatchId = target;
+    }
+
+    /**
+     * Sales carry the choice out (17 §4.16 step 74): a reduction names the reduction made in the same transaction; a
+     * make-up is handed to the warehouse.
+     */
+    public void execute(UUID reduction, UUID by, boolean forOwner, Instant at) {
+        if (status != Status.ANSWERED) {
+            throw notActionable("is %s; only an answered card is carried out".formatted(status));
+        }
+        if ((choice == Choice.REDUCE) != (reduction != null)) {
+            throw new IllegalArgumentException("A reduction carries a card that chose REDUCE out, and nothing else");
+        }
+        this.reductionId = reduction;
+        this.executedBy = Objects.requireNonNull(by, "by");
+        this.executedAt = Objects.requireNonNull(at, "at");
+        this.onBehalf = forOwner;
+        this.status = Status.EXECUTED;
+    }
+
+    /** A correction drew the delivery's shortfall up again: this card is replaced by {@code next}. */
+    public void supersede(UUID next, Instant at) {
+        requireLive();
+        this.supersededById = Objects.requireNonNull(next, "next");
+        this.status = Status.SUPERSEDED;
+        this.closedAt = at;
+    }
+
+    /** A correction left nothing missing: the card has nothing to put right. */
+    public void expire(Instant at) {
+        requireLive();
+        this.status = Status.EXPIRED;
+        this.closedAt = at;
+    }
+
+    /** Whether the shortfall it states is the same - line by line - as {@code others}. */
+    public boolean sameShortfall(List<Line> others) {
+        java.util.Map<UUID, Integer> mine = new java.util.HashMap<>();
+        lines.forEach(l -> mine.put(l.orderLineId(), l.missingCartons()));
+        java.util.Map<UUID, Integer> theirs = new java.util.HashMap<>();
+        others.forEach(l -> theirs.put(l.orderLineId(), l.missingCartons()));
+        return mine.equals(theirs);
+    }
+
+    private void requireLive() {
+        if (!status.live()) {
+            throw new IllegalStateException("Shortfall card " + code + " is " + status);
+        }
+    }
+
+    private BusinessException notActionable(String why) {
+        return new BusinessException(ErrorCode.SHORTFALL_CARD_NOT_ACTIONABLE, "Shortfall card " + code + " " + why);
+    }
+
+    public UUID id() { return id; }
+    public String code() { return code; }
+    public UUID orderId() { return orderId; }
+    public UUID shipmentId() { return shipmentId; }
+    public UUID deliveryBatchId() { return deliveryBatchId; }
+    public LocalDate deliveredOn() { return deliveredOn; }
+    public int shipmentCartons() { return shipmentCartons; }
+    public int missingCartons() { return missingCartons; }
+    public Integer thresholdPercent() { return thresholdPercent; }
+    public Integer thresholdCartons() { return thresholdCartons; }
+    public boolean aboveThreshold() { return aboveThreshold; }
+    public boolean legacyContract() { return legacyContract; }
+    public LocalDate chooseDueOn() { return chooseDueOn; }
+    public List<Line> lines() { return lines; }
+    public Status status() { return status; }
+    public Choice choice() { return choice; }
+    public ChoiceSource choiceSource() { return choiceSource; }
+    public UUID chosenBy() { return chosenBy; }
+    public Instant chosenAt() { return chosenAt; }
+    public String choiceSnapshot() { return choiceSnapshot; }
+    public UUID targetBatchId() { return targetBatchId; }
+    public UUID reductionId() { return reductionId; }
+    public UUID makeUpShipmentId() { return makeUpShipmentId; }
+    public UUID executedBy() { return executedBy; }
+    public Instant executedAt() { return executedAt; }
+    public boolean onBehalf() { return onBehalf; }
+    public UUID supersededById() { return supersededById; }
+    public Instant closedAt() { return closedAt; }
+    public long version() { return version; }
+}

@@ -95,4 +95,32 @@ public interface AfterSalesCards {
     Optional<ReturnCard> returnRequest(UUID returnRequestId);
 
     Optional<DeliveryFailureCard> deliveryFailure(UUID caseId);
+
+    /**
+     * P7b (17 §4.16, §5.8): a "Giao thiếu N thùng" card as the customer may see it - the shipment, the cartons missing
+     * per line and why, the threshold, the directions offered and the choice; never an LPN, an incident, an internal
+     * note or a member of staff (16 BR-07). Empty for no such card.
+     */
+    Optional<ShortfallCardView> shortfall(UUID cardId);
+
+    /** A shortfall card, the customer's view (contract {@code ShortfallCardResponse} without staff names). */
+    record ShortfallCardView(UUID cardId, String code, UUID orderId, String orderNumber, UUID customerId,
+                             UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Integer deliveryBatchSeq,
+                             java.time.LocalDate deliveredOn, String status, int missingCartons,
+                             Integer thresholdPercent, Integer thresholdCartons, boolean aboveThreshold,
+                             boolean legacyContract, java.util.List<ShortfallLine> lines,
+                             java.util.List<ShortfallOption> options, String choice, String choiceSource,
+                             Instant chosenAt, UUID chosenBy, java.time.LocalDate chooseDueOn, Instant executedAt,
+                             UUID executedBy, UUID makeUpShipmentId, UUID reductionId, Instant reductionReversedAt,
+                             long version, Instant updatedAt) {
+    }
+
+    /** One order line's shortfall: what the shipment carried, what was received, what is missing and why. */
+    record ShortfallLine(UUID orderLineId, String sku, String productName, int shipmentCartons, int receivedCartons,
+                         int missingCartons, java.util.List<String> reasons) {
+    }
+
+    /** A direction offered: {@code MAKE_UP_WITH_NEXT_BATCH} (with the batch's seq), {@code MAKE_UP_SEPARATE}, {@code REDUCE}. */
+    record ShortfallOption(String choice, boolean available, Integer targetBatchSeq) {
+    }
 }

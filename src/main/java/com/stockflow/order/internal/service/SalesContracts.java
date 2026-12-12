@@ -53,7 +53,16 @@ public interface SalesContracts {
      * to the configured one is the same as none. The signers are replaced whole when given.
      */
     record AgreementInput(String specialTerms, Integer penaltyPercent, Integer quantityTolerancePercent,
-                          Integer warrantyMonths, SellerSigner sellerSigner, BuyerSigner buyerSigner) { }
+                          Integer warrantyMonths, SellerSigner sellerSigner, BuyerSigner buyerSigner,
+                          Integer shortfallChoiceDays, Boolean failedDeliveryFeeClause) {
+
+        /** Saying nothing of the shortfall terms (P7b): a draft keeps, or is given, the standard ones. */
+        public AgreementInput(String specialTerms, Integer penaltyPercent, Integer quantityTolerancePercent,
+                       Integer warrantyMonths, SellerSigner sellerSigner, BuyerSigner buyerSigner) {
+            this(specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths, sellerSigner, buyerSigner,
+                    null, null);
+        }
+    }
 
     /** The seller's signer; {@code authorizationRef} is the number of the authorization when they are not the legal representative. */
     record SellerSigner(String name, String title, String authorizationRef) { }
@@ -70,7 +79,28 @@ public interface SalesContracts {
     record SignerWarning(String field, String code) { }
 
     /** The terms every contract starts from, for the editor to show beside an override. */
-    record StandardTermsView(int penaltyPercent, int quantityTolerancePercent, int warrantyMonths) { }
+    record StandardTermsView(int penaltyPercent, int quantityTolerancePercent, int warrantyMonths,
+                             int shortfallChoiceDays, boolean failedDeliveryFeeClause) {
+
+        /** P7b: the shortfall terms every contract starts from - 7 days to choose, the fee clause printed. */
+        public StandardTermsView(int penaltyPercent, int quantityTolerancePercent, int warrantyMonths) {
+            this(penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    com.stockflow.order.internal.domain.ContractAgreement.STANDARD_SHORTFALL_CHOICE_DAYS, true);
+        }
+    }
+
+    /**
+     * P7b (14 BR-28, BR-50; contract §D): the contract's shortfall terms, read flat on the contract. The threshold is
+     * {@code quantityTolerancePercent} itself (its meaning since impl-giao-p7-nguong-dung-sai).
+     *
+     * @param shortfallChoiceDays     the days the customer has to choose on a shortfall card above the threshold;
+     *                                null on a contract of before the rule (signed before 10/12/2026, GT-27)
+     * @param failedDeliveryFeeClause the contract prints the clause charging a redelivery after the customer's failure;
+     *                                null on a contract of before the rule
+     * @param shortfallThresholdApplies false on a contract of before the rule: no threshold, nothing reduced by itself
+     */
+    record ShortfallTerms(Integer shortfallChoiceDays, Boolean failedDeliveryFeeClause,
+                          boolean shortfallThresholdApplies) { }
 
     /**
      * Where the terms review (QĐ-4) stands, beyond the state itself.
@@ -380,7 +410,55 @@ public interface SalesContracts {
                         List<SignerWarning> signerWarnings, OpenSupplement openSupplement,
                         RevisingFor revisingFor, Instant contentStaleSince, List<String> contentMismatches,
                         boolean mergeAskPending, boolean supplementInPreparation,
-                        List<LocalDate> suggestedDeliveryDates) {
+                        List<LocalDate> suggestedDeliveryDates,
+                        @com.fasterxml.jackson.annotation.JsonUnwrapped ShortfallTerms shortfallTerms) {
+
+        /** Without the shortfall terms (P7b): a view drawn for a paper, or a test. */
+        public ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status,
+                            Party seller, Party buyer, int freeSampleRounds, Totals totals,
+                            List<BatchView> deliverySchedule, List<InstallmentView> paymentPlan, Instant sentAt,
+                            UUID sentBy, LocalDate signedOn, String signedFileName, Instant signedAt, UUID signedBy,
+                            Instant cancelledAt, UUID cancelledBy, String cancellationReason, Instant completedAt,
+                            long version, CreditWarning creditWarning, Integer returnWindowDays,
+                            boolean appendixAvailable, String creditReview, CreditReviewView latestCreditReview,
+                            int revision, LocalDate signBy, boolean overdueToSign, String specialTerms,
+                            Integer penaltyPercent, Integer quantityTolerancePercent, Integer warrantyMonths,
+                            SellerSigner sellerSigner, BuyerSigner buyerSigner, StandardTermsView standardTerms,
+                            boolean nonStandardTerms, String termsReview, TermsReviewView termsReviewDetail,
+                            Instant customerSignedAt, boolean canSign, boolean canRequestChanges,
+                            CustomerSignatureView customerSignature, CompanySignatureView companySignature,
+                            String verificationCode, Integer plannedDeliveryBatches,
+                            ScheduleWarning scheduleWarning, boolean signingPending,
+                            List<SignerWarning> signerWarnings, OpenSupplement openSupplement,
+                            RevisingFor revisingFor, Instant contentStaleSince, List<String> contentMismatches,
+                            boolean mergeAskPending, boolean supplementInPreparation,
+                            List<LocalDate> suggestedDeliveryDates) {
+            this(id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
+                    verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending, signerWarnings,
+                    openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAskPending,
+                    supplementInPreparation, suggestedDeliveryDates, null);
+        }
+
+        /** The same view with the contract's shortfall terms (P7b). */
+        public ContractView withShortfallTerms(ShortfallTerms terms) {
+            return new ContractView(
+                    id, contractNumber, orderId, orderNumber, status, seller, buyer, freeSampleRounds, totals,
+                    deliverySchedule, paymentPlan, sentAt, sentBy, signedOn, signedFileName, signedAt, signedBy,
+                    cancelledAt, cancelledBy, cancellationReason, completedAt, version, creditWarning,
+                    returnWindowDays, appendixAvailable, creditReview, latestCreditReview, revision, signBy,
+                    overdueToSign, specialTerms, penaltyPercent, quantityTolerancePercent, warrantyMonths,
+                    sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
+                    customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
+                    verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending, signerWarnings,
+                    openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAskPending,
+                    supplementInPreparation, suggestedDeliveryDates, terms);
+        }
 
         /** Without the delivery dates the customer suggested (plan 2 of 2026-12-04, section C). */
         public ContractView(UUID id, String contractNumber, UUID orderId, String orderNumber, String status,
@@ -425,7 +503,8 @@ public interface SalesContracts {
                     customerSignedAt, canSign, canRequestChanges, customerSignature, companySignature,
                     verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending, signerWarnings,
                     openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAskPending,
-                    supplementInPreparation, dates == null || dates.isEmpty() ? null : List.copyOf(dates));
+                    supplementInPreparation, dates == null || dates.isEmpty() ? null : List.copyOf(dates),
+                    shortfallTerms);
         }
 
         /** Without the supplements (§6): a view drawn for a paper, or a test. */
@@ -472,7 +551,7 @@ public interface SalesContracts {
                     customerSignedAt, canSign && open == null, canRequestChanges, customerSignature,
                     companySignature, verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending,
                     signerWarnings, open, revising, staleSince, mismatches, mergeAskPending, supplementInPreparation,
-                    suggestedDeliveryDates);
+                    suggestedDeliveryDates, shortfallTerms);
         }
 
         /**
@@ -492,7 +571,7 @@ public interface SalesContracts {
                     customerSignedAt, canSign && !mergeAsk && !supplementUnsent, canRequestChanges, customerSignature,
                     companySignature, verificationCode, plannedDeliveryBatches, scheduleWarning, signingPending,
                     signerWarnings, openSupplement, revisingFor, contentStaleSince, contentMismatches, mergeAsk,
-                    supplementUnsent, suggestedDeliveryDates);
+                    supplementUnsent, suggestedDeliveryDates, shortfallTerms);
         }
 
         /**
@@ -569,7 +648,8 @@ public interface SalesContracts {
                     sellerSigner, buyerSigner, standardTerms, nonStandardTerms, termsReview, termsReviewDetail,
                     customerSignedAt, canSign, canRequestChanges, customer, company, code, plannedDeliveryBatches,
                     scheduleWarning, signingPending, signerWarnings, openSupplement, revisingFor, contentStaleSince,
-                    contentMismatches, mergeAskPending, supplementInPreparation, suggestedDeliveryDates);
+                    contentMismatches, mergeAskPending, supplementInPreparation, suggestedDeliveryDates,
+                    shortfallTerms);
         }
 
         /** Before the contract's content and signing were looked at: a view drawn for a paper, or a test. */

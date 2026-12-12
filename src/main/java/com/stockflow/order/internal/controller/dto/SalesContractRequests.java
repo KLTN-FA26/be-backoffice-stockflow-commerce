@@ -25,6 +25,12 @@ public final class SalesContractRequests {
      * it), {@code penaltyPercent} (0 to 8), {@code quantityTolerancePercent} (0 to 10) and {@code warrantyMonths} (0 to
      * 36) - null reads the configured one, and writing the configured one down is the same - and the two signers, each
      * replaced whole when sent. The services check the ranges and say which rule a value breaks.</p>
+     *
+     * <p>P7b (14 BR-50): {@code quantityTolerancePercent} is the small-shortfall threshold now - a shortfall of the
+     * seller's at or under it is reduced off the order; {@code shortfallChoiceDays} (1 to 30, 7 when never sent) the days
+     * the customer has to choose above it; {@code failedDeliveryFeeClause} (true when never sent) whether the contract
+     * prints the clause charging a redelivery after the customer's failure. Another value than 7 / true is a
+     * non-standard term, approved before sending.</p>
      */
     public record Draft(
             Long version,
@@ -38,13 +44,24 @@ public final class SalesContractRequests {
             Integer quantityTolerancePercent,
             Integer warrantyMonths,
             @Valid SellerSigner sellerSigner,
-            @Valid BuyerSigner buyerSigner) {
+            @Valid BuyerSigner buyerSigner,
+            @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(30) Integer shortfallChoiceDays,
+            Boolean failedDeliveryFeeClause) {
 
         /** Without the contract's own terms. */
         public Draft(Long version, Integer freeSampleRounds, List<Batch> deliverySchedule,
                      List<Installment> paymentPlan, Integer returnWindowDays) {
             this(version, freeSampleRounds, deliverySchedule, paymentPlan, returnWindowDays, null, null, null, null,
                     null, null);
+        }
+
+        /** Without the shortfall terms (P7b): a draft keeps, or is given, the standard ones. */
+        public Draft(Long version, Integer freeSampleRounds, List<Batch> deliverySchedule,
+                     List<Installment> paymentPlan, Integer returnWindowDays, String specialTerms,
+                     Integer penaltyPercent, Integer quantityTolerancePercent, Integer warrantyMonths,
+                     SellerSigner sellerSigner, BuyerSigner buyerSigner) {
+            this(version, freeSampleRounds, deliverySchedule, paymentPlan, returnWindowDays, specialTerms,
+                    penaltyPercent, quantityTolerancePercent, warrantyMonths, sellerSigner, buyerSigner, null, null);
         }
     }
 

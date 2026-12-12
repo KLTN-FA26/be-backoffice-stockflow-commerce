@@ -534,6 +534,23 @@ back (`OrderReleaseService.caseAwaitsSales`) and the ordinary closure of the res
 read only, their fee refunds still work; the D58 `/redelivery`, `/redelivery-withdrawal` and `/cancellation`
 endpoints are gone. What follows describes the D58 path those rows took.
 
+**A delivery with exceptions gets a "Giao thiếu N thùng" card (P7b, V20270401000300-700; 17 §4.16, §5.8).**
+`ShortfallCardListener` (after commit, on `ShipmentDeliveredWithExceptions` and `DeliveryOutcomeCorrected`) calls
+`ShortfallCardService.redraw`: one card per shipment's shortfall (`delivery_shortfall_card` + lines; one live -
+SENT / ANSWERED - per shipment), the threshold the contract's `quantity_tolerance_percent` of the shipment's cartons,
+rounded down: at or under it ANSWERED with REDUCE (UNDER_THRESHOLD), above it SENT to the customer until
+`delivered_on + shortfall_choice_days`; a changed shortfall SUPERSEDES the live card, none left EXPIRES it. A contract
+from before the rule (`shortfall_choice_days` NULL, GT-27) has no threshold and is never reduced by itself - Sales are
+reminded (`ShortfallCardJob`, daily, which also reduces the overdue cards of the others). The customer chooses on
+`POST /orders/me/{id}/shortfall-cards/{cardId}/choice` (with the next batch while one is unreleased, separately, or
+REDUCE); Sales carry it out (`.../execution`): REDUCE writes `order_reduction` + lines (cartons at the line's price with
+VAT) and publishes `OrderReduced` for payment (P8) - the order and batch lines are NOT decremented (batch lines are
+frozen after sending; the shipment still carries the units); a make-up is only marked EXECUTED and announced
+(`ShortfallCardChanged`) - no make-up shipment is created yet. A correction that would give back reduced cartons is
+refused in its own transaction (`SHORTFALL_REDUCTION_IN_PLACE`, `requireNoReductionUndone`) until Sales reverse the
+reduction (`POST /orders/{id}/reductions/{rid}/reversal`, `OrderReductionReversed`). The chat card is
+`DELIVERY_SHORTFALL` (`AfterSalesCards.shortfall`, the customer's view).
+
 A shipment the carrier brings back moves the order's status at once, but **its units and its money move only when the
 warehouse confirms the return receipt** - the carrier's report is a word, the receipt is the goods seen (L-I8). At the
 receipt the shipment's failure reason chooses one of two paths (redelivery spec r2,
