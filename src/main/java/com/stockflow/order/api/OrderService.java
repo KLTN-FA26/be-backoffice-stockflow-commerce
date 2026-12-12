@@ -162,6 +162,18 @@ public interface OrderService {
     OrderSummary recordShipmentReturned(UUID orderId, UUID shipmentId, java.time.Instant at, UUID by);
 
     /**
+     * The driver recorded one shipment delivered with exceptions (09 §4.3 step 4, BR-46; P5): the shipment
+     * DELIVERED_WITH_EXCEPTIONS with the cartons received per line, the order's status unchanged (SHIPPED) while the shortfall waits
+     * (17 §5.1) - never DELIVERED, so nothing comes due and nothing is invoiced yet (P6, P8);
+     * {@code ShipmentDeliveredWithExceptions} after commit. The same again changes nothing.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code ORDER_SHIPMENT_NOT_FOUND};
+     *         {@code ORDER_SHIPMENT_INVALID_TRANSITION}; {@code VALIDATION_FAILED} (cartons received beyond what the
+     *         shipment carried of a line, none received)
+     */
+    OrderSummary recordShipmentDeliveredWithExceptions(ShipmentExceptions delivery);
+
+    /**
      * The real reason a shipment's delivery failed, corrected by the warehouse manager (kltn-docs 09 edge "hoàn hàng
      * khi còn Handed Over ... Quản lý kho sửa lý do thất bại nếu biết lý do thật"): the shipment failed or came back,
      * and its returned goods were not received yet - a delivery failure case keeps the reason it was opened with.

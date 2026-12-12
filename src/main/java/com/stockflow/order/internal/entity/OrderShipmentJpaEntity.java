@@ -43,8 +43,20 @@ public class OrderShipmentJpaEntity extends BaseEntity {
     private BigDecimal amount;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "status", nullable = false, length = 24)
+    @Column(name = "status", nullable = false, length = 32)
     private OrderShipmentStatus status;
+
+    /** P5 (21 §4.1): the Vietnam day it was delivered, whole or with exceptions. */
+    @Column(name = "delivered_on")
+    private java.time.LocalDate deliveredOn;
+
+    /**
+     * P5 (09 §4.3 step 4): DELIVERED_WITH_EXCEPTIONS only - the cartons the customer took. The cartons per line are
+     * {@code order_shipment_line.received_cartons}, written by {@code OrderRepositoryAdapter} (the lines' collection maps
+     * their units only).
+     */
+    @Column(name = "received_package_count")
+    private Integer receivedPackageCount;
 
     @Column(name = "handed_over_at", nullable = false, updatable = false)
     private Instant handedOverAt;
@@ -170,6 +182,15 @@ public class OrderShipmentJpaEntity extends BaseEntity {
     }
 
     public Instant getRedeliveredAt() { return redeliveredAt; }
+
+    /** P5: the delivery day and, delivered with exceptions, the cartons received. */
+    public void applyReceived(java.time.LocalDate deliveredOn, Integer receivedPackageCount) {
+        this.deliveredOn = deliveredOn;
+        this.receivedPackageCount = receivedPackageCount;
+    }
+
+    public java.time.LocalDate getDeliveredOn() { return deliveredOn; }
+    public Integer getReceivedPackageCount() { return receivedPackageCount; }
 
     public Instant getPathFixedAt() { return pathFixedAt; }
     public Instant getOwedAgainEndedAt() { return owedAgainEndedAt; }

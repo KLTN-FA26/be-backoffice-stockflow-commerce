@@ -23,4 +23,15 @@ interface OrderShipmentJpaRepository extends JpaRepository<OrderShipmentJpaEntit
     /** The ids of these orders that have a shipment (WF4-PF-STATUS: a list row tells a partial order by it). */
     @Query("select distinct s.orderId from OrderShipmentJpaEntity s where s.orderId in :orderIds")
     List<UUID> findOrderIdsWithShipments(@Param("orderIds") Collection<UUID> orderIds);
+
+    /**
+     * P5: the cartons of a line the customer received from a shipment delivered with exceptions. A native write: the
+     * shipment's lines are an element collection of units ({@code quantities}), written once at the handover.
+     */
+    @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true)
+    @Query(value = "UPDATE ordering.order_shipment_line SET received_cartons = :cartons "
+            + "WHERE shipment_id = :shipmentId AND order_line_id = :lineId "
+            + "AND received_cartons IS DISTINCT FROM :cartons", nativeQuery = true)
+    int recordReceivedCartons(@Param("shipmentId") UUID shipmentId, @Param("lineId") UUID lineId,
+                              @Param("cartons") int cartons);
 }

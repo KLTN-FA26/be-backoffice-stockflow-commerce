@@ -120,6 +120,7 @@ class CustomerEmailComposer {
             case "HANDED_OVER" -> HANDED_OVER;
             case "DELIVERED" -> SHIPMENT_DELIVERED;
             case "DELIVERY_FAILED" -> DELIVERY_FAILED;
+            // DELIVERED_WITH_EXCEPTIONS (P5): no mail of its own yet - the customer is told by the shortfall card (P7).
             default -> null;
         };
         if (code == null) {

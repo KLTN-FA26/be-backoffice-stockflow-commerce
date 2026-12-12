@@ -544,7 +544,11 @@ public class DocumentCards {
                         invoice.invoiceNumber()).map(String::valueOf).orElse(invoice.code()), null, false));
     }
 
-    /** A shipment was handed over, delivered or not delivered: a short card, the order's earlier one superseded. */
+    /**
+     * A shipment was handed over, delivered or not delivered: a short card, the order's earlier one superseded. A
+     * delivery with exceptions (P5) posts none here: the customer's card for it is "Giao thiếu N thùng" (P7, from
+     * {@code ShipmentDeliveredWithExceptions}), and a status card the chat does not know would read raw.
+     */
     public void shipmentChanged(ShipmentStatusChanged event) {
         if (event.customerId() == null || event.orderId() == null
                 || !List.of("HANDED_OVER", "DELIVERED", "DELIVERY_FAILED").contains(event.status())) {

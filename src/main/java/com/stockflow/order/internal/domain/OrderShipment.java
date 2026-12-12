@@ -85,6 +85,12 @@ public final class OrderShipment {
      * undelivered ({@link #endedUndelivered}): a fully redelivered order is DELIVERED, not partly fulfilled.
      */
     private Instant redeliveredAt;
+    /** P5 (09 §4.3 step 1, 21 §4.1): the Vietnam day it was delivered, whole or with exceptions; null otherwise. */
+    private java.time.LocalDate deliveredOn;
+    /** P5 (09 §4.3 step 4): DELIVERED_WITH_EXCEPTIONS only - the cartons the customer took, over the whole shipment. */
+    private Integer receivedPackageCount;
+    /** P5: DELIVERED_WITH_EXCEPTIONS only - the cartons received per order line (its quantities are units). */
+    private Map<UUID, Integer> receivedCartons = Map.of();
 
     public OrderShipment(UUID id, Map<UUID, Integer> quantities, BigDecimal amount, Instant handedOverAt,
                          UUID handedOverBy, OrderShipmentStatus status, Instant outcomeAt, UUID outcomeBy,
@@ -171,8 +177,48 @@ public final class OrderShipment {
         move(OrderShipmentStatus.DELIVERED);
         this.outcomeAt = at;
         this.outcomeBy = by;
+        this.deliveredOn = com.stockflow.common.domain.BusinessCalendar.date(at);
         return true;
     }
+
+    /**
+     * Delivered with exceptions (09 §4.3 step 4, BR-46; P5): the customer took {@code receivedPackageCount} cartons,
+     * {@code receivedCartons} of them per line, on {@code deliveredOn}. Only from HANDED_OVER; the same again changes
+     * nothing.
+     *
+     * @return false when it already was
+     */
+    boolean deliveredWithExceptions(int receivedPackageCount, Map<UUID, Integer> receivedCartons,
+                                    java.time.LocalDate deliveredOn, Instant at, UUID by) {
+        if (status == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+            return false;
+        }
+        if (receivedPackageCount < 1) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Shipment %s delivered with exceptions: at least "
+                    + "one carton received (09 BR-46)").formatted(id));
+        }
+        move(OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS);
+        this.outcomeAt = at;
+        this.outcomeBy = by;
+        this.deliveredOn = Objects.requireNonNull(deliveredOn, "deliveredOn");
+        this.receivedPackageCount = receivedPackageCount;
+        this.receivedCartons = Map.copyOf(receivedCartons);
+        return true;
+    }
+
+    /** Rehydration of the delivery day and the cartons received (P5). */
+    public OrderShipment restoreReceived(java.time.LocalDate deliveredOn, Integer receivedPackageCount,
+                                         Map<UUID, Integer> receivedCartons) {
+        this.deliveredOn = deliveredOn;
+        this.receivedPackageCount = receivedPackageCount;
+        this.receivedCartons = receivedCartons == null ? Map.of() : Map.copyOf(receivedCartons);
+        return this;
+    }
+
+    public java.time.LocalDate deliveredOn() { return deliveredOn; }
+    public Integer receivedPackageCount() { return receivedPackageCount; }
+    /** The cartons received per order line; empty unless delivered with exceptions. */
+    public Map<UUID, Integer> receivedCartons() { return receivedCartons; }
 
     /** @return false when it already failed */
     boolean failed(DeliveryFailureReason reason, String note, Instant at, UUID by) {
@@ -206,6 +252,7 @@ public final class OrderShipment {
         this.failureNote = note;
         this.outcomeAt = at;
         this.outcomeBy = by;
+        this.deliveredOn = null;
         return true;
     }
 
@@ -398,10 +445,15 @@ public final class OrderShipment {
         return (status == OrderShipmentStatus.RETURNED || unitsClosedAt != null) && redeliveredAt == null;
     }
 
-    /** Still to be decided: in transit, or failed and neither delivered again, brought back nor closed as lost. */
+    /**
+     * Still to be decided: in transit, failed and neither delivered again, brought back nor closed as lost - or
+     * delivered with exceptions (P5), its refused and missing cartons waiting for their decision (P7, P8), so the order's
+     * deliveries are not over and it is not delivered in full while it stands.
+     */
     public boolean pending() {
         return status == OrderShipmentStatus.HANDED_OVER
-                || status == OrderShipmentStatus.DELIVERY_FAILED && unitsClosedAt == null;
+                || status == OrderShipmentStatus.DELIVERY_FAILED && unitsClosedAt == null
+                || status == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS;
     }
 
     public Instant pathFixedAt() { return pathFixedAt; }

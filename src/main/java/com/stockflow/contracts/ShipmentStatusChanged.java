@@ -17,10 +17,12 @@ import java.util.UUID;
  *
  * @param eventId         unique per change: a listener that keeps what it handled uses it to skip a redelivery
  * @param previousStatus  null for a shipment just made
- * @param status          a {@code ShipmentStatus} name: READY_TO_DISPATCH, HANDED_OVER, DELIVERED, DELIVERY_FAILED,
- *                        RETURNED or CANCELLED
- * @param failureReasonCode set with DELIVERY_FAILED: CUSTOMER_ABSENT, REFUSED, WRONG_ADDRESS, LOST, DAMAGED, OTHER
- *                        (the note staff wrote stays in fulfillment)
+ * @param status          a {@code ShipmentStatus} name: READY_TO_DISPATCH, HANDED_OVER, DELIVERED,
+ *                        DELIVERED_WITH_EXCEPTIONS (P5: some cartons refused or missing - its cartons travel in
+ *                        {@link ShipmentDeliveredWithExceptions}), DELIVERY_FAILED, RETURNED or CANCELLED. A listener
+ *                        reads only the values it acts on and ignores the others.
+ * @param failureReasonCode set with DELIVERY_FAILED: CUSTOMER_ABSENT, REFUSED, WRONG_ADDRESS, VEHICLE_ISSUE (P5), OTHER;
+ *                        LOST, DAMAGED on failures of before (the note staff wrote stays in fulfillment)
  * @param loadCode        the manifest it left on; null before the handover and for shipments handed over before loads
  * @param customerId      whom the customer's message is for: the listener looks the contact up when it delivers
  *                        (no personal data is kept in the event publication table)

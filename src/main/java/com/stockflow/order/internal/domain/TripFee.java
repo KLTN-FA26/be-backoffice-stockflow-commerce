@@ -45,7 +45,10 @@ public final class TripFee {
     }
 
     public static DeliveryFailureCase.FeeState decide(Facts facts) {
-        if (facts.tripStatus() == OrderShipmentStatus.DELIVERED) {
+        if (facts.tripStatus() == OrderShipmentStatus.DELIVERED
+                || facts.tripStatus() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+            // P5: a redelivery delivered with exceptions is charged as one delivered - 15 BR-35 makes the fee
+            // independent of how the redelivery went (P7 rewrites this path).
             return DeliveryFailureCase.FeeState.CHARGED;
         }
         if (facts.tripStatus() == OrderShipmentStatus.HANDED_OVER) {

@@ -1341,6 +1341,30 @@ public enum ErrorCode {
     SHIPMENT_NOT_ON_TRIP("This shipment is not on the trip", 409),
     /** 09 §4.5, BR-51, BR-55: ARRIVED is recorded before the shipment's outcome; this one has it already. */
     SHIPMENT_ALREADY_SETTLED("This shipment already has its delivery outcome", 409),
+    /** 09 §4.3 step 1, BR-50: the driver records a delivery after tapping "Đã tới nơi" (ARRIVED) for it. */
+    SHIPMENT_NOT_ARRIVED("Record the arrival at the delivery point first", 409),
+    /**
+     * 09 §4.3 steps 4-5, BR-46: a delivery with exceptions, or a shipment refused whole, says what became of every
+     * carton of the shipment on the vehicle, once; {@code details.missingPackageIds}, {@code details.unknownPackageIds}.
+     */
+    DELIVERY_CARTONS_INCOMPLETE("Record every carton of the shipment on this vehicle, once", 400),
+    /**
+     * 09 §4.3 step 4, BR-46: a delivery with exceptions has at least one carton received and one refused or missing;
+     * every carton refused is a failed delivery (REFUSED).
+     */
+    DELIVERY_EXCEPTION_SHAPE("A delivery with exceptions has cartons received and cartons refused or missing", 400),
+    /**
+     * 09 BR-53: a missing carton, or one refused wet, torn or crushed, is in a transport incident;
+     * {@code details.packageIds} names those that are not.
+     */
+    DELIVERY_INCIDENT_REQUIRED("Record a transport incident for the missing or damaged cartons", 400),
+    /**
+     * 09 BR-28, BR-52: 1-5 proofs of delivery, 1-5 photos of a failure, a photo of each refused carton - uploads of the
+     * caller's, of the kind they were declared for; {@code details.field} names the list at fault.
+     */
+    DELIVERY_FILES_INVALID("The photos or files of the delivery are missing, too many or not valid", 400),
+    /** 09 §4.3 step 5 (GT-1, GT-2): LOST, DAMAGED and LATE are no longer reasons a delivery fails with. */
+    DELIVERY_REASON_RETIRED("This failure reason is no longer used: record the cartons and a transport incident", 400),
     /** WF4-DRIVER (owner decision 12/11; 09 §4.2 step 8): documents are printed and the vehicle leaves only once the load carries the driver's name. */
     LOAD_DRIVER_MISSING("Record the driver's name before the handover", 409),
     /** 09 §4.2 step 8 (decision 04/12/2026): the paper names the vehicle, so its plate is on the load before it is printed. */

@@ -101,7 +101,10 @@ final class OrderPersistenceMapper {
                         .restoreUnitsClosed(row.getUnitsClosedAt())
                         .restoreClosedMoney(row.getClosedGoodsValue(), row.getShippingFeeWaived())
                         .restoreDecisionFacts(row.getPathFixedAt(), row.getOwedAgainEndedAt())
-                        .restoreRedelivered(row.getRedeliveredAt()))
+                        .restoreRedelivered(row.getRedeliveredAt())
+                        // The cartons received per line stay in order_shipment_line (P6 reads them); P5 writes them
+                        // once, when the shipment is recorded, and reads none back.
+                        .restoreReceived(row.getDeliveredOn(), row.getReceivedPackageCount(), null))
                 .toList());
         return order;
     }

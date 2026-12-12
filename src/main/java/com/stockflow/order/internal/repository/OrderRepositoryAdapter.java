@@ -311,9 +311,16 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
             row.applyUnitsClosed(shipment.unitsClosedAt(), shipment.closedGoodsValue(), shipment.shippingFeeWaived());
             row.applyDecisionFacts(shipment.pathFixedAt(), shipment.owedAgainEndedAt());
             row.applyRedelivered(shipment.redeliveredAt());
+            row.applyReceived(shipment.deliveredOn(), shipment.receivedPackageCount());
             shipments.save(row);
         }
         shipments.flush();
+        // P5: the cartons received per line of a shipment delivered with exceptions, once its status is written
+        // (tg_order_shipment_line_received reads it). Only what the shipment holds now is written.
+        for (OrderShipment shipment : order.shipments()) {
+            shipment.receivedCartons().forEach((lineId, cartons) ->
+                    shipments.recordReceivedCartons(shipment.id(), lineId, cartons));
+        }
     }
 
     /**

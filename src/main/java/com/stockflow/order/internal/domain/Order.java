@@ -1623,6 +1623,51 @@ public final class Order extends AggregateRoot {
     }
 
     /**
+     * The driver recorded one shipment delivered with exceptions (09 §4.3 step 4, BR-46; delivery round P5): the
+     * customer took {@code receivedPackageCount} cartons - {@code receivedCartons} of them per line - and refused or
+     * missed the rest. The shipment keeps its units (the shortfall is decided later: the card of P7, the reduction or
+     * the make-up delivery), so nothing about the order's lines changes. The order's status does not move (17 §5.1, row
+     * Shipped: "giao có ngoại lệ không đổi trạng thái đơn"): it stays SHIPPED, or PARTIALLY_FULFILLED if it was, and
+     * no later delivery makes it DELIVERED while the shortfall waits ({@link #shipmentsStatus}; row Delivered: every
+     * carton received or the shortfall settled, P7). Never delivered in full - so no
+     * {@code OrderDelivered}: nothing comes due and nothing is invoiced until P6 and P8 say how.
+     *
+     * @return whether this changed the order
+     * @throws BusinessException {@code ORDER_SHIPMENT_NOT_FOUND}; {@code ORDER_SHIPMENT_INVALID_TRANSITION};
+     *         {@code VALIDATION_FAILED} for cartons received of a line beyond what the shipment carried of it
+     */
+    public boolean recordShipmentDeliveredWithExceptions(UUID shipmentId, int receivedPackageCount,
+                                                         Map<UUID, Integer> receivedCartons,
+                                                         java.time.LocalDate deliveredOn, Instant at, UUID by) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        if (shipment.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+            return false;
+        }
+        if (!shipment.status().canTransitionTo(OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS)) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION,
+                    "Shipment %s is %s and cannot become DELIVERED_WITH_EXCEPTIONS".formatted(shipmentId,
+                            shipment.status()));
+        }
+        Map<UUID, Integer> received = receivedCartons == null ? Map.of() : receivedCartons;
+        for (Map.Entry<UUID, Integer> e : received.entrySet()) {
+            OrderLine line = lines.stream().filter(l -> l.id().equals(e.getKey())).findFirst()
+                    .orElseThrow(() -> new BusinessException(ErrorCode.VALIDATION_FAILED, "Order %s has no line %s"
+                            .formatted(orderNumber, e.getKey())));
+            int perCarton = line.unitsPerCarton() == null ? 1 : line.unitsPerCarton();
+            if (e.getValue() < 0 || (long) e.getValue() * perCarton > shipment.quantityOf(line.id())) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Shipment %s carried %d units of line %s: "
+                        + "%d carton(s) of %d received is more").formatted(shipmentId, shipment.quantityOf(line.id()),
+                        line.id(), e.getValue(), perCarton));
+            }
+        }
+        if (!shipment.deliveredWithExceptions(receivedPackageCount, received, deliveredOn, at, by)) {
+            return false;
+        }
+        followShipments(ShipmentChange.OUTCOME, at, by);
+        return true;
+    }
+
+    /**
      * A delivery the carrier reported wrongly, corrected to a failure by the warehouse manager (09 §4.3 step 5, E17;
      * 17 §5.1): the shipment DELIVERY_FAILED and the order following it, while the order is not completed. Nothing is
      * billed on delivery since 4B-10 (the money ledger went; 4B-11 dropped what a shipment billed), so no delivery is
@@ -2257,12 +2302,16 @@ public final class Order extends AggregateRoot {
      * Whether goods of the order reached the customer (WF-05 Q-6, L-I4): a shipment of it DELIVERED, or - an order
      * delivered whole before shipments were recorded (G4-Q5, historical) - its delivery date. What tells a contract to
      * complete from one to liquidate; {@code ordering.order_delivered_something} answers the same in the database.
+     * A shipment DELIVERED_WITH_EXCEPTIONS counts (P5; the SQL function was widened by V20270331000500).
      * The one definition of "nothing delivered" in the order module: its negation is published as
      * {@code ShipmentReturnSettled.nothingDelivered} and is what payment waives the whole shipping fee by (Q-19, owner
      * 23/11: no shipment delivered, even with the rest closed before it shipped).
      */
     public boolean deliveredSomething() {
-        return lastDelivery().isPresent() || shipments.isEmpty() && deliveredAt != null;
+        // P5: a shipment delivered with exceptions handed the customer its received cartons (at least one).
+        return lastDelivery().isPresent()
+                || shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS)
+                || shipments.isEmpty() && deliveredAt != null;
     }
 
     /**
@@ -2528,6 +2577,12 @@ public final class Order extends AggregateRoot {
         }
         if (shipments.stream().anyMatch(this::failedStillToDecide)) {
             return OrderStatus.DELIVERY_FAILED;
+        }
+        if (shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS)) {
+            // P5 (17 §5.1, rows Shipped and Delivered): a delivery with exceptions does not move the order - it stays
+            // SHIPPED (or PARTIALLY_FULFILLED, if it was), never DELIVERED while a shortfall waits for its reduction or
+            // make-up delivery (P7, BR-41).
+            return status == OrderStatus.PARTIALLY_FULFILLED ? OrderStatus.PARTIALLY_FULFILLED : OrderStatus.SHIPPED;
         }
         if (shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED)) {
             // RTM-RETURNED-PARTIAL (owner 19/11): a shipment came back (or was lost) while the others arrived - the order
