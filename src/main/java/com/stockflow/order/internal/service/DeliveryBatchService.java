@@ -523,6 +523,12 @@ public class DeliveryBatchService {
         return batch(order, lastId).filter(last -> handedOverUnits(order, last.id()) < unitsOf(last, lines));
     }
 
+    /** P7c: the batches of the order released so far. */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public List<UUID> releasedBatchIds(Order order) {
+        return records.releasesOf(order.id().value()).stream().map(DeliveryBatchRecords.Release::batchId).toList();
+    }
+
     /** A batch of the order's signed schedule, if it has that one. */
     @Transactional(propagation = Propagation.SUPPORTS)
     public Optional<DeliveryBatch> batch(Order order, UUID batchId) {
@@ -627,12 +633,17 @@ public class DeliveryBatchService {
             // chỉ Đã giao khi chuyến chở hàng hoàn giao thành công"): units carried again by a redelivery count through
             // that shipment, which carries the same batch - when it is delivered, never at its handover, and not while
             // it comes back again.
+            // P7c (BR-40): a delivery with exceptions counts its cartons received and reduced; those a make-up carries
+            // again count through the make-up shipment (of this batch) once it is delivered.
             int done = ofBatch.stream().filter(s -> s.redeliveredAt() == null)
-                    .filter(s -> s.status() == OrderShipmentStatus.DELIVERED || !s.holdsUnits() && !s.awaitsDecision())
-                    .mapToInt(s -> s.quantities().values().stream().mapToInt(Integer::intValue).sum()).sum();
+                    .mapToInt(s -> s.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS ? s.deliveredUnits()
+                            : s.status() == OrderShipmentStatus.DELIVERED || !s.holdsUnits() && !s.awaitsDecision()
+                            ? s.quantities().values().stream().mapToInt(Integer::intValue).sum() : 0).sum();
             Optional<Instant> lastDelivery = ofBatch.stream()
-                    .filter(s -> s.status() == OrderShipmentStatus.DELIVERED && s.outcomeAt() != null)
-                    .map(com.stockflow.order.internal.domain.OrderShipment::outcomeAt).max(Comparator.naturalOrder());
+                    .filter(s -> s.deliveredSettled() && s.outcomeAt() != null)
+                    // P7c (owner 12/12/2026): a shortfall settled later delivers the batch as of its settlement.
+                    .map(s -> s.shortfallSettledAt() != null && s.shortfallSettledAt().isAfter(s.outcomeAt())
+                            ? s.shortfallSettledAt() : s.outcomeAt()).max(Comparator.naturalOrder());
             if (units > 0 && done >= units && lastDelivery.isPresent()) {
                 Instant at = lastDelivery.get();
                 for (var shipment : ofBatch) {
@@ -939,10 +950,12 @@ public class DeliveryBatchService {
     }
 
     private static int shippedUnits(Order order, UUID batchId, boolean deliveredOnly) {
+        // P7c (§5.5, BR-40): delivered means received, or reduced off the order - a delivery with exceptions counts
+        // those; a make-up shipment of the batch counts what it delivered.
         return order.shipments().stream().filter(s -> batchId.equals(s.deliveryBatchId()))
-                .filter(s -> deliveredOnly ? s.status() == OrderShipmentStatus.DELIVERED
-                        : s.status() != OrderShipmentStatus.RETURNED)
-                .mapToInt(s -> s.quantities().values().stream().mapToInt(Integer::intValue).sum()).sum();
+                .filter(s -> deliveredOnly || s.status() != OrderShipmentStatus.RETURNED)
+                .mapToInt(s -> deliveredOnly ? s.deliveredUnits()
+                        : s.quantities().values().stream().mapToInt(Integer::intValue).sum()).sum();
     }
 
     /** The staff's view: who moved it, why in their words, and the consent (file name, or the message's text and time). */

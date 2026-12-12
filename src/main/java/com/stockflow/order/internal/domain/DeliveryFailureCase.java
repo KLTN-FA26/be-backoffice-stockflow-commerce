@@ -694,6 +694,17 @@ public final class DeliveryFailureCase {
         return carried;
     }
 
+    /**
+     * BR-56 (one shipment per vehicle): the goods delivered again were split over several vehicles of the plan at its
+     * confirmation, and {@code shipment} is a further part of them leaving after the first. The decision was carried
+     * out by the first part's handover - the case names that shipment and waits for its result - so a later part
+     * changes nothing on the case (it is a shipment of the same order and batch; should it fail, it opens a case of
+     * its own as any failed shipment does).
+     */
+    public boolean carriedOnAnotherVehicle(UUID shipment) {
+        return !legacy && released() && redeliveryShipmentId != null && !redeliveryShipmentId.equals(shipment);
+    }
+
     /** The shipment carrying the goods again was delivered - in full or with exceptions: REDELIVERED, closed. */
     public void redeliveryArrived(UUID by, Instant at) {
         requireGt("be redelivered");

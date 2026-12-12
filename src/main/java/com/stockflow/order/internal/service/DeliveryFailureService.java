@@ -484,6 +484,8 @@ public class DeliveryFailureService {
             cases.save(failure);
             caseChanged(failure, order);
         }
+        // P7c (fixing P7a): the case opened at the failure held the order; with nothing left for Sales, the hold goes.
+        orderService.followFailureHoldAfterReceipt(order.id().value(), event.receivedBy(), goodsBackAt);
         // WF-05 (team decision 2026-12-03): nobody delivers these goods again - what came back to the dispatch area
         // goes into quarantine (LOST / DAMAGED came back into quarantine already: nothing waits at dispatch).
         shippingWarehouses.quarantineReturnedAtDispatch(order.id().value(), List.of(failure), event.receivedBy());
@@ -806,8 +808,11 @@ public class DeliveryFailureService {
             case TERMINATE -> {
                 failure.recordTermination(decision);
                 cases.save(failure);
-                CancellationFee agreed = command.cancellationFee() == null ? null
-                        : new CancellationFee(command.cancellationFee(), "DELIVERY_FAILED", null,
+                // P7c (fixing P7a; contract A: cancellationFee >= 0): a fee of 0 is no fee - the closure takes none - and
+                // the agreed amount's detail is the basis Sales wrote (Order.requireRemainderFee wants one).
+                CancellationFee agreed = command.cancellationFee() == null || command.cancellationFee().signum() == 0
+                        ? null
+                        : new CancellationFee(command.cancellationFee(), "DELIVERY_FAILED", decision.basisNote(),
                         command.cancellationFeeBearer() == null
                                 ? com.stockflow.order.api.CancellationFeeBearer.CUSTOMER
                                 : command.cancellationFeeBearer());

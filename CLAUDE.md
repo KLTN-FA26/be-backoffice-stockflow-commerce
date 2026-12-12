@@ -541,15 +541,58 @@ SENT / ANSWERED - per shipment), the threshold the contract's `quantity_toleranc
 rounded down: at or under it ANSWERED with REDUCE (UNDER_THRESHOLD), above it SENT to the customer until
 `delivered_on + shortfall_choice_days`; a changed shortfall SUPERSEDES the live card, none left EXPIRES it. A contract
 from before the rule (`shortfall_choice_days` NULL, GT-27) has no threshold and is never reduced by itself - Sales are
-reminded (`ShortfallCardJob`, daily, which also reduces the overdue cards of the others). The customer chooses on
+reminded (`ShortfallCardJob`, daily, which also pre-selects REDUCE on the overdue cards of the others - ANSWERED, choice source EXPIRED; Sales still execute it). The customer chooses on
 `POST /orders/me/{id}/shortfall-cards/{cardId}/choice` (with the next batch while one is unreleased, separately, or
 REDUCE); Sales carry it out (`.../execution`): REDUCE writes `order_reduction` + lines (cartons at the line's price with
 VAT) and publishes `OrderReduced` for payment (P8) - the order and batch lines are NOT decremented (batch lines are
-frozen after sending; the shipment still carries the units); a make-up is only marked EXECUTED and announced
-(`ShortfallCardChanged`) - no make-up shipment is created yet. A correction that would give back reduced cartons is
+frozen after sending; the shipment still carries the units). A correction that would give back reduced cartons is
 refused in its own transaction (`SHORTFALL_REDUCTION_IN_PLACE`, `requireNoReductionUndone`) until Sales reverse the
 reduction (`POST /orders/{id}/reductions/{rid}/reversal`, `OrderReductionReversed`). The chat card is
 `DELIVERY_SHORTFALL` (`AfterSalesCards.shortfall`, the customer's view).
+
+**P7c: what a card carried out does to the order (V20270401000800 / 0900; 17 §4.6 step 20, BR-40).** The delivery
+with exceptions records per line how its missing cartons were settled: `order_shipment_line.reduced_cartons` (a
+reduction in force - owed to nobody, counted as received) and `made_up_cartons` (a make-up - the units leave the
+shipment, owed again). `OrderShipment.openShortfall` / `pending` / `deliveredSettled` / `heldUnitsOf` /
+`deliveredUnits` read them: the order is DELIVERED and a batch DELIVERED (`DeliveryBatchService.deliveredBatches`,
+`stateOf`) only once every carton is received, reduced or delivered by its make-up shipment. Stated again in the
+database: the columns equal what the cards say (`tg_order_shipment_line_settled`, `tg_order_reduction_settled`,
+`tg_delivery_shortfall_card_settled`, deferred) and `tg_order_delivered_settled` (deferred) refuses DELIVERED
+otherwise. A reversal (`Order.revertReduction`) owes them again (DELIVERED → SHIPPED); a correction never undoes a
+settled carton (`OrderShipment.requireNothingSettled`). A redrawn card counts only what is still open. **A make-up**
+reuses the D58 redelivery machinery keyed by the card instead of a case: holds of its own
+(`delivery_shortfall_card_hold`, `ShippingWarehouseService.holdMakeUps`, topped up first by `topUpWaiting`, carried
+through allocation and reallocation), a release alone (`OrderReleases.ReleasePlan.MAKE_UP`, as soon as it is held,
+never while a batch is on its way out) or in the same release as the batch it rides with
+(`applyBatchRelease`; one not held yet never holds the batch back - it goes alone later), a second pick of the old
+batch (`pick.make_up_card_id`, `PickJpaEntity.getRedeliveryKey`: fulfillment hands the order the case or card id in
+the same places - `redeliveryToPick`, `redelivery`, `ShipmentHandover.redeliveryCaseId`), its own flight
+(`OrderServiceImpl.makeUpFlight`: only its units are due; make-up units never make a batch a partial shipment), and at
+the handover the card names the shipment (`make_up_shipment_id`). While a make-up is released and not handed over
+nothing more of the order is released (`SHORTFALL_MAKE_UP_IN_FLIGHT`). A make-up shipment that fails opens a failure
+case; one delivered with exceptions draws a new card.
+
+**No hold at a failed delivery (owner 12/12/2026, BR-42, GT-9; V20270401001100).** A failed delivery, its return
+receipt and a withdrawn redelivery never put the order ON_HOLD any more: the order follows its shipments
+(DELIVERY_FAILED, SHIPPED, PARTIALLY_FULFILLED) and the failure case alone holds later batches back
+(`caseAwaitsSales`). An old DELIVERY_FAILED hold is lifted by the migration, or at its next shipment change. Where the
+text below says "the order ON_HOLD (DELIVERY_FAILED)" or "held again", that is the rule before 12/12/2026.
+**Owner decisions 12/12/2026 on make-ups and reductions.** "With the next batch" with no batch left unreleased is
+carried out on its own (`make_up_switched_to_separate`). A make-up short of stock gets a MAKE_UP production order
+(`production_order.shortfall_card_id`, one live per card, `ShortfallMakeUpProductionListener` after the execution).
+A closure of the rest or a termination cancels a make-up not handed over (`make_up_cancelled_at`, holds released,
+task withdrawn) and reduces its cartons (OrderReduced); one handed over refuses it (`SHORTFALL_MAKE_UP_ON_ITS_WAY`).
+A reduction that delivers the order publishes OrderDelivered and the order is delivered in full as of it
+(`order_shipment.shortfall_settled_at`). An overdue card is only pre-selected REDUCE; Sales execute it.
+
+**P7c fixes to P7a.** A termination may come before the goods are back (17 §4.15 step 64): a shipment still
+DELIVERY_FAILED (its receipt not confirmed) has its units owed again and closed with the rest
+(`Order.releaseReturnsOnTheirWay`, V20270401001000), its later receipt only books the goods in. A LOST / DAMAGED case
+the receipt closes lifts the DELIVERY_FAILED hold (`followFailureHoldAfterReceipt`). A redelivery split over two
+vehicles (BR-56): the case names the first part; a further part leaves it as it is (`carriedOnAnotherVehicle`).
+A GT redelivery released holds later batches until its result, not only its handover - BR-42 / §5.5: the batch's flag
+stands until every case of it is closed (`DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT`). The GT redelivery fee reaches no
+e-invoice yet (Part 8).
 
 A shipment the carrier brings back moves the order's status at once, but **its units and its money move only when the
 warehouse confirms the return receipt** - the carrier's report is a word, the receipt is the goods seen (L-I8). At the

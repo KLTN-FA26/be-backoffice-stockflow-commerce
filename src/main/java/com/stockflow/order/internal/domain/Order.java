@@ -1547,9 +1547,11 @@ public final class Order extends AggregateRoot {
                             .formatted(orderNumber, together - leaving - leavingWith)
                             + "together, or ask Sales to allow partial shipment on the order");
         }
-        shipments.add(OrderShipment.handedOver(handover.shipmentId(), quantities, value.amount(),
+        OrderShipment handedOver = OrderShipment.handedOver(handover.shipmentId(), quantities, value.amount(),
                 handover.handedOverAt(), handover.handedOverBy(), handover.carriage(),
-                batch == null ? null : batch.batchId()));
+                batch == null ? null : batch.batchId());
+        handedOver.knowCartons(cartonsPerLine());
+        shipments.add(handedOver);
         // Goods handed over were packed: from here the order goes through a return, never a cancellation.
         recordPacked(handover.handedOverAt());
         followShipments(ShipmentChange.HANDED_OVER, handover.handedOverAt(), handover.handedOverBy());
@@ -1569,7 +1571,8 @@ public final class Order extends AggregateRoot {
         for (OrderLine line : lines) {
             worth = worth.plus(line.grossOf(shippedUnits(line.id()) + quantities.getOrDefault(line.id(), 0)));
         }
-        BigDecimal carried = shipments.stream().filter(OrderShipment::holdsUnits).map(OrderShipment::amount)
+        // P7c: the share of a delivery with exceptions its make-up delivery carries again went with those units.
+        BigDecimal carried = shipments.stream().filter(OrderShipment::holdsUnits).map(OrderShipment::heldAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         return worth.minus(new Money(carried, worth.currency()));
     }
@@ -1746,6 +1749,76 @@ public final class Order extends AggregateRoot {
     }
 
     /**
+     * P7c (17 §4.16 step 74, BR-40, BR-41): Sales reduced {@code cartons} missing cartons per line of a delivery with
+     * exceptions off the order - carrying out a "Giao thiếu N thùng" card that chose REDUCE. The order lines and the
+     * signed batch lines keep their counts (the batch lines are frozen once the contract is sent, and the shipment still
+     * carries the units it carried): the cartons are settled on the shipment, which counts them as it counts a carton
+     * received. Once nothing of it is missing any more it is delivered, and so is the order once everything else is
+     * ({@link #followShipments}). The money is payment's ({@code OrderReduced}, P8).
+     *
+     * @return whether this changed the order's status
+     */
+    public boolean reduceShortfall(UUID shipmentId, Map<UUID, Integer> cartons, Instant at, UUID by) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        OrderStatus before = status;
+        shipment.reduceShortfall(cartons, at);
+        followShipments(ShipmentChange.OUTCOME, at, by);
+        if (status == OrderStatus.DELIVERED && before != OrderStatus.DELIVERED) {
+            // Owner 12/12/2026: delivered by the reduction, as of it - OrderDelivered names the delivery it settled.
+            registerDelivered(shipmentId, at);
+        }
+        return status != before;
+    }
+
+    /**
+     * TT-9: a reduction reversed - its cartons are owed again on the delivery with exceptions (a correction is about to
+     * say they were received after all). A delivered order goes back to SHIPPED; never once the order completed, as a
+     * correction is not made then either.
+     *
+     * @throws BusinessException {@code DELIVERY_CORRECTION_ORDER_COMPLETED}
+     */
+    public boolean revertReduction(UUID shipmentId, Map<UUID, Integer> cartons, Instant at, UUID by) {
+        requireDeliveriesCorrectable();
+        OrderShipment shipment = requireShipment(shipmentId);
+        OrderStatus before = status;
+        Map<UUID, Integer> back = new LinkedHashMap<>();
+        cartons.forEach((line, count) -> back.put(line, -count));
+        shipment.reduceShortfall(back, at);
+        followShipments(ShipmentChange.OUTCOME, at, by);
+        return status != before;
+    }
+
+    /**
+     * Owner decision 12/12/2026: the rest of the order is closed (or the failed delivery terminated) while a make-up of
+     * {@code cartons} per line was not handed over - it is cancelled, and its cartons, owed again, are reduced off the
+     * order instead (the caller writes the reduction and publishes OrderReduced). Called before the closure, so the
+     * closure closes only what is still outstanding beyond them.
+     */
+    public void cancelMakeUp(UUID shipmentId, Map<UUID, Integer> cartons, Instant at, UUID by) {
+        OrderStatus before = status;
+        requireShipment(shipmentId).cancelMakeUp(cartons, at);
+        followShipments(ShipmentChange.OUTCOME, at, by);
+        if (status == OrderStatus.DELIVERED && before != OrderStatus.DELIVERED) {
+            registerDelivered(shipmentId, at);
+        }
+    }
+
+    /**
+     * P7c (17 §4.16 step 74, GT-12, GT-20): Sales carried out a make-up of {@code cartons} missing cartons per line - the
+     * units leave the delivery with exceptions and are owed again on the order, so a make-up shipment of the same batch
+     * carries them (released with the next batch or on its own, picked, checked, loaded and handed over as any). The
+     * order is PARTIALLY_FULFILLED meanwhile, as with any unit still to ship; the batch is delivered once the make-up
+     * shipment is (BR-40).
+     */
+    public boolean makeUpShortfall(UUID shipmentId, Map<UUID, Integer> cartons, Instant at, UUID by) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        OrderStatus before = status;
+        shipment.makeUpShortfall(cartons, at);
+        followShipments(ShipmentChange.OUTCOME, at, by);
+        return status != before;
+    }
+
+    /**
      * P6 (09 §5.1): a shipment's result corrected to a delivery of every carton - a failure that was a delivery after
      * all ({@link #recordShipmentDelivered}, at the time of that delivery), or a delivery with exceptions whose cartons
      * were all received (the same delivery: its time and day stay). Either way the order follows its shipments and may
@@ -1847,7 +1920,7 @@ public final class Order extends AggregateRoot {
     public boolean partlyReturnedAndDone() {
         return deliveriesOver()
                 && shipments.stream().anyMatch(OrderShipment::endedUndelivered)
-                && shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED);
+                && shipments.stream().anyMatch(OrderShipment::deliveredSettled);
     }
 
     /** The carrier could not deliver one shipment (09 §4.3 step 2). OTHER needs a note. */
@@ -1938,6 +2011,9 @@ public final class Order extends AggregateRoot {
      * @param heldFor        the hold's note: the shipment's failure reason, or {@code null} for a shipment with none
      */
     public record HoldForDecision(boolean raised, boolean supersededHold, String heldFor) {
+
+        /** P7c: nothing held - a failed delivery no longer puts the order on hold. */
+        public static final HoldForDecision NONE = new HoldForDecision(false, false, null);
     }
 
     /**
@@ -1990,30 +2066,16 @@ public final class Order extends AggregateRoot {
                     .formatted(orderNumber, status));
         }
         shipment.releaseUnitsForDecision(java.util.Objects.requireNonNull(goodsBackAt, "goodsBackAt"));
-        DeliveryFailureReason reason = shipment.failureReason();
-        String heldFor = reason == null ? null : reason.name();
+        // P7c (owner 12/12/2026, 17 BR-42, GT-9): a failed delivery never puts the order on hold - its case alone holds
+        // later batches back. An order on hold for another reason stays so; any other follows its shipments.
         if (status == OrderStatus.ON_HOLD) {
             followDeliveredAt();
-            if (holdReason == HoldReason.DELIVERY_FAILED) {
-                return new HoldForDecision(false, false, holdNote);
-            }
-            this.holdReason = HoldReason.DELIVERY_FAILED;
-            this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
-            this.holdNote = heldFor;
-            return new HoldForDecision(true, true, heldFor);
+        } else {
+            followShipments(ShipmentChange.RETURNED, goodsBackAt, by, "RETURN_RECEIVED");
         }
-        followShipments(ShipmentChange.RETURNED, goodsBackAt, by, "RETURN_RECEIVED");
-        if (status != OrderStatus.PARTIALLY_FULFILLED) {
-            throw new IllegalStateException("Order %s is %s after goods came back owed again, not PARTIALLY_FULFILLED"
-                    .formatted(orderNumber, status));
-        }
-        transitionTo(OrderStatus.ON_HOLD, by, reason == null ? "DELIVERY_FAILED" : "DELIVERY_FAILED_" + reason.name(),
-                goodsBackAt);
-        this.holdReason = HoldReason.DELIVERY_FAILED;
-        this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
-        this.holdNote = heldFor;
-        return new HoldForDecision(true, false, heldFor);
+        return HoldForDecision.NONE;
     }
+
 
     /**
      * WF-05 redelivery review C1 (owner decision 1): Sales withdrew a decision to deliver again the units
@@ -2029,27 +2091,10 @@ public final class Order extends AggregateRoot {
             throw new IllegalStateException("Shipment %s of order %s does not wait for a decision".formatted(shipmentId,
                     orderNumber));
         }
-        DeliveryFailureReason reason = shipment.failureReason();
-        String heldFor = reason == null ? null : reason.name();
-        if (status == OrderStatus.ON_HOLD) {
-            if (holdReason == HoldReason.DELIVERY_FAILED) {
-                return new HoldForDecision(false, false, holdNote);
-            }
-            this.holdReason = HoldReason.DELIVERY_FAILED;
-            this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
-            this.holdNote = heldFor;
-            return new HoldForDecision(true, true, heldFor);
-        }
-        if (status != OrderStatus.PARTIALLY_FULFILLED) {
-            throw new InvalidOrderTransitionException(orderNumber, status, "wait for Sales' decision again");
-        }
-        transitionTo(OrderStatus.ON_HOLD, by, reason == null ? "DELIVERY_FAILED" : "DELIVERY_FAILED_" + reason.name(),
-                at);
-        this.holdReason = HoldReason.DELIVERY_FAILED;
-        this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
-        this.holdNote = heldFor;
-        return new HoldForDecision(true, false, heldFor);
+        // P7c (owner 12/12/2026, BR-42): the case waits for Sales again; the order is not put on hold for it.
+        return HoldForDecision.NONE;
     }
+
 
     /**
      * Whether a shipment of the order was reported back for a reason Sales decide and its return receipt is not
@@ -2100,34 +2145,12 @@ public final class Order extends AggregateRoot {
      * @return what it did to the hold; empty when nothing failed for Sales to decide, or the order does not wait
      */
     public Optional<HoldForDecision> holdForFailedDelivery(Instant at, UUID by) {
-        Optional<OrderShipment> failed = shipments.stream().filter(this::failureWaitsForSales).findFirst();
-        if (failed.isEmpty() || !canAwaitDecision()) {
-            return Optional.empty();
-        }
-        DeliveryFailureReason reason = failed.get().failureReason();
-        String heldFor = reason == null ? null : reason.name();
-        if (status == OrderStatus.ON_HOLD) {
-            if (holdReason == HoldReason.DELIVERY_FAILED) {
-                return Optional.of(new HoldForDecision(false, false, holdNote));
-            }
-            this.holdReason = HoldReason.DELIVERY_FAILED;
-            this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
-            this.holdNote = heldFor;
-            return Optional.of(new HoldForDecision(true, true, heldFor));
-        }
-        if (!status.canTransitionTo(OrderStatus.ON_HOLD)) {
-            return Optional.empty();
-        }
-        transitionTo(OrderStatus.ON_HOLD, by, reason == null ? "DELIVERY_FAILED" : "DELIVERY_FAILED_" + reason.name(),
-                at);
-        // ck_order_delivery_failure: the reason column goes with the DELIVERY_FAILED status, which the order left.
-        this.deliveryFailureReason = null;
-        this.holdReason = HoldReason.DELIVERY_FAILED;
-        this.statusBeforeHold = OrderStatus.PARTIALLY_FULFILLED;
-        this.holdNote = heldFor;
-        followDeliveredAt();
-        return Optional.of(new HoldForDecision(true, false, heldFor));
+        // P7c (owner 12/12/2026, 17 BR-42, GT-9): a failed delivery does not hold the order - the "Giao thất bại - chờ
+        // xử lý" flag of its case holds later batches back (OrderReleaseService.caseAwaitsSales). Orders held so
+        // before are lifted by V20270401001100; one read still held is let go by deliveryFailureHoldUndone.
+        return Optional.empty();
     }
+
 
     /**
      * Whether the DELIVERY_FAILED hold may be lifted by the system because the failure it stood on was undone before
@@ -2137,7 +2160,9 @@ public final class Order extends AggregateRoot {
      * (OPEN) - returned goods received back wait on their case, which Sales decide and the system never lifts.
      */
     public boolean deliveryFailureHoldUndone() {
-        return heldForDeliveryFailure() && !failedDeliveryAwaitsSales();
+        // P7c (owner 12/12/2026, BR-42): no failed delivery holds an order any more - a DELIVERY_FAILED hold still
+        // read (written before V20270401001100) is let go at the next change, whatever waits for Sales.
+        return heldForDeliveryFailure();
     }
 
     /**
@@ -2162,6 +2187,17 @@ public final class Order extends AggregateRoot {
                 && (shipment.failureReason() == null || shipment.failureReason().waitsForSalesDecision());
     }
 
+    /**
+     * P7c (17 §4.15 step 64 row 5: a termination "ghi được từ khi ca mở, kể cả khi hàng chưa về"): a shipment the
+     * driver recorded DELIVERY_FAILED (P7a) still holds its units while the goods ride back - its receipt makes it
+     * RETURNED - for a reason Sales decide. A termination takes those units in as it takes a reported return's.
+     */
+    private boolean failedOnItsWayBack(OrderShipment shipment) {
+        return shipment.status() == OrderShipmentStatus.DELIVERY_FAILED && shipment.holdsUnits()
+                && remainderClosedAt == null
+                && (shipment.failureReason() == null || shipment.failureReason().waitsForSalesDecision());
+    }
+
     /** A failed delivery still to be decided: failed and pending, or reported back and waiting for Sales. */
     private boolean failedStillToDecide(OrderShipment shipment) {
         return shipment.status() == OrderShipmentStatus.DELIVERY_FAILED && shipment.pending() || waitsForSales(shipment);
@@ -2179,7 +2215,7 @@ public final class Order extends AggregateRoot {
     public java.util.Set<UUID> releaseReturnsOnTheirWay(Instant at, UUID by) {
         java.util.Set<UUID> released = new java.util.LinkedHashSet<>();
         for (OrderShipment shipment : shipments) {
-            if (waitsForSales(shipment)) {
+            if (waitsForSales(shipment) || failedOnItsWayBack(shipment)) {
                 shipment.releaseUnitsForDecision(java.util.Objects.requireNonNull(at, "at"));
                 released.add(shipment.id());
             }
@@ -2378,6 +2414,11 @@ public final class Order extends AggregateRoot {
             if (shipment.unitsClosedAt() != null && (latest == null || shipment.unitsClosedAt().isAfter(latest))) {
                 latest = shipment.unitsClosedAt();
             }
+            // P7c (owner 12/12/2026): a shortfall settled by a reduction (or a make-up) delivers as of the settlement.
+            if (shipment.shortfallSettledAt() != null && (latest == null
+                    || shipment.shortfallSettledAt().isAfter(latest))) {
+                latest = shipment.shortfallSettledAt();
+            }
         }
         if (remainderClosedAt != null && (latest == null || remainderClosedAt.isAfter(latest))) {
             latest = remainderClosedAt;
@@ -2433,7 +2474,8 @@ public final class Order extends AggregateRoot {
 
     /** The latest outcome of the shipments delivered; empty when none is. */
     private Optional<Instant> lastDelivery() {
-        return shipments.stream().filter(s -> s.status() == OrderShipmentStatus.DELIVERED)
+        // P7c (BR-40): a delivery with exceptions whose shortfall is settled - reduced or made up - is a delivery.
+        return shipments.stream().filter(OrderShipment::deliveredSettled)
                 .map(OrderShipment::outcomeAt).filter(java.util.Objects::nonNull).max(Instant::compareTo);
     }
 
@@ -2673,13 +2715,13 @@ public final class Order extends AggregateRoot {
         if (shipments.stream().anyMatch(this::failedStillToDecide)) {
             return OrderStatus.DELIVERY_FAILED;
         }
-        if (shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS)) {
+        if (shipments.stream().anyMatch(OrderShipment::shortfallOpen)) {
             // P5 (17 §5.1, rows Shipped and Delivered): a delivery with exceptions does not move the order - it stays
             // SHIPPED (or PARTIALLY_FULFILLED, if it was), never DELIVERED while a shortfall waits for its reduction or
-            // make-up delivery (P7, BR-41).
+            // make-up delivery (P7, BR-41). P7c: once every missing carton is reduced or made up it counts as delivered.
             return status == OrderStatus.PARTIALLY_FULFILLED ? OrderStatus.PARTIALLY_FULFILLED : OrderStatus.SHIPPED;
         }
-        if (shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED)) {
+        if (shipments.stream().anyMatch(OrderShipment::deliveredSettled)) {
             // RTM-RETURNED-PARTIAL (owner 19/11): a shipment came back (or was lost) while the others arrived - the order
             // is partly fulfilled, its part that did not arrive refunded (then PARTIALLY_REFUNDED), never DELIVERED.
             return shipments.stream().anyMatch(OrderShipment::endedUndelivered) ? OrderStatus.PARTIALLY_FULFILLED
@@ -2726,7 +2768,8 @@ public final class Order extends AggregateRoot {
      * closure moved to the receipt, owed again until Sales closed them).
      */
     private int shippedUnits(UUID lineId) {
-        return shipments.stream().filter(OrderShipment::holdsUnits).mapToInt(s -> s.quantityOf(lineId)).sum();
+        // P7c: the missing cartons a make-up delivery carries again left their delivery with exceptions - owed again.
+        return shipments.stream().mapToInt(s -> s.heldUnitsOf(lineId)).sum();
     }
 
     /**
@@ -3246,6 +3289,16 @@ public final class Order extends AggregateRoot {
     public void restoreShipments(List<OrderShipment> recorded) {
         shipments.clear();
         shipments.addAll(recorded);
+        Map<UUID, Integer> perCarton = cartonsPerLine();
+        shipments.forEach(s -> s.knowCartons(perCarton));
+    }
+
+    /** The units a carton of each line holds (1 for a line not ordered in cartons): what a shipment counts by. */
+    private Map<UUID, Integer> cartonsPerLine() {
+        Map<UUID, Integer> perCarton = new LinkedHashMap<>();
+        lines.forEach(l -> perCarton.put(l.id(), l.unitsPerCarton() == null || l.unitsPerCarton() <= 0 ? 1
+                : l.unitsPerCarton()));
+        return perCarton;
     }
 
     public HoldReason holdReason() { return holdReason; }

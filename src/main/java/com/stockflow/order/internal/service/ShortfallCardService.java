@@ -52,7 +52,10 @@ import java.util.UUID;
  *        none left expires it
  *   customer chooses ({@link #choose}) or the day passes ({@link #expireOverdue}) ─▶ ANSWERED
  *   Sales carry it out ({@link #execute}) ─▶ EXECUTED: REDUCE makes an order_reduction and OrderReduced (P8 lowers
- *        the money); a make-up is handed to the warehouse (ShortfallCardChanged)
+ *        the money) and settles the cartons on the delivery (P7c: Order.reduceShortfall - the order may be DELIVERED);
+ *        a make-up owes them again (Order.makeUpShortfall), holds their stock and waits for the warehouse's release
+ *        - with the next batch or on its own - then goes the way goods delivered again go (pick, check, plan,
+ *        handover; the card names the shipment)
  *   a correction would give back cartons reduced ─▶ refused (SHORTFALL_REDUCTION_IN_PLACE) until Sales reverse the
  *        reduction ({@link #reverseReduction}, OrderReductionReversed)
  * </pre>
@@ -90,6 +93,14 @@ public class ShortfallCardService {
         this.clock = clock;
     }
 
+    /** P7c: holds a make-up's stock; set by setter, as the services this one is built beside. */
+    private ShippingWarehouseService shippingWarehouses;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void shippingWarehouses(ShippingWarehouseService shippingWarehouses) {
+        this.shippingWarehouses = shippingWarehouses;
+    }
+
     // ------------------------------------------------------------------ drawing up
 
     /**
@@ -124,20 +135,14 @@ public class ShortfallCardService {
         if (live.isPresent() && live.get().sameShortfall(lines)) {
             return;
         }
-        if (live.isEmpty() && cards.ofOrder(orderId).stream().anyMatch(c -> c.shipmentId().equals(shipmentId)
-                && c.status() == ShortfallCard.Status.EXECUTED && c.sameShortfall(lines)
-                && (c.reductionId() == null || cards.findReduction(c.reductionId()).map(ShortfallCards.Reduction::inForce)
-                .orElse(false)))) {
-            // Carried out already for this very shortfall.
-            return;
-        }
+        // P7c: what a card carried out settled - reduced or made up - is no longer in {@code lines} (shortfall() nets
+        // it), so a card carried out never comes back, and only a shortfall found beyond it draws a new one.
         Optional<SalesContract> contract = contracts.findLiveByOrderId(orderId);
         Integer threshold = contract.map(c -> c.shortfallThresholdPercent(terms.quantityTolerancePercent()))
                 .orElse(null);
         int days = contract.map(SalesContract::shortfallChoiceDays).orElse(null) == null ? DEFAULT_CHOOSE_DAYS
                 : contract.get().shortfallChoiceDays();
-        int shipped = lines.stream().mapToInt(ShortfallCard.Line::shipmentCartons).sum()
-                + receivedOutsideShortfall(order, shipment, lines);
+        int shipped = shipment.quantities().keySet().stream().mapToInt(shipment::carriedCartons).sum();
         UUID id = Identifiers.newId();
         live.ifPresent(card -> {
             card.supersede(id, now);
@@ -152,43 +157,28 @@ public class ShortfallCardService {
                 shipmentId, card.missingCartons(), card.code(), card.status());
     }
 
-    /** The order lines of the shipment with cartons missing: carried less received. */
+    /**
+     * The order lines of the shipment with cartons still missing: carried less received, and - P7c - less what a
+     * reduction in force or a make-up carried out settled already (a later correction finding more missing draws a
+     * card for the rest only, never the settled cartons again). A line's card counts what is still open of it.
+     */
     private static List<ShortfallCard.Line> shortfall(Order order, OrderShipment shipment,
                                                       Map<UUID, List<String>> reasons) {
         Map<UUID, Integer> received = order.receivedCartonsOf(shipment.id());
         List<ShortfallCard.Line> lines = new ArrayList<>();
-        for (Map.Entry<UUID, Integer> carried : shipment.quantities().entrySet()) {
-            OrderLine line = order.lines().stream().filter(l -> l.id().equals(carried.getKey())).findFirst()
-                    .orElse(null);
+        for (UUID lineId : shipment.quantities().keySet()) {
+            OrderLine line = order.lines().stream().filter(l -> l.id().equals(lineId)).findFirst().orElse(null);
             if (line == null) {
                 continue;
             }
-            int perCarton = line.unitsPerCarton() == null ? 1 : line.unitsPerCarton();
-            int shippedCartons = carried.getValue() / perCarton;
-            int got = Math.min(shippedCartons, received.getOrDefault(line.id(), shippedCartons));
-            if (shippedCartons - got > 0) {
-                lines.add(new ShortfallCard.Line(line.id(), line.sku().code(), shippedCartons, got,
-                        shippedCartons - got, reasons == null ? List.of() : reasons.getOrDefault(line.id(),
-                        List.of())));
+            int open = shipment.openShortfall(lineId);
+            if (open > 0) {
+                int got = Math.min(shipment.carriedCartons(lineId), received.getOrDefault(lineId, 0));
+                lines.add(new ShortfallCard.Line(lineId, line.sku().code(), got + open, got, open,
+                        reasons == null ? List.of() : reasons.getOrDefault(lineId, List.of())));
             }
         }
         return lines;
-    }
-
-    /** The cartons of the shipment's lines with nothing missing - part of what the threshold is a share of. */
-    private static int receivedOutsideShortfall(Order order, OrderShipment shipment, List<ShortfallCard.Line> lines) {
-        Set<UUID> short_ = new java.util.HashSet<>();
-        lines.forEach(l -> short_.add(l.orderLineId()));
-        int cartons = 0;
-        for (Map.Entry<UUID, Integer> carried : shipment.quantities().entrySet()) {
-            if (short_.contains(carried.getKey())) {
-                continue;
-            }
-            int perCarton = order.lines().stream().filter(l -> l.id().equals(carried.getKey())).findFirst()
-                    .map(l -> l.unitsPerCarton() == null ? 1 : l.unitsPerCarton()).orElse(1);
-            cartons += carried.getValue() / perCarton;
-        }
-        return cartons;
     }
 
     /**
@@ -245,9 +235,9 @@ public class ShortfallCardService {
 
     /**
      * Sales carry the choice out (17 §4.16 step 74): REDUCE makes the reduction - per line, the missing cartons at the
-     * line's unit price with VAT - and tells payment ({@code OrderReduced}, P8); a make-up is handed to the warehouse
-     * ({@code ShortfallCardChanged} EXECUTED with the choice), which delivers the cartons with the batch named or
-     * separately.
+     * line's unit price with VAT - tells payment ({@code OrderReduced}, P8) and settles the cartons on the delivery
+     * with exceptions, so the order is delivered once nothing else is missing (P7c, BR-40); a make-up becomes a
+     * make-up delivery of the card's batch ({@link #executeMakeUp}).
      */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "shortfall-card", resourceId = "#cardId",
             details = "{to: 'EXECUTED'}")
@@ -261,29 +251,130 @@ public class ShortfallCardService {
         }
         Instant now = now();
         UUID reductionId = null;
+        Map<UUID, Integer> cartons = new LinkedHashMap<>();
+        card.lines().forEach(line -> cartons.put(line.orderLineId(), line.missingCartons()));
+        if (card.makeUp()) {
+            return executeMakeUp(order, card, cartons, by, onBehalf, now);
+        }
         if (card.choice() == ShortfallCard.Choice.REDUCE) {
-            List<ShortfallCards.ReductionLine> lines = card.lines().stream().map(line -> {
-                OrderLine ordered = order.lines().stream().filter(l -> l.id().equals(line.orderLineId())).findFirst()
-                        .orElseThrow();
-                BigDecimal gross = grossPerCarton(ordered);
-                return new ShortfallCards.ReductionLine(line.orderLineId(), card.deliveryBatchId(),
-                        line.missingCartons(), gross, gross.multiply(BigDecimal.valueOf(line.missingCartons()))
-                        .setScale(0, RoundingMode.HALF_UP));
-            }).toList();
-            ShortfallCards.Reduction reduction = new ShortfallCards.Reduction(Identifiers.newId(), orderId,
-                    "SHORTFALL_CARD", cardId, by, now, null, null, null, lines);
-            cards.saveReduction(reduction);
-            reductionId = reduction.id();
-            events.publish(new OrderReduced(Identifiers.newId(), reduction.id(), orderId,
-                    order.orderNumber().value(), order.customerId(), reduction.source(), cardId,
-                    lines.stream().map(l -> new OrderReduced.Line(l.orderLineId(), l.deliveryBatchId(), l.cartons(),
-                            l.unitPriceGross(), l.amount())).toList(), reduction.amount(), by, now));
+            reductionId = reduce(order, card, by, now);
         }
         card.execute(reductionId, by, onBehalf, now);
         ShortfallCard saved = cards.save(card);
+        // P7c (BR-40): the cartons reduced are owed to nobody - the delivery counts them as received; the order may be
+        // delivered now. tg_order_shipment_line_settled checks them against the reduction at commit.
+        order.reduceShortfall(card.shipmentId(), cartons, now, by);
+        orders.save(order);
+        events.publishEventsOf(order);
         changed(saved, order);
-        log.info("Order {}: shortfall card {} carried out ({})", order.orderNumber(), card.code(), card.choice());
+        log.info("Order {}: shortfall card {} carried out ({}), order {}", order.orderNumber(), card.code(),
+                card.choice(), order.status());
         return view(saved, order);
+    }
+
+    /**
+     * P7c (17 §4.16 step 74, GT-12, GT-20): a make-up carried out. The missing cartons are owed again on the order
+     * ({@code Order.makeUpShortfall}) and become a make-up delivery of the card's batch from the order's shipping
+     * warehouse - with the batch chosen, or, when that one was released meanwhile, the next still unreleased (step 72);
+     * when none is left it is carried out on its own and the card says it was switched (owner 12/12/2026). Its stock
+     * is held at once
+     * from the SKU's stock there, the rest as goods arrive ({@code ShippingWarehouseService.holdMakeUps}); the
+     * warehouse manager then releases it - with that batch, or on its own as soon as it is held - and it is picked,
+     * checked, planned and handed over as goods delivered again are.
+     */
+    private AfterSalesCards.ShortfallCardView executeMakeUp(Order order, ShortfallCard card, Map<UUID, Integer> cartons,
+                                                            UUID by, boolean onBehalf, Instant now) {
+        UUID warehouseId = order.shippingWarehouseId();
+        if (warehouseId == null) {
+            throw new BusinessException(ErrorCode.SHORTFALL_CARD_NOT_ACTIONABLE, ("Order %s has no shipping warehouse "
+                    + "to deliver the missing cartons of card %s from").formatted(order.orderNumber(), card.code()));
+        }
+        UUID travelsWith = null;
+        if (card.choice() == ShortfallCard.Choice.MAKE_UP_WITH_NEXT_BATCH) {
+            java.util.Set<UUID> released = new java.util.HashSet<>();
+            batches.releasedBatchIds(order).forEach(released::add);
+            travelsWith = released.contains(card.targetBatchId())
+                    ? batches.nextUnreleasedAfter(order, card.deliveryBatchId()).map(DeliveryBatch::id).orElse(null)
+                    : card.targetBatchId();
+        }
+        card.executeMakeUp(warehouseId, travelsWith, by, onBehalf, now);
+        ShortfallCard saved = cards.save(card);
+        order.makeUpShortfall(card.shipmentId(), cartons, now, by);
+        if (shippingWarehouses != null) {
+            shippingWarehouses.holdMakeUps(order);
+        }
+        orders.save(order);
+        events.publishEventsOf(order);
+        changed(saved, order);
+        log.info("Order {}: shortfall card {} carried out as a make-up ({}), order {}", order.orderNumber(),
+                card.code(), card.choice(), order.status());
+        return view(saved, order);
+    }
+
+    /**
+     * Owner decision 12/12/2026 (17 §5.8: a card's direction ends with the order's rest closed or terminated): before
+     * the rest of {@code order} is closed, every make-up carried out and not handed over is cancelled - its holds given
+     * back, its task cancelled ({@code RedeliveryWithdrawn}), its production order stopped with the order's others
+     * (the closure's own listener) - and its cartons are reduced off the order instead ({@code OrderReduced}, as any
+     * reduction). One handed over refuses the closure until its result is known (a failure opens its own case, a
+     * delivery settles it). On the order the caller locked; in its transaction, before it closes anything.
+     *
+     * @throws BusinessException {@code SHORTFALL_MAKE_UP_ON_ITS_WAY}
+     */
+    public void cancelMakeUpsForClosure(Order order, UUID by, Instant at) {
+        UUID orderId = order.id().value();
+        for (ShortfallCard card : cards.makeUpsOf(orderId)) {
+            if (card.makeUpCancelledAt() != null) {
+                continue;
+            }
+            if (card.makeUpShipmentId() != null) {
+                OrderShipment shipment = order.shipments().stream()
+                        .filter(s -> s.id().equals(card.makeUpShipmentId())).findFirst().orElse(null);
+                if (shipment != null && shipment.status() == OrderShipmentStatus.HANDED_OVER) {
+                    throw new BusinessException(ErrorCode.SHORTFALL_MAKE_UP_ON_ITS_WAY, ("Order %s: the make-up of "
+                            + "shortfall card %s left on shipment %s and its result is not known; close the rest once "
+                            + "it is").formatted(order.orderNumber(), card.code(), card.makeUpShipmentId()));
+                }
+                continue;
+            }
+            boolean released = card.makeUpReleasedAt() != null;
+            if (shippingWarehouses != null) {
+                shippingWarehouses.releaseMakeUpHolds(card);
+            }
+            card.cancelMakeUp(at);
+            ShortfallCard saved = cards.save(card);
+            Map<UUID, Integer> cartons = new LinkedHashMap<>();
+            card.lines().forEach(line -> cartons.put(line.orderLineId(), line.missingCartons()));
+            order.cancelMakeUp(card.shipmentId(), cartons, at, by);
+            reduce(order, card, by, at);
+            if (released) {
+                events.publish(new com.stockflow.contracts.RedeliveryWithdrawn(orderId, order.orderNumber().value(),
+                        card.id(), by, at));
+            }
+            changed(saved, order);
+            log.info("Order {}: the make-up of shortfall card {} cancelled with the rest of the order; its {} "
+                    + "carton(s) reduced instead", order.orderNumber(), card.code(), card.missingCartons());
+        }
+    }
+
+    /** A reduction of the card's missing cartons, written and announced ({@code OrderReduced}); its id. */
+    private UUID reduce(Order order, ShortfallCard card, UUID by, Instant now) {
+        List<ShortfallCards.ReductionLine> lines = card.lines().stream().map(line -> {
+            OrderLine ordered = order.lines().stream().filter(l -> l.id().equals(line.orderLineId())).findFirst()
+                    .orElseThrow();
+            BigDecimal gross = grossPerCarton(ordered);
+            return new ShortfallCards.ReductionLine(line.orderLineId(), card.deliveryBatchId(),
+                    line.missingCartons(), gross, gross.multiply(BigDecimal.valueOf(line.missingCartons()))
+                    .setScale(0, RoundingMode.HALF_UP));
+        }).toList();
+        ShortfallCards.Reduction reduction = new ShortfallCards.Reduction(Identifiers.newId(), order.id().value(),
+                "SHORTFALL_CARD", card.id(), by, now, null, null, null, lines);
+        cards.saveReduction(reduction);
+        events.publish(new OrderReduced(Identifiers.newId(), reduction.id(), order.id().value(),
+                order.orderNumber().value(), order.customerId(), reduction.source(), card.id(),
+                lines.stream().map(l -> new OrderReduced.Line(l.orderLineId(), l.deliveryBatchId(), l.cartons(),
+                        l.unitPriceGross(), l.amount())).toList(), reduction.amount(), by, now));
+        return reduction.id();
     }
 
     /** One carton of the line at its unit price with its VAT rate, 4 decimals (the reduction line's unit price). */
@@ -318,6 +409,13 @@ public class ShortfallCardService {
         ShortfallCard card = load(orderId, reduction.sourceId(), cardVersion);
         Instant now = now();
         cards.revertReduction(reductionId, by, now, reason.strip());
+        // P7c (TT-9): the cartons are owed again on the delivery - a delivered order goes back to SHIPPED, until the
+        // correction that follows says they were received.
+        Map<UUID, Integer> back = new LinkedHashMap<>();
+        reduction.lines().forEach(line -> back.merge(line.orderLineId(), line.cartons(), Integer::sum));
+        order.revertReduction(card.shipmentId(), back, now, by);
+        orders.save(order);
+        events.publishEventsOf(order);
         events.publish(new OrderReductionReversed(Identifiers.newId(), reductionId, orderId,
                 order.orderNumber().value(), order.customerId(), reduction.amount(), by, now));
         changed(card, order);
@@ -347,7 +445,7 @@ public class ShortfallCardService {
             }
             card.expireToReduce(now());
             changed(cards.save(card), order);
-            log.info("Order {}: shortfall card {} not chosen by {}; reduced for the customer", order.orderNumber(),
+            log.info("Order {}: shortfall card {} not chosen by {}; REDUCE pre-selected for Sales to carry out", order.orderNumber(),
                     card.code(), card.chooseDueOn());
         }
         return remind;
@@ -411,7 +509,13 @@ public class ShortfallCardService {
                 card.choiceSource() == null ? null : card.choiceSource().name(), card.chosenAt(), card.chosenBy(),
                 card.chooseDueOn(), card.executedAt(), card.executedBy(), card.makeUpShipmentId(), card.reductionId(),
                 reversed, card.version(), card.closedAt() != null ? card.closedAt()
-                : card.executedAt() != null ? card.executedAt() : card.chosenAt());
+                : card.executedAt() != null ? card.executedAt() : card.chosenAt(),
+                card.makeUpShipmentId() == null ? null : order.shipments().stream()
+                        .filter(s -> s.id().equals(card.makeUpShipmentId())).findFirst()
+                        .map(s -> s.carriage() == null ? null : s.carriage().shipmentCode()).orElse(null),
+                card.makeUpTravelsWithBatchId() == null ? null : batches.batch(order, card.makeUpTravelsWithBatchId())
+                        .map(DeliveryBatch::seq).orElse(null), card.makeUpReleasedAt(),
+                card.makeUpSwitchedToSeparate());
     }
 
     private void changed(ShortfallCard card, Order order) {

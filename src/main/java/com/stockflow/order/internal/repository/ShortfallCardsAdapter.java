@@ -34,7 +34,9 @@ class ShortfallCardsAdapter implements ShortfallCards {
             c.missing_cartons, c.threshold_percent, c.threshold_cartons, c.above_threshold, c.legacy_contract,
             c.choose_due_on, c.status, c.choice, c.choice_source, c.chosen_by, c.chosen_at,
             CAST(c.choice_snapshot AS TEXT), c.target_batch_id, c.reduction_id, c.make_up_shipment_id,
-            c.executed_by, c.executed_at, c.on_behalf, c.superseded_by_id, c.closed_at, c.version""";
+            c.executed_by, c.executed_at, c.on_behalf, c.superseded_by_id, c.closed_at, c.version,
+            c.make_up_warehouse_id, c.make_up_travels_with_batch_id, c.make_up_released_at, c.make_up_released_by,
+            c.make_up_switched_to_separate, c.make_up_cancelled_at""";
 
     private final EntityManager entityManager;
     private final AuditorAware<String> auditor;
@@ -97,6 +99,12 @@ class ShortfallCardsAdapter implements ShortfallCards {
                                executed_at = CAST(:executedAt AS TIMESTAMPTZ), on_behalf = :onBehalf,
                                superseded_by_id = CAST(:supersededBy AS UUID),
                                closed_at = CAST(:closedAt AS TIMESTAMPTZ),
+                               make_up_warehouse_id = CAST(:muWarehouse AS UUID),
+                               make_up_travels_with_batch_id = CAST(:muBatch AS UUID),
+                               make_up_released_at = CAST(:muReleasedAt AS TIMESTAMPTZ),
+                               make_up_released_by = CAST(:muReleasedBy AS UUID),
+                               make_up_switched_to_separate = :muSwitched,
+                               make_up_cancelled_at = CAST(:muCancelledAt AS TIMESTAMPTZ),
                                last_modified_at = NOW(), last_modified_by = CAST(:by AS VARCHAR),
                                version = version + 1
                          WHERE id = :id AND version = :version""")
@@ -109,6 +117,11 @@ class ShortfallCardsAdapter implements ShortfallCards {
                 .setParameter("executedBy", c.executedBy()).setParameter("executedAt", timestamp(c.executedAt()))
                 .setParameter("onBehalf", c.onBehalf()).setParameter("supersededBy", c.supersededById())
                 .setParameter("closedAt", timestamp(c.closedAt()))
+                .setParameter("muWarehouse", c.makeUpWarehouseId()).setParameter("muBatch", c.makeUpTravelsWithBatchId())
+                .setParameter("muReleasedAt", timestamp(c.makeUpReleasedAt()))
+                .setParameter("muReleasedBy", c.makeUpReleasedBy())
+                .setParameter("muSwitched", c.makeUpSwitchedToSeparate())
+                .setParameter("muCancelledAt", timestamp(c.makeUpCancelledAt()))
                 .setParameter("by", auditor.getCurrentAuditor().orElse(null))
                 .setParameter("id", c.id()).setParameter("version", c.version())
                 .executeUpdate();
@@ -234,6 +247,83 @@ class ShortfallCardsAdapter implements ShortfallCards {
         }
     }
 
+    @Override
+    public List<ShortfallCard> makeUpsOf(UUID orderId) {
+        return query("WHERE c.order_id = :value AND c.status = 'EXECUTED' "
+                + "AND c.choice IN ('MAKE_UP_WITH_NEXT_BATCH', 'MAKE_UP_SEPARATE') ORDER BY c.executed_at, c.id",
+                Map.of("value", orderId), 0);
+    }
+
+    @Override
+    public List<UUID> ordersWantingMakeUpHeld(Collection<String> skus) {
+        if (skus != null && skus.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder sql = new StringBuilder("""
+                SELECT c.order_id, MIN(c.executed_at) AS first_executed FROM ordering.delivery_shortfall_card c
+                 WHERE c.status = 'EXECUTED' AND c.make_up_warehouse_id IS NOT NULL AND c.make_up_released_at IS NULL
+                   AND c.make_up_cancelled_at IS NULL""");
+        if (skus != null) {
+            sql.append("""
+
+                    AND EXISTS (SELECT 1 FROM ordering.delivery_shortfall_card_line l
+                                  JOIN ordering.order_line ol ON ol.id = l.order_line_id
+                                 WHERE l.card_id = c.id AND ol.sku IN (:skus))""");
+        }
+        sql.append(" GROUP BY c.order_id ORDER BY first_executed, c.order_id");
+        var select = entityManager.createNativeQuery(sql.toString());
+        if (skus != null) {
+            select.setParameter("skus", List.copyOf(skus));
+        }
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = select.getResultList();
+        return rows.stream().map(r -> (UUID) r[0]).toList();
+    }
+
+    @Override
+    public List<Hold> holdsOf(UUID cardId) {
+        return holds("h.card_id = :id", cardId);
+    }
+
+    @Override
+    public List<Hold> makeUpHoldsOfOrder(UUID orderId) {
+        return holds("h.card_id IN (SELECT c.id FROM ordering.delivery_shortfall_card c WHERE c.order_id = :id)",
+                orderId);
+    }
+
+    private List<Hold> holds(String where, UUID id) {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT h.card_id, h.order_line_id, h.reservation_id FROM ordering.delivery_shortfall_card_hold h
+                         WHERE """ + where + " ORDER BY h.created_at, h.reservation_id")
+                .setParameter("id", id).getResultList();
+        return rows.stream().map(r -> new Hold((UUID) r[0], (UUID) r[1], (UUID) r[2])).toList();
+    }
+
+    @Override
+    public void recordHolds(UUID cardId, UUID orderLineId, Collection<UUID> reservationIds) {
+        for (UUID reservationId : reservationIds) {
+            entityManager.createNativeQuery("""
+                            INSERT INTO ordering.delivery_shortfall_card_hold (reservation_id, card_id, order_line_id)
+                            VALUES (:reservation, :card, :line)
+                            ON CONFLICT (reservation_id) DO NOTHING""")
+                    .setParameter("reservation", reservationId).setParameter("card", cardId)
+                    .setParameter("line", orderLineId).executeUpdate();
+        }
+    }
+
+    @Override
+    public void carry(UUID replaced, Collection<UUID> replacements) {
+        for (UUID replacement : replacements) {
+            entityManager.createNativeQuery("""
+                            INSERT INTO ordering.delivery_shortfall_card_hold (reservation_id, card_id, order_line_id)
+                            SELECT :replacement, h.card_id, h.order_line_id
+                              FROM ordering.delivery_shortfall_card_hold h WHERE h.reservation_id = :replaced
+                            ON CONFLICT (reservation_id) DO NOTHING""")
+                    .setParameter("replacement", replacement).setParameter("replaced", replaced).executeUpdate();
+        }
+    }
+
     private List<ShortfallCard> query(String where, Map<String, Object> parameters, int limit) {
         var select = entityManager.createNativeQuery("SELECT " + COLUMNS
                 + " FROM ordering.delivery_shortfall_card c " + where);
@@ -270,7 +360,9 @@ class ShortfallCardsAdapter implements ShortfallCards {
                 r[15] == null ? null : ShortfallCard.ChoiceSource.valueOf((String) r[15]), (UUID) r[16],
                 instant(r[17]), (String) r[18], (UUID) r[19], (UUID) r[20], (UUID) r[21], (UUID) r[22],
                 instant(r[23]), Boolean.TRUE.equals(r[24]), (UUID) r[25], instant(r[26]),
-                ((Number) r[27]).longValue())).toList();
+                ((Number) r[27]).longValue()).restoreMakeUp((UUID) r[28], (UUID) r[29], instant(r[30]), (UUID) r[31],
+                Boolean.TRUE.equals(r[32])).restoreMakeUpCancelled(instant(r[33])))
+                .toList();
     }
 
     private static Timestamp timestamp(Instant at) {

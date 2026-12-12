@@ -13,6 +13,9 @@ import java.util.UUID;
  * longer there, so the task could only fail. A line a picker confirmed in the window between the order's check and its
  * commit goes to the put-back queue, as the lines of a cancelled order do.</p>
  *
+ * <p>P7c (owner 12/12/2026): {@code caseId} may also be a "Giao thiếu N thùng" card's id - its make-up delivery
+ * cancelled by a closure of the rest before it was handed over; fulfillment cancels the task picking it the same way.</p>
+ *
  * <p>Delivered at least once through the event publication registry; a task already cancelled stays cancelled.</p>
  */
 public record RedeliveryWithdrawn(

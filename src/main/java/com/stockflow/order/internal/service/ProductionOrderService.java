@@ -719,8 +719,117 @@ public class ProductionOrderService {
     }
 
     private Map<UUID, Integer> lacking(Locked locked) {
+        if (locked.production().makeUpCardId().isPresent() && shortfallCards != null) {
+            // P7c: a make-up's production order makes no more than its card's missing cartons, whatever its (old)
+            // batch says - that batch was delivered; the card is what is short.
+            Map<UUID, Integer> missing = new HashMap<>();
+            shortfallCards.find(locked.production().makeUpCardId().get()).ifPresent(card -> card.lines()
+                    .forEach(line -> missing.merge(line.orderLineId(), line.missingCartons(), Integer::sum)));
+            return missing;
+        }
         return lacking(locked.order(), locked.schedule(), batchOf(locked.production(), locked.schedule()),
                 locked.production().id());
+    }
+
+    /**
+     * P7c (owner 12/12/2026; 17 §4.13 step 54a, §4.16 step 74): a make-up delivery carried out that its warehouse cannot
+     * hold in full gets a DRAFT production order of the kind MAKE_UP for the cartons it still lacks - for the card's
+     * batch, received at the order's shipping warehouse, no write-off needed - once per card (a live one is kept: the
+     * draw-up is idempotent). Its producer is the one of the latest production order of the same sales order making
+     * one of the SKUs; with none, nothing is drawn up and the coordinator is left to do it. The goods it brings are put
+     * away and held for the card first ({@code ShippingWarehouseService.topUpWaiting}). Called after the execution's
+     * commit ({@link ShortfallMakeUpProductionListener}), in a transaction of its own: the sales order is locked first,
+     * as everywhere.
+     *
+     * @return the production order drawn up, or the live one of the card; empty when nothing is short or no producer
+     *         is known
+     */
+    public java.util.Optional<ProductionOrder> drawUpMakeUp(UUID cardId) {
+        if (shortfallCards == null || shippingWarehouses == null) {
+            return java.util.Optional.empty();
+        }
+        var card = shortfallCards.find(cardId).orElse(null);
+        if (card == null || !card.makeUpAwaitingRelease() || card.executedBy() == null) {
+            return java.util.Optional.empty();
+        }
+        UUID by = card.executedBy();
+        Order order = orders.findByIdForUpdate(new com.stockflow.order.internal.domain.OrderId(card.orderId()))
+                .orElseThrow();
+        List<ProductionOrder> ofOrder = productionOrders.ofSalesOrder(order.id().value());
+        java.util.Optional<ProductionOrder> live = ofOrder.stream()
+                .filter(p -> p.makeUpCardId().filter(cardId::equals).isPresent())
+                .filter(p -> p.status() != com.stockflow.order.internal.domain.ProductionOrderStatus.CANCELLED)
+                .findFirst();
+        if (live.isPresent()) {
+            return live;
+        }
+        // Held what the warehouse had already, at the execution; the rest is what is short.
+        shippingWarehouses.holdMakeUps(order);
+        Map<UUID, Integer> shortOf = shippingWarehouses.makeUpShortCartons(order, card);
+        if (shortOf.isEmpty()) {
+            orders.save(order);
+            return java.util.Optional.empty();
+        }
+        java.util.Set<String> skus = new java.util.HashSet<>();
+        card.lines().stream().filter(line -> shortOf.containsKey(line.orderLineId()))
+                .forEach(line -> skus.add(line.sku()));
+        java.util.Optional<UUID> producer = ofOrder.stream()
+                .filter(p -> p.status() != com.stockflow.order.internal.domain.ProductionOrderStatus.CANCELLED)
+                .filter(p -> p.lines().stream().anyMatch(line -> skus.contains(line.sku())))
+                .reduce((first, second) -> second).map(ProductionOrder::producerId);
+        if (producer.isEmpty()) {
+            log.warn("Order {}: the make-up of shortfall card {} lacks {} carton(s) and no production order of the order "
+                    + "names a producer; the coordinator draws one up", order.orderNumber(), card.code(), shortOf);
+            orders.save(order);
+            return java.util.Optional.empty();
+        }
+        Instant now = clock.instant();
+        ProductionOrder drawn = ProductionOrder.drawUpMakeUp(productionOrders.nextCode(LocalDate.ofInstant(now,
+                        BUSINESS_ZONE)), order.id().value(), card.deliveryBatchId(), order.customerId(), producer.get(),
+                order.shippingWarehouseId(), LocalDate.ofInstant(now, BUSINESS_ZONE), linesFor(order, shortOf), cardId,
+                by, now);
+        orders.save(order);
+        ProductionOrder saved = productionOrders.save(drawn);
+        log.info("Order {}: production order {} drawn up for the make-up of shortfall card {}: {}", order.orderNumber(),
+                saved.code(), card.code(), shortOf);
+        return java.util.Optional.of(saved);
+    }
+
+    /**
+     * Owner decision 12/12/2026: a make-up cancelled with the rest of its order stops its MAKE_UP production order as a
+     * closure of the rest stops the order's others ({@code SalesOrderCancellationListener}) - not mass printing yet:
+     * cancelled; printing or partly received: closed. In the name of whoever carried the make-up out (the card keeps no
+     * canceller). Idempotent: a production order no longer open is left as it is.
+     */
+    public void stopMakeUp(UUID cardId) {
+        if (shortfallCards == null) {
+            return;
+        }
+        var card = shortfallCards.find(cardId).orElse(null);
+        if (card == null || card.makeUpCancelledAt() == null || card.executedBy() == null) {
+            return;
+        }
+        orders.findByIdForUpdate(new com.stockflow.order.internal.domain.OrderId(card.orderId())).orElseThrow();
+        String reason = "The make-up of shortfall card %s was cancelled with the rest of the order".formatted(card.code());
+        for (ProductionOrder production : productionOrders.ofSalesOrder(card.orderId())) {
+            if (production.makeUpCardId().filter(cardId::equals).isEmpty() || !production.status().open()) {
+                continue;
+            }
+            ProductionOrder locked = productionOrders.findByIdForUpdate(production.id()).orElseThrow();
+            if (locked.status().cancellable()) {
+                cancel(locked.id(), locked.version(), reason, card.executedBy());
+            } else if (locked.status().canTransitionTo(com.stockflow.order.internal.domain.ProductionOrderStatus.CLOSED)) {
+                close(locked.id(), locked.version(), reason, card.executedBy());
+            }
+        }
+    }
+
+    private com.stockflow.order.internal.domain.ShortfallCards shortfallCards;
+
+    /** Injected by setter (P7c): the constructor is the one the module's tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void makeUps(com.stockflow.order.internal.domain.ShortfallCards shortfallCards) {
+        this.shortfallCards = shortfallCards;
     }
 
     private List<DeliveryBatch> scheduleOf(ProductionOrder production) {

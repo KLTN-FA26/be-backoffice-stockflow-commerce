@@ -199,9 +199,9 @@ class OrderLifecycleIntegrationTest {
                 .as("G4-Q5: an order with shipments is delivered per shipment").isEqualTo(ErrorCode.ORDER_DELIVERY_VIA_SHIPMENT);
 
         orders.recordShipmentDelivered(order.orderId(), s1, staff);
-        // WF-05 redelivery (team decision 2026-12-02): ON_HOLD from the failure; delivered after all lifts it.
+        // P7c (owner 12/12/2026, 17 BR-42, GT-9): no hold at a failed delivery - the order follows its shipments.
         assertThat(orders.recordShipmentDeliveryFailed(order.orderId(), s2, DeliveryFailureReason.CUSTOMER_ABSENT, null,
-                staff).status()).isEqualTo(OrderStatus.ON_HOLD);
+                staff).status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
         OrderSummary delivered = orders.recordShipmentDelivered(order.orderId(), s2, staff);
         assertThat(delivered.status()).isEqualTo(OrderStatus.DELIVERED);
         assertThat(delivered.lifecycle().lines()).singleElement().satisfies(line -> {
@@ -234,22 +234,24 @@ class OrderLifecycleIntegrationTest {
         assertThat(statusOf(order)).isEqualTo(OrderStatus.CLOSED);
 
         List<OrderStatusChange> history = orders.history(order.orderId());
-        // WF-05 redelivery (team decision 2026-12-02): the failed delivery holds the order at once (DELIVERY_FAILED >
-        // ON_HOLD); the carrier delivering after all lifts that hold (> PARTIALLY_FULFILLED) before DELIVERED.
+        // P7c (owner 12/12/2026, BR-42): the failed delivery holds nothing - DELIVERY_FAILED, then DELIVERED once the
+        // carrier delivered after all.
         assertThat(history).extracting(OrderStatusChange::to).containsExactly(OrderStatus.DRAFT,
                 OrderStatus.PENDING_CONTRACT, OrderStatus.PENDING_PAYMENT, OrderStatus.CONFIRMED, OrderStatus.READY_TO_FULFILL, OrderStatus.PICKING, OrderStatus.ON_HOLD,
                 OrderStatus.PICKING, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.SHIPPED,
-                OrderStatus.DELIVERY_FAILED, OrderStatus.ON_HOLD, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.DELIVERED,
+                OrderStatus.DELIVERY_FAILED, OrderStatus.DELIVERED,
                 OrderStatus.COMPLETED, OrderStatus.CLOSED);
         // The first two entries are the contract's: the order drafted, then waiting for its contract.
         assertThat(history.get(6).reason()).isEqualTo("ADDRESS: sai phường");
         assertThat(history.get(6).actorId()).isEqualTo(staff);
         assertThat(history.get(7).reason()).isEqualTo("HOLD_RESOLVED_ADDRESS: khách đã xác nhận");
         assertThat(history.get(10).reason()).isEqualTo("CUSTOMER_ABSENT");
-        assertThat(history.get(15).actorId()).as("closed by the system").isNull();
+        assertThat(history.get(13).actorId()).as("closed by the system").isNull();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_hold WHERE order_id = ? AND reason = 'ADDRESS' "
                 + "AND note = 'sai phường' AND raised_by = ? AND resolved_at IS NOT NULL", Long.class, order.orderId(), staff))
                 .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_hold WHERE order_id = ? AND reason = "
+                + "'DELIVERY_FAILED'", Long.class, order.orderId())).as("no DELIVERY_FAILED hold (P7c)").isZero();
     }
 
     @Test
