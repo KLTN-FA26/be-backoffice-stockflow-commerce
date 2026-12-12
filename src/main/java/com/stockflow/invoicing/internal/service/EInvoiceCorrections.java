@@ -163,7 +163,7 @@ public class EInvoiceCorrections {
             // WF-05 HĐ-3: drawn up when the delivery is corrected, whole, by EInvoiceDrafts.reverseForCorrectedDelivery
             // - which also stops the invoice standing for its shipment. Drawn up by hand it would do neither.
             throw new BusinessException(ErrorCode.EINVOICE_CORRECTION_NOT_APPLICABLE, ("basis %s: drawn up by the "
-                    + "system when a delivery is corrected to a failure, never by hand").formatted(command.basis()));
+                    + "system when a delivery is corrected, never by hand").formatted(command.basis()));
         }
         Map<UUID, EInvoice> locked = lock(command.originalId(), command.listedInvoiceIds());
         EInvoice original = locked.get(command.originalId());

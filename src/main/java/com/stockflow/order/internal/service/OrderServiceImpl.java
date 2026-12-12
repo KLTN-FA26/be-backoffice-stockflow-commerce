@@ -42,6 +42,7 @@ import java.util.Optional;
 
 import java.util.UUID;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.order.api.OrderShipmentStatus;
 import com.stockflow.design.api.DesignService;
 import com.stockflow.order.internal.entity.OrderHoldJpaEntity;
 import com.stockflow.order.internal.entity.OrderRemainderClosureJpaEntity;
@@ -1274,30 +1275,112 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                                                 com.stockflow.order.api.DeliveryFailureReason reason, String note,
                                                 Instant at, UUID by) {
         Order order = lockOrder(orderId);
-        // WF-05, the gap left after TH-1: a return against this delivery says the customer received its goods - they
-        // claim for them, and the claim's refund, its cartons in quarantine and its invoice adjustment all stand on
-        // the delivery. Undoing the delivery under them would leave a refund for goods "never delivered", an installment
-        // taken back while its refund is credited to it, and an invoice reduced twice. Read under the order's lock,
-        // which opening a return takes too: one of the two sees the other. A carrier that really failed is settled by
-        // closing the return first (rejected or cancelled); a resolved one stays, and so does the delivery.
-        if (repository.hasReturnAgainst(orderId, shipmentId)) {
+        OrderShipmentStatus before = shipmentOf(order, shipmentId).status();
+        java.util.Map<UUID, Integer> receivedBefore = order.receivedCartonsOf(shipmentId);
+        if (!toFailed(order, shipmentId, reason, note, at, by)) {
+            return toSummary(order);
+        }
+        return corrected(order, shipmentId, before, receivedBefore, null, by, at);
+    }
+
+    /**
+     * The order's side of a delivery corrected to a failure (09 §4.3 step 5, E17; P6 from a delivery with exceptions
+     * too). WF-05, the gap left after TH-1: a return against this delivery says the customer received its goods - they
+     * claim for them, and the claim's refund, its cartons in quarantine and its invoice adjustment all stand on the
+     * delivery. Undoing the delivery under them would leave a refund for goods "never delivered", an installment taken
+     * back while its refund is credited to it, and an invoice reduced twice. Read under the order's lock, which opening a
+     * return takes too: one of the two sees the other. A carrier that really failed is settled by closing the return
+     * first (rejected or cancelled); a resolved one stays, and so does the delivery.
+     */
+    private boolean toFailed(Order order, UUID shipmentId, com.stockflow.order.api.DeliveryFailureReason reason,
+                             String note, Instant at, UUID by) {
+        if (repository.hasReturnAgainst(order.id().value(), shipmentId)) {
             throw new BusinessException(ErrorCode.ORDER_DELIVERY_HAS_RETURN, ("Shipment %s of order %s has a return "
                     + "request against it: its delivery is not corrected to a failure").formatted(shipmentId,
                     order.orderNumber()));
         }
         if (!order.correctShipmentToFailed(shipmentId, reason, note, at, by)) {
-            return toSummary(order);
+            return false;
         }
         log.info("Order {}: shipment {} corrected to not delivered ({}), order {}", order.orderNumber(), shipmentId,
                 reason, order.status());
+        return true;
+    }
+
+    /**
+     * P6 (09 §4.3 step 10, §5.1; 17 §5.1; E17): the warehouse manager's correction of a delivery result, in
+     * fulfillment's transaction, under the order's row lock taken after the shipment's (the handover's order). A
+     * failure takes today's failure path ({@link #toFailed}); a delivery of every carton is delivered as any
+     * ({@code OrderDelivered}); a delivery with exceptions moves nothing but the shipment - an order delivered in full
+     * goes back to SHIPPED. {@code DeliveryOutcomeCorrected} names the cartons received per line before and after.
+     */
+    @Override
+    public OrderSummary correctShipmentOutcome(com.stockflow.order.api.ShipmentOutcomeCorrection correction) {
+        Order order = lockOrder(correction.orderId());
+        order.requireDeliveriesCorrectable();
+        UUID shipmentId = correction.shipmentId();
+        OrderShipmentStatus before = shipmentOf(order, shipmentId).status();
+        if (!before.correctableTo(correction.outcome()) && before != correction.outcome()) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s of order %s is %s: "
+                    + "it has no delivery result to correct to %s").formatted(shipmentId, order.orderNumber(), before,
+                    correction.outcome()));
+        }
+        java.util.Map<UUID, Integer> receivedBefore = order.receivedCartonsOf(shipmentId);
+        Instant at = correction.at();
+        UUID by = correction.by();
+        boolean changed = switch (correction.outcome()) {
+            case DELIVERY_FAILED -> toFailed(order, shipmentId, java.util.Objects.requireNonNull(
+                    correction.failureReason(), "failureReason"), correction.failureNote(), at, by);
+            case DELIVERED -> order.correctShipmentToDelivered(shipmentId,
+                    correction.deliveredAt() == null ? at : correction.deliveredAt(), by);
+            case DELIVERED_WITH_EXCEPTIONS -> order.correctShipmentToExceptions(shipmentId,
+                    correction.receivedPackageCount(), correction.receivedCartons(), correction.deliveredOn(),
+                    correction.deliveredAt() == null ? at : correction.deliveredAt(), by);
+            default -> throw new IllegalStateException(correction.outcome().name());
+        };
+        if (!changed) {
+            return toSummary(order);
+        }
+        log.info("Order {}: shipment {} corrected from {} to {}, order {}", order.orderNumber(), shipmentId, before,
+                correction.outcome(), order.status());
+        return corrected(order, shipmentId, before, receivedBefore, correction.correctionId(), by, at);
+    }
+
+    /**
+     * What follows every correction of a delivery result: the DELIVERY_FAILED hold, the order written (its own events -
+     * {@code OrderDelivered} for a delivery of every carton), {@code DeliveryOutcomeCorrected}, and the redelivery fees
+     * re-evaluated - a redelivery whose delivery made its fee due may not have arrived after all (round 3, R3-2, R3-3).
+     */
+    private OrderSummary corrected(Order order, UUID shipmentId, OrderShipmentStatus before,
+                                   java.util.Map<UUID, Integer> receivedBefore, UUID correctionId, UUID by, Instant at) {
         followDeliveryFailureHold(order, by, at);
         OrderSummary summary = saved(order);
-        // Round 3 (R3-2, R3-3): a redelivery whose delivery made its fee due did not arrive after all - its fee is
-        // re-evaluated: the item cancelled (what was paid owed back), the fee waiting for the cause Sales record on the
-        // goods' case, or dropped for a failure that is not the customer's. An invoice of the corrected delivery is
-        // reversed as for any corrected delivery; a correction back to DELIVERED charges it again.
+        com.stockflow.order.internal.domain.OrderShipment shipment = shipmentOf(order, shipmentId);
+        java.util.Map<UUID, Integer> receivedAfter = order.receivedCartonsOf(shipmentId);
+        events.publish(new com.stockflow.contracts.DeliveryOutcomeCorrected(Identifiers.newId(), correctionId,
+                order.id().value(), order.orderNumber().value(), order.customerId(), shipmentId,
+                shipment.carriage() == null ? null : shipment.carriage().shipmentCode(), shipment.deliveryBatchId(),
+                shipment.deliveredOn(), before.name(), shipment.status().name(), total(receivedBefore),
+                total(receivedAfter), lines(receivedBefore), lines(receivedAfter), by, at));
         reevaluateTripFees(order, by, at);
         return summary;
+    }
+
+    private static int total(java.util.Map<UUID, Integer> cartons) {
+        return cartons.values().stream().mapToInt(Integer::intValue).sum();
+    }
+
+    private static java.util.List<com.stockflow.contracts.DeliveryOutcomeCorrected.Line> lines(
+            java.util.Map<UUID, Integer> cartons) {
+        return cartons.entrySet().stream()
+                .map(e -> new com.stockflow.contracts.DeliveryOutcomeCorrected.Line(e.getKey(), e.getValue()))
+                .toList();
+    }
+
+    private static com.stockflow.order.internal.domain.OrderShipment shipmentOf(Order order, UUID shipmentId) {
+        return order.shipments().stream().filter(s -> s.id().equals(shipmentId)).findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_SHIPMENT_NOT_FOUND, "Order %s has no shipment %s"
+                        .formatted(order.orderNumber(), shipmentId)));
     }
 
     @Override

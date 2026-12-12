@@ -1709,6 +1709,101 @@ public final class Order extends AggregateRoot {
     }
 
     /**
+     * P6 (09 §4.3 step 10, E17, q2): the warehouse manager corrects a delivery result only while the order has not
+     * completed - not once it is COMPLETED or CLOSED, nor once it completed before (a claim reopened it).
+     *
+     * @throws BusinessException {@code DELIVERY_CORRECTION_ORDER_COMPLETED}
+     */
+    public void requireDeliveriesCorrectable() {
+        if (status == OrderStatus.COMPLETED || status == OrderStatus.CLOSED || completedAt != null) {
+            throw new BusinessException(ErrorCode.DELIVERY_CORRECTION_ORDER_COMPLETED, ("Order %s is %s%s: its delivery "
+                    + "results are no longer corrected").formatted(orderNumber, status,
+                    completedAt == null ? "" : ", completed on " + completedAt));
+        }
+    }
+
+    /**
+     * The cartons the customer received of each order line {@code shipmentId} carried, as its result stands (P6): every
+     * carton of a delivery, those received of a delivery with exceptions, none of anything else. A line not ordered in
+     * cartons counts its units.
+     */
+    public Map<UUID, Integer> receivedCartonsOf(UUID shipmentId) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        Map<UUID, Integer> received = new LinkedHashMap<>();
+        for (Map.Entry<UUID, Integer> carried : shipment.quantities().entrySet()) {
+            int cartons = switch (shipment.status()) {
+                case DELIVERED -> {
+                    Integer perCarton = lines.stream().filter(l -> l.id().equals(carried.getKey())).findFirst()
+                            .map(OrderLine::unitsPerCarton).orElse(null);
+                    yield perCarton == null || perCarton <= 0 ? carried.getValue() : carried.getValue() / perCarton;
+                }
+                case DELIVERED_WITH_EXCEPTIONS -> shipment.receivedCartons().getOrDefault(carried.getKey(), 0);
+                default -> 0;
+            };
+            received.put(carried.getKey(), cartons);
+        }
+        return received;
+    }
+
+    /**
+     * P6 (09 §5.1): a shipment's result corrected to a delivery of every carton - a failure that was a delivery after
+     * all ({@link #recordShipmentDelivered}, at the time of that delivery), or a delivery with exceptions whose cartons
+     * were all received (the same delivery: its time and day stay). Either way the order follows its shipments and may
+     * be delivered in full; {@code OrderDelivered} names the shipment, as for any delivery.
+     *
+     * @return whether this changed the order
+     */
+    public boolean correctShipmentToDelivered(UUID shipmentId, Instant at, UUID by) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        if (shipment.status() != OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+            return recordShipmentDelivered(shipmentId, at, by);
+        }
+        if (!shipment.correctedToDelivered(by)) {
+            return false;
+        }
+        registerDelivered(shipmentId, shipment.outcomeAt() == null ? at : shipment.outcomeAt());
+        followShipments(ShipmentChange.OUTCOME, at, by);
+        return true;
+    }
+
+    /**
+     * P6 (09 §4.3 step 10, §5.1; 17 §5.1): a shipment's result corrected to a delivery with exceptions - from a delivery
+     * of every carton, from a failure, or its cartons corrected - with the cartons received now. As a delivery with
+     * exceptions recorded ({@link #recordShipmentDeliveredWithExceptions}) it does not deliver the order: an order
+     * DELIVERED goes back to SHIPPED (17 §5.1 row Delivered), nothing is announced as delivered.
+     *
+     * @return whether this changed the order
+     * @throws BusinessException {@code VALIDATION_FAILED} for cartons received beyond what the shipment carried of a
+     *         line; {@code ORDER_SHIPMENT_INVALID_TRANSITION} for a shipment with no result
+     */
+    public boolean correctShipmentToExceptions(UUID shipmentId, int receivedPackageCount,
+                                               Map<UUID, Integer> receivedCartons, java.time.LocalDate deliveredOn,
+                                               Instant at, UUID by) {
+        OrderShipment shipment = requireShipment(shipmentId);
+        Map<UUID, Integer> received = receivedCartons == null ? Map.of() : receivedCartons;
+        requireReceivedWithin(shipment, received);
+        if (!shipment.correctedToExceptions(receivedPackageCount, received, deliveredOn, at, by)) {
+            return false;
+        }
+        followShipments(ShipmentChange.OUTCOME, at, by);
+        return true;
+    }
+
+    private void requireReceivedWithin(OrderShipment shipment, Map<UUID, Integer> received) {
+        for (Map.Entry<UUID, Integer> e : received.entrySet()) {
+            OrderLine line = lines.stream().filter(l -> l.id().equals(e.getKey())).findFirst()
+                    .orElseThrow(() -> new BusinessException(ErrorCode.VALIDATION_FAILED, "Order %s has no line %s"
+                            .formatted(orderNumber, e.getKey())));
+            int perCarton = line.unitsPerCarton() == null ? 1 : line.unitsPerCarton();
+            if (e.getValue() < 0 || (long) e.getValue() * perCarton > shipment.quantityOf(line.id())) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Shipment %s carried %d units of line %s: "
+                        + "%d carton(s) of %d received is more").formatted(shipment.id(),
+                        shipment.quantityOf(line.id()), line.id(), e.getValue(), perCarton));
+            }
+        }
+    }
+
+    /**
      * The real reason a shipment's delivery failed, as the warehouse manager learnt it (09 edge "hoàn hàng khi còn
      * Handed Over"): the shipment's reason and note change; an order waiting on that failure shows the reason of its
      * failed shipments again. OTHER needs a note.

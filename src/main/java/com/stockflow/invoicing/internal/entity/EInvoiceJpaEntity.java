@@ -151,7 +151,7 @@ public class EInvoiceJpaEntity extends BaseEntity {
 
     /** Why an adjustment or replacement exists; null on an original (WF-05 E4). */
     @Enumerated(EnumType.STRING)
-    @Column(name = "correction_basis", updatable = false, length = 16)
+    @Column(name = "correction_basis", updatable = false, length = 24)
     private CorrectionBasis correctionBasis;
 
     @Column(name = "return_request_id", updatable = false)

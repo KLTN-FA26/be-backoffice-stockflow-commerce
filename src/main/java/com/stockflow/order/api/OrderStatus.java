@@ -280,11 +280,15 @@ public enum OrderStatus {
             // no longer holds the order.
             case SHIPPED -> target == DELIVERED || target == DELIVERY_FAILED || target == PARTIALLY_FULFILLED
                     || target == ON_HOLD;
+            // SHIPPED (P6, 17 §5.1; V20270331000800): a failure corrected to a delivery with exceptions - delivered,
+            // not in full, the shortfall waiting.
             case DELIVERY_FAILED -> target == DELIVERED || target == RETURNED || target == PARTIALLY_FULFILLED
-                    || target == ON_HOLD;
+                    || target == ON_HOLD || target == SHIPPED;
             // DELIVERY_FAILED: only a delivery the warehouse manager corrected by hand, the carrier having reported it
-            // wrongly, before the order completed (09 §4.3 step 5, E17; V20261108001800).
-            case DELIVERED -> target == COMPLETED || target == RETURN_REQUESTED || target == DELIVERY_FAILED;
+            // wrongly, before the order completed (09 §4.3 step 5, E17; V20261108001800). SHIPPED (P6, 17 §5.1 row
+            // Delivered; V20270331000800): a shipment corrected to a delivery with exceptions - not delivered in full.
+            case DELIVERED -> target == COMPLETED || target == RETURN_REQUESTED || target == DELIVERY_FAILED
+                    || target == SHIPPED;
             // DELIVERED: the request was refused - back to waiting for the return window and the money, as any
             // delivered order (lead's decision 2026-10-21; 17 §5 wrote COMPLETED, which would skip both checks).
             // WF-05 BE-40: back to whatever the claim was opened from - COMPLETED (not completed again), REFUNDED,

@@ -187,13 +187,28 @@ public interface OrderService {
     /**
      * A delivery the carrier reported wrongly, corrected to a failure by the warehouse manager (09 §4.3 step 5, E17):
      * the order follows, while it is not completed and the delivery billed nothing, and while no return request
-     * against the shipment is open or resolved.
+     * against the shipment is open or resolved. {@code DeliveryOutcomeCorrected} after commit (P6: what the invoice
+     * follows), as for {@link #correctShipmentOutcome}.
      *
      * @throws com.stockflow.common.error.BusinessException {@code ORDER_DELIVERY_NOT_CORRECTABLE};
      *         {@code ORDER_DELIVERY_HAS_RETURN}; {@code ORDER_SHIPMENT_INVALID_TRANSITION}
      */
     OrderSummary correctShipmentToFailed(UUID orderId, UUID shipmentId, DeliveryFailureReason reason, String note,
                                          java.time.Instant at, UUID by);
+
+    /**
+     * The warehouse manager corrected a shipment's delivery result (kltn-docs 09 §4.3 step 10, §5.1; 17 §5.1; E17;
+     * delivery round P6): between DELIVERED, DELIVERED_WITH_EXCEPTIONS and DELIVERY_FAILED, or the cartons of a
+     * delivery with exceptions. The order follows as it follows a delivery recorded: a delivery with exceptions does
+     * not move it (an order DELIVERED goes back to SHIPPED - 17 §5.1 row Delivered), a delivery whole may complete its
+     * deliveries ({@code OrderDelivered}), a failure takes today's failure path. {@code DeliveryOutcomeCorrected}
+     * after commit, with the cartons received per line before and after. The same result again changes nothing.
+     *
+     * @throws com.stockflow.common.error.BusinessException {@code DELIVERY_CORRECTION_ORDER_COMPLETED} once the order
+     *         completed or closed; {@code ORDER_DELIVERY_HAS_RETURN} (to a failure, a return against the shipment);
+     *         {@code ORDER_SHIPMENT_NOT_FOUND}; {@code ORDER_SHIPMENT_INVALID_TRANSITION}; {@code VALIDATION_FAILED}
+     */
+    OrderSummary correctShipmentOutcome(ShipmentOutcomeCorrection correction);
 
     /**
      * The carrier reported the order delivered (kltn-docs 09 §4.3): SHIPPED or DELIVERY_FAILED → DELIVERED, announced

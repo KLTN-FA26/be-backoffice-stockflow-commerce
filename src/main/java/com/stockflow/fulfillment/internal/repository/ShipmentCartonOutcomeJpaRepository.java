@@ -12,4 +12,7 @@ public interface ShipmentCartonOutcomeJpaRepository extends BaseJpaRepository<Sh
 
     /** The current outcome of each carton of these shipments. */
     List<ShipmentCartonOutcomeJpaEntity> findByShipmentIdInAndSupersededAtIsNull(Collection<UUID> shipmentIds);
+
+    /** Every carton row of the shipment - in force and superseded - oldest first (P6: the history of its cartons). */
+    List<ShipmentCartonOutcomeJpaEntity> findByShipmentIdOrderByRecordedAtAscIdAsc(UUID shipmentId);
 }

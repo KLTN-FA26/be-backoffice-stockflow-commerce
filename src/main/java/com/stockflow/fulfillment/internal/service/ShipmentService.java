@@ -244,7 +244,9 @@ class ShipmentService implements Shipments {
         corrections.save(new com.stockflow.fulfillment.internal.entity.DeliveryOutcomeCorrectionJpaEntity(
                 correction.correctionId() != null ? correction.correctionId()
                         : com.stockflow.common.id.Identifiers.newId(), row.getId(), before.name(), target.name(),
-                reason == null ? null : reason.name(), note, why, by, now, undone));
+                reason == null ? null : reason.name(), note, why, by, now, undone, false,
+                before == ShipmentStatus.DELIVERED ? row.getPackageCount() : 0,
+                target == ShipmentStatus.DELIVERED ? row.getPackageCount() : 0));
         row.apply(shipment);
         shipments.saveAndFlush(row);
         String loadCode = row.getLoadId() == null ? null
