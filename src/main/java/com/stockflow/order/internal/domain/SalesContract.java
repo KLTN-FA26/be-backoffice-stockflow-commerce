@@ -234,8 +234,9 @@ public final class SalesContract {
     public void reviseAgreement(Order order, ContractAgreement agreement, ContractAgreement.Standard standard) {
         requireRevisable(order);
         Objects.requireNonNull(agreement, "agreement").requireTitledSigners();
-        this.agreement = agreement;
-        this.nonStandard = agreement.deviates(Objects.requireNonNull(standard, "standard"));
+        // P7b (GT-27): a draft is signed after the shortfall rule - it carries its terms, the standard ones unless typed.
+        this.agreement = agreement.withShortfallTerms();
+        this.nonStandard = this.agreement.deviates(Objects.requireNonNull(standard, "standard"));
         resetTermsReview();
     }
 
@@ -1078,6 +1079,28 @@ public final class SalesContract {
     public long version() { return version; }
 
     public ContractAgreement agreement() { return agreement; }
+
+    /**
+     * P7b (14 BR-50, GT-19): the days the customer has to choose on a shortfall card above the threshold; null on a
+     * contract of before the rule (GT-27), which applies no threshold and reduces nothing by itself.
+     */
+    public Integer shortfallChoiceDays() { return agreement.shortfallChoiceDays(); }
+
+    /** P7b (14 BR-50): whether it prints the failed-delivery fee clause; null on a contract of before the rule. */
+    public Boolean failedDeliveryFeeClause() { return agreement.failedDeliveryFeeClause(); }
+
+    /**
+     * P7b (impl-giao-p7-nguong-dung-sai): the small-shortfall threshold, in percent of the shipment's cartons - the
+     * contract's quantity tolerance, or {@code configuredTolerance} when it wrote none down; null on a contract of before
+     * the rule (GT-27), which has no threshold.
+     */
+    public Integer shortfallThresholdPercent(int configuredTolerance) {
+        if (agreement.beforeShortfallTerms()) {
+            return null;
+        }
+        return agreement.quantityTolerancePercent() != null ? agreement.quantityTolerancePercent()
+                : configuredTolerance;
+    }
     /** QĐ-4: whether it deviated from the standard terms when last edited; such a contract is sent once approved. */
     public boolean nonStandard() { return nonStandard; }
     public int revision() { return revision; }

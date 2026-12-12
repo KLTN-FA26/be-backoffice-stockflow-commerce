@@ -161,6 +161,11 @@ class ChatCardListener {
     }
 
     @ApplicationModuleListener
+    public void on(com.stockflow.contracts.ShortfallCardChanged event) {
+        cards.shortfallChanged(event.cardId());
+    }
+
+    @ApplicationModuleListener
     public void on(com.stockflow.contracts.ProductionOrderSent event) {
         cards.productionProgressChanged(event.productionOrderId());
     }

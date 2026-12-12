@@ -120,6 +120,13 @@ public class SalesContractJpaEntity extends BaseEntity {
     private Integer penaltyPercent;
     @Column(name = "quantity_tolerance_percent")
     private Integer quantityTolerancePercent;
+
+    /** P7b: written on a draft only (tg_sales_contract_shortfall_terms); null on a contract of before the rule. */
+    @Column(name = "shortfall_choice_days")
+    private Integer shortfallChoiceDays;
+
+    @Column(name = "failed_delivery_fee_clause")
+    private Boolean failedDeliveryFeeClause;
     @Column(name = "warranty_months")
     private Integer warrantyMonths;
     @Column(name = "seller_signer_name", length = 200)
@@ -204,6 +211,8 @@ public class SalesContractJpaEntity extends BaseEntity {
         this.specialTerms = agreement.specialTerms();
         this.penaltyPercent = agreement.penaltyPercent();
         this.quantityTolerancePercent = agreement.quantityTolerancePercent();
+        this.shortfallChoiceDays = agreement.shortfallChoiceDays();
+        this.failedDeliveryFeeClause = agreement.failedDeliveryFeeClause();
         this.warrantyMonths = agreement.warrantyMonths();
         this.sellerSignerName = agreement.seller().name();
         this.sellerSignerTitle = agreement.seller().title();
@@ -293,6 +302,8 @@ public class SalesContractJpaEntity extends BaseEntity {
     public String getSpecialTerms() { return specialTerms; }
     public Integer getPenaltyPercent() { return penaltyPercent; }
     public Integer getQuantityTolerancePercent() { return quantityTolerancePercent; }
+    public Integer getShortfallChoiceDays() { return shortfallChoiceDays; }
+    public Boolean getFailedDeliveryFeeClause() { return failedDeliveryFeeClause; }
     public Integer getWarrantyMonths() { return warrantyMonths; }
     public String getSellerSignerName() { return sellerSignerName; }
     public String getSellerSignerTitle() { return sellerSignerTitle; }

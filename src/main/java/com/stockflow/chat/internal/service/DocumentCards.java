@@ -683,6 +683,27 @@ public class DocumentCards {
     }
 
     /**
+     * P7b (17 §4.16): a "Giao thiếu N thùng" card drawn up or moved - its card in the customer's conversation, the
+     * customer's view of it (no LPN, incident, internal note or staff): open while the customer chooses or Sales carry
+     * it out, acted once carried out, cancelled when superseded or expired.
+     */
+    public void shortfallChanged(UUID cardId) {
+        afterSales.shortfall(cardId).ifPresent(card -> {
+            ObjectNode payload = json.valueToTree(card);
+            payload.remove("chosenBy");
+            payload.remove("executedBy");
+            CardState state = switch (card.status()) {
+                case "EXECUTED" -> CardState.ACTED;
+                case "SUPERSEDED", "EXPIRED" -> CardState.CANCELLED;
+                default -> CardState.OPEN;
+            };
+            documentCard(new ContextRef(ContextKind.ORDER, card.orderId()), List.of(), CardKind.DELIVERY_SHORTFALL,
+                    "cardId", card.cardId(), card.customerId(), payload, state,
+                    "Giao thiếu " + card.missingCartons() + " thùng: đơn " + card.orderNumber());
+        });
+    }
+
+    /**
      * D11.3: a delivery failure case opened or moved - its card: open while waiting or being delivered again, acted once
      * delivered again, cancelled when what was not delivered was cancelled. No internal note, no carton list.
      */

@@ -119,6 +119,27 @@ class AfterSalesCardsAdapter implements AfterSalesCards {
         this.replyDays = replyDays;
     }
 
+    @Override
+    public Optional<ShortfallCardView> shortfall(UUID cardId) {
+        if (cardId == null || shortfalls == null) {
+            return Optional.empty();
+        }
+        // The customer's view: who chose or carried it out is staff detail (16 BR-07).
+        return shortfalls.find(cardId).map(v -> new ShortfallCardView(v.cardId(), v.code(), v.orderId(),
+                v.orderNumber(), v.customerId(), v.shipmentId(), v.shipmentCode(), v.deliveryBatchId(),
+                v.deliveryBatchSeq(), v.deliveredOn(), v.status(), v.missingCartons(), v.thresholdPercent(),
+                v.thresholdCartons(), v.aboveThreshold(), v.legacyContract(), v.lines(), v.options(), v.choice(),
+                v.choiceSource(), v.chosenAt(), null, v.chooseDueOn(), v.executedAt(), null, v.makeUpShipmentId(),
+                v.reductionId(), v.reductionReversedAt(), v.version(), v.updatedAt()));
+    }
+
+    private ShortfallCardService shortfalls;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void shortfalls(ShortfallCardService shortfalls) {
+        this.shortfalls = shortfalls;
+    }
+
     private Optional<Order> order(UUID orderId) {
         return orderId == null ? Optional.empty() : orders.findById(new OrderId(orderId));
     }

@@ -183,6 +183,21 @@ public class OrderOperations {
         return deliveryFailures.decide(orderId, caseId, command, by, forOwner);
     }
 
+    /** P7b: {@link ShortfallCardService#execute}, recorded as done on the owner's behalf when someone else does it. */
+    public com.stockflow.order.api.AfterSalesCards.ShortfallCardView executeShortfall(UUID orderId, UUID cardId,
+                                                                                    long version, UUID by) {
+        boolean forOwner = onBehalf.record(orderId, by, OnBehalfAction.REDELIVER);
+        return shortfallCards.execute(orderId, cardId, version, by, forOwner);
+    }
+
+    private ShortfallCardService shortfallCards;
+
+    /** By setter, so the constructor every module test builds stays as it was. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void shortfallCards(ShortfallCardService cards) {
+        this.shortfallCards = cards;
+    }
+
     /** P7a: {@link DeliveryFailureService#withdrawDecision}. */
     public DeliveryFailureService.CaseView withdrawFailureDecision(UUID orderId, UUID caseId, UUID decisionId,
                                                                    String reason, long version, UUID by) {

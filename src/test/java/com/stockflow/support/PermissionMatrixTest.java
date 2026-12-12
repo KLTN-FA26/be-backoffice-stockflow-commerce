@@ -1223,6 +1223,16 @@ class PermissionMatrixTest {
                         "sales-order-holds:UPDATE"),
                 // Round 3/4: Accounting's worklist and record of redelivery fees paid and dropped, as every refund.
                 Map.entry("GET /api/v1/orders/delivery-failures/refunds-owed", "payment-refunds:READ"),
+                // P7b: shortfall cards - read with the order, carried out and reductions reversed under the
+                // permission deciding a delivery failure; the customer's own read and choice.
+                Map.entry("GET /api/v1/orders/{orderId}/shortfall-cards", "sales-orders:READ"),
+                Map.entry("GET /api/v1/orders/shortfall-cards", "sales-orders:READ"),
+                Map.entry("POST /api/v1/orders/{orderId}/shortfall-cards/{cardId}/execution",
+                        "sales-order-holds:UPDATE"),
+                Map.entry("POST /api/v1/orders/{orderId}/reductions/{reductionId}/reversal",
+                        "sales-order-holds:UPDATE"),
+                Map.entry("GET /api/v1/orders/me/{orderId}/shortfall-cards", "sales-orders:READ"),
+                Map.entry("POST /api/v1/orders/me/{orderId}/shortfall-cards/{cardId}/choice", "sales-orders:UPDATE"),
                 Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-refunds",
                         "payment-refunds:CREATE"),
                 // Round 5 m5-3: the refunds recorded for a case, and voiding one recorded by mistake.
