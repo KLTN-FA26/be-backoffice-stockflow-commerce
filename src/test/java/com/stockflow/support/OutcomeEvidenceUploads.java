@@ -77,10 +77,63 @@ public final class OutcomeEvidenceUploads {
             if (outcome) {
                 return request;
             }
-            String proved = "{\"evidenceUploadIds\":[\"" + UUID.randomUUID() + "\"]," + body.substring(1);
-            request.setContent(proved.getBytes(StandardCharsets.UTF_8));
+            request.setContent(corrected(request, uri, body).getBytes(StandardCharsets.UTF_8));
             return request;
         };
+    }
+
+    /**
+     * A correction in the body of before ({@code outcome} DELIVERED or DELIVERY_FAILED, {@code failureReason},
+     * {@code note}, {@code reason}) in the body of P6: the shipment's version read from the database, one evidence
+     * upload, the note as {@code failureNote}, and for REFUSED every carton on the vehicle refused (WRONG_ITEM) with a
+     * photo. {@code deliveredAt} is dropped: a correction is dated by the delivery it stands for.
+     */
+    private static String corrected(jakarta.servlet.http.HttpServletRequest request, String uri, String body) {
+        try {
+            var json = new com.fasterxml.jackson.databind.ObjectMapper();
+            var old = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(body);
+            String[] parts = uri.split("/");
+            UUID shipment = UUID.fromString(parts[parts.length - 2]);
+            var jdbc = org.springframework.web.context.support.WebApplicationContextUtils
+                    .getRequiredWebApplicationContext(request.getServletContext())
+                    .getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+            var made = old.deepCopy();
+            if (!made.has("version")) {
+                Long version = jdbc.query("SELECT version FROM fulfillment.shipment WHERE id = ?",
+                        rs -> rs.next() ? rs.getLong(1) : null, shipment);
+                made.put("version", version == null ? 0 : version);
+            }
+            if (made.has("note")) {
+                made.set("failureNote", made.remove("note"));
+            }
+            made.remove("deliveredAt");
+            made.putArray("evidenceUploadIds").add(UUID.randomUUID().toString());
+            if ("REFUSED".equals(old.path("failureReason").asText()) && !made.has("cartons")) {
+                refuseEvery(made, jdbc, shipment);
+            }
+            return made.toString();
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
+
+    private static void refuseEvery(com.fasterxml.jackson.databind.node.ObjectNode made,
+                                    org.springframework.jdbc.core.JdbcTemplate jdbc, UUID shipment) {
+        var cartons = made.putArray("cartons");
+        jdbc.queryForList("""
+                SELECT p.id FROM fulfillment.package p
+                  JOIN fulfillment.shipment s ON s.id = p.shipment_id
+                  LEFT JOIN fulfillment.dispatch_load l ON l.id = s.load_id
+                 WHERE p.shipment_id = ? AND p.status IN ('SEALED', 'LABELED')
+                   AND (l.load_plan_vehicle_id IS NULL OR EXISTS (SELECT 1 FROM fulfillment.load_placement lp
+                         WHERE lp.package_id = p.id AND lp.load_plan_vehicle_id = l.load_plan_vehicle_id))
+                 ORDER BY p.package_no""", UUID.class, shipment).forEach(id -> {
+            var carton = cartons.addObject();
+            carton.put("packageId", id.toString());
+            carton.put("outcome", "REFUSED");
+            carton.put("refusalReason", "WRONG_ITEM");
+            carton.putArray("photoUploadIds").add(UUID.randomUUID().toString());
+        });
     }
 
     /** The body of before, as the warehouse manager enters it on the driver's behalf since P5. */

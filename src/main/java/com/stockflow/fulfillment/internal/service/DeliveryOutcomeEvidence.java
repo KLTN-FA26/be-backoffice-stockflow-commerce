@@ -79,7 +79,8 @@ public class DeliveryOutcomeEvidence {
     /** A correction of the shipment's outcome by hand with the files that prove it, oldest first. */
     public record CorrectionRecord(UUID id, String fromStatus, String toStatus, String failureReason,
                                    String failureNote, String reason, UUID correctedBy, String correctedByName,
-                                   Instant correctedAt, List<EvidenceFile> files) {
+                                   Instant correctedAt, List<EvidenceFile> files, boolean cartonOutcomesChanged,
+                                   int receivedBefore, int receivedAfter) {
     }
 
     private final Shipments shipments;
@@ -131,7 +132,7 @@ public class DeliveryOutcomeEvidence {
         ShipmentJpaEntity shipment = requireShipment(shipmentId);
         ShipmentStatus status = shipment.getStatus();
         if (status != ShipmentStatus.HANDED_OVER && status != ShipmentStatus.DELIVERY_FAILED
-                && status != ShipmentStatus.DELIVERED) {
+                && status != ShipmentStatus.DELIVERED && status != ShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
             throw new BusinessException(ErrorCode.SHIPMENT_STATE_CONFLICT, ("Shipment %s is %s: evidence of an "
                     + "outcome is uploaded once it left with the carrier (09 §4.3)").formatted(shipment.getCode(),
                     status));
@@ -174,7 +175,9 @@ public class DeliveryOutcomeEvidence {
 
     /**
      * Corrects an outcome (as {@link Shipments#correctOutcome}) with 1 to {@value #MOST} uploaded files, required in
-     * both directions even when the shipment already keeps a proof of delivery. Corrected to DELIVERED they are kept
+     * both directions even when the shipment already keeps a proof of delivery. The path of before P6, DELIVERED ↔
+     * DELIVERY_FAILED whole: the endpoint corrects through {@link OutcomeCorrections} since P6 (every direction, by
+     * carton); this stays for the callers that still use it. Corrected to DELIVERED they are kept
      * as proofs of delivery naming the correction; to DELIVERY_FAILED, with the correction. A correction that changes
      * nothing (the shipment already has that outcome) keeps no file.
      *
@@ -239,7 +242,8 @@ public class DeliveryOutcomeEvidence {
         for (DeliveryOutcomeCorrectionJpaEntity c : made) {
             out.add(new CorrectionRecord(c.getId(), c.getFromStatus(), c.getToStatus(), c.getFailureReason(),
                     c.getFailureNote(), c.getReason(), c.getCorrectedBy(), names.get(c.getCorrectedBy()),
-                    c.getCorrectedAt(), byCorrection.getOrDefault(c.getId(), List.of())));
+                    c.getCorrectedAt(), byCorrection.getOrDefault(c.getId(), List.of()), c.isCartonOutcomesChanged(),
+                    c.getReceivedBefore(), c.getReceivedAfter()));
         }
         return out;
     }

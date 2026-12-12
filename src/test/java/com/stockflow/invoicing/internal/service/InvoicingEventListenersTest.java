@@ -4,6 +4,7 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.contracts.EInvoiceDraftFailed;
 import com.stockflow.contracts.EInvoiceNeedsAttention;
+import com.stockflow.contracts.DeliveryOutcomeCorrected;
 import com.stockflow.contracts.ShipmentStatusChanged;
 import com.stockflow.invoicing.internal.domain.EInvoice;
 import com.stockflow.invoicing.internal.domain.EInvoiceFixtures;
@@ -54,9 +55,18 @@ class InvoicingEventListenersTest {
         private final EInvoiceDrafts drafts = mock(EInvoiceDrafts.class);
         private final EInvoiceRepository invoices = mock(EInvoiceRepository.class);
         private final DeliveryCorrectionListener listener = new DeliveryCorrectionListener(drafts, invoices, events);
-        private final ShipmentStatusChanged corrected = new ShipmentStatusChanged(UUID.randomUUID(), UUID.randomUUID(),
-                "SO-20261101-0007-S1", UUID.randomUUID(), "SO-20261101-0007", UUID.randomUUID(), UUID.randomUUID(),
-                "DELIVERED", "DELIVERY_FAILED", "NOT_RECEIVED", 3, null, UUID.randomUUID(), AT);
+        private final UUID line = UUID.randomUUID();
+        /** P6: the correction is heard as DeliveryOutcomeCorrected, which the order publishes with it. */
+        private final DeliveryOutcomeCorrected corrected = correction("DELIVERED", "DELIVERY_FAILED", 3, 0);
+
+        private DeliveryOutcomeCorrected correction(String from, String to, int before, int after) {
+            return new DeliveryOutcomeCorrected(UUID.randomUUID(), UUID.randomUUID(),
+                    corrected == null ? UUID.randomUUID() : corrected.orderId(), "SO-20261101-0007",
+                    UUID.randomUUID(), corrected == null ? UUID.randomUUID() : corrected.shipmentId(),
+                    "SO-20261101-0007-S1", UUID.randomUUID(), null, from, to, before, after,
+                    List.of(new DeliveryOutcomeCorrected.Line(line, before)),
+                    List.of(new DeliveryOutcomeCorrected.Line(line, after)), UUID.randomUUID(), AT);
+        }
 
         @Test
         @DisplayName("WF-05 HĐ-3: an invoice still at the provider is not voided - the accountants are told it is "
@@ -176,6 +186,59 @@ class InvoicingEventListenersTest {
             assertThat(published.getValue().cause())
                     .isEqualTo(EInvoiceNeedsAttention.Cause.DELIVERY_FAILED_REVERSAL_DRAWN_UP);
             verifyNoInteractions(invoices);
+        }
+
+        @Test
+        @DisplayName("P6: the cartons received changed between deliveries - the drafts drawn are told to the "
+                + "accountants; one at the provider is told it waits; one left to them is told why")
+        void theCartonsReceivedChanged() {
+            DeliveryOutcomeCorrected fewer = correction("DELIVERED", "DELIVERED_WITH_EXCEPTIONS", 3, 2);
+            EInvoice issued = EInvoiceFixtures.in(EInvoiceStatus.ISSUED);
+            EInvoice.Snapshot decrease = EInvoiceFixtures.draft().snapshot();
+            when(drafts.followCorrectedDelivery(fewer.orderId(), fewer.shipmentId())).thenReturn(
+                    new EInvoiceDrafts.CorrectionFollowed(EInvoiceDrafts.Followed.ADJUSTED, List.of(decrease),
+                            issued.snapshot()));
+
+            listener.on(fewer);
+
+            var told = ArgumentCaptor.forClass(EInvoiceNeedsAttention.class);
+            verify(events).publishEvent(told.capture());
+            assertThat(told.getValue().einvoiceId()).isEqualTo(decrease.id());
+            assertThat(told.getValue().cause()).isEqualTo(EInvoiceNeedsAttention.Cause.DELIVERY_CORRECTED_DRAWN_UP);
+
+            EInvoice submitting = EInvoiceFixtures.in(EInvoiceStatus.SUBMITTING);
+            when(drafts.followCorrectedDelivery(fewer.orderId(), fewer.shipmentId())).thenReturn(
+                    new EInvoiceDrafts.CorrectionFollowed(EInvoiceDrafts.Followed.AWAITING_PROVIDER, List.of(),
+                            submitting.snapshot()));
+            listener.on(fewer);
+            when(drafts.followCorrectedDelivery(fewer.orderId(), fewer.shipmentId())).thenReturn(
+                    new EInvoiceDrafts.CorrectionFollowed(EInvoiceDrafts.Followed.LEFT_FOR_ACCOUNTANT, List.of(),
+                            issued.snapshot()));
+            listener.on(fewer);
+            verify(events, times(3)).publishEvent(told.capture());
+            assertThat(told.getAllValues()).extracting(EInvoiceNeedsAttention::cause).endsWith(
+                    EInvoiceNeedsAttention.Cause.DELIVERY_CORRECTED_AWAITING_PROVIDER,
+                    EInvoiceNeedsAttention.Cause.DELIVERY_CORRECTED_NOT_ADJUSTED);
+            verify(drafts, never()).voidForCorrectedDelivery(any(), any());
+        }
+
+        @Test
+        @DisplayName("P6: a failure corrected to a delivery of every carton takes the marks back and draws nothing "
+                + "(its OrderDelivered does); to a delivery with exceptions it follows the cartons received; nothing "
+                + "received changed, nothing followed")
+        void aFailureCorrectedToADelivery() {
+            listener.on(correction("DELIVERY_FAILED", "DELIVERED", 0, 3));
+            verify(drafts).restoreDelivered(corrected.orderId(), corrected.shipmentId());
+            verify(drafts, never()).followCorrectedDelivery(any(), any());
+
+            when(drafts.followCorrectedDelivery(corrected.orderId(), corrected.shipmentId())).thenReturn(
+                    new EInvoiceDrafts.CorrectionFollowed(EInvoiceDrafts.Followed.UNCHANGED, List.of(), null));
+            listener.on(correction("DELIVERY_FAILED", "DELIVERED_WITH_EXCEPTIONS", 0, 2));
+            verify(drafts, times(1)).followCorrectedDelivery(corrected.orderId(), corrected.shipmentId());
+
+            listener.on(correction("DELIVERED_WITH_EXCEPTIONS", "DELIVERED_WITH_EXCEPTIONS", 2, 2));
+            verify(drafts, times(1)).followCorrectedDelivery(corrected.orderId(), corrected.shipmentId());
+            verifyNoInteractions(events);
         }
 
         @Test

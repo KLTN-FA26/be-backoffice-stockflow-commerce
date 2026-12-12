@@ -13,7 +13,9 @@ import java.util.UUID;
  *
  * <p>On an adjustment or a replacement (WF-05 E4): {@code originalEInvoiceId} is the invoice it changes,
  * {@code correctionBasis} why (ERROR, RETURN, TRADE_DISCOUNT, or DELIVERY_FAILED - the system's full reduction of an
- * invoice whose delivery was corrected to a failure, which takes an agreement as optional evidence), {@code correctionReason} what it says is corrected,
+ * invoice whose delivery was corrected to a failure, which takes an agreement as optional evidence - or
+ * DELIVERY_CORRECTED, the system's adjustment of the difference when a delivery's cartons received were corrected,
+ * {@code direction} INCREASE or DECREASE, agreement optional too), {@code correctionReason} what it says is corrected,
  * {@code agreement} the written agreement with the buyer once attached - an ERROR correction cannot be issued without
  * it ({@code agreementRequired}) - {@code returnRequestId} the return a RETURN adjustment is for, and
  * {@code listedInvoiceIds} the other invoices a trade discount covers. An adjustment's lines are signed: below zero
@@ -105,7 +107,11 @@ public record EInvoiceResponse(UUID id, String code, String type, String status,
                                Instant watchFoundAt, List<ExternalReductionError> externalReductionErrors,
                                String originalEInvoiceCode, String originalEInvoiceSymbol,
                                Integer originalEInvoiceNumber, String returnRmaNumber,
-                               boolean deliveryFailureReductionAllowed) {
+                               boolean deliveryFailureReductionAllowed,
+                               @io.swagger.v3.oas.annotations.media.Schema(description = "An adjustment's direction "
+                                       + "(P6): INCREASE when its lines add, DECREASE when they reduce - the sign of "
+                                       + "its total; null for an original or a replacement.", nullable = true)
+                               String direction) {
 
     /** A return whose refunded goods wait on this replacement: {@code returnRequestId} is what the record takes. */
     public record ExternalReductionReturn(UUID returnRequestId, String rmaNumber) {

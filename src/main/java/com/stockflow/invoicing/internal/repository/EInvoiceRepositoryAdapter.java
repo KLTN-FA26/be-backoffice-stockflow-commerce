@@ -811,4 +811,37 @@ class EInvoiceRepositoryAdapter implements EInvoiceRepository {
                         row.getObject("delivery_failure_case_id", UUID.class)),
                 invoiceId);
     }
+
+    @Override
+    public boolean markDeliveryCorrected(UUID invoiceId, Instant at) {
+        return jdbc.update("""
+                INSERT INTO invoicing.einvoice_delivery_correction_wait (einvoice_id, marked_at) VALUES (?, ?)
+                ON CONFLICT (einvoice_id) DO NOTHING""", invoiceId, Timestamp.from(at)) == 1;
+    }
+
+    @Override
+    public boolean awaitsDeliveryCorrection(UUID invoiceId) {
+        Boolean marked = jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM invoicing.einvoice_delivery_correction_wait WHERE einvoice_id = ?)""",
+                Boolean.class, invoiceId);
+        return Boolean.TRUE.equals(marked);
+    }
+
+    @Override
+    public boolean clearDeliveryCorrected(UUID invoiceId) {
+        return jdbc.update("DELETE FROM invoicing.einvoice_delivery_correction_wait WHERE einvoice_id = ?",
+                invoiceId) == 1;
+    }
+
+    @Override
+    public List<EInvoiceLine> issuedDeliveryCorrectionLinesOf(UUID invoiceId) {
+        List<UUID> adjustments = jdbc.queryForList("""
+                SELECT id FROM invoicing.einvoice
+                 WHERE original_einvoice_id = ? AND type = 'ADJUSTMENT' AND status = 'ISSUED'
+                   AND correction_basis = 'DELIVERY_CORRECTED'
+                 ORDER BY issued_at, id""", UUID.class, invoiceId);
+        List<EInvoiceLine> lines = new java.util.ArrayList<>();
+        adjustments.forEach(id -> lines.addAll(lines(id)));
+        return lines;
+    }
 }

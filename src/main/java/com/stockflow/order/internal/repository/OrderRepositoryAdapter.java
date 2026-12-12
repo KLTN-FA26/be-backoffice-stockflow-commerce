@@ -14,6 +14,7 @@ import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderStatusChange;
 import com.stockflow.order.internal.entity.OrderShipmentJpaEntity;
 import com.stockflow.order.internal.entity.OrderStatusHistoryJpaEntity;
+import com.stockflow.order.api.OrderShipmentStatus;
 import com.stockflow.order.internal.domain.OrderShipment;
 import com.stockflow.order.internal.domain.OrderTransition;
 import com.stockflow.order.internal.domain.ContractOrderSaved;
@@ -133,8 +134,27 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
 
     /** The order with its shipments (G3-2): a second, small query; most orders have none or one. */
     private Order toDomain(OrderJpaEntity entity) {
-        return OrderPersistenceMapper.toDomain(entity,
+        Order order = OrderPersistenceMapper.toDomain(entity,
                 shipments.findByOrderIdOrderByHandedOverAtAscIdAsc(entity.getId()));
+        restoreReceivedCartons(order);
+        return order;
+    }
+
+    /**
+     * P6: the cartons received per line of the order's shipments delivered with exceptions, read back - a correction of
+     * their result (and the invoice drawn by them) starts from them. One query, only for an order that has such a
+     * shipment. The orders read in bulk ({@code findAllById}) do not carry them: nothing corrects or invoices from there.
+     */
+    private void restoreReceivedCartons(Order order) {
+        if (order.shipments().stream().noneMatch(s -> s.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS)) {
+            return;
+        }
+        Map<UUID, Map<UUID, Integer>> received = new HashMap<>();
+        shipments.findReceivedCartonsOfOrder(order.id().value()).forEach(r -> received
+                .computeIfAbsent(r.getShipmentId(), k -> new java.util.LinkedHashMap<>())
+                .put(r.getOrderLineId(), r.getCartons()));
+        order.shipments().forEach(s -> s.restoreReceived(s.deliveredOn(), s.receivedPackageCount(),
+                received.get(s.id())));
     }
 
     /**
@@ -301,7 +321,13 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
         Map<UUID, OrderShipmentJpaEntity> rows = new HashMap<>();
         shipments.findByOrderIdOrderByHandedOverAtAscIdAsc(order.id().value())
                 .forEach(row -> rows.put(row.getId(), row));
+        java.util.Set<UUID> leftExceptions = new java.util.HashSet<>();
         for (OrderShipment shipment : order.shipments()) {
+            OrderShipmentJpaEntity known = rows.get(shipment.id());
+            if (known != null && known.getStatus() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS
+                    && shipment.status() != OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+                leftExceptions.add(shipment.id());
+            }
             OrderShipmentJpaEntity row = rows.computeIfAbsent(shipment.id(), id -> new OrderShipmentJpaEntity(id,
                     order.id().value(), shipment.quantities(), shipment.amount(), shipment.handedOverAt(),
                     shipment.handedOverBy()).withCarriage(shipment.carriage())
@@ -318,6 +344,11 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
         // P5: the cartons received per line of a shipment delivered with exceptions, once its status is written
         // (tg_order_shipment_line_received reads it). Only what the shipment holds now is written.
         for (OrderShipment shipment : order.shipments()) {
+            if (leftExceptions.contains(shipment.id())) {
+                // P6: a result corrected away from it takes its cartons received off the lines.
+                shipments.clearReceivedCartons(shipment.id());
+                continue;
+            }
             shipment.receivedCartons().forEach((lineId, cartons) ->
                     shipments.recordReceivedCartons(shipment.id(), lineId, cartons));
         }

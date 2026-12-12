@@ -243,7 +243,7 @@ public final class OrderShipment {
         if (status == OrderShipmentStatus.DELIVERY_FAILED) {
             return false;
         }
-        if (status != OrderShipmentStatus.DELIVERED) {
+        if (!status.correctableTo(OrderShipmentStatus.DELIVERY_FAILED)) {
             throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION,
                     "Shipment %s is %s: only a delivery is corrected to a failure".formatted(id, status));
         }
@@ -253,7 +253,73 @@ public final class OrderShipment {
         this.outcomeAt = at;
         this.outcomeBy = by;
         this.deliveredOn = null;
+        clearReceived();
         return true;
+    }
+
+    /**
+     * P6 (09 §5.1): a delivery with exceptions corrected to a delivery of every carton - the same delivery, so it keeps
+     * its time and day; the cartons received per line go (every carton was).
+     *
+     * @return false when it already was delivered
+     */
+    boolean correctedToDelivered(UUID by) {
+        if (status == OrderShipmentStatus.DELIVERED) {
+            return false;
+        }
+        if (status != OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s is %s: a failure "
+                    + "corrected to a delivery is delivered as any").formatted(id, status));
+        }
+        this.status = OrderShipmentStatus.DELIVERED;
+        this.outcomeBy = by;
+        clearReceived();
+        return true;
+    }
+
+    /**
+     * P6 (09 §4.3 step 10, §5.1): corrected to a delivery with exceptions - from a delivery of every carton, from a
+     * failure (the customer took some after all), or a delivery with exceptions whose cartons changed - with the
+     * cartons received now. A delivery keeps its day; a failure takes the day it is now said to have been delivered.
+     *
+     * @return false when the shipment already is so, with these cartons
+     */
+    boolean correctedToExceptions(int receivedPackageCount, Map<UUID, Integer> receivedCartons,
+                                  java.time.LocalDate deliveredOn, Instant at, UUID by) {
+        if (!status.correctableTo(OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS)) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s is %s: it has no "
+                    + "delivery result to correct").formatted(id, status));
+        }
+        if (receivedPackageCount < 1) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Shipment %s delivered with exceptions: at least "
+                    + "one carton received (09 BR-46)").formatted(id));
+        }
+        Map<UUID, Integer> received = Map.copyOf(receivedCartons);
+        if (status == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS
+                && Objects.equals(this.receivedPackageCount, receivedPackageCount)
+                && this.receivedCartons.equals(received)) {
+            return false;
+        }
+        if (status == OrderShipmentStatus.DELIVERY_FAILED) {
+            if (unitsClosedAt != null) {
+                throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s gave up its "
+                        + "units at %s: it is not delivered on this order any more").formatted(id, unitsClosedAt));
+            }
+            this.outcomeAt = at;
+            this.deliveredOn = Objects.requireNonNull(deliveredOn, "deliveredOn");
+            this.failureReason = null;
+            this.failureNote = null;
+        }
+        this.status = OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS;
+        this.outcomeBy = by;
+        this.receivedPackageCount = receivedPackageCount;
+        this.receivedCartons = received;
+        return true;
+    }
+
+    private void clearReceived() {
+        this.receivedPackageCount = null;
+        this.receivedCartons = Map.of();
     }
 
     /**

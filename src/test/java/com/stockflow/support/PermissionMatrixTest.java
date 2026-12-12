@@ -329,6 +329,11 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/fulfillment/shipments/{shipmentId}/files/{fileId}/download-url",
                     "fulfillment-shipments:READ"),
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/incidents", "fulfillment-tracking-milestones:UPDATE"),
+            // P6 (09 BR-53): the warehouse manager cancels an incident or replaces its cartons, as a result is corrected.
+            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/incidents/{incidentId}/cancellation",
+                    "fulfillment-delivery-outcomes:UPDATE"),
+            Map.entry("PUT /api/v1/fulfillment/loads/{loadId}/incidents/{incidentId}/packages",
+                    "fulfillment-delivery-outcomes:UPDATE"),
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/files/{fileId}/download-url",
                     "fulfillment-shipments:READ"),
             Map.entry("POST /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome-correction",

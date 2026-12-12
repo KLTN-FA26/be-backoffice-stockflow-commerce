@@ -34,4 +34,28 @@ interface OrderShipmentJpaRepository extends JpaRepository<OrderShipmentJpaEntit
             + "AND received_cartons IS DISTINCT FROM :cartons", nativeQuery = true)
     int recordReceivedCartons(@Param("shipmentId") UUID shipmentId, @Param("lineId") UUID lineId,
                               @Param("cartons") int cartons);
+
+    /**
+     * P6: the cartons of a line its shipment no longer records as received - the shipment's result corrected away from
+     * DELIVERED_WITH_EXCEPTIONS ({@code tg_order_shipment_received_cleared} checks none is left at commit).
+     */
+    @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true)
+    @Query(value = "UPDATE ordering.order_shipment_line SET received_cartons = NULL "
+            + "WHERE shipment_id = :shipmentId AND received_cartons IS NOT NULL", nativeQuery = true)
+    int clearReceivedCartons(@Param("shipmentId") UUID shipmentId);
+
+    /** P6: the cartons received per line of the order's shipments delivered with exceptions. */
+    @Query(value = "SELECT l.shipment_id AS shipmentId, l.order_line_id AS orderLineId, l.received_cartons AS cartons "
+            + "FROM ordering.order_shipment_line l JOIN ordering.order_shipment s ON s.id = l.shipment_id "
+            + "WHERE s.order_id = :orderId AND l.received_cartons IS NOT NULL", nativeQuery = true)
+    List<ReceivedCartons> findReceivedCartonsOfOrder(@Param("orderId") UUID orderId);
+
+    /** One line's cartons received. */
+    interface ReceivedCartons {
+        UUID getShipmentId();
+
+        UUID getOrderLineId();
+
+        Integer getCartons();
+    }
 }

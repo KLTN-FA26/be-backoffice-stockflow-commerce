@@ -47,8 +47,9 @@ class OrderStatusTest {
                     PICKING, PARTIALLY_FULFILLED, PACKED, CANCELLED)),
             // ON_HOLD: a shipment came back - held for the failed delivery (WF-05 fix plan, sections 2-3).
             Map.entry(SHIPPED, EnumSet.of(DELIVERED, DELIVERY_FAILED, PARTIALLY_FULFILLED, ON_HOLD)),
-            Map.entry(DELIVERY_FAILED, EnumSet.of(DELIVERED, RETURNED, PARTIALLY_FULFILLED, ON_HOLD)),
-            Map.entry(DELIVERED, EnumSet.of(COMPLETED, RETURN_REQUESTED, DELIVERY_FAILED)),
+            // SHIPPED (P6, 17 §5.1): a result corrected to a delivery with exceptions - delivered, not in full.
+            Map.entry(DELIVERY_FAILED, EnumSet.of(DELIVERED, RETURNED, PARTIALLY_FULFILLED, ON_HOLD, SHIPPED)),
+            Map.entry(DELIVERED, EnumSet.of(COMPLETED, RETURN_REQUESTED, DELIVERY_FAILED, SHIPPED)),
             // WF-05 BE-40: back to the status the claim was opened from; BE-46: where the shipments say.
             Map.entry(RETURN_REQUESTED, EnumSet.of(RETURNED, DELIVERED, COMPLETED, REFUNDED, PARTIALLY_REFUNDED,
                     DELIVERY_FAILED, PARTIALLY_FULFILLED)),

@@ -200,7 +200,8 @@ class Wf05DeliveryCorrectionIntegrationTest {
 
     /**
      * Waits until invoicing's own listener has handled the correction of {@code shipment} - its publication of
-     * {@code ShipmentStatusChanged} completed - so what the test does next cannot race it. Asking
+     * {@code DeliveryOutcomeCorrected} (P6: the order publishes it with the correction) completed - so what the test
+     * does next cannot race it. Asking
      * {@code voidForCorrectedDelivery} instead proves nothing: the test's own call does the voiding, answers at once,
      * and the listener still runs afterwards on the one async thread, behind whatever earlier steps left queued. Run
      * after an adjustment held back by the provider was issued, it finds nothing holding the original back any more and
@@ -209,7 +210,7 @@ class Wf05DeliveryCorrectionIntegrationTest {
     private void correctionHeard(UUID shipment) {
         Await.until("the correction heard by invoicing", ASYNC, () -> Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT count(*) > 0 AND count(*) FILTER (WHERE completion_date IS NULL) = 0 FROM event_publication
-                 WHERE event_type LIKE '%ShipmentStatusChanged' AND listener_id LIKE '%DeliveryCorrectionListener%'
+                 WHERE event_type LIKE '%DeliveryOutcomeCorrected' AND listener_id LIKE '%DeliveryCorrectionListener%'
                    AND serialized_event LIKE ? AND serialized_event LIKE '%"status":"DELIVERY_FAILED"%'""",
                 Boolean.class, "%" + shipment + "%")));
     }

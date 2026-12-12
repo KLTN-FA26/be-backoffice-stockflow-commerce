@@ -113,7 +113,7 @@ final class InvoicingWebMapper {
                         option.voidedAdjustmentId(), option.code(), option.reason(), option.grandTotal())).toList(),
                 original == null ? null : original.code(), original == null ? null : original.symbol(),
                 original == null ? null : original.invoiceNumber(), returnRmaNumber,
-                deliveryFailureReductionAllowed);
+                deliveryFailureReductionAllowed, direction(s));
     }
 
     static EInvoiceListItemResponse toResponse(EInvoiceQueries.Listing row, Instant now) {
@@ -124,6 +124,18 @@ final class InvoicingWebMapper {
                 row.subtotal(), row.taxTotal(), row.grandTotal(),
                 row.warnings() == null ? List.of() : Arrays.asList(row.warnings().split(",")), row.rejectionCode(),
                 row.issuedAt(), row.correctionBasis(), row.reversedAt(), row.deliveredOn());
+    }
+
+    /**
+     * An adjustment's direction (P6): the sign of its total - an adjustment that adds (an error's, a corrected
+     * delivery's increase) is INCREASE; null for anything else.
+     */
+    static String direction(EInvoice.Snapshot s) {
+        if (s.type() != com.stockflow.invoicing.internal.domain.EInvoiceType.ADJUSTMENT || s.grandTotal() == null) {
+            return null;
+        }
+        return s.grandTotal().signum() > 0 || s.grandTotal().signum() == 0 && s.subtotal().signum() > 0
+                ? "INCREASE" : "DECREASE";
     }
 
     /** The row as its buyer sees it: nothing of the seller's work on the invoice. */

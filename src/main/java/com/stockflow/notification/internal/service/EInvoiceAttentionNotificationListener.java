@@ -89,6 +89,10 @@ class EInvoiceAttentionNotificationListener {
             case ISSUED_LATE -> "issued-late";
             case REPLACEMENT_NOT_REDUCIBLE -> "replacement-not-reducible";
             case AUTO_ISSUE_HELD -> "auto-issue-held";
+            case EXCEPTIONS_DRAWN_UP -> "exceptions-drawn-up";
+            case DELIVERY_CORRECTED_DRAWN_UP -> "delivery-corrected";
+            case DELIVERY_CORRECTED_AWAITING_PROVIDER -> "delivery-corrected-awaiting";
+            case DELIVERY_CORRECTED_NOT_ADJUSTED -> "delivery-corrected-not-adjusted";
         };
         String key = "inbox.einvoice." + kind;
         String body = switch (event.cause()) {
@@ -106,6 +110,9 @@ class EInvoiceAttentionNotificationListener {
         InboxSeverity severity = event.cause() == EInvoiceNeedsAttention.Cause.STUCK_SUBMITTING
                 || event.cause() == EInvoiceNeedsAttention.Cause.DELIVERY_FAILED_AWAITING_PROVIDER
                 || event.cause() == EInvoiceNeedsAttention.Cause.ISSUED_LATE
+                || event.cause() == EInvoiceNeedsAttention.Cause.DELIVERY_CORRECTED_AWAITING_PROVIDER
+                || event.cause() == EInvoiceNeedsAttention.Cause.EXCEPTIONS_DRAWN_UP
+                || event.cause() == EInvoiceNeedsAttention.Cause.DELIVERY_CORRECTED_DRAWN_UP
                 ? InboxSeverity.WARN : InboxSeverity.CRITICAL;
         return new InboxMessage(CATEGORY, severity, texts.getString(key + ".title").formatted(event.code()),
                 body.length() <= InboxMessage.BODY_MAX ? body : body.substring(0, InboxMessage.BODY_MAX),

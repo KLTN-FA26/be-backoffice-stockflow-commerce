@@ -145,6 +145,8 @@ public interface Shipments {
      *
      * @throws com.stockflow.common.error.BusinessException {@code SHIPMENT_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE};
      *         {@code SHIPMENT_STATE_CONFLICT}; {@code ORDER_DELIVERY_NOT_CORRECTABLE}; {@code VALIDATION_FAILED}
+     * <p>The path of before P6 (DELIVERED ↔ DELIVERY_FAILED, whole); the endpoint corrects through
+     * {@link OutcomeCorrections} since P6.</p>
      */
     ShipmentDetail correctOutcome(UUID shipmentId, Correction correction, CurrentUser actor);
 

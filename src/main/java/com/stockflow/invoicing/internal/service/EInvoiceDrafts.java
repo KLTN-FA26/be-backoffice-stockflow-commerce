@@ -15,6 +15,7 @@ import com.stockflow.customer.api.CustomerLegalProfiles;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.CustomerSummary;
 import com.stockflow.invoicing.internal.domain.CorrectionBasis;
+import com.stockflow.invoicing.internal.domain.DeliveredDifference;
 import com.stockflow.invoicing.internal.domain.EInvoice;
 import com.stockflow.invoicing.internal.domain.EInvoiceLine;
 import com.stockflow.invoicing.internal.domain.EInvoiceProvider;
@@ -754,9 +755,10 @@ public class EInvoiceDrafts {
                 .orElseThrow(() -> new BusinessException(ErrorCode.EINVOICE_NOT_FOUND)).snapshot();
         invoices.lockOrder(unlocked.orderId());
         EInvoice reduction = lock(id, expectedVersion);
-        if (reduction.correctionBasis() != com.stockflow.invoicing.internal.domain.CorrectionBasis.DELIVERY_FAILED) {
+        if (reduction.correctionBasis() == null || !reduction.correctionBasis().systemOnly()) {
+            // P6: a corrected delivery's adjustment is voided under the same rule as a failed delivery's reduction.
             throw new BusinessException(ErrorCode.EINVOICE_CORRECTION_NOT_APPLICABLE,
-                    "Invoice %s does not reduce a failed delivery".formatted(reduction.code()));
+                    "Invoice %s does not adjust a failed or corrected delivery".formatted(reduction.code()));
         }
         if (reduction.status() != EInvoiceStatus.DRAFT && reduction.status() != EInvoiceStatus.REJECTED) {
             throw new BusinessException(ErrorCode.EINVOICE_INVALID_TRANSITION, ("Invoice %s is %s: only a draft or a "
@@ -900,6 +902,205 @@ public class EInvoiceDrafts {
             }
             default -> CorrectionOutcome.LEFT_FOR_ADJUSTMENT;
         };
+    }
+
+    /** What became of a shipment's invoice when the cartons received of its delivery were corrected (P6). */
+    public enum Followed {
+        /** The shipment is not delivered now (a failure is settled by {@link #voidForCorrectedDelivery}). */
+        NOT_DELIVERED,
+        /** It had no invoice: one is drawn up now, by the cartons received. */
+        DRAWN_UP,
+        /** Its draft - never sent, or refused - said something else: voided and drawn up again by the new count. */
+        REDRAWN,
+        /** Its issued invoice is adjusted by the difference ({@code DELIVERY_CORRECTED}, up and/or down). */
+        ADJUSTED,
+        /** The invoice already says what was delivered. */
+        UNCHANGED,
+        /** Its invoice is at the provider: marked, followed when the provider answers. */
+        AWAITING_PROVIDER,
+        /**
+         * The system draws nothing up: the invoice is being corrected otherwise (an adjustment not issued, a
+         * replacement drawn up or at the provider), is a replacement, or the difference is not whole units of its line.
+         */
+        LEFT_FOR_ACCOUNTANT
+    }
+
+    /**
+     * What following a corrected delivery did: the drafts drawn (for the accountants to be told), and the invoice in
+     * force it is about.
+     */
+    public record CorrectionFollowed(Followed outcome, List<EInvoice.Snapshot> drawn, EInvoice.Snapshot standing) {
+
+        public CorrectionFollowed {
+            drawn = List.copyOf(drawn);
+        }
+
+        static CorrectionFollowed of(Followed outcome, EInvoice standing) {
+            return new CorrectionFollowed(outcome, List.of(), standing == null ? null : standing.snapshot());
+        }
+    }
+
+    /**
+     * The cartons received of a shipment's delivery were corrected by the warehouse manager (kltn-docs 09 §4.3 step 10;
+     * 21 §4.1, §4.4, BR-19; TT-9; delivery round P6), or it was just delivered with exceptions: its invoice follows the
+     * delivery as it stands now ({@link DeliveredShipments#find} answers the cartons received).
+     * <ul>
+     *   <li><b>No invoice</b>: drawn up now ({@link #drawUp}).</li>
+     *   <li><b>A draft</b>, or one refused: voided and drawn up again by the new count, when its goods differ.</li>
+     *   <li><b>At the provider</b>: marked ({@code einvoice_delivery_correction_wait}) and followed again when the
+     *       provider answers ({@link #followAnswered}).</li>
+     *   <li><b>Issued</b>: the difference adjusted, goods line by goods line at the original's unit price and VAT rate
+     *       ({@link DeliveredDifference}; basis {@code DELIVERY_CORRECTED}, no agreement required - q1 of P6), a
+     *       decrease and an increase each its own adjustment; fee lines are not touched.</li>
+     *   <li><b>Already being corrected</b> - an adjustment or a replacement not issued - or <b>a replacement</b>: the
+     *       accountant's ({@link Followed#LEFT_FOR_ACCOUNTANT}), as {@code DELIVERY_FAILED_AFTER_SUBMISSION} is.</li>
+     * </ul>
+     * In a transaction of its own, under the order's invoicing lock, as {@link #drawUp}. Heard again, it finds the
+     * invoice saying what was delivered and draws nothing.
+     *
+     * @throws BusinessException as {@link #drawUp} when an invoice is drawn up and refused
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public CorrectionFollowed followCorrectedDelivery(UUID orderId, UUID shipmentId) {
+        invoices.lockOrder(orderId);
+        Optional<DeliveredShipment> delivered = shipments.find(orderId, shipmentId);
+        if (delivered.isEmpty()) {
+            return CorrectionFollowed.of(Followed.NOT_DELIVERED, null);
+        }
+        Optional<EInvoice> live = invoices.findLiveOriginalOfShipment(shipmentId);
+        if (live.isEmpty()) {
+            if (invoices.hasReplacedOriginalOfShipment(shipmentId)) {
+                return CorrectionFollowed.of(Followed.LEFT_FOR_ACCOUNTANT, null);
+            }
+            DrawnUp drawn = drawUp(orderId, shipmentId);
+            return new CorrectionFollowed(Followed.DRAWN_UP, drawn.created() ? List.of(drawn.invoice()) : List.of(),
+                    drawn.invoice());
+        }
+        EInvoice invoice = invoices.findByIdForUpdate(live.get().id()).orElseThrow();
+        ResourceBundle t = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
+        List<EInvoiceLine> now = delivered.get().lines().stream()
+                .map(goods -> goodsLine(goods, 1, t)).toList();
+        switch (invoice.status()) {
+            case SUBMITTING -> {
+                invoices.markDeliveryCorrected(invoice.id(), clock.instant());
+                return CorrectionFollowed.of(Followed.AWAITING_PROVIDER, invoice);
+            }
+            case DRAFT, REJECTED -> {
+                if (invoice.type() != EInvoiceType.ORIGINAL) {
+                    return CorrectionFollowed.of(Followed.LEFT_FOR_ACCOUNTANT, invoice);
+                }
+                if (DeliveredDifference.of(invoice.lines(), now).map(DeliveredDifference.Split::none).orElse(false)) {
+                    return CorrectionFollowed.of(Followed.UNCHANGED, invoice);
+                }
+                EInvoice.Snapshot redrawn = redraw(invoice, delivered.get());
+                return new CorrectionFollowed(Followed.REDRAWN, List.of(redrawn), redrawn);
+            }
+            case ISSUED -> {
+                // BE-29 mirrored (P6): an adjustment of an earlier correction that has not left is the system's to take
+                // back - voided DELIVERY_CORRECTED_BACK - and the difference worked out again; one at the provider is
+                // waited for, followed again when the provider answers.
+                List<EInvoice> unissued = invoices.findUnissuedCorrectionsOf(invoice.id());
+                if (!unissued.isEmpty() && unissued.stream().allMatch(c -> c.correctionBasis()
+                        == CorrectionBasis.DELIVERY_CORRECTED && invoice.id().equals(c.originalEInvoiceId()))) {
+                    Optional<EInvoice> atProvider = unissued.stream()
+                            .filter(c -> c.status() == EInvoiceStatus.SUBMITTING).findFirst();
+                    if (atProvider.isPresent()) {
+                        invoices.markDeliveryCorrected(atProvider.get().id(), clock.instant());
+                        return CorrectionFollowed.of(Followed.AWAITING_PROVIDER, atProvider.get());
+                    }
+                    for (EInvoice earlier : unissued) {
+                        voidUnissued(invoices.findByIdForUpdate(earlier.id()).orElseThrow(),
+                                "The cartons received of the delivery were corrected again before it was issued");
+                    }
+                }
+                return adjustDelivered(invoice, delivered.get(), now, t);
+            }
+            default -> {
+                return CorrectionFollowed.of(Followed.LEFT_FOR_ACCOUNTANT, invoice);
+            }
+        }
+    }
+
+    /**
+     * The provider answered for an invoice marked by {@link #followCorrectedDelivery} while it was at the provider: the
+     * mark goes and the correction is followed now - issued, the difference adjusted; refused, drawn up again.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public CorrectionFollowed followAnswered(UUID invoiceId) {
+        EInvoice.Snapshot invoice = invoices.findById(invoiceId).map(EInvoice::snapshot).orElse(null);
+        if (invoice == null || !invoices.clearDeliveryCorrected(invoiceId) || invoice.shipmentId() == null) {
+            return CorrectionFollowed.of(Followed.UNCHANGED, null);
+        }
+        return followCorrectedDelivery(invoice.orderId(), invoice.shipmentId());
+    }
+
+    /**
+     * The draft of a delivery whose cartons received were corrected, voided and drawn up again (P6): the goods by the
+     * cartons received now, its fee lines kept as they were - "dòng phí trên hoá đơn gốc giữ nguyên khi chỉ số thùng
+     * đổi" (P6 plan): the shipping fee share, plate fees and surcharges the draft carried were decided for the delivery,
+     * not for its count. Dated the delivery day, the buyer copied afresh, as {@link #drawUp}.
+     */
+    private EInvoice.Snapshot redraw(EInvoice draft, DeliveredShipment delivered) {
+        voidUnissued(draft, "The cartons received of the delivery were corrected: drawn up again");
+        Lines now = lines(delivered, invoices.invoicedOfOrder(draft.orderId()),
+                invoices.invoicedUnitsByLine(draft.orderId()));
+        List<EInvoiceLine> lines = new ArrayList<>();
+        now.lines().stream().filter(line -> line.kind() == EInvoiceLine.Kind.GOODS).forEach(lines::add);
+        draft.lines().stream().filter(line -> line.kind() != EInvoiceLine.Kind.GOODS).forEach(fee -> lines.add(
+                fee.corrected(Identifiers.newId(), lines.size() + 1, fee.quantity(), fee.unitsPerCarton(), fee.unit(),
+                        fee.unitPrice(), fee.taxRate(), fee.itemName())));
+        if (lines.stream().noneMatch(line -> line.kind() == EInvoiceLine.Kind.GOODS)) {
+            throw new BusinessException(ErrorCode.EINVOICE_NOT_INVOICEABLE,
+                    "Shipment %s delivered nothing to invoice".formatted(delivered.shipmentId()));
+        }
+        EInvoice.Snapshot was = draft.snapshot();
+        LocalDate deliveredOn = was.deliveredOn() != null ? was.deliveredOn()
+                : BusinessCalendar.date(delivered.deliveredAt());
+        EInvoice invoice = EInvoice.drawUpOriginal(Identifiers.newId(), invoices.nextCode(deliveredOn),
+                new EInvoice.Delivery(was.orderId(), was.orderNumber(), was.contractNumber(), was.shipmentId(),
+                        was.shipmentCode(), was.deliveryBatchId(), was.customerId(), deliveredOn),
+                was.seller(), buyerOf(was.customerId()), lines, now.rateDiffersFromContract(),
+                now.rateNotOnContract(), now.taxClassUnknown());
+        EInvoice.Snapshot drawn = invoices.save(invoice).snapshot();
+        announceIncompleteBuyer(drawn);
+        return drawn;
+    }
+
+    /** The issued invoice standing for the shipment adjusted by the difference; see {@link #followCorrectedDelivery}. */
+    private CorrectionFollowed adjustDelivered(EInvoice invoice, DeliveredShipment delivered, List<EInvoiceLine> now,
+                                               ResourceBundle t) {
+        if (invoice.type() != EInvoiceType.ORIGINAL || invoice.reversedAt() != null
+                || invoices.findPendingReplacementOf(invoice.id()).isPresent()
+                || !invoices.findUnissuedCorrectionsOf(invoice.id()).isEmpty()) {
+            return CorrectionFollowed.of(Followed.LEFT_FOR_ACCOUNTANT, invoice);
+        }
+        List<EInvoiceLine> invoiced = new ArrayList<>(invoice.lines());
+        invoiced.addAll(invoices.issuedDeliveryCorrectionLinesOf(invoice.id()));
+        Optional<DeliveredDifference.Split> split = DeliveredDifference.of(invoiced, now);
+        if (split.isEmpty()) {
+            return CorrectionFollowed.of(Followed.LEFT_FOR_ACCOUNTANT, invoice);
+        }
+        if (split.get().none()) {
+            return CorrectionFollowed.of(Followed.UNCHANGED, invoice);
+        }
+        long before = invoiced.stream().filter(l -> l.kind() == EInvoiceLine.Kind.GOODS)
+                .mapToLong(EInvoiceLine::quantity).sum();
+        long after = now.stream().mapToLong(EInvoiceLine::quantity).sum();
+        String shipmentCode = delivered.shipmentCode() == null ? "-" : delivered.shipmentCode();
+        String reason = t.getString("einvoice.correction.deliveryCorrected").formatted(invoice.code(), shipmentCode,
+                before, after);
+        LocalDate today = BusinessCalendar.date(clock.instant());
+        List<EInvoice.Snapshot> drawn = new ArrayList<>();
+        for (List<EInvoiceLine> lines : List.of(split.get().decrease(), split.get().increase())) {
+            if (lines.isEmpty()) {
+                continue;
+            }
+            EInvoice adjustment = EInvoice.drawUpAdjustment(Identifiers.newId(), invoices.nextCode(today), invoice,
+                    CorrectionBasis.DELIVERY_CORRECTED, reason.substring(0, Math.min(500, reason.length())),
+                    invoice.snapshot().buyer(), lines, today, null, List.of(), invoices.correctionsOf(invoice.id()));
+            drawn.add(invoices.save(adjustment).snapshot());
+        }
+        return new CorrectionFollowed(Followed.ADJUSTED, drawn, invoice.snapshot());
     }
 
     /**
@@ -1755,7 +1956,10 @@ public class EInvoiceDrafts {
             draft.reopen();
             draft = invoices.save(draft);
         }
-        draft.voidDraft(reason, null, clock.instant());
+        // P6: the adjustment of a corrected delivery is never voided but by the system, under a code (as a failed
+        // delivery's reduction, BE-29): its delivery corrected again before it left.
+        draft.voidDraft(reason, draft.correctionBasis() == CorrectionBasis.DELIVERY_CORRECTED
+                ? EInvoice.VoidReasonCode.DELIVERY_CORRECTED_BACK : null, null, clock.instant());
         invoices.save(draft);
     }
 
@@ -1801,6 +2005,16 @@ public class EInvoiceDrafts {
         return new InvoiceParty(customer.fullName(), customer.taxCode(), null, customer.email());
     }
 
+    /** One order line the delivery delivered: in cartons at the carton's price, else in pieces (21 §4.1). */
+    private static EInvoiceLine goodsLine(DeliveredShipment.Line goods, int lineNo, ResourceBundle t) {
+        boolean cartons = goods.cartons() != null;
+        return EInvoiceLine.goods(Identifiers.newId(), lineNo, goods.orderLineId(), goods.sku(), goods.name(),
+                t.getString(cartons ? "einvoice.unit.carton" : "einvoice.unit.piece"),
+                cartons ? goods.cartons() : goods.units(), cartons ? goods.unitsPerCarton() : null,
+                cartons ? goods.unitPrice().multiply(BigDecimal.valueOf(goods.unitsPerCarton())) : goods.unitPrice(),
+                goods.taxRate());
+    }
+
     private record Lines(List<EInvoiceLine> lines, boolean rateDiffersFromContract, boolean rateNotOnContract,
                          boolean taxClassUnknown) {
     }
@@ -1814,12 +2028,7 @@ public class EInvoiceDrafts {
         boolean notOnContract = false;
         boolean classUnknown = false;
         for (DeliveredShipment.Line goods : delivered.lines()) {
-            boolean cartons = goods.cartons() != null;
-            lines.add(EInvoiceLine.goods(Identifiers.newId(), lines.size() + 1, goods.orderLineId(), goods.sku(),
-                    goods.name(), t.getString(cartons ? "einvoice.unit.carton" : "einvoice.unit.piece"),
-                    cartons ? goods.cartons() : goods.units(), cartons ? goods.unitsPerCarton() : null,
-                    cartons ? goods.unitPrice().multiply(BigDecimal.valueOf(goods.unitsPerCarton())) : goods.unitPrice(),
-                    goods.taxRate()));
+            lines.add(goodsLine(goods, lines.size() + 1, t));
             differs |= differs(goods.taxRate(), goods.contractTaxRate());
             notOnContract |= goods.contractTaxRate() == null;
             classUnknown |= goods.taxClassUnknown();

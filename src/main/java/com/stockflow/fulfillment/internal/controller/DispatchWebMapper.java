@@ -25,9 +25,12 @@ import java.util.List;
 class DispatchWebMapper {
 
     private final com.stockflow.fulfillment.internal.service.DeliveryRecords deliveries;
+    private final com.stockflow.fulfillment.internal.service.DeliveryOutcomeEvidence evidence;
 
-    DispatchWebMapper(com.stockflow.fulfillment.internal.service.DeliveryRecords deliveries) {
+    DispatchWebMapper(com.stockflow.fulfillment.internal.service.DeliveryRecords deliveries,
+                      com.stockflow.fulfillment.internal.service.DeliveryOutcomeEvidence evidence) {
         this.deliveries = deliveries;
+        this.evidence = evidence;
     }
 
     LoadRowResponse toResponse(Dispatching.LoadRow r) {
@@ -107,7 +110,7 @@ class DispatchWebMapper {
                         .map(p -> new LoadResponse.IncidentPackage(p.packageId(), p.labelCode(), p.lpn())).toList(),
                         i.photos().stream().map(f -> new LoadResponse.File(f.fileId(), f.fileName(),
                                 f.contentType())).toList(), i.recordedAt(), i.recordedByName(),
-                        i.enteredByManager(), i.cancelledAt())).toList());
+                        i.enteredByManager(), i.cancelledAt(), i.cancelReason())).toList());
     }
 
     private static LoadResponse.Vehicle vehicle(Dispatching.VehicleView v) {
@@ -177,7 +180,22 @@ class DispatchWebMapper {
                 d.reasonCorrections().stream().map(c -> new ShipmentResponse.ReasonCorrection(c.fromReason(),
                         c.fromNote(), c.toReason(), c.toNote(), c.reason(), c.correctedBy(), c.correctedByName(),
                         c.correctedAt())).toList(), d.undoneDeliveredAt(),
-                deliveryRecord(deliveries.view(d.shipment().shipmentId())));
+                deliveryRecord(deliveries.view(d.shipment().shipmentId())),
+                corrections(evidence.corrections(d.shipment().shipmentId())));
+    }
+
+    /** Newest first (contract P6). */
+    private static List<ShipmentResponse.Correction> corrections(
+            List<com.stockflow.fulfillment.internal.service.DeliveryOutcomeEvidence.CorrectionRecord> made) {
+        List<ShipmentResponse.Correction> out = new java.util.ArrayList<>(made.size());
+        for (int i = made.size() - 1; i >= 0; i--) {
+            var c = made.get(i);
+            out.add(new ShipmentResponse.Correction(c.id(), c.fromStatus(), c.toStatus(), c.receivedBefore(),
+                    c.receivedAfter(), c.cartonOutcomesChanged(), c.reason(), c.failureReason(), c.correctedAt(),
+                    c.correctedByName(), c.files().stream().map(f -> new ShipmentResponse.File(f.id(), f.fileName(),
+                            f.contentType())).toList()));
+        }
+        return out;
     }
 
     private static ShipmentResponse.DeliveryRecord deliveryRecord(
@@ -190,7 +208,12 @@ class DispatchWebMapper {
                 files(r.podFiles()), files(r.evidenceFiles()), r.cartons().stream()
                 .map(c -> new ShipmentResponse.Carton(c.packageId(), c.labelCode(), c.lpn(), c.sku(), c.productName(),
                         c.outcome(), c.refusalReason(), c.note(), files(c.photos()))).toList(),
-                r.receivedCartons(), r.refusedCartons(), r.missingCartons());
+                r.receivedCartons(), r.refusedCartons(), r.missingCartons(), r.current() == null ? null
+                        : new ShipmentResponse.Current(r.current().status(), r.current().cartons().stream()
+                        .map(c -> new ShipmentResponse.Carton(c.packageId(), c.labelCode(), c.lpn(), c.sku(),
+                                c.productName(), c.outcome(), c.refusalReason(), c.note(), files(c.photos())))
+                        .toList(), r.current().receivedCartons(), r.current().refusedCartons(),
+                        r.current().missingCartons()));
     }
 
     private static List<ShipmentResponse.File> files(

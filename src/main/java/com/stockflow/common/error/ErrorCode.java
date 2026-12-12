@@ -1365,6 +1365,17 @@ public enum ErrorCode {
     DELIVERY_FILES_INVALID("The photos or files of the delivery are missing, too many or not valid", 400),
     /** 09 §4.3 step 5 (GT-1, GT-2): LOST, DAMAGED and LATE are no longer reasons a delivery fails with. */
     DELIVERY_REASON_RETIRED("This failure reason is no longer used: record the cartons and a transport incident", 400),
+    /** 09 §4.3 step 10, E17 (q2 of P6): a delivery result is corrected until its order completes - not after. */
+    DELIVERY_CORRECTION_ORDER_COMPLETED("The order is completed or closed: its delivery results are no longer corrected", 409),
+    /**
+     * 09 §4.3 step 10 (q2 of P6): a carton received back on a confirmed return receipt is in the warehouse and is never
+     * corrected to RECEIVED; {@code details.packageIds}.
+     */
+    DELIVERY_CORRECTION_RETURNED_CARTON("Some cartons came back on a return receipt: they cannot be corrected to received", 409),
+    /** 09 §4.3 step 10: the corrected result and its cartons are the ones in force. */
+    DELIVERY_CORRECTION_NOTHING_CHANGED("The corrected result is the same as the one in force", 400),
+    /** 09 §5.1: only a shipment with a delivery result (not RETURNED) is corrected. */
+    DELIVERY_CORRECTION_NOT_ALLOWED("This shipment's delivery result cannot be corrected", 409),
     /** WF4-DRIVER (owner decision 12/11; 09 §4.2 step 8): documents are printed and the vehicle leaves only once the load carries the driver's name. */
     LOAD_DRIVER_MISSING("Record the driver's name before the handover", 409),
     /** 09 §4.2 step 8 (decision 04/12/2026): the paper names the vehicle, so its plate is on the load before it is printed. */

@@ -258,6 +258,9 @@ class EInvoiceIssuanceSteps {
         boolean deliveryFailed = invoices.deliveryFailed(id);
         if (deliveryFailed) {
             events.publishEvent(new DeliveryFailedInvoiceAnswered(refused.id()));
+        } else if (invoices.awaitsDeliveryCorrection(id)) {
+            // P6: its delivery's cartons received were corrected while it was here - drawn up again by them.
+            events.publishEvent(new DeliveryCorrectedInvoiceAnswered(refused.id()));
         }
         if (letGoWithoutTheProvidersWord(refused)) {
             // BE-07 (Q-5): the provider never confirmed that this transaction holds nothing. Its next attempt is a new
@@ -414,6 +417,9 @@ class EInvoiceIssuanceSteps {
     private void announceIssued(EInvoice.Snapshot issued) {
         if (invoices.deliveryFailed(issued.id())) {
             events.publishEvent(new DeliveryFailedInvoiceAnswered(issued.id()));
+        } else if (invoices.awaitsDeliveryCorrection(issued.id())) {
+            // P6: its delivery's cartons received were corrected while it was at the provider - the difference adjusted.
+            events.publishEvent(new DeliveryCorrectedInvoiceAnswered(issued.id()));
         }
         if (!issued.sendableToBuyer()) {
             events.publishEvent(new EInvoiceNeedsAttention(issued.id(), issued.code(), issued.orderId(),

@@ -1253,29 +1253,18 @@ class FtlDispatchIntegrationTest {
                 .isEqualTo(com.stockflow.common.domain.BusinessCalendar.date(deliveredAt));
         Thread.sleep(2_500);
 
-        // The manager corrects it to a failure and, once the customer found the goods, back to a delivery of an earlier
-        // time. A correction to a failure takes no delivery time.
+        // The manager corrects it to a failure and, once the customer found the goods, back to a delivery (P6: a
+        // correction takes no delivery time - one back to a delivery stands for the delivery the failure undid).
         String correction = BASE + "/shipments/" + shipment + "/delivery-outcome-correction";
         oc(body(post(correction), "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\","
-                + "\"reason\":\"nothing arrived\",\"deliveredAt\":\"" + deliveredAt + "\"}"))
-                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.fieldErrors[0].field").value("deliveredAt"));
-        oc(body(post(correction), "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\","
                 + "\"reason\":\"nothing arrived\"}")).andExpect(status().isOk());
-        Instant foundAt = handedOver.plusSeconds(2).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
-        oc(body(post(correction), "{\"outcome\":\"DELIVERED\",\"reason\":\"found\",\"deliveredAt\":\""
-                + Instant.now().plusSeconds(3600) + "\"}")).andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_DELIVERY_TIME_IN_FUTURE"));
-        oc(body(post(correction), "{\"outcome\":\"DELIVERED\",\"reason\":\"found\",\"deliveredAt\":\""
-                + handedOver.minusSeconds(60) + "\"}")).andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_DELIVERY_TIME_BEFORE_HANDOVER"));
-        oc(body(post(correction), "{\"outcome\":\"DELIVERED\",\"reason\":\"found\",\"deliveredAt\":\""
-                + foundAt + "\"}")).andExpect(status().isOk());
+        oc(body(post(correction), "{\"outcome\":\"DELIVERED\",\"reason\":\"found\"}")).andExpect(status().isOk());
         assertThat(jdbc.queryForObject("SELECT outcome_at FROM fulfillment.shipment WHERE id = ?",
-                java.sql.Timestamp.class, shipment).toInstant()).isEqualTo(foundAt);
-        assertThat(orders.findById(orderId).orElseThrow().lifecycle().deliveredAt()).isEqualTo(foundAt);
+                java.sql.Timestamp.class, shipment).toInstant()).isEqualTo(deliveredAt);
+        assertThat(orders.findById(orderId).orElseThrow().lifecycle().deliveredAt()).isEqualTo(deliveredAt);
         assertThat(jdbc.queryForObject("SELECT corrected_at FROM fulfillment.delivery_outcome_correction WHERE "
                 + "shipment_id = ? AND to_status = 'DELIVERED'", java.sql.Timestamp.class, shipment).toInstant())
-                .as("the correction itself is dated when it was made, not by the delivery time").isAfter(foundAt);
+                .as("the correction itself is dated when it was made, not by the delivery time").isAfter(deliveredAt);
     }
 
     @Test
@@ -3474,10 +3463,15 @@ class FtlDispatchIntegrationTest {
         var deliveryInvoices = context.getBean(com.stockflow.order.api.DeliveryInvoices.class);
         assertThat(deliveryInvoices.shippingFeeUnissued(orderId)).isFalse();
 
-        // The customer disputes batch 1: corrected to a failure, its invoice reduced in full by the system.
+        // The customer disputes batch 1: corrected to a failure, its invoice reduced in full by the system. P5/P6:
+        // DAMAGED is no longer a reason a result is corrected to (09 §4.3 step 5) - the warehouse manager corrects it to
+        // OTHER, then the reason to the carrier's DAMAGED, as failedAndCameBack does, so the carrier's path is pinned.
         String correction = BASE + "/shipments/" + shipment + "/delivery-outcome-correction";
         as(manager, "WAREHOUSE_MANAGER", body(post(correction), "{\"outcome\":\"DELIVERY_FAILED\","
-                + "\"failureReason\":\"DAMAGED\",\"reason\":\"the customer says nothing arrived\"}"))
+                + "\"failureReason\":\"OTHER\",\"note\":\"The carrier phoned: damaged on the way\","
+                + "\"reason\":\"the customer says nothing arrived\"}")).andExpect(status().isOk());
+        as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/shipments/" + shipment + "/failure-reason-correction"),
+                "{\"failureReason\":\"DAMAGED\",\"reason\":\"the carrier's report came\"}"))
                 .andExpect(status().isOk());
         UUID firstReduced = awaitDraft(orderId, "the reduction of batch 1's invoice",
                 "type = 'ADJUSTMENT' AND correction_basis = 'DELIVERY_FAILED' AND original_einvoice_id = ?", first);

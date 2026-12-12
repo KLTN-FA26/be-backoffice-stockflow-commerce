@@ -52,7 +52,7 @@ class DeliveryOutcomeEvidenceController {
             + "kind POD, FAILURE_EVIDENCE, REFUSAL or INCIDENT (as the driver's uploads; without kind the file is taken "
             + "for any), then fileName, contentType (PDF or image), sizeBytes, sha256; answers uploadId, method, "
             + "uploadUrl, headers, expiresAt. 409 SHIPMENT_STATE_CONFLICT unless the shipment is HANDED_OVER, "
-            + "DELIVERY_FAILED or DELIVERED")
+            + "DELIVERY_FAILED, DELIVERED or DELIVERED_WITH_EXCEPTIONS")
     @RequiresPermission(resource = FulfillmentResources.DELIVERY_OUTCOMES, action = Action.UPDATE)
     public ResponseEntity<ApiResponse<DeliveryUploadSlot>> beginOutcomeUpload(@PathVariable UUID shipmentId,
             @Valid @RequestBody DeliveryUploadRequest request, @AuthenticatedUser CurrentUser actor) {
@@ -66,7 +66,8 @@ class DeliveryOutcomeEvidenceController {
     @PostMapping("/delivery-outcome-correction/uploads")
     @Operation(summary = "A signed PUT for one file proving a correction about to be made (PDF or image); its "
             + "uploadId goes into evidenceUploadIds of POST .../delivery-outcome-correction. 409 "
-            + "SHIPMENT_STATE_CONFLICT unless the shipment is HANDED_OVER, DELIVERY_FAILED or DELIVERED")
+            + "SHIPMENT_STATE_CONFLICT unless the shipment is HANDED_OVER, DELIVERY_FAILED, DELIVERED or "
+            + "DELIVERED_WITH_EXCEPTIONS")
     @RequiresPermission(resource = FulfillmentResources.DELIVERY_CORRECTIONS, action = Action.UPDATE)
     public ResponseEntity<ApiResponse<UploadSlot>> beginCorrectionUpload(@PathVariable UUID shipmentId,
                                                                          @Valid @RequestBody UploadSlotRequest request,
@@ -85,7 +86,7 @@ class DeliveryOutcomeEvidenceController {
                         .map(f -> new DeliveryOutcomeCorrectionResponse.EvidenceFile(f.id(), f.fileName(),
                                 f.contentType(), f.sizeBytes(), f.uploadedBy(), f.uploadedByName(), f.uploadedAt(),
                                 f.proofOfDelivery()))
-                        .toList())).toList());
+                        .toList(), c.cartonOutcomesChanged(), c.receivedBefore(), c.receivedAfter())).toList());
     }
 
     @GetMapping("/delivery-outcome-corrections/{correctionId}/files/{fileId}/download-url")

@@ -235,13 +235,22 @@ public final class DeliveryRecording {
      *         {@code DELIVERY_EXCEPTION_SHAPE}; {@code DELIVERY_INCIDENT_REQUIRED} ({@code details.packageIds})
      */
     public static Counts check(Request request, Collection<UUID> onVehicle, Collection<UUID> inStandingIncident) {
+        return check(request, onVehicle, inStandingIncident, Set.of());
+    }
+
+    /**
+     * As {@link #check(Request, Collection, Collection)} for a correction (P6, {@link OutcomeCorrection}): a carton
+     * refused already for the same criterion keeps the photos taken of it ({@code photographed}) and needs none again.
+     */
+    public static Counts check(Request request, Collection<UUID> onVehicle, Collection<UUID> inStandingIncident,
+                               Set<UUID> photographed) {
         Objects.requireNonNull(request, "request");
         if (request.result() == null) {
             throw invalid("result", "required: DELIVERED, DELIVERED_WITH_EXCEPTIONS or FAILED");
         }
         Set<UUID> vehicle = onVehicle == null ? Set.of() : new LinkedHashSet<>(onVehicle);
         requireFields(request);
-        requireFiles(request);
+        requireFiles(request, photographed == null ? Set.of() : photographed);
         requireCartons(request, vehicle);
         Counts counts = counts(request.cartons());
         requireShape(request, counts);
@@ -337,7 +346,7 @@ public final class DeliveryRecording {
         }
     }
 
-    private static void requireFiles(Request request) {
+    private static void requireFiles(Request request, Set<UUID> photographed) {
         requireDistinctUploads(request.allUploads());
         boolean delivery = request.result() != Result.FAILED;
         requireBetween("podUploadIds", request.podUploadIds().size(), delivery ? 1 : 0, delivery ? MOST_FILES : 0);
@@ -346,8 +355,8 @@ public final class DeliveryRecording {
         for (int i = 0; i < request.cartons().size(); i++) {
             Carton c = request.cartons().get(i);
             boolean refused = c.outcome() == CartonOutcome.REFUSED;
-            requireBetween("cartons[" + i + "].photoUploadIds", c.photoUploadIds().size(), refused ? 1 : 0,
-                    refused ? MOST_FILES : 0);
+            requireBetween("cartons[" + i + "].photoUploadIds", c.photoUploadIds().size(),
+                    refused && !photographed.contains(c.packageId()) ? 1 : 0, refused ? MOST_FILES : 0);
         }
         for (int i = 0; i < request.incidents().size(); i++) {
             requireBetween("incidents[" + i + "].photoUploadIds", request.incidents().get(i).photoUploadIds().size(),
