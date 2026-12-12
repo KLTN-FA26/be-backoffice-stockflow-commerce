@@ -73,7 +73,8 @@ final class CustomerOrderWebMapper {
                         failure.travelsWithBatchSeq(), failure.redeliveryFeeNet(), failure.redeliveryFeeTax(),
                         failure.redeliveryFeeNet() == null ? null
                                 : failure.redeliveryFeeNet().add(failure.redeliveryFeeTax()),
-                        failure.redeliveryShipmentId())).toList(), amendments, openSupplement);
+                        failure.redeliveryShipmentId(), failure.shipmentCode(), failure.deliveryBatchSeq(),
+                        failure.decision(), failure.replyDueOn())).toList(), amendments, openSupplement);
     }
 
     private static CustomerOrderDetailResponse.Line toResponse(CustomerOrders.Line line,

@@ -29,7 +29,7 @@ class ReturnReceiptCartonQuarantineTest {
 
     private static ReturnReceipt.Carton carton(UUID packageId, int counted) {
         return new ReturnReceipt.Carton(UUID.randomUUID(), packageId, "LPN-0001", "CUP-12OZ", "LOT-1", 24, null, CLERK,
-                NOW, counted, CLERK);
+                NOW, counted, CLERK).from(ReturnReceipt.Carton.FAILED_SHIPMENT);
     }
 
     private static ErrorCode code(Throwable thrown) {
@@ -46,7 +46,7 @@ class ReturnReceiptCartonQuarantineTest {
 
         assertThat(receipt.quarantine(pkg, QC).quarantined()).isTrue();
         receipt.scan(new ReturnReceipt.Carton(UUID.randomUUID(), pkg, "LPN-0001", "CUP-12OZ", "LOT-1", 24, "dented",
-                CLERK, NOW, 24, CLERK));
+                CLERK, NOW, 24, CLERK).from(ReturnReceipt.Carton.FAILED_SHIPMENT));
         assertThat(receipt.cartons().getFirst().quarantineLocationId()).as("a note added keeps the choice").isEqualTo(QC);
         assertThat(receipt.quarantine(pkg, null).quarantined()).isFalse();
     }

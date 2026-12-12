@@ -792,13 +792,18 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         // Redelivery spec PR 2: the units the returned shipment left owed again are carried by this one - their wait
         // for Sales ends here; its batch counts them through this shipment once delivered (review M3, DeliveryBatchService).
         redelivery.filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
-                .ifPresent(failure -> order.redeliveredUnitsOf(failure.shipmentId(), handover.handedOverAt()));
+                .ifPresent(failure -> order.redeliveredUnitsOf(failure.failedShipmentId(), handover.handedOverAt()));
         OrderSummary summary = saved(order);
         // After the order's rows are written: the case names the new shipment (check_delivery_failure_case).
         redelivery.filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released).ifPresent(failure -> {
             // Review lifecycle m1 / money M4 (owner decision 6c): nothing is charged at the handover - the fee falls due
             // when this trip's outcome is known (recordShipmentDelivered; DeliveryFailureService at its return receipt).
-            failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt());
+            // P7a: a GT case stays REDELIVERY until this shipment's result (GT-30); its fee was due at the decision.
+            if (failure.legacy()) {
+                failure.redelivered(handover.shipmentId(), handover.handedOverBy(), handover.handedOverAt());
+            } else {
+                failure.handedOverAgain(handover.shipmentId());
+            }
             deliveryFailures.save(failure);
             deliveryFailureChanged(failure, order);
             log.info("Order {}: the goods of receipt {} were handed over again on shipment {}", order.orderNumber(),
@@ -988,7 +993,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             return batches.inFlight(order, trip.deliveryBatchId());
         }
         if (trip != null && trip.ownTrip()) {
-            int alone = order.unitsOwedAgainBy(trip.shipmentId());
+            int alone = order.unitsOwedAgainBy(trip.failedShipmentId());
             return batches.inFlight(order, trip.deliveryBatchId()).map(b -> new com.stockflow.order.internal.domain
                     .BatchInFlight(b.batchId(), b.seq(), null, Math.max(0, order.outstandingUnits() - alone)));
         }
@@ -1113,6 +1118,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         log.info("Order {}: shipment {} delivered, order {}", order.orderNumber(), shipmentId, order.status());
         followDeliveryFailureHold(order, by, at);
         OrderSummary summary = saved(order);
+        caseDelivered(order, shipmentId, by, at);
         reevaluateTripFees(order, by, at);
         return summary;
     }
@@ -1177,6 +1183,26 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
     }
 
+    /** P7a: the GT delivery failure cases follow each delivery result; set by Spring, absent in plain unit tests. */
+    private FailureCaseLifecycle failureCases;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void failureCaseLifecycle(FailureCaseLifecycle lifecycle) {
+        this.failureCases = lifecycle;
+    }
+
+    private void caseFailed(Order order, UUID shipmentId, Instant at) {
+        if (failureCases != null) {
+            failureCases.failed(order, shipmentId, at);
+        }
+    }
+
+    private void caseDelivered(Order order, UUID shipmentId, UUID by, Instant at) {
+        if (failureCases != null) {
+            failureCases.delivered(order, shipmentId, by, at);
+        }
+    }
+
     @Override
     public OrderSummary recordShipmentDeliveryFailed(UUID orderId, UUID shipmentId,
                                                      com.stockflow.order.api.DeliveryFailureReason reason, String note,
@@ -1196,6 +1222,8 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 order.status());
         followDeliveryFailureHold(order, by, at);
         OrderSummary summary = saved(order);
+        // P7a (17 §4.15 step 62, GT-2): the case opens now, not when the goods come back.
+        caseFailed(order, shipmentId, at);
         reevaluateTripFees(order, by, at);
         return summary;
     }
@@ -1221,6 +1249,8 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                 delivery.refusedPackageCount(), delivery.missingPackageCount(), order.status());
         followDeliveryFailureHold(order, delivery.by(), delivery.at());
         OrderSummary summary = saved(order);
+        // P7a: a redelivery delivered with exceptions closes its case; the shortfall is a card (P7b).
+        caseDelivered(order, delivery.shipmentId(), delivery.by(), delivery.at());
         com.stockflow.order.internal.domain.OrderShipment shipment = order.shipments().stream()
                 .filter(s -> s.id().equals(delivery.shipmentId())).findFirst().orElseThrow();
         events.publish(new com.stockflow.contracts.ShipmentDeliveredWithExceptions(
@@ -1320,6 +1350,11 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         order.requireDeliveriesCorrectable();
         UUID shipmentId = correction.shipmentId();
         OrderShipmentStatus before = shipmentOf(order, shipmentId).status();
+        if (before == OrderShipmentStatus.DELIVERY_FAILED && correction.outcome() != OrderShipmentStatus.DELIVERY_FAILED
+                && failureCases != null) {
+            // P7a: a redelivery decided on the failure stands; it is withdrawn first.
+            failureCases.requireCorrectable(shipmentId);
+        }
         if (!before.correctableTo(correction.outcome()) && before != correction.outcome()) {
             throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s of order %s is %s: "
                     + "it has no delivery result to correct to %s").formatted(shipmentId, order.orderNumber(), before,
@@ -1353,9 +1388,20 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      */
     private OrderSummary corrected(Order order, UUID shipmentId, OrderShipmentStatus before,
                                    java.util.Map<UUID, Integer> receivedBefore, UUID correctionId, UUID by, Instant at) {
+        com.stockflow.order.internal.domain.OrderShipment shipment = shipmentOf(order, shipmentId);
+        if (failureCases != null && before == OrderShipmentStatus.DELIVERY_FAILED
+                && shipment.status() != OrderShipmentStatus.DELIVERY_FAILED) {
+            // P7a: closed before the hold is weighed, so a failure corrected away lifts it.
+            failureCases.correctedAway(order, shipmentId, by, at);
+        }
         followDeliveryFailureHold(order, by, at);
         OrderSummary summary = saved(order);
-        com.stockflow.order.internal.domain.OrderShipment shipment = shipmentOf(order, shipmentId);
+        if (shipment.status() == OrderShipmentStatus.DELIVERY_FAILED) {
+            caseFailed(order, shipmentId, at);
+        } else if (shipment.status() == OrderShipmentStatus.DELIVERED
+                || shipment.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+            caseDelivered(order, shipmentId, by, at);
+        }
         java.util.Map<UUID, Integer> receivedAfter = order.receivedCartonsOf(shipmentId);
         events.publish(new com.stockflow.contracts.DeliveryOutcomeCorrected(Identifiers.newId(), correctionId,
                 order.id().value(), order.orderNumber().value(), order.customerId(), shipmentId,
@@ -1916,9 +1962,11 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                     .formatted(order.orderNumber()));
         }
         deliveryFailures.ofOrder(orderId).stream()
+                // P7a (17 §4.15 step 67): any GT case not closed blocks the ordinary closure of the rest.
                 .filter(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.REDELIVERY
+                        || c.undecided()
                         || c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN
-                        && order.owesUnitsOf(c.shipmentId()))
+                        && order.owesUnitsOf(c.failedShipmentId()))
                 .findFirst().ifPresent(c -> {
                     throw new BusinessException(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION, ("Order %s has the goods "
                             + "of return receipt %s %s; decide or terminate that delivery failure case to close the "

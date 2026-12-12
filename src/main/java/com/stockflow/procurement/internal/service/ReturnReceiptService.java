@@ -12,6 +12,7 @@ import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.contracts.ReturnedGoodsReceived;
 import com.stockflow.fulfillment.api.ShipmentCartons;
+import com.stockflow.fulfillment.api.ShipmentReturns;
 import com.stockflow.fulfillment.api.ShippedCarton;
 import com.stockflow.fulfillment.api.ShippedCartons;
 import com.stockflow.inventory.api.CartonReturns;
@@ -97,7 +98,13 @@ import java.util.stream.Collectors;
  * that fails for ever. {@link ReturnedGoodsReceived} still goes out after commit, for payment, the carrier's return and
  * the return's own listener, which finds the receipt taken already.</p>
  *
- * <p>Lock order: the receipt row ({@code FOR UPDATE}), then the order's row and the return's (telling the return), then
+ * <p><b>Part 7</b> (plan-giao D5, 03 §4.2): a receipt is against a failed shipment - every carton, source
+ * {@code FAILED_SHIPMENT} - or a delivery with exceptions - only its refused cartons, source {@code REFUSED_CARTON};
+ * every carton goes into quarantine. Confirming a failed shipment's receipt makes the shipment RETURNED, and the order
+ * with it ({@link ShipmentReturns}), before the receipt is locked: shipment, then order, then receipt.</p>
+ *
+ * <p>Lock order: (a failed shipment's confirmation: the shipment's row and the order's first,) the receipt row
+ * ({@code FOR UPDATE}), then the order's row and the return's (telling the return), then
  * - on confirmation, inside inventory - the SKU advisory locks, the cartons, their rows: the global order (receipt
  * before order before SKU locks before cartons before stock rows), as the order's own paths take the order before the
  * SKU locks.</p>
@@ -131,7 +138,7 @@ public class ReturnReceiptService {
     public record CartonView(String lpn, String sku, String lotNumber, int quantity, String condition, UUID scannedBy,
                              Instant scannedAt, int countedQuantity, boolean opened, boolean stockEntered,
                              UUID countedBy, boolean heldForCustomer, String scannedByName, String countedByName,
-                             String quarantineLocationCode) {
+                             String quarantineLocationCode, String source) {
     }
 
     /**
@@ -221,14 +228,16 @@ public class ReturnReceiptService {
     private final ReturnReceiptTracking tracking;
     private final GoodsReceiptPhotoJpaRepository photos;
     private final IdentityService identities;
+    private final ShipmentReturns shipmentReturns;
 
     public ReturnReceiptService(ReturnReceiptRepository receipts, ReturnReceiptSearch search,
                                 GoodsReceiptRepository numbering, ShipmentCartons shipments,
                                 ReturnRequestLookup returnRequests, OrderService orders, CartonReturns cartonReturns,
                                 WarehouseService warehouses, ApplicationEventPublisher events, Clock clock,
                                 ReturnReceiptTracking tracking, GoodsReceiptPhotoJpaRepository photos,
-                                IdentityService identities) {
+                                IdentityService identities, ShipmentReturns shipmentReturns) {
         this.identities = identities;
+        this.shipmentReturns = shipmentReturns;
         this.tracking = tracking;
         this.photos = photos;
         this.receipts = receipts;
@@ -246,8 +255,9 @@ public class ReturnReceiptService {
     // ------------------------------------------------------------------ opening
 
     /**
-     * Opens a return receipt (DRAFT) for one returned shipment or one approved return request (03 §4.2 step 9), at the
-     * warehouse the goods left from, into one of its QUARANTINE areas.
+     * Opens a return receipt (DRAFT) for one failed shipment - or the refused cartons of a delivery with exceptions -
+     * or one approved return request (03 §4.2 step 9), at the warehouse the goods left from, into one of its
+     * QUARANTINE areas.
      *
      * @throws BusinessException {@code VALIDATION_FAILED} (neither or both sources); {@code SHIPMENT_NOT_FOUND},
      *         {@code RETURN_REQUEST_NOT_FOUND}; 403 for a source of another warehouse; {@code SHIPMENT_NOT_RETURNED};
@@ -270,25 +280,19 @@ public class ReturnReceiptService {
                     new BusinessException(ErrorCode.SHIPMENT_NOT_FOUND, "No shipment " + command.shipmentId()));
             // BR-SEC-002: the goods come back to the warehouse they left from, received by its staff.
             WarehouseScope.requireWarehouse(shipment.warehouseId());
-            if (!shipment.returned()) {
+            // P7a (03 §4.2, D5): a failed shipment's goods - or a delivery with exceptions' refused cartons - come back;
+            // a shipment received back already takes a later trip of its goods (WF-05 Q-11).
+            if (!shipment.receivable()) {
                 throw new BusinessException(ErrorCode.SHIPMENT_NOT_RETURNED, ("Shipment %s is %s; goods are received "
-                        + "back once the carrier has returned it (09 BR-06)").formatted(shipment.code(),
-                        shipment.status()));
+                        + "back from a failed delivery, or the cartons refused on a delivery with exceptions (03 §4.2, "
+                        + "09 BR-06)").formatted(shipment.code(), shipment.status()));
             }
             // WF-05 Q-11: the carrier may bring the shipment back in several trips, a receipt each; one is counted at
             // a time.
             receipts.findDraftForShipment(shipment.shipmentId()).ifPresent(ReturnReceiptService::alreadyOpen);
-            // WF-05 redelivery (team decision 2026-12-02): a carrier's return for a reason Sales decide is sound goods
-            // waiting to be delivered again - each carton goes back to the dispatch area it left from, not into
-            // quarantine, so the receipt names no quarantine area. Refused now when a carton's area is unknown,
-            // rather than at the confirmation after everything was counted.
-            UUID area;
-            if (shipment.returnsToDispatchOrigin()) {
-                requireDispatchOrigins(shipment, shipment.cartons());
-                area = null;
-            } else {
-                area = quarantineArea(command.quarantineLocationCode(), shipment.warehouseId()).id();
-            }
+            // P7a (owner, plan-giao D5): every carton that comes back goes into quarantine - the D117 path back to the
+            // dispatch areas is kept only for receipts opened before Part 7 (check_return_receipt says it again).
+            UUID area = quarantineArea(command.quarantineLocationCode(), shipment.warehouseId()).id();
             receipt = ReturnReceipt.forShipment(Identifiers.newId(), nextNumber(now), shipment.warehouseId(),
                     shipment.orderId(), shipment.shipmentId(), area, userId, command.note(), now);
         } else {
@@ -401,7 +405,8 @@ public class ReturnReceiptService {
             }
             receipt.scan(new ReturnReceipt.Carton(Identifiers.newId(), carton.stockPackageId(), carton.lpn(),
                     carton.sku(), carton.lotNumber(), carton.quantity(), condition, userId, clock.instant(),
-                    countedQuantity == null ? carton.quantity() : countedQuantity, userId), countedQuantity != null);
+                    countedQuantity == null ? carton.quantity() : countedQuantity, userId, null,
+                    sourceOf(receipt)), countedQuantity != null);
         } else {
             ReturnReceipt.Carton held = already.get();
             if (receipt.returnRequestId() != null && countedQuantity != null
@@ -411,8 +416,8 @@ public class ReturnReceiptService {
             }
             receipt.scan(new ReturnReceipt.Carton(held.id(), held.stockPackageId(), held.lpn(), held.sku(),
                     held.lotNumber(), held.quantity(), condition, held.scannedBy(), held.scannedAt(),
-                    countedQuantity == null ? held.countedQuantity() : countedQuantity, userId),
-                    countedQuantity != null);
+                    countedQuantity == null ? held.countedQuantity() : countedQuantity, userId, null,
+                    held.source()), countedQuantity != null);
         }
         return view(counted(receipts.save(receipt)));
     }
@@ -612,6 +617,7 @@ public class ReturnReceiptService {
     }
 
     private ReturnReceiptView confirmAs(UUID receiptId, UUID userId, boolean managerApproval) {
+        backAtTheWarehouse(receiptId, userId);
         ReturnReceipt receipt = lock(receiptId);
         if (receipt.status() == GoodsReceiptStatus.CLOSED) {
             return view(receipt);
@@ -661,6 +667,37 @@ public class ReturnReceiptService {
     }
 
     /**
+     * P7a (03 §4.2 step 12, 09 §5): confirming a receipt of a failed shipment is what makes the shipment RETURNED -
+     * nobody records "RETURNED" by hand any more - and the order follows, in this transaction ({@link ShipmentReturns}).
+     * Read before the receipt's lock, so the shipment's and the order's rows are taken first, as every path of the order
+     * takes them before a receipt; a receipt of refused cartons leaves its delivered shipment as it is. Any refusal of
+     * the confirmation afterwards rolls this back with it.
+     */
+    private void backAtTheWarehouse(UUID receiptId, UUID userId) {
+        ReturnReceipt unlocked = receipts.findById(receiptId).orElseThrow(() -> notFound(receiptId));
+        WarehouseScope.requireWarehouse(unlocked.warehouseId());
+        if (unlocked.status() != GoodsReceiptStatus.DRAFT || unlocked.shipmentId() == null) {
+            return;
+        }
+        boolean failed = shipments.ofShipment(unlocked.shipmentId()).map(ShippedCartons::failed).orElse(false);
+        if (failed) {
+            shipmentReturns.returnedToWarehouse(unlocked.shipmentId(), userId, clock.instant());
+        }
+    }
+
+    /**
+     * Why a carton scanned on {@code receipt} comes back (P7a, D5): a return request's carton has no source; a
+     * shipment's is a failed shipment's, or a refused one of a delivery with exceptions - as the shipment stands now.
+     */
+    private String sourceOf(ReturnReceipt receipt) {
+        if (receipt.shipmentId() == null) {
+            return null;
+        }
+        return shipments.ofShipment(receipt.shipmentId()).map(ShippedCartons::cartonSource)
+                .orElse(ShippedCartons.SOURCE_FAILED_SHIPMENT);
+    }
+
+    /**
      * What came back on the receipt, as it counted it: the cartons as scanned - LPN, SKU, label and lot, checked against
      * the carton by {@code check_return_receipt_carton} - with the units found in an opened one, and the loose units.
      */
@@ -701,7 +738,7 @@ public class ReturnReceiptService {
     private List<String> missingCartons(UUID shipmentId) {
         java.util.Set<String> back = receipts.lpnsReceivedForShipment(shipmentId).stream()
                 .map(StockPackageView::normalLpn).collect(Collectors.toSet());
-        return shipments.ofShipment(shipmentId).map(ShippedCartons::cartons).orElse(List.of()).stream()
+        return shipments.ofShipment(shipmentId).map(ShippedCartons::comingBack).orElse(List.of()).stream()
                 .map(c -> StockPackageView.normalLpn(c.lpn())).filter(lpn -> lpn != null && !back.contains(lpn))
                 .distinct().sorted().toList();
     }
@@ -849,7 +886,8 @@ public class ReturnReceiptService {
      */
     private List<ShippedCarton> sourceCartons(ReturnReceipt receipt) {
         if (receipt.shipmentId() != null) {
-            return shipments.ofShipment(receipt.shipmentId()).map(ShippedCartons::cartons).orElse(List.of());
+            // P7a (D5): only the refused cartons of a delivery with exceptions; every carton of a failed shipment.
+            return shipments.ofShipment(receipt.shipmentId()).map(ShippedCartons::comingBack).orElse(List.of());
         }
         return requestCartons(returnRequests.find(receipt.returnRequestId()), receipt.orderId());
     }
@@ -895,7 +933,7 @@ public class ReturnReceiptService {
         if (receipt.shipmentId() != null) {
             Optional<ShippedCartons> shipment = shipments.ofShipment(receipt.shipmentId());
             shipmentCode = shipment.map(ShippedCartons::code).orElse(null);
-            expected = shipment.map(ShippedCartons::cartons).orElse(List.of());
+            expected = shipment.map(ShippedCartons::comingBack).orElse(List.of());
             // WF-05 Q-11: a carrier's return may come back in several trips; a carton of an earlier trip is not missing.
             backEarlier = receipts.lpnsReceivedForShipment(receipt.shipmentId(), closedBefore);
         } else {
@@ -947,7 +985,7 @@ public class ReturnReceiptService {
                         c.condition(), c.scannedBy(), c.scannedAt(), c.countedQuantity(), c.opened(),
                         receipt.stockEntered(c),
                         c.countedBy(), customers.contains(c.lpn()), nameIn(names, c.scannedBy()),
-                        nameIn(names, c.countedBy()), quarantineCodes.get(c.lpn()))).toList(),
+                        nameIn(names, c.countedBy()), quarantineCodes.get(c.lpn()), c.source())).toList(),
                 expected.stream().map(c -> new ExpectedCarton(c.lpn(), c.sku(), c.lotNumber(), c.quantity(),
                         scanned.contains(StockPackageView.normalLpn(c.lpn())),
                         earlier.contains(StockPackageView.normalLpn(c.lpn())),

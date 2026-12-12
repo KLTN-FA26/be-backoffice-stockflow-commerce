@@ -43,7 +43,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             c.redelivery_fee_net, c.redelivery_fee_tax_rate, c.redelivery_fee_tax,
             c.redelivery_fee_cancelled_at, c.redelivery_fee_state,
             c.redelivery_fee_refund_owed, c.redelivery_fee_cancelled_item_id, c.redelivery_withdrawn_reason,
-            c.redelivery_withdrawn_at, c.last_missed_ride_at""";
+            c.redelivery_withdrawn_at, c.last_missed_ride_at,
+            c.legacy, c.fault_group, c.first_failed_on, c.reply_due_on, c.closed_reason, c.failed_shipment_id""";
 
     /**
      * Review lifecycle m3: the one SQL statement of "a case Sales must decide", as {@code DeliveryFailureService} reads
@@ -52,7 +53,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
      * still has a unit in no shipment and not closed ({@code Order.owesUnitsOf}). Alias {@code c} is the case.
      */
     static final String AWAITING_DECISION = """
-            (c.status = 'OPEN' AND EXISTS (SELECT 1 FROM ordering.order_shipment s WHERE s.id = c.shipment_id AND (
+            ((NOT c.legacy AND c.status IN ('OPEN', 'AWAITING_CUSTOMER'))
+             OR (c.legacy AND c.status = 'OPEN' AND EXISTS (SELECT 1 FROM ordering.order_shipment s WHERE s.id = c.shipment_id AND (
                 (s.units_closed_at IS NULL AND s.status = 'RETURNED')
                 OR (s.units_closed_at IS NOT NULL AND s.closed_goods_value IS NULL
                     AND (s.path_fixed_at IS NULL OR s.owed_again_ended_at IS NULL)
@@ -62,14 +64,26 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                    AND ol.quantity - ol.cancelled_quantity > (
                                        SELECT COALESCE(SUM(x.quantity), 0) FROM ordering.order_shipment_line x
                                          JOIN ordering.order_shipment y ON y.id = x.shipment_id
-                                        WHERE x.order_line_id = ol.id AND y.units_closed_at IS NULL))))))""";
+                                        WHERE x.order_line_id = ol.id AND y.units_closed_at IS NULL)))))))""";
 
     /**
      * Round 5 R5-4, round 6 m6-1: from when the customer's answer period counts, in SQL as
      * {@code DeliveryFailureCase.replyPeriodFrom} - the receipt, or the latest ride the warehouse missed when later
      * ({@code GREATEST} skips a null). Alias {@code c} is the case.
      */
-    static final String REPLY_PERIOD_FROM = "GREATEST(c.goods_back_at, c.last_missed_ride_at)";
+    static final String REPLY_PERIOD_FROM = "(CASE WHEN c.legacy THEN GREATEST(c.goods_back_at, c.last_missed_ride_at)"
+            + " ELSE CAST(c.first_failed_on AS TIMESTAMP) AT TIME ZONE 'Asia/Ho_Chi_Minh' END)";
+
+    /**
+     * P7a (GT-4): the days of a case's answer period - a GT case's own, fixed at its opening; a legacy case's from its
+     * live contract or the default ({@code :defaultReplyDays} / alias {@code sc}).
+     */
+    static String replyDays(String contractDays) {
+        return "(CASE WHEN c.legacy THEN " + contractDays + " ELSE c.reply_due_on - c.first_failed_on END)";
+    }
+
+    /** P7a: only an OPEN case is overdue; a GT case waiting for the customer has no deadline (GT-6). */
+    static final String MAY_BE_OVERDUE = "(c.legacy OR c.status = 'OPEN')";
 
     private final EntityManager entityManager;
     private final AuditorAware<String> auditor;
@@ -88,11 +102,17 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             entityManager.createNativeQuery("""
                             INSERT INTO ordering.delivery_failure_case (id, order_id, shipment_id, delivery_batch_id,
                                 receipt_id, receipt_number, warehouse_id, failure_reason, failure_note, status,
-                                opened_at, goods_back_at, last_modified_at, last_modified_by)
+                                opened_at, goods_back_at, last_modified_at, last_modified_by, legacy, first_failed_on,
+                                reply_due_on, failed_shipment_id)
                             VALUES (:id, :order, :shipment, CAST(:batch AS UUID), CAST(:receipt AS UUID),
                                     CAST(:receiptNumber AS VARCHAR), :warehouse, :reason, CAST(:note AS VARCHAR),
                                     :status, :openedAt, CAST(:goodsBackAt AS TIMESTAMPTZ), NOW(),
-                                    CAST(:by AS VARCHAR))""")
+                                    CAST(:by AS VARCHAR), :legacy, CAST(:firstFailedOn AS DATE),
+                                    CAST(:replyDueOn AS DATE), CAST(:failedShipment AS UUID))""")
+                    .setParameter("legacy", c.legacy())
+                    .setParameter("firstFailedOn", date(c.firstFailedOn()))
+                    .setParameter("replyDueOn", date(c.replyDueOn()))
+                    .setParameter("failedShipment", c.legacy() ? null : c.failedShipmentId())
                     .setParameter("id", c.id()).setParameter("order", c.orderId())
                     .setParameter("shipment", c.shipmentId()).setParameter("batch", c.deliveryBatchId())
                     .setParameter("receipt", c.receiptId()).setParameter("receiptNumber", c.receiptNumber())
@@ -114,6 +134,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             }
             return find(c.id()).orElseThrow();
         }
+        // P7a: a GT case's decisions first - the case's trigger looks for the decision it follows.
+        saveDecisions(c);
         int updated = entityManager.createNativeQuery("""
                         UPDATE ordering.delivery_failure_case
                            SET status = :status,
@@ -149,6 +171,9 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                redelivery_withdrawn_reason = CAST(:withdrawnReason AS VARCHAR),
                                redelivery_withdrawn_at = CAST(:withdrawnAt AS TIMESTAMPTZ),
                                last_missed_ride_at = CAST(:lastMissedRideAt AS TIMESTAMPTZ),
+                               fault_group = CAST(:faultGroup AS VARCHAR),
+                               closed_reason = CAST(:closedReason AS VARCHAR),
+                               failed_shipment_id = CAST(:failedShipment AS UUID),
                                last_modified_at = NOW(),
                                last_modified_by = CAST(:by AS VARCHAR),
                                version = version + 1
@@ -165,6 +190,9 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 .setParameter("withdrawnReason", c.withdrawnReason() == null ? null : c.withdrawnReason().name())
                 .setParameter("withdrawnAt", timestamp(c.withdrawnAt()))
                 .setParameter("lastMissedRideAt", timestamp(c.lastMissedRideAt()))
+                .setParameter("faultGroup", c.faultGroup() == null ? null : c.faultGroup().name())
+                .setParameter("closedReason", c.closedReason() == null ? null : c.closedReason().name())
+                .setParameter("failedShipment", c.legacy() ? null : c.failedShipmentId())
                 .setParameter("status", c.status().name())
                 .setParameter("decidedBy", c.decidedBy()).setParameter("decidedAt", timestamp(c.decidedAt()))
                 .setParameter("decisionNote", c.decisionNote()).setParameter("fee", c.failedTripFee())
@@ -187,6 +215,93 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                     .formatted(c.id()));
         }
         return find(c.id()).orElseThrow();
+    }
+
+    /**
+     * P7a: the decisions of a GT case - each new one inserted, a withdrawal or the shipment that carried it written
+     * on the row (the only columns its trigger lets move).
+     */
+    private void saveDecisions(DeliveryFailureCase c) {
+        if (c.legacy() || c.decisions().isEmpty()) {
+            return;
+        }
+        Map<UUID, Object[]> stored = new LinkedHashMap<>();
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT id, withdrawn_at, redelivery_shipment_id FROM ordering.delivery_failure_decision
+                         WHERE case_id = :case""").setParameter("case", c.id()).getResultList();
+        rows.forEach(r -> stored.put((UUID) r[0], r));
+        for (com.stockflow.order.internal.domain.DeliveryFailureDecision d : c.decisions()) {
+            Object[] row = stored.get(d.id());
+            if (row == null) {
+                entityManager.createNativeQuery("""
+                                INSERT INTO ordering.delivery_failure_decision (id, case_id, seq, decision, fault_group,
+                                    basis_note, termination_basis, travels_with_batch_id, address_amendment_id,
+                                    cancellation_fee, cancellation_fee_bearer, fee_net, fee_tax_rate, fee_tax,
+                                    fee_installment_id, decided_by, decided_at, on_behalf, created_by)
+                                VALUES (:id, :case, :seq, :decision, :fault, :note, CAST(:basis AS VARCHAR),
+                                    CAST(:batch AS UUID), CAST(:amendment AS UUID), CAST(:cancelFee AS NUMERIC),
+                                    CAST(:bearer AS VARCHAR), :feeNet, CAST(:feeRate AS NUMERIC), :feeTax,
+                                    CAST(:feeItem AS UUID), :by, :at, :onBehalf, CAST(:auditor AS VARCHAR))""")
+                        .setParameter("id", d.id()).setParameter("case", c.id()).setParameter("seq", d.seq())
+                        .setParameter("decision", d.kind().name()).setParameter("fault", d.faultGroup().name())
+                        .setParameter("note", d.basisNote().strip())
+                        .setParameter("basis", d.terminationBasis() == null ? null : d.terminationBasis().name())
+                        .setParameter("batch", d.travelsWithBatchId())
+                        .setParameter("amendment", d.addressAmendmentId())
+                        .setParameter("cancelFee", d.cancellationFee())
+                        .setParameter("bearer", d.cancellationFeeBearer())
+                        .setParameter("feeNet", d.feeNet()).setParameter("feeRate", d.feeTaxRate())
+                        .setParameter("feeTax", d.feeTax()).setParameter("feeItem", d.feeInstallmentId())
+                        .setParameter("by", d.decidedBy()).setParameter("at", Timestamp.from(d.decidedAt()))
+                        .setParameter("onBehalf", d.onBehalf())
+                        .setParameter("auditor", auditor.getCurrentAuditor().orElse(null))
+                        .executeUpdate();
+            } else if ((row[1] == null && d.withdrawnAt() != null)
+                    || (row[2] == null && d.redeliveryShipmentId() != null)) {
+                entityManager.createNativeQuery("""
+                                UPDATE ordering.delivery_failure_decision
+                                   SET withdrawn_at = CAST(:withdrawnAt AS TIMESTAMPTZ),
+                                       withdrawn_by = CAST(:withdrawnBy AS UUID),
+                                       withdrawn_reason = CAST(:reason AS VARCHAR),
+                                       redelivery_shipment_id = CAST(:shipment AS UUID),
+                                       last_modified_at = NOW(), last_modified_by = CAST(:auditor AS VARCHAR),
+                                       version = version + 1
+                                 WHERE id = :id""")
+                        .setParameter("withdrawnAt", timestamp(d.withdrawnAt()))
+                        .setParameter("withdrawnBy", d.withdrawnBy()).setParameter("reason", d.withdrawnReason())
+                        .setParameter("shipment", d.redeliveryShipmentId())
+                        .setParameter("auditor", auditor.getCurrentAuditor().orElse(null))
+                        .setParameter("id", d.id()).executeUpdate();
+            }
+        }
+    }
+
+    /** The decisions of the GT cases among {@code ids}, oldest first. */
+    private Map<UUID, List<com.stockflow.order.internal.domain.DeliveryFailureDecision>> decisionsOf(List<UUID> ids) {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                        SELECT case_id, id, seq, decision, fault_group, basis_note, termination_basis,
+                               travels_with_batch_id, address_amendment_id, cancellation_fee, cancellation_fee_bearer,
+                               fee_net, fee_tax_rate, fee_tax, fee_installment_id, redelivery_shipment_id, decided_by,
+                               decided_at, on_behalf, withdrawn_at, withdrawn_by, withdrawn_reason
+                          FROM ordering.delivery_failure_decision WHERE case_id IN (:ids) ORDER BY case_id, seq""")
+                .setParameter("ids", ids).getResultList();
+        Map<UUID, List<com.stockflow.order.internal.domain.DeliveryFailureDecision>> decisions = new LinkedHashMap<>();
+        for (Object[] r : rows) {
+            decisions.computeIfAbsent((UUID) r[0], k -> new ArrayList<>()).add(
+                    new com.stockflow.order.internal.domain.DeliveryFailureDecision((UUID) r[1],
+                            ((Number) r[2]).intValue(),
+                            com.stockflow.order.internal.domain.DeliveryFailureDecision.Kind.valueOf((String) r[3]),
+                            com.stockflow.order.internal.domain.DeliveryFailureDecision.FaultGroup.valueOf(
+                                    (String) r[4]), (String) r[5],
+                            r[6] == null ? null : DeliveryFailureCase.TerminationBasis.valueOf((String) r[6]),
+                            (UUID) r[7], (UUID) r[8], (BigDecimal) r[9], (String) r[10], (BigDecimal) r[11],
+                            (BigDecimal) r[12], (BigDecimal) r[13], (UUID) r[14], (UUID) r[15], (UUID) r[16],
+                            instant(r[17]), Boolean.TRUE.equals(r[18]), instant(r[19]), (UUID) r[20],
+                            (String) r[21]));
+        }
+        return decisions;
     }
 
     @Override
@@ -230,7 +345,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             // REDELIVERED or CANCELLED one ("it is CANCELLED and does not change"), which would roll the receipt back
             // (a termination before the receipt, FtlDispatchIntegrationTest.aTerminationBeforeTheReceipt).
             entityManager.createNativeQuery("UPDATE ordering.delivery_failure_case SET "
-                            + "last_modified_at = clock_timestamp() WHERE id = :id AND status IN ('OPEN', 'REDELIVERY')")
+                            + "last_modified_at = clock_timestamp() WHERE id = :id "
+                            + "AND status IN ('OPEN', 'REDELIVERY', 'AWAITING_CUSTOMER')")
                     .setParameter("id", caseId).executeUpdate();
         }
         return added;
@@ -243,7 +359,9 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
 
     @Override
     public Optional<DeliveryFailureCase> findByShipment(UUID shipmentId) {
-        return queryBy("WHERE c.shipment_id = :value ORDER BY c.opened_at, c.id", shipmentId, 0).stream().findFirst();
+        // P7a (GT-30): a GT case answers the failure of the redelivery that failed again too.
+        return queryBy("WHERE c.shipment_id = :value OR c.failed_shipment_id = :value ORDER BY c.opened_at, c.id",
+                shipmentId, 0).stream().findFirst();
     }
 
     @Override
@@ -360,12 +478,14 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             // R3, as FailedDeliveryReplyDays and the case's view count it: awaiting a decision, the goods back, and the
             // start of the day after the last day to answer reached - counted from the receipt, the days from the
             // order's live contract, or the default for a contract without the clause.
-            where.append(" AND ").append(AWAITING_DECISION).append(" AND c.goods_back_at IS NOT NULL")
+            where.append(" AND ").append(AWAITING_DECISION).append(" AND ").append(MAY_BE_OVERDUE)
+                    .append(" AND (NOT c.legacy OR c.goods_back_at IS NOT NULL)")
                     .append(" AND (CAST(CAST(").append(REPLY_PERIOD_FROM)
                     .append(" AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)")
-                    .append(" + COALESCE((SELECT sc.failed_delivery_reply_days FROM ordering.sales_contract sc")
-                    .append(" WHERE sc.order_id = c.order_id AND sc.status <> 'CANCELLED' LIMIT 1),")
-                    .append(" CAST(:defaultReplyDays AS INTEGER)) + 1 AS TIMESTAMP)")
+                    .append(" + ").append(replyDays("COALESCE((SELECT sc.failed_delivery_reply_days FROM "
+                            + "ordering.sales_contract sc WHERE sc.order_id = c.order_id AND sc.status <> 'CANCELLED' "
+                            + "LIMIT 1), CAST(:defaultReplyDays AS INTEGER))"))
+                    .append(" + 1 AS TIMESTAMP)")
                     .append(" AT TIME ZONE 'Asia/Ho_Chi_Minh') <= CAST(:overdueAt AS TIMESTAMPTZ)");
             parameters.put("defaultReplyDays", overdue.defaultReplyDays());
             parameters.put("overdueAt", Timestamp.from(overdue.now()));
@@ -393,7 +513,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
         }
         StringBuilder sql = new StringBuilder("""
                 SELECT c.order_id, MIN(c.opened_at) AS first_opened FROM ordering.delivery_failure_case c
-                 WHERE (c.status = 'OPEN' OR (c.status = 'REDELIVERY' AND c.released_at IS NULL))""");
+                 WHERE (c.status IN ('OPEN', 'AWAITING_CUSTOMER')
+                        OR (c.status = 'REDELIVERY' AND c.released_at IS NULL))""");
         if (skus != null) {
             // Review stock m5: the SKUs of the order lines its shipment carried - not of the cartons that came back,
             // which may be missing - are the goods it waits for.
@@ -475,7 +596,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
     public boolean hasUndecided(UUID orderId) {
         return !entityManager.createNativeQuery("""
                         SELECT 1 FROM ordering.delivery_failure_case
-                         WHERE order_id = :order AND status IN ('OPEN', 'REDELIVERY') LIMIT 1""")
+                         WHERE order_id = :order AND status IN ('OPEN', 'REDELIVERY', 'AWAITING_CUSTOMER')
+                         LIMIT 1""")
                 .setParameter("order", orderId).getResultList().isEmpty();
     }
 
@@ -554,7 +676,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                     (String) carton[1], (String) carton[2], (String) carton[3], ((Number) carton[4]).intValue(),
                     (String) carton[5]));
         }
-        return rows.stream().map(r -> new DeliveryFailureCase((UUID) r[0], (UUID) r[1], (UUID) r[2], (UUID) r[3],
+        Map<UUID, List<com.stockflow.order.internal.domain.DeliveryFailureDecision>> decisions = decisionsOf(ids);
+        return rows.stream().map(r -> gt(r, decisions, new DeliveryFailureCase((UUID) r[0], (UUID) r[1], (UUID) r[2], (UUID) r[3],
                 (UUID) r[4], (String) r[5], (UUID) r[6], DeliveryFailureReason.valueOf((String) r[7]), (String) r[8],
                 units.getOrDefault((UUID) r[0], Map.of()), cartons.getOrDefault((UUID) r[0], List.of()),
                 instant(r[9]), DeliveryFailureCase.Status.valueOf((String) r[10]), (UUID) r[11], instant(r[12]),
@@ -566,7 +689,32 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                 .restoreFee(r[33] == null ? null : DeliveryFailureCase.FeeState.valueOf((String) r[33]), instant(r[32]),
                         (BigDecimal) r[34], (UUID) r[35])
                 .restoreWithdrawal(r[36] == null ? null : DeliveryFailureCase.WithdrawnReason.valueOf((String) r[36]),
-                        instant(r[37]), instant(r[38]))).toList();
+                        instant(r[37]), instant(r[38])))).toList();
+    }
+
+    /** Columns 39-44 (P7a): what a GT case adds; a legacy row keeps none. */
+    private static DeliveryFailureCase gt(Object[] r,
+                                          Map<UUID, List<com.stockflow.order.internal.domain.DeliveryFailureDecision>>
+                                                  decisions, DeliveryFailureCase failure) {
+        if (Boolean.TRUE.equals(r[39])) {
+            return failure;
+        }
+        return failure.restoreGt(r[40] == null ? null
+                        : com.stockflow.order.internal.domain.DeliveryFailureDecision.FaultGroup.valueOf((String) r[40]),
+                localDate(r[41]), localDate(r[42]),
+                r[43] == null ? null : DeliveryFailureCase.ClosedReason.valueOf((String) r[43]), (UUID) r[44],
+                decisions.getOrDefault((UUID) r[0], List.of()));
+    }
+
+    private static java.time.LocalDate localDate(Object value) {
+        if (value instanceof java.sql.Date d) {
+            return d.toLocalDate();
+        }
+        return value instanceof java.time.LocalDate l ? l : null;
+    }
+
+    private static java.sql.Date date(java.time.LocalDate day) {
+        return day == null ? null : java.sql.Date.valueOf(day);
     }
 
     /** Columns 27-31: a redelivery decided since PR 2, or null (OPEN, terminated, or decided before). */

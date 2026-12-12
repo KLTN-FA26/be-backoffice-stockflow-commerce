@@ -494,13 +494,15 @@ from a refusal (BR-07).
 Goods that come back never go straight into stock. A return receipt (`ReturnReceiptService`,
 `/api/v1/goods-receipts/returns`, 4D-2) is opened for one shipment the carrier returned or one approved return request;
 it shares `procurement.goods_receipts` but is its own aggregate (`ReturnReceipt`, with
-`@SQLRestriction("receipt_type = 'RETURN'")`; `GoodsReceiptJpaEntity` excludes those rows). Where the cartons go depends on
-why they came back (`V20270211000200`, team decision 2026-12-02: quarantine is for faulty goods, not for sound goods
-waiting to be delivered again): a return request's receipt, and a carrier's return for LOST / DAMAGED, go into a
-QUARANTINE area; a carrier's return for any reason Sales decide (or none) names no quarantine area - each carton goes
-back AVAILABLE to the DISPATCH area it left from (`fulfillment.pick.dispatch_location_code`), where it may wait to be
-delivered again or be put away by an optional putaway task (source `CARRIER_RETURN`, `V20270211000400`). Cartons are
-scanned by LPN and checked against `fulfillment :: api` `ShipmentCartons`. Confirming is one transaction: receipt
+`@SQLRestriction("receipt_type = 'RETURN'")`; `GoodsReceiptJpaEntity` excludes those rows). Since Part 7
+(`V20270401000200`, plan-giao D5) **every carton that comes back goes into a QUARANTINE area**: a shipment's receipt is
+against a DELIVERY_FAILED shipment (every carton, `source` FAILED_SHIPMENT; confirming the receipt is what makes the
+shipment RETURNED, through `fulfillment :: api` `ShipmentReturns`, before the receipt's lock - nobody records "RETURNED" by
+hand any more), a RETURNED one (a later trip), or a DELIVERED_WITH_EXCEPTIONS one (only its cartons whose current outcome
+is REFUSED, `source` REFUSED_CARTON; the shipment's status never moves) - `ShippedCartons.comingBack`,
+`check_return_receipt_carton`. The way back to the DISPATCH area a carton left from (`V20270211000200`, team decision
+2026-12-02, `fulfillment.pick.dispatch_location_code`, putaway source `CARRIER_RETURN`) is kept only by receipts opened
+before Part 7. Cartons are scanned by LPN and checked against `fulfillment :: api` `ShipmentCartons`. Confirming is one transaction: receipt
 `FOR UPDATE` → `CartonReturns.receive` (SKU locks → cartons; each carton CONSUMED → IN_STOCK sealed, in its own lot,
 QUARANTINE or AVAILABLE as above) → receipt `CLOSED` → `ReturnedGoodsReceived` after commit. A warehouse manager then
 releases a quarantined carton to putaway or writes it off (4D-1).
@@ -513,6 +515,24 @@ transaction as an `order_settlement` of kind `GOODS_RETURNED`; the accountant re
 publishes `OrderRefundRecorded`.
 
 ### A shipment that comes back (RTM-RETURNED; WF-05 decisions Q-2, Q-3, Q-7, Q-12; redelivery spec PR 1)
+
+**Since P7a (V20270401000100; 17 §4.15, §5.7; GT-1 ... GT-9, GT-30) a case is opened at the failure.** A shipment
+recorded `DELIVERY_FAILED` - by its driver, on their behalf, or by a correction - opens its case OPEN at once
+(`FailureCaseLifecycle`, called by `OrderServiceImpl` after the order's rows are written), `legacy = false`, with
+`first_failed_on` and `reply_due_on` (+ the contract's reply days; never reset). Sales decide it with
+`POST /orders/{id}/delivery-failures/{caseId}/decisions` (`DeliveryFailureService.decide`): `faultGroup` CUSTOMER /
+SELLER, a basis note and one of REDELIVER_SEPARATE / REDELIVER_WITH_NEXT_BATCH / REDELIVER_NEW_ADDRESS (goods back
+first), HOLD_FOR_CUSTOMER (→ AWAITING_CUSTOMER, no deadline) or TERMINATE (customer's fault; NOTICE after
+`reply_due_on`; the D58 termination closes the rest). Each decision is a row of `delivery_failure_decision`; a
+redelivery's fee is due at the decision (its FAILED_TRIP_FEE item named by the decision, 15 BR-35), never by
+`TripFee`. A redelivery is carried out by the D58 machinery below (release alone or with the batch, pick, check,
+handover) but the case stays REDELIVERY until the new shipment's result: delivered (with or without exceptions) →
+REDELIVERED; failed → the same case OPEN again about that shipment (`failed_shipment_id`, GT-30). A decision is
+withdrawn only before its release (`.../decisions/{id}/withdrawal`). Every GT case not closed holds later batches
+back (`OrderReleaseService.caseAwaitsSales`) and the ordinary closure of the rest. Events for P8:
+`DeliveryFailureDecided`, `HoldForCustomerDecided`, `FailedDeliveryTerminated`. The rows written before are `legacy`:
+read only, their fee refunds still work; the D58 `/redelivery`, `/redelivery-withdrawal` and `/cancellation`
+endpoints are gone. What follows describes the D58 path those rows took.
 
 A shipment the carrier brings back moves the order's status at once, but **its units and its money move only when the
 warehouse confirms the return receipt** - the carrier's report is a word, the receipt is the goods seen (L-I8). At the

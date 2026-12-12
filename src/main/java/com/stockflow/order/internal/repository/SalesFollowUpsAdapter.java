@@ -129,17 +129,25 @@ class SalesFollowUpsAdapter implements SalesFollowUps {
         // The case view's predicate (DeliveryFailureCasesAdapter.AWAITING_DECISION, review lifecycle m3). The days are
         // the live contract's (uk_sales_contract_order_live: one). Overdue ones the oldest first, so a long list never
         // starves the cases waiting longest; the others the newest first, those just opened.
+        // P7a: a GT case counts from its first failure, its own days, and only while OPEN (GT-4, GT-6).
+        String days = DeliveryFailureCasesAdapter.replyDays(
+                "COALESCE(sc.failed_delivery_reply_days, CAST(:defaultDays AS INTEGER))");
         String overdue = overdueAt == null ? "" : """
-                 AND c.goods_back_at IS NOT NULL
+                 AND (NOT c.legacy OR c.goods_back_at IS NOT NULL) AND """ + DeliveryFailureCasesAdapter.MAY_BE_OVERDUE
+                + """
+
                  AND CAST(CAST(""" + DeliveryFailureCasesAdapter.REPLY_PERIOD_FROM + """
                                AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)
-                          + COALESCE(sc.failed_delivery_reply_days, CAST(:defaultDays AS INTEGER)) + 1 AS TIMESTAMP)
+                          + """ + days + """
+                 + 1 AS TIMESTAMP)
                      AT TIME ZONE 'Asia/Ho_Chi_Minh' <= CAST(:overdueAt AS TIMESTAMPTZ)""";
         var query = entityManager.createNativeQuery("""
-                        SELECT c.id, c.order_id, o.order_number, o.customer_id, c.receipt_number, c.opened_at,
+                        SELECT c.id, c.order_id, o.order_number, o.customer_id, COALESCE(c.receipt_number, '-'),
+                               c.opened_at,
                                """ + DeliveryFailureCasesAdapter.REPLY_PERIOD_FROM + " AS reply_period_from," + """
                                CASE WHEN c.last_missed_ride_at > c.goods_back_at THEN c.last_missed_ride_at END,
-                               COALESCE(sc.failed_delivery_reply_days, CAST(:defaultDays AS INTEGER)) AS reply_days
+                               """ + days + """
+                                AS reply_days
                           FROM ordering.delivery_failure_case c
                           JOIN ordering.customer_order o ON o.id = c.order_id
                           LEFT JOIN ordering.sales_contract sc ON sc.order_id = c.order_id AND sc.status <> 'CANCELLED'

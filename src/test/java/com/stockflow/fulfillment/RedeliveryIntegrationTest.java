@@ -37,6 +37,7 @@ import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -80,6 +81,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>Its own context, hence its own database. Helpers are those of {@link FtlDispatchIntegrationTest}, kept here so the
  * two classes can change apart.</p>
  */
+@Disabled("P7a (V20270401000100): the D58 decisions this drives - POST .../redelivery, .../redelivery-withdrawal, "
+        + ".../cancellation, the carrier's RETURNED outcome - are gone; a case opens at the failure and is decided with "
+        + "POST .../decisions. To be rewritten as the GT flow's integration test")
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
 @AutoConfigureMockMvc

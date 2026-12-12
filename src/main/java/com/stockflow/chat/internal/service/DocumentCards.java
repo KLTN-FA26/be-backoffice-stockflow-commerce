@@ -693,7 +693,15 @@ public class DocumentCards {
             payload.put("orderId", failure.orderId().toString());
             payload.put("orderNumber", failure.orderNumber());
             payload.put("shipmentId", failure.shipmentId() == null ? null : failure.shipmentId().toString());
-            payload.putNull("shipmentCode");
+            payload.put("shipmentCode", failure.shipmentCode());
+            // P7a: the batch, the direction decided and the last day to answer - never the fault or the basis.
+            if (failure.deliveryBatchSeq() == null) {
+                payload.putNull("deliveryBatchSeq");
+            } else {
+                payload.put("deliveryBatchSeq", failure.deliveryBatchSeq());
+            }
+            payload.put("decision", failure.decision());
+            payload.put("replyDueOn", failure.replyDueOn() == null ? null : failure.replyDueOn().toString());
             payload.put("status", failure.status());
             payload.put("reasonCode", failure.reasonCode());
             payload.put("redeliveryMode", failure.redeliveryMode());
@@ -713,6 +721,7 @@ public class DocumentCards {
             payload.putPOJO("dueAt", failure.dueAt());
             CardState state = switch (failure.status()) {
                 case "REDELIVERED" -> CardState.ACTED;
+                case "AWAITING_CUSTOMER" -> CardState.OPEN;
                 case "CANCELLED" -> CardState.CANCELLED;
                 default -> CardState.OPEN;
             };

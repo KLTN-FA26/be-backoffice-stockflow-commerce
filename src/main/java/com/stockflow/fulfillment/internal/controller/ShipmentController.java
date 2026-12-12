@@ -22,7 +22,6 @@ import com.stockflow.fulfillment.internal.controller.dto.ShipmentCancellationReq
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentRowResponse;
 import com.stockflow.fulfillment.internal.service.DeliveryNoteService;
-import com.stockflow.fulfillment.internal.service.DeliveryOutcomeEvidence;
 import com.stockflow.fulfillment.internal.service.OutcomeCorrections;
 import com.stockflow.fulfillment.internal.service.ShipmentCancellations;
 import com.stockflow.fulfillment.internal.service.Shipments;
@@ -68,15 +67,13 @@ class ShipmentController {
     private final DispatchWebMapper mapper;
     private final DeliveryNoteService deliveryNotes;
     private final ShipmentCancellations cancellations;
-    private final DeliveryOutcomeEvidence evidence;
     private final DeliveryRecords deliveries;
     private final OutcomeCorrections corrections;
 
     ShipmentController(Shipments shipments, DispatchWebMapper mapper, DeliveryNoteService deliveryNotes,
-                       ShipmentCancellations cancellations, DeliveryOutcomeEvidence evidence,
-                       DeliveryRecords deliveries, OutcomeCorrections corrections) {
+                       ShipmentCancellations cancellations, DeliveryRecords deliveries,
+                       OutcomeCorrections corrections) {
         this.corrections = corrections;
-        this.evidence = evidence;
         this.deliveries = deliveries;
         this.shipments = shipments;
         this.mapper = mapper;
@@ -127,8 +124,8 @@ class ShipmentController {
             + "onBehalfNote (required) and the shipment's version; the trip's DEPARTED and the shipment's ARRIVED are "
             + "entered on behalf with it when missing. The order follows (a delivery makes the batch's installments "
             + "after delivery due; one with exceptions does not, P6/P8). fulfillment-delivery-outcomes:UPDATE and "
-            + ":APPROVE (403 without). {\"outcome\":\"RETURNED\"} alone still records a failed shipment back at the "
-            + "warehouse (until the return receipt does it, P7). 400 VALIDATION_FAILED, DELIVERY_CARTONS_INCOMPLETE, "
+            + ":APPROVE (403 without). A failed shipment becomes RETURNED only when its return receipt is confirmed "
+            + "(P7, POST /goods-receipts/returns); {\"outcome\":\"RETURNED\"} is gone. 400 VALIDATION_FAILED, DELIVERY_CARTONS_INCOMPLETE, "
             + "DELIVERY_EXCEPTION_SHAPE, DELIVERY_INCIDENT_REQUIRED, DELIVERY_FILES_INVALID, DELIVERY_REASON_RETIRED; "
             + "409 OPTIMISTIC_LOCK, SHIPMENT_ALREADY_SETTLED, SHIPMENT_NOT_ON_TRIP, TRACKING_MILESTONE_LOAD_NOT_DISPATCHED,"
             + " SHIPMENT_STATE_CONFLICT")
@@ -138,10 +135,6 @@ class ShipmentController {
     public ApiResponse<ShipmentResponse> recordOutcome(@PathVariable UUID shipmentId,
             @Valid @RequestBody OnBehalfDeliveryRequest request, @AuthenticatedUser CurrentUser actor) {
         // 09 BR-02, WF-05 Q-7: every outcome takes APPROVE as well - required by the services, for every caller.
-        if (request.returned()) {
-            return ApiResponse.ok(mapper.toResponse(evidence.recordOutcome(shipmentId, new Shipments.Outcome(
-                    "RETURNED", null, null, null), List.of(), actor)));
-        }
         DeliveryRecordRequest delivery = request.delivery();
         if (delivery.result() == null || delivery.result().isBlank() || delivery.version() == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A delivery entered on behalf has its result and "

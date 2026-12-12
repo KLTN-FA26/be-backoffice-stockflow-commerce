@@ -245,9 +245,11 @@ class CustomerOrdersService implements CustomerOrders {
         FailedDeliveryReplyDays.ReplyDays days = replyDays.of(orderId);
         return ofOrder.stream().map(failure -> {
             // As the back office reads it (DeliveryFailureService): the goods on their way back, or owed again.
-            boolean awaiting = failure.status() == DeliveryFailureCase.Status.OPEN
-                    && order != null && (order.owesUnitsOf(failure.shipmentId()) || order.shipments().stream()
-                            .anyMatch(s -> s.id().equals(failure.shipmentId()) && s.awaitingReturnReceipt()));
+            // P7a: a GT case waits from the failure on, its goods back or not.
+            boolean awaiting = failure.undecided() || failure.legacy()
+                    && failure.status() == DeliveryFailureCase.Status.OPEN
+                    && order != null && (order.owesUnitsOf(failure.failedShipmentId()) || order.shipments().stream()
+                            .anyMatch(s -> s.id().equals(failure.failedShipmentId()) && s.awaitingReturnReceipt()));
             // Review A5: the customer did not cancel a return the system recorded and settled as the carrier's
             // (closure RECORDED_ON_RETURN, or a stray record of goods owed to nobody) - it reads RETURNED.
             boolean recordedOnly = failure.status() == DeliveryFailureCase.Status.OPEN
@@ -256,6 +258,7 @@ class CustomerOrdersService implements CustomerOrders {
                     && DeliveryFailureService.systemClosureNote().equals(failure.decisionNote());
             String state = recordedOnly ? "RETURNED" : switch (failure.status()) {
                 case OPEN -> "AWAITING_DECISION";
+                case AWAITING_CUSTOMER -> "AWAITING_CUSTOMER";
                 case REDELIVERY -> "REDELIVERY_SCHEDULED";
                 case REDELIVERED -> "REDELIVERED";
                 case CANCELLED -> "CANCELLED";
@@ -265,15 +268,26 @@ class CustomerOrdersService implements CustomerOrders {
             var terms = failure.redelivery();
             // Review round 2 N8, round 3 m-4: a fee is shown only once it is owed (CHARGED) - never one waiting for the
             // trip's outcome or the cause Sales record, nor one dropped.
-            boolean owed = terms != null && failure.redeliveryFeeCharged();
+            // P7a: a GT case's fee is owed from its decision (15 BR-35).
+            boolean owed = terms != null && (failure.redeliveryFeeCharged() || !failure.legacy());
             Integer seq = terms == null || terms.travelsWithBatchId() == null || order == null || batches == null
                     ? null : batches.batch(order, terms.travelsWithBatchId())
                     .map(DeliveryBatch::seq).orElse(null);
+            java.time.Instant gtDue = failure.replyDueOn() == null ? null : failure.replyDueOn().plusDays(1)
+                    .atStartOfDay(com.stockflow.common.domain.BusinessCalendar.ZONE).toInstant();
             return new DeliveryFailure(failure.shipmentId(), state,
-                    awaiting && failure.replyPeriodFrom() != null ? days.dueAt(failure.replyPeriodFrom()) : null,
+                    !failure.legacy() ? (failure.status() == DeliveryFailureCase.Status.OPEN ? gtDue : null)
+                    : awaiting && failure.replyPeriodFrom() != null ? days.dueAt(failure.replyPeriodFrom()) : null,
                     terms == null ? null : terms.mode().name(), seq,
                     owed ? terms.feeNet() : null, owed ? terms.feeTax() : null,
-                    failure.redeliveryShipmentId());
+                    failure.redeliveryShipmentId(),
+                    // P7a: never the fault Sales found nor their basis (16 BR-07).
+                    order == null ? null : order.shipments().stream()
+                            .filter(s -> s.id().equals(failure.failedShipmentId())).findFirst()
+                            .map(s -> s.carriage() == null ? null : s.carriage().shipmentCode()).orElse(null),
+                    order == null || batches == null ? null : batches.batch(order, failure.deliveryBatchId())
+                            .map(DeliveryBatch::seq).orElse(null),
+                    failure.decisionInForce().map(d -> d.kind().name()).orElse(null), failure.replyDueOn());
         }).toList();
     }
 

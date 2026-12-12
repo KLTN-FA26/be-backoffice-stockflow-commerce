@@ -149,7 +149,54 @@ public record DeliveryFailureCaseResponse(
         @Schema(description = "When it was withdrawn", nullable = true) Instant redeliveryWithdrawnAt,
         @Schema(description = "WF-05 2026-12-03: released on a trip of its own with every carton still in the dispatch "
                 + "area - picked where it waits, so the order is at the carton check until the handover; false "
-                + "otherwise") boolean straightToCheck) {
+                + "otherwise") boolean straightToCheck,
+        @Schema(description = "P7a: a case of the earlier design (D58), read only - never decided again; its fee "
+                + "refunds still work") boolean legacy,
+        @Schema(description = "The shipment's code", nullable = true) String shipmentCode,
+        @Schema(description = "The seq of the shipment's delivery batch", nullable = true) Integer deliveryBatchSeq,
+        @Schema(description = "P7a (GT-4): the day the shipment first failed", nullable = true)
+        java.time.LocalDate firstFailedOn,
+        @Schema(description = "P7a (GT-4): the customer's last day to answer - never reset, not even by a redelivery "
+                + "that failed again (GT-30); NOTICE only after it", nullable = true) java.time.LocalDate replyDueOn,
+        @Schema(description = "P7a (GT-1): whose fault Sales found it was, of the decision in force (FaultGroup: the "
+                + "customer's or the seller's)", nullable = true) String faultGroup,
+        @Schema(description = "P7a: why a GT case closed", nullable = true,
+                allowableValues = {"REDELIVERED", "TERMINATED", "OUTCOME_CORRECTED"}) String closedReason,
+        @Schema(description = "P7a: the goods of the shipment that failed are back in the warehouse (its return receipt "
+                + "confirmed) - what a redelivery waits for") boolean goodsBack,
+        @Schema(description = "P7a: what Sales may decide now, for either fault (a SELLER fault leaves the three "
+                + "REDELIVER_* only)") List<String> allowedDecisions,
+        @Schema(description = "P7a: the batches the goods may ride with now") List<RideableBatch> nextBatches,
+        @Schema(description = "P7a: every decision recorded on the case, oldest first") List<Decision> decisions,
+        @Schema(description = "P7a (GT-30): the shipment whose failure the case answers now", nullable = true)
+        UUID failedShipmentId,
+        @Schema(description = "P7a: the order's address amendments in force - what REDELIVER_NEW_ADDRESS names; empty "
+                + "on a legacy case") List<AddressAmendment> addressAmendments) {
+
+    /** P7a: an address amendment of the order in force. */
+    public record AddressAmendment(UUID amendmentId, String address, Instant effectiveAt) {
+    }
+
+    /** P7a: a batch a redelivery may ride with. */
+    public record RideableBatch(UUID deliveryBatchId, int seq, UUID warehouseId) {
+    }
+
+    /** P7a: one decision of the case (contract {@code decisions[]}). */
+    public record Decision(UUID decisionId, int seq, String decision, String faultGroup, String basisNote,
+                           @Schema(nullable = true) UUID travelsWithBatchId,
+                           @Schema(nullable = true) UUID addressAmendmentId,
+                           @Schema(nullable = true) String terminationBasis,
+                           @Schema(nullable = true) BigDecimal cancellationFee,
+                           @Schema(nullable = true) String cancellationFeeBearer,
+                           @Schema(nullable = true) BigDecimal redeliveryFee,
+                           @Schema(nullable = true) BigDecimal redeliveryFeeTax,
+                           @Schema(nullable = true) UUID feeInstallmentId,
+                           @Schema(nullable = true) UUID redeliveryShipmentId,
+                           @Schema(nullable = true) String redeliveryShipmentCode, Instant decidedAt,
+                           UUID decidedBy, @Schema(nullable = true) String decidedByName, boolean onBehalf,
+                           @Schema(nullable = true) Instant withdrawnAt,
+                           @Schema(nullable = true) String withdrawnReason) {
+    }
 
     /** A later delivery batch of the order. */
     public record NextBatch(UUID id, int seq, @Schema(nullable = true) java.time.LocalDate windowStart,

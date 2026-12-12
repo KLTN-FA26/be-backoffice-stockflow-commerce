@@ -1215,16 +1215,11 @@ class PermissionMatrixTest {
         Map<String, String> expected = Map.ofEntries(
                 Map.entry("GET /api/v1/orders/delivery-failures", "sales-orders:READ"),
                 Map.entry("GET /api/v1/orders/{orderId}/delivery-failures", "sales-orders:READ"),
-                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/cancellation",
-                        "sales-order-cancellations:UPDATE"),
-                // WF-05 review F6.1: what came back with no case yet is cancelled under the same permission.
-                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/cancellation",
-                        "sales-order-cancellations:UPDATE"),
-                // Redelivery spec PR 2: delivering again.
-                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery",
+                // P7a: Sales decide a case (every direction, termination included) and withdraw a decision under the
+                // permission that delivering again had; the D58 redelivery / cancellation endpoints are gone.
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/decisions",
                         "sales-order-holds:UPDATE"),
-                // Owner decision 1: withdrawing a decision not released puts the order back on its hold.
-                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-withdrawal",
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/decisions/{decisionId}/withdrawal",
                         "sales-order-holds:UPDATE"),
                 // Round 3/4: Accounting's worklist and record of redelivery fees paid and dropped, as every refund.
                 Map.entry("GET /api/v1/orders/delivery-failures/refunds-owed", "payment-refunds:READ"),
