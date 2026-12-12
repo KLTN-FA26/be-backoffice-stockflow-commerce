@@ -304,10 +304,15 @@ class OrderReleaseService implements OrderReleases {
      * released past them would ship as if they were not owed. The hold is not the gate; the case is.
      */
     private static boolean caseAwaitsSales(Order order, List<DeliveryFailureCase> cases) {
+        // P7a (17 §4.15, BR-42): a GT case not decided - OPEN, or waiting for the customer - holds every later batch
+        // back, before or after its goods are back; the derived "Giao thất bại - chờ xử lý" flag of the batch.
+        if (cases.stream().anyMatch(DeliveryFailureCase::undecided)) {
+            return true;
+        }
         return !order.heldForDeliveryFailure() && cases.stream()
                 .anyMatch(c -> c.status() == DeliveryFailureCase.Status.OPEN && !c.awaitingReceipt()
-                && order.shipments().stream().anyMatch(s -> s.id().equals(c.shipmentId()))
-                && order.owesUnitsOf(c.shipmentId()));
+                && order.shipments().stream().anyMatch(s -> s.id().equals(c.failedShipmentId()))
+                && order.owesUnitsOf(c.failedShipmentId()));
     }
 
     /** The cases decided to be delivered again and not released, in the order they were decided. */

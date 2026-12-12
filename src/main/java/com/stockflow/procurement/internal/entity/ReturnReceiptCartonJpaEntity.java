@@ -59,6 +59,13 @@ public class ReturnReceiptCartonJpaEntity extends BaseEntity {
     @Column(name = "quarantine_location_id")
     private UUID quarantineLocationId;
 
+    /**
+     * Why a shipment's carton came back (P7a, D5): FAILED_SHIPMENT or REFUSED_CARTON; null on a return request's
+     * receipt. Written once, at the scan.
+     */
+    @Column(name = "source", length = 16, updatable = false)
+    private String source;
+
     /** Whether it goes back into stock on confirmation: a sealed carton only (WF-05 Q-18). */
     @Column(name = "stock_entered", nullable = false)
     private boolean stockEntered;
@@ -95,6 +102,13 @@ public class ReturnReceiptCartonJpaEntity extends BaseEntity {
     }
 
     public UUID getQuarantineLocationId() { return quarantineLocationId; }
+
+    /** Names why it came back, before the row is first written. */
+    public void cameBackAs(String why) {
+        this.source = why;
+    }
+
+    public String getSource() { return source; }
 
     public void recount(int units, UUID by) {
         this.countedQty = units;

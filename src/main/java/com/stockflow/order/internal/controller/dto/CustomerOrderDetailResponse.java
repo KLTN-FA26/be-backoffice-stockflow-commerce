@@ -130,7 +130,14 @@ public record CustomerOrderDetailResponse(
                     + "e-invoice and owed as an installment from its handover", nullable = true)
             BigDecimal redeliveryFeeTotal,
             @Schema(description = "The shipment that carried the goods again, once handed over", nullable = true)
-            UUID redeliveryShipmentId) {
+            UUID redeliveryShipmentId,
+            @Schema(description = "P7a: the code of the shipment that failed", nullable = true) String shipmentCode,
+            @Schema(description = "P7a: the seq of its delivery batch", nullable = true) Integer deliveryBatchSeq,
+            @Schema(description = "P7a: the direction Sales decided (REDELIVER_SEPARATE, REDELIVER_WITH_NEXT_BATCH, "
+                    + "REDELIVER_NEW_ADDRESS, HOLD_FOR_CUSTOMER, TERMINATE); null while undecided", nullable = true)
+            String decision,
+            @Schema(description = "P7a: the last day the customer may answer", nullable = true)
+            java.time.LocalDate replyDueOn) {
     }
 
     @Schema(name = "CustomerOrderFee")

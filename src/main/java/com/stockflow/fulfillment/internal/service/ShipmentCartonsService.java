@@ -35,8 +35,10 @@ public class ShipmentCartonsService implements ShipmentCartons {
 
     @Override
     public Optional<ShippedCartons> ofShipment(UUID shipmentId) {
+        // P7a (D5): a delivery with exceptions sends back its refused cartons only; the rest stayed with the customer.
         return queries.shipment(shipmentId).map(s -> new ShippedCartons(s.id(), s.code(), s.orderId(), s.warehouseId(),
-                s.status(), s.failureReason(), cartons(queries.cartonsOn(s.orderId(), List.of(s.id())))));
+                s.status(), s.failureReason(), cartons(queries.cartonsOn(s.orderId(), List.of(s.id()))),
+                "DELIVERED_WITH_EXCEPTIONS".equals(s.status()) ? queries.refusedLpnsOf(s.id()) : java.util.Set.of()));
     }
 
     @Override

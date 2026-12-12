@@ -53,6 +53,11 @@ public final class DeliveryFailureCase {
         OPEN,
         /** Sales decided to deliver again: the goods are held for the order, then released, picked and checked. */
         REDELIVERY,
+        /**
+         * P7a (GT-6): Sales decided to keep the goods until the customer names a day - no deadline; the next decision
+         * (deliver again, or terminate) is Sales' when the customer answers. Never a D58 case's.
+         */
+        AWAITING_CUSTOMER,
         /** The goods were handed over again, on a new shipment. */
         REDELIVERED,
         /** What was not delivered was cancelled. */
@@ -180,6 +185,36 @@ public final class DeliveryFailureCase {
     /** Round 6 m6-1: when the warehouse last missed these goods' ride; null when it never did. */
     private Instant lastMissedRideAt;
 
+    /**
+     * P7a: a case opened since the failure-case rewrite answers to the GT rules ({@code legacy} false); one written
+     * before (the D58 design) is read only - never reopened, never decided again (17 §4.6 step 20).
+     */
+    private boolean legacy = true;
+    /** P7a (GT-1): whose fault Sales found it was - the decision in force's; null while undecided. */
+    private DeliveryFailureDecision.FaultGroup faultGroup;
+    /** P7a (GT-4): the day of the first failure, and the end of the customer's answer period - never reset. */
+    private java.time.LocalDate firstFailedOn;
+    private java.time.LocalDate replyDueOn;
+    /** P7a: why a GT case closed. */
+    private ClosedReason closedReason;
+    /**
+     * P7a (GT-30): the shipment whose failure the case answers now - the one it opened for, or the redelivery that
+     * failed again. Its goods coming back are what a redelivery waits for.
+     */
+    private UUID failedShipmentId;
+    /** P7a: every decision Sales recorded on it, oldest first. */
+    private List<DeliveryFailureDecision> decisions = List.of();
+
+    /** Why a GT case closed (P1a D1). */
+    public enum ClosedReason {
+        /** The goods delivered again arrived (DELIVERED, or DELIVERED_WITH_EXCEPTIONS - a shortfall is a card). */
+        REDELIVERED,
+        /** What was not delivered was terminated, by this case's decision or with the rest of the order. */
+        TERMINATED,
+        /** The failure was corrected away (09 §5.1): nothing failed, nothing to decide. */
+        OUTCOME_CORRECTED
+    }
+
     /** Round 4: why a decision to deliver again was withdrawn. */
     public enum WithdrawnReason {
         /** Sales withdrew it before its release. */
@@ -293,6 +328,42 @@ public final class DeliveryFailureCase {
         return new DeliveryFailureCase(id, orderId, shipmentId, deliveryBatchId, null, null, warehouseId,
                 failureReason, failureNote, units, List.of(), at, Status.OPEN, null, null, null, null, null, false,
                 null, null, null, null, null, null, null, 0L);
+    }
+
+    /**
+     * P7a (17 §4.15 step 62, §5.7; GT-2, GT-4): the case a shipment's failure opens at once - recorded by the driver,
+     * on their behalf, or by a correction - OPEN, before the goods are back, so Sales decide while they come back and
+     * nothing later is released meanwhile. The answer period runs from {@code firstFailedOn} to {@code replyDueOn}.
+     */
+    public static DeliveryFailureCase openOnFailure(UUID id, UUID orderId, UUID shipmentId, UUID deliveryBatchId,
+                                                    UUID warehouseId, DeliveryFailureReason failureReason,
+                                                    String failureNote, Map<UUID, Integer> units, Instant at,
+                                                    java.time.LocalDate firstFailedOn,
+                                                    java.time.LocalDate replyDueOn) {
+        DeliveryFailureCase opened = openAtReport(id, orderId, shipmentId, deliveryBatchId, warehouseId, failureReason,
+                failureNote, units, at);
+        if (replyDueOn.isBefore(firstFailedOn)) {
+            throw new IllegalArgumentException("An answer period ends on or after the failure");
+        }
+        opened.legacy = false;
+        opened.firstFailedOn = Objects.requireNonNull(firstFailedOn, "firstFailedOn");
+        opened.replyDueOn = Objects.requireNonNull(replyDueOn, "replyDueOn");
+        opened.failedShipmentId = shipmentId;
+        return opened;
+    }
+
+    /** Rehydration of what a GT case adds (P7a); a legacy case is restored without it. */
+    public DeliveryFailureCase restoreGt(DeliveryFailureDecision.FaultGroup faultGroup, java.time.LocalDate firstFailedOn,
+                                         java.time.LocalDate replyDueOn, ClosedReason closedReason,
+                                         UUID failedShipmentId, List<DeliveryFailureDecision> decisions) {
+        this.legacy = false;
+        this.faultGroup = faultGroup;
+        this.firstFailedOn = firstFailedOn;
+        this.replyDueOn = replyDueOn;
+        this.closedReason = closedReason;
+        this.failedShipmentId = failedShipmentId;
+        this.decisions = decisions == null ? List.of() : List.copyOf(decisions);
+        return this;
     }
 
     /** Rehydration of the redelivery fee's state, when it was dropped, and the refund it owes. */
@@ -426,6 +497,261 @@ public final class DeliveryFailureCase {
         this.carrierClaim = false;
     }
 
+    // ------------------------------------------------------------------ GT (P7a)
+
+    /** Whether it is a case of the D58 design, read only (P7a). */
+    public boolean legacy() { return legacy; }
+    public DeliveryFailureDecision.FaultGroup faultGroup() { return faultGroup; }
+    public java.time.LocalDate firstFailedOn() { return firstFailedOn; }
+    public java.time.LocalDate replyDueOn() { return replyDueOn; }
+    public ClosedReason closedReason() { return closedReason; }
+    public List<DeliveryFailureDecision> decisions() { return decisions; }
+
+    /**
+     * The shipment whose units the case decides now: a D58 case's own; a GT case's failed shipment - the redelivery that
+     * failed again after GT-30.
+     */
+    public UUID failedShipmentId() {
+        return legacy || failedShipmentId == null ? shipmentId : failedShipmentId;
+    }
+
+    /** Whether the goods of the shipment that failed are back in the warehouse (contract {@code goodsBack}). */
+    public boolean goodsBack() {
+        return receiptId != null;
+    }
+
+    /** Whether Sales owe it a decision: a GT case OPEN, or waiting for the customer (no deadline, still undecided). */
+    public boolean undecided() {
+        return !legacy && (status == Status.OPEN || status == Status.AWAITING_CUSTOMER);
+    }
+
+    /** GT-4: OPEN past the answer period. A case waiting for the customer has no deadline (GT-6). */
+    public boolean overdue(java.time.LocalDate today) {
+        return !legacy && status == Status.OPEN && replyDueOn != null && today.isAfter(replyDueOn);
+    }
+
+    /** The decision in force: the latest not withdrawn; empty when none (undecided, or after GT-30). */
+    public java.util.Optional<DeliveryFailureDecision> decisionInForce() {
+        if (status != Status.REDELIVERY && status != Status.AWAITING_CUSTOMER && status != Status.REDELIVERED) {
+            return java.util.Optional.empty();
+        }
+        for (int i = decisions.size() - 1; i >= 0; i--) {
+            if (decisions.get(i).inForce()) {
+                return java.util.Optional.of(decisions.get(i));
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
+    /** The number the next decision takes. */
+    public int nextDecisionSeq() {
+        return decisions.size() + 1;
+    }
+
+    private void requireGt(String what) {
+        if (legacy) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case %s is of "
+                    + "the earlier design and is read only; it cannot %s").formatted(id, what));
+        }
+    }
+
+    private void requireUndecided(String what) {
+        requireGt(what);
+        if (status != Status.OPEN && status != Status.AWAITING_CUSTOMER) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case %s is %s; "
+                    + "only a case waiting for Sales or for the customer can %s").formatted(id, status, what));
+        }
+    }
+
+    /**
+     * Sales decide to deliver the goods again (17 §4.15 step 64 (1)-(3), GT-3, GT-5): OPEN or AWAITING_CUSTOMER →
+     * REDELIVERY, the decision appended. The caller has charged the fee already - it is due now (15 BR-35) - and named
+     * its item on {@code decision}. The warehouse carries it out as a D58 redelivery: released alone or with the next
+     * batch, picked, checked, handed over on a new shipment.
+     */
+    public void decideRedelivery(DeliveryFailureDecision decision, Redelivery terms) {
+        requireUndecided("be delivered again");
+        Objects.requireNonNull(terms, "terms");
+        if (!decision.kind().redelivers() || decision.kind().mode() != terms.mode()) {
+            throw new IllegalArgumentException("A redelivery is carried out as decided");
+        }
+        DeliveryFailureDecision.requireAllowed(decision.kind(), decision.faultGroup(), goodsBack(),
+                terms.travelsWithBatchId() != null);
+        if (terms.mode() == RedeliveryMode.WITH_NEXT_BATCH && (deliveryBatchId == null
+                || terms.travelsWithBatchId().equals(deliveryBatchId))) {
+            throw new IllegalArgumentException("A redelivery rides with a later batch than its own");
+        }
+        append(decision);
+        this.status = Status.REDELIVERY;
+        this.redelivery = terms;
+    }
+
+    /**
+     * Sales decide to keep the goods for the customer (GT-6): AWAITING_CUSTOMER, no deadline. The goods - back, or
+     * coming back - stay held for the order.
+     */
+    public void decideHold(DeliveryFailureDecision decision) {
+        requireUndecided("wait for the customer");
+        if (decision.kind() != DeliveryFailureDecision.Kind.HOLD_FOR_CUSTOMER) {
+            throw new IllegalArgumentException("Not a hold");
+        }
+        DeliveryFailureDecision.requireAllowed(decision.kind(), decision.faultGroup(), goodsBack(), false);
+        append(decision);
+        this.status = Status.AWAITING_CUSTOMER;
+        this.redelivery = null;
+    }
+
+    /**
+     * Sales terminate (GT-7): the decision is recorded; the case closes with the rest of the order
+     * ({@link #cancel(String, DeliveryFailureReason, TerminationBasis, UUID, Instant)}), in the same transaction.
+     */
+    public void recordTermination(DeliveryFailureDecision decision) {
+        requireUndecided("be terminated");
+        if (decision.kind() != DeliveryFailureDecision.Kind.TERMINATE || decision.terminationBasis() == null) {
+            throw new IllegalArgumentException("Not a termination");
+        }
+        DeliveryFailureDecision.requireAllowed(decision.kind(), decision.faultGroup(), goodsBack(), false);
+        if (decision.terminationBasis() == TerminationBasis.NOTICE
+                && !decision.decidedAt().atZone(com.stockflow.common.domain.BusinessCalendar.ZONE).toLocalDate().isAfter(replyDueOn)) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_NOTICE_TOO_EARLY, ("The customer may answer until "
+                    + "%s; terminate by notice after that, or as agreed with them").formatted(replyDueOn));
+        }
+        // The decision is written before the case (tg_delivery_failure_decision reads the case as GT, not closed).
+        this.decisions = append(decisions, decision);
+        this.faultGroup = decision.faultGroup();
+    }
+
+    private void append(DeliveryFailureDecision decision) {
+        if (decision.seq() != nextDecisionSeq()) {
+            throw new IllegalArgumentException("Decision " + decision.seq() + " is not the next of case " + id);
+        }
+        this.decisions = append(decisions, decision);
+        this.faultGroup = decision.faultGroup();
+        this.decidedBy = decision.decidedBy();
+        this.decidedAt = decision.decidedAt();
+        this.decisionNote = decision.basisNote().strip();
+    }
+
+    private static List<DeliveryFailureDecision> append(List<DeliveryFailureDecision> to, DeliveryFailureDecision one) {
+        List<DeliveryFailureDecision> all = new java.util.ArrayList<>(to);
+        all.add(one);
+        return List.copyOf(all);
+    }
+
+    /**
+     * Sales withdraw the decision in force (17 §5.7): a redelivery only before the warehouse released it
+     * ({@code DELIVERY_FAILURE_ALREADY_RELEASED}), a hold at any time. The case is OPEN again; a fee charged stays
+     * charged (the decision's item is the customer's to pay - Sales lower it through payment, P8).
+     *
+     * @return the decision as withdrawn
+     */
+    public DeliveryFailureDecision withdrawDecision(UUID decisionId, String reason, UUID by, Instant at) {
+        requireGt("have a decision withdrawn");
+        DeliveryFailureDecision inForce = decisionInForce().filter(d -> d.id().equals(decisionId))
+                .orElseThrow(() -> new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Decision %s "
+                        + "is not the one in force on delivery failure case %s").formatted(decisionId, id)));
+        if (status == Status.REDELIVERED || inForce.redeliveryShipmentId() != null || releasedAt != null) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_ALREADY_RELEASED, ("Decision %d of delivery failure "
+                    + "case %s was released to the warehouse already").formatted(inForce.seq(), id));
+        }
+        if (reason == null || reason.isBlank() || reason.strip().length() > 1000) {
+            throw fieldError("reason", "Withdrawing a decision says why, in at most 1000 characters", "NotBlank");
+        }
+        DeliveryFailureDecision withdrawn = inForce.withdrawn(reason.strip(), by, at);
+        List<DeliveryFailureDecision> all = new java.util.ArrayList<>(decisions);
+        all.set(all.indexOf(inForce), withdrawn);
+        this.decisions = List.copyOf(all);
+        this.status = Status.OPEN;
+        this.decidedBy = null;
+        this.decidedAt = null;
+        this.decisionNote = null;
+        this.redelivery = null;
+        this.withdrawnReason = WithdrawnReason.SALES;
+        this.withdrawnAt = at;
+        return withdrawn;
+    }
+
+    /**
+     * The goods delivered again left on {@code shipment} (handover): the decision is carried out; the case stays
+     * REDELIVERY until that shipment's delivery result is known (GT-30).
+     */
+    public DeliveryFailureDecision handedOverAgain(UUID shipment) {
+        requireGt("be handed over again");
+        if (!released() || redeliveryShipmentId != null) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case %s is %s:"
+                    + " only a released redelivery is handed over").formatted(id, status));
+        }
+        if (shipmentId.equals(shipment) || failedShipmentId().equals(shipment)) {
+            throw new IllegalArgumentException("A redelivery is a new shipment");
+        }
+        DeliveryFailureDecision inForce = decisionInForce().orElseThrow(() ->
+                new IllegalStateException("Delivery failure case " + id + " has no decision in force"));
+        DeliveryFailureDecision carried = inForce.carriedBy(shipment);
+        List<DeliveryFailureDecision> all = new java.util.ArrayList<>(decisions);
+        all.set(all.indexOf(inForce), carried);
+        this.decisions = List.copyOf(all);
+        this.redeliveryShipmentId = shipment;
+        return carried;
+    }
+
+    /** The shipment carrying the goods again was delivered - in full or with exceptions: REDELIVERED, closed. */
+    public void redeliveryArrived(UUID by, Instant at) {
+        requireGt("be redelivered");
+        if (status != Status.REDELIVERY || redeliveryShipmentId == null) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case %s is %s;"
+                    + " only goods handed over again arrive").formatted(id, status));
+        }
+        this.status = Status.REDELIVERED;
+        this.closedReason = ClosedReason.REDELIVERED;
+        this.redeliveredAt = Objects.requireNonNull(at, "at");
+        this.closedAt = at;
+        this.closedBy = by;
+    }
+
+    /**
+     * GT-30: the shipment carrying the goods again failed too - the same case is OPEN again, about that shipment, for a
+     * new decision; the answer period is not reset, and the goods are awaited again on that shipment's receipt.
+     */
+    public void redeliveryFailedAgain(DeliveryFailureReason reason, String note) {
+        requireGt("be reopened");
+        if (status != Status.REDELIVERY || redeliveryShipmentId == null) {
+            throw new IllegalStateException("Delivery failure case " + id + " has no redelivery on its way");
+        }
+        this.failedShipmentId = redeliveryShipmentId;
+        this.redeliveryShipmentId = null;
+        this.status = Status.OPEN;
+        this.failureReason = reason == null ? DeliveryFailureReason.OTHER : reason;
+        this.failureNote = note;
+        this.receiptId = null;
+        this.receiptNumber = null;
+        this.goodsBackAt = null;
+        this.releasedAt = null;
+        this.releasedBy = null;
+        this.redelivery = null;
+        this.decidedBy = null;
+        this.decidedAt = null;
+        this.decisionNote = null;
+    }
+
+    /**
+     * The failure it opened for was corrected away (09 §5.1, P6) before anything was carried out: CANCELLED, closure
+     * OUTCOME_CORRECTED - nothing failed, nothing to decide.
+     */
+    public void closeAsCorrected(String note, UUID by, Instant at) {
+        requireGt("be closed as corrected");
+        if (status != Status.OPEN && status != Status.AWAITING_CUSTOMER) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case %s is %s:"
+                    + " a decision carried out stands; correct the delivery after it").formatted(id, status));
+        }
+        close(note, by, at);
+        this.closedReason = ClosedReason.OUTCOME_CORRECTED;
+    }
+
+    /** The goods of the shipment that failed came back again (GT-30): its receipt is recorded once per failure. */
+    public boolean awaitsReceiptOf(UUID shipment) {
+        return !legacy && receiptId == null && failedShipmentId().equals(shipment);
+    }
+
     private static BusinessException fieldError(String field, String message, String code) {
         return new BusinessException(ErrorCode.VALIDATION_FAILED, message,
                 List.of(new com.stockflow.common.api.FieldError(field, message, code)));
@@ -443,7 +769,7 @@ public final class DeliveryFailureCase {
 
     /** Whether it still wants the goods that came back held for its order: not decided yet, or to be delivered again. */
     public boolean wantsGoodsHeld() {
-        return status == Status.OPEN || awaitingRelease();
+        return status == Status.OPEN || status == Status.AWAITING_CUSTOMER || awaitingRelease();
     }
 
     /** The warehouse manager released the redelivery to the warehouse, every unit of it held there. */
@@ -632,6 +958,26 @@ public final class DeliveryFailureCase {
             throw new IllegalStateException("Delivery failure case of receipt " + receiptNumber
                     + " does not ride with a batch released");
         }
+        if (!legacy) {
+            // P7a: the system withdraws the decision in force; the answer period is not reset (GT-4) and nothing is
+            // charged again - the fee was due at the decision.
+            DeliveryFailureDecision inForce = decisionInForce().orElseThrow(() ->
+                    new IllegalStateException("Delivery failure case " + id + " has no decision in force"));
+            List<DeliveryFailureDecision> all = new java.util.ArrayList<>(decisions);
+            all.set(all.indexOf(inForce), inForce.withdrawn("MISSED_RIDE: its batch left without the goods", null,
+                    Objects.requireNonNull(at, "at")));
+            this.decisions = List.copyOf(all);
+            this.status = Status.OPEN;
+            this.decidedBy = null;
+            this.decidedAt = null;
+            this.decisionNote = null;
+            this.redelivery = null;
+            this.releasedAt = null;
+            this.releasedBy = null;
+            this.withdrawnReason = WithdrawnReason.MISSED_RIDE;
+            this.withdrawnAt = at;
+            return;
+        }
         this.status = Status.OPEN;
         this.decidedBy = null;
         this.decidedAt = null;
@@ -676,6 +1022,13 @@ public final class DeliveryFailureCase {
      * cancellation closes what was not delivered; null where it only records goods owed to nobody.
      */
     public void cancel(String note, DeliveryFailureReason decidedCause, TerminationBasis basis, UUID by, Instant at) {
+        if (!legacy) {
+            // P7a: a GT case records whose fault it was on its decision, never a D58 cause.
+            close(note, by, at);
+            this.closedReason = ClosedReason.TERMINATED;
+            this.terminationBasis = basis;
+            return;
+        }
         if (status == Status.OPEN && decidedCause == null) {
             String message = "Deciding a delivery failure case records the cause Sales found";
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, message,
@@ -697,6 +1050,10 @@ public final class DeliveryFailureCase {
      */
     public void cancel(String note, UUID by, Instant at) {
         close(note, by, at);
+        if (!legacy) {
+            // A GT case the system closes is one whose goods nobody is owed any more: the rest of the order was closed.
+            this.closedReason = ClosedReason.TERMINATED;
+        }
     }
 
     private void close(String note, UUID by, Instant at) {
@@ -707,7 +1064,7 @@ public final class DeliveryFailureCase {
         requireNote(note);
         Objects.requireNonNull(by, "by");
         Objects.requireNonNull(at, "at");
-        if (status == Status.OPEN) {
+        if (status == Status.OPEN || decidedAt == null) {
             this.decidedBy = by;
             this.decidedAt = at;
             this.decisionNote = note.strip();

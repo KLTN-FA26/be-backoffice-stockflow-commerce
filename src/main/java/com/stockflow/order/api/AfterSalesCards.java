@@ -61,7 +61,23 @@ public interface AfterSalesCards {
     record DeliveryFailureCard(UUID caseId, UUID orderId, String orderNumber, UUID customerId, UUID shipmentId,
                                String status, String reasonCode, String redeliveryMode, Integer travelsWithBatchSeq,
                                BigDecimal feeGross, String currency, UUID redeliveredShipmentId, Instant updatedAt,
-                               boolean awaitingReceipt, Instant dueAt) {
+                               boolean awaitingReceipt, Instant dueAt, String shipmentCode, Integer deliveryBatchSeq,
+                               String decision, java.time.LocalDate replyDueOn) {
+
+        /**
+         * P7a: as the customer may read it - the shipment's code and batch, the direction of the decision in force
+         * ({@code REDELIVER_SEPARATE} ... {@code TERMINATE}) and the last day to answer; never whose fault Sales found nor
+         * their basis (16 BR-07).
+         */
+        public DeliveryFailureCard(UUID caseId, UUID orderId, String orderNumber, UUID customerId, UUID shipmentId,
+                                   String status, String reasonCode, String redeliveryMode,
+                                   Integer travelsWithBatchSeq, BigDecimal feeGross, String currency,
+                                   UUID redeliveredShipmentId, Instant updatedAt, boolean awaitingReceipt,
+                                   Instant dueAt) {
+            this(caseId, orderId, orderNumber, customerId, shipmentId, status, reasonCode, redeliveryMode,
+                    travelsWithBatchSeq, feeGross, currency, redeliveredShipmentId, updatedAt, awaitingReceipt, dueAt,
+                    null, null, null, null);
+        }
 
         /** Without the receipt and the answer period. */
         public DeliveryFailureCard(UUID caseId, UUID orderId, String orderNumber, UUID customerId, UUID shipmentId,
@@ -69,7 +85,8 @@ public interface AfterSalesCards {
                                    Integer travelsWithBatchSeq, BigDecimal feeGross, String currency,
                                    UUID redeliveredShipmentId, Instant updatedAt) {
             this(caseId, orderId, orderNumber, customerId, shipmentId, status, reasonCode, redeliveryMode,
-                    travelsWithBatchSeq, feeGross, currency, redeliveredShipmentId, updatedAt, false, null);
+                    travelsWithBatchSeq, feeGross, currency, redeliveredShipmentId, updatedAt, false, null, null, null,
+                    null, null);
         }
     }
 

@@ -12,6 +12,7 @@ import com.stockflow.order.api.DeliveryFailureReason;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.DeliveryFailureCase;
 import com.stockflow.order.internal.domain.DeliveryFailureCases;
+import com.stockflow.order.internal.domain.DeliveryFailureDecision;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderId;
 import com.stockflow.order.internal.domain.OrderRepository;
@@ -138,7 +139,7 @@ public class DeliveryFailureService {
      * V20261217000400 marked owed again keeps the money rules it had (D58 (9)): A1 is not applied to it.
      */
     static boolean owedAgainAtItsReceipt(Order order, DeliveryFailureCase failure) {
-        return order.shipments().stream().filter(s -> s.id().equals(failure.shipmentId())).findFirst()
+        return order.shipments().stream().filter(s -> s.id().equals(failure.failedShipmentId())).findFirst()
                 .map(OrderShipment::awaitsDecision).orElse(false);
     }
 
@@ -171,10 +172,31 @@ public class DeliveryFailureService {
                            List<String> decisionOptions, boolean noticeAllowed,
                            java.math.BigDecimal terminationFee,
                            com.stockflow.order.api.CancellationFeeBearer terminationFeeBearer,
-                           boolean straightToCheck) {
+                           boolean straightToCheck, Map<UUID, String> shipmentCodes, Integer deliveryBatchSeq,
+                           List<AddressAmendment> addressAmendments) {
 
         public CaseView {
             decisionOptions = decisionOptions == null ? List.of() : List.copyOf(decisionOptions);
+            shipmentCodes = shipmentCodes == null ? Map.of() : Map.copyOf(shipmentCodes);
+            addressAmendments = addressAmendments == null ? List.of() : List.copyOf(addressAmendments);
+        }
+
+        /** Before P7a named the shipments and the batch's seq. */
+        public CaseView(DeliveryFailureCase failure, String orderNumber, UUID customerId, OrderStatus orderStatus,
+                        Map<UUID, Integer> heldUnits, boolean readyForRelease, boolean awaitingDecision,
+                        Integer replyDays, Instant decisionDueAt, boolean overdue,
+                        boolean contractHasFailedDeliveryClause, NextBatch nextBatch, Integer travelsWithBatchSeq,
+                        List<String> decisionOptions, boolean noticeAllowed, java.math.BigDecimal terminationFee,
+                        com.stockflow.order.api.CancellationFeeBearer terminationFeeBearer, boolean straightToCheck) {
+            this(failure, orderNumber, customerId, orderStatus, heldUnits, readyForRelease, awaitingDecision,
+                    replyDays, decisionDueAt, overdue, contractHasFailedDeliveryClause, nextBatch, travelsWithBatchSeq,
+                    decisionOptions, noticeAllowed, terminationFee, terminationFeeBearer, straightToCheck, null, null,
+                    null);
+        }
+
+        /** P7a: the code of a shipment of the case's order, or null. */
+        public String shipmentCode(UUID shipmentId) {
+            return shipmentId == null ? null : shipmentCodes.get(shipmentId);
         }
 
         /** Before redeliveries skipped picking (2026-12-03): not straight at the carton check. */
@@ -215,6 +237,14 @@ public class DeliveryFailureService {
             this(failure, orderNumber, customerId, orderStatus, heldUnits, readyForRelease, false, null, null, false,
                     false);
         }
+    }
+
+    /**
+     * P7a: an address change of the order in force - what REDELIVER_NEW_ADDRESS names ({@code addressAmendmentId}).
+     *
+     * @param address the new address, one line, as the delivery note prints it
+     */
+    public record AddressAmendment(UUID amendmentId, String address, Instant effectiveAt) {
     }
 
     /** A delivery batch of the order as the decision dialog shows it: the one a redelivery would ride with. */
@@ -342,7 +372,10 @@ public class DeliveryFailureService {
                 .map(c -> new DeliveryFailureCase.Carton(c.lpn(), c.sku(), c.lotNumber(), c.unitsInside(),
                         cartonCondition(c))).toList();
         var existing = cases.findByShipment(event.shipmentId());
-        if (existing.isPresent() && !existing.get().awaitingReceipt()) {
+        // P7a (GT-30): a GT case reopened about a redelivery that failed again waits for that shipment's receipt; a late
+        // receipt of a shipment it no longer answers only adds its cartons.
+        if (existing.isPresent() && (!existing.get().awaitingReceipt()
+                || (!existing.get().legacy() && !existing.get().awaitsReceiptOf(event.shipmentId())))) {
             // BE-13: a later receipt of the same shipment - or this one seen again. Its cartons join the case (each
             // LPN once); the shipment's units were dealt with at its first receipt.
             int added = cases.appendCartons(existing.get().id(), cartons);
@@ -362,6 +395,13 @@ public class DeliveryFailureService {
                     + "failure case is opened", order.orderNumber(), event.receiptNumber(), event.shipmentId());
             return;
         }
+        if (shipment.status() == com.stockflow.order.api.OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+            // P7a (03 §4.2, D5): the refused cartons of a delivery with exceptions came back into quarantine. The
+            // shipment was delivered; nothing of it is owed again here - its shortfall is a card (P7b).
+            log.info("Order {}: return receipt {} took back the refused cartons of shipment {}", order.orderNumber(),
+                    event.receiptNumber(), event.shipmentId());
+            return;
+        }
         if (!shipment.isReturned()) {
             throw new IllegalStateException("Return receipt %s: shipment %s of order %s is %s, not RETURNED".formatted(
                     event.receiptNumber(), event.shipmentId(), order.orderNumber(), shipment.status()));
@@ -375,7 +415,9 @@ public class DeliveryFailureService {
             failure = cases.save(failure);
             cases.appendCartons(failure.id(), cartons);
         }
-        boolean stillOpen = failure == null || failure.status() == DeliveryFailureCase.Status.OPEN;
+        // P7a: a GT case waiting for the customer still wants its goods (GT-6).
+        boolean stillOpen = failure == null || failure.status() == DeliveryFailureCase.Status.OPEN
+                || failure.status() == DeliveryFailureCase.Status.AWAITING_CUSTOMER;
         // BE-16: an order from before RTM-RETURNED still owes the shipment's units (they were owed again when it came
         // back, and Sales were to decide). Its case stays OPEN for that decision; nothing is closed here.
         boolean owedForDecision = order.owesUnitsOf(shipment.id());
@@ -570,6 +612,237 @@ public class DeliveryFailureService {
         return view(cases.find(caseId).orElseThrow());
     }
 
+    // ------------------------------------------------------------------ deciding a GT case (P7a)
+
+    /**
+     * What Sales send to decide a GT case (contract {@code DecisionRequest}; 17 §4.15 step 64; GT-1 ... GT-7).
+     *
+     * @param version          the case's version as Sales read it
+     * @param redeliveryFee    before VAT, whole dong; null = 0; above 0 only for the customer's fault, a redelivery, and a
+     *                         contract printing the clause - due at once (15 BR-35)
+     */
+    public record Decide(long version, DeliveryFailureDecision.FaultGroup faultGroup, String basisNote,
+                         DeliveryFailureDecision.Kind decision, UUID travelsWithBatchId, UUID addressAmendmentId,
+                         DeliveryFailureCase.TerminationBasis terminationBasis,
+                         java.math.BigDecimal cancellationFee, com.stockflow.order.api.CancellationFeeBearer
+                                 cancellationFeeBearer, java.math.BigDecimal redeliveryFee) {
+    }
+
+    private com.stockflow.payment.api.RedeliveryFees redeliveryFees;
+    private com.stockflow.order.internal.repository.OrderAddressChangeJpaRepository addressChanges;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void gtCollaborators(com.stockflow.payment.api.RedeliveryFees redeliveryFees,
+                         com.stockflow.order.internal.repository.OrderAddressChangeJpaRepository addressChanges) {
+        this.redeliveryFees = redeliveryFees;
+        this.addressChanges = addressChanges;
+    }
+
+    /**
+     * Sales decide a GT delivery failure case (P7a; 17 §4.15 step 64, §5.7): whose fault it was, on what basis, and one
+     * of the five directions - under the order's lock, the case's version checked.
+     *
+     * <ul>
+     *   <li>deliver again (separately, with the next batch, or to the address of an amendment in force) - once the goods
+     *       are back (GT-3); the fee, above 0 only for the customer's fault under a contract that prints the clause, is
+     *       due now: its FAILED_TRIP_FEE item is opened in this transaction (15 BR-35). The warehouse then carries it
+     *       out as any redelivery: a new shipment of the same order and batch.</li>
+     *   <li>hold for the customer (customer's fault only, GT-6): AWAITING_CUSTOMER, no deadline;
+     *       {@code HoldForCustomerDecided} tells payment the batch's installments fall due from today (TT-6, P8).</li>
+     *   <li>terminate (customer's fault only, GT-7): AGREED at any time, NOTICE once the answer period passed; the rest of
+     *       the order is closed as a closure of the rest - nothing delivered: RETURNED - and
+     *       {@code FailedDeliveryTerminated} carries the cancellation fee for P8.</li>
+     * </ul>
+     *
+     * @throws BusinessException {@code DELIVERY_FAILURE_CASE_NOT_FOUND}; {@code OPTIMISTIC_LOCK};
+     *         {@code DELIVERY_FAILURE_INVALID_TRANSITION} (a legacy case, or one not waiting for a decision);
+     *         {@code DELIVERY_FAILURE_GOODS_NOT_RECEIVED}; {@code DELIVERY_FAILURE_DECISION_NOT_ALLOWED};
+     *         {@code DELIVERY_FAILURE_NOTICE_TOO_EARLY}; {@code DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT};
+     *         {@code DELIVERY_BATCH_NOT_NEXT}; {@code VALIDATION_FAILED} on a field
+     */
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "delivery-failure-case", resourceId = "#caseId",
+            details = "{decision: #command.decision(), fault: #command.faultGroup()}")
+    public CaseView decide(UUID orderId, UUID caseId, Decide command, UUID by, boolean onBehalf) {
+        java.util.Objects.requireNonNull(command, "command");
+        if (command.faultGroup() == null) {
+            throw fieldError("faultGroup", "Say whose fault the failure was: the customer's or the seller's");
+        }
+        if (command.decision() == null) {
+            throw fieldError("decision", "Choose what is done with the goods");
+        }
+        if (command.basisNote() == null || command.basisNote().isBlank() || command.basisNote().strip().length() > 1000) {
+            throw fieldError("basisNote", "The basis of the decision is required, at most 1000 characters");
+        }
+        Order order = lock(orderId);
+        DeliveryFailureCase failure = load(orderId, caseId);
+        if (failure.version() != command.version()) {
+            throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, ("Delivery failure case %s changed since it was read "
+                    + "(version %d, now %d)").formatted(caseId, command.version(), failure.version()));
+        }
+        if (failure.legacy() || !failure.undecided()) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case %s is "
+                    + "%s%s: only a case waiting for Sales or for the customer takes a decision").formatted(caseId,
+                    failure.status(), failure.legacy() ? " (earlier design, read only)" : ""));
+        }
+        DeliveryFailureDecision.Kind kind = command.decision();
+        java.math.BigDecimal fee = command.redeliveryFee() == null ? java.math.BigDecimal.ZERO : command.redeliveryFee();
+        if (fee.signum() < 0 || fee.stripTrailingZeros().scale() > 0) {
+            throw fieldError("redeliveryFee", "The redelivery fee is whole dong before VAT, 0 or more");
+        }
+        if (fee.signum() > 0 && !kind.redelivers()) {
+            throw fieldError("redeliveryFee", "Only a redelivery carries a redelivery fee");
+        }
+        if (fee.signum() > 0 && (command.faultGroup() != DeliveryFailureDecision.FaultGroup.CUSTOMER
+                || !replyDays.of(orderId).printed())) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT, ("Order %s: a redelivery fee is "
+                    + "charged only for the customer's fault, under a contract printing the failed-delivery clause")
+                    .formatted(order.orderNumber()));
+        }
+        Instant now = now();
+        UUID travelsWith = null;
+        boolean nextBatch = false;
+        if (failure.goodsBack()) {
+            nextBatch = batches.rideableAfter(order, failure.deliveryBatchId(), failure.warehouseId()).isPresent();
+        }
+        DeliveryFailureDecision.requireAllowed(kind, command.faultGroup(), failure.goodsBack(), nextBatch);
+        if (kind == DeliveryFailureDecision.Kind.REDELIVER_WITH_NEXT_BATCH) {
+            if (command.travelsWithBatchId() == null) {
+                throw fieldError("travelsWithBatchId", "A redelivery with the next batch names the batch it rides with");
+            }
+            com.stockflow.order.internal.domain.DeliveryBatch next = batches
+                    .rideableAfter(order, failure.deliveryBatchId(), failure.warehouseId()).orElseThrow();
+            if (!next.id().equals(command.travelsWithBatchId())) {
+                throw new BusinessException(ErrorCode.DELIVERY_BATCH_NOT_NEXT, ("Order %s: the goods ride with "
+                        + "delivery batch %d, the next not released").formatted(order.orderNumber(), next.seq()));
+            }
+            travelsWith = next.id();
+        } else if (command.travelsWithBatchId() != null) {
+            throw fieldError("travelsWithBatchId", "Only a redelivery with the next batch names a batch");
+        }
+        if (kind == DeliveryFailureDecision.Kind.REDELIVER_NEW_ADDRESS) {
+            if (command.addressAmendmentId() == null) {
+                throw fieldError("addressAmendmentId", "A redelivery to a new address names the address amendment");
+            }
+            boolean ofOrder = addressChanges != null && addressChanges.findById(command.addressAmendmentId())
+                    .filter(change -> change.getOrderId().equals(orderId)).isPresent();
+            if (!ofOrder) {
+                throw fieldError("addressAmendmentId", "No address amendment of this order in force with that id");
+            }
+        } else if (command.addressAmendmentId() != null) {
+            throw fieldError("addressAmendmentId", "Only a redelivery to a new address names an amendment");
+        }
+        if ((kind == DeliveryFailureDecision.Kind.TERMINATE) != (command.terminationBasis() != null)) {
+            throw fieldError("terminationBasis", "A termination, and only a termination, says AGREED or NOTICE");
+        }
+        if (kind != DeliveryFailureDecision.Kind.TERMINATE
+                && (command.cancellationFee() != null || command.cancellationFeeBearer() != null)) {
+            throw fieldError("cancellationFee", "Only a termination carries a cancellation fee");
+        }
+        if (command.cancellationFee() != null && (command.cancellationFee().signum() < 0
+                || command.cancellationFee().stripTrailingZeros().scale() > 0)) {
+            throw fieldError("cancellationFee", "The cancellation fee is whole dong, 0 or more");
+        }
+        if (command.cancellationFee() != null && command.cancellationFee().signum() > 0
+                && command.cancellationFeeBearer() == null) {
+            throw fieldError("cancellationFeeBearer", "A cancellation fee says who bears it");
+        }
+        java.math.BigDecimal rate = null;
+        java.math.BigDecimal net = fee.setScale(0, java.math.RoundingMode.UNNECESSARY);
+        java.math.BigDecimal tax = java.math.BigDecimal.ZERO;
+        UUID feeItem = null;
+        if (kind.redelivers()) {
+            rate = CarriageTax.rateOn(taxRates, now);
+            tax = net.signum() > 0 ? CarriageTax.taxOf(net, rate) : java.math.BigDecimal.ZERO;
+        }
+        if (net.signum() > 0) {
+            // 15 BR-35: due when decided - an item of its own, opened now; the decision names it.
+            feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(orderId,
+                    caseId, net, tax, by, now));
+        }
+        DeliveryFailureDecision decision = new DeliveryFailureDecision(Identifiers.newId(),
+                failure.nextDecisionSeq(), kind, command.faultGroup(), command.basisNote().strip(),
+                command.terminationBasis(), travelsWith, command.addressAmendmentId(), command.cancellationFee(),
+                command.cancellationFeeBearer() == null ? null : command.cancellationFeeBearer().name(), net,
+                net.signum() > 0 ? rate : null, tax, feeItem, null, by, now, onBehalf, null, null, null);
+        switch (kind) {
+            case REDELIVER_SEPARATE, REDELIVER_WITH_NEXT_BATCH, REDELIVER_NEW_ADDRESS -> {
+                failure.decideRedelivery(decision, new DeliveryFailureCase.Redelivery(kind.mode(), travelsWith, net,
+                        rate, tax));
+                cases.save(failure);
+                caseChanged(failure, order);
+                if (order.heldForDeliveryFailure() && !decisionsWait(order, cases.ofOrder(orderId))) {
+                    orderService.resumeAfterDeliveryFailure(orderId, decision.basisNote(), by, now);
+                }
+                shippingWarehouses.holdReturnedGoods(orderId);
+                tellWarehouse(order, failure, travelsWith == null ? null
+                        : batches.batch(order, travelsWith).map(com.stockflow.order.internal.domain.DeliveryBatch::seq)
+                        .orElse(null), now);
+            }
+            case HOLD_FOR_CUSTOMER -> {
+                failure.decideHold(decision);
+                cases.save(failure);
+                caseChanged(failure, order);
+                publisher.publishEvent(new com.stockflow.contracts.HoldForCustomerDecided(Identifiers.newId(), caseId,
+                        decision.id(), orderId, order.orderNumber().value(), order.customerId(),
+                        failure.deliveryBatchId(), com.stockflow.common.domain.BusinessCalendar.date(now), by, now));
+            }
+            case TERMINATE -> {
+                failure.recordTermination(decision);
+                cases.save(failure);
+                CancellationFee agreed = command.cancellationFee() == null ? null
+                        : new CancellationFee(command.cancellationFee(), "DELIVERY_FAILED", null,
+                        command.cancellationFeeBearer() == null
+                                ? com.stockflow.order.api.CancellationFeeBearer.CUSTOMER
+                                : command.cancellationFeeBearer());
+                closeUndelivered(order, new Cancel(decision.basisNote(), agreed, null, command.terminationBasis()),
+                        caseId, by);
+                Order after = orders.findById(new OrderId(orderId)).orElseThrow();
+                publisher.publishEvent(new com.stockflow.contracts.FailedDeliveryTerminated(Identifiers.newId(), caseId,
+                        decision.id(), orderId, order.orderNumber().value(), order.customerId(),
+                        command.terminationBasis().name(), command.cancellationFee(),
+                        command.cancellationFeeBearer() == null ? null : command.cancellationFeeBearer().name(),
+                        !after.deliveredSomething(), by, now));
+            }
+        }
+        DeliveryFailureCase decided = cases.find(caseId).orElseThrow();
+        publisher.publishEvent(new com.stockflow.contracts.DeliveryFailureDecided(Identifiers.newId(), caseId,
+                decision.id(), decision.seq(), orderId, order.orderNumber().value(), order.customerId(),
+                decided.failedShipmentId(), decided.deliveryBatchId(), kind.name(), command.faultGroup().name(), net,
+                tax, feeItem, decided.replyDueOn(), by, onBehalf, now));
+        log.info("Order {}: delivery failure case {} decided {} ({} fault), fee {} before VAT", order.orderNumber(),
+                caseId, kind, command.faultGroup(), net.toPlainString());
+        return view(decided);
+    }
+
+    /**
+     * Sales withdraw the decision in force on a GT case (17 §5.7; contract {@code .../decisions/{id}/withdrawal}): a
+     * redelivery only before its release ({@code DELIVERY_FAILURE_ALREADY_RELEASED}), a hold at any time; the case is
+     * OPEN again and the order back on its DELIVERY_FAILED hold. A fee charged stays charged (P8 lowers it).
+     */
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "delivery-failure-case", resourceId = "#caseId",
+            details = "{withdrawn: #decisionId}")
+    public CaseView withdrawDecision(UUID orderId, UUID caseId, UUID decisionId, String reason, long version, UUID by) {
+        Order order = lock(orderId);
+        DeliveryFailureCase failure = load(orderId, caseId);
+        if (failure.version() != version) {
+            throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, ("Delivery failure case %s changed since it was read "
+                    + "(version %d, now %d)").formatted(caseId, version, failure.version()));
+        }
+        boolean wasRedelivery = failure.status() == DeliveryFailureCase.Status.REDELIVERY;
+        Instant now = now();
+        failure.withdrawDecision(decisionId, reason, by, now);
+        cases.save(failure);
+        caseChanged(failure, order);
+        if (wasRedelivery) {
+            // As D58's withdrawal: an OPEN case wants only its own cartons; the order is held for Sales again.
+            shippingWarehouses.releaseBeyondWanted(order, failure);
+            Order.HoldForDecision hold = order.holdAgainForDecision(failure.failedShipmentId(), now, by);
+            orderService.recordDeliveryFailureHold(order, hold, by, now);
+        }
+        log.info("Order {}: decision {} of delivery failure case {} withdrawn", order.orderNumber(), decisionId, caseId);
+        return view(cases.find(caseId).orElseThrow());
+    }
+
     /** Audit D1: the warehouse managers hear of the decision to deliver again (in the decision's transaction). */
     private void tellWarehouse(Order order, DeliveryFailureCase failure, Integer batchSeq, Instant at) {
         BatchStockNotices notices = batchNotices == null ? null : batchNotices.getIfAvailable();
@@ -612,7 +885,7 @@ public class DeliveryFailureService {
         // decision (substitutes first) goes back to the other orders.
         shippingWarehouses.releaseBeyondWanted(order, failure);
         Instant now = now();
-        Order.HoldForDecision hold = order.holdAgainForDecision(failure.shipmentId(), now, by);
+        Order.HoldForDecision hold = order.holdAgainForDecision(failure.failedShipmentId(), now, by);
         orderService.recordDeliveryFailureHold(order, hold, by, now);
         log.info("Order {}: the decision to deliver again the goods of receipt {} was withdrawn ({}); the case waits for "
                 + "Sales again", order.orderNumber(), failure.receiptNumber(), note.strip());
@@ -813,7 +1086,10 @@ public class DeliveryFailureService {
             DeliveryFailureReason cause = each.status() == DeliveryFailureCase.Status.OPEN ? command.causeOf(each, named)
                     : each.decidedCause();
             if (restToClose && owedAgainAtItsReceipt(order, each)) {
-                (waivesShippingFeeOnTermination(cause) ? waived : kept).add(each.shipmentId());
+                // P7a: a GT case weighs whose fault Sales found - the seller's waives the share, the customer's keeps it.
+                boolean waives = each.legacy() ? waivesShippingFeeOnTermination(cause)
+                        : each.faultGroup() == DeliveryFailureDecision.FaultGroup.SELLER;
+                (waives ? waived : kept).add(each.failedShipmentId());
             }
         }
         OrderServiceImpl.ReturnsClosed returns = waived.isEmpty() && kept.isEmpty() ? null
@@ -873,6 +1149,11 @@ public class DeliveryFailureService {
     }
 
     private boolean noticeAllowed(DeliveryFailureCase failure, FailedDeliveryReplyDays.ReplyDays days) {
+        if (!failure.legacy()) {
+            // P7a (GT-7): by notice once the answer period from the first failure ended - the goods back or not.
+            return failure.undecided() && com.stockflow.common.domain.BusinessCalendar.date(clock.instant())
+                    .isAfter(failure.replyDueOn());
+        }
         // Round 5 R5-4: counted from the receipt, or from a ride the warehouse missed (replyPeriodFrom).
         return failure.status() == DeliveryFailureCase.Status.OPEN && failure.replyPeriodFrom() != null
                 && !failure.awaitingReceipt() && !days.dueAt(failure.replyPeriodFrom()).isAfter(clock.instant());
@@ -884,7 +1165,8 @@ public class DeliveryFailureService {
      */
     private static void requireCauses(List<DeliveryFailureCase> undecided, Cancel command, UUID named) {
         for (DeliveryFailureCase each : undecided) {
-            if (each.status() == DeliveryFailureCase.Status.OPEN && command.causeOf(each, named) == null) {
+            if (each.legacy() && each.status() == DeliveryFailureCase.Status.OPEN
+                    && command.causeOf(each, named) == null) {
                 String field = each.id().equals(named) ? "cause" : "otherCauses";
                 String message = each.id().equals(named)
                         ? "Deciding a delivery failure case records the cause Sales found"
@@ -901,10 +1183,14 @@ public class DeliveryFailureService {
      * or owed again on the order.
      */
     static boolean awaitingDecision(Order order, DeliveryFailureCase failure) {
+        if (!failure.legacy()) {
+            // P7a: a GT case waits for Sales from the failure on, its goods back or not.
+            return failure.undecided();
+        }
         if (failure.status() != DeliveryFailureCase.Status.OPEN) {
             return false;
         }
-        OrderShipment shipment = order.shipments().stream().filter(s -> s.id().equals(failure.shipmentId()))
+        OrderShipment shipment = order.shipments().stream().filter(s -> s.id().equals(failure.failedShipmentId()))
                 .findFirst().orElse(null);
         return shipment != null && (shipment.awaitingReturnReceipt() || order.owesUnitsOf(shipment.id()));
     }
@@ -987,7 +1273,8 @@ public class DeliveryFailureService {
         }
         List<DeliveryFailureCase> ofOrder = cases.ofOrder(orderId);
         if (ofOrder.stream().anyMatch(c -> !c.status().isClosed()
-                && (c.status() != DeliveryFailureCase.Status.OPEN || order.owesUnitsOf(c.shipmentId())))) {
+                && (c.status() != DeliveryFailureCase.Status.OPEN || !c.legacy()
+                    || order.owesUnitsOf(c.failedShipmentId())))) {
             return false;
         }
         var progress = payments.refundProgress(orderId);
@@ -1280,6 +1567,28 @@ public class DeliveryFailureService {
                 : batches.rideableAfter(order, failure.deliveryBatchId(), failure.warehouseId())
                 .map(b -> new NextBatch(b.id(), b.seq(), b.windowStart(), b.windowEnd())).orElse(null);
         List<String> options = new java.util.ArrayList<>();
+        if (!failure.legacy()) {
+            // P7a: the answer period runs from the first failure (GT-4); what may be decided follows the goods and the
+            // batches left, for either fault (the dialog narrows it once Sales pick one).
+            Instant gtDue = failure.replyDueOn() == null ? null : failure.replyDueOn().plusDays(1)
+                    .atStartOfDay(com.stockflow.common.domain.BusinessCalendar.ZONE).toInstant();
+            if (awaiting) {
+                DeliveryFailureDecision.allowed(null, failure.goodsBack(), next != null).stream().map(Enum::name)
+                        .forEach(options::add);
+            }
+            UUID rides = failure.redelivery() == null ? null : failure.redelivery().travelsWithBatchId();
+            boolean overdue = failure.overdue(com.stockflow.common.domain.BusinessCalendar.date(clock.instant()));
+            boolean terminated = failure.closedReason() == DeliveryFailureCase.ClosedReason.TERMINATED;
+            return new CaseView(failure, order.orderNumber().value(), order.customerId(), order.status(), held, ready,
+                    awaiting, days.days(), gtDue, overdue, days.printed(), next,
+                    rides == null ? null : batches.batch(order, rides)
+                            .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null),
+                    options, awaiting && noticeAllowed(failure, days),
+                    terminated ? order.lastClosureFeeAmount() : null, terminated ? order.lastClosureFeeBearer() : null,
+                    false, shipmentCodes(order), batches.batch(order, failure.deliveryBatchId())
+                            .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null),
+                    amendments(order.id().value()));
+        }
         if (awaiting && failure.awaitingReceipt()) {
             // The goods are on their way back: Sales may terminate now; delivering again waits for the receipt.
             options.add(TERMINATE);
@@ -1314,20 +1623,48 @@ public class DeliveryFailureService {
                 failure.released() && cases.straightToCheck(List.of(failure.id())).contains(failure.id()));
     }
 
+    /** P7a: the order's address changes, oldest first - each one in force once recorded. */
+    private List<AddressAmendment> amendments(UUID orderId) {
+        if (addressChanges == null) {
+            return List.of();
+        }
+        return addressChanges.findByOrderIdOrderByChangedAtAscIdAsc(orderId).stream().map(change -> {
+            var a = change.getNewAddress();
+            String line = java.util.stream.Stream.of(a.getRecipientName(), a.getLine1(), a.getLine2(), a.getWardName(),
+                            a.getProvinceName()).filter(part -> part != null && !part.isBlank())
+                    .collect(java.util.stream.Collectors.joining(", "));
+            return new AddressAmendment(change.getId(), line, change.getChangedAt());
+        }).toList();
+    }
+
+    /** The codes of the order's shipments, by id. */
+    private static Map<UUID, String> shipmentCodes(Order order) {
+        Map<UUID, String> codes = new java.util.HashMap<>();
+        order.shipments().forEach(s -> {
+            if (s.carriage() != null && s.carriage().shipmentCode() != null) {
+                codes.put(s.id(), s.carriage().shipmentCode());
+            }
+        });
+        return codes;
+    }
+
     /**
      * What still waits for Sales on the order (WF-05 review F1): a case OPEN, or a shipment that came back, whose units
      * the order still owes, with no case yet - its return receipt is still to be made. While anything waits the
      * DELIVERY_FAILED hold stays: lifting it would let the order's next batch go before that decision.
      */
     private static boolean decisionsWait(Order order, List<DeliveryFailureCase> ofOrder) {
-        return ofOrder.stream().anyMatch(c -> c.status() == DeliveryFailureCase.Status.OPEN)
+        return ofOrder.stream().anyMatch(c -> c.status() == DeliveryFailureCase.Status.OPEN || c.undecided())
                 || !uncased(order, ofOrder).isEmpty();
     }
 
     /** The order's shipments that came back, still owed, with no delivery failure case yet. */
     private static List<OrderShipment> uncased(Order order, List<DeliveryFailureCase> ofOrder) {
         Set<UUID> cased = new java.util.HashSet<>();
-        ofOrder.forEach(c -> cased.add(c.shipmentId()));
+        ofOrder.forEach(c -> {
+            cased.add(c.shipmentId());
+            cased.add(c.failedShipmentId());
+        });
         return order.shipments().stream()
                 .filter(s -> s.isReturned() && !cased.contains(s.id()) && order.owesUnitsOf(s.id())).toList();
     }

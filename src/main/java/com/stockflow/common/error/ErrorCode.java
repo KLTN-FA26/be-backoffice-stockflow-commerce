@@ -828,6 +828,27 @@ public enum ErrorCode {
      * delivered again - and priced for it - only once they are back: the return receipt shows what came back and in
      * what state, and the redelivery is released from stock. Termination needs no receipt.
      */
+    /**
+     * P7a (17 §4.15 step 64, GT-3, GT-6, GT-7): the direction Sales chose is not open to the fault they found, the state
+     * of the goods or the batches left; {@code details.allowed} names what is.
+     */
+    DELIVERY_FAILURE_DECISION_NOT_ALLOWED("This decision is not open to this delivery failure case now", 409),
+    /** P7a (GT-7, 17 §4.15 step 66): a termination by notice before the customer's answer period ended. */
+    DELIVERY_FAILURE_NOTICE_TOO_EARLY("The customer's answer period has not ended; terminate by notice after it, or "
+            + "as agreed with the customer", 409),
+    /** P7a: a decision is withdrawn only before the warehouse released it. */
+    DELIVERY_FAILURE_ALREADY_RELEASED("This decision was released to the warehouse already and is no longer withdrawn",
+            409),
+    /** P7b (17 §5.8): the shortfall card is not in a state, or offers no direction, for this. */
+    SHORTFALL_CARD_NOT_ACTIONABLE("This shortfall card cannot be chosen or carried out now", 409),
+    /**
+     * P7b (TT-9): a correction would give back cartons whose shortfall was already reduced off the order; the reduction
+     * is reversed first.
+     */
+    SHORTFALL_REDUCTION_IN_PLACE("Cartons of this shortfall were reduced off the order; reverse the reduction first",
+            409),
+    /** P7b: the reduction was reversed already, or is not of this order. */
+    ORDER_REDUCTION_NOT_REVERSIBLE("This reduction cannot be reversed", 409),
     DELIVERY_FAILURE_GOODS_NOT_RECEIVED("The goods of this delivery failure case are still on their way back; they are "
             + "delivered again once their return receipt is confirmed", 409),
     /**

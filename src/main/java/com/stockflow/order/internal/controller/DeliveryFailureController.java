@@ -208,92 +208,43 @@ class DeliveryFailureController {
         return ApiResponse.ok(toResponses(cases));
     }
 
-    @PostMapping("/{orderId}/delivery-failures/{caseId}/redelivery")
-    @Operation(summary = "Deliver again the goods of a shipment that came back (Sales; redelivery spec R2a / R2b): "
-            + "OWN_TRIP - a trip of its own, the next batch released only once it is handed over - or WITH_NEXT_BATCH "
-            + "- released with the case's nextBatch and loaded on the same vehicle. cause (the actual cause found) and "
-            + "redeliveryFee (VND before VAT, whole, 0 allowed, no default) are required; a fee above 0 needs a cause "
-            + "of the customer's (CUSTOMER_ABSENT, REFUSED, WRONG_ADDRESS) and a contract with the failed-delivery "
-            + "clause. VAT at the STANDARD rate of today, fixed on the case; the fee item is opened only when the "
-            + "trip delivering them again has its outcome (delivered, or back again for a cause of the customer's; "
-            + "dropped when it comes back LOST, DAMAGED or for another cause). WITH_NEXT_BATCH only while nextBatch "
-            + "is set: that batch is not released, nothing of the order is on its way out, and it ships from the "
-            + "warehouse the goods came back to. The order leaves its hold once no other case waits. 404 "
-            + "DELIVERY_FAILURE_CASE_NOT_FOUND, NOT_FOUND; 409 DELIVERY_FAILURE_INVALID_TRANSITION (not OPEN, or "
-            + "nothing owed), DELIVERY_FAILURE_GOODS_NOT_RECEIVED (goods still on their way back), "
-            + "DELIVERY_FAILURE_NO_NEXT_BATCH, DELIVERY_BATCH_NOT_NEXT, DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT; 400 "
-            + "VALIDATION_FAILED on mode, cause, redeliveryFee, travelsWithBatchId (missing with WITH_NEXT_BATCH, "
-            + "sent with OWN_TRIP), note, or WITH_NEXT_BATCH for a shipment that carried no batch")
+    @PostMapping("/{orderId}/delivery-failures/{caseId}/decisions")
+    @Operation(summary = "P7a (17 §4.15 step 64, §5.7): Sales decide a delivery failure case - faultGroup (the customer's "
+            + "or the seller's fault), basisNote, and one of REDELIVER_SEPARATE, REDELIVER_WITH_NEXT_BATCH (travelsWithBatchId, a "
+            + "batch of nextBatches), REDELIVER_NEW_ADDRESS (addressAmendmentId, an address change of the order), "
+            + "HOLD_FOR_CUSTOMER (customer's fault: AWAITING_CUSTOMER, no deadline) or TERMINATE (customer's fault; "
+            + "terminationBasis AGREED any time, NOTICE after replyDueOn; cancellationFee + cancellationFeeBearer; the "
+            + "rest of the order closed). A redelivery waits for the goods back (goodsBack); redeliveryFee (VND before "
+            + "VAT) above 0 only for the customer's fault under the failed-delivery clause, due at once on a "
+            + "FAILED_TRIP_FEE item. 404 DELIVERY_FAILURE_CASE_NOT_FOUND; 409 OPTIMISTIC_LOCK, "
+            + "DELIVERY_FAILURE_INVALID_TRANSITION (legacy, or not waiting), DELIVERY_FAILURE_GOODS_NOT_RECEIVED, "
+            + "DELIVERY_FAILURE_DECISION_NOT_ALLOWED (details.allowed), DELIVERY_FAILURE_NOTICE_TOO_EARLY, "
+            + "DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT, DELIVERY_BATCH_NOT_NEXT, CONTRACT_FEE_ITEMS_EXHAUSTED; 400 "
+            + "VALIDATION_FAILED")
     @RequiresPermission(resource = OrderResources.HOLDS, action = Action.UPDATE, scope = DataScope.ALL)
-    public ApiResponse<DeliveryFailureCaseResponse> redeliver(@PathVariable UUID orderId, @PathVariable UUID caseId,
-            @Valid @RequestBody DeliveryFailureCaseRequests.Redelivery request, @AuthenticatedUser CurrentUser user) {
+    public ApiResponse<DeliveryFailureCaseResponse> decide(@PathVariable UUID orderId, @PathVariable UUID caseId,
+            @Valid @RequestBody DeliveryFailureCaseRequests.Decision request, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(toResponses(List.of(operations.redeliver(orderId, caseId,
-                new DeliveryFailureService.Redeliver(request.mode(), request.travelsWithBatchId(), request.cause(),
-                        request.redeliveryFee(), request.note()),
-                user.userId()))).getFirst());
+        return ApiResponse.ok(toResponses(List.of(operations.decideFailureCase(orderId, caseId,
+                new DeliveryFailureService.Decide(request.version(), request.faultGroup(), request.basisNote(),
+                        request.decision(), request.travelsWithBatchId(), request.addressAmendmentId(),
+                        request.terminationBasis(), request.cancellationFee(), request.cancellationFeeBearer(),
+                        request.redeliveryFee()), user.userId()))).getFirst());
     }
 
-    @PostMapping("/{orderId}/delivery-failures/{caseId}/redelivery-withdrawal")
-    @Operation(summary = "Withdraw a decision to deliver again before the warehouse released it (Sales; owner "
-            + "decision 1): REDELIVERY -> OPEN, the cause, mode and fee cleared, nothing charged; the order goes back "
-            + "on its DELIVERY_FAILED hold and the case waits for a new decision. A released redelivery is not "
-            + "withdrawn here - terminate it. 404 DELIVERY_FAILURE_CASE_NOT_FOUND, NOT_FOUND; 409 "
-            + "DELIVERY_FAILURE_INVALID_TRANSITION (not REDELIVERY, released already, or decided before PR 2); 400 "
-            + "VALIDATION_FAILED on note")
+    @PostMapping("/{orderId}/delivery-failures/{caseId}/decisions/{decisionId}/withdrawal")
+    @Operation(summary = "P7a: withdraw the decision in force - a redelivery only before the warehouse released it, a "
+            + "hold at any time; the case is OPEN again (a fee charged stays). 404 DELIVERY_FAILURE_CASE_NOT_FOUND; 409 "
+            + "OPTIMISTIC_LOCK, DELIVERY_FAILURE_ALREADY_RELEASED, DELIVERY_FAILURE_INVALID_TRANSITION (not the decision "
+            + "in force, or a legacy case); 400 VALIDATION_FAILED on reason")
     @RequiresPermission(resource = OrderResources.HOLDS, action = Action.UPDATE, scope = DataScope.ALL)
-    public ApiResponse<DeliveryFailureCaseResponse> withdrawRedelivery(@PathVariable UUID orderId,
-            @PathVariable UUID caseId, @Valid @RequestBody DeliveryFailureCaseRequests.RedeliveryWithdrawal request,
+    public ApiResponse<DeliveryFailureCaseResponse> withdrawDecision(@PathVariable UUID orderId,
+            @PathVariable UUID caseId, @PathVariable UUID decisionId,
+            @Valid @RequestBody DeliveryFailureCaseRequests.DecisionWithdrawal request,
             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(toResponses(List.of(operations.withdrawRedelivery(orderId, caseId, request.note(),
-                user.userId()))).getFirst());
-    }
-
-    @PostMapping("/{orderId}/delivery-failures/{caseId}/cancellation")
-    @Operation(summary = "Terminate what a failed delivery left undelivered (Sales), from the carrier's report on: "
-            + "cause (the actual cause Sales found) is required for an OPEN case (field cause), every other open case "
-            + "of the order needs its own in otherCauses, and basis (AGREED or NOTICE) is required - 400 "
-            + "VALIDATION_FAILED otherwise. The whole undelivered rest of the order is closed - goods still on their "
-            + "way back and cartons labelled for later batches included (their later receipt only books the goods in) "
-            + "- with the fee agreed for the goods already made - they are not refunded by default - "
-            + "and the plate and shipping fee lines stay owed (open decision A1: a cause that is not the customer's "
-            + "waives the returned shipment's shipping fee share as a carrier's return does) - and what was "
-            + "collected above the goods delivered and the fee becomes refundable. Every undecided case of the order "
-            + "is cancelled with it, and a redelivery released to the warehouse and not handed over is withdrawn - "
-            + "picked or labelled goods go back to the put-back queue, nothing charged. basis NOTICE only once the "
-            + "goods are back and the answer period passed on every case it decides (noticeAllowed) - 400 "
-            + "VALIDATION_FAILED, field basis, otherwise. A stray OPEN record (goods owed to nobody) is only closed: "
-            + "basis not required, agreedFee above 0 refused with 400 VALIDATION_FAILED. 404 "
-            + "DELIVERY_FAILURE_CASE_NOT_FOUND, NOT_FOUND; 409 DELIVERY_FAILURE_INVALID_TRANSITION when the case is "
-            + "closed; 409 DELIVERY_FAILURE_REST_NOT_CLOSABLE while the order still owes units and is on hold for "
-            + "another reason or packed")
-    @RequiresPermission(resource = OrderResources.ORDER_CANCELLATIONS, action = Action.UPDATE, scope = DataScope.ALL)
-    public ApiResponse<DeliveryFailureCaseResponse> cancel(@PathVariable UUID orderId, @PathVariable UUID caseId,
-            @Valid @RequestBody DeliveryFailureCaseRequests.Cancellation request, @AuthenticatedUser CurrentUser user) {
-        ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(toResponses(List.of(operations.cancelUndelivered(orderId, caseId,
-                new DeliveryFailureService.Cancel(request.note(),
-                        OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false), request.cause(),
-                        request.basis(), request.otherCauses()),
-                user.userId()))).getFirst());
-    }
-
-    @PostMapping("/{orderId}/delivery-failures/cancellation")
-    @Operation(summary = "Cancel what was not delivered while the order is held for a shipment that came back and has "
-            + "no case yet - its goods lost on the way back, or their return receipt not made (Sales). The same "
-            + "closure and money as the case's cancellation; the note and basis are mandatory. Goods received back "
-            + "later are only booked in. Answers the order's cases. 409 DELIVERY_FAILURE_INVALID_TRANSITION when "
-            + "the order is not held for a failed delivery or every shipment that came back has its case")
-    @RequiresPermission(resource = OrderResources.ORDER_CANCELLATIONS, action = Action.UPDATE, scope = DataScope.ALL)
-    public ApiResponse<List<DeliveryFailureCaseResponse>> cancelWithoutCase(@PathVariable UUID orderId,
-            @Valid @RequestBody DeliveryFailureCaseRequests.Cancellation request, @AuthenticatedUser CurrentUser user) {
-        ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(toResponses(operations.cancelUndeliveredWithoutCase(orderId,
-                new DeliveryFailureService.Cancel(request.note(),
-                        OrderWebMapper.toFee(request.agreedFee(), request.feeBearer(), false), request.cause(),
-                        request.basis(), request.otherCauses()),
-                user.userId())));
+        return ApiResponse.ok(toResponses(List.of(operations.withdrawFailureDecision(orderId, caseId, decisionId,
+                request.reason(), request.version(), user.userId()))).getFirst());
     }
 
     /**
@@ -302,7 +253,9 @@ class DeliveryFailureController {
      */
     private List<DeliveryFailureCaseResponse> toResponses(List<DeliveryFailureService.CaseView> views) {
         java.util.Map<UUID, String> people = identities.displayNames(views.stream()
-                .flatMap(v -> java.util.stream.Stream.of(v.failure().decidedBy(), v.failure().releasedBy()))
+                .flatMap(v -> java.util.stream.Stream.concat(java.util.stream.Stream.of(v.failure().decidedBy(),
+                        v.failure().releasedBy()), v.failure().decisions().stream()
+                        .map(com.stockflow.order.internal.domain.DeliveryFailureDecision::decidedBy)))
                 .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet()));
         java.util.Map<UUID, com.stockflow.customer.api.CustomerLabel> labels = customers.labels(views.stream()
                 .map(DeliveryFailureService.CaseView::customerId).filter(java.util.Objects::nonNull).distinct()
@@ -355,6 +308,21 @@ class DeliveryFailureController {
                 view.terminationFeeBearer(),
                 c.redeliveryFeeCancelledAt(), c.feeState() == null ? null : c.feeState().name(), c.feeRefundOwed(),
                 c.withdrawnReason() == null ? null : c.withdrawnReason().name(), c.withdrawnAt(),
-                view.straightToCheck());
+                view.straightToCheck(), c.legacy(), view.shipmentCode(c.shipmentId()), view.deliveryBatchSeq(),
+                c.firstFailedOn(), c.replyDueOn(), c.faultGroup() == null ? null : c.faultGroup().name(),
+                c.closedReason() == null ? null : c.closedReason().name(), c.goodsBack(),
+                c.legacy() ? List.of() : view.decisionOptions(),
+                view.nextBatch() == null ? List.of() : List.of(new DeliveryFailureCaseResponse.RideableBatch(
+                        view.nextBatch().id(), view.nextBatch().seq(), c.warehouseId())),
+                c.decisions().stream().map(d -> new DeliveryFailureCaseResponse.Decision(d.id(), d.seq(),
+                        d.kind().name(), d.faultGroup().name(), d.basisNote(), d.travelsWithBatchId(),
+                        d.addressAmendmentId(), d.terminationBasis() == null ? null : d.terminationBasis().name(),
+                        d.cancellationFee(), d.cancellationFeeBearer(), d.feeNet(), d.feeTax(), d.feeInstallmentId(),
+                        d.redeliveryShipmentId(), view.shipmentCode(d.redeliveryShipmentId()), d.decidedAt(),
+                        d.decidedBy(), people.get(d.decidedBy()), d.onBehalf(), d.withdrawnAt(),
+                        d.withdrawnReason())).toList(),
+                c.legacy() ? null : c.failedShipmentId(),
+                view.addressAmendments().stream().map(a -> new DeliveryFailureCaseResponse.AddressAmendment(
+                        a.amendmentId(), a.address(), a.effectiveAt())).toList());
     }
 }

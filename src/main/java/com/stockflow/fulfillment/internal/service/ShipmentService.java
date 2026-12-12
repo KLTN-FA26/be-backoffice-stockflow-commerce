@@ -50,7 +50,7 @@ import java.util.stream.Collectors;
  */
 @Service
 @Transactional
-class ShipmentService implements Shipments {
+class ShipmentService implements Shipments, com.stockflow.fulfillment.api.ShipmentReturns {
 
     private static final Logger log = LoggerFactory.getLogger(ShipmentService.class);
 
@@ -185,6 +185,36 @@ class ShipmentService implements Shipments {
         log.info("Shipment {}: {} -> {} (order now {})", row.getCode(), before, target,
                 order == null ? "?" : order.status());
         return detail(row);
+    }
+
+    /**
+     * P7a (03 §4.2 step 12): the return receipt took the failed shipment's goods back - DELIVERY_FAILED → RETURNED, the
+     * order told in this transaction, as the hand-entered "RETURNED" did before (removed with Part 7). No delivery-outcome
+     * permission: the receipt's confirmer receives goods, and the receiving module checked the shipment first.
+     */
+    @Override
+    public void returnedToWarehouse(UUID shipmentId, UUID by, Instant at) {
+        ShipmentJpaEntity row = lock(shipmentId);
+        Shipment shipment = row.toDomain();
+        ShipmentStatus before = shipment.status();
+        if (before == ShipmentStatus.RETURNED) {
+            return;
+        }
+        if (before != ShipmentStatus.DELIVERY_FAILED) {
+            throw new BusinessException(ErrorCode.SHIPMENT_STATE_CONFLICT, ("Shipment %s is %s: only a failed shipment "
+                    + "is received back").formatted(row.getCode(), before));
+        }
+        if (!shipment.recordReturned(by, at)) {
+            return;
+        }
+        OrderSummary order = tellOrder(row, ShipmentStatus.RETURNED, null, null, by, at);
+        row.apply(shipment);
+        shipments.saveAndFlush(row);
+        String loadCode = row.getLoadId() == null ? null
+                : loads.findById(row.getLoadId()).map(DispatchLoadJpaEntity::getCode).orElse(null);
+        timeline.record(shipment, before, order, null, loadCode);
+        log.info("Shipment {}: {} -> RETURNED at its return receipt (order now {})", row.getCode(), before,
+                order == null ? "?" : order.status());
     }
 
     @Override

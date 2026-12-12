@@ -171,6 +171,27 @@ public class OrderOperations {
         return order;
     }
 
+    /**
+     * P7a: {@link DeliveryFailureService#decide}. The "làm hộ" entry (17 BR-32) is written first, in this transaction,
+     * so the decision records whether it was made on the owner's behalf.
+     */
+    public DeliveryFailureService.CaseView decideFailureCase(UUID orderId, UUID caseId,
+                                                             DeliveryFailureService.Decide command, UUID by) {
+        boolean forOwner = onBehalf.record(orderId, by,
+                command.decision() == com.stockflow.order.internal.domain.DeliveryFailureDecision.Kind.TERMINATE
+                        ? OnBehalfAction.CANCEL_UNDELIVERED : OnBehalfAction.REDELIVER);
+        return deliveryFailures.decide(orderId, caseId, command, by, forOwner);
+    }
+
+    /** P7a: {@link DeliveryFailureService#withdrawDecision}. */
+    public DeliveryFailureService.CaseView withdrawFailureDecision(UUID orderId, UUID caseId, UUID decisionId,
+                                                                   String reason, long version, UUID by) {
+        DeliveryFailureService.CaseView view = deliveryFailures.withdrawDecision(orderId, caseId, decisionId, reason,
+                version, by);
+        onBehalf.record(orderId, by, OnBehalfAction.REDELIVER);
+        return view;
+    }
+
     /** WF-05 redelivery spec R2: {@link DeliveryFailureService#redeliver}. */
     public DeliveryFailureService.CaseView redeliver(UUID orderId, UUID caseId,
                                                      DeliveryFailureService.Redeliver command, UUID by) {

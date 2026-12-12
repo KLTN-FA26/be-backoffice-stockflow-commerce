@@ -53,12 +53,25 @@ public final class ReturnReceipt extends AggregateRoot {
      * {@code countedQuantity} is what was found inside it (WF-05 TH-4): its {@code quantity} when it came back sealed,
      * fewer - down to none - when it was opened ({@code ck_goods_receipt_return_cartons_counted}). {@code countedBy} is
      * who recorded that count - the scan, or the last recount (WF-05 Q-18: the confirmer is someone else).
+     * {@code source} (P7a, plan-giao D5) is why a shipment's carton comes back: {@link #FAILED_SHIPMENT} - the whole
+     * shipment failed - or {@link #REFUSED_CARTON} - the customer refused it on a delivery with exceptions; null on a
+     * return request's receipt and on cartons scanned before Part 7 that were never backfilled
+     * ({@code ck_goods_receipt_return_cartons_source}).
      */
     public record Carton(UUID id, UUID stockPackageId, String lpn, String sku, String lotNumber, int quantity,
                          String condition, UUID scannedBy, Instant scannedAt, int countedQuantity, UUID countedBy,
-                         UUID quarantineLocationId) {
+                         UUID quarantineLocationId, String source) {
+
+        /** A carton of a shipment whose delivery failed. */
+        public static final String FAILED_SHIPMENT = "FAILED_SHIPMENT";
+        /** A carton the customer refused on a delivery with exceptions. */
+        public static final String REFUSED_CARTON = "REFUSED_CARTON";
 
         public Carton {
+            if (source != null && !FAILED_SHIPMENT.equals(source) && !REFUSED_CARTON.equals(source)) {
+                throw new IllegalArgumentException("A returned carton is a failed shipment's or a refused one, not "
+                        + source);
+            }
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(stockPackageId, "stockPackageId");
             Objects.requireNonNull(lpn, "lpn");
@@ -83,7 +96,21 @@ public final class ReturnReceipt extends AggregateRoot {
         public Carton(UUID id, UUID stockPackageId, String lpn, String sku, String lotNumber, int quantity,
                       String condition, UUID scannedBy, Instant scannedAt, int countedQuantity, UUID countedBy) {
             this(id, stockPackageId, lpn, sku, lotNumber, quantity, condition, scannedBy, scannedAt, countedQuantity,
-                    countedBy, null);
+                    countedBy, null, null);
+        }
+
+        /** As stored before Part 7 named why a carton came back: no source. */
+        public Carton(UUID id, UUID stockPackageId, String lpn, String sku, String lotNumber, int quantity,
+                      String condition, UUID scannedBy, Instant scannedAt, int countedQuantity, UUID countedBy,
+                      UUID quarantineLocationId) {
+            this(id, stockPackageId, lpn, sku, lotNumber, quantity, condition, scannedBy, scannedAt, countedQuantity,
+                    countedBy, quarantineLocationId, null);
+        }
+
+        /** The same carton, coming back as {@code why} (a shipment's receipt names it at the scan). */
+        public Carton from(String why) {
+            return new Carton(id, stockPackageId, lpn, sku, lotNumber, quantity, condition, scannedBy, scannedAt,
+                    countedQuantity, countedBy, quarantineLocationId, why);
         }
 
         /** Whether the warehouse put it into quarantine rather than back to its dispatch area. */
@@ -120,12 +147,12 @@ public final class ReturnReceipt extends AggregateRoot {
 
         Carton recorded(String newCondition, int newCount, UUID newCounter) {
             return new Carton(id, stockPackageId, lpn, sku, lotNumber, quantity, newCondition, scannedBy, scannedAt,
-                    newCount, newCount == countedQuantity ? countedBy : newCounter, quarantineLocationId);
+                    newCount, newCount == countedQuantity ? countedBy : newCounter, quarantineLocationId, source);
         }
 
         Carton quarantinedIn(UUID area) {
             return new Carton(id, stockPackageId, lpn, sku, lotNumber, quantity, condition, scannedBy, scannedAt,
-                    countedQuantity, countedBy, area);
+                    countedQuantity, countedBy, area, source);
         }
     }
 
@@ -252,6 +279,13 @@ public final class ReturnReceipt extends AggregateRoot {
      */
     public Carton scan(Carton carton, boolean counted) {
         requireDraft("scan a carton on");
+        // P7a (D5): a shipment's carton says why it comes back; a return request's carton does not
+        // (check_return_receipt_carton says it again).
+        if ((shipmentId != null) != (carton.source() != null)) {
+            throw new IllegalArgumentException(shipmentId != null
+                    ? "A carton of a shipment's return receipt says why it comes back"
+                    : "A carton of a return request's receipt comes back as the customer's return, with no source");
+        }
         for (int i = 0; i < cartons.size(); i++) {
             Carton held = cartons.get(i);
             if (held.stockPackageId().equals(carton.stockPackageId())) {

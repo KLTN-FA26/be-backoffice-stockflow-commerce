@@ -11,6 +11,34 @@ public final class DeliveryFailureCaseRequests {
     private DeliveryFailureCaseRequests() {
     }
 
+    /** P7a (contract {@code DecisionRequest}; 17 §4.15 step 64): Sales decide a GT delivery failure case. */
+    @Schema(name = "DeliveryFailureDecisionRequest", description = "Whose fault, on what basis, and one of five "
+            + "directions; the fee, if any, is due at once")
+    public record Decision(
+            @jakarta.validation.constraints.NotNull(message = "version is required") Long version,
+            @jakarta.validation.constraints.NotNull(message = "faultGroup is required")
+            com.stockflow.order.internal.domain.DeliveryFailureDecision.FaultGroup faultGroup,
+            @NotBlank(message = "basisNote is required") @Size(max = 1000) String basisNote,
+            @jakarta.validation.constraints.NotNull(message = "decision is required")
+            com.stockflow.order.internal.domain.DeliveryFailureDecision.Kind decision,
+            @Schema(nullable = true) java.util.UUID travelsWithBatchId,
+            @Schema(nullable = true) java.util.UUID addressAmendmentId,
+            @Schema(nullable = true)
+            com.stockflow.order.internal.domain.DeliveryFailureCase.TerminationBasis terminationBasis,
+            @Schema(nullable = true) @jakarta.validation.constraints.PositiveOrZero java.math.BigDecimal cancellationFee,
+            @Schema(nullable = true) com.stockflow.order.api.CancellationFeeBearer cancellationFeeBearer,
+            @Schema(description = "VND before VAT, whole; above 0 only for the customer's fault under the clause",
+                    nullable = true)
+            @jakarta.validation.constraints.PositiveOrZero java.math.BigDecimal redeliveryFee) {
+    }
+
+    /** P7a: Sales withdraw the decision in force. */
+    @Schema(name = "DeliveryFailureDecisionWithdrawalRequest")
+    public record DecisionWithdrawal(
+            @NotBlank(message = "reason is required") @Size(max = 1000) String reason,
+            @jakarta.validation.constraints.NotNull(message = "version is required") Long version) {
+    }
+
     /** Round 4 R4-4: Accounting record the refund of what a case owes back. */
     @Schema(name = "DeliveryFailureFeeRefundRequest", description = "A refund made outside the system of what the "
             + "case owes back: the whole figure, when, and its reference")
