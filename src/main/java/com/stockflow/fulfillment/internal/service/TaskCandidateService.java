@@ -66,7 +66,7 @@ class TaskCandidateService implements TaskCandidates {
                 redeliveries.stream().map(ReleasedRedeliveryOfOrder::orderId)).distinct().toList());
         Set<UUID> pickedBatches = existing.stream().map(PickJpaEntity::getDeliveryBatchId)
                 .filter(java.util.Objects::nonNull).collect(Collectors.toSet());
-        Set<UUID> pickedCases = existing.stream().map(PickJpaEntity::getRedeliveryCaseId)
+        Set<UUID> pickedCases = existing.stream().map(PickJpaEntity::getRedeliveryKey)
                 .filter(java.util.Objects::nonNull).collect(Collectors.toSet());
         Set<UUID> awaiting = new java.util.HashSet<>();
         released.stream().filter(batch -> !pickedBatches.contains(batch.batchId()))

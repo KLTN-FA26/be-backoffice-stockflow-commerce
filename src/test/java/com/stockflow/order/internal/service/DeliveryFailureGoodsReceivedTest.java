@@ -42,7 +42,9 @@ import static org.mockito.Mockito.when;
  * dated by the transaction clock; a later receipt of the same shipment adds its cartons and closes nothing; an order
  * from before RTM-RETURNED still owing the units gets an OPEN case and nothing is closed; cartons carry the units
  * counted. Redelivery spec R1 (r2): any other reason, or none, waits for Sales - units owed again, nothing settled,
- * the order held, the case OPEN - and Sales' termination records the cause they found (A1 decides the shipping fee).
+ * the case OPEN - and Sales' termination records the cause they found (A1 decides the shipping fee). P7c (owner
+ * 12/12/2026, 17 BR-42, GT-9): the order is not put on hold for it - it follows its shipments (PARTIALLY_FULFILLED with
+ * the units owed again), the case alone holding later batches back; a termination closes the rest as not held.
  */
 class DeliveryFailureGoodsReceivedTest {
 
@@ -354,8 +356,8 @@ class DeliveryFailureGoodsReceivedTest {
     }
 
     @Test
-    @DisplayName("R1: a customer-caused return waits for Sales - no settlement, units owed again, the order held and "
-            + "its hold trail written, the case OPEN")
+    @DisplayName("R1: a customer-caused return waits for Sales - no settlement, units owed again, the case OPEN; P7c: "
+            + "the order is not held, it follows its shipments to PARTIALLY_FULFILLED")
     void customerCausedReturnWaitsForSales() {
         Order order = partlyReturned(DeliveryFailureReason.CUSTOMER_ABSENT);
 
@@ -363,10 +365,10 @@ class DeliveryFailureGoodsReceivedTest {
 
         verify(orderService, never()).settleShipmentClosure(any(), any(), any(), any(), any(), any());
         verify(orderService, never()).saveClosed(any());
-        verify(orderService).recordDeliveryFailureHold(order, new Order.HoldForDecision(true, false,
-                "CUSTOMER_ABSENT"), STAFF, day(4));
+        verify(orderService).recordDeliveryFailureHold(order, Order.HoldForDecision.NONE, STAFF, day(4));
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
-        assertThat(order.heldForDeliveryFailure()).isTrue();
+        assertThat(order.heldForDeliveryFailure()).isFalse();
+        assertThat(order.status()).isEqualTo(com.stockflow.order.api.OrderStatus.PARTIALLY_FULFILLED);
         assertThat(order.owesUnitsOf(S2)).isTrue();
         assertThat(order.lines().get(1).cancelledQuantity()).isZero();
         // CHAT-HOP-DONG D11.3 (F14): the case opened is said, for the chat's card - ids and the status only.
@@ -402,7 +404,8 @@ class DeliveryFailureGoodsReceivedTest {
 
         verify(orderService, never()).settleShipmentClosure(any(), any(), any(), any(), any(), any());
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
-        assertThat(order.heldForDeliveryFailure()).isTrue();
+        assertThat(order.owesUnitsOf(S2)).isTrue();
+        assertThat(order.heldForDeliveryFailure()).as("P7c: no hold, the case waits").isFalse();
     }
 
     @Test
@@ -473,9 +476,11 @@ class DeliveryFailureGoodsReceivedTest {
                 "Khách từ chối, huỷ phần chưa giao", null, DeliveryFailureReason.REFUSED,
                 DeliveryFailureCase.TerminationBasis.AGREED), STAFF);
 
-        verify(orderService).closeUndelivered(eq(order.id().value()), any(), any(),
+        // P7c: the order is not held - PARTIALLY_FULFILLED with the units owed again - so its rest closes as not held.
+        verify(orderService).closeRemainderOfReturn(eq(order.id().value()), any(), any(),
                 eq(new OrderServiceImpl.ReturnsClosed(java.util.Set.of(), java.util.Set.of(S2))),
                 eq(STAFF), any());
+        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any(), any());
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.CANCELLED);
         assertThat(failure.decidedCause()).isEqualTo(DeliveryFailureReason.REFUSED);
         assertThat(failure.failureReason()).isEqualTo(DeliveryFailureReason.OTHER);
@@ -491,9 +496,10 @@ class DeliveryFailureGoodsReceivedTest {
                 "Hãng giao sai giờ hẹn, không do khách", null, DeliveryFailureReason.OTHER,
                 DeliveryFailureCase.TerminationBasis.AGREED), STAFF);
 
-        verify(orderService).closeUndelivered(eq(order.id().value()), any(), any(),
+        verify(orderService).closeRemainderOfReturn(eq(order.id().value()), any(), any(),
                 eq(new OrderServiceImpl.ReturnsClosed(java.util.Set.of(S2), java.util.Set.of())),
                 eq(STAFF), any());
+        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any(), any());
         assertThat(failure.decidedCause()).isEqualTo(DeliveryFailureReason.OTHER);
     }
 
@@ -568,7 +574,7 @@ class DeliveryFailureGoodsReceivedTest {
 
     @Test
     @DisplayName("17 §4.15 step 62/66: the case opened at the report takes the receipt - its answer period starts there "
-            + "- and the order is held for it; no second case")
+            + "- and the order is not held for it (P7c): it follows its shipments; no second case")
     void theReportsCaseTakesTheReceipt() {
         Order order = partlyReturned(DeliveryFailureReason.REFUSED);
         DeliveryFailureCase failure = openedAtReport(order);
@@ -583,8 +589,10 @@ class DeliveryFailureGoodsReceivedTest {
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
         verify(cases).appendCartons(eq(failure.id()), anyList());
         verify(cases, org.mockito.Mockito.times(1)).save(any());
-        verify(orderService).recordDeliveryFailureHold(eq(order), any(), eq(STAFF), eq(day(4)));
-        assertThat(order.heldForDeliveryFailure()).isTrue();
+        verify(orderService).recordDeliveryFailureHold(order, Order.HoldForDecision.NONE, STAFF, day(4));
+        assertThat(order.heldForDeliveryFailure()).isFalse();
+        assertThat(order.status()).isEqualTo(com.stockflow.order.api.OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(order.owesUnitsOf(S2)).isTrue();
     }
 
     @Test
@@ -693,8 +701,9 @@ class DeliveryFailureGoodsReceivedTest {
         service.cancelUndelivered(order.id().value(), failure.id(), new DeliveryFailureService.Cancel("Khách huỷ",
                 null, null, DeliveryFailureCase.TerminationBasis.AGREED), STAFF);
 
-        verify(orderService).closeUndelivered(eq(order.id().value()), any(), any(),
+        verify(orderService).closeRemainderOfReturn(eq(order.id().value()), any(), any(),
                 eq(new OrderServiceImpl.ReturnsClosed(java.util.Set.of(S2), java.util.Set.of())), eq(STAFF), any());
+        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any(), any());
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.CANCELLED);
         assertThat(failure.decidedCause()).as("the decision's cause stays").isEqualTo(DeliveryFailureReason.OTHER);
     }

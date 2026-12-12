@@ -1013,7 +1013,7 @@ class PickListService implements PickLists {
         // here (fulfillment.pick.order_id is unique), so it is refused rather than opened as a second task.
         requireOpenForMore(pick);
         OrderSummary order = TaskAccess.orderInFulfilment(orders, pick);
-        if (pick.getDeliveryBatchId() != null && pick.getRedeliveryCaseId() == null
+        if (pick.getDeliveryBatchId() != null && pick.getRedeliveryKey() == null
                 && prePicking.topUp(pick.getOrderId(), pick.getDeliveryBatchId(), actor.userId())) {
             // 07 §4.3 step 7, 17 §4.4 step 16: a task opened before its order's release - the rest of its batch arrived,
             // it was held and the batch released (AWAITING_STOCK -> READY_TO_FULFILL). Read again for what follows.
@@ -1169,10 +1169,10 @@ class PickListService implements PickLists {
         Set<UUID> ids = order.lines().stream()
                 .flatMap(line -> line.reservationIds().stream())
                 .collect(Collectors.toCollection(LinkedHashSet::new));
-        if (pick.getRedeliveryCaseId() != null) {
+        if (pick.getRedeliveryKey() != null) {
             // WF-05 fix plan, section 2: a redelivery's task picks the goods held for its delivery failure case - not
-            // the batch's first holds (picked long ago) nor a later batch's.
-            ids.retainAll(orders.redelivery(pick.getRedeliveryCaseId())
+            // the batch's first holds (picked long ago) nor a later batch's. P7c: a make-up's, those held for its card.
+            ids.retainAll(orders.redelivery(pick.getRedeliveryKey())
                     .map(com.stockflow.order.api.RedeliveryToPick::holdIds).orElse(Set.of()));
         } else if (pick.getDeliveryBatchId() != null) {
             // 4B-8 (07 BR-07): a task picks its own delivery batch - the holds that stand for it, not the order's

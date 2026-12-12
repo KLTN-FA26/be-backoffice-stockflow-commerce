@@ -130,12 +130,35 @@ public interface OrderReleases {
      *                          DELIVERY_BATCH_ALL_RELEASED - or null; a hold, stock or warehouse refusal is not foretold
      * @param warehouseId       review round 2 N2: the warehouse to release from - the one the returned goods came back
      *                          to for a redelivery, the order's shipping warehouse otherwise; null when none is chosen
+     * @param makeUpCardIds     P7c: the "Giao thiếu N thùng" cards whose make-up deliveries are released - alone
+     *                          ({@link #MAKE_UP}: one, of {@code deliveryBatchId}, the old batch), or with the batch
+     *                          (BATCH, REDELIVERY_WITH_NEXT_BATCH: those riding with it and held in full)
      */
     record ReleasePlan(String kind, UUID deliveryBatchId, Integer batchSeq, java.util.List<UUID> redeliveryCaseIds,
-                       java.util.List<String> receiptNumbers, String blockedBy, UUID warehouseId) {
+                       java.util.List<String> receiptNumbers, String blockedBy, UUID warehouseId,
+                       java.util.List<UUID> makeUpCardIds) {
         public static final String ORDER = "ORDER";
         public static final String BATCH = "BATCH";
         public static final String REDELIVERY = "REDELIVERY";
         public static final String REDELIVERY_WITH_NEXT_BATCH = "REDELIVERY_WITH_NEXT_BATCH";
+        /** P7c (17 §4.16 step 74): a make-up delivery released on its own, as soon as its stock is held. */
+        public static final String MAKE_UP = "MAKE_UP";
+
+        public ReleasePlan {
+            makeUpCardIds = makeUpCardIds == null ? java.util.List.of() : java.util.List.copyOf(makeUpCardIds);
+        }
+
+        /** Without make-up deliveries. */
+        public ReleasePlan(String kind, UUID deliveryBatchId, Integer batchSeq, java.util.List<UUID> redeliveryCaseIds,
+                           java.util.List<String> receiptNumbers, String blockedBy, UUID warehouseId) {
+            this(kind, deliveryBatchId, batchSeq, redeliveryCaseIds, receiptNumbers, blockedBy, warehouseId,
+                    java.util.List.of());
+        }
+
+        /** The same plan, with the make-ups released along. */
+        public ReleasePlan withMakeUps(java.util.List<UUID> cards) {
+            return new ReleasePlan(kind, deliveryBatchId, batchSeq, redeliveryCaseIds, receiptNumbers, blockedBy,
+                    warehouseId, cards);
+        }
     }
 }

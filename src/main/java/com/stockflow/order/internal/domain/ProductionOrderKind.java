@@ -9,5 +9,11 @@ public enum ProductionOrderKind {
     STANDARD,
 
     /** Cartons of another production order's goods written off as damaged after they were received (17 BR-31). */
-    REPLACEMENT
+    REPLACEMENT,
+
+    /**
+     * P7c (owner 12/12/2026; 17 §4.13 step 54a): the cartons a "Giao thiếu N thùng" card's make-up delivery lacks at
+     * its warehouse - for the card's batch, no write-off needed; one live per card.
+     */
+    MAKE_UP
 }

@@ -539,13 +539,24 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             UUID warehouseId) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT c.order_id, c.id
-                          FROM ordering.delivery_failure_case c
-                          JOIN ordering.customer_order o ON o.id = c.order_id
-                         WHERE c.status = 'REDELIVERY' AND c.released_at IS NOT NULL
-                           AND o.status = 'PARTIALLY_FULFILLED'
-                           AND (CAST(:warehouse AS UUID) IS NULL OR c.warehouse_id = CAST(:warehouse AS UUID))
-                         ORDER BY c.released_at, c.id""")
+                        SELECT x.order_id, x.id FROM (
+                            SELECT c.order_id, c.id, c.released_at
+                              FROM ordering.delivery_failure_case c
+                              JOIN ordering.customer_order o ON o.id = c.order_id
+                             WHERE c.status = 'REDELIVERY' AND c.released_at IS NOT NULL
+                               AND o.status = 'PARTIALLY_FULFILLED'
+                               AND (CAST(:warehouse AS UUID) IS NULL OR c.warehouse_id = CAST(:warehouse AS UUID))
+                            -- P7c: a make-up delivery released and not handed over is picked the same way.
+                            UNION ALL
+                            SELECT k.order_id, k.id, k.make_up_released_at
+                              FROM ordering.delivery_shortfall_card k
+                              JOIN ordering.customer_order o ON o.id = k.order_id
+                             WHERE k.make_up_released_at IS NOT NULL AND k.make_up_shipment_id IS NULL
+                               AND k.make_up_cancelled_at IS NULL
+                               AND o.status = 'PARTIALLY_FULFILLED'
+                               AND (CAST(:warehouse AS UUID) IS NULL
+                                    OR k.make_up_warehouse_id = CAST(:warehouse AS UUID))) x
+                         ORDER BY x.released_at, x.id""")
                 .setParameter("warehouse", warehouseId).getResultList();
         return rows.stream().map(r -> new com.stockflow.order.api.ReleasedRedeliveryOfOrder((UUID) r[0], (UUID) r[1]))
                 .toList();

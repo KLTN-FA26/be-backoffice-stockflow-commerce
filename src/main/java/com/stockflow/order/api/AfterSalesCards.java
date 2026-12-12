@@ -112,7 +112,9 @@ public interface AfterSalesCards {
                              java.util.List<ShortfallOption> options, String choice, String choiceSource,
                              Instant chosenAt, UUID chosenBy, java.time.LocalDate chooseDueOn, Instant executedAt,
                              UUID executedBy, UUID makeUpShipmentId, UUID reductionId, Instant reductionReversedAt,
-                             long version, Instant updatedAt) {
+                             long version, Instant updatedAt, String makeUpShipmentCode,
+                             Integer makeUpTravelsWithBatchSeq, Instant makeUpReleasedAt,
+                             boolean makeUpSwitchedToSeparate) {
     }
 
     /** One order line's shortfall: what the shipment carried, what was received, what is missing and why. */

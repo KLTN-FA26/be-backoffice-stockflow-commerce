@@ -34,7 +34,14 @@ public record ShortfallCardResponse(
         @Schema(nullable = true) UUID makeUpShipmentId, @Schema(nullable = true) String makeUpShipmentCode,
         @Schema(nullable = true) UUID reductionId,
         @Schema(description = "When the reduction was reversed (TT-9)", nullable = true) Instant reductionReversedAt,
-        long version) {
+        long version,
+        @Schema(description = "P7c: the batch a make-up is released with (MAKE_UP_WITH_NEXT_BATCH - the one chosen, or "
+                + "the next still unreleased when it was released meanwhile)", nullable = true)
+        Integer makeUpTravelsWithBatchSeq,
+        @Schema(description = "P7c: when the warehouse released the make-up delivery; null while it waits for its "
+                + "stock or its batch", nullable = true) Instant makeUpReleasedAt,
+        @Schema(description = "P7c (owner 12/12/2026): chosen with the next batch, carried out on its own - no batch was "
+                + "left unreleased") boolean makeUpSwitchedToSeparate) {
 
     /** One order line's shortfall. */
     public record Line(UUID orderLineId, String sku, @Schema(nullable = true) String productName, int shipmentCartons,

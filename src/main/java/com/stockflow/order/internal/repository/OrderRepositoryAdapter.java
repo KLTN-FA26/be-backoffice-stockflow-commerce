@@ -128,15 +128,19 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
                 .comparing(OrderShipmentJpaEntity::getHandedOverAt,
                         java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
                 .thenComparing(OrderShipmentJpaEntity::getId);
-        return entities.stream().map(entity -> OrderPersistenceMapper.toDomain(entity,
+        List<Order> read = entities.stream().map(entity -> OrderPersistenceMapper.toDomain(entity,
                 shipmentsOf.getOrDefault(entity.getId(), List.of()).stream().sorted(asFindById).toList())).toList();
+        // P7c: a delivery with exceptions reads as settled or not from its cartons received, reduced and made up -
+        // what the batches and "delivered in full" are worked out from, on a page of orders as on one.
+        restoreShortfallFacts(read);
+        return read;
     }
 
     /** The order with its shipments (G3-2): a second, small query; most orders have none or one. */
     private Order toDomain(OrderJpaEntity entity) {
         Order order = OrderPersistenceMapper.toDomain(entity,
                 shipments.findByOrderIdOrderByHandedOverAtAscIdAsc(entity.getId()));
-        restoreReceivedCartons(order);
+        restoreShortfallFacts(List.of(order));
         return order;
     }
 
@@ -145,16 +149,33 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
      * their result (and the invoice drawn by them) starts from them. One query, only for an order that has such a
      * shipment. The orders read in bulk ({@code findAllById}) do not carry them: nothing corrects or invoices from there.
      */
-    private void restoreReceivedCartons(Order order) {
-        if (order.shipments().stream().noneMatch(s -> s.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS)) {
+    private void restoreShortfallFacts(List<Order> orders) {
+        List<UUID> withExceptions = orders.stream().filter(order -> order.shipments().stream()
+                        .anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS))
+                .map(order -> order.id().value()).toList();
+        if (withExceptions.isEmpty()) {
             return;
         }
         Map<UUID, Map<UUID, Integer>> received = new HashMap<>();
-        shipments.findReceivedCartonsOfOrder(order.id().value()).forEach(r -> received
-                .computeIfAbsent(r.getShipmentId(), k -> new java.util.LinkedHashMap<>())
-                .put(r.getOrderLineId(), r.getCartons()));
-        order.shipments().forEach(s -> s.restoreReceived(s.deliveredOn(), s.receivedPackageCount(),
-                received.get(s.id())));
+        Map<UUID, Map<UUID, Integer>> reduced = new HashMap<>();
+        Map<UUID, Map<UUID, Integer>> madeUp = new HashMap<>();
+        for (List<UUID> chunk : IdLists.chunks(new java.util.LinkedHashSet<>(withExceptions))) {
+            shipments.findShortfallFactsOfOrders(chunk).forEach(r -> {
+                if (r.getCartons() != null) {
+                    received.computeIfAbsent(r.getShipmentId(), k -> new java.util.LinkedHashMap<>())
+                            .put(r.getOrderLineId(), r.getCartons());
+                }
+                reduced.computeIfAbsent(r.getShipmentId(), k -> new java.util.LinkedHashMap<>())
+                        .put(r.getOrderLineId(), r.getReduced() == null ? 0 : r.getReduced());
+                madeUp.computeIfAbsent(r.getShipmentId(), k -> new java.util.LinkedHashMap<>())
+                        .put(r.getOrderLineId(), r.getMadeUp() == null ? 0 : r.getMadeUp());
+            });
+        }
+        for (Order order : orders) {
+            order.shipments().stream().filter(s -> s.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS)
+                    .forEach(s -> s.restoreReceived(s.deliveredOn(), s.receivedPackageCount(), received.get(s.id()))
+                            .restoreShortfallSettled(reduced.get(s.id()), madeUp.get(s.id())));
+        }
     }
 
     /**
@@ -337,6 +358,7 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
             row.applyUnitsClosed(shipment.unitsClosedAt(), shipment.closedGoodsValue(), shipment.shippingFeeWaived());
             row.applyDecisionFacts(shipment.pathFixedAt(), shipment.owedAgainEndedAt());
             row.applyRedelivered(shipment.redeliveredAt());
+            row.applyShortfallSettled(shipment.shortfallSettledAt());
             row.applyReceived(shipment.deliveredOn(), shipment.receivedPackageCount());
             shipments.save(row);
         }
@@ -351,6 +373,14 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
             }
             shipment.receivedCartons().forEach((lineId, cartons) ->
                     shipments.recordReceivedCartons(shipment.id(), lineId, cartons));
+            // P7c: how its missing cartons were settled - every line, so a reversal writes its zero back.
+            if (shipment.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+                for (UUID lineId : shipment.quantities().keySet()) {
+                    shipments.recordSettledCartons(shipment.id(), lineId,
+                            shipment.reducedCartons().getOrDefault(lineId, 0),
+                            shipment.madeUpCartons().getOrDefault(lineId, 0));
+                }
+            }
         }
     }
 

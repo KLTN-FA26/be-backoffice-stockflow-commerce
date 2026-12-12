@@ -91,6 +91,30 @@ public final class OrderShipment {
     private Integer receivedPackageCount;
     /** P5: DELIVERED_WITH_EXCEPTIONS only - the cartons received per order line (its quantities are units). */
     private Map<UUID, Integer> receivedCartons = Map.of();
+    /**
+     * P7c (17 §4.16 step 74, BR-40): DELIVERED_WITH_EXCEPTIONS only - the missing cartons per order line a reduction in
+     * force took off the order. They stay this shipment's units (what it carried and what its money stood for), but
+     * nothing is owed of them any more: they count as settled, as a received carton does.
+     */
+    private Map<UUID, Integer> reducedCartons = Map.of();
+    /**
+     * P7c (17 §4.16 step 74, GT-12, GT-20): DELIVERED_WITH_EXCEPTIONS only - the missing cartons per order line a make-up
+     * delivery carries again. Their units leave this shipment (as a return's leave it, owed again) and are owed on the
+     * order, so the make-up shipment of the same batch can carry them; the batch counts them through that shipment once
+     * it is delivered.
+     */
+    private Map<UUID, Integer> madeUpCartons = Map.of();
+    /**
+     * The units a carton of each order line holds ({@code order_line.units_per_carton}, 1 for a line not ordered in
+     * cartons) - given by the order, which owns its lines, so the shipment can tell its cartons from its units.
+     */
+    private Map<UUID, Integer> unitsPerCarton = Map.of();
+    /**
+     * P7c (owner 12/12/2026): when the last missing carton of this delivery with exceptions was reduced or made up -
+     * the day the order counts as delivered in full from when that settles it (AFTER_DELIVERY, Q-3). Null while a
+     * carton is open, and on any other shipment.
+     */
+    private Instant shortfallSettledAt;
 
     public OrderShipment(UUID id, Map<UUID, Integer> quantities, BigDecimal amount, Instant handedOverAt,
                          UUID handedOverBy, OrderShipmentStatus status, Instant outcomeAt, UUID outcomeBy,
@@ -219,6 +243,193 @@ public final class OrderShipment {
     public Integer receivedPackageCount() { return receivedPackageCount; }
     /** The cartons received per order line; empty unless delivered with exceptions. */
     public Map<UUID, Integer> receivedCartons() { return receivedCartons; }
+    /** P7c: the missing cartons per line reduced off the order; empty unless delivered with exceptions. */
+    public Map<UUID, Integer> reducedCartons() { return reducedCartons; }
+    /** P7c: the missing cartons per line a make-up delivery carries again; empty unless delivered with exceptions. */
+    public Map<UUID, Integer> madeUpCartons() { return madeUpCartons; }
+
+    /** Rehydration of how its shortfall was settled (P7c): the cartons reduced and made up per line. */
+    public OrderShipment restoreShortfallSettled(Map<UUID, Integer> reduced, Map<UUID, Integer> madeUp) {
+        this.reducedCartons = positive(reduced);
+        this.madeUpCartons = positive(madeUp);
+        return this;
+    }
+
+    /** Rehydration of {@link #shortfallSettledAt}. */
+    public OrderShipment restoreShortfallSettledAt(Instant at) {
+        this.shortfallSettledAt = at;
+        return this;
+    }
+
+    public Instant shortfallSettledAt() { return shortfallSettledAt; }
+
+    /** The order's lines' units per carton, so cartons and units can be told apart (P7c). */
+    void knowCartons(Map<UUID, Integer> perCarton) {
+        this.unitsPerCarton = Map.copyOf(perCarton);
+    }
+
+    private int perCarton(UUID orderLineId) {
+        Integer units = unitsPerCarton.get(orderLineId);
+        return units == null || units <= 0 ? 1 : units;
+    }
+
+    /** The whole cartons of {@code orderLineId} it carried. */
+    public int carriedCartons(UUID orderLineId) {
+        return quantityOf(orderLineId) / perCarton(orderLineId);
+    }
+
+    /**
+     * P7c (BR-40): the cartons of {@code orderLineId} still owed by this delivery with exceptions - carried, less those
+     * received, reduced and made up. 0 on any other shipment.
+     */
+    public int openShortfall(UUID orderLineId) {
+        if (status != OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+            return 0;
+        }
+        return Math.max(0, carriedCartons(orderLineId) - receivedCartons.getOrDefault(orderLineId, 0)
+                - reducedCartons.getOrDefault(orderLineId, 0) - madeUpCartons.getOrDefault(orderLineId, 0));
+    }
+
+    /** Whether a carton of this delivery with exceptions is still neither received, reduced nor made up (BR-40). */
+    public boolean shortfallOpen() {
+        return quantities.keySet().stream().anyMatch(line -> openShortfall(line) > 0);
+    }
+
+    /**
+     * The units of {@code orderLineId} it still holds (WF-05 Q-7, P7c): none once its units left it, and those a make-up
+     * delivery carries again are not its own any more. What the order counts as shipped.
+     */
+    public int heldUnitsOf(UUID orderLineId) {
+        if (!holdsUnits()) {
+            return 0;
+        }
+        return quantityOf(orderLineId) - madeUpCartons.getOrDefault(orderLineId, 0) * perCarton(orderLineId);
+    }
+
+    /**
+     * What the units it still holds are worth (P7c): its amount, less the share of the units a make-up delivery carries
+     * again - that share goes with them, to the make-up shipment ({@code Order.worthWith}), so the order's shipments
+     * still add up to its goods. Rounded to the dong.
+     */
+    public BigDecimal heldAmount() {
+        int total = quantities.values().stream().mapToInt(Integer::intValue).sum();
+        int held = heldUnits();
+        if (held == total || total == 0) {
+            return amount;
+        }
+        return amount.multiply(BigDecimal.valueOf(held)).divide(BigDecimal.valueOf(total), 0,
+                java.math.RoundingMode.HALF_UP);
+    }
+
+    /** The units it holds over all its lines ({@link #heldUnitsOf}). */
+    public int heldUnits() {
+        return quantities.keySet().stream().mapToInt(this::heldUnitsOf).sum();
+    }
+
+    /**
+     * The units it delivered for good (BR-40, P7c): every unit of a DELIVERED shipment; of a delivery with exceptions,
+     * those received and those reduced off the order (owed to nobody); nothing of anything else. Units made up are
+     * delivered by the make-up shipment, and count there.
+     */
+    public int deliveredUnits() {
+        return switch (status) {
+            case DELIVERED -> quantities.values().stream().mapToInt(Integer::intValue).sum();
+            case DELIVERED_WITH_EXCEPTIONS -> quantities.keySet().stream().mapToInt(line -> Math.min(quantityOf(line),
+                    (receivedCartons.getOrDefault(line, 0) + reducedCartons.getOrDefault(line, 0))
+                            * perCarton(line))).sum();
+            default -> 0;
+        };
+    }
+
+    /**
+     * Whether it delivered and nothing of it is owed any more: DELIVERED, or a delivery with exceptions whose every
+     * missing carton was reduced or made up (P7c, BR-40 "phần thiếu đã xử lý xong bằng bớt / giao bù").
+     */
+    public boolean deliveredSettled() {
+        return status == OrderShipmentStatus.DELIVERED
+                || status == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS && !shortfallOpen();
+    }
+
+    /**
+     * Reduces {@code cartons} missing cartons per line off the order (17 §4.16 step 74), or gives them back when
+     * {@code cartons} are negative - a reversal (TT-9). Never more than a line has open, never below none.
+     */
+    void reduceShortfall(Map<UUID, Integer> cartons, Instant at) {
+        this.reducedCartons = settle(reducedCartons, cartons, "reduced");
+        followSettled(at);
+    }
+
+    /** Leaves {@code cartons} missing cartons per line owed again, for a make-up delivery to carry (P7c). */
+    void makeUpShortfall(Map<UUID, Integer> cartons, Instant at) {
+        if (cartons.values().stream().anyMatch(c -> c < 0)) {
+            throw new IllegalArgumentException("A make-up is carried out once; it is not taken back");
+        }
+        this.madeUpCartons = settle(madeUpCartons, cartons, "made up");
+        followSettled(at);
+    }
+
+    /**
+     * Owner decision 12/12/2026: a make-up cancelled by a closure of the rest - its cartons move from made up (owed
+     * again) to reduced (owed to nobody); the shortfall stays settled.
+     */
+    void cancelMakeUp(Map<UUID, Integer> cartons, Instant at) {
+        Map<UUID, Integer> back = new LinkedHashMap<>();
+        cartons.forEach((line, count) -> back.put(line, -count));
+        Map<UUID, Integer> madeUp = new LinkedHashMap<>(madeUpCartons);
+        back.forEach((line, count) -> madeUp.merge(line, count, Integer::sum));
+        if (madeUp.values().stream().anyMatch(c -> c < 0)) {
+            throw new IllegalArgumentException("Shipment " + id + " has no such cartons made up");
+        }
+        Map<UUID, Integer> reduced = new LinkedHashMap<>(reducedCartons);
+        cartons.forEach((line, count) -> reduced.merge(line, count, Integer::sum));
+        this.madeUpCartons = positive(madeUp);
+        this.reducedCartons = positive(reduced);
+        // Delivered in full as of the cancellation now, not of the make-up's execution (owner 12/12/2026, Q-3).
+        this.shortfallSettledAt = Objects.requireNonNull(at, "at");
+    }
+
+    /** The moment the shortfall closed, kept while it stays closed; gone when a reversal opens it again. */
+    private void followSettled(Instant at) {
+        if (shortfallOpen()) {
+            this.shortfallSettledAt = null;
+        } else if (shortfallSettledAt == null) {
+            this.shortfallSettledAt = Objects.requireNonNull(at, "at");
+        }
+    }
+
+    private Map<UUID, Integer> settle(Map<UUID, Integer> current, Map<UUID, Integer> change, String what) {
+        if (status != OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+            throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s is %s: only the "
+                    + "missing cartons of a delivery with exceptions are %s").formatted(id, status, what));
+        }
+        Map<UUID, Integer> next = new LinkedHashMap<>(current);
+        for (Map.Entry<UUID, Integer> e : change.entrySet()) {
+            if (!quantities.containsKey(e.getKey())) {
+                throw new IllegalArgumentException("Shipment " + id + " carried no line " + e.getKey());
+            }
+            int now = next.getOrDefault(e.getKey(), 0) + e.getValue();
+            if (now < 0 || e.getValue() > openShortfall(e.getKey())) {
+                throw new BusinessException(ErrorCode.SHORTFALL_CARD_NOT_ACTIONABLE, ("Shipment %s has %d carton(s) of "
+                        + "line %s still missing; %d cannot be %s").formatted(id, openShortfall(e.getKey()),
+                        e.getKey(), e.getValue(), what));
+            }
+            next.put(e.getKey(), now);
+        }
+        return positive(next);
+    }
+
+    private static Map<UUID, Integer> positive(Map<UUID, Integer> cartons) {
+        if (cartons == null || cartons.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Integer> kept = new LinkedHashMap<>();
+        cartons.forEach((line, count) -> {
+            if (count != null && count > 0) {
+                kept.put(line, count);
+            }
+        });
+        return Collections.unmodifiableMap(kept);
+    }
 
     /** @return false when it already failed */
     boolean failed(DeliveryFailureReason reason, String note, Instant at, UUID by) {
@@ -247,6 +458,7 @@ public final class OrderShipment {
             throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION,
                     "Shipment %s is %s: only a delivery is corrected to a failure".formatted(id, status));
         }
+        requireNothingSettled();
         this.status = OrderShipmentStatus.DELIVERY_FAILED;
         this.failureReason = Objects.requireNonNull(reason, "reason");
         this.failureNote = note;
@@ -271,6 +483,7 @@ public final class OrderShipment {
             throw new BusinessException(ErrorCode.ORDER_SHIPMENT_INVALID_TRANSITION, ("Shipment %s is %s: a failure "
                     + "corrected to a delivery is delivered as any").formatted(id, status));
         }
+        requireNothingSettled();
         this.status = OrderShipmentStatus.DELIVERED;
         this.outcomeBy = by;
         clearReceived();
@@ -295,6 +508,14 @@ public final class OrderShipment {
                     + "one carton received (09 BR-46)").formatted(id));
         }
         Map<UUID, Integer> received = Map.copyOf(receivedCartons);
+        // P7c (TT-9): the cartons reduced or made up stay so; a correction may not say more were received than that
+        // leaves of a line - a reduction is reversed first, a make-up is final.
+        for (Map.Entry<UUID, Integer> got : received.entrySet()) {
+            int settled = reducedCartons.getOrDefault(got.getKey(), 0) + madeUpCartons.getOrDefault(got.getKey(), 0);
+            if (settled > 0 && got.getValue() + settled > carriedCartons(got.getKey())) {
+                throw settledInPlace();
+            }
+        }
         if (status == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS
                 && Objects.equals(this.receivedPackageCount, receivedPackageCount)
                 && this.receivedCartons.equals(received)) {
@@ -315,6 +536,19 @@ public final class OrderShipment {
         this.receivedPackageCount = receivedPackageCount;
         this.receivedCartons = received;
         return true;
+    }
+
+    /** P7c: a shipment whose shortfall was reduced or made up keeps its result (TT-9: reverse the reduction first). */
+    private void requireNothingSettled() {
+        if (!reducedCartons.isEmpty() || !madeUpCartons.isEmpty()) {
+            throw settledInPlace();
+        }
+    }
+
+    private BusinessException settledInPlace() {
+        return new BusinessException(ErrorCode.SHORTFALL_REDUCTION_IN_PLACE, ("Shipment %s has missing cartons reduced "
+                + "off the order or made up; reverse the reduction before correcting its delivery - a make-up "
+                + "carried out stays").formatted(id));
     }
 
     private void clearReceived() {
@@ -423,7 +657,10 @@ public final class OrderShipment {
      *         DAMAGED - the carrier's, which the receipt settles ({@code Order.closeReturnedShipment})
      */
     void releaseUnitsForDecision(Instant at) {
-        if (status != OrderShipmentStatus.RETURNED || !holdsUnits()
+        // P7c (17 §4.15 step 64, "Chấm dứt ... ghi được từ khi ca mở, kể cả khi hàng chưa về"): a shipment the driver
+        // recorded DELIVERY_FAILED is on its way back until its receipt makes it RETURNED; a termination before then
+        // takes its units in the same way.
+        if (status != OrderShipmentStatus.RETURNED && status != OrderShipmentStatus.DELIVERY_FAILED || !holdsUnits()
                 || failureReason != null && !failureReason.waitsForSalesDecision()) {
             throw new IllegalStateException(("Shipment %s is %s%s%s: only a shipment brought back for a reason Sales "
                     + "decide, its units still on it, has them owed again").formatted(id, status,
@@ -513,13 +750,13 @@ public final class OrderShipment {
 
     /**
      * Still to be decided: in transit, failed and neither delivered again, brought back nor closed as lost - or
-     * delivered with exceptions (P5), its refused and missing cartons waiting for their decision (P7, P8), so the order's
-     * deliveries are not over and it is not delivered in full while it stands.
+     * delivered with exceptions (P5) while a refused or missing carton is neither reduced nor made up (P7c, BR-40), so
+     * the order's deliveries are not over and it is not delivered in full while it stands.
      */
     public boolean pending() {
         return status == OrderShipmentStatus.HANDED_OVER
                 || status == OrderShipmentStatus.DELIVERY_FAILED && unitsClosedAt == null
-                || status == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS;
+                || status == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS && shortfallOpen();
     }
 
     public Instant pathFixedAt() { return pathFixedAt; }

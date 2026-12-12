@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.mockito.ArgumentCaptor;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -36,17 +35,18 @@ import static com.stockflow.order.internal.service.OrderFixtures.NOW;
 import static com.stockflow.order.internal.service.OrderFixtures.STAFF;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * WF-05 redelivery, team decision 2026-12-02: the order is ON_HOLD for {@code DELIVERY_FAILED} from the moment a
- * delivery of it fails for a reason Sales decide - not from the return receipt - and stays so through the receipt and
- * any putaway, until Sales decide. Carrier faults (LOST, DAMAGED) keep their path; a failure undone before any case
- * opened (delivered after all) lifts the hold the system put on.
+ * P7c (owner decision 12/12/2026, kltn-docs 17 BR-42, GT-9), replacing WF-05 redelivery's team decision 2026-12-02: a
+ * failed delivery no longer puts the order ON_HOLD for {@code DELIVERY_FAILED} - not at the failure, not at the report,
+ * not at the return receipt. The order follows its shipments (DELIVERY_FAILED, or SHIPPED while another shipment is
+ * still out) and the failure case alone holds later batches back ({@code OrderReleaseService.caseAwaitsSales}). A
+ * DELIVERY_FAILED hold still read from a row written before is let go at the next shipment change, whatever waits for
+ * Sales ({@code Order.deliveryFailureHoldUndone}, {@code OrderServiceImpl.followDeliveryFailureHold}).
  */
 class OrderHoldAtFailureTest {
 
@@ -72,6 +72,22 @@ class OrderHoldAtFailureTest {
         return order;
     }
 
+    /**
+     * {@code order} as the database still holds it when it was put ON_HOLD for DELIVERY_FAILED before P7c (from
+     * PARTIALLY_FULFILLED, as the hold always recorded it) and V20270401001100 has not lifted it: rebuilt as
+     * {@code OrderPersistenceMapper} rebuilds a row.
+     */
+    private static Order heldAsBefore(Order order, String heldFor) {
+        Order read = new Order(order.id(), order.orderNumber(), order.customerId(), order.requestId(), order.lines(),
+                OrderStatus.ON_HOLD, order.placedAt(), null, order.version());
+        read.restoreRelease(order.warehouseId(), order.releasedAt(), order.releasedBy());
+        read.restorePartialShipment(order.allowPartialShipment());
+        read.restoreLifecycle(HoldReason.DELIVERY_FAILED, OrderStatus.PARTIALLY_FULFILLED, heldFor, order.shippedAt(),
+                order.deliveredAt(), null, null, null, null);
+        read.restoreShipments(order.shipments());
+        return read;
+    }
+
     private static OrderShipment shipment(Order order, UUID id) {
         return order.shipments().stream().filter(s -> s.id().equals(id)).findFirst().orElseThrow();
     }
@@ -83,34 +99,37 @@ class OrderHoldAtFailureTest {
         @ParameterizedTest
         @EnumSource(value = DeliveryFailureReason.class, names = {"CUSTOMER_ABSENT", "REFUSED", "WRONG_ADDRESS",
                 "OTHER"})
-        @DisplayName("every reason Sales decide holds the order at the failure itself, from DELIVERY_FAILED, nothing "
-                + "closed or settled")
-        void failureHoldsTheOrder(DeliveryFailureReason reason) {
+        @DisplayName("every reason Sales decide: no hold at the failure - the order DELIVERY_FAILED, the failure "
+                + "waiting for Sales, nothing closed or settled")
+        void noHoldAtTheFailure(DeliveryFailureReason reason) {
             Order order = bothHandedOver();
             order.recordShipmentDelivered(S1, day(1), STAFF);
             order.recordShipmentDeliveryFailed(S2, reason, reason == DeliveryFailureReason.OTHER ? "xe hỏng" : null,
                     day(1), STAFF);
             assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
             assertThat(order.failedDeliveryAwaitsSales()).isTrue();
+            order.pullTransitions();
 
             Optional<Order.HoldForDecision> hold = order.holdForFailedDelivery(day(1), STAFF);
 
-            assertThat(hold).contains(new Order.HoldForDecision(true, false, reason.name()));
-            assertThat(order.status()).isEqualTo(OrderStatus.ON_HOLD);
-            assertThat(order.holdReason()).isEqualTo(HoldReason.DELIVERY_FAILED);
-            assertThat(order.statusBeforeHold()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
-            assertThat(order.deliveryFailureReason()).as("ck_order_delivery_failure: only with that status").isNull();
+            assertThat(hold).isEmpty();
+            assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+            assertThat(order.holdReason()).isNull();
+            assertThat(order.statusBeforeHold()).isNull();
+            assertThat(order.heldForDeliveryFailure()).isFalse();
+            assertThat(order.deliveryFailureReason()).as("ck_order_delivery_failure: with that status")
+                    .isEqualTo(reason);
             OrderShipment s2 = shipment(order, S2);
             assertThat(s2.holdsUnits()).as("the units stay on the shipment until its receipt").isTrue();
             assertThat(s2.closedGoodsValue()).isNull();
             assertThat(shipment(order, S1).status()).as("what was delivered stays delivered")
                     .isEqualTo(com.stockflow.order.api.OrderShipmentStatus.DELIVERED);
-            assertThat(order.pullTransitions()).extracting(t -> t.to()).endsWith(OrderStatus.ON_HOLD);
+            assertThat(order.pullTransitions()).as("nothing moved by the hold that is not").isEmpty();
         }
 
         @ParameterizedTest
         @EnumSource(value = DeliveryFailureReason.class, names = {"LOST", "DAMAGED"})
-        @DisplayName("the carrier's own faults keep their path: no hold")
+        @DisplayName("the carrier's own faults keep their path: no hold, nothing waits for Sales")
         void carrierFaultsKeepTheirPath(DeliveryFailureReason reason) {
             Order order = bothHandedOver();
             order.recordShipmentDeliveryFailed(S2, reason, null, day(1), STAFF);
@@ -121,65 +140,61 @@ class OrderHoldAtFailureTest {
         }
 
         @Test
-        @DisplayName("another shipment still on its way: held from SHIPPED, and it may still be delivered meanwhile "
-                + "(several shipments / partial delivery)")
-        void heldWhileAnotherShipmentTravels() {
+        @DisplayName("another shipment still on its way: SHIPPED, not held, and it may still be delivered meanwhile - "
+                + "then DELIVERY_FAILED (several shipments / partial delivery)")
+        void anotherShipmentTravels() {
             Order order = bothHandedOver();
             order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.CUSTOMER_ABSENT, null, day(1), STAFF);
             assertThat(order.status()).isEqualTo(OrderStatus.SHIPPED);
 
-            assertThat(order.holdForFailedDelivery(day(1), STAFF)).isPresent();
+            assertThat(order.holdForFailedDelivery(day(1), STAFF)).isEmpty();
             order.recordShipmentDelivered(S1, day(2), STAFF);
 
-            assertThat(order.status()).isEqualTo(OrderStatus.ON_HOLD);
+            assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
             assertThat(shipment(order, S1).status()).isEqualTo(com.stockflow.order.api.OrderShipmentStatus.DELIVERED);
-            assertThat(order.deliveryFailureHoldUndone()).as("S2 still waits").isFalse();
+            assertThat(order.failedDeliveryAwaitsSales()).as("S2 still waits").isTrue();
+            assertThat(order.deliveryFailureHoldUndone()).as("no hold to let go").isFalse();
         }
 
         @Test
-        @DisplayName("reported back and received: still ON_HOLD, nothing raised twice, the units owed again (receipt "
-                + "after the hold)")
-        void receiptKeepsTheHold() {
+        @DisplayName("reported back and received: never held, the units owed again, the order PARTIALLY_FULFILLED")
+        void receiptHoldsNothing() {
             Order order = bothHandedOver();
             order.recordShipmentDelivered(S1, day(1), STAFF);
             order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
-            order.holdForFailedDelivery(day(1), STAFF);
             order.recordShipmentReturned(S2, day(2), STAFF);
-            assertThat(order.holdForFailedDelivery(day(2), STAFF))
-                    .contains(new Order.HoldForDecision(false, false, "REFUSED"));
+            assertThat(order.status()).as("17 §4.15 step 62: not RETURNED while Sales decide")
+                    .isEqualTo(OrderStatus.DELIVERY_FAILED);
+            assertThat(order.holdForFailedDelivery(day(2), STAFF)).isEmpty();
 
             Order.HoldForDecision atReceipt = order.awaitDecisionOnReturn(S2, day(3), STAFF);
 
-            assertThat(atReceipt.raised()).isFalse();
-            assertThat(order.status()).isEqualTo(OrderStatus.ON_HOLD);
-            assertThat(order.holdReason()).isEqualTo(HoldReason.DELIVERY_FAILED);
+            assertThat(atReceipt).isEqualTo(Order.HoldForDecision.NONE);
+            assertThat(order.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+            assertThat(order.holdReason()).isNull();
             assertThat(shipment(order, S2).owedAgain()).isTrue();
-            assertThat(order.deliveryFailureHoldUndone()).as("no failure pending, but the case decides; the service "
-                    + "checks it is not OPEN").isTrue();
+            assertThat(order.deliveryFailureHoldUndone()).isFalse();
         }
 
         @Test
-        @DisplayName("delivered after all (the carrier's retry): the hold can be lifted, and the order follows its "
-                + "shipments to DELIVERED")
+        @DisplayName("delivered after all (the carrier's retry): nothing to lift, the order follows its shipments to "
+                + "DELIVERED")
         void retryUndoesTheFailure() {
             Order order = bothHandedOver();
             order.recordShipmentDelivered(S1, day(1), STAFF);
             order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.CUSTOMER_ABSENT, null, day(1), STAFF);
-            order.holdForFailedDelivery(day(1), STAFF);
+            assertThat(order.holdForFailedDelivery(day(1), STAFF)).isEmpty();
 
             order.recordShipmentDelivered(S2, day(2), STAFF);
-            assertThat(order.status()).as("held until lifted").isEqualTo(OrderStatus.ON_HOLD);
-            assertThat(order.deliveryFailureHoldUndone()).isTrue();
-
-            order.liftUndoneDeliveryFailure(OrderServiceImpl.FAILURE_UNDONE_NOTE, null, day(2));
 
             assertThat(order.status()).isEqualTo(OrderStatus.DELIVERED);
             assertThat(order.holdReason()).isNull();
+            assertThat(order.deliveryFailureHoldUndone()).isFalse();
         }
 
         @Test
-        @DisplayName("a hold of another reason in force is superseded (the caller suspends its row), not resolved")
-        void supersedesAnotherHold() {
+        @DisplayName("a hold of another reason in force stays as it is: nothing superseded")
+        void anotherHoldStays() {
             Order order = OrderFixtures.released();
             order.decidePartialShipment(true);
             order.startPicking(STAFF, NOW);
@@ -189,22 +204,75 @@ class OrderHoldAtFailureTest {
             order.putOnHold(HoldReason.ADDRESS, "khách đổi địa chỉ", STAFF, NOW);
             order.recordShipmentDeliveryFailed(S1, DeliveryFailureReason.WRONG_ADDRESS, null, day(1), STAFF);
 
-            assertThat(order.holdForFailedDelivery(day(1), STAFF))
-                    .contains(new Order.HoldForDecision(true, true, "WRONG_ADDRESS"));
-            assertThat(order.holdReason()).isEqualTo(HoldReason.DELIVERY_FAILED);
+            assertThat(order.holdForFailedDelivery(day(1), STAFF)).isEmpty();
+            assertThat(order.status()).isEqualTo(OrderStatus.ON_HOLD);
+            assertThat(order.holdReason()).isEqualTo(HoldReason.ADDRESS);
+            assertThat(order.holdNote()).isEqualTo("khách đổi địa chỉ");
             assertThat(order.statusBeforeHold()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         }
 
         @Test
-        @DisplayName("a delivery corrected to a failure (the carrier reported it wrongly) holds the order too")
-        void correctedToFailureHolds() {
+        @DisplayName("a delivery corrected to a failure (the carrier reported it wrongly): DELIVERY_FAILED, not held")
+        void correctedToFailureIsNotHeld() {
             Order order = bothHandedOver();
             order.recordShipmentDelivered(S1, day(1), STAFF);
             order.recordShipmentDelivered(S2, day(1), STAFF);
             order.correctShipmentToFailed(S2, DeliveryFailureReason.CUSTOMER_ABSENT, null, day(2), STAFF);
             assertThat(order.canAwaitDecision()).isTrue();
-            order.holdForFailedDelivery(day(2), STAFF);
-            assertThat(order.status()).isEqualTo(OrderStatus.ON_HOLD);
+
+            assertThat(order.holdForFailedDelivery(day(2), STAFF)).isEmpty();
+            assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        }
+
+        @Test
+        @DisplayName("an old DELIVERY_FAILED hold still read is let go even while its failure waits for Sales: back "
+                + "to PARTIALLY_FULFILLED and on with the shipments - DELIVERY_FAILED")
+        void anOldHoldIsLetGoWhileTheFailureWaits() {
+            Order failed = bothHandedOver();
+            failed.recordShipmentDelivered(S1, day(1), STAFF);
+            failed.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
+            Order order = heldAsBefore(failed, "REFUSED");
+            assertThat(order.heldForDeliveryFailure()).isTrue();
+            assertThat(order.failedDeliveryAwaitsSales()).isTrue();
+
+            assertThat(order.deliveryFailureHoldUndone()).as("P7c: whatever waits for Sales").isTrue();
+            order.liftUndoneDeliveryFailure(OrderServiceImpl.FAILURE_UNDONE_NOTE, null, day(2));
+
+            assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+            assertThat(order.holdReason()).isNull();
+            assertThat(order.statusBeforeHold()).isNull();
+            assertThat(order.holdNote()).isNull();
+            assertThat(order.pullTransitions()).extracting(t -> t.to())
+                    .containsExactly(OrderStatus.PARTIALLY_FULFILLED, OrderStatus.DELIVERY_FAILED);
+        }
+
+        @Test
+        @DisplayName("an old hold whose goods were received back (units owed again) is let go to PARTIALLY_FULFILLED")
+        void anOldHoldAfterTheReceiptIsLetGo() {
+            Order received = bothHandedOver();
+            received.recordShipmentDelivered(S1, day(1), STAFF);
+            received.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
+            received.recordShipmentReturned(S2, day(2), STAFF);
+            received.awaitDecisionOnReturn(S2, day(3), STAFF);
+            Order order = heldAsBefore(received, "REFUSED");
+
+            assertThat(order.deliveryFailureHoldUndone()).isTrue();
+            order.liftUndoneDeliveryFailure(OrderServiceImpl.FAILURE_UNDONE_NOTE, null, day(4));
+
+            assertThat(order.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+            assertThat(order.heldForDeliveryFailure()).isFalse();
+            assertThat(order.owesUnitsOf(S2)).isTrue();
+        }
+
+        @Test
+        @DisplayName("resolveHold still refuses an old DELIVERY_FAILED hold: the system lets it go, nobody by hand")
+        void anOldHoldIsNotResolvedByHand() {
+            Order failed = bothHandedOver();
+            failed.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
+            Order order = heldAsBefore(failed, "REFUSED");
+
+            assertThat(OrderFixtures.codeOf(() -> order.resolveHold("gỡ", STAFF, day(2))))
+                    .isEqualTo(com.stockflow.common.error.ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION);
         }
     }
 
@@ -242,37 +310,35 @@ class OrderHoldAtFailureTest {
         }
 
         @Test
-        @DisplayName("scenario 1: CUSTOMER_ABSENT recorded -> ON_HOLD at once, a DELIVERY_FAILED hold row written by "
-                + "whoever recorded it")
-        void customerAbsentHoldsAtTheFailure() {
+        @DisplayName("scenario 1: CUSTOMER_ABSENT recorded with the other shipment still out -> SHIPPED, not held, no "
+                + "hold row written")
+        void customerAbsentHoldsNothing() {
             Order order = loaded(bothHandedOver());
 
             OrderSummary summary = service.recordShipmentDeliveryFailed(order.id().value(), S2,
                     DeliveryFailureReason.CUSTOMER_ABSENT, null, day(1), STAFF);
 
-            assertThat(summary.status()).isEqualTo(OrderStatus.ON_HOLD);
-            ArgumentCaptor<OrderHoldJpaEntity> row = ArgumentCaptor.forClass(OrderHoldJpaEntity.class);
-            verify(holds, atLeastOnce()).save(row.capture());
-            assertThat(row.getAllValues()).anySatisfy(r -> {
-                assertThat(r.getReason()).isEqualTo("DELIVERY_FAILED");
-                assertThat(r.getNote()).isEqualTo("CUSTOMER_ABSENT");
-                assertThat(r.getRaisedBy()).isEqualTo(STAFF);
-            });
+            assertThat(summary.status()).isEqualTo(OrderStatus.SHIPPED);
+            assertThat(order.heldForDeliveryFailure()).isFalse();
+            verify(holds, never()).save(any());
         }
 
         @Test
-        @DisplayName("scenario 2: another reason (OTHER, from a truck carrier's report) holds too")
-        void otherReasonHolds() {
+        @DisplayName("scenario 2: the last shipment out fails for OTHER (a truck carrier's report) -> DELIVERY_FAILED, "
+                + "not held")
+        void otherReasonIsDeliveryFailed() {
             Order order = loaded(bothHandedOver());
+            service.recordShipmentDelivered(order.id().value(), S1, day(1), STAFF);
 
             OrderSummary summary = service.recordShipmentDeliveryFailed(order.id().value(), S2,
                     DeliveryFailureReason.OTHER, "xe tải báo hoàn", day(1), null);
 
-            assertThat(summary.status()).isEqualTo(OrderStatus.ON_HOLD);
+            assertThat(summary.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+            verify(holds, never()).save(any());
         }
 
         @Test
-        @DisplayName("a carrier's LOST is not held: it keeps the old settlement path")
+        @DisplayName("a carrier's LOST is not held either: it keeps the old settlement path")
         void lostIsNotHeld() {
             Order order = loaded(bothHandedOver());
 
@@ -284,34 +350,61 @@ class OrderHoldAtFailureTest {
         }
 
         @Test
-        @DisplayName("reported back after the failure: still ON_HOLD, no second hold row, its case opened")
-        void returnedKeepsTheHold() {
+        @DisplayName("reported back after the failure: DELIVERY_FAILED, no hold row, its case opened at the report")
+        void returnedHoldsNothing() {
             Order order = loaded(bothHandedOver());
+            service.recordShipmentDelivered(order.id().value(), S1, day(1), STAFF);
             service.recordShipmentDeliveryFailed(order.id().value(), S2, DeliveryFailureReason.REFUSED, null, day(1),
                     STAFF);
-            org.mockito.Mockito.clearInvocations(holds);
 
             OrderSummary summary = service.recordShipmentReturned(order.id().value(), S2, day(2), STAFF);
 
-            assertThat(summary.status()).isEqualTo(OrderStatus.ON_HOLD);
+            assertThat(summary.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
             verify(holds, never()).save(any());
             verify(cases).save(any());
         }
 
         @Test
-        @DisplayName("delivered after all, no case open: the system lifts the hold it put on and the order is "
-                + "DELIVERED")
-        void deliveredAfterAllLiftsTheHold() {
+        @DisplayName("an old DELIVERY_FAILED hold read at the next shipment change - the report, a case OPEN - is let "
+                + "go: the order follows its shipments to DELIVERY_FAILED and its open hold row is resolved")
+        void anOldHoldIsLetGoAtTheNextChange() {
+            Order failed = bothHandedOver();
+            failed.recordShipmentDelivered(S1, day(1), STAFF);
+            failed.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
+            Order order = loaded(heldAsBefore(failed, "REFUSED"));
+            OrderHoldJpaEntity row = new OrderHoldJpaEntity(UUID.randomUUID(), order.id().value(), "DELIVERY_FAILED",
+                    day(1), "REFUSED", STAFF);
+            when(holds.findByOrderIdAndResolvedAtIsNullOrderByRaisedAtDesc(order.id().value()))
+                    .thenReturn(List.of(row));
+            com.stockflow.order.internal.domain.DeliveryFailureCase open =
+                    com.stockflow.order.internal.domain.DeliveryFailureCase.openAtReport(UUID.randomUUID(),
+                            order.id().value(), S2, null, UUID.randomUUID(), DeliveryFailureReason.REFUSED, null,
+                            shipment(order, S2).quantities(), day(1));
+            when(cases.ofOrder(order.id().value())).thenReturn(List.of(open));
+
+            OrderSummary summary = service.recordShipmentReturned(order.id().value(), S2, day(2), STAFF);
+
+            assertThat(summary.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+            assertThat(order.heldForDeliveryFailure()).isFalse();
+            assertThat(order.holdReason()).isNull();
+            assertThat(row.getResolvedAt()).isEqualTo(day(2));
+            verify(holds).save(row);
+        }
+
+        @Test
+        @DisplayName("delivered after all: nothing was held, and the order is DELIVERED")
+        void deliveredAfterAll() {
             Order order = loaded(bothHandedOver());
             service.recordShipmentDelivered(order.id().value(), S1, day(1), STAFF);
             service.recordShipmentDeliveryFailed(order.id().value(), S2, DeliveryFailureReason.CUSTOMER_ABSENT, null,
                     day(1), STAFF);
-            assertThat(order.status()).isEqualTo(OrderStatus.ON_HOLD);
+            assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
             when(cases.ofOrder(order.id().value())).thenReturn(List.of());
 
             OrderSummary summary = service.recordShipmentDelivered(order.id().value(), S2, day(2), STAFF);
 
             assertThat(summary.status()).isEqualTo(OrderStatus.DELIVERED);
+            verify(holds, never()).save(any());
         }
     }
 }

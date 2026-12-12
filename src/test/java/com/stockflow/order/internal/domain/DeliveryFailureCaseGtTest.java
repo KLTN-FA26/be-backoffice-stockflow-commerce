@@ -159,6 +159,25 @@ class DeliveryFailureCaseGtTest {
     }
 
     @Test
+    @DisplayName("BR-56: the goods delivered again split over two vehicles - the second part leaves the case as the "
+            + "first part's handover left it; the first part's result decides the case")
+    void aRedeliverySplitOverTwoVehicles() {
+        var failure = goodsBack(opened());
+        failure.decideRedelivery(decision(failure, DeliveryFailureDecision.Kind.REDELIVER_SEPARATE, CUSTOMER, null,
+                FAILED), ownTrip());
+        failure.release(UUID.randomUUID(), FAILED.plusSeconds(3600));
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        assertThat(failure.carriedOnAnotherVehicle(first)).as("nothing handed over yet").isFalse();
+        failure.handedOverAgain(first);
+        assertThat(failure.carriedOnAnotherVehicle(first)).as("the same part again").isFalse();
+        assertThat(failure.carriedOnAnotherVehicle(second)).isTrue();
+        assertThat(failure.redeliveryShipmentId()).isEqualTo(first);
+        failure.redeliveryArrived(SALES, FAILED.plusSeconds(7200));
+        assertThat(failure.carriedOnAnotherVehicle(second)).as("closed: no longer released").isFalse();
+    }
+
+    @Test
     @DisplayName("GT-30: a redelivery that fails again brings the same case back OPEN, the period not reset")
     void failedAgainReopensTheSameCase() {
         var failure = goodsBack(opened());

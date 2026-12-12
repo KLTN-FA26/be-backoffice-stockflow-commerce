@@ -807,8 +807,13 @@ public enum ErrorCode {
      * WF-05 redelivery spec A9: goods delivered again on a trip of their own are released and not handed over yet; the
      * next batch waits for that handover, so the two are not loaded together and the fee for a separate trip stays true.
      */
-    DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT("Goods of this order are being delivered again on a trip of their own; the "
-            + "next batch is released once they are handed over", 409),
+    /**
+     * P7a/P7c (17 BR-42, §5.5): the "Giao thất bại - chờ xử lý" flag stands until every failure case of the batch is
+     * closed - redelivered (the new shipment's result) or terminated - so a redelivery released holds the next batch
+     * until its result, not only its handover (the batch it rides with is released with it).
+     */
+    DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT("Goods of this order are being delivered again and their delivery result is "
+            + "not known; the next batch is released once the delivery failure case closes", 409),
     /**
      * WF-05 redelivery spec A6 (owner-confirmed 2026-12-01): a redelivery fee above 0 is charged only under the
      * contract's failed-delivery clause; a contract sent before the clause existed takes a fee of 0 (anything more is
@@ -849,6 +854,18 @@ public enum ErrorCode {
             409),
     /** P7b: the reduction was reversed already, or is not of this order. */
     ORDER_REDUCTION_NOT_REVERSIBLE("This reduction cannot be reversed", 409),
+    /**
+     * P7c (17 §4.16 step 74): the make-up delivery of a shortfall card was released and is not handed over yet; nothing
+     * more of the order is released until it is (as goods delivered again, DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT).
+     */
+    /**
+     * Owner decision 12/12/2026: the make-up delivery of a shortfall card was handed over and its result is not known;
+     * the rest of the order is closed (or the failed delivery terminated) once it is.
+     */
+    SHORTFALL_MAKE_UP_ON_ITS_WAY("A make-up delivery of this order is on its way; the rest of the order is closed once "
+            + "its delivery result is known", 409),
+    SHORTFALL_MAKE_UP_IN_FLIGHT("A make-up delivery of this order is released and not handed over yet; nothing more of "
+            + "the order is released until it is", 409),
     DELIVERY_FAILURE_GOODS_NOT_RECEIVED("The goods of this delivery failure case are still on their way back; they are "
             + "delivered again once their return receipt is confirmed", 409),
     /**

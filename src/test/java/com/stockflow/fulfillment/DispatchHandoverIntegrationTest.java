@@ -425,6 +425,36 @@ class DispatchHandoverIntegrationTest {
         return oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), body));
     }
 
+    /** The delivery failure case of {@code shipment} - opened at its failure since P7a. */
+    private Map<String, Object> caseOf(UUID shipment) {
+        return jdbc.queryForMap("SELECT status, legacy, closed_reason, receipt_id FROM ordering.delivery_failure_case "
+                + "WHERE shipment_id = ?", shipment);
+    }
+
+    /**
+     * The HCM clerk receives every carton of the failed {@code shipment} back on a return receipt into the quarantine
+     * area and confirms it (P7a, 03 §4.2): the one way a failed shipment becomes RETURNED now.
+     */
+    private void receivedBack(UUID shipment) {
+        var receipts = context.getBean(com.stockflow.procurement.internal.service.ReturnReceiptService.class);
+        var clerk = new com.stockflow.common.security.CurrentUser(picker, "clerk",
+                java.util.Set.of(com.stockflow.common.security.Role.WAREHOUSE_STAFF), java.util.Set.of(),
+                DataScope.WAREHOUSE, java.util.Set.of("HCM"), java.util.Set.of(HCM));
+        List<String> lpns = jdbc.queryForList("""
+                SELECT coalesce(p.lpn, l.lpn) FROM fulfillment.package p
+                  LEFT JOIN fulfillment.pick_line l ON l.id = p.pick_line_id
+                 WHERE p.shipment_id = ? AND coalesce(p.lpn, l.lpn) IS NOT NULL""", String.class, shipment);
+        assertThat(lpns).isNotEmpty();
+        WithCurrentUser.call(clerk, DataScope.WAREHOUSE, () -> {
+            var draft = receipts.create(new com.stockflow.procurement.internal.service.ReturnReceiptService.Create(
+                    shipment, null, "HCM-QC01", "refused at the door"), picker);
+            for (String lpn : lpns) {
+                receipts.scan(draft.id(), lpn, null, picker);
+            }
+            return receipts.confirm(draft.id(), picker);
+        });
+    }
+
     private Map<String, Object> shipmentRow(UUID shipment) {
         return jdbc.queryForMap("SELECT status, load_id, handed_over_by FROM fulfillment.shipment "
                 + "WHERE id = ?", shipment);
@@ -712,7 +742,7 @@ class DispatchHandoverIntegrationTest {
 
     @Test
     @DisplayName("09 §4.3: failed (customer absent) then corrected to delivered (P5: no retry); another refused whole "
-            + "then returned; OTHER "
+            + "then received back on its return receipt (P7a: each failure opens its case at once); OTHER "
             + "needs a note; an outcome before the handover is refused; an order on credit, delivered, owes what it pays "
             + "after delivery")
     void outcomesPerShipment() throws Exception {
@@ -734,11 +764,11 @@ class DispatchHandoverIntegrationTest {
         outcome(first, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\",\"note\":"
                 + "\"gate locked, private note\"}").andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipment.failureReason").value("CUSTOMER_ABSENT"));
-        assertThat(statusOf(order)).as("one failed, one still out: held at the failure (WF-05, 2026-12-02)")
-                .isEqualTo(OrderStatus.ON_HOLD);
+        // P7c (owner 12/12/2026, 17 BR-42, GT-9): a failed delivery puts no hold on the order - it follows its
+        // shipments, and the failure case alone holds later batches back.
+        assertThat(statusOf(order)).as("one failed, one still out: SHIPPED, not held").isEqualTo(OrderStatus.SHIPPED);
         outcome(second, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"REFUSED\"}").andExpect(status().isOk());
-        // WF-05 redelivery (team decision 2026-12-02): held at the first failure for Sales to decide.
-        assertThat(statusOf(order)).isEqualTo(OrderStatus.ON_HOLD);
+        assertThat(statusOf(order)).as("both failed, nothing else out").isEqualTo(OrderStatus.DELIVERY_FAILED);
         String view = as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.deliveryState").value("DELIVERY_FAILED"))
                 .andReturn().getResponse().getContentAsString();
@@ -747,17 +777,29 @@ class DispatchHandoverIntegrationTest {
         // P5: no redelivery on the spot - a failure is recorded once; the warehouse manager corrects it (P6).
         outcome(first, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("SHIPMENT_ALREADY_SETTLED"));
+        // P7a (17 §4.15 step 62): each failure opened its case at once; the one corrected away closes as corrected.
+        assertThat(caseOf(second)).containsEntry("status", "OPEN").containsEntry("legacy", false);
         oc(body(post(BASE + "/shipments/" + first + "/delivery-outcome-correction"),
                 "{\"outcome\":\"DELIVERED\",\"reason\":\"delivered after all\"}")).andExpect(status().isOk());
+        assertThat(caseOf(first)).containsEntry("status", "CANCELLED")
+                .containsEntry("closed_reason", "OUTCOME_CORRECTED");
+        // P7a (03 §4.2, 09 §5): nobody records "RETURNED" by hand any more - the old body is no delivery record...
         as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/shipments/" + second + "/delivery-outcome"),
-                "{\"outcome\":\"RETURNED\"}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.shipment.status").value("RETURNED"));
+                "{\"outcome\":\"RETURNED\"}")).andExpect(status().isBadRequest());
+        // ...the confirmed return receipt is what makes the refused shipment RETURNED.
+        receivedBack(second);
+        assertThat(shipmentRow(second)).containsEntry("status", "RETURNED");
         outcome(second, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isConflict());
+        Await.until("the return receipt attached to the refused shipment's case", ASYNC,
+                () -> caseOf(second).get("receipt_id") != null);
         OrderSummary after = orders.findById(order.orderId()).orElseThrow();
         assertThat(after.lifecycle().shipments()).extracting(s -> s.status().name())
                 .containsExactlyInAnyOrder("DELIVERED", "RETURNED");
-        assertThat(after.status()).as("one delivered, one back: what is left may ship again")
-                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(after.status()).as("one delivered, one back and its case still OPEN: its units owed again, not "
+                + "held (P7c)").isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(caseOf(second)).containsEntry("status", "OPEN");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_hold WHERE order_id = ? AND reason = "
+                + "'DELIVERY_FAILED'", Long.class, order.orderId())).as("no DELIVERY_FAILED hold row").isZero();
 
         OrderSummary credit = order(Plan.AFTER_DELIVERY, 2, 1_000_000);
         UUID creditShipment = ship(pickedTask(credit), false, 2);
@@ -874,8 +916,8 @@ class DispatchHandoverIntegrationTest {
 
         outcome(shipment, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\"}")
                 .andExpect(status().isOk());
-        // WF-05 redelivery (team decision 2026-12-02): ON_HOLD from the failure.
-        assertThat(statusOf(order)).isEqualTo(OrderStatus.ON_HOLD);
+        // P7c (owner 12/12/2026, BR-42): no hold at a failed delivery - the whole order is DELIVERY_FAILED.
+        assertThat(statusOf(order)).isEqualTo(OrderStatus.DELIVERY_FAILED);
         as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipments[0].status").value("DELIVERY_FAILED"))
                 .andExpect(jsonPath("$.data.shipments[0].failureReason").value("CUSTOMER_ABSENT"));

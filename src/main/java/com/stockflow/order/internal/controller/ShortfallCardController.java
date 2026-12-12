@@ -151,7 +151,8 @@ class ShortfallCardController {
                         o.targetBatchSeq(), null)).toList(),
                 v.choice(), v.choiceSource(), v.chosenAt(),
                 staff && v.chosenBy() != null ? people.get(v.chosenBy()) : null, v.chooseDueOn(), v.executedAt(),
-                staff && v.executedBy() != null ? people.get(v.executedBy()) : null, v.makeUpShipmentId(), null,
-                v.reductionId(), v.reductionReversedAt(), v.version());
+                staff && v.executedBy() != null ? people.get(v.executedBy()) : null, v.makeUpShipmentId(),
+                v.makeUpShipmentCode(), v.reductionId(), v.reductionReversedAt(), v.version(),
+                v.makeUpTravelsWithBatchSeq(), v.makeUpReleasedAt(), v.makeUpSwitchedToSeparate());
     }
 }

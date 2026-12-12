@@ -87,6 +87,16 @@ public final class ShortfallCard {
     private UUID supersededById;
     private Instant closedAt;
     private final long version;
+    /** P7c: the make-up delivery carried out - where its cartons ship from, and the batch it rides with, if any. */
+    private UUID makeUpWarehouseId;
+    private UUID makeUpTravelsWithBatchId;
+    /** P7c: when the warehouse manager released the make-up, alone or with its batch; null before. */
+    private Instant makeUpReleasedAt;
+    private UUID makeUpReleasedBy;
+    /** P7c (owner 12/12/2026): chosen with the next batch, carried out on its own - no batch was left unreleased. */
+    private boolean makeUpSwitchedToSeparate;
+    /** P7c (owner 12/12/2026): a closure of the rest cancelled the make-up before it was handed over; reduced instead. */
+    private Instant makeUpCancelledAt;
 
     /** Restores one as stored. */
     public ShortfallCard(UUID id, String code, UUID orderId, UUID shipmentId, UUID deliveryBatchId,
@@ -250,6 +260,103 @@ public final class ShortfallCard {
         this.status = Status.EXPIRED;
         this.closedAt = at;
     }
+
+    /** Rehydration of the make-up delivery's facts (P7c). */
+    public ShortfallCard restoreMakeUp(UUID warehouseId, UUID travelsWithBatchId, Instant releasedAt, UUID releasedBy,
+                                       boolean switchedToSeparate) {
+        this.makeUpSwitchedToSeparate = switchedToSeparate;
+        this.makeUpWarehouseId = warehouseId;
+        this.makeUpTravelsWithBatchId = travelsWithBatchId;
+        this.makeUpReleasedAt = releasedAt;
+        this.makeUpReleasedBy = releasedBy;
+        return this;
+    }
+
+    /** Rehydration of the make-up's cancellation (P7c). */
+    public ShortfallCard restoreMakeUpCancelled(Instant at) {
+        this.makeUpCancelledAt = at;
+        return this;
+    }
+
+    /** Whether it chose to have the missing cartons delivered again (either way). */
+    public boolean makeUp() {
+        return choice == Choice.MAKE_UP_WITH_NEXT_BATCH || choice == Choice.MAKE_UP_SEPARATE;
+    }
+
+    /**
+     * Sales carry a make-up out (17 §4.16 step 74, GT-12, GT-20): the missing cartons become a make-up delivery of the
+     * card's batch, shipped from {@code warehouseId} - with {@code travelsWithBatchId} (the batch chosen, or the next one
+     * still unreleased when it was released meanwhile, step 72), or on its own when null. Chosen with the next batch
+     * and none left unreleased, it is carried out on its own all the same (owner 12/12/2026) and says it was switched.
+     */
+    public void executeMakeUp(UUID warehouseId, UUID travelsWithBatchId, UUID by, boolean forOwner, Instant at) {
+        if (status == Status.ANSWERED && !makeUp()) {
+            throw notActionable("chose %s, not a make-up".formatted(choice));
+        }
+        execute(null, by, forOwner, at);
+        this.makeUpWarehouseId = Objects.requireNonNull(warehouseId, "warehouseId");
+        this.makeUpTravelsWithBatchId = choice == Choice.MAKE_UP_WITH_NEXT_BATCH ? travelsWithBatchId : null;
+        this.makeUpSwitchedToSeparate = choice == Choice.MAKE_UP_WITH_NEXT_BATCH && travelsWithBatchId == null;
+    }
+
+    /** A make-up carried out and not released yet: what the warehouse manager releases next (P7c). */
+    public boolean makeUpAwaitingRelease() {
+        return status == Status.EXECUTED && makeUp() && makeUpWarehouseId != null && makeUpReleasedAt == null
+                && makeUpCancelledAt == null;
+    }
+
+    /** A make-up released and not handed over yet: on its way out (P7c). */
+    public boolean makeUpReleased() {
+        return status == Status.EXECUTED && makeUpReleasedAt != null && makeUpShipmentId == null
+                && makeUpCancelledAt == null;
+    }
+
+    /** A make-up carried out, not handed over and not cancelled: still owed by the warehouse (P7c). */
+    public boolean makeUpToCome() {
+        return status == Status.EXECUTED && makeUp() && makeUpWarehouseId != null && makeUpShipmentId == null
+                && makeUpCancelledAt == null;
+    }
+
+    /**
+     * Owner decision 12/12/2026: the rest of the order is closed (or terminated) while this make-up was not handed
+     * over - it is cancelled and its cartons are reduced off the order instead. One handed over is not cancelled: the
+     * closure waits for its result.
+     */
+    public void cancelMakeUp(Instant at) {
+        if (!makeUpToCome()) {
+            throw new IllegalStateException("Shortfall card " + code + " has no make-up to cancel");
+        }
+        this.makeUpCancelledAt = Objects.requireNonNull(at, "at");
+    }
+
+    /** Whether the make-up rides with {@code batchId}'s release (P7c). */
+    public boolean makeUpRidesWith(UUID batchId) {
+        return makeUpTravelsWithBatchId != null && makeUpTravelsWithBatchId.equals(batchId);
+    }
+
+    /** The warehouse manager released the make-up, alone or with the batch it rides with (P7c). */
+    public void releaseMakeUp(UUID by, Instant at) {
+        if (!makeUpAwaitingRelease()) {
+            throw notActionable("has no make-up waiting to be released");
+        }
+        this.makeUpReleasedBy = Objects.requireNonNull(by, "by");
+        this.makeUpReleasedAt = Objects.requireNonNull(at, "at");
+    }
+
+    /** The make-up shipment was handed over: the card names it (P7c; makeUpShipmentId / makeUpShipmentCode). */
+    public void makeUpHandedOver(UUID shipmentId) {
+        if (!makeUpReleased()) {
+            throw new IllegalStateException("Shortfall card " + code + " has no make-up released to hand over");
+        }
+        this.makeUpShipmentId = Objects.requireNonNull(shipmentId, "shipmentId");
+    }
+
+    public UUID makeUpWarehouseId() { return makeUpWarehouseId; }
+    public UUID makeUpTravelsWithBatchId() { return makeUpTravelsWithBatchId; }
+    public Instant makeUpReleasedAt() { return makeUpReleasedAt; }
+    public UUID makeUpReleasedBy() { return makeUpReleasedBy; }
+    public boolean makeUpSwitchedToSeparate() { return makeUpSwitchedToSeparate; }
+    public Instant makeUpCancelledAt() { return makeUpCancelledAt; }
 
     /** Whether the shortfall it states is the same - line by line - as {@code others}. */
     public boolean sameShortfall(List<Line> others) {

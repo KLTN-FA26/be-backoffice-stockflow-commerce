@@ -173,7 +173,7 @@ public class DeliveryNoteService {
     Optional<DeliveryBatchReferences.Reference> batchOf(ShipmentJpaEntity shipment, OrderSummary order) {
         Optional<PickJpaEntity> pick = Optional.ofNullable(context.tasks(List.of(shipment)).get(shipment.getId()))
                 .flatMap(picks::findById);
-        UUID caseId = pick.map(PickJpaEntity::getRedeliveryCaseId).orElse(null);
+        UUID caseId = pick.map(PickJpaEntity::getRedeliveryKey).orElse(null);
         UUID batchId = caseId != null
                 ? orders.redelivery(caseId).map(RedeliveryToPick::deliveryBatchId).orElse(null)
                 : pick.map(PickJpaEntity::getDeliveryBatchId).orElse(null);
