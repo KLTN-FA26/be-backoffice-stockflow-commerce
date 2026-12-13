@@ -539,6 +539,18 @@ def design(key, cust, blank, name, status, when, project=None):
     for k, (decision, art, actor, notes, d) in enumerate(steps):
         ins("design.design_decision", when + timedelta(days=d), id=uid(f"dec:{key}:{k}"), draft_id=did,
             artifact_id=art, actor_id=actor, decision=decision, notes=notes, draft_version=k)
+    if status == "PENDING_REVIEW":
+        # Submitted in a round of its project with the customer's image-rights commitment, and forwarded by Sales: what
+        # waits for the coordinator (design-3d-print plan §11; V20270411000500, tg_design_draft_review_step).
+        rid = uid("round:" + key)
+        submitted = when + timedelta(days=1)
+        forwarded = submitted + timedelta(hours=3)
+        ins("design.design_review_round", submitted, id=rid, project_id=project, submitted_by=c["user"],
+            submitted_at=submitted, image_rights_terms="IMAGE-RIGHTS/1")
+        ins("design.design_review_round_design", round_id=rid, draft_id=did, sales_outcome="FORWARDED",
+            sales_decided_at=forwarded, sales_decided_by=U["sales1"])
+        ins("design.design_decision", forwarded, id=uid(f"dec:{key}:forwarded"), draft_id=did, artifact_id=None,
+            actor_id=U["sales1"], decision="SALES_FORWARDED", notes=f"Round {rid}", draft_version=len(steps))
     if not approved:
         return dict(draft=did)
     sid = uid("snapshot:" + key)

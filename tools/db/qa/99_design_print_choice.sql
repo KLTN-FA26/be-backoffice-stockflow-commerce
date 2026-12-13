@@ -1,10 +1,7 @@
 -- =============================================================================
--- A design's print choice, the frozen print rule, return issues, reduced images and the Sales step's columns
--- (V20270411000100 / 000200 demo / 000300 / 000400; data design THIET-KE-DU-LIEU.md c9-c14, d, e, f, i5).
--- Needs the demo seed; rolled back.
---
--- Not here (task 2.14 adds them with V20270411000500): SR2 the coordinator deciding a row Sales did not handle, SR4 a
--- PENDING_REVIEW design whose round row Sales did not forward.
+-- A design's print choice, the frozen print rule, return issues, reduced images, the Sales step and the image-rights
+-- commitment (V20270411000100 / 000200 demo / 000300 / 000400 / 000500; data design THIET-KE-DU-LIEU.md c9-c14, d, e,
+-- f, i2, i5; task 2.14, 3.6). Needs the demo seed; rolled back.
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
@@ -77,8 +74,17 @@ SELECT pg_temp.expect_ok('D0 a draft on the template with a print choice, nothin
     pg_temp.draft('d0', 'DRAFT', 'SCREEN', 'ONE_SIDE', NULL, NULL));
 SELECT pg_temp.expect_ok('D0b a draft with no print choice yet',
     pg_temp.draft('d0b', 'DRAFT', NULL, NULL, NULL, NULL));
+-- A design waiting for the coordinator has an open round row Sales forwarded (V20270411000500).
+INSERT INTO design.design_review_round (id, project_id, submitted_by, submitted_at, version, created_at,
+                                        image_rights_terms)
+SELECT md5('qa:print-choice:round0')::uuid, md5('qa:print-choice:project')::uuid, user_id, NOW(), 0, NOW(),
+       'IMAGE-RIGHTS/1' FROM qa_who;
 SELECT pg_temp.expect_ok('D0c waiting for review with a choice and a count',
-    pg_temp.draft('d0c', 'PENDING_REVIEW', 'SCREEN', 'ONE_SIDE', 2, '[]'));
+    pg_temp.draft('d0c', 'PENDING_REVIEW', 'SCREEN', 'ONE_SIDE', 2, '[]') || $q$;
+    INSERT INTO design.design_review_round_design (round_id, draft_id, sales_outcome, sales_decided_at,
+                                                   sales_decided_by)
+    SELECT md5('qa:print-choice:round0')::uuid, md5('qa:print-choice:d0c')::uuid, 'FORWARDED', NOW(), user_id
+      FROM qa_who $q$);
 SELECT pg_temp.expect_fail('D1 a print method without a layout',
     pg_temp.draft('d1', 'DRAFT', 'SCREEN', NULL, NULL, NULL));
 SELECT pg_temp.expect_fail('D2 a layout THREE_SIDES',
@@ -138,8 +144,10 @@ SELECT pg_temp.expect_fail('SR1 waiting for Sales without a submission time',
     pg_temp.draft('sr1', 'SALES_REVIEW', 'SCREEN', 'ONE_SIDE', 2, '[]', FALSE));
 SELECT pg_temp.expect_fail('SR8 waiting for Sales without an open review round row (refused at commit)',
     pg_temp.draft('sr8', 'SALES_REVIEW', 'SCREEN', 'ONE_SIDE', 2, '[]'));
-INSERT INTO design.design_review_round (id, project_id, submitted_by, submitted_at, version, created_at)
-SELECT md5('qa:print-choice:round')::uuid, md5('qa:print-choice:project')::uuid, user_id, NOW(), 0, NOW() FROM qa_who;
+INSERT INTO design.design_review_round (id, project_id, submitted_by, submitted_at, version, created_at,
+                                        image_rights_terms)
+SELECT md5('qa:print-choice:round')::uuid, md5('qa:print-choice:project')::uuid, user_id, NOW(), 0, NOW(),
+       'IMAGE-RIGHTS/1' FROM qa_who;
 SELECT pg_temp.expect_ok('SR8b waiting for Sales with an open row Sales have not handled', $q$
     INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at, current_artifacts,
                                      project_id, variant_id, sku, template_id, template_code, review_requested_at,
@@ -187,6 +195,33 @@ SELECT pg_temp.expect_fail('SR9 a Sales outcome without who decided', $q$
 SELECT pg_temp.expect_fail('SR10 a Sales outcome that is not FORWARDED or RETURNED', $q$
     UPDATE design.design_review_round_design SET sales_outcome = 'APPROVED'
      WHERE draft_id = md5('qa:print-choice:sr8b')::uuid $q$);
+-- pj1 still waits for Sales, its row not handled.
+SELECT pg_temp.expect_fail('SR2 the coordinator decides a row Sales did not handle', $q$
+    UPDATE design.design_review_round_design SET outcome = 'APPROVED', decided_at = NOW()
+     WHERE draft_id = md5('qa:print-choice:pj1')::uuid $q$);
+SELECT pg_temp.expect_fail('SR4 waiting for the coordinator while its row was not forwarded (refused at commit)', $q$
+    UPDATE design.design_draft SET status = 'PENDING_REVIEW' WHERE id = md5('qa:print-choice:pj1')::uuid $q$);
+SELECT pg_temp.expect_fail('SR4b waiting for the coordinator with no open row at all (refused at commit)',
+    pg_temp.draft('sr4b', 'PENDING_REVIEW', 'SCREEN', 'ONE_SIDE', 2, '[]'));
+SELECT pg_temp.expect_ok('SR2b Sales forward pj1, then the coordinator approves it', $q$
+    UPDATE design.design_review_round_design
+       SET sales_outcome = 'FORWARDED', sales_decided_at = NOW(), sales_decided_by = (SELECT user_id FROM qa_who)
+     WHERE draft_id = md5('qa:print-choice:pj1')::uuid;
+    UPDATE design.design_draft SET status = 'PENDING_REVIEW' WHERE id = md5('qa:print-choice:pj1')::uuid;
+    UPDATE design.design_review_round_design SET outcome = 'APPROVED', decided_at = NOW()
+     WHERE draft_id = md5('qa:print-choice:pj1')::uuid;
+    UPDATE design.design_draft SET status = 'APPROVED' WHERE id = md5('qa:print-choice:pj1')::uuid $q$);
+
+\echo '--- design_review_round: the image-rights commitment (task 3.6)'
+SELECT pg_temp.expect_fail('IR1 a round without the commitment', $q$
+    INSERT INTO design.design_review_round (id, project_id, submitted_by, submitted_at, version, created_at)
+    SELECT gen_random_uuid(), md5('qa:print-choice:project')::uuid, user_id, NOW(), 0, NOW() FROM qa_who $q$);
+SELECT pg_temp.expect_fail('IR2 a commitment that names no wording version', $q$
+    INSERT INTO design.design_review_round (id, project_id, submitted_by, submitted_at, version, created_at,
+                                            image_rights_terms)
+    SELECT gen_random_uuid(), md5('qa:print-choice:project')::uuid, user_id, NOW(), 0, NOW(), 'yes' FROM qa_who $q$);
+SELECT pg_temp.expect_true('IR3 every round carries a commitment',
+    NOT EXISTS (SELECT 1 FROM design.design_review_round WHERE image_rights_terms IS NULL));
 
 \echo '--- design_decision: decision types, suggestions, return issues'
 CREATE FUNCTION pg_temp.decision(n TEXT, kind TEXT, method TEXT, layout TEXT) RETURNS TEXT LANGUAGE sql AS $$
