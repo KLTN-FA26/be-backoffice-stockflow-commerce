@@ -52,7 +52,7 @@ class DesignArtifactServiceTest {
     }
 
     private DesignDraft draft(DesignStatus status) {
-        return new DesignDraft(id, owner, status, UUID.randomUUID(), null, null, null);
+        return new DesignDraft(id, owner, UUID.randomUUID(), status, UUID.randomUUID(), null, null, null);
     }
 
     private PreparedFiles prepared() {
@@ -67,7 +67,7 @@ class DesignArtifactServiceTest {
     void someoneButTheOwnerIsRefusedBeforeTheirFileIsRead() {
         UUID reviewer = UUID.randomUUID();
         when(designs.findDraft(id, false)).thenReturn(Optional.of(
-                new DesignDraft(id, owner, DesignStatus.DRAFT, UUID.randomUUID(), null, null, null)));
+                new DesignDraft(id, owner, UUID.randomUUID(), DesignStatus.DRAFT, UUID.randomUUID(), null, null, null)));
 
         assertThatThrownBy(() -> service.upload(id, reviewer, upload()))
                 .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.NOT_FOUND));

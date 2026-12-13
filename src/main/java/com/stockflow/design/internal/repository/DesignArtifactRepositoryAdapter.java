@@ -25,7 +25,7 @@ class DesignArtifactRepositoryAdapter implements DesignArtifactRepository {
     @Override
     public Optional<DesignDraft> findDraft(UUID designId, boolean forUpdate) {
         return (forUpdate ? drafts.lockById(designId) : drafts.findById(designId))
-                .map(row -> new DesignDraft(row.getId(), row.getOwnerUserId(), row.getStatus(),
+                .map(row -> new DesignDraft(row.getId(), row.getOwnerUserId(), row.getCustomerId(), row.getStatus(),
                         row.getCurrentArtifactId(), row.getTemplateId(), row.getPrintMethodCode(),
                         row.getPrintLayout()));
     }
@@ -34,6 +34,8 @@ class DesignArtifactRepositoryAdapter implements DesignArtifactRepository {
     public boolean hasSnapshot(UUID designId) { return snapshots.existsByDraftId(designId); }
     @Override
     public boolean quoteRequestOpen(UUID designId) { return drafts.hasOpenQuoteRequest(designId); }
+    @Override
+    public boolean forwardedBySales(UUID designId) { return drafts.forwardedBySales(designId); }
 
 
     @Override

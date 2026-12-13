@@ -51,6 +51,14 @@ class PrintRules {
         return printMethods.option(templateId, methodCode, layout).map(option -> new Rule(option, frozen(option)));
     }
 
+    /**
+     * Whether {@code code} names a print method, ACTIVE or not: a layout may keep a method its template stopped
+     * offering (the submission refuses it), but one naming no method at all would only break the design's foreign key.
+     */
+    boolean methodExists(String code) {
+        return code != null && printMethods.methodByCode(code).isPresent();
+    }
+
     private String frozen(PrintOption o) {
         Map<String, Object> rule = new LinkedHashMap<>();
         rule.put("methodCode", o.methodCode());

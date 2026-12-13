@@ -48,9 +48,12 @@ class DesignController {
     private final DesignArtifactService artifacts;
     private final DesignArtifactWebMapper mapper;
 
-    DesignController(DesignArtifactService artifacts, DesignArtifactWebMapper mapper) {
+    private final DesignReaders readers;
+
+    DesignController(DesignArtifactService artifacts, DesignArtifactWebMapper mapper, DesignReaders readers) {
         this.artifacts = artifacts;
         this.mapper = mapper;
+        this.readers = readers;
     }
 
     /** Spooled, scanned and stored, and never deleted: a budget per user an hour, shared with the images. */
@@ -100,7 +103,7 @@ class DesignController {
     public ApiResponse<List<DesignArtifactResponse>> list(@PathVariable UUID designId,
                                                          @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(artifacts.list(designId, user == null ? null : user.userId(),
-                DesignWorkflowController.readRights(user)).stream().map(mapper::toResponse).toList());
+                readers.of(user)).stream().map(mapper::toResponse).toList());
     }
 
     @GetMapping("/{artifactId}/preflight")
@@ -108,7 +111,7 @@ class DesignController {
     public ApiResponse<DesignPreflightResponse> preflight(@PathVariable UUID designId, @PathVariable UUID artifactId,
                                                          @AuthenticatedUser CurrentUser user) {
         var report = artifacts.preflight(designId, artifactId, user == null ? null : user.userId(),
-                DesignWorkflowController.readRights(user));
+                readers.of(user));
         return ApiResponse.ok(new DesignPreflightResponse(report.passed(), report.findings().stream()
                 .map(f -> new DesignPreflightResponse.Finding(f.code(), f.detail(), f.blocking())).toList()));
     }
@@ -119,7 +122,7 @@ class DesignController {
             @PathVariable UUID artifactId, @AuthenticatedUser CurrentUser user) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(mapper.toResponse(
                 artifacts.downloadLink(designId, artifactId, user == null ? null : user.userId(),
-                        DesignWorkflowController.readRights(user)))));
+                        readers.of(user)))));
     }
 
     /** A link the browser shows rather than saves ({@code inline}): "Xem" opens the PDF in a tab. */
@@ -129,6 +132,6 @@ class DesignController {
             @PathVariable UUID artifactId, @AuthenticatedUser CurrentUser user) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(mapper.toResponse(
                 artifacts.viewLink(designId, artifactId, user == null ? null : user.userId(),
-                        DesignWorkflowController.readRights(user)))));
+                        readers.of(user)))));
     }
 }

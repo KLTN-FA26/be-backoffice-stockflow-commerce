@@ -17,11 +17,13 @@ public record DesignReviewRoundResponse(UUID id, UUID projectId, String projectN
 
     /**
      * One design of the round, Sales' outcome ({@code FORWARDED}, {@code RETURNED}; absent while it waits for Sales)
-     * and the decision on it ({@code APPROVED}, {@code RETURNED} - at either step). {@code design} - the design as it is
-     * now - only to whom it waits for or once approved: returned or deleted, it is its owner's alone (kltn-docs 12
-     * BR-03).
+     * and the decision on it ({@code APPROVED}, {@code RETURNED} - at either step). {@code roundState} is where the
+     * design stands in this round ({@code SALES_REVIEW}, {@code PENDING_REVIEW}, {@code APPROVED}, {@code RETURNED}),
+     * from the round's own row - show it, not {@code design.status}, which is the design today and may belong to a
+     * later round. {@code design} - the design as it is now - only to whom it waits for or once approved in this round:
+     * returned here or deleted, it is its owner's alone (kltn-docs 12 BR-03).
      */
     public record Design(UUID designId, DesignDraftResponse design, String outcome, Instant decidedAt,
-                         String salesOutcome, Instant salesDecidedAt, UUID salesDecidedBy) {
+                         String salesOutcome, Instant salesDecidedAt, UUID salesDecidedBy, String roundState) {
     }
 }

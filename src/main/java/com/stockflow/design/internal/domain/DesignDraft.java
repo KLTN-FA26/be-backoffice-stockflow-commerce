@@ -8,11 +8,12 @@ import java.util.function.BooleanSupplier;
 /**
  * A design as its files see it. Login ids are explicit: CRM customer ids must never be assumed to be identity user ids.
  *
+ * @param customerId      the customer the design is for, whom a Sales reader must act for
  * @param templateId      the template a customer's design is drawn on; null for a design staff started
  * @param printMethodCode the print method its layout chose, with {@code printLayout}; null while not chosen
  */
-public record DesignDraft(UUID id, UUID ownerUserId, DesignStatus status, UUID currentArtifactId, UUID templateId,
-                          String printMethodCode, String printLayout) {
+public record DesignDraft(UUID id, UUID ownerUserId, UUID customerId, DesignStatus status, UUID currentArtifactId,
+                          UUID templateId, String printMethodCode, String printLayout) {
 
     /** Whether a customer started it on a template. */
     public boolean customerDesign() {
@@ -20,8 +21,10 @@ public record DesignDraft(UUID id, UUID ownerUserId, DesignStatus status, UUID c
     }
 
     /** Its files are read by whoever reads the design ({@link CustomerDesignRules#requireReader}). */
-    public void requireAccess(UUID userId, DesignReadRights rights, BooleanSupplier quoteRequestOpen) {
-        CustomerDesignRules.requireReader(userId, ownerUserId, status, customerDesign(), rights, quoteRequestOpen);
+    public void requireAccess(UUID userId, DesignReadRights rights, BooleanSupplier quoteRequestOpen,
+                              BooleanSupplier forwardedBySales) {
+        CustomerDesignRules.requireReader(userId, ownerUserId, customerId, status, customerDesign(), rights,
+                quoteRequestOpen, forwardedBySales);
     }
 
     /**

@@ -695,12 +695,17 @@ class DesignReviewIntegrationTest {
                 .andExpect(jsonPath("$.data.imageRightsTerms").value("IMAGE-RIGHTS/1"))
                 .andExpect(jsonPath("$.data.designs[0].designId").value(design))
                 .andExpect(jsonPath("$.data.designs[0].salesOutcome").doesNotExist())
+                .andExpect(jsonPath("$.data.designs[0].roundState").value("SALES_REVIEW"))
                 .andExpect(jsonPath("$.data.designs[0].design.status").value("SALES_REVIEW"))
                 .andExpect(jsonPath("$.data.designs[0].design.print.methodCode").value("SCREEN"))
                 .andExpect(jsonPath("$.data.designs[0].design.print.maxColours").value(3))
                 .andExpect(jsonPath("$.data.designs[0].design.print.overLimitPolicy").value("BLOCK"));
-        // The customer's salesperson may read the design itself while it is with Sales.
+        // The customer's salesperson may read the design itself while it is with Sales; another salesperson may not
+        // (F1: a single design is read within the Sales reach, as the round is).
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isOk());
+        asSales(otherSalesperson);
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isNotFound());
+        asSales(salesperson);
 
         // A stale version is not forwarded; the one Sales saw is, once.
         forward(again, version() - 1).andExpect(status().isOk())
@@ -723,7 +728,62 @@ class DesignReviewIntegrationTest {
         mvc.perform(get("/api/v1/design-review-rounds/" + again)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.designs[0].design.status").value("PENDING_REVIEW"));
         decide(version(), true, null).andExpect(status().isOk());
-        mvc.perform(get("/api/v1/design-review-rounds/" + again)).andExpect(jsonPath("$.data.closedAt").exists());
+        mvc.perform(get("/api/v1/design-review-rounds/" + again)).andExpect(jsonPath("$.data.closedAt").exists())
+                .andExpect(jsonPath("$.data.designs[0].roundState").value("APPROVED"));
+
+        // Approved after Sales forwarded it: the salesperson still reads it from their round (F5), the other does not.
+        asSales(salesperson);
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("APPROVED"));
+        mvc.perform(get("/api/v1/design-sales-reviews/" + again)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.designs[0].roundState").value("APPROVED"))
+                .andExpect(jsonPath("$.data.designs[0].design.status").value("APPROVED"));
+        asSales(otherSalesperson);
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isNotFound());
+    }
+
+    private long forwards() {
+        return jdbc.queryForObject("SELECT count(*) FROM design.design_decision WHERE draft_id = ?::uuid "
+                + "AND decision = 'SALES_FORWARDED'", Long.class, design);
+    }
+
+    @Test
+    void twoSalesForwardingTheSameDesignAtOnceOneWinsAndTheOtherLosesCleanly() throws Exception {
+        var owners = new com.stockflow.support.SalesOwners(context);
+        UUID salesperson = owners.salesperson();
+        owners.own(customerId, salesperson);
+        UUID manager = SalesForwarding.manager(jdbc);
+        UUID round = UUID.fromString(returnAndResubmit());
+        var at = List.of(new com.stockflow.design.internal.service.DesignSalesReviewService.DesignAtVersion(
+                UUID.fromString(design), version()));
+        long forwardsBefore = forwards();
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> {
+                start.await();
+                return salesReviews.forward(round, manager, at);
+            });
+            var second = pool.submit(() -> {
+                start.await();
+                return salesReviews.forward(round, salesperson, at);
+            });
+            start.countDown();
+            List<String> outcomes = java.util.stream.Stream.of(first.get(60, java.util.concurrent.TimeUnit.SECONDS),
+                            second.get(60, java.util.concurrent.TimeUnit.SECONDS))
+                    .flatMap(List::stream)
+                    .map(com.stockflow.design.internal.service.DesignSalesReviewService.ForwardOutcome::outcome)
+                    .toList();
+            assertThat(outcomes).as("one forwards, the other is refused or skipped - never a 500 or twice")
+                    .containsOnlyOnce("FORWARDED").hasSize(2);
+            assertThat(outcomes).filteredOn(o -> !"FORWARDED".equals(o)).singleElement()
+                    .isIn("NOT_FORWARDED", "SKIPPED");
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(forwards()).isEqualTo(forwardsBefore + 1);
+        assertThat(jdbc.queryForObject("SELECT sales_decided_by FROM design.design_review_round_design "
+                + "WHERE round_id = ? AND draft_id = ?::uuid", UUID.class, round, design)).isIn(manager, salesperson);
     }
 
     @Test

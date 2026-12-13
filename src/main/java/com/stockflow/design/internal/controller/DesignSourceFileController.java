@@ -43,8 +43,11 @@ class DesignSourceFileController {
 
     private final DesignSourceFileService sourceFiles;
 
-    DesignSourceFileController(DesignSourceFileService sourceFiles) {
+    private final DesignReaders readers;
+
+    DesignSourceFileController(DesignSourceFileService sourceFiles, DesignReaders readers) {
         this.sourceFiles = sourceFiles;
+        this.readers = readers;
     }
 
     /** Spooled, scanned and stored like an image, and never deleted: it shares the images' hourly upload budget. */
@@ -71,7 +74,7 @@ class DesignSourceFileController {
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.READ)
     public ApiResponse<List<DesignSourceFileResponse>> list(@PathVariable UUID designId,
                                                            @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(sourceFiles.list(designId, actor(user), DesignWorkflowController.readRights(user))
+        return ApiResponse.ok(sourceFiles.list(designId, actor(user), readers.of(user))
                 .stream().map(DesignSourceFileController::toResponse).toList());
     }
 
@@ -81,7 +84,7 @@ class DesignSourceFileController {
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.READ)
     public ResponseEntity<ApiResponse<ArtifactDownloadResponse>> download(@PathVariable UUID designId,
             @PathVariable UUID sourceFileId, @AuthenticatedUser CurrentUser user) {
-        var link = sourceFiles.download(designId, sourceFileId, actor(user), DesignWorkflowController.readRights(user));
+        var link = sourceFiles.download(designId, sourceFileId, actor(user), readers.of(user));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(ApiResponse.ok(new ArtifactDownloadResponse(link.url(), link.expiresAt())));
     }

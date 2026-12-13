@@ -306,6 +306,11 @@ class CustomerDesignIntegrationTest {
         save(id, 0, layout("").replace("\"BODY\"", "\"FRONT\"")).andExpect(status().isBadRequest());
         save(id, 0, layout(text("t1") + "," + text("t1"))).andExpect(status().isBadRequest());
         save(id, 0, layout("{\"id\":\"x\",\"type\":\"video\"}")).andExpect(status().isBadRequest());
+        // A print method that does not exist is the layout's fault (400 on document), not a key conflict (409).
+        save(id, 0, layout("").replace("\"methodCode\":\"SCREEN\"", "\"methodCode\":\"ZZZ\""))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("document"));
         List<String> many = new ArrayList<>();
         for (int i = 0; i <= 200; i++) {
             many.add(text("t" + i));

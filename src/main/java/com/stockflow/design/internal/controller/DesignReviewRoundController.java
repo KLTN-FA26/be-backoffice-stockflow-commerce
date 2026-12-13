@@ -105,7 +105,7 @@ class DesignReviewRoundController {
                 r.submittedBy(), r.submittedAt(), r.closedAt(), r.designs().stream()
                 .map(d -> new DesignReviewRoundResponse.Design(d.designId(),
                         d.design() == null ? null : drafts.toResponse(d.design()), d.outcome(), d.decidedAt(),
-                        d.salesOutcome(), d.salesDecidedAt(), d.salesDecidedBy()))
+                        d.salesOutcome(), d.salesDecidedAt(), d.salesDecidedBy(), d.roundState()))
                 .toList(), r.imageRightsTerms());
     }
 }

@@ -133,6 +133,22 @@ public class DesignReviewRoundDesignJpaEntity implements Persistable<DesignRevie
         decidedAt = at;
     }
 
+    /** Whether the design was returned on this row, by Sales or by the coordinator. */
+    public boolean returned() {
+        return RETURNED.equals(outcome);
+    }
+
+    /**
+     * Where the design stands in this round, from this row alone: {@code APPROVED} or {@code RETURNED} once decided,
+     * else {@code PENDING_REVIEW} once Sales forwarded it, else {@code SALES_REVIEW}.
+     */
+    public String roundState() {
+        if (outcome != null) {
+            return outcome;
+        }
+        return FORWARDED.equals(salesOutcome) ? "PENDING_REVIEW" : "SALES_REVIEW";
+    }
+
     /** Whether the design still waits for Sales on this row. */
     public boolean withSales() {
         return salesOutcome == null && outcome == null;

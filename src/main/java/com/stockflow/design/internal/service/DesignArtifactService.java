@@ -358,7 +358,8 @@ public class DesignArtifactService {
         if (userId == null) { throw new BusinessException(ErrorCode.UNAUTHORIZED); }
         var draft = designs.findDraft(designId, forUpdate)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        draft.requireAccess(userId, rights, () -> designs.quoteRequestOpen(designId));
+        draft.requireAccess(userId, rights, () -> designs.quoteRequestOpen(designId),
+                () -> designs.forwardedBySales(designId));
         return draft;
     }
 

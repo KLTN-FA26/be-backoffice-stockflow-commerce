@@ -75,11 +75,15 @@ public class DesignReviewRoundService {
     /**
      * One design of a round, the Sales step's outcome on it ({@code FORWARDED}, {@code RETURNED}, null while it waits
      * for Sales; design-3d-print plan §11) and the decision on it (null while it waits; a Sales return is a return
-     * too). The design as it is now is shown only to whom it waits for or once approved: returned, it is a draft again
-     * and its owner's alone, and deleted it is nobody's (BR-03, B38) - its id and outcomes remain.
+     * too). {@code roundState} is where the design stands in THIS round - {@code SALES_REVIEW}, {@code PENDING_REVIEW},
+     * {@code APPROVED} or {@code RETURNED} - read from the round's row, never from the design's status today: a design
+     * returned here and approved in a later round is still returned here. The design as it is now is shown only to
+     * whom it waits for or once approved in this round: returned, it is a draft again and its owner's alone, whatever
+     * became of it since, and deleted it is nobody's (BR-03, B38) - its id and outcomes remain.
      */
     public record RoundDesign(UUID designId, DesignWorkflowService.DraftView design, String outcome,
-                              Instant decidedAt, String salesOutcome, Instant salesDecidedAt, UUID salesDecidedBy) {
+                              Instant decidedAt, String salesOutcome, Instant salesDecidedAt, UUID salesDecidedBy,
+                              String roundState) {
     }
 
     /**
@@ -209,9 +213,11 @@ public class DesignReviewRoundService {
             DesignProjectJpaEntity project = projectsById.get(round.getProjectId());
             List<RoundDesign> inRound = membersOf.getOrDefault(round.getId(), List.of()).stream()
                     .sorted(Comparator.comparing(DesignReviewRoundDesignJpaEntity::getDraftId))
-                    .map(m -> new RoundDesign(m.getDraftId(), shown.apply(designs.get(m.getDraftId())),
+                    .map(m -> new RoundDesign(m.getDraftId(),
+                            // A row returned shows no design: what the customer made of it since is not this round's.
+                            m.returned() ? null : shown.apply(designs.get(m.getDraftId())),
                             m.getOutcome(), m.getDecidedAt(), m.getSalesOutcome(), m.getSalesDecidedAt(),
-                            m.getSalesDecidedBy()))
+                            m.getSalesDecidedBy(), m.roundState()))
                     .toList();
             return new RoundView(round.getId(), project.getId(), project.getName(), project.getCustomerId(),
                     names.get(project.getCustomerId()), round.getSubmittedBy(), round.getSubmittedAt(),

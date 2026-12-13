@@ -52,10 +52,12 @@ class CustomerDesignController {
     private final DesignWorkflowWebMapper drafts;
     private final CustomerDesignWebMapper mapper;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
+    private final DesignReaders readers;
 
     CustomerDesignController(CustomerDesignService service, DesignSubmissionService submissions,
                              DesignWorkflowWebMapper drafts, CustomerDesignWebMapper mapper,
-                             com.fasterxml.jackson.databind.ObjectMapper json) {
+                             com.fasterxml.jackson.databind.ObjectMapper json, DesignReaders readers) {
+        this.readers = readers;
         this.service = service;
         this.submissions = submissions;
         this.drafts = drafts;
@@ -115,7 +117,7 @@ class CustomerDesignController {
                                                                         @AuthenticatedUser CurrentUser user) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(ApiResponse.ok(mapper.toResponse(service.document(id, actor(user),
-                        DesignWorkflowController.readRights(user)))));
+                        readers.of(user)))));
     }
 
     /**
@@ -172,13 +174,15 @@ class CustomerDesignController {
      * The submission's own preflight as a dry run (design-3d-print plan §4.3): the layout as saved, the images read by
      * the server, the print method's rules applied, each finding with its level - and nothing written, nothing locked.
      * The owner's draft only: 404 for anyone else or an archived design; 409 {@code DESIGN_NOT_DRAFT}; 409
-     * {@code CONFLICT} for a design with no template or layout. Reading images costs: a budget per user.
+     * {@code CONFLICT} for a design with no template or layout. Reading images costs: a budget per user of 60 an hour,
+     * as the reported failures have - the studio runs it on demand, and each image's reading is kept once made
+     * ({@code DesignImageAnalysisService}).
      */
     @PostMapping("/{id}/preflight")
     @Operation(summary = "Dry-run the submission's preflight on the saved layout: issues with level BLOCK, REVIEW or "
             + "NOTE, the colours counted; changes nothing")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
-    @RateLimit(limit = 300, perSeconds = 3600, key = RateLimit.Key.USER, bucket = "design-layout-preflight")
+    @RateLimit(limit = 60, perSeconds = 3600, key = RateLimit.Key.USER, bucket = "design-layout-preflight")
     public ApiResponse<LayoutPreflightResponse> preflight(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
         var assessment = submissions.preflight(id, actor(user));
         return ApiResponse.ok(new LayoutPreflightResponse(!assessment.blocked(), assessment.countedColours(),
@@ -197,7 +201,7 @@ class CustomerDesignController {
     public ResponseEntity<ApiResponse<com.fasterxml.jackson.databind.JsonNode>> template(@PathVariable UUID id,
             @AuthenticatedUser CurrentUser user) throws com.fasterxml.jackson.core.JsonProcessingException {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(
-                json.readTree(service.template(id, actor(user), DesignWorkflowController.readRights(user)))));
+                json.readTree(service.template(id, actor(user), readers.of(user)))));
     }
 
     /**

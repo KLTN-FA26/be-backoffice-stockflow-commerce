@@ -203,8 +203,9 @@ public class CustomerDesignService {
     @Transactional(readOnly = true)
     public DocumentView document(UUID id, UUID actor, DesignReadRights rights) {
         DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getStatus(),
-                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id));
+        CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
+                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id),
+                () -> drafts.forwardedBySales(id));
         DesignDocumentJpaEntity layout = documents.findById(id)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "This design has no layout"));
         return new DocumentView(id, draft.getVersion(), layout.getDocument(), layout.getChecksum(),
@@ -238,6 +239,11 @@ public class CustomerDesignService {
                 frame(template, assets.idsOf(id).stream().map(UUID::toString).toList()));
         if (problem != null) {
             throw invalid("document", problem, "DesignDocument");
+        }
+        DesignDocumentRules.PrintChoice named = DesignDocumentRules.printChoice(document);
+        if (named != null && !printRules.methodExists(named.methodCode())) {
+            throw invalid("document", "print.methodCode " + named.methodCode() + " names no print method",
+                    "DesignDocument");
         }
         String layout = canonical(document);
         String checksum = CanonicalJson.sha256Hex(layout);
@@ -311,8 +317,9 @@ public class CustomerDesignService {
     @Transactional(readOnly = true)
     public String template(UUID id, UUID actor, DesignReadRights rights) {
         DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getStatus(),
-                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id));
+        CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
+                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id),
+                () -> drafts.forwardedBySales(id));
         if (draft.getTemplateId() == null) {
             throw new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND, "This design was not started on a template");
         }

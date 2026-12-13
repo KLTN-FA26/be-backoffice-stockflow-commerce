@@ -78,4 +78,35 @@ class DesignWorkflowTest {
         assertThatCode(() -> CustomerDesignRules.requireReader(sales, owner, DesignStatus.PENDING_REVIEW, true,
                 new DesignReadRights(true, true), never)).doesNotThrowAnyException();
     }
+
+    @Test
+    void salesReadWithinTheirReachOnlyAndAnApprovedDesignOnlyIfTheyForwardedIt() {
+        UUID owner = UUID.randomUUID();
+        UUID sales = UUID.randomUUID();
+        UUID theirs = UUID.randomUUID();
+        UUID another = UUID.randomUUID();
+        DesignReadRights inReach = new DesignReadRights(false, false, theirs::equals);
+        BooleanSupplier forwarded = () -> true;
+        BooleanSupplier notForwarded = () -> false;
+        for (DesignStatus status : new DesignStatus[] {DesignStatus.SALES_REVIEW, DesignStatus.PENDING_REVIEW}) {
+            assertThatCode(() -> CustomerDesignRules.requireReader(sales, owner, theirs, status, true, inReach,
+                    NONE_OPEN, notForwarded)).doesNotThrowAnyException();
+            // F1: another salesperson's customer is answered as if the design did not exist.
+            assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, another, status, true, inReach,
+                    NONE_OPEN, forwarded)).extracting(ex -> ((BusinessException) ex).errorCode())
+                    .isEqualTo(ErrorCode.NOT_FOUND);
+        }
+        // F5: approved, read only when it went through the Sales step.
+        assertThatCode(() -> CustomerDesignRules.requireReader(sales, owner, theirs, DesignStatus.APPROVED, true,
+                inReach, NONE_OPEN, forwarded)).doesNotThrowAnyException();
+        assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, theirs, DesignStatus.APPROVED, true,
+                inReach, NONE_OPEN, notForwarded)).isInstanceOf(BusinessException.class);
+        // Never a draft, an archived design or a staff design.
+        for (DesignStatus status : new DesignStatus[] {DesignStatus.DRAFT, DesignStatus.ARCHIVED}) {
+            assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, theirs, status, true, inReach,
+                    NONE_OPEN, forwarded)).isInstanceOf(BusinessException.class);
+        }
+        assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, theirs, DesignStatus.SALES_REVIEW,
+                false, inReach, NONE_OPEN, forwarded)).isInstanceOf(BusinessException.class);
+    }
 }

@@ -205,8 +205,9 @@ public class DesignWorkflowService {
     private DesignDraftJpaEntity readable(UUID id, UUID actor, DesignReadRights rights) {
         authenticated(actor);
         var draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getStatus(),
-                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id));
+        CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
+                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id),
+                () -> drafts.forwardedBySales(id));
         return draft;
     }
 
