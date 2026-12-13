@@ -31,6 +31,7 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.common.function.PDFunction;
 import org.apache.pdfbox.pdmodel.graphics.color.PDColor;
 import org.apache.pdfbox.pdmodel.graphics.color.PDDeviceCMYK;
+import org.apache.pdfbox.pdmodel.graphics.color.PDDeviceN;
 import org.apache.pdfbox.pdmodel.graphics.color.PDOutputIntent;
 import org.apache.pdfbox.pdmodel.graphics.color.PDSeparation;
 import org.apache.pdfbox.pdmodel.graphics.optionalcontent.PDOptionalContentGroup;
@@ -79,9 +80,14 @@ class PrintReadyStampKeepsTest {
     }
 
     private static byte[] stamped(byte[] pdf, PrintOutputIntentProperties intent, String title) throws Exception {
+        return stamped(pdf, intent, title, null);
+    }
+
+    private static byte[] stamped(byte[] pdf, PrintOutputIntentProperties intent, String title,
+                                  com.stockflow.product.api.PrintOption rule) throws Exception {
         try (PrintFileCopy in = PrintFileCopy.empty(); PrintFileCopy out = PrintFileCopy.empty()) {
             Files.write(in.path(), pdf);
-            new PrintReadyStamp(intent).stamp(in, cup(), null, title, out);
+            new PrintReadyStamp(intent).stamp(in, cup(), rule, title, out);
             return Files.readAllBytes(out.path());
         }
     }
@@ -366,6 +372,108 @@ class PrintReadyStampKeepsTest {
                     resources.getExtGState(name).getNonStrokingOverprintControl()));
             assertThat(overprints).containsExactly(true);
         }
+    }
+
+    // ---- task 4.1: separations, DeviceN and page boxes ----
+
+    /**
+     * A file with two spot inks as Separation colour spaces and a DeviceN of both, on the studio's roomy page with a
+     * 3 mm bleed: stamping leaves the content stream byte for byte, every colour space with its colorants and alternate,
+     * and the MediaBox, TrimBox and BleedBox where the file had them. The stamp writes boxes and metadata only; it never
+     * converts, flattens or re-encodes the artwork.
+     */
+    @Test
+    void spotSeparationsDeviceNAndThePageBoxesSurviveTheStamp() throws Exception {
+        PrintConfig cup = cup();
+        PrintSurface wall = PrintSurface.of(cup.model(), cup.printAreas().get(0));
+        float w = (float) wall.flatWidth() * PT;
+        float h = (float) wall.flatHeight() * PT;
+        float bleed = 3 * PT;
+        float margin = 8 * PT;
+        byte[] content = ("q /Gold cs 1 scn 10 10 50 20 re f Q\n"
+                + "q /White cs 0.8 scn 70 10 50 20 re f Q\n"
+                + "q /Inks cs 0.5 1 scn 130 10 50 20 re f Q\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] original;
+        try (var document = new PDDocument()) {
+            var page = new PDPage(new PDRectangle(-margin, -margin, w + 2 * margin, h + 2 * margin));
+            page.setTrimBox(new PDRectangle(0, 0, w, h));
+            page.setBleedBox(new PDRectangle(-bleed, -bleed, w + 2 * bleed, h + 2 * bleed));
+            document.addPage(page);
+            var spaces = new COSDictionary();
+            spaces.setItem(COSName.getPDFName("Gold"), separation("PANTONE 871 C", 0.2f, 0.3f, 0.7f, 0.1f));
+            spaces.setItem(COSName.getPDFName("White"), separation("White", 0, 0, 0, 0));
+            var deviceN = new COSArray();
+            deviceN.add(COSName.DEVICEN);
+            var names = new COSArray();
+            names.add(COSName.getPDFName("PANTONE 871 C"));
+            names.add(COSName.getPDFName("White"));
+            deviceN.add(names);
+            deviceN.add(COSName.DEVICECMYK);
+            var function = new org.apache.pdfbox.cos.COSStream();
+            function.setInt(COSName.FUNCTION_TYPE, 4);
+            function.setItem(COSName.DOMAIN, array(0, 1, 0, 1));
+            function.setItem(COSName.RANGE, array(0, 1, 0, 1, 0, 1, 0, 1));
+            try (var out = function.createOutputStream()) {
+                out.write("{ pop 0.2 mul exch pop 0 0 3 -1 roll 0 }".getBytes(StandardCharsets.US_ASCII));
+            }
+            deviceN.add(function);
+            spaces.setItem(COSName.getPDFName("Inks"), deviceN);
+            var resources = new PDResources();
+            resources.getCOSObject().setItem(COSName.COLORSPACE, spaces);
+            page.setResources(resources);
+            page.setContents(new org.apache.pdfbox.pdmodel.common.PDStream(document,
+                    new ByteArrayInputStream(content)));
+            original = saved(document);
+        }
+
+        var rule = PrintFileGeometryTest.rule("ONE_SIDE", "FLAT_DEVELOPED", "3");
+        try (PDDocument document = Loader.loadPDF(stamped(original, bundled(), "x", rule))) {
+            PDPage page = document.getPage(0);
+            try (InputStream in = page.getContents()) {
+                assertThat(in.readAllBytes()).isEqualTo(content);
+            }
+            PDResources resources = page.getResources();
+            var gold = (PDSeparation) resources.getColorSpace(COSName.getPDFName("Gold"));
+            assertThat(gold.getColorantName()).isEqualTo("PANTONE 871 C");
+            assertThat(gold.getAlternateColorSpace()).isInstanceOf(PDDeviceCMYK.class);
+            assertThat(((COSDictionary) ((COSArray) gold.getCOSObject()).getObject(3)).getCOSArray(COSName.C1)
+                    .toFloatArray()).containsExactly(0.2f, 0.3f, 0.7f, 0.1f);
+            assertThat(((PDSeparation) resources.getColorSpace(COSName.getPDFName("White"))).getColorantName())
+                    .isEqualTo("White");
+            var inks = (PDDeviceN) resources.getColorSpace(COSName.getPDFName("Inks"));
+            assertThat(inks.getColorantNames()).containsExactly("PANTONE 871 C", "White");
+            assertThat(inks.getAlternateColorSpace()).isInstanceOf(PDDeviceCMYK.class);
+            assertThat(box(page.getMediaBox())).containsExactly(new float[] {-margin, -margin, w + 2 * margin, h + 2 * margin},
+                    org.assertj.core.api.Assertions.within(0.01f));
+            assertThat(box(page.getTrimBox())).containsExactly(new float[] {0f, 0f, w, h},
+                    org.assertj.core.api.Assertions.within(0.01f));
+            assertThat(box(page.getBleedBox())).containsExactly(new float[] {-bleed, -bleed, w + 2 * bleed, h + 2 * bleed},
+                    org.assertj.core.api.Assertions.within(0.01f));
+            // The whole page is what a viewer shows; PDF/X allows no ArtBox beside the TrimBox.
+            assertThat(box(page.getCropBox())).isEqualTo(box(page.getMediaBox()));
+            assertThat(page.getCOSObject().containsKey(COSName.ART_BOX)).isFalse();
+        }
+    }
+
+    /** Lower-left x and y, width and height of {@code box}, in points. */
+    private static float[] box(PDRectangle box) {
+        return new float[] {box.getLowerLeftX(), box.getLowerLeftY(), box.getWidth(), box.getHeight()};
+    }
+
+    /** [/Separation /name /DeviceCMYK tint], full tint the CMYK given. */
+    private static COSArray separation(String name, float c, float m, float y, float k) {
+        var tint = new COSDictionary();
+        tint.setInt(COSName.FUNCTION_TYPE, 2);
+        tint.setItem(COSName.DOMAIN, array(0, 1));
+        tint.setItem(COSName.C0, array(0, 0, 0, 0));
+        tint.setItem(COSName.C1, array(c, m, y, k));
+        tint.setInt(COSName.N, 1);
+        var separation = new COSArray();
+        separation.add(COSName.SEPARATION);
+        separation.add(COSName.getPDFName(name));
+        separation.add(COSName.DEVICECMYK);
+        separation.add(tint);
+        return separation;
     }
 
     private static COSArray array(float... values) {
