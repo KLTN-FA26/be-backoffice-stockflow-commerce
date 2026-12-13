@@ -273,9 +273,7 @@ class DesignAssetIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_ASSET_LIMIT_REACHED"));
 
         tx.executeWithoutResult(s -> {
-            ApprovedPrint.submitted(jdbc, design);
-            jdbc.update("UPDATE design.design_draft SET status = 'PENDING_REVIEW', review_requested_at = NOW() "
-                    + "WHERE id = ?::uuid", design);
+            ApprovedPrint.submitted(jdbc, design, "status = 'PENDING_REVIEW', review_requested_at = NOW()");
         });
         upload(design, "logo.png", "image/png", png, null)
                 .andExpect(status().isConflict())

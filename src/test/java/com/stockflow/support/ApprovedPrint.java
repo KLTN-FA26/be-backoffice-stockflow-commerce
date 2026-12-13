@@ -24,14 +24,17 @@ public final class ApprovedPrint {
     /**
      * Gives a design on a template what a submission leaves on it, for a test that moves its status by hand: screen on
      * one side in its layout document (if it has one) and in its columns - {@code tg_design_draft_print_block} keeps the
-     * two equal - and the colours counted, with no flags ({@code ck_design_draft_print_submitted}). Call it in the
-     * transaction that moves the status.
+     * two equal - and the colours counted, with no flags ({@code ck_design_draft_print_submitted}), in the
+     * same statement as {@code move}, the SET list that moves the status (the checks read the row as a whole).
      */
-    public static void submitted(JdbcTemplate jdbc, Object draftId) {
-        jdbc.update("UPDATE design.design_document SET document = jsonb_set(document::jsonb, '{print}', "
-                + "'{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"inks\":[]}'::jsonb)::text "
-                + "WHERE draft_id = ?::uuid", draftId.toString());
-        jdbc.update("UPDATE design.design_draft SET print_method_code = 'SCREEN', print_layout = 'ONE_SIDE', "
-                + "counted_colours = 0, review_flags = '[]'::jsonb WHERE id = ?::uuid", draftId.toString());
+    public static void submitted(JdbcTemplate jdbc, Object draftId, String move) {
+        jdbc.update("UPDATE design.design_document d SET document = s.doc, "
+                + "checksum = encode(sha256(convert_to(s.doc, 'UTF8')), 'hex') "
+                + "FROM (SELECT draft_id, jsonb_set(document::jsonb, '{print}', "
+                + "'{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"inks\":[]}'::jsonb)::text AS doc "
+                + "FROM design.design_document WHERE draft_id = ?::uuid) s WHERE d.draft_id = s.draft_id",
+                draftId.toString());
+        jdbc.update("UPDATE design.design_draft SET " + move + ", print_method_code = 'SCREEN', "
+                + "print_layout = 'ONE_SIDE', counted_colours = 0, review_flags = '[]'::jsonb WHERE id = ?::uuid", draftId.toString());
     }
 }

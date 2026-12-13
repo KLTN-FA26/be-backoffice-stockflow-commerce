@@ -202,7 +202,9 @@ WITH reviewed(col, why) AS (
     ('product.print_rule_changes.change_set_id', 'groups the history rows of one save; names no row of another table'),
     ('product.print_rule_changes.print_method_id', 'the history of the print configuration outlives the row it names: a removed matrix cell or exception is logged, so no FK (design-3d-print data design c7)'),
     ('product.print_rule_changes.print_product_type_id', 'the history keeps the print product type a removed cell named (design-3d-print data design c7)'),
-    ('product.print_rule_changes.variant_id', 'the history keeps the variant a removed exception or manual type named, even once the variant is gone (design-3d-print data design c7)')
+    ('product.print_rule_changes.variant_id', 'the history keeps the variant a removed exception or manual type named, even once the variant is gone (design-3d-print data design c7)'),
+    ('design.design_decision_issue.element_id', 'an element of the layout document the decision was taken on, inside its JSON; names no row'),
+    ('design.design_decision_issue.surface_code', 'a surface of the template the decision was taken on, inside its frozen model; names no row')
 ), reviewed_pattern(pat, why) AS (
     VALUES
     ('%reason_code', 'enumeration code, checked by a CHECK'),    ('%province_code', 'address code'),    ('%ward_code', 'address code'),    ('%postal_code', 'address code'),    ('%country_code', 'address code'),    ('%tax_code', 'tax identifier of a party'),    ('lot_number', 'copy of the lot, which the row reaches by a keyed lot id or the lot table itself'),    ('%waybill_no', 'the carrier''s waybill number, free text'),    ('tracking_number', 'the carrier''s tracking number'),    ('scanned_code', 'what a scanner read, kept verbatim'),    ('scanned_location_code', 'what a scanner read, kept verbatim'),    ('label_code', 'the carton''s own label'),    ('vehicle_code', 'snapshot of the vehicle type''s code')

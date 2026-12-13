@@ -377,9 +377,8 @@ class CustomerDesignIntegrationTest {
         // Submitted from another tab: the status and the version both moved. The tab still holding version 0 is told
         // the design is no longer a draft (FE request 2026-11-18 BE-15), not that it is stale - as a submission is.
         tx.executeWithoutResult(s -> {
-            ApprovedPrint.submitted(jdbc, id);
-            jdbc.update("UPDATE design.design_draft SET status = 'PENDING_REVIEW', review_requested_at = NOW(), "
-                    + "version = version + 1 WHERE id = ?::uuid", id);
+            ApprovedPrint.submitted(jdbc, id,
+                    "status = 'PENDING_REVIEW', review_requested_at = NOW(), version = version + 1");
         });
 
         save(id, 0, layout("")).andExpect(status().isConflict())
@@ -518,8 +517,7 @@ class CustomerDesignIntegrationTest {
         UUID snapshot = Identifiers.newId();
         UUID preview = Identifiers.newId();
         tx.executeWithoutResult(s -> {
-            ApprovedPrint.submitted(jdbc, id);
-            jdbc.update("UPDATE design.design_draft SET status = 'APPROVED' WHERE id = ?::uuid", id);
+            ApprovedPrint.submitted(jdbc, id, "status = 'APPROVED'");
             jdbc.update("INSERT INTO design.design_artifact (id, draft_id, storage_key, original_name, content_type, "
                     + "size_bytes, stored_at, checksum, created_at, artifact_role) VALUES (?, ?::uuid, "
                     + "'design-artifacts/2026/11/' || ? || '.png', 'preview.png', 'image/png', 10, NOW(), ?, NOW(), "

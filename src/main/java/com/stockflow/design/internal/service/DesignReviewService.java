@@ -303,7 +303,7 @@ public class DesignReviewService {
             throw new BusinessException(ErrorCode.CONFLICT, "The template changed while the design was being approved");
         }
         PrintRules.Rule rule = printRuleToApprove(draft);
-        String ruleFingerprint = printRules.fingerprint(rule);
+        String ruleFingerprint = rule.fingerprint();
         DesignArtifactJpaEntity stampedFile = newArtifact(id, DesignArtifactRole.PRINT_READY, print,
                 approval.layoutChecksum(), approval.template().printVersion(), ruleFingerprint);
         // The code of the SKU issued below, still free, its product locked from here until this commits.

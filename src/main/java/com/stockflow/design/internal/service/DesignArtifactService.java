@@ -323,7 +323,7 @@ public class DesignArtifactService {
                     .localized("refusal.design.printMethodRequired");
         }
         return printRules.effective(draft.templateId(), draft.printMethodCode(), draft.printLayout())
-                .map(printRules::fingerprint)
+                .map(PrintRules.Rule::fingerprint)
                 .orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT,
                         "The print method chosen is not offered for this template any more")
                         .localized("refusal.design.printMethodUnavailable"));
