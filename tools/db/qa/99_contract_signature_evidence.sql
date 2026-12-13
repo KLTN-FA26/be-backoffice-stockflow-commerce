@@ -67,9 +67,11 @@ VALUES (md5('qasg:blank')::uuid, md5('qasg:product')::uuid, 'QA-SG-BLANK', 'QA l
         NOW());
 INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
 VALUES (md5('qasg:draft')::uuid, md5('qasg:customer')::uuid, md5('qasg:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(md5('qasg:customer')::uuid));
-INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
+INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest,
+                                    print_method_code, print_layout, colour_count, plate_count, print_rule)
 VALUES (md5('qasg:snap')::uuid, md5('qasg:draft')::uuid, repeat('d', 64), 'https://example.com/d.pdf', NOW(), NOW(),
-        '[]'::jsonb);
+        '[]'::jsonb, 'SCREEN', 'ONE_SIDE', 2, 2,
+        product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE'));
 INSERT INTO product.customer_skus (id, product_id, sku, name, status, version, created_at, customer_id,
                                   design_snapshot_id, variant_id)
 VALUES (md5('qasg:own')::uuid, md5('qasg:product')::uuid, 'QA-SG-OWN', 'QA ly in logo', 'ACTIVE', 0, NOW(),

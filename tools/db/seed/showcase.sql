@@ -742,15 +742,19 @@ SELECT DISTINCT ON (customer_id) pg_temp.sid('design-project:' || customer_id), 
   FROM s_sku
  ORDER BY customer_id, since DESC;
 
+-- Printed by screen on one side, two colours (design-3d-print, V20270411000300: a design on a template is submitted
+-- with a print method and the colours counted; its snapshot freezes them below).
 INSERT INTO design.design_draft (id, customer_id, product_id, name, spec, status, owner_user_id, reviewed_by,
                                  review_notes, current_artifacts, variant_id, sku, template_id, template_code,
-                                 review_requested_at, reviewed_at, version, created_at, created_by, project_id)
+                                 review_requested_at, reviewed_at, version, created_at, created_by, project_id,
+                                 print_method_code, print_layout, counted_colours, review_flags)
 SELECT pg_temp.sid('design:' || sku), customer_id, pg_temp.sid('product:' || product),
        name || ' - logo ' || cust, 'Logo giữa thân, 2 màu Pantone', 'APPROVED', pg_temp.sid('user:' || username),
        pg_temp.staff(sales), 'Đạt: 300 DPI, CMYK, chừa lề an toàn 3 mm', '{}'::jsonb,
        pg_temp.sid('variant:' || variant_sku), variant_sku, pg_temp.sid('template:' || variant_sku), 'STD',
        pg_temp.at(since - 1, '10:00'), pg_temp.at(since - 2, '14:00'), 0, pg_temp.at(since - 1, '09:00'),
-       pg_temp.sid('user:' || username)::text, pg_temp.sid('design-project:' || customer_id)
+       pg_temp.sid('user:' || username)::text, pg_temp.sid('design-project:' || customer_id),
+       'SCREEN', 'ONE_SIDE', 2, '[]'::jsonb
   FROM s_sku;
 
 INSERT INTO design.design_decision (id, draft_id, actor_id, decision, notes, draft_version, version, created_at,
@@ -778,9 +782,25 @@ UPDATE design.design_draft d
   FROM s_sku k
  WHERE d.id = pg_temp.sid('design:' || k.sku);
 
--- The snapshot's checksum is the manifest's (DesignSnapshotJpaEntity.manifestChecksum).
+-- The print rule a design on a template is drawn and approved under, screen on one side: the template's effective
+-- rule, or - for a template no rule covers yet (the bowl, the box: no product type) - the screen method's own values,
+-- as a rule frozen before the template lost it would read.
+CREATE FUNCTION pg_temp.screen_rule(template UUID) RETURNS JSONB LANGUAGE sql STABLE AS
+$$ SELECT COALESCE(product.effective_print_rule(template, 'SCREEN', 'ONE_SIDE'),
+                   jsonb_build_object(
+                       'methodCode', 'SCREEN', 'printLayout', 'ONE_SIDE', 'inkMode', 'SPOT', 'maxColours', 3,
+                       'whiteInk', TRUE, 'whiteCounts', TRUE, 'whiteUnderbase', TRUE, 'toneMode', 'SOLID',
+                       'minLineMm', 0.35, 'minTextPt', 8.00, 'minReverseLineMm', 0.50, 'minReverseTextPt', 10.00,
+                       'specialInks', TRUE, 'overLimitPolicy', 'BLOCK', 'taperedCupArtwork', 'FLAT_DEVELOPED',
+                       'frameWidthMm', NULL, 'frameHeightMm', NULL, 'seamMode', NULL, 'seamGapMm', NULL,
+                       'safeTopMm', 0, 'safeBottomMm', 0, 'safeSideMm', 0, 'bleedMm', 0, 'methodName', 'In lụa',
+                       'customerNote', NULL, 'productTypeCode', NULL, 'productTypeName', NULL,
+                       'sources', '{}'::jsonb)) $$;
+
+-- The snapshot's checksum is the manifest's (DesignSnapshotJpaEntity.manifestChecksum); it freezes the print rule.
 INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, artifact_id, confirmed_by,
-                                    reviewed_by, spec, review_notes, artifact_manifest, version, created_at, created_by)
+                                    reviewed_by, spec, review_notes, artifact_manifest, version, created_at, created_by,
+                                    print_method_code, print_layout, colour_count, plate_count, print_rule)
 SELECT pg_temp.sid('snapshot:' || k.sku), a.draft_id,
        encode(sha256(convert_to('PRINT_READY:' || a.id || ':' || a.checksum || E'\n', 'UTF8')), 'hex'), a.storage_key,
        pg_temp.at(k.since - 2, '14:00'), a.id, pg_temp.sid('user:' || k.username), pg_temp.staff(k.sales),
@@ -788,7 +808,8 @@ SELECT pg_temp.sid('snapshot:' || k.sku), a.draft_id,
        jsonb_build_array(jsonb_build_object('artifactId', a.id, 'role', a.artifact_role, 'storageKey', a.storage_key,
                                             'originalName', a.original_name, 'contentType', a.content_type,
                                             'sizeBytes', a.size_bytes, 'checksum', a.checksum)),
-       0, pg_temp.at(k.since - 2, '14:00'), pg_temp.staff(k.sales)::text
+       0, pg_temp.at(k.since - 2, '14:00'), pg_temp.staff(k.sales)::text,
+       'SCREEN', 'ONE_SIDE', 2, 2, pg_temp.screen_rule(pg_temp.sid('template:' || k.variant_sku))
   FROM s_sku k JOIN design.design_artifact a ON a.id = pg_temp.sid('artifact:' || k.sku);
 
 -- Each design's approval issues the customer's SKU (CustomerSkuService.issue): a row of product.customer_skus (owner
@@ -2610,6 +2631,8 @@ UPDATE x_dpc_draft x SET text_content = t.text, text_style = t.style
 UPDATE x_dpc_draft x
    SET document = pg_temp.dpc_canon(jsonb_build_object(
        'schemaVersion', 1, 'templateCode', 'STD', 'sku', x.variant_sku,
+       -- Screen on one side (design-3d-print): the draft's print columns copy this block (tg_design_draft_print_block).
+       'print', jsonb_build_object('methodCode', 'SCREEN', 'layout', 'ONE_SIDE', 'inks', '[]'::jsonb),
        'surfaces', jsonb_build_object(x.area, jsonb_build_object(
            'background', jsonb_build_object('kind', 'none'),
            'elements', jsonb_build_array(
@@ -2666,7 +2689,8 @@ UPDATE design.design_document d
    SET document = x.document, checksum = encode(sha256(convert_to(x.document, 'UTF8')), 'hex'),
        updated_at = x.at + interval '25 minutes'
   FROM x_dpc_draft x WHERE d.draft_id = x.id;
-UPDATE design.design_draft d SET version = 2 FROM x_dpc_draft x WHERE d.id = x.id;
+UPDATE design.design_draft d SET version = 2, print_method_code = 'SCREEN', print_layout = 'ONE_SIDE'
+  FROM x_dpc_draft x WHERE d.id = x.id;
 
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
@@ -2675,13 +2699,14 @@ SET CONSTRAINTS ALL DEFERRED;
 -- template's print version), the preview being the design's current artifact.
 INSERT INTO design.design_artifact (id, draft_id, storage_key, original_name, content_type, size_bytes, stored_at,
                                     checksum, version, created_at, created_by, upload_key, artifact_role,
-                                    document_checksum, template_version)
+                                    document_checksum, template_version, print_rule_fingerprint)
 SELECT pg_temp.sid('dpc:design-artifact:' || x.code || ':' || x.product || ':' || f.role), x.id,
        'design-renders/showcase/' || lower(x.code) || '-' || lower(x.product) || '-' || f.file, f.file, f.type,
        f.size, x.at + f.mins * interval '1 minute',
        pg_temp.dpc_hash('design-artifact:' || x.code || ':' || x.product || ':' || f.role), 0,
        x.at + f.mins * interval '1 minute', x.owner::text, NULL, f.role,
-       encode(sha256(convert_to(x.document, 'UTF8')), 'hex'), t.print_version
+       encode(sha256(convert_to(x.document, 'UTF8')), 'hex'), t.print_version,
+       product.print_rule_fingerprint(pg_temp.screen_rule(t.id))
   FROM x_dpc_draft x
   JOIN product.customization_templates t ON t.id = pg_temp.sid('template:' || x.variant_sku)
  CROSS JOIN (VALUES ('CUSTOMER_PREVIEW', 'preview.png', 'image/png', 184320, 30),
@@ -2714,7 +2739,7 @@ SELECT id, project_id, owner, at, NULL, 0, at, owner::text FROM x_dpc_round2;
 
 UPDATE design.design_draft d
    SET status = 'PENDING_REVIEW', review_requested_at = r.at, version = 6, last_modified_at = r.at,
-       last_modified_by = r.owner::text
+       last_modified_by = r.owner::text, counted_colours = 0, review_flags = '[]'::jsonb
   FROM x_dpc_draft x JOIN x_dpc_round2 r ON r.code = x.code
  WHERE d.id = x.id AND x.status = 'PENDING_REVIEW';
 

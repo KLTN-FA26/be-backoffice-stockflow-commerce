@@ -122,21 +122,27 @@ SELECT pg_temp.expect_true('SF6a every existing snapshot freezes no source file'
     NOT EXISTS (SELECT 1 FROM design.design_snapshot WHERE source_files <> '[]'::jsonb));
 SELECT pg_temp.expect_fail('SF6 source_files that is not an array', $q$
     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
-                                        artifact_manifest, document, document_checksum, assets, template, source_files)
+                                        artifact_manifest, document, document_checksum, assets, template, source_files,
+                                        print_method_code, print_layout, colour_count, plate_count, print_rule)
     SELECT gen_random_uuid(), md5('qa:source-file:b')::uuid, repeat('e', 64), 'design-renders/qa.png', NOW(), NOW(),
            '[]'::jsonb, '{}', encode(sha256(convert_to('{}', 'UTF8')), 'hex'), '[]'::jsonb, '{}'::jsonb,
-           '{"fileId": "x"}'::jsonb $q$);
+           '{"fileId": "x"}'::jsonb, 'SCREEN', 'ONE_SIDE', 2, 2,
+           product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE') $q$);
 SELECT pg_temp.expect_fail('SF6b a staff-workflow snapshot (no layout) freezing source files', $q$
     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
-                                        artifact_manifest, source_files)
+                                        artifact_manifest, source_files, print_method_code, print_layout,
+                                        colour_count, plate_count, print_rule)
     SELECT gen_random_uuid(), md5('qa:source-file:b')::uuid, repeat('e', 64), 'design-renders/qa.png', NOW(), NOW(),
-           '[]'::jsonb, '[{"sourceFileId": "x"}]'::jsonb $q$);
+           '[]'::jsonb, '[{"sourceFileId": "x"}]'::jsonb, 'SCREEN', 'ONE_SIDE', 2, 2,
+           product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE') $q$);
 SELECT pg_temp.expect_ok('SF6c a customer design''s snapshot freezing a list', $q$
     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
-                                        artifact_manifest, document, document_checksum, assets, template, source_files)
+                                        artifact_manifest, document, document_checksum, assets, template, source_files,
+                                        print_method_code, print_layout, colour_count, plate_count, print_rule)
     SELECT md5('qa:source-file:snapshot')::uuid, md5('qa:source-file:b')::uuid, repeat('e', 64),
            'design-renders/qa.png', NOW(), NOW(), '[]'::jsonb, '{}', encode(sha256(convert_to('{}', 'UTF8')), 'hex'),
-           '[]'::jsonb, '{}'::jsonb, '[{"sourceFileId": "x", "format": "AI"}]'::jsonb $q$);
+           '[]'::jsonb, '{}'::jsonb, '[{"sourceFileId": "x", "format": "AI"}]'::jsonb, 'SCREEN', 'ONE_SIDE', 2, 2,
+           product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE') $q$);
 SELECT pg_temp.expect_fail('SF6d the frozen list is never changed', $q$
     UPDATE design.design_snapshot SET source_files = '[]'::jsonb WHERE id = md5('qa:source-file:snapshot')::uuid $q$);
 

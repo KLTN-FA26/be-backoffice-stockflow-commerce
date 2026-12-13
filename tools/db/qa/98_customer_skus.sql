@@ -114,11 +114,14 @@ VALUES (md5('qa98:draft')::uuid, 'c0000000-0000-4000-8000-000000000001', md5('qa
         '{}'::jsonb, pg_temp.qa_design_project('c0000000-0000-4000-8000-000000000001')),
        (md5('qa98:draft2')::uuid, 'c0000000-0000-4000-8000-000000000001', md5('qa98:product')::uuid, 'DRAFT', NOW(),
         '{}'::jsonb, pg_temp.qa_design_project('c0000000-0000-4000-8000-000000000001'));
-INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
+INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest,
+                                    print_method_code, print_layout, colour_count, plate_count, print_rule)
 VALUES (md5('qa98:snap')::uuid, md5('qa98:draft')::uuid, repeat('a', 64), 'https://example.com/a.pdf', NOW(), NOW(),
-        '[]'::jsonb),
+        '[]'::jsonb, 'SCREEN', 'ONE_SIDE', 2, 2,
+        product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE')),
        (md5('qa98:snap2')::uuid, md5('qa98:draft2')::uuid, repeat('b', 64), 'https://example.com/b.pdf', NOW(), NOW(),
-        '[]'::jsonb);
+        '[]'::jsonb, 'SCREEN', 'ONE_SIDE', 2, 2,
+        product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE'));
 SELECT pg_temp.expect_fail_like('CS8 a customer''s SKU under a catalogue variant''s code', 'is a catalogue variant', $q$
     INSERT INTO product.customer_skus (id, product_id, variant_id, customer_id, design_snapshot_id, sku, name)
     VALUES (gen_random_uuid(), md5('qa98:product')::uuid, md5('qa98:blank')::uuid,
