@@ -178,7 +178,7 @@ class PrintRuleWebMapper {
                             manual == null ? null : manual.id(), manual == null ? null : manual.code(),
                             r.options(), r.incomplete().stream()
                             .map(i -> new EffectivePrintRulesResponse.Incomplete(i.printMethodId(), i.methodCode(),
-                                    i.layout().name(), i.field(), i.reason()))
+                                    i.layout().name(), i.field(), i.reason(), i.problem().name()))
                             .toList());
                 })
                 .toList());

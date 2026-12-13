@@ -33,6 +33,8 @@ import java.util.stream.Collectors;
  *   <li>a {@code BLACK_ONLY} template allows one colour and no white whatever the method (plan §10 V12);</li>
  *   <li>the merged geometry must be the template's shape's - a frame for a cup on one or two sides, a seam for a cup all
  *       round, neither for a bag; else the option is dropped and reported {@link Incomplete};</li>
+ *   <li>the frames must fit the template's own band ({@link Problem#BAND}), which the database cannot check: it
+ *       depends on each model's measures;</li>
  *   <li>the result is a {@link PrintOption} with its sources and {@link PrintRuleFingerprint fingerprint};</li>
  *   <li>no type and no exception switching an option on: no option.</li>
  * </ol>
@@ -63,8 +65,25 @@ public final class PrintRuleResolver {
         NO_ACTIVE_TYPE
     }
 
-    /** An allowed method and layout dropped because its merged rule cannot be printed on the template's shape. */
-    public record Incomplete(UUID printMethodId, String methodCode, PrintLayout layout, String field, String reason) {
+    /** Why an allowed method and layout is not offered. */
+    public enum Problem {
+        /** The template has no model of a print shape. */
+        NO_MODEL,
+        /** The exception's values merged over the cell's combine into an impossible rule. */
+        VALUES,
+        /** The merged geometry is not the shape's: a frame for a cup on one or two sides, a seam all round. */
+        GEOMETRY,
+        /**
+         * The frames do not fit this template's printable band ({@link PrintCellValues#bandProblem}): wider than its
+         * circumference (half of it, on two sides) or taller than it. A cell is shared by every model of its type, so
+         * a frame right for one cup can be wrong for a smaller one; only the template's own model can tell.
+         */
+        BAND
+    }
+
+    /** An allowed method and layout dropped because its merged rule cannot be printed on the template. */
+    public record Incomplete(UUID printMethodId, String methodCode, PrintLayout layout, String field, String reason,
+                             Problem problem) {
     }
 
     /**
@@ -146,7 +165,7 @@ public final class PrintRuleResolver {
                 PrintMethodRule found = cell.orElse(null);
                 if (template.shape() == null) {
                     incomplete.add(new Incomplete(method.id(), method.code(), layout, "template",
-                            "The template has no model of a print shape"));
+                            "The template has no model of a print shape", Problem.NO_MODEL));
                     continue;
                 }
                 PrintCellValues merged;
@@ -156,13 +175,21 @@ public final class PrintRuleResolver {
                 } catch (BusinessException impossible) {
                     incomplete.add(new Incomplete(method.id(), method.code(), layout,
                             impossible.fieldErrors().isEmpty() ? "values" : impossible.fieldErrors().get(0).field(),
-                            impossible.getMessage()));
+                            impossible.getMessage(), Problem.VALUES));
                     continue;
                 }
                 var geometry = merged.geometryError(template.shape(), layout);
                 if (geometry.isPresent()) {
                     incomplete.add(new Incomplete(method.id(), method.code(), layout, geometry.get().field(),
-                            geometry.get().message()));
+                            geometry.get().message(), Problem.GEOMETRY));
+                    continue;
+                }
+                TemplatePrintFacts.Band band = template.band();
+                var unfit = band == null ? Optional.<com.stockflow.common.api.FieldError>empty()
+                        : merged.bandError(layout, band.circumferenceMm(), band.heightMm());
+                if (unfit.isPresent()) {
+                    incomplete.add(new Incomplete(method.id(), method.code(), layout, unfit.get().field(),
+                            unfit.get().message(), Problem.BAND));
                     continue;
                 }
                 options.add(option(template, type, method, layout, found, exception, merged));

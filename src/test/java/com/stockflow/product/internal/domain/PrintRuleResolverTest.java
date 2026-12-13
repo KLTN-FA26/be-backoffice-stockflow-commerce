@@ -210,4 +210,69 @@ class PrintRuleResolverTest {
         assertThat(option.safeTopMm()).isEqualTo(new BigDecimal("0.00"));
         assertThat(option.bleedMm()).isEqualTo(new BigDecimal("0.00"));
     }
+
+    private static Map<String, Object> cup(String material, double top, double bottom, double height) {
+        return Map.of("kind", "parametric-cup", "material", material, "topDiameterMm", top,
+                "bottomDiameterMm", bottom, "heightMm", height, "bandTopOffsetMm", 5, "bandBottomOffsetMm", 5);
+    }
+
+    @Test
+    @DisplayName("A frame wider than this template's band is BAND, not offered; a seam all round is not measured")
+    void aFrameWiderThanTheBandIsNotOffered() {
+        // About 53 mm round at the middle of the band: the 60 mm frame of the paper cup's one-side cell does not fit.
+        PrintRuleResolver.Resolution small = resolver().resolve(facts(cup("paper-white", 18, 16, 40), "FULL_COLOR"),
+                null, List.of());
+        assertThat(small.options()).extracting(PrintOption::methodCode).containsExactly("OFFSET");
+        assertThat(small.incomplete()).singleElement().satisfies(i -> {
+            assertThat(i.methodCode()).isEqualTo("SCREEN");
+            assertThat(i.problem()).isEqualTo(PrintRuleResolver.Problem.BAND);
+            assertThat(i.field()).isEqualTo("frameWidthMm");
+            assertThat(i.reason()).contains("60");
+        });
+
+        // A cup of the demo's size takes it.
+        PrintRuleResolver.Resolution large = resolver().resolve(facts(cup("paper-white", 90, 60, 110), "FULL_COLOR"),
+                null, List.of());
+        assertThat(large.incomplete()).isEmpty();
+        assertThat(large.options()).extracting(PrintOption::methodCode).containsExactly("SCREEN", "OFFSET");
+    }
+
+    @Test
+    @DisplayName("On two sides each frame has half the band: a cup that fits 60 mm once does not fit it twice")
+    void twoSidesHaveHalfTheBandEach() {
+        PrintRuleResolver.Resolution kraft = resolver().resolve(facts(cup("kraft", 36, 30, 60), "FULL_COLOR"), null,
+                List.of());
+        assertThat(kraft.options()).isEmpty();
+        assertThat(kraft.incomplete()).singleElement().satisfies(i -> {
+            assertThat(i.layout()).isEqualTo(PrintLayout.TWO_SIDES);
+            assertThat(i.problem()).isEqualTo(PrintRuleResolver.Problem.BAND);
+        });
+    }
+
+    @Test
+    @DisplayName("A frame taller than the band is BAND on frameHeightMm")
+    void aFrameTallerThanTheBand() {
+        PrintVariantRule tall = PrintVariantRule.allow(UUID.randomUUID(), variant, screenMethod.id(),
+                PrintLayout.ONE_SIDE, new PrintCellValues(null, null, mm("80"), null, null, null, null, null, null),
+                "Khung cao");
+        PrintRuleResolver.Resolution r = resolver().resolve(facts(cup("paper-white", 90, 60, 60), "FULL_COLOR"),
+                null, List.of(tall));
+        assertThat(r.incomplete()).singleElement().satisfies(i -> {
+            assertThat(i.field()).isEqualTo("frameHeightMm");
+            assertThat(i.problem()).isEqualTo(PrintRuleResolver.Problem.BAND);
+        });
+    }
+
+    @Test
+    @DisplayName("The band: middle circumference and height along the wall; none without the measures, none for a bag")
+    void bandOfTheModel() {
+        TemplatePrintFacts.Band cylinder = TemplatePrintFacts.band(cup("paper-white", 80, 80, 100));
+        assertThat(cylinder.circumferenceMm()).isCloseTo(Math.PI * 80, org.assertj.core.data.Offset.offset(0.001));
+        assertThat(cylinder.heightMm()).isCloseTo(90, org.assertj.core.data.Offset.offset(0.001));
+        // A cone from 90 to 60 mm over its slant, offsets equal: the middle of the band is the middle of the wall.
+        TemplatePrintFacts.Band cone = TemplatePrintFacts.band(cup("paper-white", 90, 60, 110));
+        assertThat(cone.circumferenceMm()).isCloseTo(Math.PI * 75, org.assertj.core.data.Offset.offset(0.001));
+        assertThat(TemplatePrintFacts.band(PAPER_CUP)).isNull();
+        assertThat(facts(Map.of("kind", "parametric-bag", "material", "kraft-brown"), "FULL_COLOR").band()).isNull();
+    }
 }

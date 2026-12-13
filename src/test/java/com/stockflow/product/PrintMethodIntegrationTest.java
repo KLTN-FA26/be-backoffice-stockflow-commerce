@@ -232,4 +232,46 @@ class PrintMethodIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM product.print_methods WHERE code = ?", Long.class,
                 "T" + suffix)).as("nothing of a refused create was written").isZero();
     }
+
+    @Test
+    @DisplayName("Impact preview: the PUT body's effect on the demo cup's options - lost, changed - and nothing written")
+    void impactPreviewWritesNothing() throws Exception {
+        UUID screen = PrintRuleApi.method("SCREEN");
+        JsonNode before = api.data("SALES_MANAGER", get("/api/v1/print-methods/" + screen), 200);
+        long version = before.path("version").asLong();
+        String path = "/api/v1/print-methods/" + screen + "/impact";
+
+        // Every cell removed: the demo cup no longer offers screen printing.
+        JsonNode emptied = api.data("SALES_MANAGER", api.body(post(path), Map.of("version", version,
+                "cells", List.of())), 200);
+        assertThat(emptied.path("methodId").asText()).isEqualTo(screen.toString());
+        assertThat(emptied.path("templatesLosing").asInt()).isPositive();
+        assertThat(emptied.path("variantsLosing").asInt()).isPositive();
+        assertThat(emptied.path("templates")).anySatisfy(t -> {
+            assertThat(t.path("templateId").asText()).isEqualTo(PrintRuleApi.DEMO_TEMPLATE.toString());
+            assertThat(t.path("lost")).extracting(JsonNode::asText).contains("ONE_SIDE");
+        });
+        JsonNode pending = emptied.path("pendingReviews");
+        assertThat(pending.isMissingNode() || pending.canConvertToLong()).as("null until design counts").isTrue();
+
+        // One colour fewer for the method: the same options, under another rule.
+        JsonNode fewer = api.data("SALES_MANAGER", api.body(post(path), Map.of("version", version,
+                "maxColours", before.path("maxColours").asInt() - 1)), 200);
+        assertThat(fewer.path("templatesLosing").asInt()).isZero();
+        assertThat(fewer.path("templatesChanging").asInt()).isPositive();
+
+        // Nothing changed: nothing affected.
+        JsonNode same = api.data("SALES_MANAGER", api.body(post(path), Map.of("version", version)), 200);
+        assertThat(same.path("templates")).isEmpty();
+        assertThat(same.path("templatesChanging").asInt()).isZero();
+
+        JsonNode after = api.data("SALES_MANAGER", get("/api/v1/print-methods/" + screen), 200);
+        assertThat(after.path("version").asLong()).as("a preview writes nothing").isEqualTo(version);
+        assertThat(after.path("maxColours").asInt()).isEqualTo(before.path("maxColours").asInt());
+        assertThat(after.path("cells").size()).isEqualTo(before.path("cells").size());
+
+        assertThat(PrintRuleApi.code(api.call("SALES_MANAGER", api.body(post(path), Map.of("version", version + 7)),
+                409))).isEqualTo("OPTIMISTIC_LOCK");
+        api.call("SALES_STAFF", api.body(post(path), Map.of("version", version)), 403);
+    }
 }

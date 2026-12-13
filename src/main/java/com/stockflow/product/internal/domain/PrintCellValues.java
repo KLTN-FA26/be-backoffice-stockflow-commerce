@@ -120,16 +120,24 @@ public record PrintCellValues(Integer maxColours, BigDecimal frameWidthMm, BigDe
      * @param bandHeightMm        the band's height on the model
      */
     public Optional<String> bandProblem(PrintLayout layout, double bandCircumferenceMm, double bandHeightMm) {
+        return bandError(layout, bandCircumferenceMm, bandHeightMm).map(com.stockflow.common.api.FieldError::message);
+    }
+
+    /** {@link #bandProblem} with the field at fault, for a report that points at the input to fix. */
+    public Optional<com.stockflow.common.api.FieldError> bandError(PrintLayout layout, double bandCircumferenceMm,
+                                                                   double bandHeightMm) {
         if (frameWidthMm != null && layout != PrintLayout.FULL_WRAP) {
             double room = layout == PrintLayout.TWO_SIDES ? bandCircumferenceMm / 2 : bandCircumferenceMm;
             if (frameWidthMm.doubleValue() > room) {
-                return Optional.of("The frame is " + frameWidthMm.toPlainString() + " mm wide; the band has room for "
-                        + PrintConfigRules.mm(room) + " mm per side");
+                return Optional.of(new com.stockflow.common.api.FieldError("frameWidthMm", "The frame is "
+                        + frameWidthMm.toPlainString() + " mm wide; the band has room for "
+                        + PrintConfigRules.mm(room) + " mm per side", "Band"));
             }
         }
         if (frameHeightMm != null && frameHeightMm.doubleValue() > bandHeightMm) {
-            return Optional.of("The frame is " + frameHeightMm.toPlainString() + " mm tall; the band is "
-                    + PrintConfigRules.mm(bandHeightMm) + " mm");
+            return Optional.of(new com.stockflow.common.api.FieldError("frameHeightMm", "The frame is "
+                    + frameHeightMm.toPlainString() + " mm tall; the band is " + PrintConfigRules.mm(bandHeightMm)
+                    + " mm", "Band"));
         }
         return Optional.empty();
     }

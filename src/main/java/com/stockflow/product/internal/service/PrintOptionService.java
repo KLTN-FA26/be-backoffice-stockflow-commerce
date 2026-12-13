@@ -174,8 +174,21 @@ public class PrintOptionService implements PrintMethods {
                 .collect(Collectors.toMap(Map.Entry::getKey, e -> (long) e.getValue().size()));
     }
 
+    /**
+     * Every active template with its effective rule under {@code every} - the methods as given rather than as stored:
+     * the admin's impact preview resolves the configuration with a method edited in memory and never saved.
+     */
+    @Transactional(readOnly = true)
+    public List<TemplateRule> activeTemplatesUnder(List<PrintMethod> every) {
+        return resolve(templates.findByActiveTrue(), every);
+    }
+
     /** {@code found} with their effective rules, in their order: five statements, whatever their number. */
     List<TemplateRule> resolve(List<CustomizationTemplateJpaEntity> found) {
+        return found.isEmpty() ? List.of() : resolve(found, methods.findAll());
+    }
+
+    private List<TemplateRule> resolve(List<CustomizationTemplateJpaEntity> found, List<PrintMethod> every) {
         if (found.isEmpty()) {
             return List.of();
         }
@@ -185,7 +198,6 @@ public class PrintOptionService implements PrintMethods {
                 .collect(Collectors.toMap(PrintVariantType::variantId, PrintVariantType::printProductTypeId));
         Map<UUID, List<PrintVariantRule>> exceptionsByVariant = exceptions.findByVariants(variantIds).stream()
                 .collect(Collectors.groupingBy(PrintVariantRule::variantId));
-        List<PrintMethod> every = methods.findAll();
         PrintRuleResolver resolver = new PrintRuleResolver(every, types.findAll());
         return found.stream()
                 .map(t -> new TemplateRule(t.getId(), t.getCode(), t.getName(), t.isActive(), t.getVariantId(),
