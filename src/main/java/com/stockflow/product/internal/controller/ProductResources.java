@@ -29,6 +29,14 @@ public final class ProductResources {
      */
     public static final String TAXONOMY = "product-taxonomy";
 
+    /**
+     * The print configuration (design-3d-print plan §3.5, V20270410000300): print methods and their matrix, print
+     * product types, variant exceptions and manual types, the history and "look a variant up". Declared on
+     * PrintMethodController; VIEW_PAGE and READ for Sales, the Sales Manager, the Production Coordinator and the
+     * administrator, CREATE and UPDATE for the Sales Manager and the administrator.
+     */
+    public static final String PRINT_METHODS = "product-print-methods";
+
     private ProductResources() {
     }
 }

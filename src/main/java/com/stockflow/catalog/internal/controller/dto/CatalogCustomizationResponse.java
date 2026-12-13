@@ -1,5 +1,6 @@
 package com.stockflow.catalog.internal.controller.dto;
 
+import com.stockflow.product.api.PrintOption;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
@@ -22,12 +23,13 @@ public record CatalogCustomizationResponse(
      * One variant's active template. {@code hasCartonSpec}: the variant has an active packing unit of more than one
      * piece, without which a design cannot be submitted ({@code CARTON_SPEC_MISSING}). {@code model3d}: the template's
      * {@code .glb} and which mesh each print area is drawn on, or null when it has no file - the studio then draws the
-     * parametric {@code model}.
+     * parametric {@code model}. {@code printOptions}: each print method and layout the customer may choose, with
+     * its effective rule and {@code fingerprint} (empty: the variant offers none - the customer chats with Sales).
      */
     public record Template(UUID templateId, String code, String name, String sku, int minDpi, String printColor,
                            List<String> allowedFileFormats, int maxFileSizeMb,
                            List<String> allowedFontCodes, Model model, List<Area> printAreas, boolean hasCartonSpec,
-                           Model3d model3d) {
+                           Model3d model3d, List<PrintOption> printOptions) {
     }
 
     /**
