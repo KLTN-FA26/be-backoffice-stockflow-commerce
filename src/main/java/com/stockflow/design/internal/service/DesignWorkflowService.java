@@ -74,17 +74,22 @@ public class DesignWorkflowService {
 
     /**
      * An approved design's snapshot. {@code document}, {@code documentChecksum}, {@code assets} and
-     * {@code customerSku} are null for a snapshot of the staff workflow.
+     * {@code customerSku} are null for a snapshot of the staff workflow; {@code sourceFiles} is empty for it.
      */
     public record SnapshotView(UUID id, UUID draftId, UUID artifactId, String checksum, String spec,
             UUID confirmedBy, Instant confirmedAt, List<SnapshotArtifactView> artifacts, String document,
-            String documentChecksum, List<SnapshotAssetView> assets, String customerSku) { }
+            String documentChecksum, List<SnapshotAssetView> assets, String customerSku,
+            List<SnapshotSourceFileView> sourceFiles) { }
 
     public record SnapshotArtifactView(UUID artifactId, DesignArtifactRole role, String originalName,
                                        String contentType, long sizeBytes, String checksum) { }
 
     public record SnapshotAssetView(UUID assetId, String originalName, String contentType, long sizeBytes,
                                     String checksum, int widthPx, int heightPx) { }
+
+    /** A source file the snapshot froze (task 4.3); downloaded through the design's own source-file link. */
+    public record SnapshotSourceFileView(UUID sourceFileId, UUID assetId, String format, String originalName,
+                                         String contentType, long sizeBytes, String checksum) { }
 
     public record DecisionView(UUID actorId, UUID artifactId, String decision, String notes, long version,
                                Instant at) { }
@@ -196,6 +201,8 @@ public class DesignWorkflowService {
                 s.getAssets() == null ? null : s.getAssets().stream().map(asset -> new SnapshotAssetView(
                         asset.assetId(), asset.originalName(), asset.contentType(), asset.sizeBytes(),
                         asset.checksum(), asset.widthPx(), asset.heightPx())).toList(),
-                customerSku);
+                customerSku, s.getSourceFiles().stream().map(file -> new SnapshotSourceFileView(file.sourceFileId(),
+                        file.assetId(), file.format().name(), file.originalName(), file.contentType(),
+                        file.sizeBytes(), file.checksum())).toList());
     }
 }

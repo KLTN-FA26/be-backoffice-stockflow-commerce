@@ -23,6 +23,7 @@ import com.stockflow.design.internal.entity.DesignDocumentJpaEntity;
 import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import com.stockflow.design.internal.entity.DesignProjectJpaEntity;
 import com.stockflow.design.internal.repository.DesignAssetJpaRepository;
+import com.stockflow.design.internal.repository.DesignSourceFileJpaRepository;
 import com.stockflow.design.internal.repository.DesignDecisionJpaRepository;
 import com.stockflow.design.internal.repository.DesignDocumentJpaRepository;
 import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
@@ -68,6 +69,7 @@ public class CustomerDesignService {
     private final DesignDraftJpaRepository drafts;
     private final DesignDocumentJpaRepository documents;
     private final DesignAssetJpaRepository assets;
+    private final DesignSourceFileJpaRepository sourceFiles;
     private final DesignDecisionJpaRepository decisions;
     private final DesignSnapshotJpaRepository snapshots;
     private final CustomerService customers;
@@ -84,7 +86,7 @@ public class CustomerDesignService {
 
     @SuppressWarnings("java:S107")
     public CustomerDesignService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
-                                 DesignAssetJpaRepository assets,
+                                 DesignAssetJpaRepository assets, DesignSourceFileJpaRepository sourceFiles,
                                  DesignDecisionJpaRepository decisions, DesignSnapshotJpaRepository snapshots,
                                  CustomerService customers, ProductService products, PrintConfigs printConfigs,
                                  DraftViews views, DesignProjectQuoteRequestService projectQuoteRequests, DesignProjectService projects, EntityManager entityManager, Clock clock,
@@ -93,6 +95,7 @@ public class CustomerDesignService {
         this.drafts = drafts;
         this.documents = documents;
         this.assets = assets;
+        this.sourceFiles = sourceFiles;
         this.decisions = decisions;
         this.snapshots = snapshots;
         this.customers = customers;
@@ -280,7 +283,7 @@ public class CustomerDesignService {
 
     /**
      * A revision of an approved customer design (§4.7): a new draft of the same customer, product, variant and
-     * template, with the approved layout and the same images (same ids, same stored files), naming the approved
+     * template, with the approved layout and the same images and source files (same ids, same stored files), naming the approved
      * snapshot as its source. Counted against the draft limit, and refused when the variant or its template can no
      * longer be designed on (BR-02) - the copied layout is drawn on that template and nothing else. An UNPUBLISHED
      * product or variant does not refuse it (12 BR-02, owner 2026-12-04, {@link PrintConfigs#revisable}): the
@@ -326,6 +329,8 @@ public class CustomerDesignService {
         draft.derivedFrom(snapshotId);
         projects.writeNew(project, draft, actor);
         assets.copyAssets(sourceId, draft.getId());
+        // After the images: a source file names its image in the same design (task 4.3).
+        sourceFiles.copySourceFiles(sourceId, draft.getId());
         DesignDocumentJpaEntity layout = documents.findById(sourceId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT, "The approved design has no layout"));
         documents.save(new DesignDocumentJpaEntity(draft.getId(), layout.getDocument(), layout.getChecksum(),
@@ -347,7 +352,7 @@ public class CustomerDesignService {
      * product, an inactive one, or the source's own is {@code DESIGN_CLONE_TARGET_INVALID}. The layout passes
      * {@link DesignDocumentRules} against that template, and every image it places must be one of the source's.</p>
      *
-     * <p>The source's images are given to the clone as a revision gets them ({@code copyAssets}: same ids, the same
+     * <p>The source's images and source files are given to the clone as a revision gets them ({@code copyAssets}: same ids, the same
      * stored files, never removed), so the layout's {@code assetId}s are valid on the clone unchanged. The clone counts
      * against the draft limit (B37) and is written into a project as a revision is (BR-23.3, {@link
      * DesignProjectService#lockForCopy}): {@code projectId} when the body names one, else the source's own while it is
@@ -403,6 +408,7 @@ public class CustomerDesignService {
         draft.drawOn(template.variantId(), template.sku(), template.templateId(), template.code());
         projects.writeNew(project, draft, actor);
         assets.copyAssets(sourceId, draft.getId());
+        sourceFiles.copySourceFiles(sourceId, draft.getId());
         documents.save(new DesignDocumentJpaEntity(draft.getId(), layout, CanonicalJson.sha256Hex(layout),
                 clock.instant()));
         decide(draft, actor, DesignDecisionType.CREATED, "Cloned from design " + sourceId + ": SKU " + template.sku()

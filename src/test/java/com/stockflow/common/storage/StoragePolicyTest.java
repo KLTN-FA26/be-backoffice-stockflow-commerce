@@ -80,13 +80,70 @@ class StoragePolicyTest {
                 .isInstanceOf(BusinessException.class);
     }
 
+    /**
+     * SVG served inline from the application's origin is stored cross-site scripting. The one exception is a design's
+     * source file (task 4.3): an SVG original the customer attaches, only ever downloaded as an attachment from the
+     * object store's own host ({@code DesignSourceFileService.download}, {@link FileTransfers#downloadLink(String,
+     * String)}), never shown in a page - so its scripts never run where the application's session lives.
+     */
     @ParameterizedTest
-    @EnumSource(FileCategory.class)
-    @DisplayName("no category accepts SVG, which would be stored cross-site scripting")
+    @EnumSource(value = FileCategory.class, names = "DESIGN_SOURCE", mode = EnumSource.Mode.EXCLUDE)
+    @DisplayName("no category but a design's source files accepts SVG, which would be stored cross-site scripting")
     void noCategoryAcceptsSvg(FileCategory category) {
         assertThat(category.allowedContentTypes()).doesNotContain("image/svg+xml");
         assertThat(category.allowedContentTypes()).isNotEmpty();
         assertThat(category.maxBytes()).isPositive();
+    }
+
+    @Test
+    @DisplayName("a design source file is checked by its signature, under the type the design module assigns")
+    void designSourceSignatures() {
+        long size = 1_000;
+        ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/illustrator", size, PDF);
+        ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/illustrator", size, ascii("%!PS-Adobe-3.0"));
+        ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/postscript", size,
+                ascii("%!PS-Adobe-3.0 EPSF-3.0"));
+        ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/postscript", size,
+                new byte[] {(byte) 0xC5, (byte) 0xD0, (byte) 0xD3, (byte) 0xC6, 0, 0, 0, 0});
+        ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "image/svg+xml", size, ascii("\uFEFF  <?xml version"));
+        ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/vnd.corel-draw", size, ascii("RIFF0000CDRA"));
+        ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/vnd.corel-draw", size,
+                new byte[] {0x50, 0x4B, 0x03, 0x04, 0, 0, 0, 0});
+        ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/pdf", size, PDF);
+
+        assertThatThrownBy(() -> ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "image/svg+xml", size, PNG))
+                .isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/postscript", size,
+                PDF)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/vnd.corel-draw",
+                size, PDF)).isInstanceOf(BusinessException.class);
+        // The browser's guess for a CorelDRAW file is not a type the category takes: the design module assigns one.
+        assertThatThrownBy(() -> ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/octet-stream",
+                size, PDF)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> ContentTypePolicy.check(FileCategory.DESIGN_SOURCE, "application/pdf",
+                50L * 1024 * 1024 + 1, PDF)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    @DisplayName("a design source file downloads under the extension of its format")
+    void designSourceDownloadNames() {
+        assertThat(StorageKeys.downloadName("Logo quán A.AI",
+                StorageKeys.generate(FileCategory.DESIGN_SOURCE, "application/illustrator", Instant.now())))
+                .isEqualTo("Logo quán A.ai");
+        assertThat(StorageKeys.downloadName("logo.cdr",
+                StorageKeys.generate(FileCategory.DESIGN_SOURCE, "application/vnd.corel-draw", Instant.now())))
+                .isEqualTo("logo.cdr");
+        assertThat(StorageKeys.downloadName("logo.eps",
+                StorageKeys.generate(FileCategory.DESIGN_SOURCE, "application/postscript", Instant.now())))
+                .isEqualTo("logo.eps");
+        assertThat(StorageKeys.downloadName("logo.svg",
+                StorageKeys.generate(FileCategory.DESIGN_SOURCE, "image/svg+xml", Instant.now())))
+                .isEqualTo("logo.svg");
+    }
+
+    private static byte[] ascii(String text) {
+        byte[] bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return java.util.Arrays.copyOf(bytes, Math.max(bytes.length, 16));
     }
 
     @Test

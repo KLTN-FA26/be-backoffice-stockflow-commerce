@@ -1658,6 +1658,8 @@ public enum ErrorCode {
     USER_STATUS_UNCHANGED("The account is already in this status", 409),
     /** User management acts on staff accounts; customer accounts belong to the customer screens. */
     STAFF_ACCOUNT_REQUIRED("Customer accounts are managed from the customer screens", 409),
+    /** A design holds at most 20 source files (task 4.3, {@code DesignSourceFileService.MAX_SOURCE_FILES}). */
+    DESIGN_SOURCE_FILE_LIMIT_REACHED("This design already has the most source files allowed", 409),
 
     // ---- 413 / 415: payload problems
     PAYLOAD_TOO_LARGE("The uploaded file is too large", 413),

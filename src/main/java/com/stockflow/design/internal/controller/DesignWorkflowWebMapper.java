@@ -50,7 +50,10 @@ class DesignWorkflowWebMapper {
                 .toList(), s.document(), s.documentChecksum(), s.assets() == null ? null : s.assets().stream()
                 .map(a -> new DesignSnapshotResponse.Asset(a.assetId(), a.originalName(), a.contentType(),
                         a.sizeBytes(), a.checksum(), a.widthPx(), a.heightPx()))
-                .toList(), s.customerSku());
+                .toList(), s.customerSku(), s.sourceFiles().stream()
+                .map(f -> new DesignSnapshotResponse.SourceFile(f.sourceFileId(), f.assetId(), f.format(),
+                        f.originalName(), f.contentType(), f.sizeBytes(), f.checksum()))
+                .toList());
     }
 
     DesignDecisionResponse toResponse(DesignWorkflowService.DecisionView d) {

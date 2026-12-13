@@ -11,6 +11,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import com.stockflow.design.internal.domain.DesignSnapshotArtifact;
+import com.stockflow.design.internal.domain.DesignSnapshotSourceFile;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
@@ -64,17 +65,27 @@ public class DesignSnapshotJpaEntity extends BaseEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "template", updatable = false, columnDefinition = "jsonb")
     private String template;
+    /**
+     * The design's source files as approved (task 4.3): empty for a snapshot of the staff workflow, and for one approved
+     * before source files were kept ({@code ck_design_snapshot_source_files}). Not covered by {@link #checksumOf}: see
+     * {@link DesignSnapshotSourceFile}.
+     */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "source_files", nullable = false, updatable = false, columnDefinition = "jsonb")
+    private List<DesignSnapshotSourceFile> sourceFiles = List.of();
 
     /**
-     * An approved customer's design (kltn-docs 12 §4.5): its files, its layout and the images it places, and the
-     * template as it was approved on. {@code reviewer} is who approved it: the Production Coordinator, the Sales
-     * Manager before V20261213000200. The customer's SKU issued for it names this snapshot, not the other way round:
-     * the snapshot is written once.
+     * An approved customer's design (kltn-docs 12 §4.5): its files, its layout and the images it places, its source
+     * files, and the template as it was approved on. {@code reviewer} is who approved it: the Production Coordinator,
+     * the Sales Manager before V20261213000200. The customer's SKU issued for it names this snapshot, not the other way
+     * round: the snapshot is written once.
      */
+    @SuppressWarnings("java:S107")
     public static DesignSnapshotJpaEntity approved(UUID id, DesignDraftJpaEntity draft,
                                                    List<DesignArtifactJpaEntity> files, String document,
                                                    String documentChecksum,
                                                    List<com.stockflow.design.internal.domain.DesignSnapshotAsset> assets,
+                                                   List<DesignSnapshotSourceFile> sourceFiles,
                                                    String template, UUID reviewer, Instant now) {
         List<DesignSnapshotArtifact> manifest = toManifest(files);
         var snapshot = new DesignSnapshotJpaEntity(id, draft.getId(), checksumOf(manifest, documentChecksum, assets),
@@ -87,6 +98,7 @@ public class DesignSnapshotJpaEntity extends BaseEntity {
         snapshot.document = document;
         snapshot.documentChecksum = documentChecksum;
         snapshot.assets = List.copyOf(assets);
+        snapshot.sourceFiles = List.copyOf(sourceFiles);
         snapshot.template = template;
         return snapshot;
     }
@@ -117,6 +129,9 @@ public class DesignSnapshotJpaEntity extends BaseEntity {
         return assets == null ? null : List.copyOf(assets);
     }
     public String getTemplate() { return template; }
+    public List<DesignSnapshotSourceFile> getSourceFiles() {
+        return sourceFiles == null ? List.of() : List.copyOf(sourceFiles);
+    }
 
     protected DesignSnapshotJpaEntity() {
     }

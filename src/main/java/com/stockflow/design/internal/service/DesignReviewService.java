@@ -21,6 +21,7 @@ import com.stockflow.contracts.DesignReviewed;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.internal.domain.DesignDecisionType;
 import com.stockflow.design.internal.domain.DesignSnapshotAsset;
+import com.stockflow.design.internal.domain.DesignSnapshotSourceFile;
 import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.domain.DesignWorkflow;
 import com.stockflow.design.internal.entity.DesignArtifactJpaEntity;
@@ -74,8 +75,8 @@ import org.springframework.transaction.support.TransactionOperations;
  *
  * <h2>Approving is one step (BR-09)</h2>
  * <p>The files are checked, the print file stamped for the press, the production instruction drawn, the snapshot
- * written with the layout and the images, every file and image retained, and the customer's SKU issued - or none of
- * it: if anything fails, the design stays pending review. The slow part - copying the print file (up to 50 MB) to
+ * written with the layout, the images and the source files, every file and image retained, and the customer's SKU
+ * issued - or none of it: if anything fails, the design stays pending review. The slow part - copying the print file (up to 50 MB) to
  * disk, stamping it and storing the stamped copy - runs with no transaction held; a short transaction then locks the
  * design, checks that nothing moved meanwhile, and does the rest.</p>
  *
@@ -112,6 +113,7 @@ public class DesignReviewService {
     private final DraftViews views;
     private final DesignProjectQuoteRequestService projectQuoteRequests;
     private final DesignReviewRounds reviewRounds;
+    private final DesignSourceFileService sourceFiles;
     private final EntityManager entityManager;
     private final TransactionOperations tx;
     private final Clock clock;
@@ -125,7 +127,8 @@ public class DesignReviewService {
                                FileTransfers files, PrintReadyStamp stamp, ProductionInstructionSheet instructions,
                                ApplicationEventPublisher events, DraftViews views,
                                DesignProjectQuoteRequestService projectQuoteRequests, DesignReviewRounds reviewRounds,
-                               EntityManager entityManager, TransactionOperations tx, Clock clock) {
+                               DesignSourceFileService sourceFiles, EntityManager entityManager,
+                               TransactionOperations tx, Clock clock) {
         this.drafts = drafts;
         this.documents = documents;
         this.assets = assets;
@@ -144,6 +147,7 @@ public class DesignReviewService {
         this.views = views;
         this.projectQuoteRequests = projectQuoteRequests;
         this.reviewRounds = reviewRounds;
+        this.sourceFiles = sourceFiles;
         this.entityManager = entityManager;
         this.tx = tx;
         this.clock = clock;
@@ -311,10 +315,12 @@ public class DesignReviewService {
         bundle.add(artifacts.findById(approval.files().get(DesignArtifactRole.TECHNICAL_SPEC)).orElseThrow());
         bundle.add(sheetFile);
         List<DesignSnapshotAsset> placed = placedImages(id, layout.getDocument());
+        // Every source file of the design, placed or not: the producer separates colours from the originals (4.3).
+        List<DesignSnapshotSourceFile> originals = sourceFiles.frozen(id);
         UUID snapshotId = Identifiers.newId();
         DesignSnapshotJpaEntity snapshot = snapshots.saveAndFlush(DesignSnapshotJpaEntity.approved(snapshotId, draft,
-                bundle, layout.getDocument(), layout.getChecksum(), placed, TemplateShapes.json(approval.template()),
-                actor, now));
+                bundle, layout.getDocument(), layout.getChecksum(), placed, originals,
+                TemplateShapes.json(approval.template()), actor, now));
 
         CustomerSku issued = customerSkus.issue(new IssueCustomerSkuCommand(snapshotId, draft.getCustomerId(),
                 customerSku, draft.getSku(), draft.getName()));
@@ -328,6 +334,7 @@ public class DesignReviewService {
         // confirmed-design retention period once this commits (S3 Object Lock).
         bundle.forEach(file -> files.retainAfterCommit(file.storedFile().key(), RecordRetention.CONFIRMED_DESIGN));
         placed.forEach(asset -> files.retainAfterCommit(asset.storageKey(), RecordRetention.CONFIRMED_DESIGN));
+        originals.forEach(file -> files.retainAfterCommit(file.storageKey(), RecordRetention.CONFIRMED_DESIGN));
         print.adopt();
 
         draft.approve(actor, now);
