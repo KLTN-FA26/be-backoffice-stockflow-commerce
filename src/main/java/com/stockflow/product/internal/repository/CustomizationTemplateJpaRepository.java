@@ -20,6 +20,9 @@ public interface CustomizationTemplateJpaRepository extends BaseJpaRepository<Cu
 
     List<CustomizationTemplateJpaEntity> findByVariantIdInAndActiveTrue(Collection<UUID> variantIds);
 
+    /** Every active template: what customers start designs on, for the print methods' usage counts. */
+    List<CustomizationTemplateJpaEntity> findByActiveTrue();
+
     boolean existsByVariantIdAndCode(UUID variantId, String code);
 
     /**

@@ -9,6 +9,8 @@ import com.stockflow.inventory.api.UomConversion;
 import com.stockflow.inventory.api.UomConversionService;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.PrintConfigs;
+import com.stockflow.product.api.PrintMethods;
+import com.stockflow.product.api.PrintOption;
 import com.stockflow.product.api.ProductKind;
 import com.stockflow.product.api.ProductPublication;
 import com.stockflow.product.api.ProductStatus;
@@ -42,13 +44,15 @@ public class CatalogCustomizationService {
 
     private final ProductPublication products;
     private final PrintConfigs printConfigs;
+    private final PrintMethods printMethods;
     private final UomConversionService units;
     private final FileTransfers files;
 
-    public CatalogCustomizationService(ProductPublication products,
-                                       PrintConfigs printConfigs, UomConversionService units, FileTransfers files) {
+    public CatalogCustomizationService(ProductPublication products, PrintConfigs printConfigs,
+                                       PrintMethods printMethods, UomConversionService units, FileTransfers files) {
         this.products = products;
         this.printConfigs = printConfigs;
+        this.printMethods = printMethods;
         this.units = units;
         this.files = files;
     }
@@ -61,10 +65,11 @@ public class CatalogCustomizationService {
     }
 
     /**
-     * One variant's active template, whether the variant has a carton specification, and a link to its {@code .glb}
-     * (null when the template has none, or this storage provider signs no browser links).
+     * One variant's active template, whether the variant has a carton specification, a link to its {@code .glb}
+     * (null when the template has none, or this storage provider signs no browser links), and the print options the
+     * customer chooses from (design-3d-print plan §3.5: method and layout, with their effective rule).
      */
-    public record Template(PrintConfig config, boolean hasCartonSpec, String modelUrl) {
+    public record Template(PrintConfig config, boolean hasCartonSpec, String modelUrl, List<PrintOption> printOptions) {
     }
 
     /**
@@ -97,11 +102,14 @@ public class CatalogCustomizationService {
                 .toList();
         Map<String, List<UomConversion>> unitsBySku = configs.isEmpty() ? Map.of()
                 : units.conversionsOf(configs.stream().map(config -> new Sku(config.sku())).distinct().toList());
+        Map<UUID, List<PrintOption>> optionsByTemplate = configs.isEmpty() ? Map.of()
+                : printMethods.optionsOf(configs.stream().map(PrintConfig::templateId).toList());
         return new Customization(productId, product.kind(), configs.stream()
                 .map(config -> new Template(config,
                         unitsBySku.getOrDefault(config.sku(), List.of()).stream()
                                 .anyMatch(UomConversion::cartonCandidate),
-                        modelUrl(config.model3d())))
+                        modelUrl(config.model3d()),
+                        optionsByTemplate.getOrDefault(config.templateId(), List.of())))
                 .toList(), title);
     }
 

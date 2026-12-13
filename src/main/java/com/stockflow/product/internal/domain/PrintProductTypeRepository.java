@@ -12,6 +12,9 @@ public interface PrintProductTypeRepository extends AggregateRepository<PrintPro
     /** Every type, ACTIVE and INACTIVE, in display order ({@code sort_order}, then code). */
     List<PrintProductType> findAll();
 
+    /** The type with its materials, its row locked ({@code FOR UPDATE}) until the transaction ends. */
+    Optional<PrintProductType> findForUpdate(UUID id);
+
     boolean existsByCode(String code);
 
     /** Whether another type has this name in any case ({@code uk_print_product_types_name}). */

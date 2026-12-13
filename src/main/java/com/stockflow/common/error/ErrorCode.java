@@ -82,6 +82,14 @@ public enum ErrorCode {
     VARIANT_NOT_FOUND("Variant not found", 404),
     /** A customization template that does not exist, or not on this variant (kltn-docs 01 §4.10). */
     PRINT_CONFIG_NOT_FOUND("Customization template not found", 404),
+    /** A print method that does not exist (design-3d-print plan §3.1). */
+    PRINT_METHOD_NOT_FOUND("Print method not found", 404),
+    /** A print product type that does not exist (design-3d-print plan §3.2). */
+    PRINT_PRODUCT_TYPE_NOT_FOUND("Print product type not found", 404),
+    /** A variant's print exception that does not exist (design-3d-print plan §3.2). */
+    PRINT_VARIANT_RULE_NOT_FOUND("Print exception not found", 404),
+    /** The variant is not put in a print product type by hand: it takes the automatic match. */
+    PRINT_VARIANT_TYPE_NOT_FOUND("The variant has no print product type chosen by hand", 404),
     ATTRIBUTE_NOT_FOUND("Attribute not found", 404),
     ATTRIBUTE_VALUE_NOT_FOUND("Attribute value not found", 404),
     MEDIA_NOT_FOUND("Media not found", 404),
@@ -1410,6 +1418,23 @@ public enum ErrorCode {
     PRODUCT_NOT_CUSTOMIZABLE("This product cannot be customized", 409),
     /** A template code is unique per variant. */
     PRINT_CONFIG_CODE_TAKEN("This variant already has a template with this code", 409),
+    /** A print method's code is unique and never changes ({@code uk_print_methods_code}). */
+    PRINT_METHOD_CODE_TAKEN("Another print method already has this code", 409),
+    /** Two print methods never share a name, in any case: a customer picks by name ({@code uk_print_methods_name}). */
+    PRINT_METHOD_NAME_TAKEN("Another print method already has this name", 409),
+    /** A print product type's code is unique and never changes ({@code uk_print_product_types_code}). */
+    PRINT_PRODUCT_TYPE_CODE_TAKEN("Another print product type already has this code", 409),
+    /** Two print product types never share a name, in any case ({@code uk_print_product_types_name}). */
+    PRINT_PRODUCT_TYPE_NAME_TAKEN("Another print product type already has this name", 409),
+    /**
+     * An ACTIVE print product type already takes this model material for the shape: the automatic match must stay
+     * unambiguous ({@code uk_print_product_type_materials_active}); the field errors name each material.
+     */
+    PRINT_PRODUCT_TYPE_MATERIAL_TAKEN("An active print product type already takes this material", 409),
+    /** A variant is put by hand only in an ACTIVE print product type. */
+    PRINT_PRODUCT_TYPE_INACTIVE("This print product type is inactive", 409),
+    /** An exception is written only for an ACTIVE print method; an INACTIVE one gives no option anyway. */
+    PRINT_METHOD_INACTIVE("This print method is inactive", 409),
     /**
      * A template's measurements are generated from its {@code .glb} by the back office, so they and the file change
      * together: creating or activating a template without a model file, or changing a value the file determines (a

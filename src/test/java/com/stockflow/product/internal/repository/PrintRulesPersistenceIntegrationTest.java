@@ -1,5 +1,7 @@
 package com.stockflow.product.internal.repository;
 
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.persistence.JpaAuditingConfig;
 import com.stockflow.common.security.CurrentUserProvider;
@@ -28,7 +30,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
@@ -144,8 +145,10 @@ class PrintRulesPersistenceIntegrationTest {
 
         PrintProductType back = types.findById(pet.id()).orElseThrow();
         back.activate(back.version());
-        assertThatThrownBy(() -> types.save(back)).isInstanceOf(DataIntegrityViolationException.class)
-                .hasMessageContaining("uk_print_product_type_materials_active");
+        // The adapter answers the index's refusal with the error code the editor sees.
+        assertThatThrownBy(() -> types.save(back)).isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).errorCode())
+                .isEqualTo(ErrorCode.PRINT_PRODUCT_TYPE_MATERIAL_TAKEN);
     }
 
     @Test
