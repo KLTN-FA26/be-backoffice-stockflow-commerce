@@ -21,6 +21,7 @@ import com.stockflow.product.api.PrintConfigs;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RecordedEvents;
@@ -266,8 +267,9 @@ class DesignProjectIntegrationTest {
                     + "'design-artifacts/2026/11/' || ? || '.png', 'preview.png', 'image/png', 10, NOW(), ?, NOW(), "
                     + "'CUSTOMER_PREVIEW')", preview, approved, preview.toString(), "c".repeat(64));
             jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec) VALUES (?, ?, ?, "
-                    + "'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo')", UUID.randomUUID(),
+                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec" + ApprovedPrint.COLUMNS
+                    + ") VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo'"
+                    + ApprovedPrint.VALUES + ")", UUID.randomUUID(),
                     approved, "a".repeat(64), preview, manager, manager);
         });
         return approved.toString();
@@ -300,7 +302,8 @@ class DesignProjectIntegrationTest {
     private ResultActions cloneOnto(String design, String target, String key, String projectJson) throws Exception {
         return mvc.perform(post("/api/v1/designs/" + design + "/clones").header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"variantSku\":\"" + target + "\",\"document\":{"
-                        + "\"schemaVersion\":1,\"templateCode\":\"CUP16-BODY\",\"sku\":\"" + target + "\",\"surfaces\":"
+                        + "\"schemaVersion\":1,\"templateCode\":\"CUP16-BODY\",\"sku\":\"" + target + "\","
+                        + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"inks\":[]},\"surfaces\":"
                         + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[]}}}"
                         + (projectJson == null ? "" : ",\"projectId\":" + projectJson) + "}"));
     }
@@ -329,7 +332,8 @@ class DesignProjectIntegrationTest {
     /** A layout with {@code logo} at {@code u} across the wall. */
     private String layoutOf(String logo, double u) {
         double v = (surface.vFrom() + surface.vTo()) / 2;
-        return "{\"schemaVersion\":1,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\",\"surfaces\":"
+        return "{\"schemaVersion\":1,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\","
+                + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"inks\":[]},\"surfaces\":"
                 + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\",\"type\":\"image\","
                 + "\"assetId\":\"" + logo + "\",\"naturalWidthPx\":1200,\"naturalHeightPx\":1200,\"widthMm\":30,"
                 + "\"heightMm\":30,\"placement\":{\"u\":" + u + ",\"v\":" + v + ",\"rotationDeg\":0,\"scale\":1}}]}}}";

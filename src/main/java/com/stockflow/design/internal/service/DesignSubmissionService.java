@@ -7,6 +7,7 @@ import com.stockflow.common.storage.FileStorage;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.internal.domain.CustomerDesignRules;
 import com.stockflow.design.internal.domain.DesignDecisionType;
+import com.stockflow.design.internal.domain.DesignDocumentRules;
 import com.stockflow.design.internal.domain.DesignWorkflow;
 import com.stockflow.design.internal.domain.LayoutPreflight;
 import com.stockflow.design.internal.entity.DesignArtifactJpaEntity;
@@ -81,11 +82,15 @@ public class DesignSubmissionService {
     private final TemplateAvailability availability;
     private final Clock clock;
     private final FileStorage storage;
+    private final PrintRules printRules;
 
+    @SuppressWarnings("java:S107")
     public DesignSubmissionService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
                                    DesignAssetJpaRepository assets, DesignArtifactJpaRepository artifacts,
                                    DesignDecisionJpaRepository decisions, PrintConfigs printConfigs,
-                                   TemplateAvailability availability, Clock clock, FileStorage storage) {
+                                   TemplateAvailability availability, Clock clock, FileStorage storage,
+                                   PrintRules printRules) {
+        this.printRules = printRules;
         this.drafts = drafts;
         this.documents = documents;
         this.assets = assets;
@@ -107,10 +112,18 @@ public class DesignSubmissionService {
         DesignWorkflow.requireVersion(draft.getVersion(), version);
     }
 
-    /** What the first read found: why the design cannot go, or the print file to check before it does. */
+    /**
+     * What the first read found: why the design cannot go, or the print file to check before it does, and the colours
+     * its ink list counts under its print method with the "needs checking" flags (a JSON array) it goes with.
+     */
     record Plan(List<LayoutPreflight.Issue> issues, List<String> outdatedFiles, PrintConfig template,
-                        String printFileKey, String printFileChecksum) {
+                String printFileKey, String printFileChecksum, int countedColours, String reviewFlags) {
+        static Plan refused(List<LayoutPreflight.Issue> issues, List<String> outdatedFiles, PrintConfig template) {
+            return new Plan(issues, outdatedFiles, template, null, null, 0, NO_FLAGS);
+        }
     }
+
+    private static final String NO_FLAGS = "[]";
 
     /**
      * The first, read-only step (see the class javadoc), in the caller's transaction: how a batch checks each of its
@@ -140,9 +153,11 @@ public class DesignSubmissionService {
             issues.add(new LayoutPreflight.Issue("CARTON_SPEC_MISSING", null, null,
                     "The variant has no carton specification yet; ask the sales staff"));
         }
-        issues.addAll(LayoutPreflight.check(CanonicalJson.parse(layout.getDocument()), template, assetsOf(id)));
+        Object document = CanonicalJson.parse(layout.getDocument());
+        issues.addAll(LayoutPreflight.check(document, template, assetsOf(id)));
+        PrintCount count = printCount(draft, document, issues);
         if (!issues.isEmpty()) {
-            return new Plan(issues, List.of(), template, null, null);
+            return Plan.refused(issues, List.of(), template);
         }
         Map<DesignArtifactRole, DesignArtifactJpaEntity> files = currentFiles(draft);
         List<String> outdated = new ArrayList<>();
@@ -155,7 +170,7 @@ public class DesignSubmissionService {
         }
         outdated.sort(String::compareTo);
         if (!outdated.isEmpty()) {
-            return new Plan(List.of(), outdated, template, null, null);
+            return Plan.refused(List.of(), outdated, template);
         }
         // The press reads the print file, the producer the technical spec: both are documents, never a picture.
         for (DesignArtifactRole role : List.of(DesignArtifactRole.PRINT_READY, DesignArtifactRole.TECHNICAL_SPEC)) {
@@ -165,7 +180,44 @@ public class DesignSubmissionService {
             }
         }
         DesignArtifactJpaEntity print = files.get(DesignArtifactRole.PRINT_READY);
-        return new Plan(issues, List.of(), template, print.storedFile().key(), print.getChecksum());
+        return new Plan(issues, List.of(), template, print.storedFile().key(), print.getChecksum(), count.colours(),
+                count.flags());
+    }
+
+    private record PrintCount(int colours, String flags) {
+    }
+
+    /**
+     * The design's print choice checked against its template (design-3d-print plan §4.3): a design drawn on a template
+     * goes with a print method offered there, and its ink list counts the colours - over the method's limit it is
+     * refused, or flagged for the coordinator under a method that sends such a design to review. Task 2.3 adds the
+     * remaining checks and their levels; this is what a submission needs to record what it counted.
+     */
+    private PrintCount printCount(DesignDraftJpaEntity draft, Object document, List<LayoutPreflight.Issue> issues) {
+        if (draft.getPrintMethodCode() == null) {
+            issues.add(new LayoutPreflight.Issue("PRINT_METHOD_REQUIRED", null, null,
+                    "Choose how the design is printed"));
+            return new PrintCount(0, NO_FLAGS);
+        }
+        var rule = printRules.effective(draft.getTemplateId(), draft.getPrintMethodCode(), draft.getPrintLayout());
+        if (rule.isEmpty()) {
+            issues.add(new LayoutPreflight.Issue("PRINT_METHOD_UNAVAILABLE", null, null,
+                    "The print method " + draft.getPrintMethodCode() + " in " + draft.getPrintLayout()
+                            + " is not offered for this template any more; choose another"));
+            return new PrintCount(0, NO_FLAGS);
+        }
+        int colours = DesignDocumentRules.countedColours(document, rule.get().whiteCounts());
+        int limit = rule.get().maxColours();
+        if (colours <= limit) {
+            return new PrintCount(colours, NO_FLAGS);
+        }
+        if (rule.get().blocksOverLimit()) {
+            issues.add(new LayoutPreflight.Issue("COLOR_COUNT_EXCEEDED", null, null,
+                    colours + " colours, the print method allows " + limit));
+            return new PrintCount(colours, NO_FLAGS);
+        }
+        return new PrintCount(colours, "[{\"rule\":\"COLOR_COUNT_EXCEEDED\",\"surfaceCode\":null,\"elementId\":null,"
+                + "\"estimated\":" + colours + ",\"limit\":" + limit + "}]");
     }
 
     /** {@code PREFLIGHT_FAILED} in the history, without touching the design: its version does not move. */
@@ -264,7 +316,7 @@ public class DesignSubmissionService {
                     "refusal.design.templateChanged");
         }
         Instant now = clock.instant();
-        draft.submitForReview(now);
+        draft.submitForReview(now, plan.countedColours(), plan.reviewFlags());
         drafts.saveAndFlush(draft);
         decide(draft, actor, DesignDecisionType.SUBMITTED_FOR_REVIEW, "Layout " + documents.findById(draft.getId())
                 .map(DesignDocumentJpaEntity::getChecksum).orElse("-")

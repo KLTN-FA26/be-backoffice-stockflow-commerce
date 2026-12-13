@@ -64,6 +64,19 @@ public class DesignReviewRoundDesignJpaEntity implements Persistable<DesignRevie
     @Column(name = "decided_at")
     private Instant decidedAt;
 
+    /**
+     * The Sales step (design-3d-print plan §11): {@code FORWARDED} or {@code RETURNED}, when and by whom; null while
+     * Sales have not handled the design ({@code ck_design_review_round_design_sales}). Written by task 2.14.
+     */
+    @Column(name = "sales_outcome", length = 20)
+    private String salesOutcome;
+
+    @Column(name = "sales_decided_at")
+    private Instant salesDecidedAt;
+
+    @Column(name = "sales_decided_by")
+    private UUID salesDecidedBy;
+
     @Transient
     private boolean fresh;
 
@@ -98,4 +111,7 @@ public class DesignReviewRoundDesignJpaEntity implements Persistable<DesignRevie
     public UUID getDraftId() { return draftId; }
     public String getOutcome() { return outcome; }
     public Instant getDecidedAt() { return decidedAt; }
+    public String getSalesOutcome() { return salesOutcome; }
+    public Instant getSalesDecidedAt() { return salesDecidedAt; }
+    public UUID getSalesDecidedBy() { return salesDecidedBy; }
 }

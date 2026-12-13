@@ -233,9 +233,13 @@ public class CustomerDesignService {
             stored.replace(layout, checksum, at);
         }
         documents.saveAndFlush(stored);
-        // Only the layout's row changed; the design's version must still move, or a second tab holding the same
-        // version would overwrite this save.
-        entityManager.lock(draft, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+        if (choosePrintOf(draft, document)) {
+            drafts.saveAndFlush(draft);
+        } else {
+            // Only the layout's row changed; the design's version must still move, or a second tab holding the same
+            // version would overwrite this save.
+            entityManager.lock(draft, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+        }
         return new DocumentView(id, draft.getVersion(), layout, checksum, at);
     }
 
@@ -335,6 +339,7 @@ public class CustomerDesignService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT, "The approved design has no layout"));
         documents.save(new DesignDocumentJpaEntity(draft.getId(), layout.getDocument(), layout.getChecksum(),
                 clock.instant()));
+        choosePrintOf(draft, CanonicalJson.parse(layout.getDocument()));
         decide(draft, actor, DesignDecisionType.DERIVED_FROM_SNAPSHOT, snapshotId.toString());
         return views.of(draft);
     }
@@ -411,9 +416,21 @@ public class CustomerDesignService {
         sourceFiles.copySourceFiles(sourceId, draft.getId());
         documents.save(new DesignDocumentJpaEntity(draft.getId(), layout, CanonicalJson.sha256Hex(layout),
                 clock.instant()));
+        choosePrintOf(draft, document);
         decide(draft, actor, DesignDecisionType.CREATED, "Cloned from design " + sourceId + ": SKU " + template.sku()
                 + ", template " + template.code());
         return views.of(draft);
+    }
+
+    /**
+     * The design's print method and layout, as the layout just written chose them ({@link
+     * DesignDocumentRules#printChoice}, the one reader of them); a layout with no {@code print} block clears them.
+     *
+     * @return whether they changed
+     */
+    private static boolean choosePrintOf(DesignDraftJpaEntity draft, Object document) {
+        DesignDocumentRules.PrintChoice choice = DesignDocumentRules.printChoice(document);
+        return choice == null ? draft.choosePrint(null, null) : draft.choosePrint(choice.methodCode(), choice.layout());
     }
 
     /** The clone's {@code projectId}, when the body names one: a design project's id, or a 400. */

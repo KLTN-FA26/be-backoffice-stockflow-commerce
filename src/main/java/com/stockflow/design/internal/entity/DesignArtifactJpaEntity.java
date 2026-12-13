@@ -47,11 +47,28 @@ public class DesignArtifactJpaEntity extends BaseEntity {
      */
     @Column(name = "template_version", updatable = false)
     private Long templateVersion;
+    /**
+     * {@code product.print_rule_fingerprint} of the effective print rule the file was rendered under; null exactly when
+     * {@code documentChecksum} is ({@code ck_design_artifact_rendered_from}). A file drawn by the server at approval
+     * carries the fingerprint of the rule frozen into the snapshot.
+     */
+    @Column(name = "print_rule_fingerprint", updatable = false, length = 64)
+    private String printRuleFingerprint;
     public String getDocumentChecksum() { return documentChecksum; }
     public Long getTemplateVersion() { return templateVersion; }
-    public void renderedFrom(String layoutChecksum, Long version) {
+    public String getPrintRuleFingerprint() { return printRuleFingerprint; }
+
+    /**
+     * What a file rendered from a layout was drawn on: the layout, the template's print version and the print rule.
+     * All three or none - a file of the staff workflow has none.
+     */
+    public void renderedFrom(String layoutChecksum, Long version, String ruleFingerprint) {
+        if ((layoutChecksum == null) != (version == null) || (layoutChecksum == null) != (ruleFingerprint == null)) {
+            throw new IllegalArgumentException("A rendered file names its layout, template version and print rule");
+        }
         documentChecksum = layoutChecksum;
-        templateVersion = layoutChecksum == null ? null : version;
+        templateVersion = version;
+        printRuleFingerprint = ruleFingerprint;
     }
 
     protected DesignArtifactJpaEntity() { }

@@ -6,6 +6,7 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.contracts.OrderReleased;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.service.OrderReleases;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
@@ -76,8 +77,9 @@ class OrderReleaseIntegrationTest {
                             ReferenceRows.designProject(jdbc, DemoData.CUSTOMER_ID));
             jdbc.update("""
                     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
-                                                        artifact_manifest)
-                    VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb)""",
+                                                        artifact_manifest%s)
+                    VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb%s)"""
+                    .formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
                     snapshot, draft, "a".repeat(64));
         });
         return snapshot;

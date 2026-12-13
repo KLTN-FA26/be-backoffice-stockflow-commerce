@@ -305,9 +305,11 @@ SELECT pg_temp.expect_fail('P16w a design decision in a word the business no lon
     FROM identity.app_user u ORDER BY u.id LIMIT 1 $q$);
 SELECT pg_temp.expect_fail('P16x an approved layout without its checksum', $q$
     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
-                                        artifact_manifest, document, assets, template)
+                                        artifact_manifest, document, assets, template,
+                                    print_method_code, print_layout, colour_count, plate_count, print_rule)
     VALUES (gen_random_uuid(), md5('qa:design:CUP')::uuid, repeat('a', 64), 'design-renders/qa.pdf', NOW(), NOW(),
-            '[]'::jsonb, '{}', '[]'::jsonb, '{}'::jsonb) $q$);
+            '[]'::jsonb, '{}', '[]'::jsonb, '{}'::jsonb, 'SCREEN', 'ONE_SIDE', 2, 2,
+        product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE')) $q$);
 -- P16y-P16ad checked a single design's quote request (design.design_quote_request), dropped by V20270205000100: a
 -- quote is asked only over a project (P16aj on). 99_design_quote_request_drop.sql checks that it is gone.
 SELECT pg_temp.expect_ok('P16ae a design project of the design''s customer', $q$

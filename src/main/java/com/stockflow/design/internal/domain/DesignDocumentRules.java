@@ -29,6 +29,9 @@ public final class DesignDocumentRules {
 
     private static final Set<String> ELEMENT_TYPES = Set.of("image", "text", "drawing");
 
+    /** The print layouts a method is offered in ({@code ck_design_draft_print_choice}). */
+    public static final Set<String> PRINT_LAYOUTS = Set.of("ONE_SIDE", "TWO_SIDES", "FULL_WRAP");
+
     private DesignDocumentRules() {
     }
 
@@ -57,6 +60,38 @@ public final class DesignDocumentRules {
                 "surfaces", surfaces);
     }
 
+    /**
+     * The print method and layout a layout's {@code print} block chose (design-3d-print plan §4.4).
+     */
+    public record PrintChoice(String methodCode, String layout) {
+    }
+
+    /**
+     * The print choice of {@code document}, or null when it has no {@code print} block. The one place a design's
+     * {@code print_method_code} / {@code print_layout} are read from its layout, on every path that writes a layout
+     * (start, revision, clone, save): {@code tg_design_draft_print_block} refuses a draft whose columns differ from
+     * its layout's block. Assumes a document {@link #problem} accepted.
+     */
+    public static PrintChoice printChoice(Object document) {
+        if (!(document instanceof Map<?, ?> root) || !(root.get("print") instanceof Map<?, ?> print)) {
+            return null;
+        }
+        return new PrintChoice((String) print.get("methodCode"), (String) print.get("layout"));
+    }
+
+    /**
+     * The colours a layout's ink list counts: every ink, but a white one only when the method counts white
+     * ({@code whiteCounts} of the effective rule). The ink list is the source of the colour count (plan §4.3).
+     */
+    public static int countedColours(Object document, boolean whiteCounts) {
+        if (!(document instanceof Map<?, ?> root) || !(root.get("print") instanceof Map<?, ?> print)
+                || !(print.get("inks") instanceof List<?> inks)) {
+            return 0;
+        }
+        return (int) inks.stream().filter(ink -> whiteCounts
+                || !(ink instanceof Map<?, ?> fields && Boolean.TRUE.equals(fields.get("white")))).count();
+    }
+
     /** Why {@code document} may not be saved for the design {@code frame} describes, or null when it may. */
     public static String problem(Object document, Frame frame) {
         if (!(document instanceof Map<?, ?> root)) {
@@ -71,6 +106,10 @@ public final class DesignDocumentRules {
         if (!(root.get("surfaces") instanceof Map<?, ?> surfaces)) {
             return "surfaces must be an object";
         }
+        String print = printProblem(root.get("print"));
+        if (print != null) {
+            return print;
+        }
         for (Map.Entry<?, ?> surface : surfaces.entrySet()) {
             String code = (String) surface.getKey();
             if (!frame.areaCodes().contains(code)) {
@@ -79,6 +118,44 @@ public final class DesignDocumentRules {
             String trouble = surfaceProblem(code, surface.getValue(), frame);
             if (trouble != null) {
                 return trouble;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The {@code print} block, when there is one: a method code, one of {@link #PRINT_LAYOUTS}, and an optional list of
+     * inks each with a distinct {@code #RRGGBB} hex. Whether the method is offered for the template is the
+     * submission's question, not the save's.
+     */
+    private static String printProblem(Object print) {
+        if (print == null) {
+            return null;
+        }
+        if (!(print instanceof Map<?, ?> block)) {
+            return "print must be an object";
+        }
+        if (!(block.get("methodCode") instanceof String code) || !code.matches("[A-Z][A-Z0-9_]{0,31}")) {
+            return "print.methodCode must name a print method";
+        }
+        if (!(block.get("layout") instanceof String layout) || !PRINT_LAYOUTS.contains(layout)) {
+            return "print.layout must be one of ONE_SIDE, TWO_SIDES, FULL_WRAP";
+        }
+        Object inks = block.get("inks");
+        if (inks == null) {
+            return null;
+        }
+        if (!(inks instanceof List<?> list)) {
+            return "print.inks must be an array";
+        }
+        Set<String> seen = new HashSet<>();
+        for (Object ink : list) {
+            if (!(ink instanceof Map<?, ?> fields) || !(fields.get("hex") instanceof String hex)
+                    || !hex.matches("#[0-9A-Fa-f]{6}")) {
+                return "Every ink in print.inks needs a #RRGGBB hex";
+            }
+            if (!seen.add(hex.toUpperCase(java.util.Locale.ROOT))) {
+                return "Ink " + hex + " is listed twice in print.inks";
             }
         }
         return null;

@@ -42,7 +42,7 @@ class DesignArtifactServiceTest {
     private final com.stockflow.common.storage.StagedUploads staged = mock(com.stockflow.common.storage.StagedUploads.class);
     private final DesignArtifactService service = new DesignArtifactService(designs, files, staged,
             TransactionOperations.withoutTransaction(), mock(DesignPreflight.class),
-            mock(com.stockflow.product.api.PrintConfigs.class), mock(DesignServiceImpl.class));
+            mock(com.stockflow.product.api.PrintConfigs.class), mock(DesignServiceImpl.class), mock(PrintRules.class));
     private final UUID id = UUID.randomUUID();
     private final UUID owner = UUID.randomUUID();
     private final byte[] bytes = "%PDF-1.7\nExample design artifact".getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -52,7 +52,7 @@ class DesignArtifactServiceTest {
     }
 
     private DesignDraft draft(DesignStatus status) {
-        return new DesignDraft(id, owner, status, UUID.randomUUID(), null);
+        return new DesignDraft(id, owner, status, UUID.randomUUID(), null, null, null);
     }
 
     private PreparedFiles prepared() {
@@ -67,7 +67,7 @@ class DesignArtifactServiceTest {
     void someoneButTheOwnerIsRefusedBeforeTheirFileIsRead() {
         UUID reviewer = UUID.randomUUID();
         when(designs.findDraft(id, false)).thenReturn(Optional.of(
-                new DesignDraft(id, owner, DesignStatus.DRAFT, UUID.randomUUID(), null)));
+                new DesignDraft(id, owner, DesignStatus.DRAFT, UUID.randomUUID(), null, null, null)));
 
         assertThatThrownBy(() -> service.upload(id, reviewer, upload()))
                 .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.NOT_FOUND));

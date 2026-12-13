@@ -461,6 +461,25 @@ SKU = {}       # customer sku -> facts
 VARIANT_CARTON = {}   # blank -> its one carton: every customer SKU drawn on it is packed in it (owner decision Q1)
 REVIEW_NOTE = "Đạt: 300 DPI, CMYK, chừa lề an toàn 3 mm"
 
+# Every submitted or approved design was printed by screen on one side, two colours (design-3d-print, V20270411000300:
+# a design on a template is submitted with a print method and the colours counted). Its snapshot freezes the effective
+# rule of the template as it is when the seed loads, or - for a template no rule covers (a box or a bowl: no product
+# type yet) - the screen method's own values, as a rule frozen before the template lost it would read.
+PRINT_METHOD, PRINT_LAYOUT, PRINT_COLOURS = "SCREEN", "ONE_SIDE", 2
+SCREEN_RULE = {
+    "methodCode": "SCREEN", "printLayout": "ONE_SIDE", "inkMode": "SPOT", "maxColours": 3, "whiteInk": True,
+    "whiteCounts": True, "whiteUnderbase": True, "toneMode": "SOLID", "minLineMm": 0.35, "minTextPt": 8.00,
+    "minReverseLineMm": 0.50, "minReverseTextPt": 10.00, "specialInks": True, "overLimitPolicy": "BLOCK",
+    "taperedCupArtwork": "FLAT_DEVELOPED", "frameWidthMm": None, "frameHeightMm": None, "seamMode": None,
+    "seamGapMm": None, "safeTopMm": 0, "safeBottomMm": 0, "safeSideMm": 0, "bleedMm": 0, "methodName": "In lụa",
+    "customerNote": None, "productTypeCode": None, "productTypeName": None, "sources": {}}
+
+
+def frozen_print_rule(template):
+    """The print rule a snapshot of a design on `template` freezes (see SCREEN_RULE)."""
+    return Raw(f"COALESCE(product.effective_print_rule({q(template)}::uuid, {q(PRINT_METHOD)}, {q(PRINT_LAYOUT)}), "
+               f"{q(SCREEN_RULE)})")
+
 
 DEFAULT_PROJECT = {}   # customer -> their default design project
 
@@ -502,7 +521,10 @@ def design(key, cust, blank, name, status, when, project=None):
         current_artifacts={a["role"]: a["id"] for a in arts}, variant_id=v["id"], sku=blank, template_id=v["template"],
         template_code="STD", review_requested_at=when + timedelta(days=1) if arts else None,
         reviewed_at=reviewed if approved else None,
-        archived_at=at(date(2026, 10, 25), 10) if status == "ARCHIVED" else None, project_id=project)
+        archived_at=at(date(2026, 10, 25), 10) if status == "ARCHIVED" else None, project_id=project,
+        print_method_code=PRINT_METHOD if arts else None, print_layout=PRINT_LAYOUT if arts else None,
+        counted_colours=PRINT_COLOURS if status in ("APPROVED", "PENDING_REVIEW") else None,
+        review_flags=[] if status in ("APPROVED", "PENDING_REVIEW") else None)
     for a in arts:
         ins("design.design_artifact", when + timedelta(hours=2), id=a["id"], draft_id=did, storage_key=a["key"],
             original_name=a["name"], content_type=a["ctype"], size_bytes=a["size"], stored_at=when + timedelta(hours=2),
@@ -529,7 +551,9 @@ def design(key, cust, blank, name, status, when, project=None):
         review_notes=REVIEW_NOTE,
         artifact_manifest=[{"artifactId": a["id"], "role": a["role"], "storageKey": a["key"],
                             "originalName": a["name"], "contentType": a["ctype"], "sizeBytes": a["size"],
-                            "checksum": a["checksum"]} for a in sorted(arts, key=lambda x: x["role"])])
+                            "checksum": a["checksum"]} for a in sorted(arts, key=lambda x: x["role"])],
+        print_method_code=PRINT_METHOD, print_layout=PRINT_LAYOUT, colour_count=PRINT_COLOURS,
+        plate_count=PRINT_COLOURS, print_rule=frozen_print_rule(v["template"]))
     return dict(draft=did, snapshot=sid, checksum=checksum, at=reviewed)
 
 

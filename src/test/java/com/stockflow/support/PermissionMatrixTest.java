@@ -704,6 +704,13 @@ class PermissionMatrixTest {
             Map.entry("sales-quote-shipping-estimates:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.SYSTEM_ADMIN)),
             Map.entry("sales-quote-shipping-estimates:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            // V20270411000400 (design-3d-print plan §11): Sales see and decide the designs of their customers before
+            // the coordinator; the Sales Manager also those of customers with no salesperson. Endpoints: task 2.14.
+            Map.entry("design-sales-reviews:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("design-sales-reviews:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("design-sales-reviews:APPROVE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.SYSTEM_ADMIN)));
 
     /** A valid body for the customer-reachable write handlers, so validation (400) cannot hide a missing owner check. */
@@ -865,8 +872,9 @@ class PermissionMatrixTest {
                     VALUES (?, ?, ?, ?, 'SENT', NOW() + INTERVAL '7 days', NOW(), ?, 0, NOW(), true)""",
                     victimQuote, "QT-20991231-%06d".formatted(n), UUID.randomUUID(), victimCustomer, victimUser);
             jdbc.update("""
-                    INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
-                    VALUES (?, ?, ?, 'https://example.com/victim.pdf', NOW(), NOW(), '[]'::jsonb)""",
+                    INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest%s)
+                    VALUES (?, ?, ?, 'https://example.com/victim.pdf', NOW(), NOW(), '[]'::jsonb%s)"""
+                    .formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
                     snapshot, victimDesign, "c".repeat(64));
             // A quote without a line is not a quote (Quote.Offer refuses to restore it, 400 before any owner check):
             // one line of the victim's design with one price tier, so only the owner check can refuse it.

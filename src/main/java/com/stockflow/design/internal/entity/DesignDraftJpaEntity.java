@@ -75,6 +75,26 @@ public class DesignDraftJpaEntity extends BaseEntity {
     @Column(name = "project_id", nullable = false)
     private UUID projectId;
 
+    /**
+     * The print method and layout the customer chose, copied from the layout document's {@code print} block on every
+     * write of the layout ({@code tg_design_draft_print_block} keeps the two equal); null while not chosen, and always
+     * on a design without a template ({@code ck_design_draft_print_choice}).
+     */
+    @Column(name = "print_method_code", length = 32)
+    private String printMethodCode;
+    @Column(name = "print_layout", length = 16)
+    private String printLayout;
+    /**
+     * What the machine counted when the design was submitted, and its "needs checking" flags as a JSON array; set
+     * while it waits for review and once approved, cleared when it is returned ({@code ck_design_draft_print_count},
+     * {@code ck_design_draft_print_submitted}).
+     */
+    @Column(name = "counted_colours")
+    private Short countedColours;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "review_flags", columnDefinition = "jsonb")
+    private String reviewFlags;
+
     protected DesignDraftJpaEntity() {
     }
 
@@ -116,18 +136,51 @@ public class DesignDraftJpaEntity extends BaseEntity {
         }
     }
 
-    /** Passed preflight (kltn-docs 12 §4.3 step 12): it waits for the coordinator, and nothing changes it (BR-07). */
-    public void submitForReview(Instant at) {
-        status = DesignStatus.PENDING_REVIEW;
-        reviewRequestedAt = at;
+    /**
+     * The print method and layout of the layout just written ({@code null} for a layout with no {@code print} block).
+     *
+     * @return whether they changed
+     */
+    public boolean choosePrint(String methodCode, String layout) {
+        if ((methodCode == null) != (layout == null) || (methodCode != null && templateId == null)) {
+            throw new IllegalArgumentException("A print method goes with a layout, on a design drawn on a template");
+        }
+        boolean changed = !java.util.Objects.equals(printMethodCode, methodCode)
+                || !java.util.Objects.equals(printLayout, layout);
+        printMethodCode = methodCode;
+        printLayout = layout;
+        return changed;
     }
 
-    /** Returned by the Production Coordinator with a reason (BR-06): a draft again, for the customer to change. */
+    /**
+     * Passed preflight (kltn-docs 12 §4.3 step 12): it waits for the coordinator, and nothing changes it (BR-07). It
+     * carries what was counted at submission: the colours and the flags (a JSON array, empty when nothing needs
+     * checking). A design on a template is submitted only with a print choice.
+     */
+    public void submitForReview(Instant at, int counted, String flags) {
+        if (templateId != null && printMethodCode == null) {
+            throw new IllegalStateException("A design drawn on a template is submitted with a print method");
+        }
+        if (counted < 0 || flags == null) {
+            throw new IllegalArgumentException("A submission records the colours counted and its flags");
+        }
+        status = DesignStatus.PENDING_REVIEW;
+        reviewRequestedAt = at;
+        countedColours = (short) counted;
+        reviewFlags = flags;
+    }
+
+    /**
+     * Returned by the Production Coordinator with a reason (BR-06): a draft again, for the customer to change. What was
+     * counted at the submission goes with it: the next submission counts again.
+     */
     public void returnToDraft(UUID reviewer, String reason, Instant at) {
         status = DesignStatus.DRAFT;
         reviewedBy = reviewer;
         reviewNotes = reason;
         reviewedAt = at;
+        countedColours = null;
+        reviewFlags = null;
     }
 
     /** Approved (BR-09): files, snapshot and the customer's SKU were issued in the same step; final (BR-08). */
@@ -163,4 +216,8 @@ public class DesignDraftJpaEntity extends BaseEntity {
     public Instant getReviewedAt() { return reviewedAt; }
     public Instant getArchivedAt() { return archivedAt; }
     public UUID getProjectId() { return projectId; }
+    public String getPrintMethodCode() { return printMethodCode; }
+    public String getPrintLayout() { return printLayout; }
+    public Integer getCountedColours() { return countedColours == null ? null : countedColours.intValue(); }
+    public String getReviewFlags() { return reviewFlags; }
 }

@@ -21,6 +21,7 @@ import com.stockflow.contracts.DesignReviewed;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.internal.domain.DesignDecisionType;
 import com.stockflow.design.internal.domain.DesignSnapshotAsset;
+import com.stockflow.design.internal.domain.DesignSnapshotPrint;
 import com.stockflow.design.internal.domain.DesignSnapshotSourceFile;
 import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.domain.DesignWorkflow;
@@ -117,6 +118,7 @@ public class DesignReviewService {
     private final EntityManager entityManager;
     private final TransactionOperations tx;
     private final Clock clock;
+    private final PrintRules printRules;
 
     @SuppressWarnings("java:S107")
     public DesignReviewService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
@@ -128,7 +130,8 @@ public class DesignReviewService {
                                ApplicationEventPublisher events, DraftViews views,
                                DesignProjectQuoteRequestService projectQuoteRequests, DesignReviewRounds reviewRounds,
                                DesignSourceFileService sourceFiles, EntityManager entityManager,
-                               TransactionOperations tx, Clock clock) {
+                               TransactionOperations tx, Clock clock, PrintRules printRules) {
+        this.printRules = printRules;
         this.drafts = drafts;
         this.documents = documents;
         this.assets = assets;
@@ -257,6 +260,8 @@ public class DesignReviewService {
         }
         PrintConfig template = printConfigs.byId(draft.getTemplateId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND));
+        // Checked before the slow stamping, and again under the lock.
+        printRuleToApprove(draft);
         for (DesignArtifactRole role : SUBMITTED) {
             DesignArtifactJpaEntity file = submitted.get(role) == null ? null
                     : artifacts.findById(submitted.get(role)).orElse(null);
@@ -297,15 +302,18 @@ public class DesignReviewService {
                 != approval.template().printVersion()) {
             throw new BusinessException(ErrorCode.CONFLICT, "The template changed while the design was being approved");
         }
+        PrintRules.Rule rule = printRuleToApprove(draft);
+        String ruleFingerprint = rule.fingerprint();
         DesignArtifactJpaEntity stampedFile = newArtifact(id, DesignArtifactRole.PRINT_READY, print,
-                approval.layoutChecksum(), approval.template().printVersion());
+                approval.layoutChecksum(), approval.template().printVersion(), ruleFingerprint);
         // The code of the SKU issued below, still free, its product locked from here until this commits.
         String customerSku = customerSkus.claimSku(draft.getSku(), approval.customerSku());
         byte[] sheet = instructions.render(new ProductionInstructionSheet.Facts(customerSku, approval.productName(),
                 draft.getSku(), approval.template(), approval.carton(), approval.layoutChecksum(),
                 stampedFile.getChecksum(), actor, now, printPages));
         DesignArtifactJpaEntity sheetFile = drawnArtifact(id, DesignArtifactRole.PRODUCTION_INSTRUCTION, sheet,
-                "production-instruction.pdf", approval.layoutChecksum(), approval.template().printVersion());
+                "production-instruction.pdf", approval.layoutChecksum(), approval.template().printVersion(),
+                ruleFingerprint);
         draft.attachArtifact(DesignArtifactRole.PRINT_READY, stampedFile.getId());
         draft.attachArtifact(DesignArtifactRole.PRODUCTION_INSTRUCTION, sheetFile.getId());
 
@@ -320,7 +328,8 @@ public class DesignReviewService {
         UUID snapshotId = Identifiers.newId();
         DesignSnapshotJpaEntity snapshot = snapshots.saveAndFlush(DesignSnapshotJpaEntity.approved(snapshotId, draft,
                 bundle, layout.getDocument(), layout.getChecksum(), placed, originals,
-                TemplateShapes.json(approval.template()), actor, now));
+                TemplateShapes.json(approval.template()), DesignSnapshotPrint.asCounted(draft.getPrintMethodCode(),
+                        draft.getPrintLayout(), draft.getCountedColours(), rule.json()), actor, now));
 
         CustomerSku issued = customerSkus.issue(new IssueCustomerSkuCommand(snapshotId, draft.getCustomerId(),
                 customerSku, draft.getSku(), draft.getName()));
@@ -348,22 +357,41 @@ public class DesignReviewService {
         return views.of(draft);
     }
 
+    /**
+     * The effective print rule the design is approved under and frozen into its snapshot: the rule of its print method
+     * and layout as it is now. A method no longer offered for the template, or a count over its limit, is refused -
+     * the customer chooses again; approving over the limit with a reason comes with task 2.4.
+     */
+    private PrintRules.Rule printRuleToApprove(DesignDraftJpaEntity draft) {
+        PrintRules.Rule rule = printRules.effective(draft.getTemplateId(), draft.getPrintMethodCode(),
+                draft.getPrintLayout()).orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT,
+                        "The print method chosen is not offered for this template any more")
+                        .localized("refusal.design.printMethodUnavailable"));
+        Integer counted = draft.getCountedColours();
+        if (counted == null || counted > rule.maxColours()) {
+            throw new BusinessException(ErrorCode.CONFLICT, "The design has more colours than its print method allows")
+                    .localized("refusal.design.colourCountExceeded", rule.maxColours());
+        }
+        return rule;
+    }
+
     private DesignArtifactJpaEntity newArtifact(UUID designId, DesignArtifactRole role, PreparedFiles prepared,
-                                                String layoutChecksum, long templateVersion) {
+                                                String layoutChecksum, long templateVersion, String ruleFingerprint) {
         PreparedFiles.PreparedFile file = prepared.single();
         var row = new DesignArtifactJpaEntity(Identifiers.newId(), designId, role, file.file(), file.sha256());
-        row.renderedFrom(layoutChecksum, templateVersion);
+        row.renderedFrom(layoutChecksum, templateVersion, ruleFingerprint);
         return artifacts.saveAndFlush(row);
     }
 
     /** A PDF drawn in the approval's transaction, stored so that a rollback deletes it again. */
     private DesignArtifactJpaEntity drawnArtifact(UUID designId, DesignArtifactRole role, byte[] pdf, String name,
-                                                  String layoutChecksum, long templateVersion) {
+                                                  String layoutChecksum, long templateVersion,
+                                                  String ruleFingerprint) {
         String checksum = Checksums.sha256Hex(pdf);
         StoredFile file = files.store(FileCategory.DESIGN_RENDER, new FileUpload(name, "application/pdf", pdf.length,
                 new ByteArrayInputStream(pdf), checksum));
         var row = new DesignArtifactJpaEntity(Identifiers.newId(), designId, role, file, checksum);
-        row.renderedFrom(layoutChecksum, templateVersion);
+        row.renderedFrom(layoutChecksum, templateVersion, ruleFingerprint);
         return artifacts.saveAndFlush(row);
     }
 
