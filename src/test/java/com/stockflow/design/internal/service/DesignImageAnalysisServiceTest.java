@@ -55,6 +55,24 @@ class DesignImageAnalysisServiceTest {
     }
 
     @Test
+    void anImageIsDownloadedAndMeasuredOnceButItsRowIsReadEveryTime() {
+        stored("design-assets/logo");
+        byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect fill=\"#f00\"/></svg>"
+                .getBytes(StandardCharsets.UTF_8);
+        when(storage.download("design-assets/logo")).thenReturn(new ByteArrayInputStream(svg));
+
+        ImageAnalysis first = service.analyse(DRAFT, ASSET);
+        ImageAnalysis second = service.analyse(DRAFT, ASSET);
+
+        assertThat(second).isSameAs(first);
+        verify(storage, org.mockito.Mockito.times(1)).download("design-assets/logo");
+        verify(assets, org.mockito.Mockito.times(2)).findByDraftIdAndId(DRAFT, ASSET);
+        // Asked through another design, the row is not found: the cache never answers before the access check.
+        when(assets.findByDraftIdAndId(UUID.randomUUID(), ASSET)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.analyse(UUID.randomUUID(), ASSET)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
     void anImageNotOfTheDesignIsNotFound() {
         when(assets.findByDraftIdAndId(DRAFT, ASSET)).thenReturn(Optional.empty());
 
