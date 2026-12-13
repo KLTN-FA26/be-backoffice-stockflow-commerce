@@ -1,6 +1,7 @@
 package com.stockflow.design;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.stockflow.support.RawSql;
 import java.sql.Connection;
@@ -13,9 +14,11 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 /**
  * V20270411000500 over rows written before it (task 2.14, 3.6): a round row the coordinator decided, or of a design
- * waiting for the coordinator, comes out forwarded by Sales - by the customer's salesperson, else by whoever submitted
- * it - a row of a design still waiting for Sales stays unhandled, and every round gets the first wording of the
- * image-rights commitment. That a new row cannot break the rules is {@code tools/db/qa/99_design_print_choice.sql}'s.
+ * waiting for the coordinator, comes out forwarded by Sales - by the customer's salesperson, else by an active Sales
+ * Manager, never by the customer who submitted it - a row of a design still waiting for Sales stays unhandled, and
+ * every round gets the first wording of the image-rights commitment. A row with no Sales account to name, or a design
+ * waiting for the coordinator without an open row, stops the migration (QD-1). That a new row cannot break the rules
+ * is {@code tools/db/qa/99_design_print_choice.sql}'s.
  */
 class DesignSalesReviewMigrationUpgradeTest {
 
@@ -31,10 +34,12 @@ class DesignSalesReviewMigrationUpgradeTest {
             UUID unowned;
             UUID waitingForSales;
             UUID sale;
+            UUID manager;
             UUID submitter;
             try (Connection db = connect(postgres)) {
                 RawSql.update(db, "SET session_replication_role = replica");
                 sale = user(db);
+                manager = salesManager(db);
                 submitter = user(db);
                 UUID ownedCustomer = customer(db, sale);
                 UUID unownedCustomer = customer(db, null);
@@ -63,11 +68,8 @@ class DesignSalesReviewMigrationUpgradeTest {
                         + "?::uuid AND sales_outcome = 'FORWARDED' AND sales_decided_by = ?::uuid", owned, sale))
                         .as("forwarded by the customer's salesperson").isEqualTo(1);
                 assertThat(RawSql.number(db, "SELECT count(*) FROM design.design_review_round_design WHERE draft_id = "
-                        + "?::uuid AND sales_outcome = 'FORWARDED' AND sales_decided_by = COALESCE((SELECT u.id FROM "
-                        + "identity.app_user u JOIN identity.user_role ur ON ur.user_id = u.id JOIN identity.app_role ar "
-                        + "ON ar.id = ur.role_id WHERE ar.code = 'SALES_MANAGER' AND u.status = 'ACTIVE' ORDER BY "
-                        + "u.username LIMIT 1), ?::uuid)", unowned, submitter))
-                        .as("no salesperson: by a Sales Manager, else by whoever submitted it").isEqualTo(1);
+                        + "?::uuid AND sales_outcome = 'FORWARDED' AND sales_decided_by = ?::uuid", unowned, manager))
+                        .as("no salesperson: by the active Sales Manager").isEqualTo(1);
                 assertThat(RawSql.number(db, "SELECT count(*) FROM design.design_review_round_design WHERE draft_id = "
                         + "?::uuid AND sales_outcome IS NULL", waitingForSales))
                         .as("still waiting for Sales").isEqualTo(1);
@@ -77,6 +79,53 @@ class DesignSalesReviewMigrationUpgradeTest {
                         + "SET outcome = 'APPROVED', decided_at = NOW() WHERE draft_id = ?::uuid", waitingForSales);
             }
         }
+    }
+
+    @Test
+    void aRowWithNoSalesAccountToNameStopsTheMigrationRatherThanNamingTheCustomer() throws Exception {
+        try (var postgres = new PostgreSQLContainer<>("postgres:16-alpine")) {
+            postgres.start();
+            flyway(postgres, BEFORE).migrate();
+            try (Connection db = connect(postgres)) {
+                RawSql.update(db, "SET session_replication_role = replica");
+                UUID submitter = user(db);
+                UUID customer = customer(db, null);
+                UUID project = project(db, customer, submitter);
+                UUID approved = design(db, customer, submitter, project, "APPROVED");
+                RawSql.update(db, "INSERT INTO design.design_review_round_design (round_id, draft_id, outcome, "
+                        + "decided_at) VALUES (?, ?, 'APPROVED', NOW())", round(db, project, submitter), approved);
+                RawSql.update(db, "SET session_replication_role = origin");
+            }
+            assertThatThrownBy(() -> flyway(postgres, SALES_REQUIRED).migrate())
+                    .hasMessageContaining("no salesperson nor active Sales Manager")
+                    .hasMessageContaining("rebuild the database (QD-1)");
+        }
+    }
+
+    @Test
+    void aDesignWaitingForTheCoordinatorWithoutAnOpenRowStopsTheMigration() throws Exception {
+        try (var postgres = new PostgreSQLContainer<>("postgres:16-alpine")) {
+            postgres.start();
+            flyway(postgres, BEFORE).migrate();
+            try (Connection db = connect(postgres)) {
+                RawSql.update(db, "SET session_replication_role = replica");
+                UUID submitter = user(db);
+                UUID customer = customer(db, user(db));
+                design(db, customer, submitter, project(db, customer, submitter), "PENDING_REVIEW");
+                RawSql.update(db, "SET session_replication_role = origin");
+            }
+            assertThatThrownBy(() -> flyway(postgres, SALES_REQUIRED).migrate())
+                    .hasMessageContaining("without an open review round row")
+                    .hasMessageContaining("rebuild the database (QD-1)");
+        }
+    }
+
+    /** An active user holding the Sales Manager role (the baseline seeds the role, not a holder). */
+    private static UUID salesManager(Connection db) throws SQLException {
+        UUID id = user(db);
+        RawSql.update(db, "INSERT INTO identity.user_role (id, user_id, role_id, created_at) SELECT gen_random_uuid(), "
+                + "?, r.id, NOW() FROM identity.app_role r WHERE r.code = 'SALES_MANAGER'", id);
+        return id;
     }
 
     private static UUID user(Connection db) throws SQLException {

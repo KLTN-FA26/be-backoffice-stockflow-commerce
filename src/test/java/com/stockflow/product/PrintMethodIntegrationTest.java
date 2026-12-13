@@ -196,6 +196,37 @@ class PrintMethodIntegrationTest {
     }
 
     @Test
+    @DisplayName("A save whose numbers differ only in scale writes no history row (and no 500); a real change writes one")
+    void scaleOnlyIsNoChange() throws Exception {
+        JsonNode created = api.data("SALES_MANAGER", api.body(post("/api/v1/print-methods"), newMethod()), 201);
+        UUID id = UUID.fromString(created.path("id").asText());
+        long version = created.path("version").asLong();
+        int rows = history(id).size();
+
+        // 0.30 for 0.3 and 3.00 for 3: as jsonb the same, so ck_print_rule_changes_shape would refuse an UPDATE row.
+        Map<String, Object> same = new LinkedHashMap<>();
+        same.put("version", version);
+        same.put("minLineMm", new java.math.BigDecimal("0.30"));
+        same.put("cells", List.of(Map.of("printProductTypeId", ownType.toString(), "printLayout", "ONE_SIDE",
+                "safeTopMm", new java.math.BigDecimal("0.00"), "safeBottomMm", 0, "safeSideMm", 0,
+                "bleedMm", new java.math.BigDecimal("3.00"))));
+        JsonNode unchanged = api.data("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id), same), 200);
+        assertThat(unchanged.path("version").asLong()).isEqualTo(version);
+        assertThat(history(id)).hasSize(rows);
+
+        Map<String, Object> real = new LinkedHashMap<>(same);
+        real.put("minLineMm", new java.math.BigDecimal("0.35"));
+        real.put("cells", List.of(Map.of("printProductTypeId", ownType.toString(), "printLayout", "ONE_SIDE",
+                "safeTopMm", 0, "safeBottomMm", 0, "safeSideMm", 0, "bleedMm", new java.math.BigDecimal("2.5"))));
+        api.data("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id), real), 200);
+        JsonNode after = history(id);
+        assertThat(after).hasSize(rows + 2);
+        assertThat(after.get(0).path("action").asText()).isEqualTo("UPDATE");
+        assertThat(after.get(1).path("action").asText()).isEqualTo("UPDATE");
+        assertThat(after).extracting(r -> r.path("tier").asText()).contains("METHOD", "MATRIX_CELL");
+    }
+
+    @Test
     @DisplayName("Refusals carry their code and field: a code taken, an unknown enum, a cell's impossible geometry")
     void refusals() throws Exception {
         Map<String, Object> duplicate = newMethod();

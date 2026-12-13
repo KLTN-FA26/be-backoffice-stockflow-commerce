@@ -136,6 +136,8 @@ SELECT pg_temp.expect_fail('D9 a version 1 document (no print block) while the d
     UPDATE design.design_document
        SET document = '{"schemaVersion": 1}', checksum = encode(sha256(convert_to('{"schemaVersion": 1}', 'UTF8')), 'hex')
      WHERE draft_id = md5('qa:print-choice:d0')::uuid $q$);
+SELECT pg_temp.expect_fail('D8d a document inserted naming a method its draft has not chosen (refused at commit)',
+    pg_temp.document('d0b', '{"schemaVersion": 2, "print": {"methodCode": "SCREEN", "layout": "ONE_SIDE"}}'));
 SELECT pg_temp.expect_ok('D9b a version 1 document on a draft without a choice',
     pg_temp.document('d0b', '{"schemaVersion": 1}'));
 
@@ -182,19 +184,71 @@ SELECT pg_temp.expect_fail('SR3 Sales return a design while its row stays open',
     UPDATE design.design_review_round_design
        SET sales_outcome = 'RETURNED', sales_decided_at = NOW(), sales_decided_by = (SELECT user_id FROM qa_who)
      WHERE draft_id = md5('qa:print-choice:sr8b')::uuid $q$);
-SELECT pg_temp.expect_ok('SR3b Sales return a design: its row closes RETURNED at the same moment', $q$
+SELECT pg_temp.expect_fail('SR3b a forwarded design''s Sales outcome changed to RETURNED (tg_..._sales_frozen)', $q$
     UPDATE design.design_review_round_design
        SET sales_outcome = 'RETURNED', sales_decided_at = '2027-04-11 10:00+07', sales_decided_by = (SELECT user_id FROM qa_who),
            outcome = 'RETURNED', decided_at = '2027-04-11 10:00+07'
      WHERE draft_id = md5('qa:print-choice:sr8b')::uuid;
     UPDATE design.design_draft SET status = 'DRAFT', counted_colours = NULL, review_flags = NULL
      WHERE id = md5('qa:print-choice:sr8b')::uuid $q$);
-SELECT pg_temp.expect_fail('SR9 a Sales outcome without who decided', $q$
-    UPDATE design.design_review_round_design SET sales_decided_by = NULL
+SELECT pg_temp.expect_fail('SR3c ... nor its time (tg_..._sales_frozen)', $q$
+    UPDATE design.design_review_round_design SET sales_decided_at = sales_decided_at + interval '1 minute'
      WHERE draft_id = md5('qa:print-choice:sr8b')::uuid $q$);
-SELECT pg_temp.expect_fail('SR10 a Sales outcome that is not FORWARDED or RETURNED', $q$
-    UPDATE design.design_review_round_design SET sales_outcome = 'APPROVED'
+SELECT pg_temp.expect_fail('SR3d ... nor who decided (tg_..._sales_frozen)', $q$
+    UPDATE design.design_review_round_design
+       SET sales_decided_by = (SELECT id FROM identity.app_user WHERE id <> (SELECT user_id FROM qa_who) ORDER BY id LIMIT 1)
      WHERE draft_id = md5('qa:print-choice:sr8b')::uuid $q$);
+SELECT pg_temp.expect_ok('SR3e the coordinator still decides a forwarded row: the Sales columns unchanged', $q$
+    UPDATE design.design_review_round_design SET outcome = 'RETURNED', decided_at = NOW()
+     WHERE draft_id = md5('qa:print-choice:sr8b')::uuid;
+    UPDATE design.design_draft SET status = 'DRAFT', counted_colours = NULL, review_flags = NULL
+     WHERE id = md5('qa:print-choice:sr8b')::uuid $q$);
+SELECT pg_temp.expect_ok('SR3f Sales return a design waiting for them: its row closes RETURNED at the same moment', $q$
+    INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at, current_artifacts,
+                                     project_id, variant_id, sku, template_id, template_code, review_requested_at,
+                                     print_method_code, print_layout, counted_colours, review_flags)
+    SELECT md5('qa:print-choice:sr3f')::uuid, customer_id, product_id, user_id, 'SALES_REVIEW', NOW(), '{}'::jsonb,
+           md5('qa:print-choice:project')::uuid, variant_id, sku, template_id, template_code, NOW(), 'SCREEN',
+           'ONE_SIDE', 2, '[]'::jsonb FROM qa_who;
+    INSERT INTO design.design_review_round_design (round_id, draft_id)
+    VALUES (md5('qa:print-choice:round')::uuid, md5('qa:print-choice:sr3f')::uuid);
+    SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
+    UPDATE design.design_review_round_design
+       SET sales_outcome = 'RETURNED', sales_decided_at = '2027-04-11 10:00+07', sales_decided_by = (SELECT user_id FROM qa_who),
+           outcome = 'RETURNED', decided_at = '2027-04-11 10:00+07'
+     WHERE draft_id = md5('qa:print-choice:sr3f')::uuid;
+    UPDATE design.design_draft SET status = 'DRAFT', counted_colours = NULL, review_flags = NULL
+     WHERE id = md5('qa:print-choice:sr3f')::uuid $q$);
+-- SR9 and SR10 insert a row of their own, so only the CHECK under test can refuse it (d0b is a draft: no step rule).
+SELECT pg_temp.expect_fail('SR9 a Sales outcome without who decided (ck_..._sales)', $q$
+    INSERT INTO design.design_review_round_design (round_id, draft_id, sales_outcome, sales_decided_at)
+    VALUES (md5('qa:print-choice:round')::uuid, md5('qa:print-choice:d0b')::uuid, 'FORWARDED', NOW()) $q$);
+SELECT pg_temp.expect_fail('SR10 a Sales outcome that is not FORWARDED or RETURNED (ck_..._sales)', $q$
+    INSERT INTO design.design_review_round_design (round_id, draft_id, sales_outcome, sales_decided_at,
+                                                   sales_decided_by)
+    SELECT md5('qa:print-choice:round')::uuid, md5('qa:print-choice:d0b')::uuid, 'APPROVED', NOW(), user_id
+      FROM qa_who $q$);
+SELECT pg_temp.expect_ok('SR10b the same row, FORWARDED, is accepted (the two above failed on their CHECK alone)', $q$
+    INSERT INTO design.design_review_round_design (round_id, draft_id, sales_outcome, sales_decided_at,
+                                                   sales_decided_by)
+    SELECT md5('qa:print-choice:round')::uuid, md5('qa:print-choice:d0b')::uuid, 'FORWARDED', NOW(), user_id
+      FROM qa_who;
+    DELETE FROM design.design_review_round_design
+     WHERE round_id = md5('qa:print-choice:round')::uuid AND draft_id = md5('qa:print-choice:d0b')::uuid $q$);
+SELECT pg_temp.expect_fail('SR11 the open row of a design waiting for Sales moved to another design (refused at commit)', $q$
+    INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at, current_artifacts,
+                                     project_id, variant_id, sku, template_id, template_code, review_requested_at,
+                                     print_method_code, print_layout, counted_colours, review_flags)
+    SELECT md5('qa:print-choice:sr11')::uuid, customer_id, product_id, user_id, 'SALES_REVIEW', NOW(), '{}'::jsonb,
+           md5('qa:print-choice:project')::uuid, variant_id, sku, template_id, template_code, NOW(), 'SCREEN',
+           'ONE_SIDE', 2, '[]'::jsonb FROM qa_who;
+    INSERT INTO design.design_review_round_design (round_id, draft_id)
+    VALUES (md5('qa:print-choice:round')::uuid, md5('qa:print-choice:sr11')::uuid);
+    SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
+    UPDATE design.design_review_round_design SET draft_id = md5('qa:print-choice:d0b')::uuid
+     WHERE draft_id = md5('qa:print-choice:sr11')::uuid $q$);
 -- pj1 still waits for Sales, its row not handled.
 SELECT pg_temp.expect_fail('SR2 the coordinator decides a row Sales did not handle', $q$
     UPDATE design.design_review_round_design SET outcome = 'APPROVED', decided_at = NOW()
@@ -358,8 +412,11 @@ SELECT pg_temp.expect_fail('S2 a frozen rule of another method than the column',
     pg_temp.snapshot('SCREEN', 'ONE_SIDE', 2, 2, NULL, $r$rule || '{"methodCode": "OFFSET"}'$r$));
 SELECT pg_temp.expect_fail('S2b a frozen rule of another layout than the column',
     pg_temp.snapshot('SCREEN', 'TWO_SIDES', 2, 2, NULL, 'rule'));
-SELECT pg_temp.expect_fail('S3 13 colours',
-    pg_temp.snapshot('SCREEN', 'ONE_SIDE', 13, 13, NULL, 'rule'));
+-- Under a REVIEW rule with a reason, so the colour bound alone refuses it.
+SELECT pg_temp.expect_fail('S3 13 colours (ck_design_snapshot_colours)',
+    pg_temp.snapshot('SCREEN', 'ONE_SIDE', 13, 13, 'Khách chấp nhận', $r$rule || '{"overLimitPolicy": "REVIEW"}'$r$));
+SELECT pg_temp.expect_ok('S3b 12 colours under the same rule and reason',
+    pg_temp.snapshot('SCREEN', 'ONE_SIDE', 12, 12, 'Khách chấp nhận', $r$rule || '{"overLimitPolicy": "REVIEW"}'$r$));
 SELECT pg_temp.expect_fail('S4 fewer plates than colours',
     pg_temp.snapshot('SCREEN', 'ONE_SIDE', 2, 1, NULL, 'rule'));
 SELECT pg_temp.expect_fail('S4b no plate at all',
@@ -381,6 +438,16 @@ SELECT pg_temp.expect_fail('S9 a frozen rule missing bleedMm',
     pg_temp.snapshot('SCREEN', 'ONE_SIDE', 2, 2, NULL, $r$rule - 'bleedMm'$r$));
 SELECT pg_temp.expect_fail('S9b a frozen rule that is an array',
     pg_temp.snapshot('SCREEN', 'ONE_SIDE', 2, 2, NULL, $r$'[]'::jsonb$r$));
+SELECT pg_temp.expect_fail('S11 a frozen limit that is JSON null (ck_design_snapshot_print_rule)',
+    pg_temp.snapshot('SCREEN', 'ONE_SIDE', 4, 4, NULL, $r$rule || '{"maxColours": null}'$r$));
+SELECT pg_temp.expect_fail('S11b a frozen limit that is a string (ck_design_snapshot_print_rule)',
+    pg_temp.snapshot('SCREEN', 'ONE_SIDE', 2, 2, NULL, $r$rule || '{"maxColours": "3"}'$r$));
+SELECT pg_temp.expect_fail('S11c a frozen policy that is JSON null, with a reason (ck_design_snapshot_print_rule)',
+    pg_temp.snapshot('SCREEN', 'ONE_SIDE', 4, 4, 'Khách chấp nhận', $r$rule || '{"overLimitPolicy": null}'$r$));
+SELECT pg_temp.expect_fail('S11d a frozen method that is JSON null (ck_design_snapshot_print_rule)',
+    pg_temp.snapshot('SCREEN', 'ONE_SIDE', 2, 2, NULL, $r$rule || '{"methodCode": null}'$r$));
+SELECT pg_temp.expect_fail('S12 a method that does not exist, column and rule alike (fk_design_snapshot_print_method)',
+    pg_temp.snapshot('GRAVURE', 'ONE_SIDE', 2, 2, NULL, $r$rule || '{"methodCode": "GRAVURE"}'$r$));
 SELECT pg_temp.expect_fail('S10 a snapshot is still never changed', $q$
     UPDATE design.design_snapshot SET colour_count = 3
      WHERE id = (SELECT id FROM design.design_snapshot ORDER BY id LIMIT 1) $q$);

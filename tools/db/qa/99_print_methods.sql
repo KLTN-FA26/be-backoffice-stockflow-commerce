@@ -151,6 +151,14 @@ SELECT pg_temp.expect_fail('MR8 a cell that says BAG for a cup type (fk_print_me
     pg_temp.cell_insert('OFFSET', 'CUP_PP', 'TWO_SIDES', NULL, NULL, NULL, 0, 'BAG'));
 SELECT pg_temp.expect_fail('MR9 a layout the studio does not draw (ck_print_method_rules_layout)',
     pg_temp.cell_insert('OFFSET', 'BAG_KRAFT_BROWN', 'THREE_SIDES', NULL, NULL, NULL));
+SELECT pg_temp.expect_fail('MR10 a frame wider than 2000 mm (ck_print_method_rules_max_size)',
+    pg_temp.cell_insert('OFFSET', 'CUP_PP', 'TWO_SIDES', 2000.01, NULL, NULL));
+SELECT pg_temp.expect_ok('MR10b a frame of exactly 2000 mm',
+    pg_temp.cell_insert('OFFSET', 'CUP_PP', 'TWO_SIDES', 2000, NULL, NULL));
+SELECT pg_temp.expect_fail('MR10c a safe margin above 2000 mm (ck_print_method_rules_max_size)',
+    pg_temp.cell_insert('OFFSET', 'CUP_PP', 'ONE_SIDE', 60, NULL, NULL, 2001));
+SELECT pg_temp.expect_fail('MR10d a bleed above 2000 mm (ck_print_method_rules_max_size)', $q$
+    UPDATE product.print_method_rules SET bleed_mm = 2500 WHERE print_layout = 'ONE_SIDE' AND shape = 'BAG' $q$);
 
 \echo '--- print_variant_rules'
 SELECT pg_temp.expect_ok('VR0 a variant switches dry offset on one side on, with a reason', $q$
@@ -178,6 +186,34 @@ SELECT pg_temp.expect_fail('VR3 the same cell twice for one variant (uk_print_va
       FROM product.print_methods m WHERE m.code = 'DRY_OFFSET' $q$);
 SELECT pg_temp.expect_fail('VR4 a seam mode with no gap (ck_print_variant_rules_values)', $q$
     UPDATE product.print_variant_rules SET seam_mode = 'GLUE' WHERE id = md5('qa:print-variant-rule:1')::uuid $q$);
+-- Each value of ck_print_variant_rules_values on its own, on the switched-on exception VR0 made.
+CREATE FUNCTION pg_temp.vr_set(assignment TEXT) RETURNS TEXT LANGUAGE sql AS $$
+SELECT format('UPDATE product.print_variant_rules SET %s WHERE id = md5(''qa:print-variant-rule:1'')::uuid', assignment)
+$$;
+SELECT pg_temp.expect_fail('VR6a no colour (ck_print_variant_rules_values)', pg_temp.vr_set('max_colours = 0'));
+SELECT pg_temp.expect_fail('VR6b thirteen colours (ck_print_variant_rules_values)', pg_temp.vr_set('max_colours = 13'));
+SELECT pg_temp.expect_ok('VR6c twelve colours', pg_temp.vr_set('max_colours = 12'));
+SELECT pg_temp.expect_fail('VR6d a frame of 0 mm (ck_print_variant_rules_values)', pg_temp.vr_set('frame_width_mm = 0'));
+SELECT pg_temp.expect_fail('VR6e a frame height of 0 mm (ck_print_variant_rules_values)',
+    pg_temp.vr_set('frame_height_mm = 0'));
+SELECT pg_temp.expect_fail('VR6f a seam mode that does not exist (ck_print_variant_rules_values)',
+    pg_temp.vr_set('seam_mode = ''WELD'', seam_gap_mm = 2'));
+SELECT pg_temp.expect_fail('VR6g a negative seam width (ck_print_variant_rules_values)',
+    pg_temp.vr_set('seam_mode = ''OVERLAP'', seam_gap_mm = -1'));
+SELECT pg_temp.expect_fail('VR6h a gap seam of 0 mm (ck_print_variant_rules_values)',
+    pg_temp.vr_set('seam_mode = ''GAP'', seam_gap_mm = 0'));
+SELECT pg_temp.expect_ok('VR6i a seam width of 0 mm alone: an override of a cell''s seam width',
+    pg_temp.vr_set('seam_gap_mm = 0'));
+SELECT pg_temp.expect_fail('VR6j a negative safe top (ck_print_variant_rules_values)', pg_temp.vr_set('safe_top_mm = -1'));
+SELECT pg_temp.expect_fail('VR6k a negative safe bottom (ck_print_variant_rules_values)',
+    pg_temp.vr_set('safe_bottom_mm = -1'));
+SELECT pg_temp.expect_fail('VR6l a negative safe side (ck_print_variant_rules_values)', pg_temp.vr_set('safe_side_mm = -1'));
+SELECT pg_temp.expect_fail('VR6m a negative bleed (ck_print_variant_rules_values)', pg_temp.vr_set('bleed_mm = -0.01'));
+SELECT pg_temp.expect_fail('VR6n a frame above 2000 mm (ck_print_variant_rules_values)',
+    pg_temp.vr_set('frame_width_mm = 2000.01'));
+SELECT pg_temp.expect_fail('VR6o a bleed above 2000 mm (ck_print_variant_rules_values)', pg_temp.vr_set('bleed_mm = 2001'));
+SELECT pg_temp.expect_ok('VR6p back to the exception VR0 made',
+    pg_temp.vr_set('max_colours = NULL, seam_gap_mm = NULL'));
 SELECT pg_temp.expect_fail('VR5 a method removed while an exception names it (fk_print_variant_rules_method)', $q$
     DELETE FROM product.print_methods WHERE code = 'DRY_OFFSET' $q$);
 
@@ -259,6 +295,51 @@ SELECT pg_temp.expect_fail('RC5 a row that is a JSON array (ck_print_rule_change
 SELECT pg_temp.expect_fail('RC6 a variant type change that names a method (ck_print_rule_changes_subject)',
     pg_temp.change_insert('VARIANT_TYPE', 'DELETE', md5('print-method:SCREEN')::uuid, NULL,
                           md5('demo:wf02:variant:LY-GIAY-DEMO-12OZ')::uuid, NULL, '{"x": 1}', NULL));
+SELECT pg_temp.expect_fail('RC7 a matrix cell change in layout THREE_SIDES (ck_print_rule_changes_layout)',
+    pg_temp.change_insert('MATRIX_CELL', 'CREATE', md5('print-method:SCREEN')::uuid,
+                          md5('print-product-type:CUP_PET')::uuid, NULL, 'THREE_SIDES', NULL, '{"frameWidthMm": 60}'));
+SELECT pg_temp.expect_ok('RC7b ... and in layout ONE_SIDE',
+    pg_temp.change_insert('MATRIX_CELL', 'CREATE', md5('print-method:SCREEN')::uuid,
+                          md5('print-product-type:CUP_PET')::uuid, NULL, 'ONE_SIDE', NULL, '{"frameWidthMm": 60}'));
+SELECT pg_temp.expect_fail('RC8 a reason of spaces only (ck_print_rule_changes_reason)',
+    replace(pg_temp.change_insert('METHOD', 'CREATE', md5('print-method:SCREEN')::uuid, NULL, NULL, NULL, NULL,
+                                  '{"code": "SCREEN"}'), 'changed_by, changed_at)', 'changed_by, changed_at, reason)')
+    || ', ''   ''');
+SELECT pg_temp.expect_ok('RC8b a reason with text',
+    replace(pg_temp.change_insert('METHOD', 'CREATE', md5('print-method:SCREEN')::uuid, NULL, NULL, NULL, NULL,
+                                  '{"code": "SCREEN"}'), 'changed_by, changed_at)', 'changed_by, changed_at, reason)')
+    || ', ''QA lý do''');
+SELECT pg_temp.expect_fail('RC9b an update of 60 to 60.00 (jsonb compares numbers by value: ck_print_rule_changes_shape)',
+    pg_temp.change_insert('METHOD', 'UPDATE', md5('print-method:SCREEN')::uuid, NULL, NULL, NULL,
+                          '{"minLineMm": 60}', '{"minLineMm": 60.00}'));
+
+\echo '--- the effective rule and an exception (S1)'
+-- SCREEN all round on PET cups is a GAP seam of 10 mm. A PET cup template on a variant of its own: an exception
+-- overriding the width alone to 0 mm keeps the GAP mode and is impossible - Java drops it (Problem.VALUES), and so does
+-- the SQL twin.
+CREATE TEMP TABLE qa_pet ON COMMIT DROP AS
+SELECT md5('qa:pet-template')::uuid AS template_id, v.id AS variant_id FROM product.variants v
+ WHERE NOT EXISTS (SELECT 1 FROM product.customization_templates ct WHERE ct.variant_id = v.id)
+   AND NOT EXISTS (SELECT 1 FROM product.print_variant_types vt WHERE vt.variant_id = v.id)
+ ORDER BY v.sku LIMIT 1;
+INSERT INTO product.customization_templates (id, variant_id, code, name, allowed_file_formats, max_file_size_mb,
+                                             model_params_json)
+SELECT template_id, variant_id, 'QA_PET', 'QA ly PET', ARRAY['image/png'], 10,
+       '{"kind": "parametric-cup", "topDiameterMm": 90, "bottomDiameterMm": 60, "heightMm": 110, "rimMm": 3, "bandTopOffsetMm": 6, "bandBottomOffsetMm": 8, "material": "pet-clear"}'::jsonb
+  FROM qa_pet;
+SELECT pg_temp.expect_true('ER0 a PET cup template offers SCREEN all round, a GAP seam',
+    (SELECT product.effective_print_rule(template_id, 'SCREEN', 'FULL_WRAP') ->> 'seamMode' = 'GAP' FROM qa_pet));
+INSERT INTO product.print_variant_rules (id, variant_id, print_method_id, print_layout, allowed, seam_gap_mm, reason)
+SELECT gen_random_uuid(), q.variant_id, m.id, 'FULL_WRAP', TRUE, 0, 'QA mép 0'
+  FROM qa_pet q, product.print_methods m WHERE m.code = 'SCREEN';
+SELECT pg_temp.expect_true('ER1 a GAP seam inherited with a 0 mm width is not offered',
+    (SELECT product.effective_print_rule(template_id, 'SCREEN', 'FULL_WRAP') IS NULL FROM qa_pet));
+UPDATE product.print_variant_rules SET seam_gap_mm = 4, reason = 'QA mép 4'
+ WHERE variant_id IN (SELECT variant_id FROM qa_pet) AND print_layout = 'FULL_WRAP';
+SELECT pg_temp.expect_true('ER2 ... a 4 mm width is, with the exception as its source and the Java sources shape',
+    (SELECT COALESCE(r -> 'sources' @> '{"allowed": "EXCEPTION", "seamGapMm": "EXCEPTION", "seamMode": "MATRIX", "inkMode": "METHOD", "whiteCounts": "METHOD"}'
+                     AND NOT (r -> 'sources' ? 'frameWidthMm') AND (r ->> 'seamGapMm')::numeric = 4, FALSE)
+       FROM (SELECT product.effective_print_rule(template_id, 'SCREEN', 'FULL_WRAP') AS r FROM qa_pet) e));
 
 \echo '--- permissions'
 CREATE FUNCTION pg_temp.holds(role_code TEXT, permission_code TEXT) RETURNS BOOLEAN LANGUAGE sql AS $$

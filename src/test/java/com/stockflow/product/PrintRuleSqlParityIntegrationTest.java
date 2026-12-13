@@ -129,6 +129,11 @@ class PrintRuleSqlParityIntegrationTest {
                 assertThat(jdbc.queryForObject("SELECT product.print_rule_fingerprint(CAST(? AS jsonb))",
                         String.class, frozen)).as("%s %s on %s", option.methodCode(), option.printLayout(), template)
                         .isEqualTo(option.fingerprint()).isEqualTo(PrintRuleFingerprint.of(option));
+                // Where each value came from, in the Java shape (S8): the same keys, the same tiers.
+                assertThat(jdbc.queryForObject("SELECT (CAST(? AS jsonb) -> 'sources') = CAST(? AS jsonb)",
+                        Boolean.class, frozen, json.writeValueAsString(option.sources())))
+                        .as("sources of %s %s on %s: SQL %s, Java %s", option.methodCode(), option.printLayout(),
+                                template, frozen, option.sources()).isTrue();
                 compared++;
             }
             List<String> sqlOffers = jdbc.queryForList("""

@@ -115,11 +115,16 @@ COMMENT ON FUNCTION product.print_rule_fingerprint(jsonb) IS 'Data design d: SHA
 --   4. each value: the exception's, else the cell's, else the method's (margins default to 0);
 --   5. the exception decides on or off; without one, a cell means on;
 --   6. a BLACK_ONLY template prints one colour and no white, until print_color is dropped (wave 5);
---   7. the geometry check of step 7.
+--   7. the geometry check of step 7, and the merged values themselves: a GAP seam inherited from the cell with a 0 mm
+--      width overridden by the exception is impossible (Java: PrintCellValues refuses it, Problem.VALUES).
 --
--- The design module freezes it at approval, the demo backfill builds the demo snapshots' rule with it, and the
--- adversarial SQL checks against it. The product module's Java calculator (task 1.5) must give the same values for
--- the same configuration.
+-- Not here: the frames' fit in the template's own printable band (Java's Problem.BAND), which depends on each model's
+-- measures; only Java checks it. So this function may offer an option Java drops for that reason, and it is never what
+-- freezes a snapshot: the design module freezes the Java rule at approval (design PrintRules). The demo backfill builds
+-- the demo snapshots' rule with it, the adversarial SQL checks against it, and PrintRuleSqlParityIntegrationTest keeps
+-- the two equal - values, sources and fingerprint - on every demo template, exceptions included. The sources have the
+-- Java shape (PrintRuleResolver): "allowed", every method value, and a geometry value only when the exception or the
+-- cell declares it.
 CREATE FUNCTION product.effective_print_rule(p_template_id uuid, p_method_code character varying,
                                              p_print_layout character varying) RETURNS jsonb
     LANGUAGE sql STABLE
@@ -150,6 +155,7 @@ cell AS (
            pm.max_colours AS m_max, pm.white_ink, pm.white_counts, pm.white_underbase, pm.tone_mode, pm.min_line_mm,
            pm.min_text_pt, pm.min_reverse_line_mm, pm.min_reverse_text_pt, pm.special_inks, pm.over_limit_policy,
            pm.tapered_cup_artwork, typ.code AS type_code, typ.name AS type_name,
+           r.id AS r_id, x.id AS x_id,
            r.max_colours AS r_max, r.frame_width_mm AS r_fw, r.frame_height_mm AS r_fh, r.seam_mode AS r_sm,
            r.seam_gap_mm AS r_sg, r.safe_top_mm AS r_st, r.safe_bottom_mm AS r_sb, r.safe_side_mm AS r_ss,
            r.bleed_mm AS r_bl,
@@ -195,22 +201,30 @@ SELECT jsonb_build_object(
            'methodName', v.name, 'customerNote', v.customer_note, 'productTypeCode', v.type_code,
            'productTypeName', v.type_name,
            'sources', jsonb_build_object(
+               'allowed', CASE WHEN v.x_id IS NOT NULL THEN 'EXCEPTION' ELSE 'MATRIX' END,
                'maxColours', CASE WHEN v.black_only THEN 'TEMPLATE' WHEN v.x_max IS NOT NULL THEN 'EXCEPTION'
                                   WHEN v.r_max IS NOT NULL THEN 'MATRIX' ELSE 'METHOD' END,
                'whiteInk', CASE WHEN v.black_only THEN 'TEMPLATE' ELSE 'METHOD' END,
-               'frameWidthMm', CASE WHEN v.x_fw IS NOT NULL THEN 'EXCEPTION' ELSE 'MATRIX' END,
-               'frameHeightMm', CASE WHEN v.x_fh IS NOT NULL THEN 'EXCEPTION' ELSE 'MATRIX' END,
-               'seamMode', CASE WHEN v.x_sm IS NOT NULL THEN 'EXCEPTION' ELSE 'MATRIX' END,
-               'seamGapMm', CASE WHEN v.x_sg IS NOT NULL THEN 'EXCEPTION' ELSE 'MATRIX' END,
-               'safeTopMm', CASE WHEN v.x_st IS NOT NULL THEN 'EXCEPTION' ELSE 'MATRIX' END,
-               'safeBottomMm', CASE WHEN v.x_sb IS NOT NULL THEN 'EXCEPTION' ELSE 'MATRIX' END,
-               'safeSideMm', CASE WHEN v.x_ss IS NOT NULL THEN 'EXCEPTION' ELSE 'MATRIX' END,
-               'bleedMm', CASE WHEN v.x_bl IS NOT NULL THEN 'EXCEPTION' ELSE 'MATRIX' END))
+               'whiteCounts', CASE WHEN v.black_only THEN 'TEMPLATE' ELSE 'METHOD' END,
+               'whiteUnderbase', CASE WHEN v.black_only THEN 'TEMPLATE' ELSE 'METHOD' END,
+               'inkMode', 'METHOD', 'toneMode', 'METHOD', 'minLineMm', 'METHOD', 'minTextPt', 'METHOD',
+               'minReverseLineMm', 'METHOD', 'minReverseTextPt', 'METHOD', 'specialInks', 'METHOD',
+               'overLimitPolicy', 'METHOD', 'taperedCupArtwork', 'METHOD')
+           || jsonb_strip_nulls(jsonb_build_object(
+               'frameWidthMm', CASE WHEN v.x_fw IS NOT NULL THEN 'EXCEPTION' WHEN v.r_fw IS NOT NULL THEN 'MATRIX' END,
+               'frameHeightMm', CASE WHEN v.x_fh IS NOT NULL THEN 'EXCEPTION' WHEN v.r_fh IS NOT NULL THEN 'MATRIX' END,
+               'seamMode', CASE WHEN v.x_sm IS NOT NULL THEN 'EXCEPTION' WHEN v.r_sm IS NOT NULL THEN 'MATRIX' END,
+               'seamGapMm', CASE WHEN v.x_sg IS NOT NULL THEN 'EXCEPTION' WHEN v.r_sg IS NOT NULL THEN 'MATRIX' END,
+               'safeTopMm', CASE WHEN v.x_st IS NOT NULL THEN 'EXCEPTION' WHEN v.r_st IS NOT NULL THEN 'MATRIX' END,
+               'safeBottomMm', CASE WHEN v.x_sb IS NOT NULL THEN 'EXCEPTION' WHEN v.r_sb IS NOT NULL THEN 'MATRIX' END,
+               'safeSideMm', CASE WHEN v.x_ss IS NOT NULL THEN 'EXCEPTION' WHEN v.r_ss IS NOT NULL THEN 'MATRIX' END,
+               'bleedMm', CASE WHEN v.x_bl IS NOT NULL THEN 'EXCEPTION' WHEN v.r_bl IS NOT NULL THEN 'MATRIX' END)))
   FROM val v
  WHERE ((v.shape = 'CUP' AND p_print_layout IN ('ONE_SIDE', 'TWO_SIDES')) = (v.frame_width_mm IS NOT NULL))
    AND ((v.shape = 'CUP' AND p_print_layout = 'FULL_WRAP') = (v.seam_mode IS NOT NULL))
    AND (v.frame_height_mm IS NULL OR v.shape = 'CUP')
    AND ((v.seam_mode IS NULL) = (v.seam_gap_mm IS NULL))
+   AND (v.seam_mode IS DISTINCT FROM 'GAP' OR v.seam_gap_mm > 0)
 $$;
 
 COMMENT ON FUNCTION product.effective_print_rule(uuid, character varying, character varying) IS 'Data design d, steps 1-7: the effective print rule of a template for a method and layout, as a snapshot freezes it; NULL when not offered or INCOMPLETE.';
@@ -359,25 +373,33 @@ ALTER TABLE design.design_snapshot
     ADD CONSTRAINT fk_design_snapshot_print_method FOREIGN KEY (print_method_code)
         REFERENCES product.print_methods (code) ON DELETE RESTRICT,
     ADD CONSTRAINT ck_design_snapshot_print_layout CHECK (print_layout IN ('ONE_SIDE', 'TWO_SIDES', 'FULL_WRAP')),
-    -- The frozen rule carries every fingerprint value, and is the rule of the method and layout approved.
+    -- The frozen rule carries every fingerprint value, and is the rule of the method and layout approved. The limit
+    -- and the policy the two checks below read are a number and a string, never JSON null: a NULL comparison would
+    -- pass a CHECK, so every branch is COALESCEd to false. A NULL rule is the row before 2-C (NOT NULL there).
     ADD CONSTRAINT ck_design_snapshot_print_rule CHECK (
-        jsonb_typeof(print_rule) = 'object'
-        AND print_rule ?& ARRAY['methodCode', 'printLayout', 'inkMode', 'maxColours', 'whiteInk', 'whiteCounts',
-                                'whiteUnderbase', 'toneMode', 'minLineMm', 'minTextPt', 'minReverseLineMm',
-                                'minReverseTextPt', 'specialInks', 'overLimitPolicy', 'taperedCupArtwork',
-                                'frameWidthMm', 'frameHeightMm', 'seamMode', 'seamGapMm', 'safeTopMm',
-                                'safeBottomMm', 'safeSideMm', 'bleedMm']
-        AND print_rule ->> 'methodCode' = print_method_code
-        AND print_rule ->> 'printLayout' = print_layout),
+        print_rule IS NULL
+        OR COALESCE(
+            jsonb_typeof(print_rule) = 'object'
+            AND print_rule ?& ARRAY['methodCode', 'printLayout', 'inkMode', 'maxColours', 'whiteInk', 'whiteCounts',
+                                    'whiteUnderbase', 'toneMode', 'minLineMm', 'minTextPt', 'minReverseLineMm',
+                                    'minReverseTextPt', 'specialInks', 'overLimitPolicy', 'taperedCupArtwork',
+                                    'frameWidthMm', 'frameHeightMm', 'seamMode', 'seamGapMm', 'safeTopMm',
+                                    'safeBottomMm', 'safeSideMm', 'bleedMm']
+            AND jsonb_typeof(print_rule -> 'maxColours') = 'number'
+            AND jsonb_typeof(print_rule -> 'overLimitPolicy') = 'string'
+            AND print_rule ->> 'methodCode' = print_method_code
+            AND print_rule ->> 'printLayout' = print_layout, FALSE)),
     -- White that does not count and a white underbase each add a plate: at most two more plates than colours.
     ADD CONSTRAINT ck_design_snapshot_colours CHECK (
         colour_count BETWEEN 0 AND 12
         AND plate_count BETWEEN GREATEST(colour_count, 1) AND colour_count + 2),
     -- A reason exactly when over the frozen limit, and only under a method that sends such a design to review.
     ADD CONSTRAINT ck_design_snapshot_over_limit CHECK (
-        ((over_limit_reason IS NOT NULL) = (colour_count > (print_rule ->> 'maxColours')::int))
-        AND (over_limit_reason IS NULL
-             OR (print_rule ->> 'overLimitPolicy' = 'REVIEW' AND btrim(over_limit_reason) <> '')));
+        (print_rule IS NULL AND colour_count IS NULL AND over_limit_reason IS NULL)
+        OR COALESCE(
+            ((over_limit_reason IS NOT NULL) = (colour_count > (print_rule ->> 'maxColours')::int))
+            AND (over_limit_reason IS NULL
+                 OR (print_rule ->> 'overLimitPolicy' = 'REVIEW' AND btrim(over_limit_reason) <> '')), FALSE));
 
 -- The foreign key; "approved designs by method" on the admin screen and the production summary (3.8).
 CREATE INDEX ix_design_snapshot_print_method ON design.design_snapshot (print_method_code);
@@ -489,6 +511,11 @@ ALTER TABLE design.design_review_round_design
         sales_outcome IS DISTINCT FROM 'RETURNED'
         OR COALESCE(outcome = 'RETURNED' AND decided_at = sales_decided_at, FALSE));
 
+-- A Sales decision is written once: the coordinator's step and the round's history read it as it was. A CHECK cannot
+-- see the old value. (DesignReviewRoundDesignJpaEntity refuses a second Sales decision too: requireWithSales.)
+CREATE TRIGGER tg_design_review_round_design_sales_frozen BEFORE UPDATE ON design.design_review_round_design
+    FOR EACH ROW EXECUTE FUNCTION platform.forbid_update_of('sales_outcome', 'sales_decided_at', 'sales_decided_by');
+
 CREATE INDEX ix_design_review_round_design_sales_decided_by ON design.design_review_round_design (sales_decided_by)
     WHERE sales_decided_by IS NOT NULL;
 
@@ -501,23 +528,30 @@ CREATE FUNCTION design.check_draft_review_step() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
+    drafts uuid[];
     draft  uuid;
     status character varying;
 BEGIN
+    -- A row moved to another design (draft_id changed) leaves the old design as well as reaching the new one: both
+    -- are checked.
     IF TG_TABLE_NAME = 'design_draft' THEN
-        draft := NEW.id;
+        drafts := ARRAY[NEW.id];
     ELSIF TG_OP = 'DELETE' THEN
-        draft := OLD.draft_id;
+        drafts := ARRAY[OLD.draft_id];
+    ELSIF TG_OP = 'UPDATE' THEN
+        drafts := ARRAY[NEW.draft_id, OLD.draft_id];
     ELSE
-        draft := NEW.draft_id;
+        drafts := ARRAY[NEW.draft_id];
     END IF;
-    SELECT d.status INTO status FROM design.design_draft d WHERE d.id = draft;
-    IF status = 'SALES_REVIEW' AND NOT EXISTS (
-            SELECT 1 FROM design.design_review_round_design rd
-             WHERE rd.draft_id = draft AND rd.outcome IS NULL AND rd.sales_outcome IS NULL) THEN
-        RAISE EXCEPTION 'design %: waiting for Sales without an open review round row Sales have not handled', draft
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_design_draft_review_step';
-    END IF;
+    FOREACH draft IN ARRAY drafts LOOP
+        SELECT d.status INTO status FROM design.design_draft d WHERE d.id = draft;
+        IF status = 'SALES_REVIEW' AND NOT EXISTS (
+                SELECT 1 FROM design.design_review_round_design rd
+                 WHERE rd.draft_id = draft AND rd.outcome IS NULL AND rd.sales_outcome IS NULL) THEN
+            RAISE EXCEPTION 'design %: waiting for Sales without an open review round row Sales have not handled', draft
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_design_draft_review_step';
+        END IF;
+    END LOOP;
     RETURN NULL;
 END
 $$;

@@ -184,6 +184,11 @@ CREATE TABLE product.print_method_rules (
         AND (frame_height_mm IS NULL OR shape = 'CUP')
         AND (frame_width_mm IS NULL OR frame_width_mm > 0)
         AND (frame_height_mm IS NULL OR frame_height_mm > 0)),
+    -- No size is above 2000 mm, as no template's measure is (PrintRules.MAX_MM, PrintConfigRules).
+    CONSTRAINT ck_print_method_rules_max_size CHECK (
+        COALESCE(frame_width_mm, 0) <= 2000 AND COALESCE(frame_height_mm, 0) <= 2000
+        AND COALESCE(seam_gap_mm, 0) <= 2000 AND safe_top_mm <= 2000 AND safe_bottom_mm <= 2000
+        AND safe_side_mm <= 2000 AND bleed_mm <= 2000),
     -- A cup printed all round meets itself at a seam: a gap, an overlap or a glued flap. Nothing else has one.
     CONSTRAINT ck_print_method_rules_seam CHECK (
         ((shape = 'CUP' AND print_layout = 'FULL_WRAP') = (seam_mode IS NOT NULL))
@@ -249,7 +254,12 @@ CREATE TABLE product.print_variant_rules (
         AND (safe_top_mm IS NULL OR safe_top_mm >= 0)
         AND (safe_bottom_mm IS NULL OR safe_bottom_mm >= 0)
         AND (safe_side_mm IS NULL OR safe_side_mm >= 0)
-        AND (bleed_mm IS NULL OR bleed_mm >= 0)),
+        AND (bleed_mm IS NULL OR bleed_mm >= 0)
+        -- No size is above 2000 mm (PrintRules.MAX_MM).
+        AND COALESCE(frame_width_mm, 0) <= 2000 AND COALESCE(frame_height_mm, 0) <= 2000
+        AND COALESCE(seam_gap_mm, 0) <= 2000 AND COALESCE(safe_top_mm, 0) <= 2000
+        AND COALESCE(safe_bottom_mm, 0) <= 2000 AND COALESCE(safe_side_mm, 0) <= 2000
+        AND COALESCE(bleed_mm, 0) <= 2000),
     CONSTRAINT ck_print_variant_rules_reason CHECK (btrim(reason) <> '' AND reason = btrim(reason)),
     CONSTRAINT fk_print_variant_rules_variant FOREIGN KEY (variant_id) REFERENCES product.variants (id)
         ON DELETE CASCADE,
