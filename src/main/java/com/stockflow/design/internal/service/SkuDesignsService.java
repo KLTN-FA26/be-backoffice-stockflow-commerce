@@ -3,6 +3,7 @@ package com.stockflow.design.internal.service;
 import com.stockflow.common.storage.DownloadLink;
 import com.stockflow.common.storage.FileTransfers;
 import com.stockflow.design.api.DesignArtifactRole;
+import com.stockflow.design.api.DesignPrint;
 import com.stockflow.design.api.SkuDesign;
 import com.stockflow.design.api.SkuDesigns;
 import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
@@ -16,6 +17,7 @@ import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -26,7 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * The design of each customer SKU, in four statements whatever the count: the SKUs (product), their snapshots, the
- * snapshots' designs, the designs' preview files. The SKU is issued to one approved snapshot (12 BR-09) and a design is
+ * snapshots' designs, the designs' preview files - plus one per distinct print method, for its name (task 3.1). The SKU is issued to one approved snapshot (12 BR-09) and a design is
  * frozen once approved, so the design's current preview is the one approved.
  *
  * <p>The preview's link is a view link ({@link FileTransfers#viewLink}), as {@code DraftViews} draws a page of designs:
@@ -43,10 +45,13 @@ class SkuDesignsService implements SkuDesigns {
     private final DesignArtifactJpaRepository artifacts;
     private final FileTransfers files;
     private final DesignProjectJpaRepository projects;
+    private final SnapshotPrintsService prints;
 
     SkuDesignsService(CustomerSkus customerSkus, DesignSnapshotJpaRepository snapshots, DesignDraftJpaRepository drafts,
-                      DesignArtifactJpaRepository artifacts, FileTransfers files, DesignProjectJpaRepository projects) {
+                      DesignArtifactJpaRepository artifacts, FileTransfers files, DesignProjectJpaRepository projects,
+                      SnapshotPrintsService prints) {
         this.projects = projects;
+        this.prints = prints;
         this.customerSkus = customerSkus;
         this.snapshots = snapshots;
         this.drafts = drafts;
@@ -63,9 +68,11 @@ class SkuDesignsService implements SkuDesigns {
         if (owned.isEmpty()) {
             return Map.of();
         }
-        Map<UUID, UUID> draftOfSnapshot = snapshots.findAllById(owned.values().stream()
-                        .map(CustomerSku::designSnapshotId).filter(Objects::nonNull).distinct().toList()).stream()
+        List<DesignSnapshotJpaEntity> loaded = snapshots.findAllById(owned.values().stream()
+                .map(CustomerSku::designSnapshotId).filter(Objects::nonNull).distinct().toList());
+        Map<UUID, UUID> draftOfSnapshot = loaded.stream()
                 .collect(Collectors.toMap(DesignSnapshotJpaEntity::getId, DesignSnapshotJpaEntity::getDraftId));
+        Map<UUID, DesignPrint> printOfSnapshot = prints.printsOf(loaded);
         Map<UUID, DesignDraftJpaEntity> designs = drafts.findAllById(draftOfSnapshot.values().stream().distinct()
                 .toList()).stream().collect(Collectors.toMap(DesignDraftJpaEntity::getId, Function.identity()));
         Map<UUID, String> previews = previews(designs.values());
@@ -79,7 +86,8 @@ class SkuDesignsService implements SkuDesigns {
                 String name = design.getName() == null || design.getName().isBlank() ? sku.name() : design.getName();
                 found.put(code, new SkuDesign(code, design.getId(), name,
                         design.getCurrentArtifactId() == null ? null : previews.get(design.getCurrentArtifactId()),
-                        sku.designSnapshotId(), design.getProjectId(), projectNames.get(design.getProjectId())));
+                        sku.designSnapshotId(), design.getProjectId(), projectNames.get(design.getProjectId()),
+                        printOfSnapshot.get(sku.designSnapshotId())));
             }
         });
         return found;
