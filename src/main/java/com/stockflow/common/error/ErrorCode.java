@@ -16,6 +16,11 @@ public enum ErrorCode {
     /** A customization template's model, limits or print areas cannot be printed as given (kltn-docs 01 BR-21). */
     PRINT_CONFIG_INVALID("The customization template is not valid", 400),
     /**
+     * A print method, print product type, matrix cell, variant exception or history row breaks a rule of the print
+     * configuration (design-3d-print plan §3); the field errors name the field and the rule.
+     */
+    PRINT_RULE_INVALID("The print rule is not valid", 400),
+    /**
      * Stock that cannot be used as asked: blocked or expired stock to ship, several layers where one is meant, a
      * layer the fixed stock policy refuses to raise. The name is from the configurable policy team plan 5-5 removed
      * (with {@code INVENTORY_POLICY_INVALID} and {@code COUNT_POLICY_CONFLICT}); kept, since clients match on it.
