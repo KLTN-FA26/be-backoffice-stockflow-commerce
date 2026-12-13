@@ -1710,7 +1710,9 @@ public enum ErrorCode {
     DESIGN_PREFLIGHT_FAILED("The design did not pass the print checks", 422),
     /**
      * A batch is submitted whole or not at all (kltn-docs 12 BR-19): {@code details.designs} lists each design that
-     * did not pass, with its {@code issues} or the {@code roles} of files to render again.
+     * did not pass, with its {@code issues} or the {@code roles} of files to render again. A design fails on a finding
+     * of level {@code BLOCK}; its {@code issues} list every finding, each {@code {rule, level, surfaceCode?,
+     * elementId?, message, values?}} with {@code level} BLOCK, REVIEW or NOTE (design-3d-print plan §4.3).
      */
     DESIGN_BATCH_PREFLIGHT_FAILED("Some designs did not pass the print checks; none was submitted", 422),
     /**

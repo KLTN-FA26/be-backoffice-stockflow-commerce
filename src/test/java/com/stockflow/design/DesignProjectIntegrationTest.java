@@ -302,10 +302,40 @@ class DesignProjectIntegrationTest {
     private ResultActions cloneOnto(String design, String target, String key, String projectJson) throws Exception {
         return mvc.perform(post("/api/v1/designs/" + design + "/clones").header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"variantSku\":\"" + target + "\",\"document\":{"
-                        + "\"schemaVersion\":1,\"templateCode\":\"CUP16-BODY\",\"sku\":\"" + target + "\","
-                        + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"inks\":[]},\"surfaces\":"
+                        + "\"schemaVersion\":2,\"templateCode\":\"CUP16-BODY\",\"sku\":\"" + target + "\","
+                        + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"underbase\":false,\"inks\":[]},\"surfaces\":"
                         + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[]}}}"
                         + (projectJson == null ? "" : ",\"projectId\":" + projectJson) + "}"));
+    }
+
+    private List<String> printColumns(String design) {
+        return jdbc.queryForObject("SELECT print_method_code, print_layout FROM design.design_draft WHERE id = ?::uuid",
+                (rs, n) -> java.util.Arrays.asList(rs.getString(1), rs.getString(2)), design);
+    }
+
+    /**
+     * Design-3d-print plan §10.1 V9: a layout cloned onto a variant whose template does not offer its print method keeps
+     * every element and drops the choice - version 1, no columns - so the customer chooses a method there.
+     */
+    @Test
+    void aCloneOntoATemplateWithoutItsPrintMethodDropsTheChoice() throws Exception {
+        String target = anotherVariantWithItsTemplate();
+        String source = data(start(project, null).andExpect(status().isCreated())).get("id").asText();
+
+        JsonNode clone = data(mvc.perform(post("/api/v1/designs/" + source + "/clones")
+                .header("Idempotency-Key", UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"variantSku\":\"" + target + "\",\"document\":{\"schemaVersion\":2,"
+                        + "\"templateCode\":\"CUP16-BODY\",\"sku\":\"" + target + "\",\"print\":{\"methodCode\":"
+                        + "\"DRY_OFFSET\",\"layout\":\"TWO_SIDES\",\"underbase\":false,\"inks\":[]},\"surfaces\":"
+                        + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[]}}}}"))
+                .andExpect(status().isCreated()));
+        String copy = clone.get("design").get("id").asText();
+
+        assertThat(printColumns(copy)).containsExactly(null, null);
+        mvc.perform(get("/api/v1/designs/" + copy + "/document"))
+                .andExpect(jsonPath("$.data.document.schemaVersion").value(1))
+                .andExpect(jsonPath("$.data.document.print").doesNotExist())
+                .andExpect(jsonPath("$.data.document.surfaces.BODY").exists());
     }
 
     /** The owner adds {@code design} to {@code inProject}: from no project, or moved from another of theirs. */
@@ -331,17 +361,27 @@ class DesignProjectIntegrationTest {
 
     /** A layout with {@code logo} at {@code u} across the wall. */
     private String layoutOf(String logo, double u) {
+        return layoutOf(logo, u, "");
+    }
+
+    /** A layout with {@code logo} at {@code u} across the wall, screen printed in {@code inks} (JSON objects). */
+    private String layoutOf(String logo, double u, String inks) {
         double v = (surface.vFrom() + surface.vTo()) / 2;
-        return "{\"schemaVersion\":1,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\","
-                + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"inks\":[]},\"surfaces\":"
-                + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\",\"type\":\"image\","
+        return "{\"schemaVersion\":2,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\","
+                + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"underbase\":false,\"inks\":["
+                + inks + "]},\"surfaces\":"
+                + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\",\"type\":\"image\",\"inks\":[],\"tone\":\"flat\","
                 + "\"assetId\":\"" + logo + "\",\"naturalWidthPx\":1200,\"naturalHeightPx\":1200,\"widthMm\":30,"
                 + "\"heightMm\":30,\"placement\":{\"u\":" + u + ",\"v\":" + v + ",\"rotationDeg\":0,\"scale\":1}}]}}}";
     }
 
     /** Places {@code logo} at {@code u} and renders the three files from that layout. */
     private void layOut(String design, String logo, double u) throws Exception {
-        String layout = layoutOf(logo, u);
+        layOut(design, layoutOf(logo, u));
+    }
+
+    /** Saves {@code layout} and renders the three files from it. */
+    private void layOut(String design, String layout) throws Exception {
         String checksum = data(mvc.perform(put("/api/v1/designs/" + design + "/document")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(design) + ",\"document\":"
                         + layout + "}")).andExpect(status().isOk())).get("checksum").asText();
@@ -508,6 +548,8 @@ class DesignProjectIntegrationTest {
         JsonNode inSource = data(cloneOnto(source, target, UUID.randomUUID().toString(), null)
                 .andExpect(status().isCreated()));
         assertThat(projectOf(inSource.get("design").get("id").asText())).isEqualTo(project);
+        // The print choice offered on the target comes with the layout, columns derived from it.
+        assertThat(printColumns(inSource.get("design").get("id").asText())).containsExactly("SCREEN", "ONE_SIDE");
         fill(project);
         long designs = designsOfTheCustomer();
 
@@ -913,6 +955,40 @@ class DesignProjectIntegrationTest {
                 .andExpect(jsonPath("$.data.designs.length()").value(1));
         mvc.perform(get("/api/v1/designs/review-queue"))
                 .andExpect(jsonPath("$.data.items[?(@.id == '" + stale + "')]").isEmpty());
+    }
+
+    /**
+     * Design-3d-print plan §4.3: a batch is refused when a design has a BLOCK finding, each finding listed with its
+     * level; a REVIEW finding refuses nothing, and the design goes with it as a flag.
+     */
+    @Test
+    void aBatchIsRefusedOnlyForBlockingFindingsAndCarriesTheOnesToReview() throws Exception {
+        String flagged = draft(project, middle());
+        String outside = draft(project, middle());
+        String flaggedLogo = jdbc.queryForObject("SELECT id::text FROM design.design_asset WHERE draft_id = ?::uuid",
+                String.class, flagged);
+        String outsideLogo = jdbc.queryForObject("SELECT id::text FROM design.design_asset WHERE draft_id = ?::uuid",
+                String.class, outside);
+        layOut(flagged, layoutOf(flaggedLogo, middle(), "{\"hex\":\"#D4AF37\",\"special\":true}"));
+        // On the wall, but a quarter round from the front: outside screen printing's 60 mm frame.
+        layOut(outside, outsideLogo, middle() - 60);
+
+        batch(flagged, outside).andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.details.designs.length()").value(1))
+                .andExpect(jsonPath("$.details.designs[0].designId").value(outside))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("OUTSIDE_PRINT_AREA"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].level").value("BLOCK"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.framed").value(true));
+        assertThat(statusOf(flagged)).isEqualTo("DRAFT");
+
+        layOut(outside, outsideLogo, middle());
+        batch(flagged, outside).andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("SELECT review_flags::text FROM design.design_draft WHERE id = ?::uuid",
+                String.class, flagged)).contains("\"rule\": \"SPECIAL_INK\"");
+        assertThat(jdbc.queryForObject("SELECT counted_colours FROM design.design_draft WHERE id = ?::uuid",
+                Integer.class, flagged)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT review_flags::text FROM design.design_draft WHERE id = ?::uuid",
+                String.class, outside)).isEqualTo("[]");
     }
 
     @Test

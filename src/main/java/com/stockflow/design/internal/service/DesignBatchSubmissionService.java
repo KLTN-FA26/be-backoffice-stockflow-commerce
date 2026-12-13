@@ -36,12 +36,14 @@ import org.springframework.transaction.support.TransactionOperations;
 /**
  * Submits one or more drafts of a design project together (kltn-docs 12 §4.10; BR-05, BR-19): all of them or none - the
  * only way a design is submitted for review (owner decision 2026-12-01). Each is checked by
- * {@link DesignSubmissionService} (the preflight, its files, its print file); if
- * any does not pass, none goes, each failing design's history says why ({@code PREFLIGHT_FAILED}) and so does the
+ * {@link DesignSubmissionService} (the preflight with its levels, its files, its print file); if
+ * any has a blocking finding, none goes, each failing design's history says why ({@code PREFLIGHT_FAILED}) and so does the
  * project's ({@code BATCH_PREFLIGHT_FAILED}). If all pass, they wait for review together in one round - one item of the
  * Production Coordinator's queue, announced once ({@link DesignBatchSubmittedForReview}).
  *
- * <p>Three steps: short reads, the print files with no transaction held, and one short transaction that locks the project, then each design in id order, and submits them only if nothing moved.</p>
+ * <p>Three steps: short reads; with no transaction held, each design's images read by the server (task 2.5), its
+ * preflight and its print file; and one short transaction that locks the project, then each design in id order, and
+ * submits them only if nothing moved - each with the colours its preflight counted and its "needs checking" flags.</p>
  *
  * <p>A batch may ask a quote over its designs too (BR-25.1): the quote request is checked before anything else - every
  * fault at once, under {@code quoteRequest.} -, and asked in the transaction that submits the designs, so both happen
@@ -140,7 +142,8 @@ public class DesignBatchSubmissionService {
      *         {@code QUOTE_REQUEST_ADDRESS_INVALID} on {@code quoteRequest.deliveryAddressId}, 409
      *         {@code QUOTE_REQUEST_DESIGN_ALREADY_ASKED} on {@code quoteRequest.lines[i].whenAlreadyAsked} - before the
      *         preflight, nothing submitted; 409 {@code CUSTOMER_NOT_ACTIVE} when a quote is asked; 422 {@code DESIGN_BATCH_PREFLIGHT_FAILED} with {@code details.designs} - each
-     *         {@code {designId, issues?, roles?}} - when any does not pass; 400 for fewer than
+     *         {@code {designId, issues?, roles?}}, each issue {@code {rule, level, surfaceCode?, elementId?, message,
+     *         values?}} - when any has a BLOCK finding or files to render again; 400 for fewer than
      *         {@value DesignProjectRules#MIN_BATCH} designs or one named twice; 409 {@code DESIGN_PROJECT_ARCHIVED};
      *         404 {@code NOT_FOUND} for a design gone from the project or never in it, 409 {@code DESIGN_NOT_DRAFT},
      *         409 {@code CONFLICT} for a stale version: every design of the batch refused is named, whichever step met
@@ -193,15 +196,20 @@ public class DesignBatchSubmissionService {
             return found;
         });
 
+        // With no transaction held: each design's images read and its preflight run, then its print file. A design
+        // fails on a BLOCK finding; its answer lists every finding, REVIEW and NOTE too, each with its level.
         List<Map<String, Object>> failures = new ArrayList<>();
         Map<UUID, List<LayoutPreflight.Issue>> failedPreflight = new LinkedHashMap<>();
+        Map<UUID, DesignSubmissionService.Assessment> assessed = new LinkedHashMap<>();
         plans.forEach((id, plan) -> {
-            List<LayoutPreflight.Issue> issues = new ArrayList<>(plan.issues());
-            if (issues.isEmpty() && plan.outdatedFiles().isEmpty()) {
+            DesignSubmissionService.Assessment assessment = submissions.assess(plan);
+            assessed.put(id, assessment);
+            List<LayoutPreflight.Issue> issues = new ArrayList<>(assessment.issues());
+            if (!assessment.blocked() && plan.outdatedFiles().isEmpty()) {
                 issues.addAll(submissions.printFileIssues(plan));
             }
-            if (!issues.isEmpty()) {
-                failedPreflight.put(id, issues);
+            if (issues.stream().anyMatch(LayoutPreflight.Issue::blocks)) {
+                failedPreflight.put(id, issues.stream().filter(LayoutPreflight.Issue::blocks).toList());
                 failures.add(Map.of("designId", id.toString(), "issues", LayoutPreflight.asMaps(issues)));
             } else if (!plan.outdatedFiles().isEmpty()) {
                 failures.add(Map.of("designId", id.toString(), "roles", plan.outdatedFiles()));
@@ -220,7 +228,7 @@ public class DesignBatchSubmissionService {
                     failures.size() + " of " + designs.size() + " designs did not pass; none was submitted", List.of(),
                     Map.of("designs", failures));
         }
-        return tx.execute(status -> submitLocked(projectId, actor, designs, plans, quote));
+        return tx.execute(status -> submitLocked(projectId, actor, designs, plans, assessed, quote));
     }
 
     /**
@@ -228,7 +236,8 @@ public class DesignBatchSubmissionService {
      * quote asked over them, its request locked last.
      */
     private Submitted submitLocked(UUID projectId, UUID actor, List<DesignAtVersion> designs,
-                                   Map<UUID, DesignSubmissionService.Plan> plans, QuoteAsk quote) {
+                                   Map<UUID, DesignSubmissionService.Plan> plans,
+                                   Map<UUID, DesignSubmissionService.Assessment> assessed, QuoteAsk quote) {
         DesignProjectJpaEntity project = projects.lockActive(projectId, actor);
         Instant now = clock.instant();
         List<DesignAtVersion> ordered = designs.stream().sorted(Comparator.comparing(DesignAtVersion::id)).toList();
@@ -260,7 +269,7 @@ public class DesignBatchSubmissionService {
         DesignReviewRoundJpaEntity round = rounds.saveAndFlush(new DesignReviewRoundJpaEntity(projectId, actor, now));
         for (DesignAtVersion design : ordered) {
             submissions.submitOne(locked.get(design.id()), actor, design.version(), plans.get(design.id()),
-                    round.getId());
+                    assessed.get(design.id()), round.getId());
             members.save(new DesignReviewRoundDesignJpaEntity(round.getId(), design.id()));
         }
         members.flush();

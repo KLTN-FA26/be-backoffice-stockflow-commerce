@@ -15,13 +15,10 @@ import org.springframework.stereotype.Component;
 /**
  * The effective print rule of a design's template for its print method and layout (design-3d-print data design d),
  * as {@code product :: api} {@link PrintMethods} merges it, with the fingerprint a rendered file records. One reader
- * for the submission, the files and the approval.
+ * for the submission (whose preflight applies it, {@code LayoutPreflight}), the files and the approval.
  */
 @Component
 class PrintRules {
-
-    /** "Over the limit" refuses the design ({@code BLOCK}) or sends it to review with a flag ({@code REVIEW}). */
-    static final String BLOCK = "BLOCK";
 
     private final PrintMethods printMethods;
     private final ObjectMapper json;
@@ -39,14 +36,6 @@ class PrintRules {
     record Rule(PrintOption option, String json) {
         int maxColours() {
             return option.maxColours();
-        }
-
-        boolean whiteCounts() {
-            return option.whiteCounts();
-        }
-
-        boolean blocksOverLimit() {
-            return BLOCK.equals(option.overLimitPolicy());
         }
 
         String fingerprint() {

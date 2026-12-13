@@ -10,7 +10,9 @@ import com.stockflow.design.internal.controller.dto.DesignCloneResponse;
 import com.stockflow.design.internal.controller.dto.DesignDecisionResponse;
 import com.stockflow.design.internal.controller.dto.DesignDocumentResponse;
 import com.stockflow.design.internal.controller.dto.DesignDraftResponse;
+import com.stockflow.design.internal.controller.dto.LayoutPreflightResponse;
 import com.stockflow.design.internal.controller.dto.PreflightFailureRequest;
+import com.stockflow.design.internal.domain.LayoutPreflight;
 import com.stockflow.design.internal.service.CustomerDesignService;
 import com.stockflow.design.internal.service.DesignSubmissionService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -61,9 +63,13 @@ class CustomerDesignController {
         this.json = json;
     }
 
+    /**
+     * {@code printMethodCode} and {@code printLayout}, both or neither (design-3d-print plan §4.4): the print method the
+     * customer picked on the variant, offered on its template; the design then starts as layout version 2.
+     */
     record StartRequest(@NotNull UUID productId, @NotBlank @Size(max = 64) String sku,
                         @NotBlank @Size(max = 50) String templateCode, @NotBlank @Size(max = 200) String name,
-                        UUID projectId) {
+                        UUID projectId, @Size(max = 32) String printMethodCode, @Size(max = 16) String printLayout) {
     }
 
     record RenameRequest(@PositiveOrZero long version, @NotBlank @Size(max = 200) String name) {
@@ -80,7 +86,8 @@ class CustomerDesignController {
     public ResponseEntity<ApiResponse<DesignDraftResponse>> start(@Valid @RequestBody StartRequest request,
                                                                   @AuthenticatedUser CurrentUser user) {
         var started = service.start(actor(user), new CustomerDesignService.StartDesign(request.productId(),
-                request.sku(), request.templateCode(), request.name(), request.projectId()));
+                request.sku(), request.templateCode(), request.name(), request.projectId(), request.printMethodCode(),
+                request.printLayout()));
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(drafts.toResponse(started)));
     }
 
@@ -140,6 +147,25 @@ class CustomerDesignController {
             @AuthenticatedUser CurrentUser user) {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(drafts.toResponse(
                 submissions.recordReportedFailure(id, actor(user), request.version(), request.reported()))));
+    }
+
+    /**
+     * The submission's own preflight as a dry run (design-3d-print plan §4.3): the layout as saved, the images read by
+     * the server, the print method's rules applied, each finding with its level - and nothing written, nothing locked.
+     * The owner's draft only: 404 for anyone else or an archived design; 409 {@code DESIGN_NOT_DRAFT}; 409
+     * {@code CONFLICT} for a design with no template or layout. Reading images costs: a budget per user.
+     */
+    @PostMapping("/{id}/preflight")
+    @Operation(summary = "Dry-run the submission's preflight on the saved layout: issues with level BLOCK, REVIEW or "
+            + "NOTE, the colours counted; changes nothing")
+    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
+    @RateLimit(limit = 300, perSeconds = 3600, key = RateLimit.Key.USER, bucket = "design-layout-preflight")
+    public ApiResponse<LayoutPreflightResponse> preflight(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
+        var assessment = submissions.preflight(id, actor(user));
+        return ApiResponse.ok(new LayoutPreflightResponse(!assessment.blocked(), assessment.countedColours(),
+                assessment.colourLimit(), assessment.plates(),
+                (int) assessment.issues().stream().filter(i -> i.level() == LayoutPreflight.Level.REVIEW).count(),
+                LayoutPreflight.asMaps(assessment.issues())));
     }
 
     /**

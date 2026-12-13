@@ -158,11 +158,20 @@ class DesignSubmissionIntegrationTest {
 
     /** Saves a layout with one 30 mm logo at the front of the cup; returns the layout's checksum. */
     private String saveLogoLayout(String assetId) throws Exception {
+        return saveLogoLayout(assetId, "");
+    }
+
+    /**
+     * Saves a layout of screen printing on one side with one 30 mm black logo at the front of the cup, and
+     * {@code inks} (JSON objects, comma-separated) as the print block's ink list; returns the layout's checksum.
+     */
+    private String saveLogoLayout(String assetId, String inks) throws Exception {
         double u = (surface.uFrom() + surface.uTo()) / 2;
         double v = (surface.vFrom() + surface.vTo()) / 2;
-        String layout = "{\"schemaVersion\":1,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\","
-                + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"inks\":[]},\"surfaces\":"
-                + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\",\"type\":\"image\","
+        String layout = "{\"schemaVersion\":2,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\","
+                + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"underbase\":false,\"inks\":["
+                + inks + "]},\"surfaces\":{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\","
+                + "\"type\":\"image\",\"inks\":[],\"tone\":\"flat\","
                 + "\"assetId\":\"" + assetId + "\",\"naturalWidthPx\":1,\"naturalHeightPx\":1,\"widthMm\":30,"
                 + "\"heightMm\":30,\"placement\":{\"u\":" + u + ",\"v\":" + v + ",\"rotationDeg\":0,\"scale\":1}}]}}}";
         return data(mvc.perform(put("/api/v1/designs/" + design + "/document").contentType(MediaType.APPLICATION_JSON)
@@ -211,12 +220,17 @@ class DesignSubmissionIntegrationTest {
 
     @Test
     void aDesignThatFailsPreflightStaysADraftWithTheFindingsLocatedAndRecorded() throws Exception {
+        // Started with no print method: a layout of version 1, refused until the customer chooses one.
         long before = version();
         submit(before)
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_BATCH_PREFLIGHT_FAILED"))
                 .andExpect(jsonPath("$.details.designs[0].designId").value(design))
-                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("EMPTY_DESIGN"));
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("PRINT_METHOD_REQUIRED"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].level").value("BLOCK"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].message")
+                        .value(org.hamcrest.Matchers.containsString("pick a print method")))
+                .andExpect(jsonPath("$.details.designs[0].issues[1].rule").value("EMPTY_DESIGN"));
 
         // 100 px over 30 mm is 85 DPI: under the template's 300.
         saveLogoLayout(uploadLogo(100));
@@ -352,5 +366,127 @@ class DesignSubmissionIntegrationTest {
                 .andExpect(jsonPath("$.details.designs[0].issues[0].message").value(org.hamcrest.Matchers.containsString("size")));
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("DRAFT"));
         assertThat(decisions()).last().isEqualTo("PREFLIGHT_FAILED");
+    }
+
+    // ---- the preflight under the print method (design-3d-print plan §4.3) ----
+
+    private Optional<String> column(String sql) {
+        return Optional.ofNullable(jdbc.queryForObject("SELECT " + sql + " FROM design.design_draft WHERE id = ?::uuid",
+                String.class, design));
+    }
+
+    @Test
+    void aDesignOverItsMethodsColourLimitIsRefusedWithEveryFindingAndItsLevel() throws Exception {
+        uploadFiles(saveLogoLayout(uploadLogo(1200), "{\"hex\":\"#1A1A1A\"},{\"hex\":\"#FF0000\"},"
+                + "{\"hex\":\"#00FF00\"},{\"hex\":\"#0000FF\"},{\"hex\":\"#D4AF37\",\"special\":true}"));
+        long version = version();
+
+        JsonNode issues = json.readTree(submit(version)
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_BATCH_PREFLIGHT_FAILED"))
+                .andReturn().getResponse().getContentAsString()).get("details").get("designs").get(0).get("issues");
+
+        // Screen printing takes three colours: five is refused; the special ink is listed too, for the coordinator.
+        assertThat(issues.findValuesAsText("rule")).contains("COLOR_COUNT_EXCEEDED", "SPECIAL_INK");
+        for (JsonNode issue : issues) {
+            if (issue.get("rule").asText().equals("COLOR_COUNT_EXCEEDED")) {
+                assertThat(issue.get("level").asText()).isEqualTo("BLOCK");
+                assertThat(issue.get("values").get("counted").asInt()).isEqualTo(5);
+                assertThat(issue.get("values").get("limit").asInt()).isEqualTo(3);
+            }
+            if (issue.get("rule").asText().equals("SPECIAL_INK")) {
+                assertThat(issue.get("level").asText()).isEqualTo("REVIEW");
+            }
+        }
+        assertThat(version()).isEqualTo(version);
+        assertThat(column("status")).contains("DRAFT");
+        assertThat(column("counted_colours::text")).isEmpty();
+        assertThat(decisions()).last().isEqualTo("PREFLIGHT_FAILED");
+        // Only what blocks goes into the history.
+        assertThat(jdbc.queryForObject("SELECT notes FROM design.design_decision WHERE draft_id = ?::uuid AND "
+                + "decision = 'PREFLIGHT_FAILED' ORDER BY created_at DESC, id DESC LIMIT 1", String.class, design))
+                .isEqualTo("COLOR_COUNT_EXCEEDED");
+    }
+
+    @Test
+    void aDesignWithAFindingToReviewGoesFlaggedAndOneWithNoneGoesCountedAndClean() throws Exception {
+        uploadFiles(saveLogoLayout(uploadLogo(1200), "{\"hex\":\"#1A1A1A\"},{\"hex\":\"#D4AF37\",\"special\":true}"));
+
+        submit(version()).andExpect(status().isCreated());
+
+        assertThat(column("status")).contains("PENDING_REVIEW");
+        assertThat(column("counted_colours::text")).contains("2");
+        JsonNode flags = json.readTree(column("review_flags::text").orElseThrow());
+        assertThat(flags).singleElement().satisfies(flag -> {
+            assertThat(flag.get("rule").asText()).isEqualTo("SPECIAL_INK");
+            assertThat(flag.has("surfaceCode")).isTrue();
+            assertThat(flag.get("surfaceCode").isNull()).isTrue();
+            assertThat(flag.get("values").get("hex").asText()).isEqualTo("#D4AF37");
+        });
+    }
+
+    @Test
+    void aCleanDesignIsSubmittedWithNoFlags() throws Exception {
+        uploadFiles(saveLogoLayout(uploadLogo(1200), "{\"hex\":\"#1A1A1A\"}"));
+
+        submit(version()).andExpect(status().isCreated());
+
+        assertThat(column("counted_colours::text")).contains("1");
+        assertThat(column("review_flags::text")).contains("[]");
+        assertThat(column("print_method_code")).contains("SCREEN");
+        assertThat(column("print_layout")).contains("ONE_SIDE");
+    }
+
+    @Test
+    void theDryRunAnswersTheSubmissionsPreflightAndChangesNothing() throws Exception {
+        // Version 1, no print method: the dry run says what the submission would.
+        mvc.perform(post("/api/v1/designs/" + design + "/preflight"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.passed").value(false))
+                .andExpect(jsonPath("$.data.countedColours").doesNotExist())
+                .andExpect(jsonPath("$.data.issues[0].rule").value("PRINT_METHOD_REQUIRED"));
+
+        saveLogoLayout(uploadLogo(1200), "{\"hex\":\"#1A1A1A\"},{\"hex\":\"#FF0000\"},{\"hex\":\"#00FF00\"},"
+                + "{\"hex\":\"#0000FF\"}");
+        long version = version();
+        List<String> before = decisions();
+        mvc.perform(post("/api/v1/designs/" + design + "/preflight"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.passed").value(false))
+                .andExpect(jsonPath("$.data.countedColours").value(4))
+                .andExpect(jsonPath("$.data.colourLimit").value(3))
+                .andExpect(jsonPath("$.data.plates").value(4))
+                .andExpect(jsonPath("$.data.issues[0].rule").value("COLOR_COUNT_EXCEEDED"))
+                .andExpect(jsonPath("$.data.issues[0].level").value("BLOCK"));
+        assertThat(version()).isEqualTo(version);
+        assertThat(decisions()).isEqualTo(before);
+
+        saveLogoLayout(uploadLogo(1200), "{\"hex\":\"#1A1A1A\"},{\"hex\":\"#D4AF37\",\"special\":true}");
+        mvc.perform(post("/api/v1/designs/" + design + "/preflight"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.passed").value(true))
+                .andExpect(jsonPath("$.data.reviewFlags").value(1))
+                .andExpect(jsonPath("$.data.countedColours").value(2));
+
+        // Its owner's draft only.
+        as(tx.execute(s -> ReferenceRows.user(entityManager)));
+        mvc.perform(post("/api/v1/designs/" + design + "/preflight")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void thePrintColumnsFollowTheLayoutOnEverySave() throws Exception {
+        assertThat(column("print_method_code")).isEmpty();
+        String logo = uploadLogo(1200);
+        saveLogoLayout(logo);
+        assertThat(column("print_method_code")).contains("SCREEN");
+        assertThat(column("print_layout")).contains("ONE_SIDE");
+
+        // Saved back as version 1: the choice is gone from the layout and from the draft.
+        String v1 = "{\"schemaVersion\":1,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\",\"surfaces\":"
+                + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[]}}}";
+        mvc.perform(put("/api/v1/designs/" + design + "/document").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"version\":" + version() + ",\"document\":" + v1 + "}")).andExpect(status().isOk());
+        assertThat(column("print_method_code")).isEmpty();
+        assertThat(column("print_layout")).isEmpty();
     }
 }

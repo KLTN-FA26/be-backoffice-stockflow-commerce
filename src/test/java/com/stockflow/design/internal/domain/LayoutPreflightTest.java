@@ -17,8 +17,9 @@ import static org.assertj.core.api.Assertions.within;
 
 /**
  * The server's preflight (kltn-docs 12 BR-05, plan D6) on the studio's geometry: a bag face, a tapered cup unrolled to
- * a sector, and a straight cup unrolled to a rectangle. The print area is the one line to stay inside - no safe line,
- * no bleed, no glue flap (owner decision 2026-12-01); every finding blocks.
+ * a sector, and a straight cup unrolled to a rectangle, with no print method: the print area is then the one line to
+ * stay inside (owner decision 2026-12-01) and every finding blocks. The frames, safe lines, bleed and seam of a print
+ * method, and the levels, are {@link LayoutPreflightPrintRulesTest}'s.
  */
 class LayoutPreflightTest {
 

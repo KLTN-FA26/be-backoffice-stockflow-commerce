@@ -1,5 +1,9 @@
 package com.stockflow.design.internal.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.json.CanonicalJson;
@@ -7,8 +11,9 @@ import com.stockflow.common.storage.FileStorage;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.internal.domain.CustomerDesignRules;
 import com.stockflow.design.internal.domain.DesignDecisionType;
-import com.stockflow.design.internal.domain.DesignDocumentRules;
 import com.stockflow.design.internal.domain.DesignWorkflow;
+import com.stockflow.design.internal.domain.ImageAnalysis;
+import com.stockflow.design.internal.domain.InkCheck;
 import com.stockflow.design.internal.domain.LayoutPreflight;
 import com.stockflow.design.internal.entity.DesignArtifactJpaEntity;
 import com.stockflow.design.internal.entity.DesignDecisionJpaEntity;
@@ -21,11 +26,14 @@ import com.stockflow.design.internal.repository.DesignDocumentJpaRepository;
 import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.PrintConfigs;
+import com.stockflow.product.api.PrintOption;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,10 +42,11 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 /**
  * How one design is checked and submitted for review (kltn-docs 12 §4.3): the server's preflight runs on the layout as
- * it is saved (BR-05; {@link LayoutPreflight}), and the three files the studio rendered from it must name that layout's
+ * it is saved, under the design's print method (BR-05; design-3d-print plan §4.3; {@link LayoutPreflight}), and the three files the studio rendered from it must name that layout's
  * checksum (BR-10; plan D2). Passing, the design is locked (BR-07) and waits for the coordinator. Failing, it stays a
  * draft and the failure is written to its history ({@code PREFLIGHT_FAILED}), without moving its version.
  *
@@ -47,14 +56,17 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <h2>Three steps</h2>
  * <ol>
- *   <li>A short read checks the design, runs the layout preflight - arithmetic on a layout of at most a megabyte - and
- *       finds the files submitted with it: each must name the layout's checksum and the template's version, and the
- *       print file and the technical spec must be PDFs.</li>
- *   <li>With no transaction held, the print file - up to 50 MB - is copied to disk, checked against its checksum, and
- *       checked to be the studio's for this template ({@link PrintFileGeometry}): a file the press cannot use never
- *       reaches the coordinator. A failure is written to the history in a transaction of its own, committed before the 422.</li>
+ *   <li>A short read checks the design and its print choice, reads its layout, its template, its effective print rule
+ *       and its images, and finds the files submitted with it: each must name the layout's checksum and the template's
+ *       version, and the print file and the technical spec must be PDFs.</li>
+ *   <li>With no transaction held, the server reads each image (task 2.5, {@link DesignImageAnalysisService}) and runs
+ *       the layout preflight with its levels ({@link LayoutPreflight#assess}): a BLOCK finding refuses the design, a
+ *       REVIEW finding goes with it as a "needs checking" flag, a NOTE only advises. Then the print file - up to 50 MB -
+ *       is copied to disk, checked against its checksum, and checked to be the studio's for this template
+ *       ({@link PrintFileGeometry}): a file the press cannot use never reaches the coordinator. A failure is written to
+ *       the history in a transaction of its own, committed before the 422.</li>
  *   <li>A short transaction locks the design and submits it - only if its version is still the one read in step 1:
- *       every change to the layout or the files moves it.</li>
+ *       every change to the layout or the files moves it - with the colours counted and the flags.</li>
  * </ol>
  */
 @Service
@@ -73,6 +85,12 @@ public class DesignSubmissionService {
     /** The longest rule, surface code or element id a browser may report. */
     public static final int REPORTED_FIELD_MAX = 64;
 
+    /**
+     * The most images the server reads in one design's preflight: each is a decode of up to tens of megapixels, and a
+     * project round may submit many designs. Past it the design goes flagged, never refused.
+     */
+    static final int MAX_IMAGES_READ = 12;
+
     private final DesignDraftJpaRepository drafts;
     private final DesignDocumentJpaRepository documents;
     private final DesignAssetJpaRepository assets;
@@ -83,14 +101,21 @@ public class DesignSubmissionService {
     private final Clock clock;
     private final FileStorage storage;
     private final PrintRules printRules;
+    private final DesignImageAnalysisService imageAnalysis;
+    private final ObjectMapper json;
+    private final TransactionOperations tx;
 
     @SuppressWarnings("java:S107")
     public DesignSubmissionService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
                                    DesignAssetJpaRepository assets, DesignArtifactJpaRepository artifacts,
                                    DesignDecisionJpaRepository decisions, PrintConfigs printConfigs,
                                    TemplateAvailability availability, Clock clock, FileStorage storage,
-                                   PrintRules printRules) {
+                                   PrintRules printRules, DesignImageAnalysisService imageAnalysis,
+                                   ObjectMapper json, TransactionOperations tx) {
         this.printRules = printRules;
+        this.imageAnalysis = imageAnalysis;
+        this.json = json;
+        this.tx = tx;
         this.drafts = drafts;
         this.documents = documents;
         this.assets = assets;
@@ -113,26 +138,44 @@ public class DesignSubmissionService {
     }
 
     /**
-     * What the first read found: why the design cannot go, or the print file to check before it does, and the colours
-     * its ink list counts under its print method with the "needs checking" flags (a JSON array) it goes with.
+     * What the first read found, in its transaction: the design's layout and everything its preflight reads - the
+     * template, the effective print rule (null when the design has no print method, or one no longer offered), the
+     * images - the findings already known (the variant, the carton spec, the print method), and the files submitted with
+     * it: the roles to render again, or the print file to check and what is wrong with the files' types.
      */
-    record Plan(List<LayoutPreflight.Issue> issues, List<String> outdatedFiles, PrintConfig template,
-                String printFileKey, String printFileChecksum, int countedColours, String reviewFlags) {
-        static Plan refused(List<LayoutPreflight.Issue> issues, List<String> outdatedFiles, PrintConfig template) {
-            return new Plan(issues, outdatedFiles, template, null, null, 0, NO_FLAGS);
+    record Plan(UUID designId, List<LayoutPreflight.Issue> issues, List<String> outdatedFiles, PrintConfig template,
+                PrintOption rule, Object document, Map<String, LayoutPreflight.Asset> assets, String printFileKey,
+                String printFileChecksum, List<LayoutPreflight.Issue> fileIssues) {
+    }
+
+    /**
+     * The preflight's answer, read with no transaction held: every finding with its level, the colours counted, the
+     * colour limit, the plates, and the "needs checking" flags a submission records (a JSON array of the REVIEW
+     * findings; {@code []} passes by itself, "Tự đạt").
+     */
+    public record Assessment(List<LayoutPreflight.Issue> issues, Integer countedColours, Integer colourLimit,
+                             Integer plates, String reviewFlags) {
+        public boolean blocked() {
+            return issues.stream().anyMatch(LayoutPreflight.Issue::blocks);
+        }
+
+        List<LayoutPreflight.Issue> blocking() {
+            return issues.stream().filter(LayoutPreflight.Issue::blocks).toList();
         }
     }
 
-    private static final String NO_FLAGS = "[]";
-
     /**
      * The first, read-only step (see the class javadoc), in the caller's transaction: how a batch checks each of its
-     * designs.
+     * designs. {@code version} null is the studio's dry run, which asks only that the design is a draft.
      */
-    Plan plan(UUID id, UUID actor, long version) {
+    Plan plan(UUID id, UUID actor, Long version) {
         DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         CustomerDesignRules.requireOwner(actor, draft.getOwnerUserId(), draft.getStatus());
-        requireSubmittable(draft, version);
+        if (version == null) {
+            CustomerDesignRules.requireDraft(draft.getStatus());
+        } else {
+            requireSubmittable(draft, version);
+        }
         if (draft.getTemplateId() == null) {
             throw new BusinessException(ErrorCode.CONFLICT, "This design was not started on a template").localized("refusal.design.noTemplate");
         }
@@ -153,12 +196,7 @@ public class DesignSubmissionService {
             issues.add(new LayoutPreflight.Issue("CARTON_SPEC_MISSING", null, null,
                     "The variant has no carton specification yet; ask the sales staff"));
         }
-        Object document = CanonicalJson.parse(layout.getDocument());
-        issues.addAll(LayoutPreflight.check(document, template, assetsOf(id)));
-        PrintCount count = printCount(draft, document, issues);
-        if (!issues.isEmpty()) {
-            return Plan.refused(issues, List.of(), template);
-        }
+        PrintOption rule = printRule(draft, issues);
         Map<DesignArtifactRole, DesignArtifactJpaEntity> files = currentFiles(draft);
         List<String> outdated = new ArrayList<>();
         for (DesignArtifactRole role : SUBMITTED_FILES) {
@@ -169,55 +207,132 @@ public class DesignSubmissionService {
             }
         }
         outdated.sort(String::compareTo);
-        if (!outdated.isEmpty()) {
-            return Plan.refused(List.of(), outdated, template);
-        }
-        // The press reads the print file, the producer the technical spec: both are documents, never a picture.
-        for (DesignArtifactRole role : List.of(DesignArtifactRole.PRINT_READY, DesignArtifactRole.TECHNICAL_SPEC)) {
-            if (!"application/pdf".equals(files.get(role).storedFile().contentType())) {
-                issues.add(new LayoutPreflight.Issue("PRINT_FILE_INVALID", null, null,
-                        "The " + role + " file must be a PDF"));
+        List<LayoutPreflight.Issue> fileIssues = new ArrayList<>();
+        DesignArtifactJpaEntity print = outdated.isEmpty() ? files.get(DesignArtifactRole.PRINT_READY) : null;
+        if (outdated.isEmpty()) {
+            // The press reads the print file, the producer the technical spec: both are documents, never a picture.
+            for (DesignArtifactRole role : List.of(DesignArtifactRole.PRINT_READY, DesignArtifactRole.TECHNICAL_SPEC)) {
+                if (!"application/pdf".equals(files.get(role).storedFile().contentType())) {
+                    fileIssues.add(new LayoutPreflight.Issue("PRINT_FILE_INVALID", null, null,
+                            "The " + role + " file must be a PDF"));
+                }
             }
         }
-        DesignArtifactJpaEntity print = files.get(DesignArtifactRole.PRINT_READY);
-        return new Plan(issues, List.of(), template, print.storedFile().key(), print.getChecksum(), count.colours(),
-                count.flags());
-    }
-
-    private record PrintCount(int colours, String flags) {
+        return new Plan(id, issues, outdated, template, rule, CanonicalJson.parse(layout.getDocument()), assetsOf(id),
+                print == null ? null : print.storedFile().key(), print == null ? null : print.getChecksum(),
+                fileIssues);
     }
 
     /**
-     * The design's print choice checked against its template (design-3d-print plan §4.3): a design drawn on a template
-     * goes with a print method offered there, and its ink list counts the colours - over the method's limit it is
-     * refused, or flagged for the coordinator under a method that sends such a design to review. Task 2.3 adds the
-     * remaining checks and their levels; this is what a submission needs to record what it counted.
+     * The design's print choice against its template (design-3d-print plan §4.4): a design drawn on a template goes
+     * with a print method offered there ({@code PRINT_METHOD_REQUIRED} for a layout of schema version 1, which has
+     * none; {@code PRINT_METHOD_UNAVAILABLE} for one no longer offered). The effective rule, or null.
      */
-    private PrintCount printCount(DesignDraftJpaEntity draft, Object document, List<LayoutPreflight.Issue> issues) {
+    private PrintOption printRule(DesignDraftJpaEntity draft, List<LayoutPreflight.Issue> issues) {
         if (draft.getPrintMethodCode() == null) {
             issues.add(new LayoutPreflight.Issue("PRINT_METHOD_REQUIRED", null, null,
-                    "Choose how the design is printed"));
-            return new PrintCount(0, NO_FLAGS);
+                    "Choose how the design is printed: open it in the studio and pick a print method"));
+            return null;
         }
         var rule = printRules.effective(draft.getTemplateId(), draft.getPrintMethodCode(), draft.getPrintLayout());
         if (rule.isEmpty()) {
             issues.add(new LayoutPreflight.Issue("PRINT_METHOD_UNAVAILABLE", null, null,
                     "The print method " + draft.getPrintMethodCode() + " in " + draft.getPrintLayout()
-                            + " is not offered for this template any more; choose another"));
-            return new PrintCount(0, NO_FLAGS);
+                            + " is not offered for this template any more; choose another",
+                    Map.of("methodCode", draft.getPrintMethodCode(), "printLayout", draft.getPrintLayout())));
+            return null;
         }
-        int colours = DesignDocumentRules.countedColours(document, rule.get().whiteCounts());
-        int limit = rule.get().maxColours();
-        if (colours <= limit) {
-            return new PrintCount(colours, NO_FLAGS);
+        return rule.get().option();
+    }
+
+    /**
+     * The second step's preflight, with no transaction held: the server reads each image of the layout - at most
+     * {@value #MAX_IMAGES_READ}, each a decode of up to tens of megapixels; the rest go flagged
+     * ({@code IMAGES_NOT_ANALYSED}) - compares it with what the studio declared ({@link InkCheck}), and runs the layout
+     * preflight under the design's print rule ({@link LayoutPreflight#assess}). Images are read only under a print
+     * rule: without one the design is refused anyway.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Assessment assess(Plan plan) {
+        LayoutPreflight.ImageReadings readings = plan.rule() == null ? LayoutPreflight.ImageReadings.NONE
+                : readImages(plan);
+        LayoutPreflight.Result result = LayoutPreflight.assess(plan.document(), plan.template(), plan.assets(),
+                plan.rule(), readings);
+        List<LayoutPreflight.Issue> issues = new ArrayList<>(plan.issues());
+        issues.addAll(result.issues());
+        return new Assessment(issues, result.countedColours(), result.colourLimit(), result.plates(),
+                flags(result.reviewFlags()));
+    }
+
+    private LayoutPreflight.ImageReadings readImages(Plan plan) {
+        Map<String, LayoutPreflight.ImageReading> read = new LinkedHashMap<>();
+        Set<String> skipped = new HashSet<>();
+        for (LayoutPreflight.PlacedImage image : LayoutPreflight.placedImages(plan.document())) {
+            String assetId = image.assetId();
+            if (read.containsKey(assetId) || skipped.contains(assetId) || !plan.assets().containsKey(assetId)) {
+                continue;
+            }
+            if (read.size() >= MAX_IMAGES_READ) {
+                skipped.add(assetId);
+                continue;
+            }
+            ImageAnalysis analysis;
+            try {
+                analysis = imageAnalysis.analyse(plan.designId(), UUID.fromString(assetId));
+            } catch (BusinessException gone) {
+                // Removed since the first read: the preflight's ASSET_INVALID already speaks for it.
+                continue;
+            }
+            read.put(assetId, new LayoutPreflight.ImageReading(analysis,
+                    InkCheck.judge(image.inks(), image.tone(), analysis)));
         }
-        if (rule.get().blocksOverLimit()) {
-            issues.add(new LayoutPreflight.Issue("COLOR_COUNT_EXCEEDED", null, null,
-                    colours + " colours, the print method allows " + limit));
-            return new PrintCount(colours, NO_FLAGS);
+        return new LayoutPreflight.ImageReadings(read, skipped.size());
+    }
+
+    /**
+     * The REVIEW findings as {@code design_draft.review_flags} keeps them: {@code rule}, {@code surfaceCode},
+     * {@code elementId}, the {@code estimated} colours and the {@code limit} where the finding has them (the column's
+     * documented keys), then its {@code message} and every value behind it.
+     */
+    private String flags(List<LayoutPreflight.Issue> review) {
+        ArrayNode tree = json.createArrayNode();
+        // A tree, not maps: the application's mapper leaves null members out, and a flag about the whole design keeps
+        // its null surfaceCode and elementId, as the column documents.
+        for (LayoutPreflight.Issue issue : review) {
+            ObjectNode flag = tree.addObject();
+            flag.put("rule", issue.rule());
+            flag.put("surfaceCode", issue.surfaceCode());
+            flag.put("elementId", issue.elementId());
+            Object estimated = issue.values().containsKey("estimated") ? issue.values().get("estimated")
+                    : issue.values().get("counted");
+            if (estimated != null) {
+                flag.set("estimated", json.valueToTree(estimated));
+            }
+            if (issue.values().get("limit") != null) {
+                flag.set("limit", json.valueToTree(issue.values().get("limit")));
+            }
+            flag.put("message", issue.message());
+            flag.set("values", json.valueToTree(issue.values()));
         }
-        return new PrintCount(colours, "[{\"rule\":\"COLOR_COUNT_EXCEEDED\",\"surfaceCode\":null,\"elementId\":null,"
-                + "\"estimated\":" + colours + ",\"limit\":" + limit + "}]");
+        try {
+            return json.writeValueAsString(tree);
+        } catch (JsonProcessingException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    /**
+     * The studio's dry run (design-3d-print plan §4.3): the submission's own preflight on the design's layout as it is
+     * saved now - the images read, the print rule applied - without its files and without changing anything. Its owner
+     * only, on a draft.
+     *
+     * @throws BusinessException 404 for anyone but the owner or an archived design; 409 {@code DESIGN_NOT_DRAFT}; 409
+     *         {@code CONFLICT} for a design without a template or a layout
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Assessment preflight(UUID id, UUID actor) {
+        Plan plan = tx.execute(status -> plan(id, actor, null));
+        return assess(plan);
     }
 
     /** {@code PREFLIGHT_FAILED} in the history, without touching the design: its version does not move. */
@@ -289,6 +404,9 @@ public class DesignSubmissionService {
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<LayoutPreflight.Issue> printFileIssues(Plan plan) {
+        if (!plan.fileIssues().isEmpty()) {
+            return plan.fileIssues();
+        }
         String problem;
         try (PrintFileCopy print = PrintFileCopy.download(storage, plan.printFileKey(), plan.printFileChecksum())) {
             problem = PrintFileGeometry.problem(print, plan.template());
@@ -304,7 +422,8 @@ public class DesignSubmissionService {
      * @param roundId the project's review round it is submitted in
      * @return when it was submitted
      */
-    Instant submitOne(DesignDraftJpaEntity draft, UUID actor, long version, Plan plan, UUID roundId) {
+    Instant submitOne(DesignDraftJpaEntity draft, UUID actor, long version, Plan plan, Assessment assessment,
+                      UUID roundId) {
         CustomerDesignRules.requireOwner(actor, draft.getOwnerUserId(), draft.getStatus());
         requireSubmittable(draft, version);
         // The print version, not the lock's: a template renamed or (de)activated meanwhile still fits the files.
@@ -316,7 +435,9 @@ public class DesignSubmissionService {
                     "refusal.design.templateChanged");
         }
         Instant now = clock.instant();
-        draft.submitForReview(now, plan.countedColours(), plan.reviewFlags());
+        // Under a print rule the colours were counted; a design without one never passed its preflight.
+        draft.submitForReview(now, assessment.countedColours() == null ? 0 : assessment.countedColours(),
+                assessment.reviewFlags());
         drafts.saveAndFlush(draft);
         decide(draft, actor, DesignDecisionType.SUBMITTED_FOR_REVIEW, "Layout " + documents.findById(draft.getId())
                 .map(DesignDocumentJpaEntity::getChecksum).orElse("-")
