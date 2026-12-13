@@ -10,17 +10,25 @@ import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.domain.ProducerRepository;
 import com.stockflow.order.internal.repository.ProducerSearch;
+import com.stockflow.product.api.PrintMethodSummary;
+import com.stockflow.product.api.PrintMethods;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * The producer catalogue (4A-1, kltn-docs 17 §4.3): the Production Coordinator registers producers, edits them, and
- * takes one out of use (INACTIVE) - never deletes it, as production orders name it.
+ * takes one out of use (INACTIVE) - never deletes it, as production orders name it. It also says which print methods
+ * each producer can do (task 3.5): the methods are {@code product}'s, read through {@code product :: api}.
  */
 @Service
 @Transactional
@@ -32,18 +40,31 @@ public class ProducerService {
 
     private final ProducerRepository producers;
     private final ProducerSearch search;
+    private final PrintMethods printMethods;
 
-    ProducerService(ProducerRepository producers, ProducerSearch search) {
+    ProducerService(ProducerRepository producers, ProducerSearch search, PrintMethods printMethods) {
         this.producers = producers;
         this.search = search;
+        this.printMethods = printMethods;
+    }
+
+    /** A producer declaring no print method: it takes every one. Audited here too: the call below is not proxied. */
+    @Auditable(action = AuditAction.CREATE, resourceType = "producer", resourceId = "#result?.id()")
+    public Producer register(String code, Producer.Details details) {
+        return register(code, details, null);
     }
 
     /**
-     * @throws BusinessException {@code PRODUCER_CODE_TAKEN}; {@code VALIDATION_FAILED} ({@link Producer#register})
+     * @param printMethodIds the print methods it can do, each ACTIVE; null or empty for none declared (every method)
+     * @throws BusinessException {@code PRODUCER_CODE_TAKEN}; {@code VALIDATION_FAILED} ({@link Producer#register});
+     *         {@code PRINT_METHOD_NOT_FOUND}; {@code PRINT_METHOD_INACTIVE}
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "producer", resourceId = "#result?.id()")
-    public Producer register(String code, Producer.Details details) {
+    public Producer register(String code, Producer.Details details, Set<UUID> printMethodIds) {
         Producer producer = Producer.register(code, details);
+        if (printMethodIds != null) {
+            declare(producer, printMethodIds);
+        }
         if (producers.codeTaken(producer.code())) {
             throw codeTaken(producer.code());
         }
@@ -60,10 +81,13 @@ public class ProducerService {
     /**
      * New details and status of a producer read at {@code version}.
      *
-     * @throws BusinessException {@code PRODUCER_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code VALIDATION_FAILED}
+     * @param printMethodIds the print methods it can do from now on; null keeps those declared, empty declares none
+     * @throws BusinessException {@code PRODUCER_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code VALIDATION_FAILED};
+     *         {@code PRINT_METHOD_NOT_FOUND}; {@code PRINT_METHOD_INACTIVE}
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "producer", resourceId = "#id")
-    public Producer update(UUID id, long version, Producer.Details details, Producer.Status status) {
+    public Producer update(UUID id, long version, Producer.Details details, Producer.Status status,
+                           Set<UUID> printMethodIds) {
         Producer producer = find(id);
         if (producer.version() != version) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK,
@@ -73,7 +97,42 @@ public class ProducerService {
         if (status != null) {
             producer.changeStatus(status);
         }
+        if (printMethodIds != null) {
+            declare(producer, printMethodIds);
+        }
         return producers.save(producer);
+    }
+
+    /**
+     * The print methods the producers declare, by id, for showing them by code and name: one read for a whole page.
+     * A method is shown whatever its status, so one switched off since it was declared is still seen.
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, PrintMethodSummary> printMethodsOf(Collection<Producer> shown) {
+        Set<UUID> ids = shown.stream().flatMap(p -> p.printMethodIds().stream()).collect(Collectors.toSet());
+        return ids.isEmpty() ? Map.of() : printMethods.methodsById(ids);
+    }
+
+    /**
+     * A method newly declared must exist and be ACTIVE: a producer is not told to take designs of a method nobody may
+     * choose. One it declared before may stay after it was switched off - sending the set back unchanged with an edit
+     * of the name must not fail on a decision the coordinator did not make now.
+     */
+    private void declare(Producer producer, Set<UUID> printMethodIds) {
+        Set<UUID> added = printMethodIds.stream().filter(id -> id != null && !producer.printMethodIds().contains(id))
+                .collect(Collectors.toSet());
+        Map<UUID, PrintMethodSummary> found = added.isEmpty() ? Map.of() : printMethods.methodsById(added);
+        List<UUID> unknown = added.stream().filter(id -> !found.containsKey(id)).sorted().toList();
+        if (!unknown.isEmpty()) {
+            throw new BusinessException(ErrorCode.PRINT_METHOD_NOT_FOUND, "No print method " + unknown);
+        }
+        List<String> inactive = found.values().stream().filter(m -> !m.active()).map(PrintMethodSummary::code)
+                .sorted().toList();
+        if (!inactive.isEmpty()) {
+            throw new BusinessException(ErrorCode.PRINT_METHOD_INACTIVE, "A producer declares only active print "
+                    + "methods: " + inactive);
+        }
+        producer.declarePrintMethods(printMethodIds);
     }
 
     @Transactional(readOnly = true)

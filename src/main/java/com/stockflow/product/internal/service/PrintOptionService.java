@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -116,8 +117,25 @@ public class PrintOptionService implements PrintMethods {
         if (code == null) {
             return Optional.empty();
         }
-        return methods.findByCode(code).map(m -> new PrintMethodSummary(m.id(), m.code(), m.spec().name(),
-                m.status().name(), m.spec().customerNote(), m.spec().sortOrder()));
+        return methods.findByCode(code).map(PrintOptionService::summary);
+    }
+
+    /** Every method is read and filtered: the configuration is a few dozen rows, one statement whatever is asked. */
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, PrintMethodSummary> methodsById(Collection<UUID> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Map.of();
+        }
+        Set<UUID> asked = new HashSet<>(ids);
+        Map<UUID, PrintMethodSummary> found = new LinkedHashMap<>();
+        methods.findAll().stream().filter(m -> asked.contains(m.id())).forEach(m -> found.put(m.id(), summary(m)));
+        return found;
+    }
+
+    private static PrintMethodSummary summary(PrintMethod m) {
+        return new PrintMethodSummary(m.id(), m.code(), m.spec().name(), m.status().name(), m.spec().customerNote(),
+                m.spec().sortOrder());
     }
 
     /**

@@ -6,7 +6,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -96,5 +99,28 @@ class ProducerTest {
             assertThat(Producer.isEmail(refused)).isFalse();
             assertThat(Producer.isEmail(accepted)).isTrue();
         });
+    }
+
+    @Test
+    @DisplayName("task 3.5: declaring no print method prints every one; once declared, only those")
+    void printMethods() {
+        Producer producer = Producer.register("IN1", details(Producer.Channel.PDF, null, 10));
+        UUID screen = UUID.randomUUID();
+        UUID offset = UUID.randomUUID();
+        assertThat(producer.printMethodIds()).isEmpty();
+        assertThat(producer.prints(screen)).as("none declared: every method").isTrue();
+
+        producer.declarePrintMethods(Set.of(screen));
+        assertThat(producer.printMethodIds()).containsExactly(screen);
+        assertThat(producer.prints(screen)).isTrue();
+        assertThat(producer.prints(offset)).isFalse();
+
+        producer.declarePrintMethods(Set.of());
+        assertThat(producer.prints(offset)).as("declaring none again takes every method").isTrue();
+
+        Set<UUID> withNull = new HashSet<>();
+        withNull.add(null);
+        assertThatThrownBy(() -> producer.declarePrintMethods(withNull)).extracting(ProducerTest::code)
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
     }
 }

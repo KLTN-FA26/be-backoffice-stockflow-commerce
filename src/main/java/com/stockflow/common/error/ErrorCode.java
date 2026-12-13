@@ -1685,6 +1685,12 @@ public enum ErrorCode {
     STAFF_ACCOUNT_REQUIRED("Customer accounts are managed from the customer screens", 409),
     /** A design holds at most 20 source files (task 4.3, {@code DesignSourceFileService.MAX_SOURCE_FILES}). */
     DESIGN_SOURCE_FILE_LIMIT_REACHED("This design already has the most source files allowed", 409),
+    /**
+     * A production order line's design was approved for a print method its producer does not declare (task 3.5,
+     * design-3d-print plan §3.6, §10.0 QC): refused when the order is given to, or sent to, that producer, and at draw-up
+     * when the producer makes none of the lines the batch lacks. The details name the SKU and the method.
+     */
+    PRODUCER_PRINT_METHOD_NOT_DECLARED("This producer does not print by the method of a line's design", 409),
 
     // ---- 413 / 415: payload problems
     PAYLOAD_TOO_LARGE("The uploaded file is too large", 413),

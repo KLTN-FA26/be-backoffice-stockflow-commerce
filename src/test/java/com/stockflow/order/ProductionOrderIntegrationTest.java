@@ -589,7 +589,7 @@ class ProductionOrderIntegrationTest {
                 .extracting(ProductionOrderIntegrationTest::code).isEqualTo(ErrorCode.PRODUCER_NOT_FOUND);
         Producer registered = producers.register(producerCode(), pdfProducer("Closed workshop"));
         Producer inactive = producers.update(registered.id(), registered.version(), pdfProducer("Closed workshop"),
-                Producer.Status.INACTIVE);
+                Producer.Status.INACTIVE, null);
         assertThatThrownBy(() -> productionOrders.drawUp(orderId, 1, inactive.id(), coordinator))
                 .extracting(ProductionOrderIntegrationTest::code).isEqualTo(ErrorCode.PRODUCER_INACTIVE);
 
@@ -663,7 +663,8 @@ class ProductionOrderIntegrationTest {
         ProductionOrder moved = productionOrders.edit(back.id(), back.version(), new ProductionOrder.Draft(
                 another.id(), back.needByDate(), back.note(), true, null, null));
         assertThat(moved.producerId()).isEqualTo(another.id());
-        producers.update(another.id(), another.version(), pdfProducer("Second workshop"), Producer.Status.INACTIVE);
+        producers.update(another.id(), another.version(), pdfProducer("Second workshop"), Producer.Status.INACTIVE,
+                null);
         assertThatThrownBy(() -> productionOrders.edit(moved.id(), moved.version(), draftOf(moved, null)))
                 .as("an inactive producer takes no new production order").extracting(ProductionOrderIntegrationTest::code)
                 .isEqualTo(ErrorCode.PRODUCER_INACTIVE);
@@ -903,7 +904,7 @@ class ProductionOrderIntegrationTest {
         ProductionOrder draft = drawUp(orderId, 1);
         Producer current = producers.get(producer.id());
         producers.update(current.id(), current.version(), pdfProducer("Production test workshop"),
-                Producer.Status.INACTIVE);
+                Producer.Status.INACTIVE, null);
         // Were the files downloaded first, this would answer PRINT_FILE_MISMATCH.
         changePrintFile();
 

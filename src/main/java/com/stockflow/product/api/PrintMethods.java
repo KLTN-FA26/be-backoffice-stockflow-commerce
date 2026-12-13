@@ -37,4 +37,10 @@ public interface PrintMethods {
 
     /** A print method by its code, ACTIVE or not. */
     Optional<PrintMethodSummary> methodByCode(String code);
+
+    /**
+     * The print methods of {@code ids}, ACTIVE or not, by id, in one read: a producer names the methods it can do by
+     * id (task 3.5). An unknown id is absent; empty in, empty out.
+     */
+    Map<UUID, PrintMethodSummary> methodsById(Collection<UUID> ids);
 }

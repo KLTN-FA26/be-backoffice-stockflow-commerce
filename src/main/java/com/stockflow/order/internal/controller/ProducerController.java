@@ -12,6 +12,7 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
 import com.stockflow.order.internal.domain.Producer;
 import com.stockflow.order.internal.service.ProducerService;
+import com.stockflow.product.api.PrintMethodSummary;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -32,6 +33,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -66,21 +72,38 @@ class ProducerController {
             Integer standardLeadDays,
             @Size(max = 500, message = "note is at most 500 characters") String note,
             @Schema(description = "On update: ACTIVE, or INACTIVE to take no new production order") Producer.Status status,
-            @Schema(description = "On update: the version the producer was read at") Long version
+            @Schema(description = "On update: the version the producer was read at") Long version,
+            @Schema(description = "The print methods it can do, by id, each ACTIVE when first declared. Empty: none "
+                    + "declared, it takes every method. On update, absent keeps those declared")
+            @Size(max = 50, message = "printMethodIds holds at most 50 methods") Set<UUID> printMethodIds
     ) {
         Producer.Details details() {
             return new Producer.Details(name, contactName, contactPhone, email, channel, standardLeadDays, note);
         }
     }
 
+    /** A print method a producer declares, as the producer screen names it. */
+    @Schema(name = "ProducerPrintMethod")
+    record PrintMethodRef(UUID id, String code, String name,
+                          @Schema(description = "ACTIVE or INACTIVE (switched off since it was declared)")
+                          String status) {
+    }
+
     /** A producer of the catalogue. */
     @Schema(name = "Producer")
     record ProducerResponse(UUID id, String code, String name, String contactName, String contactPhone, String email,
                             Producer.Channel channel, int standardLeadDays, Producer.Status status, String note,
-                            long version) {
-        static ProducerResponse of(Producer p) {
+                            long version,
+                            @Schema(description = "The print methods it declares, in display order; empty when it "
+                                    + "takes every method") List<PrintMethodRef> printMethods) {
+        static ProducerResponse of(Producer p, Map<UUID, PrintMethodSummary> methods) {
+            List<PrintMethodRef> declared = p.printMethodIds().stream().map(methods::get)
+                    .filter(Objects::nonNull)
+                    .sorted(Comparator.comparingInt(PrintMethodSummary::sortOrder)
+                            .thenComparing(PrintMethodSummary::code))
+                    .map(m -> new PrintMethodRef(m.id(), m.code(), m.name(), m.status())).toList();
             return new ProducerResponse(p.id(), p.code(), p.name(), p.contactName(), p.contactPhone(), p.email(),
-                    p.channel(), p.standardLeadDays(), p.status(), p.note(), p.version());
+                    p.channel(), p.standardLeadDays(), p.status(), p.note(), p.version(), declared);
         }
     }
 
@@ -100,8 +123,10 @@ class ProducerController {
                                                             @RequestParam(required = false) String sort,
                                                             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(producers.list(q, status, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size, sort)
-                .map(ProducerResponse::of));
+        PageResponse<Producer> found = producers.list(q, status, page, size == null ? Pages.DEFAULT_PAGE_SIZE : size,
+                sort);
+        Map<UUID, PrintMethodSummary> methods = producers.printMethodsOf(found.items());
+        return ApiResponse.ok(found.map(p -> ProducerResponse.of(p, methods)));
     }
 
     @GetMapping("/{id}")
@@ -109,26 +134,34 @@ class ProducerController {
     @RequiresPermission(resource = OrderResources.PRODUCERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<ProducerResponse> one(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(ProducerResponse.of(producers.get(id)));
+        return ApiResponse.ok(view(producers.get(id)));
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Register a producer (Production Coordinator). 409 PRODUCER_CODE_TAKEN")
+    @Operation(summary = "Register a producer (Production Coordinator). 409 PRODUCER_CODE_TAKEN; 404 "
+            + "PRINT_METHOD_NOT_FOUND; 409 PRINT_METHOD_INACTIVE")
     @RequiresPermission(resource = OrderResources.PRODUCERS, action = Action.CREATE, scope = DataScope.ALL)
     public ApiResponse<ProducerResponse> register(@Valid @RequestBody ProducerRequest request,
                                                   @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(ProducerResponse.of(producers.register(request.code(), request.details())));
+        return ApiResponse.ok(view(producers.register(request.code(), request.details(),
+                request.printMethodIds())));
     }
 
     @PutMapping("/{id}")
-    @Operation(summary = "Edit a producer, or take it out of use (INACTIVE) - read at `version`. The code never changes")
+    @Operation(summary = "Edit a producer, or take it out of use (INACTIVE) - read at `version`. The code never "
+            + "changes; `printMethodIds` absent keeps the declared methods. 404 PRINT_METHOD_NOT_FOUND; 409 PRINT_METHOD_INACTIVE "
+            + "for a method newly declared")
     @RequiresPermission(resource = OrderResources.PRODUCERS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<ProducerResponse> update(@PathVariable UUID id, @Valid @RequestBody ProducerRequest request,
                                                 @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(ProducerResponse.of(producers.update(id, request.version() == null ? -1
-                : request.version(), request.details(), request.status())));
+        return ApiResponse.ok(view(producers.update(id, request.version() == null ? -1
+                : request.version(), request.details(), request.status(), request.printMethodIds())));
+    }
+
+    private ProducerResponse view(Producer producer) {
+        return ProducerResponse.of(producer, producers.printMethodsOf(List.of(producer)));
     }
 }

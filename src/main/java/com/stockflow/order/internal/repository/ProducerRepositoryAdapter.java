@@ -11,8 +11,10 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Repository;
 
+import java.time.Clock;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** {@link ProducerRepository} and the catalogue's paged search over {@code ordering.producer}. */
@@ -20,14 +22,16 @@ import java.util.UUID;
 class ProducerRepositoryAdapter implements ProducerRepository, ProducerSearch {
 
     private final ProducerJpaRepository jpa;
+    private final Clock clock;
 
-    ProducerRepositoryAdapter(ProducerJpaRepository jpa) {
+    ProducerRepositoryAdapter(ProducerJpaRepository jpa, Clock clock) {
         this.jpa = jpa;
+        this.clock = clock;
     }
 
     @Override
     public Optional<Producer> findById(UUID id) {
-        return jpa.findById(id).map(ProducerRepositoryAdapter::toDomain);
+        return jpa.findWithPrintMethodsById(id).map(ProducerRepositoryAdapter::toDomain);
     }
 
     @Override
@@ -46,6 +50,7 @@ class ProducerRepositoryAdapter implements ProducerRepository, ProducerSearch {
         }
         entity.apply(p.name(), p.contactName(), p.contactPhone(), p.email(), p.channel(), p.standardLeadDays(),
                 p.status(), p.note());
+        entity.declarePrintMethods(p.printMethodIds(), clock.instant());
         return toDomain(jpa.saveAndFlush(entity));
     }
 
@@ -62,6 +67,7 @@ class ProducerRepositoryAdapter implements ProducerRepository, ProducerSearch {
 
     private static Producer toDomain(ProducerJpaEntity e) {
         return new Producer(e.getId(), e.getCode(), e.getName(), e.getContactName(), e.getContactPhone(), e.getEmail(),
-                e.getChannel(), e.getStandardLeadDays(), e.getStatus(), e.getNote(), e.getVersion());
+                e.getChannel(), e.getStandardLeadDays(), e.getStatus(), e.getNote(), Set.copyOf(e.getPrintMethodIds()),
+                e.getVersion());
     }
 }

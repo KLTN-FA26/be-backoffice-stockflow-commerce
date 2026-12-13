@@ -4,8 +4,10 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -16,6 +18,11 @@ import java.util.regex.Pattern;
  * question B44), which the late warnings measure against (§4.12).
  *
  * <p>Never deleted: production orders name it. An INACTIVE producer takes no new production order.</p>
+ *
+ * <p>It declares the print methods its machines print, by id (design-3d-print plan §3.6, task 3.5;
+ * {@code ordering.producer_print_method}). Declaring none means it takes every method: a producer registered before
+ * methods existed, or one the coordinator has not asked yet, keeps receiving what it received. Which methods may be
+ * declared (only ACTIVE ones) is the service's to check: the methods belong to {@code product}.</p>
  */
 public final class Producer {
 
@@ -44,11 +51,13 @@ public final class Producer {
     private int standardLeadDays;
     private Status status;
     private String note;
+    private Set<UUID> printMethodIds;
     private final long version;
 
     /** Restores one as stored. */
     public Producer(UUID id, String code, String name, String contactName, String contactPhone, String email,
-                    Channel channel, int standardLeadDays, Status status, String note, long version) {
+                    Channel channel, int standardLeadDays, Status status, String note, Set<UUID> printMethodIds,
+                    long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.code = Objects.requireNonNull(code, "code");
         this.name = name;
@@ -59,6 +68,7 @@ public final class Producer {
         this.standardLeadDays = standardLeadDays;
         this.status = Objects.requireNonNull(status, "status");
         this.note = note;
+        this.printMethodIds = Set.copyOf(Objects.requireNonNull(printMethodIds, "printMethodIds"));
         this.version = version;
     }
 
@@ -79,7 +89,7 @@ public final class Producer {
             throw invalid("A producer's code is 2 to 32 letters, digits, '-' or '_', starting with a letter or digit");
         }
         Producer producer = new Producer(Identifiers.newId(), normalized, null, null, null, null, Channel.EMAIL,
-                DEFAULT_LEAD_DAYS, Status.ACTIVE, null, 0L);
+                DEFAULT_LEAD_DAYS, Status.ACTIVE, null, Set.of(), 0L);
         producer.edit(details);
         return producer;
     }
@@ -114,6 +124,32 @@ public final class Producer {
         this.channel = newChannel;
         this.standardLeadDays = lead;
         this.note = text(details.note(), 500);
+    }
+
+    /**
+     * The print methods it can do from now on, replacing those declared; an empty set declares none, so it takes every
+     * method again.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED} for a null id among them
+     */
+    public void declarePrintMethods(Set<UUID> methodIds) {
+        Objects.requireNonNull(methodIds, "methodIds");
+        Set<UUID> declared = new LinkedHashSet<>();
+        for (UUID methodId : methodIds) {
+            if (methodId == null) {
+                throw invalid("A print method is named by its id");
+            }
+            declared.add(methodId);
+        }
+        this.printMethodIds = Set.copyOf(declared);
+    }
+
+    /**
+     * Whether it can print by the method of id {@code methodId}: always when it declares none (every method), else when
+     * the method is among those it declares.
+     */
+    public boolean prints(UUID methodId) {
+        return printMethodIds.isEmpty() || printMethodIds.contains(methodId);
     }
 
     /** Takes no new production order while INACTIVE; those it has are kept. */
@@ -185,5 +221,7 @@ public final class Producer {
     public int standardLeadDays() { return standardLeadDays; }
     public Status status() { return status; }
     public String note() { return note; }
+    /** The print methods it declares; empty when it takes every method. */
+    public Set<UUID> printMethodIds() { return printMethodIds; }
     public long version() { return version; }
 }

@@ -426,7 +426,9 @@ class ProductionOrderController {
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Draw up a production order for what a delivery batch of a confirmed order of a contract "
             + "lacks at its shipping warehouse (Production Coordinator). 409 PRODUCTION_ORDER_NOTHING_SHORT; 409 "
-            + "PRINT_FILE_MISSING / PRINT_FILE_MISMATCH when a SKU's approved design files are gone or changed (12 BR-10)")
+            + "PRINT_FILE_MISSING / PRINT_FILE_MISMATCH when a SKU's approved design files are gone or changed (12 BR-10). "
+            + "Only the lines whose print method the producer declares are taken, the rest stay lacking for another "
+            + "producer; 409 PRODUCER_PRINT_METHOD_NOT_DECLARED when it makes none of them")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.CREATE, scope = DataScope.ALL)
     public ApiResponse<ProductionOrderResponse> drawUp(@Valid @RequestBody DrawUpRequest request,
                                                        @AuthenticatedUser CurrentUser user) {
@@ -442,7 +444,7 @@ class ProductionOrderController {
             + "sales order still short of them, never more cartons than were written off. 409 "
             + "PRODUCTION_ORDER_WRITE_OFF_INVALID, PRODUCTION_ORDER_WRITE_OFF_MADE_UP, PRODUCTION_ORDER_NOTHING_SHORT "
             + "(the cartons were surplus), PRODUCTION_ORDER_NOT_ALLOWED (the order cancelled, closed or on hold), "
-            + "PRINT_FILE_MISSING / PRINT_FILE_MISMATCH")
+            + "PRINT_FILE_MISSING / PRINT_FILE_MISMATCH, PRODUCER_PRINT_METHOD_NOT_DECLARED")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.CREATE, scope = DataScope.ALL)
     public ApiResponse<ProductionOrderResponse> drawUpReplacement(@PathVariable UUID id,
                                                                   @Valid @RequestBody DrawUpReplacementRequest request,
@@ -465,7 +467,8 @@ class ProductionOrderController {
     }
 
     @PutMapping("/{id}")
-    @Operation(summary = "Edit a draft production order (producer, need-by date, note, sample flag, lines)")
+    @Operation(summary = "Edit a draft production order (producer, need-by date, note, sample flag, lines). 409 "
+            + "PRODUCER_PRINT_METHOD_NOT_DECLARED when the new producer cannot print one of its lines")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<ProductionOrderResponse> edit(@PathVariable UUID id, @Valid @RequestBody EditRequest request,
                                                      @AuthenticatedUser CurrentUser user) {
@@ -483,7 +486,8 @@ class ProductionOrderController {
     @PostMapping("/{id}/sending")
     @Operation(summary = "Send a draft production order to its producer (Production Coordinator; no approval step - "
             + "the one who drew it up may send it). The print files are checked first: 409 PRINT_FILE_MISSING when "
-            + "one is no longer in file storage, 409 PRINT_FILE_MISMATCH when one changed")
+            + "one is no longer in file storage, 409 PRINT_FILE_MISMATCH when one changed; 409 "
+            + "PRODUCER_PRINT_METHOD_NOT_DECLARED when its producer cannot print one of its lines")
     @RequiresPermission(resource = OrderResources.PRODUCTION_ORDERS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<ProductionOrderResponse> send(@PathVariable UUID id, @Valid @RequestBody VersionRequest request,
                                                      @AuthenticatedUser CurrentUser user) {
