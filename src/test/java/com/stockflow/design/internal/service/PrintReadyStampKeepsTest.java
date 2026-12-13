@@ -81,7 +81,7 @@ class PrintReadyStampKeepsTest {
     private static byte[] stamped(byte[] pdf, PrintOutputIntentProperties intent, String title) throws Exception {
         try (PrintFileCopy in = PrintFileCopy.empty(); PrintFileCopy out = PrintFileCopy.empty()) {
             Files.write(in.path(), pdf);
-            new PrintReadyStamp(intent).stamp(in, cup(), title, out);
+            new PrintReadyStamp(intent).stamp(in, cup(), null, title, out);
             return Files.readAllBytes(out.path());
         }
     }

@@ -81,9 +81,14 @@ class ApprovalFilesTest {
 
     /** {@code pdf} stamped for {@code template}, through files on disk as the approval does. */
     private static byte[] stamped(byte[] pdf, PrintConfig template, String title) throws Exception {
+        return stamped(pdf, template, null, title);
+    }
+
+    private static byte[] stamped(byte[] pdf, PrintConfig template, com.stockflow.product.api.PrintOption rule,
+                                  String title) throws Exception {
         try (PrintFileCopy in = PrintFileCopy.empty(); PrintFileCopy out = PrintFileCopy.empty()) {
             Files.write(in.path(), pdf);
-            new PrintReadyStamp(INTERIM).stamp(in, template, title, out);
+            new PrintReadyStamp(INTERIM).stamp(in, template, rule, title, out);
             return Files.readAllBytes(out.path());
         }
     }
@@ -182,6 +187,32 @@ class ApprovalFilesTest {
                 assertThat(page.getCOSObject().containsKey(COSName.ART_BOX)).isFalse();
             }
         }
+    }
+
+    /** Task 4.6, N2: under a method with a bleed the stamp keeps the file's BleedBox, and refuses a file without it. */
+    @Test
+    void underABleedTheStampKeepsTheBleedBoxAndRefusesAFileWithoutOne() throws Exception {
+        var front = PrintFileGeometryTest.rule("ONE_SIDE", "FLAT_DEVELOPED", "3");
+        byte[] original;
+        try (var document = new PDDocument()) {
+            for (double width : new double[] {260, 260, 120, 120}) {
+                var page = new PDPage(new PDRectangle(-3 * PT, -3 * PT, (float) (width + 6) * PT, 286 * PT));
+                page.setTrimBox(new PDRectangle((float) width * PT, 280 * PT));
+                page.setBleedBox(page.getMediaBox());
+                document.addPage(page);
+            }
+            var out = new ByteArrayOutputStream();
+            document.save(out);
+            original = out.toByteArray();
+        }
+        try (PDDocument document = Loader.loadPDF(stamped(original, bag(), front, "x"))) {
+            PDPage page = document.getPage(0);
+            assertThat((double) page.getTrimBox().getWidth()).isCloseTo(260 * PT, within(0.01));
+            assertThat((double) page.getBleedBox().getLowerLeftX()).isCloseTo(-3 * PT, within(0.01));
+            assertThat((double) page.getBleedBox().getWidth()).isCloseTo(266 * PT, within(0.01));
+        }
+        assertThatThrownBy(() -> stamped(bagSides(), bag(), front, "x"))
+                .extracting(ex -> ((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.DESIGN_PRINT_FILE_INVALID);
     }
 
     @Test

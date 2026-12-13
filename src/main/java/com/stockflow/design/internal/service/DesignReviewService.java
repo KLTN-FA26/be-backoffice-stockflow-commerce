@@ -215,8 +215,8 @@ public class DesignReviewService {
                 approval.printReadyChecksum());
              PrintFileCopy stamped = PrintFileCopy.empty()) {
             // Titled by its template and design: the customer's SKU exists only once the approval commits.
-            int pages = stamp.stamp(submitted, approval.template(), "Print file " + approval.template().code() + ", design " + id,
-                    stamped);
+            int pages = stamp.stamp(submitted, approval.template(), approval.rule(),
+                    "Print file " + approval.template().code() + ", design " + id, stamped);
             long size = stamped.size();
             if (size > FileCategory.DESIGN_RENDER.maxBytes()) {
                 throw new BusinessException(ErrorCode.DESIGN_PRINT_FILE_INVALID, "Stamped, the print file is larger than "
@@ -265,7 +265,7 @@ public class DesignReviewService {
     private record Approval(long version, String layoutChecksum, Map<DesignArtifactRole, UUID> files,
                             StoredFile printReady, String printReadyChecksum, PrintConfig template,
                             String productName, UomConversion carton, String customerSku, String ruleFingerprint,
-                            Confirmation confirmation) {
+                            Confirmation confirmation, com.stockflow.product.api.PrintOption rule) {
     }
 
     private Approval approval(UUID id, long version, String customerSku, Confirmation confirmation) {
@@ -312,7 +312,8 @@ public class DesignReviewService {
                 List.of()).stream().filter(unit -> unit.active() && unit.factor() > 1)
                 .max(Comparator.comparingInt(UomConversion::factor)).orElse(null);
         return new Approval(draft.getVersion(), layout.getChecksum(), submitted, print.storedFile(),
-                print.getChecksum(), template, productName, carton, sku, rule.fingerprint(), confirmation);
+                print.getChecksum(), template, productName, carton, sku, rule.fingerprint(), confirmation,
+                rule.option());
     }
 
     private DesignWorkflowService.DraftView approveLocked(UUID id, UUID actor, String note, Approval approval,

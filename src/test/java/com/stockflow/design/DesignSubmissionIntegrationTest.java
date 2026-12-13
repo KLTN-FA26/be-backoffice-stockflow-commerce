@@ -204,7 +204,8 @@ class DesignSubmissionIntegrationTest {
     /** The three files the studio renders on submit, each naming {@code checksum}: the print file one page per area. */
     private void uploadFiles(String checksum) throws Exception {
         uploadFile("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
-        uploadFile("PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()),
+        uploadFile("PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()),
                 checksum);
         uploadFile("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
     }
@@ -365,13 +366,40 @@ class DesignSubmissionIntegrationTest {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("PRINT_FILE_INVALID"));
 
-        // A PDF, but of A4 pages rather than the cup's unrolled wall.
+        // A PDF, but of A4 pages rather than the cup's unrolled wall: what was expected and what came, in millimetres.
         uploadFile("PRINT_READY", "print.pdf", "application/pdf", pdf(210, 297), checksum);
         submit(version())
                 .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("PRINT_FILE_INVALID"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("PRINT_FILE_PAGE_SIZE"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].level").value("BLOCK"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].surfaceCode").value("BODY"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.artwork").value("FLAT_DEVELOPED"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.actualWidthMm").value(210.0))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.expectedWidthMm")
+                        .value(Math.round(surface.flatWidth() * 100) / 100.0))
                 .andExpect(jsonPath("$.details.designs[0].issues[0].message").value(org.hamcrest.Matchers.containsString("size")));
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("DRAFT"));
+        assertThat(decisions()).last().isEqualTo("PREFLIGHT_FAILED");
+    }
+
+    /**
+     * Task 4.6, N2: screen printing on a paper cup bleeds 3 mm (the starting matrix), so the studio's page of before - its
+     * BleedBox the trim - is refused with the bleed asked and what the file has.
+     */
+    @Test
+    void aPrintFileWithoutTheMethodsBleedIsRefused() throws Exception {
+        String checksum = saveLogoLayout(uploadLogo(1200));
+        uploadFile("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
+        uploadFile("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
+        uploadFile("PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()),
+                checksum);
+
+        submit(version())
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("PRINT_FILE_BLEED"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].level").value("BLOCK"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.bleedMm").value(3.0))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.page").value(1));
         assertThat(decisions()).last().isEqualTo("PREFLIGHT_FAILED");
     }
 

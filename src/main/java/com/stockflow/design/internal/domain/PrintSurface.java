@@ -45,6 +45,20 @@ public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sec
 
     double vTo();
 
+    /**
+     * How far round the area its surface coordinates run: a cone's median circumference over the wall (the arc at the
+     * wall's mid radius), a rectangle's width. The one width of the band that a print layout's frames
+     * ({@code PrintFrames}) and a rectangular artwork ({@code PrintArtwork}, {@code RECT_MEDIAN}) are both measured on.
+     */
+    default double around() {
+        return uTo() - uFrom();
+    }
+
+    /** The band's height in surface coordinates: down the slant of a cone's wall, a rectangle's height. */
+    default double band() {
+        return vTo() - vFrom();
+    }
+
     /** Surface coordinates to the flat point. */
     Placed toFlat(double u, double v);
 

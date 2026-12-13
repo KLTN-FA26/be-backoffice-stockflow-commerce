@@ -162,7 +162,8 @@ class DesignSourceFileIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":0,\"document\":" + layout + "}"))
                 .andExpect(status().isOk())).get("checksum").asText();
         artifact("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8));
-        artifact("PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()));
+        artifact("PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()));
         artifact("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297));
     }
 

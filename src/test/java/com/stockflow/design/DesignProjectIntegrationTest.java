@@ -389,7 +389,8 @@ class DesignProjectIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(design) + ",\"document\":"
                         + layout + "}")).andExpect(status().isOk())).get("checksum").asText();
         upload(design, "CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
-        upload(design, "PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()),
+        upload(design, "PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()),
                 checksum);
         upload(design, "TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
     }

@@ -188,7 +188,8 @@ class DesignReviewIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":0,\"document\":" + layout + "}"))
                 .andExpect(status().isOk())).get("checksum").asText();
         upload("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
-        upload("PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()),
+        upload("PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()),
                 checksum);
         upload("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
         round = data(mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
@@ -367,6 +368,9 @@ class DesignReviewIntegrationTest {
             assertThat(stamped.getDocumentInformation().getTrapped()).isEqualTo("False");
             PDRectangle trim = stamped.getPage(0).getTrimBox();
             assertThat((double) trim.getWidth()).isCloseTo(surface.flatWidth() * 72 / 25.4, within(0.01));
+            // The method's 3 mm bleed round it, as the file had it (task 4.6, N2).
+            assertThat((double) stamped.getPage(0).getBleedBox().getWidth())
+                    .isCloseTo((surface.flatWidth() + 6) * 72 / 25.4, within(0.01));
             assertThat(stamped.getDocumentCatalog().getMetadata()).isNotNull();
             // Named by its template and design: the variant's SKU is not the customer's.
             assertThat(stamped.getDocumentInformation().getTitle()).isEqualTo("Print file CUP12-BODY, design " + design)
@@ -774,7 +778,8 @@ class DesignReviewIntegrationTest {
                 .andExpect(jsonPath("$.data.print.methodCode").value(option.methodCode()));
         // The files were rendered under the old method: rendered again, then submitted again, through Sales.
         upload("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
-        upload("PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()),
+        upload("PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()),
                 checksum);
         upload("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
         String again = resubmit();

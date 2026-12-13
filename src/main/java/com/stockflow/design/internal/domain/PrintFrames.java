@@ -86,8 +86,8 @@ final class PrintFrames {
             boolean printed = faces == null || faces.contains(area.code());
             return new PrintFrames(printed, List.of(whole), false, false, u0, u1, null, 0, rule);
         }
-        double around = u1 - u0;
-        double band = v1 - v0;
+        double around = surface.around();
+        double band = surface.band();
         double height = Math.min(rule.frameHeightMm() == null ? band : mm(rule.frameHeightMm()), band);
         double top = v0 + (band - height) / 2;
         double bottom = top + height;

@@ -185,7 +185,8 @@ class DesignStudioEndToEndTest {
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version() + ",\"document\":"
                         + layout + "}")).andExpect(status().isOk())).get("checksum").asText();
         render("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
-        render("PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()), checksum);
+        render("PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()), checksum);
         render("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
     }
 
@@ -339,9 +340,12 @@ class DesignStudioEndToEndTest {
         assertThat(download.headers().firstValue("Access-Control-Allow-Origin")).isPresent();
         try (PDDocument stamped = Loader.loadPDF(download.body())) {
             assertThat(stamped.getDocumentInformation().getCustomMetadataValue("GTS_PDFXVersion")).isEqualTo("PDF/X-4");
-            // The page is the print area: no bleed around it, the trim is all of it.
-            assertThat(stamped.getPage(0).getTrimBox().getWidth()).isEqualTo(stamped.getPage(0).getMediaBox()
-                    .getWidth());
+            // The trim is the print area, the method's 3 mm bleed round it all the page (task 4.6, N2).
+            float bleed = (float) PrintReadyPdf.PAPER_CUP_BLEED_MM * 72 / 25.4f;
+            assertThat(stamped.getPage(0).getTrimBox().getWidth()).isCloseTo(stamped.getPage(0).getMediaBox()
+                    .getWidth() - 2 * bleed, org.assertj.core.api.Assertions.within(0.01f));
+            assertThat(stamped.getPage(0).getBleedBox().getWidth()).isCloseTo(stamped.getPage(0).getMediaBox()
+                    .getWidth(), org.assertj.core.api.Assertions.within(0.01f));
         }
     }
 }

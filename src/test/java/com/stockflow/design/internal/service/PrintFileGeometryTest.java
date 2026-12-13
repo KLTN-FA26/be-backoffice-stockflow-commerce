@@ -6,15 +6,28 @@ import com.stockflow.product.api.CupModel;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintAreaShape;
 import com.stockflow.product.api.PrintConfig;
+import com.stockflow.product.api.PrintOption;
 import com.stockflow.product.api.ProductModel;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.PDResources;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
+import org.apache.pdfbox.pdmodel.font.PDFont;
+import org.apache.pdfbox.pdmodel.font.PDType0Font;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -81,10 +94,26 @@ class PrintFileGeometryTest {
     }
 
     private static String problemOf(byte[] bytes, PrintConfig template) throws Exception {
+        List<PrintFileGeometry.Finding> found = findingsOf(bytes, template, null);
+        return found.isEmpty() ? null : found.get(0).message();
+    }
+
+    static List<PrintFileGeometry.Finding> findingsOf(byte[] bytes, PrintConfig template, PrintOption rule)
+            throws Exception {
         try (PrintFileCopy file = PrintFileCopy.empty()) {
             Files.write(file.path(), bytes);
-            return PrintFileGeometry.problem(file, template);
+            return PrintFileGeometry.findings(file, template, rule);
         }
+    }
+
+    /** A print rule of {@code layout}, drawn as {@code artwork}, with {@code bleedMm} of bleed; the rest screen printing's. */
+    static PrintOption rule(String layout, String artwork, String bleedMm) {
+        return new PrintOption(UUID.randomUUID(), UUID.randomUUID(), "SCREEN", "In lụa", null, layout, "SPOT", 3, true,
+                true, true, "SOLID", null, null, null, null, true, "BLOCK", artwork,
+                "TWO_SIDES".equals(layout) || "ONE_SIDE".equals(layout) ? new BigDecimal("60") : null, null,
+                "FULL_WRAP".equals(layout) ? "GAP" : null, "FULL_WRAP".equals(layout) ? new BigDecimal("10") : null,
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal(bleedMm), UUID.randomUUID(), "TYPE",
+                "Type", Map.of(), "f".repeat(64));
     }
 
     private static PrintSurface wall() {
@@ -172,5 +201,203 @@ class PrintFileGeometryTest {
             assertThat(path).exists();
         }
         assertThat(path).doesNotExist();
+    }
+
+    // ---- the artwork form and the bleed of the print method (tasks 4.6, 4.7; plan §10.0 N1, N2) ----
+
+    /** A page whose TrimBox is {@code widthMm} x {@code heightMm} and whose BleedBox and MediaBox reach {@code bleedMm} round it. */
+    static Page bled(double widthMm, double heightMm, double bleedMm) {
+        Mm whole = new Mm(-bleedMm, -bleedMm, widthMm + 2 * bleedMm, heightMm + 2 * bleedMm);
+        return new Page(whole, whole, new Mm(0, 0, widthMm, heightMm));
+    }
+
+    private static List<String> rules(List<PrintFileGeometry.Finding> found) {
+        return found.stream().map(PrintFileGeometry.Finding::rule).toList();
+    }
+
+    @Test
+    void aTaperedCupDrawnAsARectangleIsTheMedianCircumferenceByTheBand() throws Exception {
+        PrintSurface wall = wall();
+        PrintOption rect = rule("FULL_WRAP", "RECT_MEDIAN", "0");
+        // The band's own surface extent, the one the layout's frames are drawn on.
+        assertThat(wall.around()).isCloseTo(wall.uTo() - wall.uFrom(), org.assertj.core.api.Assertions.within(1e-9));
+        assertThat(wall.around()).isLessThan(wall.flatWidth());
+
+        assertThat(findingsOf(pdf(Page.plain(wall.around(), wall.band())), cup(), rect)).isEmpty();
+        List<PrintFileGeometry.Finding> fan = findingsOf(pdf(Page.plain(wall.flatWidth(), wall.flatHeight())), cup(),
+                rect);
+        assertThat(rules(fan)).containsExactly("PRINT_FILE_PAGE_SIZE");
+        assertThat(fan.get(0).values()).containsEntry("page", 1).containsEntry("surfaceCode", "BODY")
+                .containsEntry("artwork", "RECT_MEDIAN")
+                .containsEntry("expectedWidthMm", Math.round(wall.around() * 100) / 100.0)
+                .containsEntry("expectedHeightMm", Math.round(wall.band() * 100) / 100.0)
+                .containsEntry("toleranceMm", 0.5);
+        assertThat((double) fan.get(0).values().get("actualWidthMm"))
+                .isCloseTo(wall.flatWidth(), org.assertj.core.api.Assertions.within(0.02));
+
+        // The developed form is today's page, exactly: the fan's box passes, the rectangle does not.
+        PrintOption developed = rule("FULL_WRAP", "FLAT_DEVELOPED", "0");
+        assertThat(findingsOf(pdf(Page.plain(wall.flatWidth(), wall.flatHeight())), cup(), developed)).isEmpty();
+        assertThat(findingsOf(pdf(Page.plain(wall.around(), wall.band())), cup(), developed).get(0).values())
+                .containsEntry("artwork", "FLAT_DEVELOPED");
+    }
+
+    @Test
+    void aBagOrAStraightCupIsTheSamePageInEitherForm() throws Exception {
+        Page wide = Page.plain(260, 280);
+        Page narrow = Page.plain(120, 280);
+        assertThat(findingsOf(pdf(wide, wide, narrow, narrow), bag(), rule("FULL_WRAP", "RECT_MEDIAN", "0")))
+                .isEmpty();
+        PrintConfig straight = template(new CupModel(80, 80, 100, 3, 5, 5, "pet-clear"), List.of(new PrintArea("BODY",
+                "Thân ly", 0, 0, 251, 90, new PrintAreaShape.Rect(), "body")));
+        PrintSurface wall = PrintSurface.of(straight.model(), straight.printAreas().get(0));
+        assertThat(findingsOf(pdf(Page.plain(wall.flatWidth(), wall.flatHeight())), straight,
+                rule("FULL_WRAP", "RECT_MEDIAN", "0"))).isEmpty();
+    }
+
+    @Test
+    void aMethodWithABleedAsksForABleedBoxThatFarRoundTheTrim() throws Exception {
+        PrintSurface wall = wall();
+        PrintOption bleeding = rule("ONE_SIDE", "FLAT_DEVELOPED", "3");
+
+        assertThat(findingsOf(pdf(bled(wall.flatWidth(), wall.flatHeight(), 3)), cup(), bleeding)).isEmpty();
+        // Within the half millimetre, as the trim.
+        assertThat(findingsOf(pdf(bled(wall.flatWidth(), wall.flatHeight(), 3.4)), cup(), bleeding)).isEmpty();
+
+        // The studio's page of today: the BleedBox is the trim.
+        Mm area = new Mm(0, 0, wall.flatWidth(), wall.flatHeight());
+        List<PrintFileGeometry.Finding> none = findingsOf(pdf(new Page(area, area, area)), cup(), bleeding);
+        assertThat(rules(none)).containsExactly("PRINT_FILE_BLEED");
+        assertThat(none.get(0).values()).containsEntry("bleedMm", 3.0)
+                .containsEntry("expectedWidthMm", Math.round((wall.flatWidth() + 6) * 100) / 100.0);
+        assertThat((double) none.get(0).values().get("actualWidthMm"))
+                .isCloseTo(wall.flatWidth(), org.assertj.core.api.Assertions.within(0.02));
+        // No BleedBox at all: nothing to measure.
+        List<PrintFileGeometry.Finding> undeclared = findingsOf(pdf(Page.plain(wall.flatWidth(), wall.flatHeight())),
+                cup(), bleeding);
+        assertThat(rules(undeclared)).containsExactly("PRINT_FILE_BLEED");
+        assertThat(undeclared.get(0).values().get("actualWidthMm")).isNull();
+        // A bleed of another width, and one cut short by the paper (PDFBox clips the BleedBox to the MediaBox).
+        assertThat(rules(findingsOf(pdf(bled(wall.flatWidth(), wall.flatHeight(), 2)), cup(), bleeding)))
+                .containsExactly("PRINT_FILE_BLEED");
+        Page clipped = new Page(area, new Mm(-3, -3, wall.flatWidth() + 6, wall.flatHeight() + 6), area);
+        assertThat(rules(findingsOf(pdf(clipped), cup(), bleeding))).containsExactly("PRINT_FILE_BLEED");
+        // Without a bleed the BleedBox is not asked about.
+        assertThat(findingsOf(pdf(new Page(area, area, area)), cup(), rule("ONE_SIDE", "FLAT_DEVELOPED", "0")))
+                .isEmpty();
+    }
+
+    @Test
+    void aRectangularArtworkBleedsRoundTheRectangle() throws Exception {
+        PrintSurface wall = wall();
+        PrintOption rect = rule("FULL_WRAP", "RECT_MEDIAN", "3");
+        assertThat(findingsOf(pdf(bled(wall.around(), wall.band(), 3)), cup(), rect)).isEmpty();
+        // A wrong trim is the finding; the bleed is not measured from it.
+        assertThat(rules(findingsOf(pdf(bled(wall.flatWidth(), wall.flatHeight(), 3)), cup(), rect)))
+                .containsExactly("PRINT_FILE_PAGE_SIZE");
+    }
+
+    @Test
+    void aBagBleedsOnlyOnTheFacesItsLayoutPrints() throws Exception {
+        Page frontBled = bled(260, 280, 3);
+        Page wide = Page.plain(260, 280);
+        Page narrow = Page.plain(120, 280);
+
+        // One side: the front alone; the blank faces need no bleed, and still a page each (no imposition sheet, N4).
+        assertThat(findingsOf(pdf(frontBled, wide, narrow, narrow), bag(), rule("ONE_SIDE", "FLAT_DEVELOPED", "3")))
+                .isEmpty();
+        List<PrintFileGeometry.Finding> twoSides = findingsOf(pdf(frontBled, wide, narrow, narrow), bag(),
+                rule("TWO_SIDES", "FLAT_DEVELOPED", "3"));
+        assertThat(rules(twoSides)).containsExactly("PRINT_FILE_BLEED");
+        assertThat(twoSides.get(0).values()).containsEntry("page", 2).containsEntry("surfaceCode", "BACK");
+        // All round: every face.
+        assertThat(findingsOf(pdf(frontBled, bled(260, 280, 3), bled(120, 280, 3), bled(120, 280, 3)), bag(),
+                rule("FULL_WRAP", "FLAT_DEVELOPED", "3"))).isEmpty();
+        assertThat(findingsOf(pdf(frontBled, bled(260, 280, 3), narrow, narrow), bag(),
+                rule("FULL_WRAP", "FLAT_DEVELOPED", "3"))).extracting(f -> f.values().get("surfaceCode"))
+                .containsExactly("LEFT", "RIGHT");
+        // The page count is the template's whatever the layout.
+        List<PrintFileGeometry.Finding> front = findingsOf(pdf(frontBled), bag(),
+                rule("ONE_SIDE", "FLAT_DEVELOPED", "3"));
+        assertThat(rules(front)).containsExactly("PRINT_FILE_INVALID");
+        assertThat(front.get(0).values()).containsEntry("expectedPages", 4).containsEntry("actualPages", 1);
+    }
+
+    // ---- what a PDF says of itself (task 4.5) ----
+
+    @Test
+    void anEncryptedFileIsRefused() throws Exception {
+        PrintSurface wall = wall();
+        byte[] locked;
+        try (var document = new PDDocument()) {
+            document.addPage(new PDPage(Page.plain(wall.flatWidth(), wall.flatHeight()).media().pt()));
+            var policy = new StandardProtectionPolicy("owner", "", new AccessPermission());
+            policy.setEncryptionKeyLength(128);
+            document.protect(policy);
+            var out = new ByteArrayOutputStream();
+            document.save(out);
+            locked = out.toByteArray();
+        }
+        assertThat(rules(findingsOf(locked, cup(), null))).containsExactly("PRINT_FILE_ENCRYPTED");
+    }
+
+    @Test
+    void everyFontTheFileUsesIsEmbeddedOnThePageOrInAForm() throws Exception {
+        PrintSurface wall = wall();
+        assertThat(findingsOf(withText(wall, false, false), cup(), null)).isEmpty();
+        List<PrintFileGeometry.Finding> onPage = findingsOf(withText(wall, true, false), cup(), null);
+        assertThat(rules(onPage)).containsExactly("PRINT_FILE_FONT_NOT_EMBEDDED");
+        assertThat(onPage.get(0).values()).containsEntry("page", 1).containsEntry("fonts", List.of("Helvetica"));
+        assertThat(rules(findingsOf(withText(wall, true, true), cup(), null)))
+                .containsExactly("PRINT_FILE_FONT_NOT_EMBEDDED");
+    }
+
+    /**
+     * One wall-sized page with a line of text: in an embedded subset of Noto Sans, or else in Helvetica, which a PDF
+     * may name without embedding; drawn on the page, or inside a form XObject the page draws.
+     */
+    private static byte[] withText(PrintSurface wall, boolean standard14, boolean inForm) throws Exception {
+        try (var document = new PDDocument()) {
+            PDPage page = new PDPage(Page.plain(wall.flatWidth(), wall.flatHeight()).media().pt());
+            document.addPage(page);
+            PDFont font;
+            if (standard14) {
+                font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            } else {
+                try (InputStream ttf = PrintFileGeometryTest.class.getResourceAsStream("/fonts/NotoSans-Regular.ttf")) {
+                    font = PDType0Font.load(document, ttf);
+                }
+            }
+            if (inForm) {
+                var form = new PDFormXObject(document);
+                form.setBBox(new PDRectangle(100, 20));
+                form.setResources(new PDResources());
+                try (var content = new org.apache.pdfbox.pdmodel.PDFormContentStream(form)) {
+                    content.beginText();
+                    content.setFont(font, 10);
+                    content.newLineAtOffset(5, 5);
+                    content.showText("Coffee");
+                    content.endText();
+                }
+                try (var content = new PDPageContentStream(document, page)) {
+                    content.drawForm(form);
+                }
+            } else {
+                try (var content = new PDPageContentStream(document, page)) {
+                    text(content, font);
+                }
+            }
+            var out = new ByteArrayOutputStream();
+            document.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    private static void text(PDPageContentStream content, PDFont font) throws Exception {
+        content.beginText();
+        content.setFont(font, 10);
+        content.newLineAtOffset(5, 5);
+        content.showText("Coffee");
+        content.endText();
     }
 }

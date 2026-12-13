@@ -64,8 +64,8 @@ import org.springframework.transaction.support.TransactionOperations;
  *   <li>With no transaction held, the server reads each image (task 2.5, {@link DesignImageAnalysisService}) and runs
  *       the layout preflight with its levels ({@link LayoutPreflight#assess}): a BLOCK finding refuses the design, a
  *       REVIEW finding goes with it as a "needs checking" flag, a NOTE only advises. Then the print file - up to 50 MB -
- *       is copied to disk, checked against its checksum, and checked to be the studio's for this template
- *       ({@link PrintFileGeometry}): a file the press cannot use never reaches the coordinator. A failure is written to
+ *       is copied to disk, checked against its checksum, and checked to be the studio's for this template and print
+ *       method ({@link PrintFileGeometry}): a file the press cannot use never reaches the coordinator. A failure is written to
  *       the history in a transaction of its own, committed before the 422.</li>
  *   <li>A short transaction locks the design and submits it - only if its version is still the one read in step 1:
  *       every change to the layout or the files moves it - with the colours counted and the flags.</li>
@@ -394,20 +394,27 @@ public class DesignSubmissionService {
     }
 
     /**
-     * The print file checked against the template (plan D2), read from storage with no transaction held - also when a
-     * batch calls it through the proxy: a finding when it is not the studio's for this template, none when it is.
+     * The print file checked against the template and the print method (plan D2; design-3d-print plan §10.0 N1, N2),
+     * read from storage with no transaction held - also when a batch calls it through the proxy: a BLOCK finding for
+     * each reason it is not the studio's for this template under this method ({@link PrintFileGeometry}), none when it
+     * is.
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<LayoutPreflight.Issue> printFileIssues(Plan plan) {
         if (!plan.fileIssues().isEmpty()) {
             return plan.fileIssues();
         }
-        String problem;
+        List<PrintFileGeometry.Finding> found;
         try (PrintFileCopy print = PrintFileCopy.download(storage, plan.printFileKey(), plan.printFileChecksum())) {
-            problem = PrintFileGeometry.problem(print, plan.template());
+            found = PrintFileGeometry.findings(print, plan.template(), plan.rule());
         }
-        return problem == null ? List.of() : List.of(new LayoutPreflight.Issue("PRINT_FILE_INVALID", null, null,
-                problem));
+        // Every finding blocks: a file the press cannot use is never one the coordinator should weigh.
+        return found.stream().map(finding -> new LayoutPreflight.Issue(finding.rule(), surfaceOf(finding), null,
+                finding.message(), finding.values())).toList();
+    }
+
+    private static String surfaceOf(PrintFileGeometry.Finding finding) {
+        return finding.values().get("surfaceCode") instanceof String code ? code : null;
     }
 
     /**
