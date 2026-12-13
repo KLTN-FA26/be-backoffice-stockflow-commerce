@@ -491,7 +491,8 @@ public record OrderResponse(
         List<Line> priceless = lines == null ? null : lines.stream().map(l -> new Line(l.lineId(), l.sku(),
                 l.quantity(), null, null, l.reservationIds(), l.designSnapshotId(), l.designChecksum(),
                 l.shippedQuantity(), l.deliveredQuantity(), l.cancelledQuantity(), l.requestedDeliveryDate(),
-                l.cartons(), l.unitsPerCarton(), l.taxRate(), null, l.designName(), l.previewUrl(), null)).toList();
+                l.cartons(), l.unitsPerCarton(), l.taxRate(), null, l.designName(), l.previewUrl(), null, l.print()))
+                .toList();
         List<Shipment> unvalued = shipments == null ? null : shipments.stream().map(s -> new Shipment(s.shipmentId(),
                 s.status(), null, s.handedOverAt(), s.outcomeAt(), s.failureReason(), s.lines(), s.lostClosable(),
                 s.deliveryBatchId()))
@@ -775,8 +776,36 @@ public record OrderResponse(
 
             @Schema(description = "F3: the price of one carton, unitPrice x unitsPerCarton; null for a line not in "
                     + "cartons and where prices are not shown")
-            BigDecimal cartonPrice
+            BigDecimal cartonPrice,
+
+            @Schema(description = "Task 3.1: what the SKU's approved design is printed with; set on GET "
+                    + "/orders/{orderId}, null elsewhere and for a SKU with no design. Descriptive, never priced")
+            LinePrintResponse print
     ) {
+
+        /** Without the print facts. */
+        public Line(UUID lineId, String sku, int quantity, BigDecimal unitPrice, BigDecimal lineTotal,
+                    List<UUID> reservationIds, UUID designSnapshotId, String designChecksum, Integer shippedQuantity,
+                    Integer deliveredQuantity, Integer cancelledQuantity, java.time.LocalDate requestedDeliveryDate,
+                    Integer cartons, Integer unitsPerCarton, BigDecimal taxRate, BigDecimal taxAmount,
+                    String designName, String previewUrl, BigDecimal cartonPrice) {
+            this(lineId, sku, quantity, unitPrice, lineTotal, reservationIds, designSnapshotId, designChecksum,
+                    shippedQuantity, deliveredQuantity, cancelledQuantity, requestedDeliveryDate, cartons,
+                    unitsPerCarton, taxRate, taxAmount, designName, previewUrl, cartonPrice, null);
+        }
+
+        /** Without the print facts, the carton price worked out from the price of a piece and the pieces per carton. */
+        public Line(UUID lineId, String sku, int quantity, BigDecimal unitPrice, BigDecimal lineTotal,
+                    List<UUID> reservationIds, UUID designSnapshotId, String designChecksum, Integer shippedQuantity,
+                    Integer deliveredQuantity, Integer cancelledQuantity, java.time.LocalDate requestedDeliveryDate,
+                    Integer cartons, Integer unitsPerCarton, BigDecimal taxRate, BigDecimal taxAmount,
+                    String designName, String previewUrl, LinePrintResponse print) {
+            this(lineId, sku, quantity, unitPrice, lineTotal, reservationIds, designSnapshotId, designChecksum,
+                    shippedQuantity, deliveredQuantity, cancelledQuantity, requestedDeliveryDate, cartons,
+                    unitsPerCarton, taxRate, taxAmount, designName, previewUrl,
+                    unitPrice == null || unitsPerCarton == null || cartons == null ? null
+                            : unitPrice.multiply(BigDecimal.valueOf(unitsPerCarton)), print);
+        }
 
         /** Without the carton price given: worked out from the price of a piece and the pieces per carton. */
         public Line(UUID lineId, String sku, int quantity, BigDecimal unitPrice, BigDecimal lineTotal,

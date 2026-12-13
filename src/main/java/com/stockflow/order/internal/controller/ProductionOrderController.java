@@ -173,14 +173,18 @@ class ProductionOrderController {
                         @Schema(description = "The design printed on it; null when it has none")
                         String designName,
                         @Schema(description = "A short-lived link to the design's preview image; null when none")
-                        String previewUrl) {
+                        String previewUrl,
+                        @Schema(description = "Task 3.1: what the design is printed with; null when it has none. "
+                                + "Descriptive, never priced")
+                        com.stockflow.order.internal.controller.dto.LinePrintResponse print) {
 
         static LineResponse of(ProductionOrder.Line l, ProductionOrderLabels.Labels labels) {
             com.stockflow.design.api.SkuDesign design = labels.design(l.sku());
             return new LineResponse(l.id(), l.orderLineId(), l.sku(), l.cartons(), l.unitsPerCarton(), l.totalUnits(),
                     l.designSnapshotId(), l.printFileChecksum(), l.packingRequirements(), l.receivedCartons(),
                     labels.productName(l.sku()), design == null ? null : design.name(),
-                    design == null ? null : design.previewUrl());
+                    design == null ? null : design.previewUrl(),
+                    com.stockflow.order.internal.controller.dto.LinePrintResponse.of(design));
         }
     }
 

@@ -106,6 +106,13 @@ class ProductionInternalsVisibilityIntegrationTest extends ProductionOrderDispat
             assertThat(detail.path("producerName").asText()).isEqualTo("Xưởng in thử");
             assertThat(detail.path("acceptanceNote").asText()).isEqualTo(NOTE);
             assertThat(detail.path("capacityComputed").asBoolean()).isTrue();
+            // Task 3.1: the line carries what its design is printed with (ApprovedPrint: screen, one side, 2 on 2).
+            JsonNode print = detail.path("lines").get(0).path("print");
+            assertThat(print.path("methodCode").asText()).isEqualTo("SCREEN");
+            assertThat(print.path("layout").asText()).isEqualTo("ONE_SIDE");
+            assertThat(print.path("colourCount").asInt()).isEqualTo(2);
+            assertThat(print.path("plateCount").asInt()).isEqualTo(2);
+            assertThat(print.path("methodName").asText()).isNotBlank();
         }
     }
 

@@ -1,6 +1,7 @@
 package com.stockflow.order.internal.controller;
 
 import com.stockflow.order.api.OrderSummary;
+import com.stockflow.order.internal.controller.dto.LinePrintResponse;
 import com.stockflow.order.internal.controller.dto.OrderResponse;
 import com.stockflow.order.internal.service.OrderSources;
 
@@ -101,7 +102,8 @@ final class OrderWebMapper {
                                                 extras.design(line.sku()) == null ? null
                                                         : extras.design(line.sku()).name(),
                                                 extras.design(line.sku()) == null ? null
-                                                        : extras.design(line.sku()).previewUrl()))
+                                                        : extras.design(line.sku()).previewUrl(),
+                                                LinePrintResponse.of(extras.design(line.sku()))))
                         .toList(),
                 summary.placedAt(), summary.createdBy(), summary.lastModifiedAt(), summary.lastModifiedBy(),
                 summary.contactName(), summary.contactEmail(), summary.contactPhone(),

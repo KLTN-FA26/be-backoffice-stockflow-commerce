@@ -10,6 +10,7 @@ import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
+import com.stockflow.product.spi.SnapshotPrints;
 import com.stockflow.product.spi.TaxRatesToday;
 import java.math.BigDecimal;
 import java.util.List;
@@ -26,7 +27,8 @@ import org.springframework.transaction.annotation.Transactional;
  * product's tax class's rate today (14 BR-21) - so the figure shown is the one the saved line gets. A handful of
  * statements whatever the count: the SKUs and their source variants, their tax classes, their units (the source
  * variant's cartons: the SKU needs no inventory item for that, V20270105000100), the rates, and the owners' names
- * and codes ({@code customer :: api}, one read for the page: a product's SKUs belong to many customers).
+ * and codes ({@code customer :: api}, one read for the page: a product's SKUs belong to many customers), and what
+ * their approved designs are printed with ({@link SnapshotPrints}, design's, one read for the page; task 3.1).
  */
 @Service
 @Transactional(readOnly = true)
@@ -38,10 +40,12 @@ public class CustomerSkuListing {
     private final ObjectProvider<TaxRatesToday> rates;
     private final ProductCustomerSkus issued;
     private final ObjectProvider<CustomerSummaries> customers;
+    private final ObjectProvider<SnapshotPrints> prints;
 
     CustomerSkuListing(CustomerSkus customerSkus, ProductService products, UomConversionService units,
                        ObjectProvider<TaxRatesToday> rates, ProductCustomerSkus issued,
-                       ObjectProvider<CustomerSummaries> customers) {
+                       ObjectProvider<CustomerSummaries> customers, ObjectProvider<SnapshotPrints> prints) {
+        this.prints = prints;
         this.customerSkus = customerSkus;
         this.products = products;
         this.units = units;
@@ -57,9 +61,11 @@ public class CustomerSkuListing {
      * @param taxRate        that class's rate today, a percentage; null without a class, or where no module keeps rates
      * @param ownerName      the owner customer's name; null where the customer module does not answer (a module test)
      * @param ownerCode      the owner as a document code spells them ({@code CustomerSummary.code()}); null likewise
+     * @param print          what the SKU's approved design is printed with; descriptive, never priced; null where the
+     *                       design module does not answer (a module test) or the snapshot has no print facts
      */
     public record Listed(CustomerSku sku, Integer unitsPerCarton, String taxClass, BigDecimal taxRate,
-                         String ownerName, String ownerCode) {
+                         String ownerName, String ownerCode, SnapshotPrints.Print print) {
     }
 
     /** A customer's own SKUs, of one product and of one catalogue variant when those are given. */
@@ -91,6 +97,11 @@ public class CustomerSkuListing {
         CustomerSummaries summaries = customers.getIfAvailable();
         Map<UUID, CustomerSummary> owners = summaries == null ? Map.of()
                 : summaries.summariesOf(owned.stream().map(CustomerSku::ownerCustomerId).distinct().toList());
+        SnapshotPrints printSource = prints.getIfAvailable();
+        List<UUID> snapshotIds = owned.stream().map(CustomerSku::designSnapshotId).filter(java.util.Objects::nonNull)
+                .distinct().toList();
+        Map<UUID, SnapshotPrints.Print> printOf = printSource == null || snapshotIds.isEmpty() ? Map.of()
+                : printSource.ofSnapshots(snapshotIds);
         return owned.stream().map(sku -> {
             TaxClass taxClass = classes.get(sku.sku());
             Integer perCarton = UomConversion.cartonOf(declared.getOrDefault(sku.sku(), List.of()))
@@ -98,7 +109,8 @@ public class CustomerSkuListing {
             CustomerSummary owner = owners.get(sku.ownerCustomerId());
             return new Listed(sku, perCarton, taxClass == null ? null : taxClass.name(),
                     taxClass == null ? null : today.get(taxClass.name()), owner == null ? null : owner.fullName(),
-                    owner == null ? null : owner.code());
+                    owner == null ? null : owner.code(),
+                    sku.designSnapshotId() == null ? null : printOf.get(sku.designSnapshotId()));
         }).toList();
     }
 }

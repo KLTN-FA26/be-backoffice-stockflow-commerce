@@ -237,6 +237,8 @@ public interface Quotes {
      * @param batchCartons      VC-10: the cartons per planned delivery batch; staff only (null on the customer's copy)
      * @param shippingSurchargePerCarton VC-2: the surcharge per carton Sales set; staff only - the customer sees one
      *                          SHIPPING_FEE line
+     * @param print             what the SKU's approved design is printed with (task 3.1), for staff and customer
+     *                          alike; descriptive only, no price reads it. Null for a SKU with no design
      */
     record LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
                     int units, UUID designSnapshotId, String printSpec, boolean priced, Integer moq, List<Tier> tiers,
@@ -246,7 +248,24 @@ public interface Quotes {
                     com.stockflow.product.api.Purchasability purchasability, String designName, String previewUrl,
                     String productName, String variantName, List<Integer> batchCartons,
                     BigDecimal shippingSurchargePerCarton, BigDecimal cartonSurchargePerCarton,
-                    String cartonSurchargeReason) {
+                    String cartonSurchargeReason, com.stockflow.design.api.DesignPrint print) {
+
+        /** Without the print facts of the line's design (task 3.1: descriptive, never priced). */
+        public LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
+                        int units, UUID designSnapshotId, String printSpec, boolean priced, Integer moq,
+                        List<Tier> tiers, BigDecimal proposedUnitPrice, BigDecimal proposedLineTotal,
+                        Integer acceptedCartons, Integer acceptedUnits, BigDecimal acceptedUnitPrice,
+                        BigDecimal acceptedLineTotal, String taxClass, BigDecimal taxRate, BigDecimal proposedTax,
+                        BigDecimal acceptedTax, com.stockflow.product.api.Purchasability purchasability,
+                        String designName, String previewUrl, String productName, String variantName,
+                        List<Integer> batchCartons, BigDecimal shippingSurchargePerCarton,
+                        BigDecimal cartonSurchargePerCarton, String cartonSurchargeReason) {
+            this(id, lineNo, measure, sku, cartons, unitsPerCarton, units, designSnapshotId, printSpec, priced, moq,
+                    tiers, proposedUnitPrice, proposedLineTotal, acceptedCartons, acceptedUnits, acceptedUnitPrice,
+                    acceptedLineTotal, taxClass, taxRate, proposedTax, acceptedTax, purchasability, designName,
+                    previewUrl, productName, variantName, batchCartons, shippingSurchargePerCarton,
+                    cartonSurchargePerCarton, cartonSurchargeReason, null);
+        }
 
         /** Without a surcharge per carton (pricing plan 2026-12-03 section 4; the customer reads both). */
         public LineView(UUID id, int lineNo, String measure, String sku, Integer cartons, Integer unitsPerCarton,
