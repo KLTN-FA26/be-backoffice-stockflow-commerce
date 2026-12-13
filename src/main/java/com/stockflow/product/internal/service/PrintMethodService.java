@@ -173,31 +173,7 @@ public class PrintMethodService {
         method.requireVersion(version);
         Map<String, Object> rowBefore = PrintRuleRows.of(method);
         Map<CellKey, Map<String, Object>> cellsBefore = cellRows(method);
-        PrintMethodSpec old = method.spec();
-        PrintMethodSpec spec = new PrintMethodSpec(
-                Objects.requireNonNullElse(edit.name(), old.name()),
-                Objects.requireNonNullElse(edit.inkMode(), old.inkMode()),
-                Objects.requireNonNullElse(edit.maxColours(), old.maxColours()),
-                Objects.requireNonNullElse(edit.whiteInk(), old.whiteInk()),
-                Objects.requireNonNullElse(edit.whiteCounts(), old.whiteCounts()),
-                Objects.requireNonNullElse(edit.whiteUnderbase(), old.whiteUnderbase()),
-                Objects.requireNonNullElse(edit.toneMode(), old.toneMode()),
-                Objects.requireNonNullElse(edit.minLineMm(), old.minLineMm()),
-                Objects.requireNonNullElse(edit.minTextPt(), old.minTextPt()),
-                Objects.requireNonNullElse(edit.minReverseLineMm(), old.minReverseLineMm()),
-                Objects.requireNonNullElse(edit.minReverseTextPt(), old.minReverseTextPt()),
-                Objects.requireNonNullElse(edit.specialInks(), old.specialInks()),
-                Objects.requireNonNullElse(edit.overLimitPolicy(), old.overLimitPolicy()),
-                Objects.requireNonNullElse(edit.taperedCupArtwork(), old.taperedCupArtwork()),
-                note(edit.customerNote(), old.customerNote()),
-                Objects.requireNonNullElse(edit.sortOrder(), old.sortOrder()));
-        if (!spec.name().equalsIgnoreCase(old.name())) {
-            requireNameFree(spec.name(), id);
-        }
-        method.update(version, spec);
-        if (edit.cells() != null) {
-            replaceCells(method, edit.cells());
-        }
+        apply(method, version, edit);
         changes.updated(PrintRuleHistory.Subject.method(id), rowBefore, PrintRuleRows.of(method));
         Map<CellKey, Map<String, Object>> cellsAfter = cellRows(method);
         cellsBefore.forEach((key, before) -> {
@@ -219,6 +195,128 @@ public class PrintMethodService {
         PrintMethod saved = methods.save(method);
         changes.append();
         return views(List.of(saved)).get(0);
+    }
+
+    /**
+     * The edit a save would make, on {@code method} in memory: the specification with every field left out kept, and
+     * the matrix replaced when sent. Shared by {@link #update}, which saves it, and {@link #impact}, which never does.
+     */
+    private void apply(PrintMethod method, long version, Edit edit) {
+        PrintMethodSpec old = method.spec();
+        PrintMethodSpec spec = new PrintMethodSpec(
+                Objects.requireNonNullElse(edit.name(), old.name()),
+                Objects.requireNonNullElse(edit.inkMode(), old.inkMode()),
+                Objects.requireNonNullElse(edit.maxColours(), old.maxColours()),
+                Objects.requireNonNullElse(edit.whiteInk(), old.whiteInk()),
+                Objects.requireNonNullElse(edit.whiteCounts(), old.whiteCounts()),
+                Objects.requireNonNullElse(edit.whiteUnderbase(), old.whiteUnderbase()),
+                Objects.requireNonNullElse(edit.toneMode(), old.toneMode()),
+                Objects.requireNonNullElse(edit.minLineMm(), old.minLineMm()),
+                Objects.requireNonNullElse(edit.minTextPt(), old.minTextPt()),
+                Objects.requireNonNullElse(edit.minReverseLineMm(), old.minReverseLineMm()),
+                Objects.requireNonNullElse(edit.minReverseTextPt(), old.minReverseTextPt()),
+                Objects.requireNonNullElse(edit.specialInks(), old.specialInks()),
+                Objects.requireNonNullElse(edit.overLimitPolicy(), old.overLimitPolicy()),
+                Objects.requireNonNullElse(edit.taperedCupArtwork(), old.taperedCupArtwork()),
+                note(edit.customerNote(), old.customerNote()),
+                Objects.requireNonNullElse(edit.sortOrder(), old.sortOrder()));
+        if (!spec.name().equalsIgnoreCase(old.name())) {
+            requireNameFree(spec.name(), method.id());
+        }
+        method.update(version, spec);
+        if (edit.cells() != null) {
+            replaceCells(method, edit.cells());
+        }
+    }
+
+    /**
+     * What a save of {@code edit} would do to the options customers are offered, without saving it (the admin's warning
+     * before "Save"): every active template is resolved under the method as stored and as edited, and its options of
+     * this method compared - by method and layout, and by {@link com.stockflow.product.api.PrintOption#fingerprint
+     * fingerprint}, the value a waiting design is judged stale by. Read-only: the edited method is a copy loaded for
+     * the purpose and never saved, and the transaction writes nothing.
+     *
+     * @throws BusinessException the refusals of {@link #update}: {@code PRINT_METHOD_NOT_FOUND}, {@code OPTIMISTIC_LOCK},
+     *         {@code PRINT_RULE_INVALID}, {@code PRINT_METHOD_NAME_TAKEN}, {@code PRINT_PRODUCT_TYPE_NOT_FOUND}
+     */
+    @Transactional(readOnly = true)
+    public Impact impact(UUID id, long version, Edit edit) {
+        List<PrintMethod> stored = methods.findAll();
+        PrintMethod edited = found(id);
+        edited.requireVersion(version);
+        apply(edited, version, edit);
+        List<PrintMethod> after = stored.stream().map(m -> m.id().equals(id) ? edited : m).toList();
+        Map<UUID, PrintOptionService.TemplateRule> rulesAfter = new java.util.HashMap<>();
+        options.activeTemplatesUnder(after).forEach(rule -> rulesAfter.put(rule.templateId(), rule));
+        List<Impact.Template> affected = new ArrayList<>();
+        for (PrintOptionService.TemplateRule before : options.activeTemplatesUnder(stored)) {
+            Map<PrintLayout, String> was = offered(before, id);
+            PrintOptionService.TemplateRule now = rulesAfter.get(before.templateId());
+            Map<PrintLayout, String> is = now == null ? Map.of() : offered(now, id);
+            List<PrintLayout> lost = new ArrayList<>();
+            List<PrintLayout> changed = new ArrayList<>();
+            List<PrintLayout> gained = new ArrayList<>();
+            for (PrintLayout layout : PrintLayout.values()) {
+                if (was.containsKey(layout) && !is.containsKey(layout)) {
+                    lost.add(layout);
+                } else if (was.containsKey(layout) && !was.get(layout).equals(is.get(layout))) {
+                    changed.add(layout);
+                } else if (!was.containsKey(layout) && is.containsKey(layout)) {
+                    gained.add(layout);
+                }
+            }
+            if (!lost.isEmpty() || !changed.isEmpty() || !gained.isEmpty()) {
+                affected.add(new Impact.Template(before.templateId(), before.code(), before.variantId(), lost, changed,
+                        gained));
+            }
+        }
+        boolean staling = affected.stream().anyMatch(t -> !t.lost().isEmpty() || !t.changed().isEmpty());
+        PrintMethodDesigns designCounter = designs.getIfAvailable();
+        Long pending = designCounter == null ? null : !staling ? Long.valueOf(0)
+                : designCounter.countByMethod(List.of(edited.code()))
+                        .getOrDefault(edited.code(), new PrintMethodDesigns.Usage(0, 0)).pendingReview();
+        return Impact.of(id, affected, pending);
+    }
+
+    /** {@code rule}'s options of method {@code methodId}, by layout, each with its fingerprint. */
+    private static Map<PrintLayout, String> offered(PrintOptionService.TemplateRule rule, UUID methodId) {
+        Map<PrintLayout, String> found = new java.util.EnumMap<>(PrintLayout.class);
+        rule.resolution().options().stream().filter(o -> o.printMethodId().equals(methodId))
+                .forEach(o -> found.put(PrintLayout.valueOf(o.printLayout()), o.fingerprint()));
+        return found;
+    }
+
+    /**
+     * What a save would change for customers.
+     *
+     * @param pendingReviews designs waiting for review on the method, when an option of it is lost or changed: those
+     *                       the save may make stale (the design module counts by method, so a design on a template
+     *                       whose option did not change is counted too - an upper bound); 0 when nothing is lost or
+     *                       changed; null while the design module does not answer
+     */
+    public record Impact(UUID methodId, int templatesLosing, int templatesChanging, int templatesGaining,
+                         int variantsLosing, int variantsChanging, int variantsGaining, Long pendingReviews,
+                         List<Template> templates) {
+
+        /** One active template whose options of the method would differ; layouts lost, changed (rule) and gained. */
+        public record Template(UUID templateId, String code, UUID variantId, List<PrintLayout> lost,
+                               List<PrintLayout> changed, List<PrintLayout> gained) {
+        }
+
+        static Impact of(UUID methodId, List<Template> affected, Long pendingReviews) {
+            return new Impact(methodId, count(affected, t -> !t.lost().isEmpty(), Template::templateId),
+                    count(affected, t -> !t.changed().isEmpty(), Template::templateId),
+                    count(affected, t -> !t.gained().isEmpty(), Template::templateId),
+                    count(affected, t -> !t.lost().isEmpty(), Template::variantId),
+                    count(affected, t -> !t.changed().isEmpty(), Template::variantId),
+                    count(affected, t -> !t.gained().isEmpty(), Template::variantId), pendingReviews,
+                    List.copyOf(affected));
+        }
+
+        private static int count(List<Template> affected, java.util.function.Predicate<Template> which,
+                                 Function<Template, UUID> key) {
+            return (int) affected.stream().filter(which).map(key).distinct().count();
+        }
     }
 
     /** Offered again to customers. Already ACTIVE: nothing changes. */

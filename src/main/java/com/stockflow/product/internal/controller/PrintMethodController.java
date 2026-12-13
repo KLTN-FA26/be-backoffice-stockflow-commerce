@@ -9,6 +9,7 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.product.internal.controller.dto.EffectivePrintRulesResponse;
+import com.stockflow.product.internal.controller.dto.PrintMethodImpactResponse;
 import com.stockflow.product.internal.controller.dto.PrintMethodRequest;
 import com.stockflow.product.internal.controller.dto.PrintMethodResponse;
 import com.stockflow.product.internal.controller.dto.PrintRuleChangeResponse;
@@ -113,6 +114,30 @@ class PrintMethodController {
         }
         return ApiResponse.ok(mapper.toResponse(methods.update(id, request.version(), mapper.toEdit(request),
                 request.note(), user.userId())));
+    }
+
+    @PostMapping("/{id}/impact")
+    @Operation(summary = "Preview a save: which active templates and variants would lose, change or gain an option of "
+            + "the method, and how many designs waiting for review it may make stale. Writes nothing",
+            description = "The same body as PUT, read the same way (fields left out keep the stored value) and refused "
+                    + "the same way: 409 OPTIMISTIC_LOCK, 400 PRINT_RULE_INVALID, 409 PRINT_METHOD_NAME_TAKEN, 404 "
+                    + "PRINT_METHOD_NOT_FOUND / PRINT_PRODUCT_TYPE_NOT_FOUND.")
+    @RequiresPermission(resource = ProductResources.PRINT_METHODS, action = Action.UPDATE)
+    public ApiResponse<PrintMethodImpactResponse> impact(@PathVariable UUID id,
+                                                         @RequestBody PrintMethodRequest request) {
+        if (request.version() == null) {
+            throw PrintRules.invalid("version", "NotNull", "The version read is required");
+        }
+        PrintMethodService.Impact impact = methods.impact(id, request.version(), mapper.toEdit(request));
+        return ApiResponse.ok(new PrintMethodImpactResponse(impact.methodId(), impact.templatesLosing(),
+                impact.templatesChanging(), impact.templatesGaining(), impact.variantsLosing(),
+                impact.variantsChanging(), impact.variantsGaining(), impact.pendingReviews(),
+                impact.templates().stream().map(t -> new PrintMethodImpactResponse.Template(t.templateId(), t.code(),
+                        t.variantId(), names(t.lost()), names(t.changed()), names(t.gained()))).toList()));
+    }
+
+    private static List<String> names(List<? extends Enum<?>> layouts) {
+        return layouts.stream().map(Enum::name).toList();
     }
 
     @PostMapping("/{id}/activation")

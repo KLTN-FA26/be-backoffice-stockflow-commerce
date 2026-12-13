@@ -28,7 +28,12 @@ public record EffectivePrintRulesResponse(
                            String manualTypeCode, List<PrintOption> options, List<Incomplete> incomplete) {
     }
 
+    /**
+     * @param problem NO_MODEL, VALUES, GEOMETRY (the merged geometry is not the shape's) or BAND (the frames do not fit
+     *                this template's printable band: wider than its circumference, or half of it on two sides, or
+     *                taller than it)
+     */
     public record Incomplete(UUID printMethodId, String methodCode, String printLayout, String field,
-                             String reason) {
+                             String reason, String problem) {
     }
 }

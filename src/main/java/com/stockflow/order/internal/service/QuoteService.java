@@ -1991,7 +1991,8 @@ class QuoteService implements Quotes {
                     forCustomer ? null : line.batchCartons(), forCustomer ? null : line.shippingSurchargePerCarton(),
                     // Pricing plan section 4: the surcharge per carton and why - the customer reads both.
                     com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
-                    com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge())));
+                    com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge()),
+                    design == null ? null : design.print()));
         }
         Map<String, QuoteLine> surchargedLines = new java.util.HashMap<>();
         offer.lines().stream().filter(line -> line.cartonSurcharge() != null)

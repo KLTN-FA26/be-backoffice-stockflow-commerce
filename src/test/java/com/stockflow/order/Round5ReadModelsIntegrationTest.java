@@ -171,6 +171,7 @@ class Round5ReadModelsIntegrationTest {
         assertThat(line.path("designName").asText()).isEqualTo("Ly R5");
         assertThat(line.path("unitsPerCarton").asInt()).isEqualTo(10);
         assertThat(line.has("previewUrl")).as("no preview file on this design: none (nulls are left out)").isFalse();
+        assertPrinted(line);
         assertThat(detail.path("history")).allSatisfy(step ->
                 assertThat(step.path("changedByName").asText()).isEqualTo("test-" + salesUser));
 
@@ -192,6 +193,21 @@ class Round5ReadModelsIntegrationTest {
         assertThat(seen.has("sentByName")).as("nor who sent the quote").isFalse();
         assertThat(seen.path("customerName").asText()).isEqualTo(customerName);
         assertThat(seen.path("lines").get(0).path("productName").asText()).isEqualTo(productName());
+        assertPrinted(seen.path("lines").get(0));
+    }
+
+    /**
+     * Task 3.1: a line shows what its design is printed with - as {@code ApprovedPrint} froze it, screen on one side,
+     * two colours on two screens - and only that: no price or fee is derived from it.
+     */
+    private static void assertPrinted(JsonNode line) {
+        JsonNode print = line.path("print");
+        assertThat(print.path("methodCode").asText()).isEqualTo("SCREEN");
+        assertThat(print.path("methodName").asText()).isNotBlank();
+        assertThat(print.path("layout").asText()).isEqualTo("ONE_SIDE");
+        assertThat(print.path("colourCount").asInt()).isEqualTo(2);
+        assertThat(print.path("plateCount").asInt()).isEqualTo(2);
+        assertThat(print.size()).as("descriptive facts only").isEqualTo(5);
     }
 
     /** The name of the product the issued SKU belongs to, as the catalogue stores it. */
@@ -220,6 +236,7 @@ class Round5ReadModelsIntegrationTest {
         assertThat(order.path("lines").get(0).path("designName").asText()).isEqualTo("Ly R5");
         assertThat(order.path("lines").get(0).path("unitsPerCarton").asInt()).isEqualTo(10);
         assertThat(order.path("lines").get(0).path("cartons").asInt()).isEqualTo(4);
+        assertPrinted(order.path("lines").get(0));
 
         ConfirmedOrders.Signed signed = confirmedOrders.sign(orderId, ConfirmedOrders.paidOnSigning());
         UUID installment = signed.seq(1);
@@ -256,6 +273,7 @@ class Round5ReadModelsIntegrationTest {
         assertThat(mine.path("lines").get(0).path("designName").asText()).isEqualTo("Ly R5");
         assertThat(mine.path("lines").get(0).path("productName").asText()).isEqualTo(productName());
         assertThat(mine.path("lines").get(0).path("variantName").asText()).isEqualTo("Ly in logo khach");
+        assertPrinted(mine.path("lines").get(0));
         JsonNode transfer = data(http.asCustomer(portalUser, get("/api/v1/installments/me/" + installment
                 + "/transfer-instructions")));
         assertThat(transfer.path("vietQr").asText()).isEqualTo(VietQr.payload("970000",
@@ -329,6 +347,7 @@ class Round5ReadModelsIntegrationTest {
         assertThat(skus.get(0).path("unitsPerCarton").asInt()).isEqualTo(10);
         assertThat(skus.get(0).path("taxClass").asText()).isEqualTo("STANDARD");
         assertThat(skus.get(0).path("taxRate").decimalValue()).isEqualByComparingTo(standard);
+        assertPrinted(skus.get(0));
     }
 
     @Test
