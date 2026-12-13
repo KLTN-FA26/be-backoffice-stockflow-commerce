@@ -33,7 +33,8 @@ class DesignProjectPrintSummaryController {
     @GetMapping("/api/v1/design-projects/{projectId}/print-summary")
     @Operation(summary = "A project's designs with their print method, layout, counted and confirmed colours, review "
             + "flags and files, and the same summed by print method",
-            description = "404 NOT_FOUND for an unknown project. Archived designs are left out.")
+            description = "404 NOT_FOUND for an unknown project. Archived designs are left out; designs the customer "
+                    + "or Sales still hold are only counted (withCustomer, waitingForSales).")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.APPROVE)
     public ApiResponse<ProjectPrintSummaryResponse> summary(@PathVariable UUID projectId) {
         ProjectPrintSummaryService.View view = summaries.summary(projectId);
@@ -44,7 +45,7 @@ class DesignProjectPrintSummaryController {
                         d.fileRoles(), d.sourceFiles())).toList(),
                 view.byMethod().stream().map(t -> new ProjectPrintSummaryResponse.MethodTotal(t.methodCode(),
                         t.methodName(), t.designs(), byStage(t.byStage()), t.reviewFlags(), t.sourceFiles()))
-                        .toList()));
+                        .toList(), view.withCustomer(), view.waitingForSales()));
     }
 
     private static Map<String, Integer> byStage(Map<ProjectPrintSummary.Stage, Integer> counts) {

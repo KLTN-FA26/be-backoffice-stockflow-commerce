@@ -15,6 +15,10 @@ import java.util.UUID;
  * <p>Where a design stands is told in the coordinator's terms ({@link Stage}), not as the raw status: a design in
  * {@code SALES_REVIEW} is waiting for Sales, not for the coordinator, and must not be counted as review work yet
  * (plan §11).</p>
+ *
+ * <p>Only what reached the coordinator is shown in detail ({@link #detailed}): a design waiting for them or approved.
+ * A design the customer is still drawing, or Sales still hold, is not the coordinator's to read (BR-03: their single
+ * design reads refuse it), so the summary counts it and names nothing of it - no name, method or file.</p>
  */
 public final class ProjectPrintSummary {
 
@@ -31,6 +35,11 @@ public final class ProjectPrintSummary {
         WAITING_FOR_REVIEW,
         /** {@code APPROVED}: snapshot and SKU issued; its confirmed colours are final. */
         APPROVED
+    }
+
+    /** Whether the coordinator reads a design of {@code status} in detail: waiting for their review, or approved. */
+    public static boolean detailed(DesignStatus status) {
+        return status == DesignStatus.PENDING_REVIEW || status == DesignStatus.APPROVED;
     }
 
     /** The stage of a design of {@code status}; an archived design is in no project summary, so it has none. */

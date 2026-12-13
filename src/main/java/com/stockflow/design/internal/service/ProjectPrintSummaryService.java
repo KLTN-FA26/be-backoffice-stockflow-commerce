@@ -35,9 +35,13 @@ public class ProjectPrintSummaryService {
         this.printMethods = printMethods;
     }
 
-    /** The project's designs with their print facts, and the same summed by print method. */
+    /**
+     * The project's designs that reached the coordinator with their print facts, the same summed by print method, and
+     * how many others the customer ({@code withCustomer}) or Sales ({@code waitingForSales}) still hold - counted only
+     * ({@link ProjectPrintSummary#detailed}).
+     */
     public record View(UUID projectId, String projectName, UUID customerId, List<ProjectPrintSummary.Design> designs,
-                       List<ProjectPrintSummary.MethodTotal> byMethod) {
+                       List<ProjectPrintSummary.MethodTotal> byMethod, int withCustomer, int waitingForSales) {
     }
 
     /** 404 {@code NOT_FOUND} for an unknown project. */
@@ -45,8 +49,13 @@ public class ProjectPrintSummaryService {
         DesignProjectJpaEntity project = projects.findById(projectId)
                 .orElseThrow(() -> new NotFoundException("design-project", projectId));
         List<ProjectPrintSummaryQuery.DesignRow> rows = query.designs(projectId);
+        int withCustomer = (int) rows.stream().filter(r -> DesignStatus.DRAFT.name().equals(r.status())).count();
+        int waitingForSales = (int) rows.stream()
+                .filter(r -> DesignStatus.SALES_REVIEW.name().equals(r.status())).count();
+        rows = rows.stream().filter(r -> ProjectPrintSummary.detailed(DesignStatus.valueOf(r.status()))).toList();
         if (rows.isEmpty()) {
-            return new View(projectId, project.getName(), project.getCustomerId(), List.of(), List.of());
+            return new View(projectId, project.getName(), project.getCustomerId(), List.of(), List.of(), withCustomer,
+                    waitingForSales);
         }
         Map<UUID, ProjectPrintSummaryQuery.SnapshotRow> snapshots = query.latestSnapshots(projectId);
         Map<UUID, Integer> sourceFiles = query.sourceFileCounts(projectId);
@@ -67,6 +76,6 @@ public class ProjectPrintSummaryService {
                     row.reviewFlags(), row.fileRoles(), sourceFiles.getOrDefault(row.id(), 0));
         }).toList();
         return new View(projectId, project.getName(), project.getCustomerId(), designs,
-                ProjectPrintSummary.totals(designs));
+                ProjectPrintSummary.totals(designs), withCustomer, waitingForSales);
     }
 }

@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
 import com.stockflow.common.storage.FileStorage;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.ConfirmedDesigns;
+import com.stockflow.support.DemoData;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -34,8 +36,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Task 3.8: the coordinator's print summary of a project over HTTP - an approved design with its confirmed colours, a
- * design waiting for review with its machine count, flags and source file, summed by method; guarded like the review
- * queue. Runs in the context of the other secured read-model tests.
+ * design waiting for review with its machine count, flags and source file, summed by method; a draft and a design
+ * waiting for Sales only counted, never named; guarded like the review queue. Runs in the context of the other secured read-model tests.
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
@@ -58,6 +60,8 @@ class DesignProjectPrintSummaryIntegrationTest {
     private UUID project;
     private UUID approved;
     private UUID waiting;
+    private UUID drawing;
+    private UUID withSales;
 
     @BeforeEach
     void aProjectOfTwoDesigns() throws Exception {
@@ -83,11 +87,33 @@ class DesignProjectPrintSummaryIntegrationTest {
             // approved one is printed as its snapshot froze it (ApprovedPrint: screen, one side, 2 on 2).
             jdbc.update("UPDATE design.design_draft SET status = 'APPROVED', reviewed_by = ?, reviewed_at = NOW() "
                     + "WHERE id = ?", coordinator, approved);
+            // Waiting for the coordinator: the customer (the project's owner) submitted it, Sales forwarded it in a
+            // round (tg_design_draft_review_step); the round names its submitter.
+            jdbc.update("UPDATE design.design_draft d SET owner_user_id = p.owner_user_id FROM design.design_project p "
+                    + "WHERE p.id = d.project_id AND d.id = ?", waiting);
+            ApprovedPrint.forwarded(jdbc, waiting);
             jdbc.update("UPDATE design.design_draft SET status = 'PENDING_REVIEW', review_requested_at = NOW(), "
                     + "counted_colours = 3, review_flags = "
                     + "'[{\"rule\":\"COLOURS_OVER_LIMIT\",\"message\":\"x\",\"values\":{}},"
                     + "{\"rule\":\"THIN_LINE\",\"message\":\"y\",\"values\":{}}]'::jsonb WHERE id = ?", waiting);
         });
+        // One the customer is still drawing and one waiting for Sales: counted for the coordinator, nothing read.
+        drawing = draftIn(customer, "Bản đang vẽ");
+        withSales = draftIn(customer, "Bản chờ Sale");
+        tx.executeWithoutResult(s -> {
+            ApprovedPrint.waitingForSales(jdbc, withSales);
+            jdbc.update("UPDATE design.design_draft SET status = 'SALES_REVIEW', review_requested_at = NOW(), "
+                    + "counted_colours = 1, review_flags = '[]'::jsonb WHERE id = ?", withSales);
+        });
+    }
+
+    private UUID draftIn(UUID customer, String name) {
+        UUID id = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, name, "
+                + "status, created_at, current_artifacts, project_id, owner_user_id) SELECT ?, ?, ?, ?, 'DRAFT', NOW(), "
+                + "'{}'::jsonb, p.id, p.owner_user_id FROM design.design_project p WHERE p.id = ?",
+                id, customer, DemoData.PRODUCT_CUP, name, project));
+        return id;
     }
 
     private UUID draftOf(UUID snapshot) {
@@ -105,6 +131,14 @@ class DesignProjectPrintSummaryIntegrationTest {
     void theCoordinatorReadsTheProjectsPrintFacts() throws Exception {
         JsonNode data = summary(Role.PRODUCTION_COORDINATOR, coordinator);
         assertThat(data.path("projectId").asText()).isEqualTo(project.toString());
+
+        // Only what reached the coordinator is detailed; the rest is a count, nothing named.
+        assertThat(data.path("designs")).extracting(d -> d.path("designId").asText())
+                .containsExactlyInAnyOrder(approved.toString(), waiting.toString());
+        assertThat(data.path("withCustomer").asInt()).isEqualTo(1);
+        assertThat(data.path("waitingForSales").asInt()).isEqualTo(1);
+        assertThat(data.toString()).doesNotContain(drawing.toString()).doesNotContain(withSales.toString())
+                .doesNotContain("Bản đang vẽ").doesNotContain("Bản chờ Sale");
 
         JsonNode first = byId(data, approved);
         assertThat(first.path("status").asText()).isEqualTo("APPROVED");
@@ -134,7 +168,9 @@ class DesignProjectPrintSummaryIntegrationTest {
         assertThat(screen.path("byStage").path("WAITING_FOR_SALES").asInt()).isZero();
         JsonNode none = data.path("byMethod").get(1);
         assertThat(none.has("methodCode")).isFalse();
+        assertThat(none.path("designs").asInt()).as("the counted-only designs are in no method total").isEqualTo(1);
         assertThat(none.path("byStage").path("WAITING_FOR_REVIEW").asInt()).isEqualTo(1);
+        assertThat(none.path("byStage").path("WITH_CUSTOMER").asInt()).isZero();
         assertThat(none.path("reviewFlags").asInt()).isEqualTo(2);
         assertThat(none.path("sourceFiles").asInt()).isEqualTo(1);
     }
