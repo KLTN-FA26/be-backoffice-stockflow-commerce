@@ -1,9 +1,12 @@
 package com.stockflow.product.internal.repository;
 
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.product.internal.domain.PrintProductType;
 import com.stockflow.product.internal.domain.PrintProductTypeRepository;
 import com.stockflow.product.internal.domain.PrintShape;
 import com.stockflow.product.internal.entity.PrintProductTypeJpaEntity;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -25,6 +28,11 @@ class PrintProductTypeRepositoryAdapter implements PrintProductTypeRepository {
     @Override
     public Optional<PrintProductType> findById(UUID id) {
         return jpa.findById(id).map(PrintRulesPersistenceMapper::toDomain);
+    }
+
+    @Override
+    public Optional<PrintProductType> findForUpdate(UUID id) {
+        return jpa.lockById(id).map(PrintRulesPersistenceMapper::toDomain);
     }
 
     @Override
@@ -59,12 +67,29 @@ class PrintProductTypeRepositoryAdapter implements PrintProductTypeRepository {
     @Override
     public PrintProductType save(PrintProductType type) {
         PrintProductTypeJpaEntity row = jpa.findById(type.id()).orElse(null);
-        if (row != null) {
-            PrintRulesPersistenceMapper.apply(type, row);
-        } else {
-            row = jpa.save(PrintRulesPersistenceMapper.newEntity(type));
+        try {
+            if (row != null) {
+                PrintRulesPersistenceMapper.apply(type, row);
+            } else {
+                row = jpa.save(PrintRulesPersistenceMapper.newEntity(type));
+            }
+            jpa.flush();
+        } catch (DataIntegrityViolationException ex) {
+            // The service checked each of these; another request won the race to the key meanwhile.
+            if (ConstraintViolations.isViolationOf(ex, "uk_print_product_types_code")) {
+                throw new BusinessException(ErrorCode.PRINT_PRODUCT_TYPE_CODE_TAKEN,
+                        "Another print product type has the code " + type.code());
+            }
+            if (ConstraintViolations.isViolationOf(ex, "uk_print_product_types_name")) {
+                throw new BusinessException(ErrorCode.PRINT_PRODUCT_TYPE_NAME_TAKEN,
+                        "Another print product type is named " + type.name());
+            }
+            if (ConstraintViolations.isViolationOf(ex, "uk_print_product_type_materials_active")) {
+                throw new BusinessException(ErrorCode.PRINT_PRODUCT_TYPE_MATERIAL_TAKEN,
+                        "An active print product type already takes one of the materials of " + type.code());
+            }
+            throw ex;
         }
-        jpa.flush();
         return PrintRulesPersistenceMapper.toDomain(row);
     }
 }

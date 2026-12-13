@@ -1,10 +1,16 @@
 package com.stockflow.product.internal.repository;
 
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
+import com.stockflow.product.internal.domain.PrintRules;
 import com.stockflow.product.internal.domain.PrintVariantType;
 import com.stockflow.product.internal.domain.PrintVariantTypeRepository;
 import com.stockflow.product.internal.entity.PrintVariantTypeJpaEntity;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -32,6 +38,19 @@ class PrintVariantTypeRepositoryAdapter implements PrintVariantTypeRepository {
     }
 
     @Override
+    public List<PrintVariantType> findByVariants(Collection<UUID> variantIds) {
+        if (variantIds.isEmpty()) {
+            return List.of();
+        }
+        return jpa.findByVariantIdIn(variantIds).stream().map(PrintRulesPersistenceMapper::toDomain).toList();
+    }
+
+    @Override
+    public List<PrintVariantType> findAll() {
+        return jpa.findAll().stream().map(PrintRulesPersistenceMapper::toDomain).toList();
+    }
+
+    @Override
     public boolean existsById(UUID id) {
         return jpa.existsById(id);
     }
@@ -39,12 +58,24 @@ class PrintVariantTypeRepositoryAdapter implements PrintVariantTypeRepository {
     @Override
     public PrintVariantType save(PrintVariantType choice) {
         PrintVariantTypeJpaEntity row = jpa.findById(choice.id()).orElse(null);
-        if (row != null) {
-            row.apply(choice.printProductTypeId());
-        } else {
-            row = jpa.save(PrintRulesPersistenceMapper.newEntity(choice));
+        try {
+            if (row != null) {
+                row.apply(choice.printProductTypeId());
+            } else {
+                row = jpa.save(PrintRulesPersistenceMapper.newEntity(choice));
+            }
+            jpa.flush();
+        } catch (DataIntegrityViolationException ex) {
+            if (ConstraintViolations.isViolationOf(ex, "uk_print_variant_types_variant")) {
+                throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK,
+                        "The variant was put in a print product type by someone else meanwhile");
+            }
+            if (ConstraintViolations.isViolationOf(ex, "tg_print_variant_types_shape")) {
+                throw PrintRules.invalid("printProductTypeId", "Shape",
+                        "A template of this variant, written meanwhile, has a model of the other shape");
+            }
+            throw ex;
         }
-        jpa.flush();
         return PrintRulesPersistenceMapper.toDomain(row);
     }
 
