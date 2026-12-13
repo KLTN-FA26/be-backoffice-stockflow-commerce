@@ -88,6 +88,15 @@ final class PdfContentPolicy {
     /** More bookmarks than any real document has; past this the outline is refused rather than walked for ever. */
     private static final int MAX_BOOKMARKS = 50_000;
 
+    /**
+     * An Illustrator file (design source files, task 4.3) is stored under a type of its own, but since CS it is a PDF -
+     * with PDF content when saved PDF-compatible, and with a one-page PDF saying it has none when not - and any PDF
+     * reader opens it as one. So one whose bytes begin as a PDF goes through exactly the checks a {@code .pdf} does;
+     * a PostScript Illustrator file (before CS) is not a PDF and is left to the scanner, as an EPS is.
+     */
+    private static final String ILLUSTRATOR = "application/illustrator";
+    private static final byte[] PDF_HEADER = "%PDF-".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
     /** How an action runs: by itself, or when the reader clicks. Only a click may follow a web link. */
     private enum Trigger { AUTOMATIC, CLICK }
 
@@ -95,7 +104,8 @@ final class PdfContentPolicy {
     }
 
     static void check(FileCategory category, String contentType, Path file) {
-        if (!"application/pdf".equals(ContentTypePolicy.normalise(contentType))) {
+        String type = ContentTypePolicy.normalise(contentType);
+        if (!"application/pdf".equals(type) && !(ILLUSTRATOR.equals(type) && startsWithPdfHeader(file))) {
             return;
         }
         boolean printFile = category == FileCategory.DESIGN_RENDER || category == FileCategory.PRINT_TEMPLATE;
@@ -145,6 +155,19 @@ final class PdfContentPolicy {
         } catch (IOException | RuntimeException | StackOverflowError unreadable) {
             // A malformed file is the client's problem, not a server fault: whatever PDFBox makes of it, it is refused.
             refuse("The PDF cannot be read", "refusal.pdf.unreadable");
+        }
+    }
+
+    /**
+     * Whether the file's first bytes are a PDF header. The file is the server's own spooled copy, so failing to read it
+     * is a server fault - never a reason to skip the check.
+     */
+    private static boolean startsWithPdfHeader(Path file) {
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(file)) {
+            byte[] head = in.readNBytes(PDF_HEADER.length);
+            return java.util.Arrays.equals(head, PDF_HEADER);
+        } catch (IOException unreadable) {
+            throw new StorageException("Could not read the buffered upload", unreadable);
         }
     }
 

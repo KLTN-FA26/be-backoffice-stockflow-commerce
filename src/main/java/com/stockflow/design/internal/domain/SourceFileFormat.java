@@ -21,14 +21,21 @@ import java.util.Locale;
  */
 public enum SourceFileFormat {
 
-    /** Adobe Illustrator: a PDF inside since CS (when saved PDF-compatible, and with a PDF header even when not), PostScript before. */
+    /**
+     * Adobe Illustrator: a PDF inside since CS (when saved PDF-compatible, and with a PDF header even when not),
+     * PostScript before. One that is a PDF is inspected as a PDF when stored ({@code PdfContentPolicy}), under this type.
+     */
     AI("ai", "application/illustrator"),
     PDF("pdf", "application/pdf"),
     /** Encapsulated PostScript: "%!PS-Adobe-n.n EPSF-n.n" on its first line, or the DOS EPS binary header. */
     EPS("eps", "application/postscript"),
     /** XML whose root element is {@code svg}, read here only far enough to find that element. */
     SVG("svg", "image/svg+xml"),
-    /** CorelDRAW: a RIFF container whose form type starts "CDR" up to X3, a ZIP container since X4. */
+    /**
+     * CorelDRAW: a RIFF container whose form type starts "CDR" up to X3, a ZIP container since X4. The ZIP signature
+     * says only "some archive"; the stored upload is read further ({@code CorelDrawContainerPolicy}, common storage),
+     * which refuses an archive without the drawing's own stream in it.
+     */
     CDR("cdr", "application/vnd.corel-draw");
 
     /** How many first bytes {@link #of} reads: an SVG's root element may follow an XML declaration and comments. */

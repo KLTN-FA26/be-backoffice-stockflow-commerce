@@ -350,6 +350,35 @@ class PdfContentPolicyTest {
                 .doesNotThrowAnyException();
     }
 
+    @Test
+    void anIllustratorFileThatIsAPdfIsCheckedAsAPdf() throws Exception {
+        // Task 4.3: stored under its own type, an .ai whose bytes are a PDF meets the same checks as a .pdf.
+        Path scripted = pdf("art.ai", document -> document.getDocumentCatalog()
+                .setOpenAction(new PDActionJavaScript("app.alert('x')")));
+        assertThatThrownBy(() -> PdfContentPolicy.check(FileCategory.DESIGN_SOURCE, "application/illustrator",
+                scripted)).isInstanceOfSatisfying(BusinessException.class,
+                ex -> assertThat(ex.getMessage()).contains("JavaScript"));
+        Path launching = pdf("launch.ai", document -> {
+            var launch = new PDActionLaunch();
+            launch.setFile(new org.apache.pdfbox.pdmodel.common.filespecification.PDSimpleFileSpecification(
+                    new org.apache.pdfbox.cos.COSString("cmd.exe")));
+            document.getDocumentCatalog().setOpenAction(launch);
+        });
+        assertThatThrownBy(() -> PdfContentPolicy.check(FileCategory.DESIGN_SOURCE, "application/illustrator",
+                launching)).isInstanceOfSatisfying(BusinessException.class,
+                ex -> assertThat(ex.getMessage()).contains("launches"));
+        Path plain = pdf("plain.ai", document -> { });
+        assertThatCode(() -> PdfContentPolicy.check(FileCategory.DESIGN_SOURCE, "application/illustrator", plain))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void aPostScriptIllustratorFileIsNotOpenedAsAPdf() throws Exception {
+        Path postscript = Files.writeString(directory.resolve("old.ai"), "%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator 10\n");
+        assertThatCode(() -> PdfContentPolicy.check(FileCategory.DESIGN_SOURCE, "application/illustrator",
+                postscript)).doesNotThrowAnyException();
+    }
+
     private static void protect(PDDocument document, String userPassword) {
         try {
             var policy = new StandardProtectionPolicy("owner-secret", userPassword, new AccessPermission());
