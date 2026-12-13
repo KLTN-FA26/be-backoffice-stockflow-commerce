@@ -67,6 +67,12 @@ public record PrintCellValues(Integer maxColours, BigDecimal frameWidthMm, BigDe
         return problem(shape, layout).map(GeometryProblem::reason);
     }
 
+    /** {@link #geometryProblem} with the field at fault, for a report that points at the input to fix. */
+    public Optional<com.stockflow.common.api.FieldError> geometryError(PrintShape shape, PrintLayout layout) {
+        return problem(shape, layout)
+                .map(p -> new com.stockflow.common.api.FieldError(p.field(), p.reason(), "Geometry"));
+    }
+
     public boolean isCompleteFor(PrintShape shape, PrintLayout layout) {
         return problem(shape, layout).isEmpty();
     }
