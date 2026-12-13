@@ -7,6 +7,7 @@ import com.stockflow.common.storage.FileStorage;
 import com.stockflow.common.storage.StorageException;
 import com.stockflow.design.api.ConfirmedAsset;
 import com.stockflow.design.api.ConfirmedDesign;
+import com.stockflow.design.api.ConfirmedSourceFile;
 import com.stockflow.design.api.DesignService;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.api.DesignVerification;
@@ -176,6 +177,15 @@ class DesignServiceImpl implements DesignService {
         var link = files.downloadLink(asset.storageKey(), asset.originalName());
         return new FulfillmentAsset(asset.assetId(), asset.originalName(), asset.contentType(), asset.sizeBytes(),
                 asset.checksum(), link.url(), link.expiresAt());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<ConfirmedSourceFile> confirmedSourceFiles(UUID snapshotId) {
+        var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        return snapshot.getSourceFiles().stream().map(file -> new ConfirmedSourceFile(file.sourceFileId(),
+                file.assetId(), file.format().name(), file.originalName(), file.contentType(), file.sizeBytes(),
+                file.checksum())).toList();
     }
 
     /** The images a snapshot froze: none for one of the staff workflow, or one approved before images were kept. */

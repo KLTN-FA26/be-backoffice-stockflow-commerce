@@ -42,4 +42,10 @@ public interface DesignService {
      */
     FulfillmentAsset assetDownload(UUID snapshotId, String expectedChecksum, UUID assetId);
 
+    /**
+     * The source files a confirmed design froze at approval (task 4.3), from the database alone, by id. None for a
+     * snapshot of the staff workflow, one approved before source files were kept, or a design with none attached.
+     */
+    List<ConfirmedSourceFile> confirmedSourceFiles(UUID snapshotId);
+
 }
