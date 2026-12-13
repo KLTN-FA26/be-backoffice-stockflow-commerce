@@ -94,7 +94,9 @@ class DesignIntegrityHashTest {
         var image = new com.stockflow.design.internal.domain.DesignSnapshotAsset(logo, LOGO_KEY, "logo quán A.png",
                 "image/png", LOGO.length, Checksums.sha256Hex(LOGO), 1200, 800);
         var snapshot = DesignSnapshotJpaEntity.approved(UUID.randomUUID(), draft, List.of(print, preview), "{}",
-                "e".repeat(64), List.of(image), List.of(), "{}", UUID.randomUUID(), Instant.now());
+                "e".repeat(64), List.of(image), List.of(), "{}",
+                com.stockflow.design.internal.domain.DesignSnapshotPrint.asCounted("SCREEN", "ONE_SIDE", 2, "{}"),
+                UUID.randomUUID(), Instant.now());
         when(snapshots.findById(snapshot.getId())).thenReturn(Optional.of(snapshot));
         return snapshot;
     }

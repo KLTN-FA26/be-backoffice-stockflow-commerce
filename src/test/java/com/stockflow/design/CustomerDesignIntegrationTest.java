@@ -16,6 +16,7 @@ import com.stockflow.product.api.ProductKind;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
@@ -164,7 +165,8 @@ class CustomerDesignIntegrationTest {
 
     /** A layout of this design's template with {@code elements} on the cup's wall. */
     private String layout(String elements) {
-        return "{\"schemaVersion\": 1, \"templateCode\": \"CUP12-BODY\", \"sku\": \"" + sku + "\", \"surfaces\": "
+        return "{\"schemaVersion\": 1, \"templateCode\": \"CUP12-BODY\", \"sku\": \"" + sku + "\", "
+                + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"inks\":[]}, \"surfaces\": "
                 + "{\"BODY\": {\"background\": {\"kind\": \"none\"}, \"elements\": [" + elements + "]}}}";
     }
 
@@ -374,8 +376,11 @@ class CustomerDesignIntegrationTest {
         String id = started().get("id").asText();
         // Submitted from another tab: the status and the version both moved. The tab still holding version 0 is told
         // the design is no longer a draft (FE request 2026-11-18 BE-15), not that it is stale - as a submission is.
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET status = 'PENDING_REVIEW',"
-                + " review_requested_at = NOW(), version = version + 1 WHERE id = ?::uuid", id));
+        tx.executeWithoutResult(s -> {
+            ApprovedPrint.submitted(jdbc, id);
+            jdbc.update("UPDATE design.design_draft SET status = 'PENDING_REVIEW', review_requested_at = NOW(), "
+                    + "version = version + 1 WHERE id = ?::uuid", id);
+        });
 
         save(id, 0, layout("")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_DRAFT"));
@@ -513,14 +518,16 @@ class CustomerDesignIntegrationTest {
         UUID snapshot = Identifiers.newId();
         UUID preview = Identifiers.newId();
         tx.executeWithoutResult(s -> {
+            ApprovedPrint.submitted(jdbc, id);
             jdbc.update("UPDATE design.design_draft SET status = 'APPROVED' WHERE id = ?::uuid", id);
             jdbc.update("INSERT INTO design.design_artifact (id, draft_id, storage_key, original_name, content_type, "
                     + "size_bytes, stored_at, checksum, created_at, artifact_role) VALUES (?, ?::uuid, "
                     + "'design-artifacts/2026/11/' || ? || '.png', 'preview.png', 'image/png', 10, NOW(), ?, NOW(), "
                     + "'CUSTOMER_PREVIEW')", preview, id, preview.toString(), "c".repeat(64));
             jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec) VALUES (?, ?::uuid, "
-                    + "?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo')", snapshot, id,
+                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec" + ApprovedPrint.COLUMNS
+                    + ") VALUES (?, ?::uuid, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, "
+                    + "'Logo'" + ApprovedPrint.VALUES + ")", snapshot, id,
                     "a".repeat(64), preview, staff, staff);
         });
 
@@ -642,8 +649,9 @@ class CustomerDesignIntegrationTest {
                     + "'design-artifacts/2026/11/' || ? || '.png', 'preview.png', 'image/png', 10, NOW(), ?, NOW(), "
                     + "'CUSTOMER_PREVIEW')", preview, approved, preview.toString(), "c".repeat(64));
             jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec) VALUES (?, ?, ?, "
-                    + "'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo')", Identifiers.newId(),
+                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec" + ApprovedPrint.COLUMNS
+                    + ") VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo'"
+                    + ApprovedPrint.VALUES + ")", Identifiers.newId(),
                     approved, "a".repeat(64), preview, staff, staff);
             for (int i = 0; i < 50; i++) {
                 jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, "

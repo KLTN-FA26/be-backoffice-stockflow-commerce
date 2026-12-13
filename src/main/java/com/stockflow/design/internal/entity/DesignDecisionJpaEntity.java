@@ -23,6 +23,14 @@ public class DesignDecisionJpaEntity extends BaseEntity {
     private String notes;
     @Column(name = "draft_version", nullable = false, updatable = false)
     private long draftVersion;
+    /**
+     * The print method and layout Sales or the coordinator suggested when returning the design; both or neither, and
+     * only on a return ({@code ck_design_decision_suggestion}). Written by tasks 2.4 and 2.14.
+     */
+    @Column(name = "suggested_print_method_code", updatable = false, length = 32)
+    private String suggestedPrintMethodCode;
+    @Column(name = "suggested_print_layout", updatable = false, length = 16)
+    private String suggestedPrintLayout;
     protected DesignDecisionJpaEntity() { }
     public DesignDecisionJpaEntity(DesignDraftJpaEntity draft, UUID actor, String decision, String notes) {
         super(Identifiers.newId()); this.draftId = draft.getId(); this.artifactId = draft.getCurrentArtifactId();
@@ -33,4 +41,6 @@ public class DesignDecisionJpaEntity extends BaseEntity {
     public String getDecision() { return decision; }
     public String getNotes() { return notes; }
     public long getDraftVersion() { return draftVersion; }
+    public String getSuggestedPrintMethodCode() { return suggestedPrintMethodCode; }
+    public String getSuggestedPrintLayout() { return suggestedPrintLayout; }
 }

@@ -54,10 +54,14 @@ public class DesignArtifactService {
     private final DesignPreflight designPreflight;
     private final com.stockflow.product.api.PrintConfigs printConfigs;
     private final DesignServiceImpl integrity;
+    private final PrintRules printRules;
 
+    @SuppressWarnings("java:S107")
     public DesignArtifactService(DesignArtifactRepository designs, FileTransfers files, StagedUploads staged,
                                  TransactionOperations tx, DesignPreflight designPreflight,
-                                 com.stockflow.product.api.PrintConfigs printConfigs, DesignServiceImpl integrity) {
+                                 com.stockflow.product.api.PrintConfigs printConfigs, DesignServiceImpl integrity,
+                                 PrintRules printRules) {
+        this.printRules = printRules;
         this.integrity = integrity;
         this.designPreflight = designPreflight;
         this.printConfigs = printConfigs;
@@ -265,8 +269,9 @@ public class DesignArtifactService {
                 return onReplay.apply(raced.get());
             }
             requireChangeable(draft, designId);
+            Long templateVersion = renderedOnTemplate(draft, documentChecksum);
             var artifact = new DesignArtifact(Identifiers.newId(), designId, role, file.file(), file.sha256(), key,
-                    documentChecksum, renderedOnTemplate(draft, documentChecksum));
+                    documentChecksum, templateVersion, renderedUnderRule(draft, documentChecksum));
             designs.attach(artifact);
             prepared.adopt();
             return artifact;
@@ -301,6 +306,27 @@ public class DesignArtifactService {
         }
         return printConfigs.byId(draft.templateId()).map(com.stockflow.product.api.PrintConfig::printVersion)
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND));
+    }
+
+    /**
+     * The fingerprint of the print rule a file rendered from a layout was drawn under: the effective rule of the
+     * design's print method and layout as it is when the file is attached, as {@link #renderedOnTemplate} reads the
+     * template. A design with no print method chosen, or one no longer offered, takes no rendered file: the studio
+     * draws nothing it could submit.
+     */
+    private String renderedUnderRule(DesignDraft draft, String documentChecksum) {
+        if (documentChecksum == null) {
+            return null;
+        }
+        if (draft.printMethodCode() == null) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Choose how the design is printed before rendering files")
+                    .localized("refusal.design.printMethodRequired");
+        }
+        return printRules.effective(draft.templateId(), draft.printMethodCode(), draft.printLayout())
+                .map(printRules::fingerprint)
+                .orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT,
+                        "The print method chosen is not offered for this template any more")
+                        .localized("refusal.design.printMethodUnavailable"));
     }
 
     /** Refused before anything is read: a layout checksum is a lower-case hex SHA-256, or absent. */

@@ -146,4 +146,19 @@ public interface DesignDraftJpaRepository extends BaseJpaRepository<DesignDraftJ
     @Query(value = "SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))) AS locked",
             nativeQuery = true)
     Integer lockCustomerDrafts(@Param("key") String key);
+
+    /**
+     * The effective print rule of a template for a method and layout, as JSON text; null when the method is not
+     * offered there or its row is incomplete. Read through {@code product.effective_print_rule} (V20270411000100),
+     * the one SQL statement of the rule that the demo backfill and the adversarial SQL use too, until {@code product
+     * :: api} offers it (tasks 1.5 / 2.4).
+     */
+    @Query(value = "SELECT CAST(product.effective_print_rule(:templateId, :methodCode, :layout) AS text)",
+            nativeQuery = true)
+    String effectivePrintRule(@Param("templateId") UUID templateId, @Param("methodCode") String methodCode,
+                              @Param("layout") String layout);
+
+    /** {@code product.print_rule_fingerprint} of an effective rule: what a rendered file records it was drawn under. */
+    @Query(value = "SELECT product.print_rule_fingerprint(CAST(:rule AS jsonb))", nativeQuery = true)
+    String printRuleFingerprint(@Param("rule") String rule);
 }

@@ -8,9 +8,11 @@ import java.util.function.BooleanSupplier;
 /**
  * A design as its files see it. Login ids are explicit: CRM customer ids must never be assumed to be identity user ids.
  *
- * @param templateId the template a customer's design is drawn on; null for a design staff started
+ * @param templateId      the template a customer's design is drawn on; null for a design staff started
+ * @param printMethodCode the print method its layout chose, with {@code printLayout}; null while not chosen
  */
-public record DesignDraft(UUID id, UUID ownerUserId, DesignStatus status, UUID currentArtifactId, UUID templateId) {
+public record DesignDraft(UUID id, UUID ownerUserId, DesignStatus status, UUID currentArtifactId, UUID templateId,
+                          String printMethodCode, String printLayout) {
 
     /** Whether a customer started it on a template. */
     public boolean customerDesign() {

@@ -90,6 +90,16 @@ public class DesignAssetJpaEntity implements Persistable<DesignAssetJpaEntity.Ke
     @Column(name = "created_by", updatable = false, length = 100)
     private String createdBy;
 
+    /**
+     * The image of the same design this one was reduced to {@link #reducedColours} colours from (task 2.9); null for an
+     * image the customer uploaded. Both or neither ({@code ck_design_asset_reduced}), and never itself.
+     */
+    @Column(name = "reduced_from_asset_id", updatable = false)
+    private UUID reducedFromAssetId;
+
+    @Column(name = "reduced_colours", updatable = false)
+    private Short reducedColours;
+
     @Transient
     private boolean fresh;
 
@@ -112,6 +122,15 @@ public class DesignAssetJpaEntity implements Persistable<DesignAssetJpaEntity.Ke
         this.createdAt = createdAt;
         this.createdBy = createdBy;
         this.fresh = true;
+    }
+
+    /** Marks a new image as reduced to {@code colours} (1-12) from {@code original}, an image of the same design. */
+    public void reducedFrom(UUID original, int colours) {
+        if (!fresh || original == null || original.equals(id) || colours < 1 || colours > 12) {
+            throw new IllegalArgumentException("A reduced image names another image of its design and 1 to 12 colours");
+        }
+        reducedFromAssetId = original;
+        reducedColours = (short) colours;
     }
 
     @PostLoad
@@ -137,4 +156,6 @@ public class DesignAssetJpaEntity implements Persistable<DesignAssetJpaEntity.Ke
     public int getHeightPx() { return heightPx; }
     public String getUploadKey() { return uploadKey; }
     public Instant getCreatedAt() { return createdAt; }
+    public UUID getReducedFromAssetId() { return reducedFromAssetId; }
+    public Integer getReducedColours() { return reducedColours == null ? null : reducedColours.intValue(); }
 }
