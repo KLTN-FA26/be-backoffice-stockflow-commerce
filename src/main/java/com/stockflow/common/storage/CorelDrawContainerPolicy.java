@@ -18,8 +18,12 @@ import java.util.zip.ZipFile;
  * four-byte signature says only "some ZIP": a {@code .zip} of anything, renamed, passes it. So a ZIP-shaped CorelDRAW
  * file must also hold the drawing's own stream, under one of the names CorelDRAW writes it at:
  * {@code content/riffData.cdr} (X4, the RIFF document wrapped as it was) or {@code content/root.dat} (X5 on). Those
- * are the two names the open-source CorelDRAW importer (libcdr, LibreOffice's) opens a ZIP-shaped file by; no
- * CorelDRAW-written file was available to test against here, so that list is the importer's, not a measurement.
+ * are exactly the two names the open-source CorelDRAW importer (libcdr, LibreOffice's) opens a ZIP-shaped file by:
+ * {@code CDRDocument::isSupported} and {@code CDRDocument::parse} ask the structured input for
+ * {@code "content/riffData.cdr"}, then {@code "content/root.dat"}, and support nothing else
+ * (https://github.com/LibreOffice/libcdr/blob/master/src/lib/CDRDocument.cpp, read 2026-12-14). A file no importer
+ * can open is no source file for the producer either. No CorelDRAW-written file was available to test against here,
+ * so the list is the importer's, not a measurement.
  *
  * <p>Bounded: only the archive's central directory is read ({@link ZipFile} reads that and nothing else until asked),
  * never an entry's content, over a file the category already capped at 50 MB; an archive listing more entries than any
