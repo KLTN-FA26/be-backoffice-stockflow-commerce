@@ -19,6 +19,9 @@ import com.stockflow.common.document.DocumentFormats;
 import com.stockflow.common.document.DocumentParts;
 import com.stockflow.common.document.Letterhead;
 import com.stockflow.common.document.SellerLetterhead;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.design.api.DesignPrint;
+import com.stockflow.design.internal.domain.DesignSnapshotPrint;
 import com.stockflow.inventory.api.UomConversion;
 import com.stockflow.product.api.PrintArea;
 import com.stockflow.product.api.PrintConfig;
@@ -52,22 +55,28 @@ class ProductionInstructionSheet {
     private final DocumentFonts fonts;
     private final SellerLetterhead letterhead;
     private final PrintOutputIntentProperties intent;
+    private final ObjectMapper json;
 
-    ProductionInstructionSheet(DocumentFonts fonts, SellerLetterhead letterhead, PrintOutputIntentProperties intent) {
+    ProductionInstructionSheet(DocumentFonts fonts, SellerLetterhead letterhead, PrintOutputIntentProperties intent,
+                               ObjectMapper json) {
         this.fonts = fonts;
         this.letterhead = letterhead;
         this.intent = intent;
+        this.json = json;
     }
 
     /**
      * What the sheet states. {@code carton} is null when the variant has none (preflight refuses that already).
      * {@code printPages} is how many pages the stamped print file has: one per print area.
      * {@code approvedBy} is the approver's account: the design module does not read staff names, and the account is
-     * what the audit trail is searched by.
+     * what the audit trail is searched by. {@code print} is what the design is approved to be printed with, frozen
+     * into its snapshot in the same step, and {@code printMethodName} that method's name; {@code layoutDocument} is the
+     * approved layout, whose inks the sheet lists (none for a layout that declares none).
      */
     record Facts(String customerSku, String productName, String sourceSku, PrintConfig template,
                  UomConversion carton, String layoutChecksum, String printFileChecksum, UUID approvedBy,
-                 Instant approvedAt, int printPages) {
+                 Instant approvedAt, int printPages, DesignSnapshotPrint print, String printMethodName,
+                 String layoutDocument) {
     }
 
     byte[] render(Facts facts) {
@@ -85,6 +94,23 @@ class ProductionInstructionSheet {
         product.add(field(t, "design.instruction.template", template.code() + " - " + template.name()));
         product.add(field(t, "design.instruction.printColor", t.getString("design.instruction.printColor."
                 + template.printColor()) + " - " + template.minDpi() + " DPI"));
+        // Task 3.3: the method, the layout and the confirmed colours replace nothing yet - the colour mode stays above
+        // until the black-only rule is decided (plan §10.1 V12).
+        if (facts.print() != null) {
+            DesignSnapshotPrint print = facts.print();
+            String layoutKey = "print.layout." + print.layout();
+            product.add(field(t, "design.instruction.printMethod", t.getString("design.instruction.printMethodValue")
+                    .formatted(plain(facts.printMethodName()), t.containsKey(layoutKey) ? t.getString(layoutKey)
+                            : print.layout(), print.colourCount(), print.plateCount())));
+            List<DesignPrint.Ink> inks = SnapshotPrintsService.inks(json, facts.layoutDocument());
+            if (!inks.isEmpty()) {
+                product.add(field(t, "design.instruction.inks", String.join("; ", inks.stream()
+                        .map(DesignPrint.Ink::phrase).toList())));
+            }
+            if (print.overLimitReason() != null) {
+                product.add(field(t, "design.instruction.overLimit", print.overLimitReason()));
+            }
+        }
         if (facts.carton() != null) {
             UomConversion carton = facts.carton();
             product.add(field(t, "design.instruction.carton", t.getString("design.instruction.cartonValue")

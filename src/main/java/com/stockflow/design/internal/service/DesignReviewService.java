@@ -308,9 +308,13 @@ public class DesignReviewService {
                 approval.layoutChecksum(), approval.template().printVersion(), ruleFingerprint);
         // The code of the SKU issued below, still free, its product locked from here until this commits.
         String customerSku = customerSkus.claimSku(draft.getSku(), approval.customerSku());
+        // What it is printed with, frozen below and printed on the instruction first (task 3.3).
+        DesignSnapshotPrint approvedPrint = DesignSnapshotPrint.asCounted(draft.getPrintMethodCode(),
+                draft.getPrintLayout(), draft.getCountedColours(), rule.json());
         byte[] sheet = instructions.render(new ProductionInstructionSheet.Facts(customerSku, approval.productName(),
                 draft.getSku(), approval.template(), approval.carton(), approval.layoutChecksum(),
-                stampedFile.getChecksum(), actor, now, printPages));
+                stampedFile.getChecksum(), actor, now, printPages, approvedPrint, rule.option().methodName(),
+                layout.getDocument()));
         DesignArtifactJpaEntity sheetFile = drawnArtifact(id, DesignArtifactRole.PRODUCTION_INSTRUCTION, sheet,
                 "production-instruction.pdf", approval.layoutChecksum(), approval.template().printVersion(),
                 ruleFingerprint);
@@ -328,8 +332,7 @@ public class DesignReviewService {
         UUID snapshotId = Identifiers.newId();
         DesignSnapshotJpaEntity snapshot = snapshots.saveAndFlush(DesignSnapshotJpaEntity.approved(snapshotId, draft,
                 bundle, layout.getDocument(), layout.getChecksum(), placed, originals,
-                TemplateShapes.json(approval.template()), DesignSnapshotPrint.asCounted(draft.getPrintMethodCode(),
-                        draft.getPrintLayout(), draft.getCountedColours(), rule.json()), actor, now));
+                TemplateShapes.json(approval.template()), approvedPrint, actor, now));
 
         CustomerSku issued = customerSkus.issue(new IssueCustomerSkuCommand(snapshotId, draft.getCustomerId(),
                 customerSku, draft.getSku(), draft.getName()));

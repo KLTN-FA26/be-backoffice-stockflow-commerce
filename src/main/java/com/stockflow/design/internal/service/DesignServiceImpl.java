@@ -13,8 +13,10 @@ import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.api.DesignVerification;
 import com.stockflow.design.api.FulfillmentArtifact;
 import com.stockflow.design.api.FulfillmentAsset;
+import com.stockflow.design.api.FulfillmentSourceFile;
 import com.stockflow.design.internal.domain.DesignSnapshotArtifact;
 import com.stockflow.design.internal.domain.DesignSnapshotAsset;
+import com.stockflow.design.internal.domain.DesignSnapshotSourceFile;
 import com.stockflow.design.internal.entity.DesignSnapshotJpaEntity;
 import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
 import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
@@ -186,6 +188,41 @@ class DesignServiceImpl implements DesignService {
         return snapshot.getSourceFiles().stream().map(file -> new ConfirmedSourceFile(file.sourceFileId(),
                 file.assetId(), file.format().name(), file.originalName(), file.contentType(), file.sizeBytes(),
                 file.checksum())).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<DesignArtifactRole> confirmedRoles(UUID snapshotId) {
+        var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        var manifest = snapshot.getArtifactManifest();
+        if (manifest.isEmpty()) {
+            // A legacy snapshot is one file: the print file.
+            return List.of(DesignArtifactRole.PRINT_READY);
+        }
+        return manifest.stream().map(DesignSnapshotArtifact::role).distinct().toList();
+    }
+
+    /**
+     * The one source file asked for, checked as {@link #assetDownload} checks an image. The original is not covered by
+     * the bundle's checksum ({@link ConfirmedSourceFile}), so the order's checksum proves the bundle and the store's
+     * digest proves the original against the checksum frozen with the snapshot.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public FulfillmentSourceFile sourceFileDownload(UUID snapshotId, String expectedChecksum, UUID sourceFileId) {
+        var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        requireSha256(expectedChecksum);
+        DesignSnapshotSourceFile file = snapshot.getSourceFiles().stream()
+                .filter(original -> original.sourceFileId().equals(sourceFileId)).findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND,
+                        "The confirmed design froze no source file " + sourceFileId));
+        if (!expectedChecksum.equals(snapshot.getChecksum()) || !recordedManifestAddsUp(snapshot)
+                || !file.checksum().equals(storedDigest(file.storageKey(), false))) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Design integrity verification failed");
+        }
+        var link = files.downloadLink(file.storageKey(), file.originalName());
+        return new FulfillmentSourceFile(file.sourceFileId(), file.format().name(), file.originalName(),
+                file.contentType(), file.sizeBytes(), file.checksum(), link.url(), link.expiresAt());
     }
 
     /** The images a snapshot froze: none for one of the staff workflow, or one approved before images were kept. */

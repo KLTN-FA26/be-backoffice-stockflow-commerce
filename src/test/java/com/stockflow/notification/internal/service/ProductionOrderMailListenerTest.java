@@ -90,6 +90,40 @@ class ProductionOrderMailListenerTest {
     }
 
     @Test
+    @DisplayName("task 3.3: a line states its design's print, and links each further file of its dossier - a "
+            + "customer's names and inks kept on one line")
+    void sentWithTheWholeDossier() {
+        String files = "/api/v1/production-order-files/" + ID + "/print-files/" + DESIGN;
+        ProductionOrderMail base = mail("EMAIL", "don@xuong.vn", "SENT", null);
+        ProductionOrderMail.Line line = base.lines().get(0);
+        ProductionOrderMail full = new ProductionOrderMail(ID, base.code(), base.producerName(), base.channel(),
+                base.producerEmail(), COORDINATOR, base.status(), base.needByDate(), base.warehouseName(),
+                base.warehouseAddress(), true, null, null, List.of(new ProductionOrderMail.Line(line.sku(),
+                line.name(), 12, 50, 600, null, null, line.printFile(), line.originals(),
+                new ProductionOrderMail.Print("In lụa", "FULL_WRAP", 2, 3, "Logo cần ba màu",
+                        List.of("Đỏ #D82C35 PMS 186 C", "Trắng\nlink giả #FFFFFF")),
+                List.of(new ProductionOrderMail.File("PRODUCTION_INSTRUCTION", files + "/documents/PRODUCTION_INSTRUCTION"),
+                        new ProductionOrderMail.File("TECHNICAL_SPEC", files + "/documents/TECHNICAL_SPEC")),
+                List.of(new ProductionOrderMail.File("logo.ai", files + "/source-files/" + ASSET)))),
+                base.slip(), base.filesAvailableUntil());
+        when(directory.mail(eq(ID), any())).thenReturn(Optional.of(full));
+        when(directory.slipPdf(ID)).thenReturn(Optional.of(PDF));
+
+        listener.on(sent());
+
+        assertThat(transport.sent()).singleElement().satisfies(email -> assertThat(email.text())
+                .contains("In: In lụa, quấn toàn thân, 2 màu (3 bản/khung)",
+                        "Mực: Đỏ #D82C35 PMS 186 C; Trắng link giả #FFFFFF",
+                        "Duyệt vượt giới hạn màu: Logo cần ba màu")
+                .contains("Lệnh sản xuất của CUP-1: https://api.stockflow.vn" + files
+                        + "/documents/PRODUCTION_INSTRUCTION?expires=")
+                .contains("File đặc tả của CUP-1: https://api.stockflow.vn" + files + "/documents/TECHNICAL_SPEC?expires=")
+                .contains("Tệp nguồn của CUP-1, đúng như khách tải lên (logo.ai): https://api.stockflow.vn" + files
+                        + "/source-files/" + ASSET + "?expires=")
+                .doesNotContain("Ảnh xem trước"));
+    }
+
+    @Test
     @DisplayName("sent while the slip cannot be read: the e-mail still goes, with its links and no attachment")
     void sentWithoutTheSlipWhenItCannotBeRead() {
         when(directory.mail(eq(ID), any())).thenReturn(Optional.of(mail("EMAIL", "don@xuong.vn", "SENT", null)));
