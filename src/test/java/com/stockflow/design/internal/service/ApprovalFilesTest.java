@@ -1,5 +1,7 @@
 package com.stockflow.design.internal.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.design.internal.domain.DesignSnapshotPrint;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.document.DocumentFonts;
@@ -207,15 +209,23 @@ class ApprovalFilesTest {
     void theProductionInstructionStatesTheJobInVietnamese() throws Exception {
         var carton = new UomConversion(UUID.randomUUID(), "CUP-12", "CARTON", 50, new BigDecimal("4.2"),
                 new BigDecimal("60"), new BigDecimal("40"), new BigDecimal("35"), true, 0);
-        byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM).render(new ProductionInstructionSheet.Facts(
+        String layout = """
+                {"schemaVersion":2,"print":{"methodCode":"SCREEN","layout":"FULL_WRAP","inks":[
+                  {"hex":"#D82C35","name":"Đỏ","ref":"PMS 186 C"},{"hex":"#FFFFFF","name":"Trắng","white":true}]}}""";
+        byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM,
+                new ObjectMapper()).render(new ProductionInstructionSheet.Facts(
                 "CUP12-0312345678-01", "Ly giấy 12oz", "CUP-12", cup(), carton, "a".repeat(64), "b".repeat(64),
-                UUID.randomUUID(), Instant.parse("2026-11-08T03:00:00Z"), 1));
+                UUID.randomUUID(), Instant.parse("2026-11-08T03:00:00Z"), 1,
+                new DesignSnapshotPrint("SCREEN", "FULL_WRAP", 2, 3, null, "{}"), "In lụa", layout));
 
         try (PDDocument document = Loader.loadPDF(sheet)) {
             String text = new PDFTextStripper().getText(document);
             assertThat(text).contains("LỆNH SẢN XUẤT IN", "CUP12-0312345678-01", "Ly giấy 12oz", "CARTON 50",
                     "Thân ly", "PDF/X-4", "IEC61966-2.1", "10:00", "CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT",
                     "NGƯỜI LẬP", "BỘ PHẬN SẢN XUẤT", "NGƯỜI DUYỆT");
+            // Task 3.3: the method, layout and confirmed colours, and the inks of the layout; the colour mode stays.
+            assertThat(text.replaceAll("\\s+", " ")).contains("In lụa - quấn toàn thân - 2 màu đã xác nhận, 3 bản/khung",
+                    "Đỏ #D82C35 PMS 186 C; Trắng #FFFFFF", "Màu in, độ phân giải").doesNotContain("Duyệt vượt");
             DocumentSamples.keep("production-instruction-sample", sheet);
         }
     }
@@ -223,14 +233,20 @@ class ApprovalFilesTest {
     /** For a bag, the instruction states its four sides; the flat sheet, bleed and margins are the producer's. */
     @Test
     void theProductionInstructionOfABagStatesItsSidesAndNoFlatSheet() throws Exception {
-        byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM).render(new ProductionInstructionSheet.Facts(
+        byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM,
+                new ObjectMapper()).render(new ProductionInstructionSheet.Facts(
                 "BAG-0312345678-01", "Túi giấy M", "BAG-M", bag(), null, "a".repeat(64), "b".repeat(64),
-                UUID.randomUUID(), Instant.parse("2026-11-18T03:00:00Z"), 4));
+                UUID.randomUUID(), Instant.parse("2026-11-18T03:00:00Z"), 4,
+                new DesignSnapshotPrint("DRY_OFFSET", "TWO_SIDES", 7, 7, "Logo needs seven spot colours", "{}"),
+                "In offset khô", "{\"schemaVersion\":1}"));
 
         try (PDDocument document = Loader.loadPDF(sheet)) {
             String text = new PDFTextStripper().getText(document).replaceAll("\\s+", " ");
             assertThat(text).contains("Mặt trước", "Mặt sau", "Hông trái", "Hông phải");
             assertThat(text).doesNotContain("Tấm trải phẳng", "Lề tràn", "Lề an toàn");
+            // A layout declaring no inks lists none; the reason a design over the limit was approved is printed.
+            assertThat(text).contains("In offset khô - hai mặt - 7 màu đã xác nhận, 7 bản/khung",
+                    "Duyệt vượt giới hạn màu", "Logo needs seven spot colours").doesNotContain("Mực in");
         }
     }
 

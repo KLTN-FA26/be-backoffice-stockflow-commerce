@@ -22,7 +22,8 @@ import java.util.ResourceBundle;
  * sent, its sample approved, the order stopped. Plain text in Vietnamese, as the purchase-order mail was; the
  * reply goes to the coordinator who drew the order up.
  *
- * <p>The links to the slip and the print files are signed here, when the message is written ({@link SignedLinks}), and
+ * <p>The links to the slip, the print files and the rest of each design's dossier (its production instruction,
+ * technical spec, preview, original images and source files, each only when it exists - task 3.3) are signed here, when the message is written ({@link SignedLinks}), and
  * live until {@link ProductionOrderMail#filesAvailableUntil()}: never stored, never logged - {@link Email#toString()}
  * prints sizes only. A deployment that has no public address configured gets a message saying the coordinator sends
  * the files, rather than links nobody can open.</p>
@@ -141,6 +142,7 @@ class ProductionOrderMessages {
             if (line.packingRequirements() != null) {
                 text.add(t.getString("production-order.mail.line.packing").formatted(line.packingRequirements()));
             }
+            print(t, line.print(), text);
         }
         text.add("");
         files(t, mail, true, text);
@@ -179,8 +181,40 @@ class ProductionOrderMessages {
                 text.add(t.getString("production-order.mail.original").formatted(line.sku(), printable(original.name()),
                         links.url(original.downloadPath(), until)));
             }
+            for (ProductionOrderMail.File document : line.documents()) {
+                String key = "production-order.mail.document." + document.name();
+                if (t.containsKey(key)) {
+                    text.add(t.getString(key).formatted(line.sku(), links.url(document.downloadPath(), until)));
+                }
+            }
+            for (ProductionOrderMail.File source : line.sourceFiles()) {
+                text.add(t.getString("production-order.mail.sourceFile").formatted(line.sku(),
+                        printable(source.name()), links.url(source.downloadPath(), until)));
+            }
         }
         text.add(t.getString("production-order.mail.links.until").formatted(MOMENT.format(until)));
+    }
+
+    /**
+     * What a line's design is printed with (task 3.3): the method, layout and confirmed colours on one line, then the
+     * inks and why it was approved over the colour limit, when there are. The inks' names and references are the
+     * customer's words, made printable as a file name is.
+     */
+    private static void print(ResourceBundle t, ProductionOrderMail.Print print, List<String> text) {
+        if (print == null) {
+            return;
+        }
+        String layoutKey = "print.layout." + print.layout();
+        String layout = t.containsKey(layoutKey) ? t.getString(layoutKey) : String.valueOf(print.layout());
+        text.add(t.getString("production-order.mail.line.print").formatted(print.methodName(), layout,
+                print.colourCount(), print.plateCount()));
+        if (!print.inks().isEmpty()) {
+            text.add(t.getString("production-order.mail.line.inks").formatted(String.join("; ",
+                    print.inks().stream().map(ProductionOrderMessages::printable).toList())));
+        }
+        if (print.overLimitReason() != null) {
+            text.add(t.getString("production-order.mail.line.overLimit").formatted(print.overLimitReason()));
+        }
     }
 
     /**

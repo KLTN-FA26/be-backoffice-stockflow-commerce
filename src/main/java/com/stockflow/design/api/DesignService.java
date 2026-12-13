@@ -48,4 +48,18 @@ public interface DesignService {
      */
     List<ConfirmedSourceFile> confirmedSourceFiles(UUID snapshotId);
 
+    /**
+     * The roles of the files a confirmed bundle holds, from the database alone, in no promised order: what a link may
+     * be made to (task 3.3). A legacy snapshot is one file, the print file; a demo snapshot may hold only that one too.
+     */
+    List<DesignArtifactRole> confirmedRoles(UUID snapshotId);
+
+    /**
+     * A short-lived link to one of {@link #confirmedSourceFiles}, after checking it as {@link #assetDownload} checks an
+     * image: the order's checksum is the snapshot's, the recorded snapshot still adds up to it, and the store's digest
+     * of the original is the one frozen at approval - {@code CONFLICT} when any of them changed, {@code NOT_FOUND} when
+     * the design froze no such file. Saved under the name the customer uploaded it with.
+     */
+    FulfillmentSourceFile sourceFileDownload(UUID snapshotId, String expectedChecksum, UUID sourceFileId);
+
 }
