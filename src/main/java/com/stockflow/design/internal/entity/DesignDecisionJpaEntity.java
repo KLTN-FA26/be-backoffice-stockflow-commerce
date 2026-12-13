@@ -36,6 +36,21 @@ public class DesignDecisionJpaEntity extends BaseEntity {
         super(Identifiers.newId()); this.draftId = draft.getId(); this.artifactId = draft.getCurrentArtifactId();
         this.actorId = actor; this.decision = decision; this.notes = notes; this.draftVersion = draft.getVersion();
     }
+    /**
+     * A return suggesting another print method and layout (design-3d-print plan §11.3): staff never change the method
+     * themselves, the customer takes the suggestion with one click and renders the files again.
+     */
+    public DesignDecisionJpaEntity(DesignDraftJpaEntity draft, UUID actor, String decision, String notes,
+                                   String suggestedMethod, String suggestedLayout) {
+        this(draft, actor, decision, notes);
+        if ((suggestedMethod == null) != (suggestedLayout == null)
+                || (suggestedMethod != null && !"RETURNED".equals(decision) && !"SALES_RETURNED".equals(decision))) {
+            throw new IllegalArgumentException("Only a return suggests a print method, with its layout");
+        }
+        this.suggestedPrintMethodCode = suggestedMethod;
+        this.suggestedPrintLayout = suggestedLayout;
+    }
+    public UUID getDraftId() { return draftId; }
     public UUID getArtifactId() { return artifactId; }
     public UUID getActorId() { return actorId; }
     public String getDecision() { return decision; }

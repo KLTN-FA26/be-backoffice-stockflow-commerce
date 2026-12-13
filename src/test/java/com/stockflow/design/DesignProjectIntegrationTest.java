@@ -21,6 +21,7 @@ import com.stockflow.product.api.PrintConfigs;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.support.SalesForwarding;
 import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
@@ -87,6 +88,8 @@ class DesignProjectIntegrationTest {
             PermissionCode.of("design-designs", Action.READ));
 
     @Autowired MockMvc mvc;
+
+    @Autowired com.stockflow.design.internal.service.DesignSalesReviewService salesReviews;
     @Autowired ProductService products;
     @Autowired ProductVariantService variants;
     @Autowired PrintConfigs printConfigs;
@@ -404,7 +407,7 @@ class DesignProjectIntegrationTest {
     }
 
     private ResultActions batch(String... designs) throws Exception {
-        StringBuilder body = new StringBuilder("{\"designs\":[");
+        StringBuilder body = new StringBuilder("{\"imageRightsConfirmed\":true,\"designs\":[");
         for (int i = 0; i < designs.length; i++) {
             body.append(i == 0 ? "" : ",").append("{\"id\":\"").append(designs[i]).append("\",\"version\":")
                     .append(version(designs[i])).append('}');
@@ -414,6 +417,11 @@ class DesignProjectIntegrationTest {
     }
 
     private ResultActions decide(String design, boolean approved, String notes) throws Exception {
+        // The coordinator decides only what Sales passed on (design-3d-print plan §11): a design still with Sales is
+        // forwarded first, with the rest of its round.
+        if ("SALES_REVIEW".equals(statusOf(design))) {
+            SalesForwarding.forwardRoundOf(salesReviews, jdbc, design);
+        }
         return mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + version(design) + ",\"approved\":" + approved
                         + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" : "")
@@ -915,6 +923,12 @@ class DesignProjectIntegrationTest {
                 String.class, broken);
         layOut(broken, logo, middle());
         String round = data(batch(first, broken).andExpect(status().isCreated())).get("roundId").asText();
+        assertThat(statusOf(first)).isEqualTo("SALES_REVIEW");
+        assertThat(statusOf(broken)).isEqualTo("SALES_REVIEW");
+        // Not the coordinator's until Sales forward it (design-3d-print plan §11.1).
+        as(manager, REVIEWER);
+        mvc.perform(get("/api/v1/design-review-rounds/" + round)).andExpect(status().isNotFound());
+        SalesForwarding.forwardAll(salesReviews, jdbc, round);
         assertThat(statusOf(first)).isEqualTo("PENDING_REVIEW");
         assertThat(statusOf(broken)).isEqualTo("PENDING_REVIEW");
         assertThat(recorded.matching(DesignBatchSubmittedForReview.class, e -> e.roundId().toString().equals(round)))
@@ -951,6 +965,7 @@ class DesignProjectIntegrationTest {
                 .singleElement().satisfies(e -> assertThat(e.designIds()).extracting(UUID::toString)
                         .containsExactly(stale));
         as(manager, REVIEWER);
+        SalesForwarding.forwardAll(salesReviews, jdbc, alone);
         mvc.perform(get("/api/v1/design-review-rounds/" + alone))
                 .andExpect(jsonPath("$.data.designs.length()").value(1));
         mvc.perform(get("/api/v1/designs/review-queue"))
@@ -996,7 +1011,7 @@ class DesignProjectIntegrationTest {
         String fresh = draft(project, middle());
         String staleOne = draft(project, middle());
         String staleTwo = draft(project, middle());
-        String body = "{\"designs\":[{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d}]}"
+        String body = "{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d}]}"
                 .formatted(fresh, version(fresh), staleOne, version(staleOne) - 1, staleTwo, version(staleTwo) - 1);
 
         mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
@@ -1020,7 +1035,7 @@ class DesignProjectIntegrationTest {
         String submitted = draft(project, middle());
         batch(submitted).andExpect(status().isCreated());
         String alone = draft(null, middle());
-        String body = ("{\"designs\":[{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d},"
+        String body = ("{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d},"
                 + "{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d}]}")
                 .formatted(fresh, version(fresh), stale, version(stale) - 1, submitted, version(submitted) - 1, alone,
                         version(alone));
@@ -1046,6 +1061,7 @@ class DesignProjectIntegrationTest {
         String cup = draft(project, middle());
         String mug = draft(project, middle());
         String round = data(batch(cup, mug).andExpect(status().isCreated())).get("roundId").asText();
+        SalesForwarding.forwardAll(salesReviews, jdbc, round);
 
         as(manager, REVIEWER);
         // The mug at a version the manager did not see: it stays waiting, the cup is approved.
@@ -1205,7 +1221,7 @@ class DesignProjectIntegrationTest {
 
     /** A batch of {@code designs} with {@code quoteRequest} asked over some of them (12 BR-25.1). */
     private ResultActions batchAsking(String quoteRequest, String... designs) throws Exception {
-        StringBuilder body = new StringBuilder("{\"designs\":[");
+        StringBuilder body = new StringBuilder("{\"imageRightsConfirmed\":true,\"designs\":[");
         for (int i = 0; i < designs.length; i++) {
             body.append(i == 0 ? "" : ",").append("{\"id\":\"").append(designs[i]).append("\",\"version\":")
                     .append(version(designs[i])).append('}');
@@ -1286,11 +1302,11 @@ class DesignProjectIntegrationTest {
         JsonNode asked = submitted.get("quoteRequest");
         assertThat(asked.get("status").asText()).isEqualTo("OPEN");
         assertThat(asked.get("lines")).hasSize(2);
-        assertThat(asked.get("lines").findValuesAsText("designStatus")).containsOnly("PENDING_REVIEW");
+        assertThat(asked.get("lines").findValuesAsText("designStatus")).containsOnly("SALES_REVIEW");
         assertThat(asked.get("approvedCount").asInt()).isZero();
         assertThat(asked.get("lineCount").asInt()).isEqualTo(2);
         assertThat(asked.get("desiredDeliveryDate").asText()).isEqualTo(date);
-        assertThat(List.of(statusOf(cup), statusOf(mug), statusOf(bag))).containsOnly("PENDING_REVIEW");
+        assertThat(List.of(statusOf(cup), statusOf(mug), statusOf(bag))).containsOnly("SALES_REVIEW");
         assertThat(recorded.matching(DesignProjectQuoteRequested.class, e -> e.projectId().toString().equals(project)))
                 .singleElement().satisfies(e -> assertThat(e.lines()).hasSize(2));
         String request = asked.get("id").asText();

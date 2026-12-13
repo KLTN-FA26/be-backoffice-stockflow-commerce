@@ -1047,13 +1047,15 @@ public class DesignProjectQuoteRequestService {
     }
 
     /**
-     * What a project request may name (BR-25): a design waiting for review, one returned for changes - a draft once
+     * What a project request may name (BR-25): a design waiting for review (for Sales or the coordinator, plan §11),
+     * one returned for changes - a draft once
      * reviewed - or an approved one. A draft never submitted is asked with its submission; a deleted one not at all.
      */
     private static void requireAskable(DesignDraftJpaEntity design) {
         DesignStatus status = design.getStatus();
         boolean returned = status == DesignStatus.DRAFT && design.getReviewedAt() != null;
-        if (status != DesignStatus.APPROVED && status != DesignStatus.PENDING_REVIEW && !returned) {
+        if (status != DesignStatus.APPROVED && status != DesignStatus.PENDING_REVIEW
+                && status != DesignStatus.SALES_REVIEW && !returned) {
             throw new BusinessException(ErrorCode.DESIGN_NOT_APPROVED,
                     "This design is " + status + "; a project request takes a design waiting for review, returned or "
                             + "approved", List.of(), Map.of("designIds", List.of(design.getId().toString())),

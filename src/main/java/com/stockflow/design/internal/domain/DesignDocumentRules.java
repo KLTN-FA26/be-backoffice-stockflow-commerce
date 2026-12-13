@@ -139,6 +139,29 @@ public final class DesignDocumentRules {
     }
 
     /**
+     * {@code document} printed with {@code choice} instead (design-3d-print plan §11.3: the customer takes a suggested
+     * method with one click): version {@value #V2}, its {@code print} block naming the new method and layout and keeping
+     * its underbase and inks - a layout of version {@value #V1} gets a block with no underbase and no inks - and every
+     * other member as it was. The files rendered from the old layout no longer name it: the studio renders them again.
+     */
+    public static Map<String, Object> withPrintChoice(Map<?, ?> document, PrintChoice choice) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        document.forEach((key, value) -> copy.put((String) key, value));
+        Map<String, Object> print = new LinkedHashMap<>();
+        if (document.get("print") instanceof Map<?, ?> old) {
+            old.forEach((key, value) -> print.put((String) key, value));
+        } else {
+            print.put("underbase", false);
+            print.put("inks", List.of());
+        }
+        print.put("methodCode", choice.methodCode());
+        print.put("layout", choice.layout());
+        copy.put("schemaVersion", V2);
+        copy.put("print", print);
+        return copy;
+    }
+
+    /**
      * One ink of a layout's list (plan §4.2 "Màu in"): its colour, what the customer calls it, the reference they want
      * matched, and whether it is white, a spot colour (meaningful on a process method) or a special ink (metallic,
      * fluorescent).

@@ -62,12 +62,24 @@ class DraftViews {
     private final DesignProjectJpaRepository projects;
     private final IdentityService identities;
     private final PrintConfigs printConfigs;
+    private final PrintRules printRules;
+    private final com.stockflow.design.internal.repository.DesignDecisionJpaRepository decisions;
+    private final com.stockflow.design.internal.repository.DesignDecisionIssueJpaRepository issues;
+    private final com.fasterxml.jackson.databind.ObjectMapper json;
 
+    @SuppressWarnings("java:S107")
     DraftViews(ProductService products, DesignDocumentJpaRepository documents, DesignArtifactJpaRepository artifacts,
                FileTransfers files, DesignSnapshotJpaRepository snapshots, CustomerSkus customerSkus,
                CustomerService customers, com.stockflow.inventory.api.UomConversionService units,
-               DesignProjectJpaRepository projects, IdentityService identities, PrintConfigs printConfigs) {
+               DesignProjectJpaRepository projects, IdentityService identities, PrintConfigs printConfigs,
+               PrintRules printRules, com.stockflow.design.internal.repository.DesignDecisionJpaRepository decisions,
+               com.stockflow.design.internal.repository.DesignDecisionIssueJpaRepository issues,
+               com.fasterxml.jackson.databind.ObjectMapper json) {
         this.printConfigs = printConfigs;
+        this.printRules = printRules;
+        this.decisions = decisions;
+        this.issues = issues;
+        this.json = json;
         this.units = units;
         this.projects = projects;
         this.identities = identities;
@@ -119,8 +131,15 @@ class DraftViews {
                         id -> printConfigs.byId(id).map(PrintConfig::printColor));
             }
         }
+        Map<UUID, DesignWorkflowService.ReturnView> returnsOf = lastReturns(drafts);
+        // The method's limit and policy as they are now, one read per distinct template, method and layout.
+        Map<List<Object>, Optional<PrintRules.Rule>> rules = new HashMap<>();
         return drafts.stream().map(d -> {
             Optional<ProductSummary> product = productsById.get(d.getProductId());
+            DesignWorkflowService.PrintView print = d.getPrintMethodCode() == null ? null : printView(d,
+                    rules.computeIfAbsent(java.util.Arrays.asList(d.getTemplateId(), d.getPrintMethodCode(),
+                            d.getPrintLayout()), key -> printRules.effective(d.getTemplateId(),
+                            d.getPrintMethodCode(), d.getPrintLayout())).orElse(null));
             DesignProjectJpaEntity project = d.getProjectId() == null ? null : projectsById.get(d.getProjectId());
             return view(d, product.map(ProductSummary::name).orElse(null), saved.get(d.getId()),
                     d.getCurrentArtifactId() == null ? null : previews.get(d.getCurrentArtifactId()),
@@ -129,8 +148,55 @@ class DraftViews {
                     d.getSku() == null ? null : perCarton.get(d.getSku()), project,
                     d.getReviewedBy() == null ? null : reviewerNames.get(d.getReviewedBy()),
                     d.getTemplateId() == null ? null : printColors.get(d.getTemplateId()).orElse(null),
-                    d.getSku() == null ? null : variantSlugs.get(d.getSku()));
+                    d.getSku() == null ? null : variantSlugs.get(d.getSku()), print, returnsOf.get(d.getId()));
         }).toList();
+    }
+
+    private DesignWorkflowService.PrintView printView(DesignDraftJpaEntity d, PrintRules.Rule rule) {
+        List<Map<String, Object>> flags = null;
+        if (d.getReviewFlags() != null) {
+            try {
+                flags = json.readValue(d.getReviewFlags(),
+                        new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() { });
+            } catch (com.fasterxml.jackson.core.JsonProcessingException unreadable) {
+                // ck_design_draft_print_count keeps it a JSON array: a row that is not is shown without its flags.
+                flags = List.of();
+            }
+        }
+        return new DesignWorkflowService.PrintView(d.getPrintMethodCode(),
+                rule == null ? null : rule.option().methodName(), d.getPrintLayout(), d.getCountedColours(), flags,
+                rule == null ? null : rule.maxColours(), rule == null ? null : rule.option().overLimitPolicy());
+    }
+
+    /**
+     * The latest return of each design returned for changes - a draft with a review on it - with its issues, in two
+     * reads for the page. A design that is not one has none: its notes belong to a review it has left behind.
+     */
+    private Map<UUID, DesignWorkflowService.ReturnView> lastReturns(List<DesignDraftJpaEntity> drafts) {
+        List<UUID> returned = drafts.stream().filter(d -> d.getStatus() == DesignStatus.DRAFT
+                && d.getReviewedAt() != null).map(DesignDraftJpaEntity::getId).toList();
+        if (returned.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, com.stockflow.design.internal.entity.DesignDecisionJpaEntity> latest = new HashMap<>();
+        for (var decision : decisions.returnsOf(returned)) {
+            latest.putIfAbsent(decision.getDraftId(), decision);
+        }
+        Map<UUID, List<DesignWorkflowService.IssueView>> issuesOf = new HashMap<>();
+        if (!latest.isEmpty()) {
+            for (var issue : issues.findByDecisionIdInOrderByDecisionIdAscPositionAsc(latest.values().stream()
+                    .map(com.stockflow.design.internal.entity.DesignDecisionJpaEntity::getId).toList())) {
+                issuesOf.computeIfAbsent(issue.getDecisionId(), k -> new java.util.ArrayList<>())
+                        .add(new DesignWorkflowService.IssueView(issue.getRule(), issue.getSurfaceCode(),
+                                issue.getElementId(), issue.getNote()));
+            }
+        }
+        Map<UUID, DesignWorkflowService.ReturnView> views = new HashMap<>();
+        latest.forEach((draft, decision) -> views.put(draft, new DesignWorkflowService.ReturnView(
+                decision.getDecision(), decision.getNotes(), decision.getActorId(), decision.getCreatedAt(),
+                List.copyOf(issuesOf.getOrDefault(decision.getId(), List.of())),
+                decision.getSuggestedPrintMethodCode(), decision.getSuggestedPrintLayout())));
+        return views;
     }
 
     /** The projects the page's designs are in, by id, in one read. */
@@ -223,7 +289,9 @@ class DraftViews {
                                                         Instant layoutSaved, String previewUrl, String variantName,
                                                         String customerSku, String customerName,
                                                         Integer unitsPerCarton, DesignProjectJpaEntity project,
-                                                        String reviewedByName, String printColor, String variantSlug) {
+                                                        String reviewedByName, String printColor, String variantSlug,
+                                                        DesignWorkflowService.PrintView print,
+                                                        DesignWorkflowService.ReturnView lastReturn) {
         Instant rowChanged = d.getLastModifiedAt() != null ? d.getLastModifiedAt() : d.getCreatedAt();
         Instant updatedAt = layoutSaved != null && (rowChanged == null || layoutSaved.isAfter(rowChanged))
                 ? layoutSaved : rowChanged;
@@ -233,6 +301,6 @@ class DraftViews {
                 d.getReviewRequestedAt(), d.getReviewedAt(), updatedAt, d.getProjectId(), previewUrl, variantName,
                 productName, customerSku, customerName, unitsPerCarton,
                 project == null ? null : project.getName(), project == null ? null : project.getStatus().name(),
-                reviewedByName, printColor, variantSlug);
+                reviewedByName, printColor, variantSlug, print, lastReturn);
     }
 }

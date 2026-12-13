@@ -240,6 +240,22 @@ public final class LayoutPreflight {
                 : new Result(issues, count.colours(), count.limit(), count.plates());
     }
 
+    /**
+     * The plates {@code document} takes under {@code rule} beyond the colours it counts: the white inks and the
+     * underbase a method that does not count white still prints (design-3d-print plan §4.2). What the coordinator's
+     * plate count defaults to above the colours they confirm; 0 for a layout with no ink list or without a rule.
+     */
+    public static int platesBeyondColours(Object document, PrintConfig template, PrintOption rule) {
+        DesignDocumentRules.PrintBlock block = rule == null ? null : DesignDocumentRules.printBlock(document);
+        if (block == null) {
+            return 0;
+        }
+        boolean continuous = placedImages(document).stream().anyMatch(image -> image.tone() == ImageTone.CONTINUOUS);
+        PrintColours.Count count = PrintColours.count(block, rule, template.model(), template.blackOnly(), continuous,
+                new ArrayList<>());
+        return Math.max(count.plates() - count.colours(), 0);
+    }
+
     /** What every element's rules read besides the element. */
     private record Context(PrintConfig template, Map<String, Asset> assets, PrintOption rule,
                            DesignDocumentRules.PrintBlock block, PrintColours.Count count, ImageReadings readings,

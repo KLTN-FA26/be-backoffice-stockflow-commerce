@@ -45,7 +45,7 @@ public record DesignProjectQuoteRequestResponse(UUID id, UUID projectId, String 
     /**
      * One design of the request.
      *
-     * @param designStatus DRAFT (returned, with {@code returnReason}), PENDING_REVIEW, APPROVED or ARCHIVED
+     * @param designStatus DRAFT (returned, with {@code returnReason}), SALES_REVIEW, PENDING_REVIEW, APPROVED or ARCHIVED
      * @param alreadyOn    where else it is quoted: a quote in progress, an order not signed (SUPPLEMENT), a signed
      *                     contract (a reorder); empty when nowhere
      */

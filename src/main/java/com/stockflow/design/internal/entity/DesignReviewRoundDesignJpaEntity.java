@@ -66,7 +66,7 @@ public class DesignReviewRoundDesignJpaEntity implements Persistable<DesignRevie
 
     /**
      * The Sales step (design-3d-print plan §11): {@code FORWARDED} or {@code RETURNED}, when and by whom; null while
-     * Sales have not handled the design ({@code ck_design_review_round_design_sales}). Written by task 2.14.
+     * Sales have not handled the design ({@code ck_design_review_round_design_sales}).
      */
     @Column(name = "sales_outcome", length = 20)
     private String salesOutcome;
@@ -95,10 +95,58 @@ public class DesignReviewRoundDesignJpaEntity implements Persistable<DesignRevie
         fresh = false;
     }
 
-    /** {@code APPROVED} or {@code RETURNED} ({@code ck_design_review_round_design_outcome}). */
+    /** The Sales outcome a design forwarded to the coordinator carries. */
+    public static final String FORWARDED = "FORWARDED";
+    /** The outcome, and the Sales outcome, of a design returned to its customer. */
+    public static final String RETURNED = "RETURNED";
+
+    /**
+     * {@code APPROVED} or {@code RETURNED} by the coordinator ({@code ck_design_review_round_design_outcome}), on a
+     * design Sales forwarded only ({@code ck_design_review_round_design_order}).
+     */
     public void decide(String decided, Instant at) {
+        if (!FORWARDED.equals(salesOutcome) || outcome != null) {
+            throw new IllegalStateException("The coordinator decides only a design Sales forwarded, once");
+        }
         outcome = decided;
         decidedAt = at;
+    }
+
+    /** Sales forwarded the design to the coordinator (plan §11.2 rule 2); the row waits for their decision. */
+    public void salesForward(UUID by, Instant at) {
+        requireWithSales();
+        salesOutcome = FORWARDED;
+        salesDecidedAt = at;
+        salesDecidedBy = by;
+    }
+
+    /**
+     * Sales returned the design to its customer: the row is closed at once, returned, so the round no longer waits for
+     * it ({@code ck_design_review_round_design_sales_return}).
+     */
+    public void salesReturn(UUID by, Instant at) {
+        requireWithSales();
+        salesOutcome = RETURNED;
+        salesDecidedAt = at;
+        salesDecidedBy = by;
+        outcome = RETURNED;
+        decidedAt = at;
+    }
+
+    /** Whether the design still waits for Sales on this row. */
+    public boolean withSales() {
+        return salesOutcome == null && outcome == null;
+    }
+
+    /** Whether the design waits for the coordinator on this row. */
+    public boolean withCoordinator() {
+        return FORWARDED.equals(salesOutcome) && outcome == null;
+    }
+
+    private void requireWithSales() {
+        if (!withSales()) {
+            throw new IllegalStateException("Sales handle a design once, before the coordinator");
+        }
     }
 
     @Override

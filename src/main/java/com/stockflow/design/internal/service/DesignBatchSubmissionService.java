@@ -38,8 +38,9 @@ import org.springframework.transaction.support.TransactionOperations;
  * only way a design is submitted for review (owner decision 2026-12-01). Each is checked by
  * {@link DesignSubmissionService} (the preflight with its levels, its files, its print file); if
  * any has a blocking finding, none goes, each failing design's history says why ({@code PREFLIGHT_FAILED}) and so does the
- * project's ({@code BATCH_PREFLIGHT_FAILED}). If all pass, they wait for review together in one round - one item of the
- * Production Coordinator's queue, announced once ({@link DesignBatchSubmittedForReview}).
+ * project's ({@code BATCH_PREFLIGHT_FAILED}). If all pass, they wait together in one round - for Sales first, then the
+ * Production Coordinator (design-3d-print plan §11), announced once ({@link DesignBatchSubmittedForReview}). The
+ * customer confirms with the round that they hold the rights to the images (task 3.6).
  *
  * <p>Three steps: short reads; with no transaction held, each design's images read by the server (task 2.5), its
  * preflight and its print file; and one short transaction that locks the project, then each design in id order, and
@@ -123,11 +124,18 @@ public class DesignBatchSubmissionService {
     public record Submitted(UUID roundId, UUID quoteRequestId) {
     }
 
-    /** As {@link #submit(UUID, UUID, List, QuoteAsk)}, asking no quote. */
+    /**
+     * The wording of the commitment a customer agrees to when submitting: they hold the rights to every image of the
+     * designs (task 3.6), recorded on the round ({@code design_review_round.image_rights_terms}). The storefront shows
+     * the text of this version; a new wording is a new version, and the rounds keep the one they were submitted under.
+     */
+    public static final String IMAGE_RIGHTS_TERMS = "IMAGE-RIGHTS/1";
+
+    /** As {@link #submit(UUID, UUID, List, QuoteAsk, boolean)}, asking no quote. */
     @Auditable(action = AuditAction.UPDATE, resourceType = "design-project", resourceId = "#projectId")
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public UUID submit(UUID projectId, UUID actor, List<DesignAtVersion> designs) {
-        return submit(projectId, actor, designs, null).roundId();
+    public UUID submit(UUID projectId, UUID actor, List<DesignAtVersion> designs, boolean imageRightsConfirmed) {
+        return submit(projectId, actor, designs, null, imageRightsConfirmed).roundId();
     }
 
     /**
@@ -135,8 +143,11 @@ public class DesignBatchSubmissionService {
      *
      * @param quote the quote asked with the batch (BR-25.1), or null: the project's open request takes its lines -
      *              those of other designs kept - or a new one opens
+     * @param imageRightsConfirmed the customer confirmed they hold the rights to the designs' images (task 3.6):
+     *              required, recorded on the round with who and when
      * @return the review round they wait in, and the quote request asked
-     * @throws BusinessException 400 {@code VALIDATION_FAILED} with {@code fieldErrors} on {@code quoteRequest.lines[i]
+     * @throws BusinessException 400 {@code VALIDATION_FAILED} on {@code imageRightsConfirmed} when it is not true, before
+     *         anything else; 400 {@code VALIDATION_FAILED} with {@code fieldErrors} on {@code quoteRequest.lines[i]
      *         .designId} (a design not in the batch, or named twice), {@code quoteRequest.lines[i].cartons},
      *         {@code quoteRequest.desiredDeliveryDate} - before anything else, nothing submitted; 400
      *         {@code QUOTE_REQUEST_ADDRESS_INVALID} on {@code quoteRequest.deliveryAddressId}, 409
@@ -153,7 +164,13 @@ public class DesignBatchSubmissionService {
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "design-project", resourceId = "#projectId")
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public Submitted submit(UUID projectId, UUID actor, List<DesignAtVersion> designs, QuoteAsk quote) {
+    public Submitted submit(UUID projectId, UUID actor, List<DesignAtVersion> designs, QuoteAsk quote,
+                            boolean imageRightsConfirmed) {
+        if (!imageRightsConfirmed) {
+            String message = "Confirm that you hold the rights to every image of the designs you submit";
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, message, List.of(
+                    new com.stockflow.common.api.FieldError("imageRightsConfirmed", message, "AssertTrue")));
+        }
         if (designs == null || designs.size() < DesignProjectRules.MIN_BATCH) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                     "Choose at least " + DesignProjectRules.MIN_BATCH + " draft to submit");
@@ -266,7 +283,8 @@ public class DesignBatchSubmissionService {
         if (!refused.isEmpty()) {
             throw refusal(refused, designs.size());
         }
-        DesignReviewRoundJpaEntity round = rounds.saveAndFlush(new DesignReviewRoundJpaEntity(projectId, actor, now));
+        DesignReviewRoundJpaEntity round = rounds.saveAndFlush(new DesignReviewRoundJpaEntity(projectId, actor, now,
+                IMAGE_RIGHTS_TERMS));
         for (DesignAtVersion design : ordered) {
             submissions.submitOne(locked.get(design.id()), actor, design.version(), plans.get(design.id()),
                     assessed.get(design.id()), round.getId());

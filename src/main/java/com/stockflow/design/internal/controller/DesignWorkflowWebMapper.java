@@ -39,7 +39,18 @@ class DesignWorkflowWebMapper {
                 d.sku(), d.templateCode(), d.reviewRequestedAt(), d.reviewedAt(), d.updatedAt(),
                 d.currentArtifactId(), d.projectId(), d.previewUrl(), d.variantName(), d.productName(),
                 d.customerSku(), d.customerName(), d.unitsPerCarton(), d.projectName(), d.projectStatus(),
-                d.reviewedByName(), d.printColor(), d.variantSlug());
+                d.reviewedByName(), d.printColor(), d.variantSlug(), print(d.print()), lastReturn(d.lastReturn()));
+    }
+
+    private static DesignDraftResponse.Print print(DesignWorkflowService.PrintView p) {
+        return p == null ? null : new DesignDraftResponse.Print(p.methodCode(), p.methodName(), p.layout(),
+                p.countedColours(), p.reviewFlags(), p.maxColours(), p.overLimitPolicy());
+    }
+
+    private static DesignDraftResponse.LastReturn lastReturn(DesignWorkflowService.ReturnView r) {
+        return r == null ? null : new DesignDraftResponse.LastReturn(r.decision(), r.notes(), r.returnedBy(),
+                r.returnedAt(), r.issues().stream().map(i -> new DesignDraftResponse.Issue(i.rule(), i.surfaceCode(),
+                        i.elementId(), i.note())).toList(), r.suggestedPrintMethodCode(), r.suggestedPrintLayout());
     }
 
     DesignSnapshotResponse toResponse(DesignWorkflowService.SnapshotView s) {

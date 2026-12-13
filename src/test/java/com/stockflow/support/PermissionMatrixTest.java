@@ -752,6 +752,8 @@ class PermissionMatrixTest {
                         + "\"projectId\":\"" + victimProject + "\"}"),
                 Map.entry("PUT /api/v1/designs/{id}/name", "{\"version\":0,\"name\":\"stolen\"}"),
                 Map.entry("POST /api/v1/designs/{id}/archive", "{\"version\":0}"),
+                Map.entry("POST /api/v1/designs/{id}/print-choice",
+                        "{\"version\":0,\"printMethodCode\":\"SCREEN\",\"printLayout\":\"ONE_SIDE\"}"),
                 // A-3: a well-formed report, so only the owner check can refuse a history row on the victim's design.
                 Map.entry("POST /api/v1/designs/{id}/preflight-failures",
                         "{\"version\":0,\"issues\":[{\"rule\":\"OUTSIDE_PRINT_AREA\"}]}"),
@@ -766,7 +768,7 @@ class PermissionMatrixTest {
                 // Flow audit 2026-12-03 §4.5: a well-formed withdrawal, so only the owner check refuses another's ask.
                 Map.entry("POST /api/v1/design-project-quote-requests/{requestId}/merge-withdrawal",
                         "{\"mode\":\"CLOSE\"}"),
-                Map.entry("POST /api/v1/design-projects/{id}/review-rounds", "{\"designs\":[{\"id\":\"" + victimDesign
+                Map.entry("POST /api/v1/design-projects/{id}/review-rounds", "{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"" + victimDesign
                         + "\",\"version\":0},{\"id\":\"" + UUID.randomUUID() + "\",\"version\":0}]}"),
                 Map.entry("POST /api/v1/designs/{designId}/assets/library", "{\"assetId\":\"" + UUID.randomUUID()
                         + "\"}"),

@@ -20,6 +20,7 @@ import com.stockflow.product.api.PrintConfigs;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.support.SalesForwarding;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -124,6 +125,8 @@ class DesignStudioEndToEndTest {
             PermissionCode.of("design-designs", Action.READ));
 
     @Autowired MockMvc mvc;
+
+    @Autowired com.stockflow.design.internal.service.DesignSalesReviewService salesReviews;
     @Autowired ProductService products;
     @Autowired ProductVariantService variants;
     @Autowired PrintConfigs printConfigs;
@@ -199,7 +202,7 @@ class DesignStudioEndToEndTest {
      */
     private ResultActions submit(Integer cartons) throws Exception {
         return mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"designs\":[{\"id\":\"" + design
+                .contentType(MediaType.APPLICATION_JSON).content("{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"" + design
                         + "\",\"version\":" + version() + "}]" + (cartons == null ? ""
                         : ",\"quoteRequest\":{\"lines\":[{\"designId\":\"" + design + "\",\"cartons\":" + cartons
                         + "}]}") + "}"));
@@ -295,6 +298,8 @@ class DesignStudioEndToEndTest {
                 .andExpect(jsonPath("$.details.designs[0].issues[0].rule").exists());
         layOutAndRender(logo, (surface.uFrom() + surface.uTo()) / 2);
         submit(20).andExpect(status().isCreated()).andExpect(jsonPath("$.data.quoteRequest.id").exists());
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("SALES_REVIEW"));
+        SalesForwarding.forwardRoundOf(salesReviews, jdbc, design);
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
 
         // Returned, submitted again, approved.
@@ -302,6 +307,9 @@ class DesignStudioEndToEndTest {
         decide(false, "Logo nhỏ quá").andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DRAFT"));
         as(owner, Set.of());
         submit(null).andExpect(status().isCreated());
+        // Sent again, it goes through Sales again (design-3d-print plan §11.2 rule 6).
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("SALES_REVIEW"));
+        SalesForwarding.forwardRoundOf(salesReviews, jdbc, design);
         as(manager, REVIEWER);
         decide(true, null).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
 

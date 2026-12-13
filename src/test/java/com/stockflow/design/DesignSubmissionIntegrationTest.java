@@ -16,6 +16,7 @@ import com.stockflow.product.api.PrintConfigs;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.support.SalesForwarding;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RecordedEvents;
@@ -64,6 +65,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DesignSubmissionIntegrationTest {
 
     @Autowired MockMvc mvc;
+
+    @Autowired com.stockflow.design.internal.service.DesignSalesReviewService salesReviews;
     @Autowired ProductService products;
     @Autowired ProductVariantService variants;
     @Autowired PrintConfigs printConfigs;
@@ -210,7 +213,7 @@ class DesignSubmissionIntegrationTest {
     private ResultActions submit(long version) throws Exception {
         return mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version + "}]}"));
+                .content("{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version + "}]}"));
     }
 
     private List<String> decisions() {
@@ -275,7 +278,7 @@ class DesignSubmissionIntegrationTest {
 
         String round = data(submit(version).andExpect(status().isCreated())).get("roundId").asText();
         JsonNode submitted = data(mvc.perform(get("/api/v1/designs/" + design))
-                .andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"))
+                .andExpect(jsonPath("$.data.status").value("SALES_REVIEW"))
                 .andExpect(jsonPath("$.data.reviewRequestedAt").exists()));
         assertThat(submitted.get("version").asLong()).isGreaterThan(version);
         assertThat(decisions()).last().isEqualTo("SUBMITTED_FOR_REVIEW");
@@ -293,8 +296,12 @@ class DesignSubmissionIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_DRAFT"));
         submit(submitted.get("version").asLong()).andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_DRAFT"));
 
+        // The coordinator's queue holds it once Sales forwarded it (design-3d-print plan §11.1).
         as(staff);
         JsonNode rounds = data(mvc.perform(get("/api/v1/design-review-rounds")).andExpect(status().isOk()));
+        assertThat(rounds.get("items").findValuesAsText("id")).doesNotContain(round);
+        SalesForwarding.forwardAll(salesReviews, jdbc, round);
+        rounds = data(mvc.perform(get("/api/v1/design-review-rounds")).andExpect(status().isOk()));
         assertThat(rounds.get("items").findValuesAsText("id")).contains(round);
     }
 
@@ -414,7 +421,7 @@ class DesignSubmissionIntegrationTest {
 
         submit(version()).andExpect(status().isCreated());
 
-        assertThat(column("status")).contains("PENDING_REVIEW");
+        assertThat(column("status")).contains("SALES_REVIEW");
         assertThat(column("counted_colours::text")).contains("2");
         JsonNode flags = json.readTree(column("review_flags::text").orElseThrow());
         assertThat(flags).singleElement().satisfies(flag -> {

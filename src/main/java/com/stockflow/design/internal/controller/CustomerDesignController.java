@@ -131,6 +131,25 @@ class CustomerDesignController {
         return ApiResponse.ok(mapper.toResponse(service.saveDocument(id, actor(user), body)));
     }
 
+    /** Another print method and layout, offered on the draft's template, at the version the studio read. */
+    record PrintChoiceRequest(@PositiveOrZero long version, @NotBlank @Size(max = 50) String printMethodCode,
+                              @NotBlank @Size(max = 20) String printLayout) {
+    }
+
+    /**
+     * The draft printed with another offered method and layout (design-3d-print plan §11.3): the layout's print block
+     * rewritten, its underbase and inks kept; the answer is the layout as now stored. The files must be rendered again.
+     */
+    @PostMapping("/{id}/print-choice")
+    @Operation(summary = "Switch a draft's print method and layout to another the template offers")
+    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
+    public ApiResponse<DesignDocumentResponse> choosePrint(@PathVariable UUID id,
+                                                           @Valid @RequestBody PrintChoiceRequest request,
+                                                           @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(mapper.toResponse(service.choosePrint(id, actor(user), request.version(),
+                request.printMethodCode(), request.printLayout())));
+    }
+
     /**
      * A submission the studio's own preflight refused before sending it (kltn-docs 12 §5.3): one {@code PREFLIGHT_FAILED}
      * row in the draft's history, notes built from each finding's rule, surface and element; the design and its version

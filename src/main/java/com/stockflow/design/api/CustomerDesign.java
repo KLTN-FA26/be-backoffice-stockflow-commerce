@@ -9,7 +9,7 @@ import java.util.UUID;
  * customer's designs beside the conversation (16 §4.1 step 3) - never the document itself, which stays the design
  * module's (16 BR-05: design is not done through the chat).
  *
- * @param status    {@code DRAFT}, {@code PENDING_REVIEW}, {@code APPROVED} or {@code ARCHIVED} for a design;
+ * @param status    {@code DRAFT}, {@code SALES_REVIEW}, {@code PENDING_REVIEW}, {@code APPROVED} or {@code ARCHIVED} for a design;
  *                  {@code ACTIVE} or {@code ARCHIVED} for a project
  * @param changedAt when it last changed (or was created, when it never did)
  * @param projectId the design project it belongs to (a project's own id for a project): the chat keeps one

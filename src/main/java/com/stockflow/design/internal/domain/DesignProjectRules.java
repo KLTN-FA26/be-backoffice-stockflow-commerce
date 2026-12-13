@@ -104,9 +104,12 @@ public final class DesignProjectRules {
         }
     }
 
-    /** A design waiting for review does not move to another project: its round is its project's (BR-17, BR-23.4). */
+    /**
+     * A design waiting for review - for Sales or for the coordinator - does not move to another project: its round is
+     * its project's (BR-17, BR-23.4; {@code tg_design_draft_project_while_pending}).
+     */
     public static void requireNotPending(DesignStatus status) {
-        if (status == DesignStatus.PENDING_REVIEW) {
+        if (status == DesignStatus.SALES_REVIEW || status == DesignStatus.PENDING_REVIEW) {
             throw new BusinessException(ErrorCode.DESIGN_PENDING_IN_PROJECT,
                     "A design waiting for review stays in its project until it is decided");
         }

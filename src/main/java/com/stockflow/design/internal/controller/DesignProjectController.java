@@ -135,11 +135,12 @@ class DesignProjectController {
 
     /**
      * At most a project's designs (B42), so a request names nothing a project cannot hold; {@code quoteRequest}, a quote
-     * asked over some of them with the submission (12 BR-25.1).
+     * asked over some of them with the submission (12 BR-25.1); {@code imageRightsConfirmed}, the customer's commitment
+     * that they hold the rights to every image (task 3.6), required true.
      */
     record BatchRequest(
             @NotNull @Size(min = DesignProjectRules.MIN_BATCH, max = 20) List<@Valid @NotNull DesignAtVersion> designs,
-            @Valid BatchQuoteRequest quoteRequest) {
+            @Valid BatchQuoteRequest quoteRequest, Boolean imageRightsConfirmed) {
     }
 
     /**
@@ -414,7 +415,9 @@ class DesignProjectController {
      * {@code DESIGN_BATCH_PREFLIGHT_FAILED} with {@code details.designs} when any does not pass. With
      * {@code quoteRequest}, asks a quote over some of them in the same step (BR-25.1); 400 {@code VALIDATION_FAILED}
      * with {@code fieldErrors} on {@code quoteRequest.lines[i].designId}, {@code .cartons} or
-     * {@code quoteRequest.desiredDeliveryDate} before anything is submitted.
+     * {@code quoteRequest.desiredDeliveryDate} before anything is submitted. 400 {@code VALIDATION_FAILED} on
+     * {@code imageRightsConfirmed} unless it is true (task 3.6). The designs wait for Sales first (design-3d-print plan
+     * §11): {@code SALES_REVIEW}.
      */
     @PostMapping("/design-projects/{id}/review-rounds")
     @ResponseStatus(HttpStatus.CREATED)
@@ -428,7 +431,8 @@ class DesignProjectController {
                 asked == null ? null : new DesignBatchSubmissionService.QuoteAsk(asked.lines() == null ? List.of()
                         : asked.lines().stream().map(l -> l == null ? null : new DesignProjectQuoteRequestService
                         .LineInput(l.designId(), l.cartons() == null ? 0 : l.cartons(), l.whenAlreadyAsked())).toList(),
-                        asked.desiredDeliveryDate(), asked.deliveryAddressId(), asked.desiredDeliveryDates()));
+                        asked.desiredDeliveryDate(), asked.deliveryAddressId(), asked.desiredDeliveryDates()),
+                Boolean.TRUE.equals(request.imageRightsConfirmed()));
         DesignProjectQuoteRequestResponse quoteRequest = submitted.quoteRequestId() == null ? null
                 : quotes.find(submitted.quoteRequestId()).map(r -> quoteRequestResponses(List.of(r), user).get(0))
                 .orElse(null);

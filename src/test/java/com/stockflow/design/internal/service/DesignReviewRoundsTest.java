@@ -38,8 +38,9 @@ class DesignReviewRoundsTest {
     void aDecisionWhileOthersStillWaitMarksTheRoundChangedButLeavesItOpen() {
         UUID roundId = UUID.randomUUID();
         UUID first = UUID.randomUUID();
-        var round = new DesignReviewRoundJpaEntity(UUID.randomUUID(), actor, at.minusSeconds(3600));
+        var round = new DesignReviewRoundJpaEntity(UUID.randomUUID(), actor, at.minusSeconds(3600), "IMAGE-RIGHTS/1");
         var decided = new DesignReviewRoundDesignJpaEntity(roundId, first);
+        decided.salesForward(actor, at.minusSeconds(60));
         var waiting = new DesignReviewRoundDesignJpaEntity(roundId, UUID.randomUUID());
         when(members.waiting(first)).thenReturn(Optional.of(decided));
         when(rounds.lockById(decided.getRoundId())).thenReturn(Optional.of(round));
@@ -56,8 +57,9 @@ class DesignReviewRoundsTest {
     @Test
     void theDecisionThatSettlesTheLastDesignClosesTheRoundAndMarksItChanged() {
         UUID last = UUID.randomUUID();
-        var round = new DesignReviewRoundJpaEntity(UUID.randomUUID(), actor, at.minusSeconds(3600));
+        var round = new DesignReviewRoundJpaEntity(UUID.randomUUID(), actor, at.minusSeconds(3600), "IMAGE-RIGHTS/1");
         var member = new DesignReviewRoundDesignJpaEntity(round.getId(), last);
+        member.salesForward(actor, at.minusSeconds(60));
         when(members.waiting(last)).thenReturn(Optional.of(member));
         when(rounds.lockById(member.getRoundId())).thenReturn(Optional.of(round));
         when(members.findByRoundId(round.getId())).thenReturn(List.of(member));
@@ -67,5 +69,51 @@ class DesignReviewRoundsTest {
         assertThat(round.getLastModifiedAt()).isEqualTo(at);
         assertThat(round.getClosedAt()).isEqualTo(at);
         verify(history).save(any());
+    }
+
+    @Test
+    void aSalesForwardKeepsTheRoundOpenForTheCoordinator() {
+        UUID design = UUID.randomUUID();
+        var round = new DesignReviewRoundJpaEntity(UUID.randomUUID(), actor, at.minusSeconds(3600), "IMAGE-RIGHTS/1");
+        var member = new DesignReviewRoundDesignJpaEntity(round.getId(), design);
+        when(members.waiting(design)).thenReturn(Optional.of(member));
+        when(rounds.lockById(member.getRoundId())).thenReturn(Optional.of(round));
+        when(members.findByRoundId(round.getId())).thenReturn(List.of(member));
+
+        reviewRounds.salesForwarded(design, actor, at);
+
+        assertThat(member.getSalesOutcome()).isEqualTo("FORWARDED");
+        assertThat(member.withCoordinator()).isTrue();
+        assertThat(round.getClosedAt()).isNull();
+        verify(history, never()).save(any());
+    }
+
+    /** Plan §11.2 rule 5: a round closes once every design is approved or returned, at either step. */
+    @Test
+    void aSalesReturnOfTheLastDesignStillWaitingClosesTheRound() {
+        UUID returned = UUID.randomUUID();
+        var round = new DesignReviewRoundJpaEntity(UUID.randomUUID(), actor, at.minusSeconds(3600), "IMAGE-RIGHTS/1");
+        var approved = new DesignReviewRoundDesignJpaEntity(round.getId(), UUID.randomUUID());
+        approved.salesForward(actor, at.minusSeconds(600));
+        approved.decide("APPROVED", at.minusSeconds(300));
+        var member = new DesignReviewRoundDesignJpaEntity(round.getId(), returned);
+        when(members.waiting(returned)).thenReturn(Optional.of(member));
+        when(rounds.lockById(member.getRoundId())).thenReturn(Optional.of(round));
+        when(members.findByRoundId(round.getId())).thenReturn(List.of(approved, member));
+
+        reviewRounds.salesReturned(returned, actor, at);
+
+        assertThat(member.getSalesOutcome()).isEqualTo("RETURNED");
+        assertThat(member.getOutcome()).isEqualTo("RETURNED");
+        assertThat(member.getDecidedAt()).isEqualTo(member.getSalesDecidedAt());
+        assertThat(round.getClosedAt()).isEqualTo(at);
+        verify(history).save(any());
+    }
+
+    @Test
+    void theCoordinatorCannotDecideWhatSalesHaveNotForwarded() {
+        var member = new DesignReviewRoundDesignJpaEntity(UUID.randomUUID(), UUID.randomUUID());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> member.decide("APPROVED", at))
+                .isInstanceOf(IllegalStateException.class);
     }
 }

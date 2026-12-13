@@ -47,7 +47,9 @@ import org.springframework.transaction.support.TransactionOperations;
 /**
  * How one design is checked and submitted for review (kltn-docs 12 §4.3): the server's preflight runs on the layout as
  * it is saved, under the design's print method (BR-05; design-3d-print plan §4.3; {@link LayoutPreflight}), and the three files the studio rendered from it must name that layout's
- * checksum (BR-10; plan D2). Passing, the design is locked (BR-07) and waits for the coordinator. Failing, it stays a
+ * checksum, the template's print version and the effective print rule's fingerprint (BR-10; plan D2; design-3d-print
+ * plan §10.1 V1). Passing, the design is locked (BR-07) and waits for Sales, then the coordinator (plan §11). Failing,
+ * it stays a
  * draft and the failure is written to its history ({@code PREFLIGHT_FAILED}), without moving its version.
  *
  * <p>A design is submitted only through its project, one or more at a time ({@link DesignBatchSubmissionService};
@@ -198,15 +200,8 @@ public class DesignSubmissionService {
         }
         PrintOption rule = printRule(draft, issues);
         Map<DesignArtifactRole, DesignArtifactJpaEntity> files = currentFiles(draft);
-        List<String> outdated = new ArrayList<>();
-        for (DesignArtifactRole role : SUBMITTED_FILES) {
-            DesignArtifactJpaEntity file = files.get(role);
-            if (file == null || !layout.getChecksum().equals(file.getDocumentChecksum())
-                    || !Long.valueOf(template.printVersion()).equals(file.getTemplateVersion())) {
-                outdated.add(role.name());
-            }
-        }
-        outdated.sort(String::compareTo);
+        List<String> outdated = outdatedFiles(files, layout.getChecksum(), template.printVersion(),
+                rule == null ? null : rule.fingerprint());
         List<LayoutPreflight.Issue> fileIssues = new ArrayList<>();
         DesignArtifactJpaEntity print = outdated.isEmpty() ? files.get(DesignArtifactRole.PRINT_READY) : null;
         if (outdated.isEmpty()) {
@@ -434,6 +429,15 @@ public class DesignSubmissionService {
                     Map.of("roles", SUBMITTED_FILES.stream().map(Enum::name).sorted().toList()),
                     "refusal.design.templateChanged");
         }
+        // The effective rule too: a configuration edit meanwhile outdates the files as a template edit does (V1).
+        String ruleNow = printRules.effective(draft.getTemplateId(), draft.getPrintMethodCode(), draft.getPrintLayout())
+                .map(PrintRules.Rule::fingerprint).orElse(null);
+        if (plan.rule() != null && !plan.rule().fingerprint().equals(ruleNow)) {
+            throw new BusinessException(ErrorCode.DESIGN_FILES_OUTDATED,
+                    "The print rule changed while the design was being submitted", List.of(),
+                    Map.of("roles", SUBMITTED_FILES.stream().map(Enum::name).sorted().toList()),
+                    "refusal.design.printRuleChanged");
+        }
         Instant now = clock.instant();
         // Under a print rule the colours were counted; a design without one never passed its preflight.
         draft.submitForReview(now, assessment.countedColours() == null ? 0 : assessment.countedColours(),
@@ -454,8 +458,28 @@ public class DesignSubmissionService {
         return found;
     }
 
+    /**
+     * The submitted files to render again, by role name, sorted: missing, or drawn on another layout, another print
+     * version of the template, or - when {@code ruleFingerprint} is given - another effective print rule (design-3d-print
+     * plan §10.1 V1). The one check of the files' freshness, at submission, at Sales' forward and at approval.
+     */
+    static List<String> outdatedFiles(Map<DesignArtifactRole, DesignArtifactJpaEntity> files, String layoutChecksum,
+                                      long printVersion, String ruleFingerprint) {
+        List<String> outdated = new ArrayList<>();
+        for (DesignArtifactRole role : SUBMITTED_FILES) {
+            DesignArtifactJpaEntity file = files.get(role);
+            if (file == null || !layoutChecksum.equals(file.getDocumentChecksum())
+                    || !Long.valueOf(printVersion).equals(file.getTemplateVersion())
+                    || (ruleFingerprint != null && !ruleFingerprint.equals(file.getPrintRuleFingerprint()))) {
+                outdated.add(role.name());
+            }
+        }
+        outdated.sort(String::compareTo);
+        return outdated;
+    }
+
     /** The design's current file of each role, its own. */
-    private Map<DesignArtifactRole, DesignArtifactJpaEntity> currentFiles(DesignDraftJpaEntity draft) {
+    Map<DesignArtifactRole, DesignArtifactJpaEntity> currentFiles(DesignDraftJpaEntity draft) {
         Map<DesignArtifactRole, UUID> current = draft.getCurrentArtifacts();
         Map<UUID, DesignArtifactJpaEntity> stored = artifacts.findAllById(current.values()).stream()
                 .filter(file -> file.getDraftId().equals(draft.getId()))

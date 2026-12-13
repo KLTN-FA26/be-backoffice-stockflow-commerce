@@ -30,7 +30,8 @@ public final class CustomerDesignRules {
      * Who reads a design (BR-03, B38, plan D7): its owner, while it is not archived; someone who may review designs,
      * while a customer's design waits for review or once it is approved; and someone who reads quote requests, while a customer's design waits
      * for review or is approved and its project's open quote request names it - the sales staff answering it (kltn-docs
-     * 16 §4.2).
+     * 16 §4.2); and someone who may read the Sales review, while a customer's design waits for Sales or for the
+     * coordinator (design-3d-print plan §11).
      * A returned design is a draft again, its owner's alone, even with its request still open (B40). Anyone else is
      * answered as if it did not exist.
      *
@@ -48,10 +49,14 @@ public final class CustomerDesignRules {
         // once approved - the Production Coordinator looks an approved design up to raise its production order.
         boolean reviews = rights.reviewer() && customerDesign
                 && (status == DesignStatus.PENDING_REVIEW || status == DesignStatus.APPROVED);
-        boolean quotes = !owns && !reviews && rights.quotes() && customerDesign
-                && (status == DesignStatus.PENDING_REVIEW || status == DesignStatus.APPROVED)
+        // Plan §11: Sales read a customer's design from its submission until the coordinator decides it.
+        boolean sells = rights.sales() && customerDesign
+                && (status == DesignStatus.SALES_REVIEW || status == DesignStatus.PENDING_REVIEW);
+        boolean quotes = !owns && !reviews && !sells && rights.quotes() && customerDesign
+                && (status == DesignStatus.SALES_REVIEW || status == DesignStatus.PENDING_REVIEW
+                    || status == DesignStatus.APPROVED)
                 && quoteRequestOpen.getAsBoolean();
-        if (!owns && !reviews && !quotes) {
+        if (!owns && !reviews && !sells && !quotes) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
     }

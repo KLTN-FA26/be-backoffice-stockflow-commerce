@@ -189,7 +189,8 @@ public class DesignProjectService {
         DesignProjectRules.requireActive(project.getStatus());
         if (drafts.lockInProject(id).stream().anyMatch(d -> {
             entityManager.refresh(d);
-            return d.getStatus() == DesignStatus.PENDING_REVIEW;
+            // Waiting for Sales is waiting for review too (design-3d-print plan §11): its round is this project's.
+            return d.getStatus() == DesignStatus.SALES_REVIEW || d.getStatus() == DesignStatus.PENDING_REVIEW;
         })) {
             throw new BusinessException(ErrorCode.DESIGN_PROJECT_HAS_PENDING,
                     "A design of this project waits for review; close the project once it is decided");

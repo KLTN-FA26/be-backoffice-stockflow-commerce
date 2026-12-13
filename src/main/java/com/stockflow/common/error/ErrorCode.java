@@ -1518,6 +1518,17 @@ public enum ErrorCode {
     /** A design waiting for review does not move to another project (kltn-docs 12 BR-17, BR-23.4). */
     DESIGN_PENDING_IN_PROJECT("A design waiting for review stays in its project", 409),
     /**
+     * The colours confirmed at approval are over the print method's limit and its policy is {@code BLOCK}
+     * (design-3d-print plan §4.3): the customer reduces the colours, or the coordinator returns the design.
+     * {@code details} carry {@code colourCount} and {@code maxColours}.
+     */
+    DESIGN_COLOUR_COUNT_EXCEEDED("The design has more colours than its print method allows", 409),
+    /**
+     * Sales forward or return only a design that waits for them (design-3d-print plan §11.2): one already forwarded,
+     * returned or changed meanwhile is answered with this.
+     */
+    DESIGN_NOT_IN_SALES_REVIEW("This design does not wait for Sales", 409),
+    /**
      * A design an open quote request of its project names stays in that project until the sales staff answer the
      * request (BR-23.4; FE request 2026-11-25, point A): the request asks over the project's designs.
      */

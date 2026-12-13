@@ -25,15 +25,26 @@ public class DesignReviewRoundJpaEntity extends BaseEntity {
     private Instant submittedAt;
     @Column(name = "closed_at")
     private Instant closedAt;
+    /**
+     * The wording of the commitment the customer agreed to when submitting the round: they hold the rights to every
+     * image of its designs (task 3.6). Who and when are {@code submittedBy} and {@code submittedAt}: the commitment is
+     * part of the submission ({@code ck_design_review_round_image_rights}).
+     */
+    @Column(name = "image_rights_terms", nullable = false, updatable = false, length = 32)
+    private String imageRightsTerms;
 
     protected DesignReviewRoundJpaEntity() {
     }
 
-    public DesignReviewRoundJpaEntity(UUID projectId, UUID submittedBy, Instant submittedAt) {
+    public DesignReviewRoundJpaEntity(UUID projectId, UUID submittedBy, Instant submittedAt, String imageRightsTerms) {
         super(Identifiers.newId());
+        if (imageRightsTerms == null || !imageRightsTerms.matches("[A-Z][A-Z0-9-]*/[0-9]{1,4}")) {
+            throw new IllegalArgumentException("A round records the image rights wording the customer agreed to");
+        }
         this.projectId = projectId;
         this.submittedBy = submittedBy;
         this.submittedAt = submittedAt;
+        this.imageRightsTerms = imageRightsTerms;
     }
 
     /** Every design in it has been approved or returned (BR-20). */
@@ -54,4 +65,5 @@ public class DesignReviewRoundJpaEntity extends BaseEntity {
     public UUID getSubmittedBy() { return submittedBy; }
     public Instant getSubmittedAt() { return submittedAt; }
     public Instant getClosedAt() { return closedAt; }
+    public String getImageRightsTerms() { return imageRightsTerms; }
 }

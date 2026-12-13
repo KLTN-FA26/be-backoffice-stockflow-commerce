@@ -265,4 +265,24 @@ class DesignDocumentRulesTest {
         assertThat(DesignDocumentRules.problem(stripped, BAG)).isNull();
         assertThat(DesignDocumentRules.printChoice(stripped)).isNull();
     }
+
+    /** Plan §11.3: taking a suggested method rewrites the print block, the inks and the underbase kept. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void anotherPrintChoiceKeepsTheInksAndTheUnderbase() {
+        Map<String, Object> v2 = Map.of("schemaVersion", 2, "surfaces", Map.of(), "print", Map.of("methodCode",
+                "SCREEN", "layout", "ONE_SIDE", "underbase", true, "inks", List.of(Map.of("hex", "#112233"))));
+        Map<String, Object> chosen = DesignDocumentRules.withPrintChoice(v2,
+                new DesignDocumentRules.PrintChoice("DIGITAL", "WRAP"));
+        assertThat(DesignDocumentRules.printChoice(chosen)).isEqualTo(new DesignDocumentRules.PrintChoice("DIGITAL",
+                "WRAP"));
+        assertThat((Map<Object, Object>) chosen.get("print")).containsEntry("underbase", true)
+                .containsEntry("inks", List.of(Map.of("hex", "#112233")));
+        assertThat(chosen).containsEntry("surfaces", Map.of());
+
+        Map<String, Object> v1 = DesignDocumentRules.withPrintChoice(Map.of("schemaVersion", 1, "surfaces", Map.of()),
+                new DesignDocumentRules.PrintChoice("SCREEN", "ONE_SIDE"));
+        assertThat(v1).containsEntry("schemaVersion", 2);
+        assertThat((Map<Object, Object>) v1.get("print")).containsEntry("underbase", false).containsEntry("inks", List.of());
+    }
 }

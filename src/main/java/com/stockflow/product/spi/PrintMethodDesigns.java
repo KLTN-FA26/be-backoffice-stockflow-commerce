@@ -12,9 +12,9 @@ import java.util.Map;
 public interface PrintMethodDesigns {
 
     /**
-     * @param designs       the designs, of any status, that chose the method
-     * @param pendingReview of those, the ones waiting for review: an edit of the method's rule sends them back to be
-     *                      exported again (plan §3.4)
+     * @param designs       the designs, of any status but archived, that chose the method
+     * @param pendingReview of those, the ones waiting for review, by Sales or by the coordinator: an edit of the
+     *                      method's rule sends them back to be exported again (plan §3.4)
      */
     record Usage(long designs, long pendingReview) {
     }

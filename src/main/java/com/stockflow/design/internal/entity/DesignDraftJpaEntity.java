@@ -153,9 +153,10 @@ public class DesignDraftJpaEntity extends BaseEntity {
     }
 
     /**
-     * Passed preflight (kltn-docs 12 §4.3 step 12): it waits for the coordinator, and nothing changes it (BR-07). It
-     * carries what was counted at submission: the colours and the flags (a JSON array, empty when nothing needs
-     * checking). A design on a template is submitted only with a print choice.
+     * Passed preflight (kltn-docs 12 §4.3 step 12): it waits for Sales first (design-3d-print plan §11.2 rule 1), then
+     * the coordinator, and nothing changes it meanwhile (BR-07). It carries what was counted at submission: the colours
+     * and the flags (a JSON array, empty when nothing needs checking). A design on a template is submitted only with a
+     * print choice.
      */
     public void submitForReview(Instant at, int counted, String flags) {
         if (templateId != null && printMethodCode == null) {
@@ -164,17 +165,32 @@ public class DesignDraftJpaEntity extends BaseEntity {
         if (counted < 0 || flags == null) {
             throw new IllegalArgumentException("A submission records the colours counted and its flags");
         }
-        status = DesignStatus.PENDING_REVIEW;
+        status = DesignStatus.SALES_REVIEW;
         reviewRequestedAt = at;
         countedColours = (short) counted;
         reviewFlags = flags;
     }
 
     /**
-     * Returned by the Production Coordinator with a reason (BR-06): a draft again, for the customer to change. What was
-     * counted at the submission goes with it: the next submission counts again.
+     * Sales forwarded it to the coordinator (plan §11.2 rule 2): it waits for the technical review, still unchanged,
+     * with what was counted at its submission.
+     */
+    public void forwardToCoordinator() {
+        if (status != DesignStatus.SALES_REVIEW) {
+            throw new IllegalStateException("Only a design waiting for Sales is forwarded");
+        }
+        status = DesignStatus.PENDING_REVIEW;
+    }
+
+    /**
+     * Returned with a reason (BR-06) by the Production Coordinator, or by Sales before them (plan §11.2 rule 2): a
+     * draft again, for the customer to change. What was counted at the submission goes with it: the next submission
+     * counts again, and goes through Sales again (rule 6).
      */
     public void returnToDraft(UUID reviewer, String reason, Instant at) {
+        if (status != DesignStatus.SALES_REVIEW && status != DesignStatus.PENDING_REVIEW) {
+            throw new IllegalStateException("Only a design waiting for review is returned");
+        }
         status = DesignStatus.DRAFT;
         reviewedBy = reviewer;
         reviewNotes = reason;

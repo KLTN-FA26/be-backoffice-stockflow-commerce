@@ -21,6 +21,7 @@ import com.stockflow.product.api.PrintConfigs;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.support.SalesForwarding;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
@@ -79,6 +80,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DesignSourceFileIntegrationTest {
 
     @Autowired MockMvc mvc;
+
+    @Autowired com.stockflow.design.internal.service.DesignSalesReviewService salesReviews;
     @Autowired ProductService products;
     @Autowired ProductVariantService variants;
     @Autowired PrintConfigs printConfigs;
@@ -226,11 +229,12 @@ class DesignSourceFileIntegrationTest {
         as(owner, false);
         mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version() + "}]}"))
+                        .content("{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version() + "}]}"))
                 .andExpect(status().isCreated());
         upload("logo-2.svg", "image/svg+xml", SVG, null, null)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_DRAFT"));
+        SalesForwarding.forwardRoundOf(salesReviews, jdbc, design);
         as(coordinator, true);
         mvc.perform(get("/api/v1/designs/" + design + "/source-files")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(3));

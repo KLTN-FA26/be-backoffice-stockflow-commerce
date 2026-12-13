@@ -17,7 +17,7 @@ public interface QuoteRequests {
     /**
      * One design of a project request: approved, waiting for review, or returned for changes (12 BR-25).
      *
-     * @param designStatus DRAFT (returned, with {@code returnReason}), PENDING_REVIEW, APPROVED or ARCHIVED
+     * @param designStatus DRAFT (returned, with {@code returnReason}), SALES_REVIEW, PENDING_REVIEW, APPROVED or ARCHIVED
      * @param customerSku  the customer's own SKU, once the design is approved; null before
      * @param returnReason the reviewer's notes of a design returned for changes; null otherwise
      */

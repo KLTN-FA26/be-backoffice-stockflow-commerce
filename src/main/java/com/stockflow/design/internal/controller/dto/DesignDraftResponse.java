@@ -1,6 +1,8 @@
 package com.stockflow.design.internal.controller.dto;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -25,7 +27,10 @@ import java.util.UUID;
  * the account is gone. {@code printColor} ({@code FULL_COLOR}, {@code BLACK_ONLY}) is what the template it is drawn on
  * prints in, so the reviewer sees a black-only design as one (kltn-docs 12 §4.4, 2026-12-02); null for a design on no
  * template. {@code variantSlug} is the storefront page of the variant it is drawn on (kltn-docs 13 chốt lại
- * 2026-12-02); the product has no page of its own.
+ * 2026-12-02); the product has no page of its own. {@code print} is how it prints - the method and layout chosen, what
+ * the machine counted at submission, the method's limit and policy - null before a method is chosen (design-3d-print
+ * plan §4.3); {@code lastReturn} is what the latest return said, by Sales or the coordinator, with the issues and a
+ * suggested print method, only while it is a draft returned for changes (plan §11.3).
  */
 public record DesignDraftResponse(UUID id, UUID customerId, UUID productId, UUID ownerUserId, String name,
                                   String spec, String status, UUID currentArtifactId, UUID reviewedBy,
@@ -35,5 +40,26 @@ public record DesignDraftResponse(UUID id, UUID customerId, UUID productId, UUID
                                   String variantName, String productName, String customerSku,
                                   String customerName, Integer unitsPerCarton, String projectName,
                                   String projectStatus, String reviewedByName, String printColor,
-                                  String variantSlug) {
+                                  String variantSlug, Print print, LastReturn lastReturn) {
+
+    /**
+     * How the design prints: {@code countedColours} and {@code reviewFlags} ({@code [{rule, surfaceCode, elementId,
+     * estimated, limit}]}) as counted at submission, absent before; {@code maxColours} and {@code overLimitPolicy}
+     * ({@code REVIEW}, {@code BLOCK}) of the method as it is now, absent when it is no longer offered.
+     */
+    public record Print(String methodCode, String methodName, String layout, Integer countedColours,
+                        List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy) {
+    }
+
+    /**
+     * The latest return: {@code decision} {@code SALES_RETURNED} or {@code RETURNED}, the note, who and when, the
+     * issues in order, and the suggested print method and layout, both or neither.
+     */
+    public record LastReturn(String decision, String notes, UUID returnedBy, Instant returnedAt, List<Issue> issues,
+                             String suggestedPrintMethodCode, String suggestedPrintLayout) {
+    }
+
+    /** One thing to fix: the rule, the print area and element (absent for the whole design), a note. */
+    public record Issue(String rule, String surfaceCode, String elementId, String note) {
+    }
 }

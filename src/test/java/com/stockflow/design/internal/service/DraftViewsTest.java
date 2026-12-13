@@ -49,7 +49,10 @@ class DraftViewsTest {
     private final IdentityService identities = mock(IdentityService.class);
     private final DraftViews views = new DraftViews(products, documents, mock(DesignArtifactJpaRepository.class),
             mock(FileTransfers.class), snapshots, customerSkus, customers, units, projects, identities,
-            mock(com.stockflow.product.api.PrintConfigs.class));
+            mock(com.stockflow.product.api.PrintConfigs.class), mock(PrintRules.class),
+            mock(com.stockflow.design.internal.repository.DesignDecisionJpaRepository.class),
+            mock(com.stockflow.design.internal.repository.DesignDecisionIssueJpaRepository.class),
+            new com.fasterxml.jackson.databind.ObjectMapper());
 
     private static DesignDraftJpaEntity design(UUID customer, UUID product, DesignStatus status) {
         return new DesignDraftJpaEntity(UUID.randomUUID(), customer, product, "Ly", null, status);
@@ -125,6 +128,7 @@ class DraftViewsTest {
         DesignProjectJpaEntity project = new DesignProjectJpaEntity(customer, UUID.randomUUID(), "Tết 2027", null);
         DesignDraftJpaEntity returned = design(customer, product, DesignStatus.DRAFT);
         returned.joinProject(project.getId());
+        returned.submitForReview(java.time.Instant.now(), 1, "[]");
         returned.returnToDraft(reviewer, "Logo bị mờ", java.time.Instant.now());
         DesignDraftJpaEntity alsoInIt = design(customer, product, DesignStatus.DRAFT);
         alsoInIt.joinProject(project.getId());

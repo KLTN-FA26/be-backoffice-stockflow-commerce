@@ -17,6 +17,7 @@ import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
 import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -62,7 +63,9 @@ public class DesignWorkflowService {
      * coordinator's reason when it was returned; {@code updatedAt} is when the design or its layout last changed;
      * {@code customerSku} is the customer's own SKU, issued at approval, so null until the design is approved;
      * {@code customerName} names the customer whose design it is; {@code variantSlug} is the storefront page of the variant
-     * it is drawn on (kltn-docs 13 chốt lại 2026-12-02), null for a design on no variant.
+     * it is drawn on (kltn-docs 13 chốt lại 2026-12-02), null for a design on no variant. {@code print} is how it
+     * prints (design-3d-print plan §4.3), null before a method is chosen; {@code lastReturn} what the latest return
+     * said, by Sales or the coordinator - only while the design is a draft returned for changes.
      */
     public record DraftView(UUID id, UUID customerId, UUID productId, UUID ownerUserId, String name, String spec,
             String status, UUID currentArtifactId, UUID reviewedBy, String reviewNotes, long version,
@@ -70,7 +73,27 @@ public class DesignWorkflowService {
             Instant reviewedAt, Instant updatedAt, UUID projectId, String previewUrl, String variantName,
             String productName, String customerSku, String customerName, Integer unitsPerCarton,
             String projectName, String projectStatus, String reviewedByName, String printColor,
-            String variantSlug) { }
+            String variantSlug, PrintView print, ReturnView lastReturn) { }
+
+    /**
+     * How a design prints (design-3d-print plan §4.3, §10.1 V6): the method and layout chosen; what the machine counted
+     * at submission - the colours and the "needs checking" flags, null before submission -; and the method's colour
+     * limit and over-limit policy ({@code REVIEW}, {@code BLOCK}) as they are now, null when it is no longer offered on
+     * the template.
+     */
+    public record PrintView(String methodCode, String methodName, String layout, Integer countedColours,
+                            List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy) { }
+
+    /**
+     * The latest return of a design (plan §4.3, §11.3): {@code decision} {@code SALES_RETURNED} or {@code RETURNED},
+     * the note, who and when, the issues to fix in order, and another print method offered on its template, both or
+     * neither - which the customer takes with {@code POST /designs/{id}/print-choice}.
+     */
+    public record ReturnView(String decision, String notes, UUID returnedBy, Instant returnedAt, List<IssueView> issues,
+                             String suggestedPrintMethodCode, String suggestedPrintLayout) { }
+
+    /** One thing to fix: the rule broken, the print area and element it is about (absent for the whole design). */
+    public record IssueView(String rule, String surfaceCode, String elementId, String note) { }
 
     /**
      * An approved design's snapshot. {@code document}, {@code documentChecksum}, {@code assets} and
@@ -95,8 +118,8 @@ public class DesignWorkflowService {
                                Instant at) { }
 
     /** What the design list shows when no status is asked for: every design but an archived one (§4.2 step 8). */
-    private static final List<DesignStatus> LISTED = List.of(DesignStatus.DRAFT, DesignStatus.PENDING_REVIEW,
-            DesignStatus.APPROVED);
+    private static final List<DesignStatus> LISTED = List.of(DesignStatus.DRAFT, DesignStatus.SALES_REVIEW,
+            DesignStatus.PENDING_REVIEW, DesignStatus.APPROVED);
 
     /**
      * The user's own designs, newest first: in {@code status} when one is given (in any case; blank is none),

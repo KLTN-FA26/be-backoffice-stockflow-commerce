@@ -91,12 +91,14 @@ class DesignWorkflowController {
     static UUID actor(CurrentUser user) { return user == null ? null : user.userId(); }
 
     /**
-     * What the caller may read beyond their own designs (plan D7): a reviewer reads a design waiting for review, and
-     * whoever reads quote requests reads a design one is open on while it waits or once it is approved.
+     * What the caller may read beyond their own designs (plan D7): a reviewer reads a design waiting for review,
+     * whoever reads quote requests reads a design one is open on while it waits or once it is approved, and whoever
+     * reads the Sales review reads a design waiting for Sales or the coordinator (design-3d-print plan §11).
      */
     static DesignReadRights readRights(CurrentUser user) {
         return user == null ? DesignReadRights.NONE : new DesignReadRights(
-                user.can(DesignResources.DESIGNS, Action.APPROVE), user.can(DesignResources.QUOTE_REQUESTS, Action.READ));
+                user.can(DesignResources.DESIGNS, Action.APPROVE), user.can(DesignResources.QUOTE_REQUESTS, Action.READ),
+                user.can(DesignResources.SALES_REVIEWS, Action.READ));
     }
 
     /** Validated here, not clamped by Spring's resolver: an oversized request is a 400, never a short page. */

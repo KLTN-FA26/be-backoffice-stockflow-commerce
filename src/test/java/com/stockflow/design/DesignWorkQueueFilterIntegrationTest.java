@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.DemoData;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
@@ -220,12 +221,19 @@ class DesignWorkQueueFilterIntegrationTest {
 
     private UUID design(UUID customerId, UUID account, String status, UUID projectId) {
         UUID id = Identifiers.newId();
-        sql("""
-                INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at,
-                    current_artifacts, name, project_id)
-                VALUES (?, ?, ?, ?, ?, NOW(), '{}'::jsonb, 'Coc logo', ?)""", id, customerId, DemoData.PRODUCT_CUP,
-                account, status, projectId != null ? projectId
-                        : tx.execute(s -> ReferenceRows.designProject(entityManager, customerId)));
+        UUID project = projectId != null ? projectId
+                : tx.execute(s -> ReferenceRows.designProject(entityManager, customerId));
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO design.design_draft (id, customer_id, product_id, owner_user_id, status, created_at,
+                        current_artifacts, name, project_id)
+                    VALUES (?, ?, ?, ?, ?, NOW(), '{}'::jsonb, 'Coc logo', ?)""", id, customerId, DemoData.PRODUCT_CUP,
+                    account, status, project);
+            if ("PENDING_REVIEW".equals(status)) {
+                // Waiting for the coordinator, Sales forwarded it (design-3d-print plan §11): checked at commit.
+                ApprovedPrint.forwarded(jdbc, id);
+            }
+        });
         return id;
     }
 

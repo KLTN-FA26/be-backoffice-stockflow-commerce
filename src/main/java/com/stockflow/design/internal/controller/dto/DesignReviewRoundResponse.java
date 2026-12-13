@@ -5,18 +5,23 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * A project's review round as the coordinator reads it (kltn-docs 12 §4.10): the project's name as context and
- * nothing else of it (BR-17), the customer, and each design with the decision on it - {@code outcome} absent while it
- * waits. {@code closedAt} is set once every design is decided (BR-20).
+ * A project's review round as the coordinator or Sales read it (kltn-docs 12 §4.10; design-3d-print plan §11): the
+ * project's name as context and nothing else of it (BR-17), the customer, and each design with the Sales step's outcome
+ * and the decision on it - {@code outcome} absent while it waits. {@code closedAt} is set once every design is decided
+ * (BR-20). {@code imageRightsTerms} names the wording of the commitment the customer agreed to when submitting the
+ * round (task 3.6) - by {@code submittedBy} at {@code submittedAt}.
  */
 public record DesignReviewRoundResponse(UUID id, UUID projectId, String projectName, UUID customerId,
                                         String customerName, UUID submittedBy, Instant submittedAt, Instant closedAt,
-                                        List<Design> designs) {
+                                        List<Design> designs, String imageRightsTerms) {
 
     /**
-     * One design of the round and the decision on it. {@code design} - the design as it is now - only while it waits
-     * or once approved: returned or deleted, it is its owner's alone (kltn-docs 12 BR-03).
+     * One design of the round, Sales' outcome ({@code FORWARDED}, {@code RETURNED}; absent while it waits for Sales)
+     * and the decision on it ({@code APPROVED}, {@code RETURNED} - at either step). {@code design} - the design as it is
+     * now - only to whom it waits for or once approved: returned or deleted, it is its owner's alone (kltn-docs 12
+     * BR-03).
      */
-    public record Design(UUID designId, DesignDraftResponse design, String outcome, Instant decidedAt) {
+    public record Design(UUID designId, DesignDraftResponse design, String outcome, Instant decidedAt,
+                         String salesOutcome, Instant salesDecidedAt, UUID salesDecidedBy) {
     }
 }

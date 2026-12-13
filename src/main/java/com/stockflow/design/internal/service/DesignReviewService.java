@@ -25,6 +25,7 @@ import com.stockflow.design.internal.domain.DesignSnapshotPrint;
 import com.stockflow.design.internal.domain.DesignSnapshotSourceFile;
 import com.stockflow.design.internal.domain.DesignStatus;
 import com.stockflow.design.internal.domain.DesignWorkflow;
+import com.stockflow.design.internal.domain.LayoutPreflight;
 import com.stockflow.design.internal.entity.DesignArtifactJpaEntity;
 import com.stockflow.design.internal.entity.DesignDecisionJpaEntity;
 import com.stockflow.design.internal.entity.DesignDocumentJpaEntity;
@@ -94,7 +95,7 @@ public class DesignReviewService {
     /** What the Production Coordinator approves: the files the customer submitted (plan D2). */
     private static final List<DesignArtifactRole> SUBMITTED = List.of(DesignArtifactRole.CUSTOMER_PREVIEW,
             DesignArtifactRole.PRINT_READY, DesignArtifactRole.TECHNICAL_SPEC);
-    private static final int REASON_MAX = 2000;
+    private static final int REASON_MAX = DesignReturns.NOTE_MAX;
 
     private final DesignDraftJpaRepository drafts;
     private final DesignDocumentJpaRepository documents;
@@ -119,6 +120,7 @@ public class DesignReviewService {
     private final TransactionOperations tx;
     private final Clock clock;
     private final PrintRules printRules;
+    private final DesignReturns returns;
 
     @SuppressWarnings("java:S107")
     public DesignReviewService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
@@ -130,8 +132,10 @@ public class DesignReviewService {
                                ApplicationEventPublisher events, DraftViews views,
                                DesignProjectQuoteRequestService projectQuoteRequests, DesignReviewRounds reviewRounds,
                                DesignSourceFileService sourceFiles, EntityManager entityManager,
-                               TransactionOperations tx, Clock clock, PrintRules printRules) {
+                               TransactionOperations tx, Clock clock, PrintRules printRules,
+                               DesignReturns returns) {
         this.printRules = printRules;
+        this.returns = returns;
         this.drafts = drafts;
         this.documents = documents;
         this.assets = assets;
@@ -163,32 +167,50 @@ public class DesignReviewService {
     }
 
     /**
-     * Decides a design waiting for review, at {@code version}: approved, or returned with a reason of at most
-     * {@value #REASON_MAX} characters (BR-06). The decision is about exactly the version reviewed (BR-11). An approval
-     * names the customer's SKU it issues, {@code customerSku}: typed by the reviewer, the source variant's SKU, a hyphen
-     * and more, held by nothing else (kltn-docs 12 §4.5, chốt lại 2026-12-05); a return ignores it.
+     * What the coordinator confirms when approving (design-3d-print plan §4.3, §10.1 V6): the colours - null for the
+     * machine's count, never fewer -, the plates - null for those colours plus what the method's white rules add -, and
+     * why a design over its colour limit is approved, required exactly then and only under a {@code REVIEW} rule
+     * ({@link DesignSnapshotPrint#confirmed}). Frozen into the snapshot and printed on the production instruction.
+     */
+    public record Confirmation(Integer colourCount, Integer plateCount, String overLimitReason) {
+        /** Nothing typed: the machine's colours and the derived plates, within the limit. */
+        public static final Confirmation AS_COUNTED = new Confirmation(null, null, null);
+    }
+
+    /**
+     * Returns a design waiting for review at {@code version} (BR-06, BR-11) with a note, the issues to fix and perhaps
+     * another print method offered on its template ({@link DesignReturns}). It is a draft again; resubmitted, it goes
+     * through Sales again (design-3d-print plan §11.2 rule 6).
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "design", resourceId = "#id")
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public DesignWorkflowService.DraftView decide(UUID id, UUID actor, long version, boolean approved, String notes,
-                                                  String customerSku) {
+    public DesignWorkflowService.DraftView returnDesign(UUID id, UUID actor, long version, DesignReturns.Note asked) {
         if (actor == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
-        if (!approved) {
-            String reason = notes == null ? "" : notes.strip();
-            if (reason.isEmpty() || reason.length() > REASON_MAX) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                        "A design is returned with a reason of 1 to " + REASON_MAX + " characters");
-            }
-            return tx.execute(status -> returnDesign(id, actor, version, reason));
+        DesignReturns.Note note = DesignReturns.checked(asked);
+        return tx.execute(status -> returned(id, actor, version, note));
+    }
+
+    /**
+     * Approves a design waiting for review, at {@code version} (BR-09, BR-11), naming the customer's SKU it issues,
+     * {@code customerSku}: typed by the reviewer, the source variant's SKU, a hyphen and more, held by nothing else
+     * (kltn-docs 12 §4.5, chốt lại 2026-12-05), with the colours and plates {@code confirmation} confirms.
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "design", resourceId = "#id")
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public DesignWorkflowService.DraftView approve(UUID id, UUID actor, long version, String notes,
+                                                   String customerSku, Confirmation confirmation) {
+        if (actor == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
+        Confirmation confirmed = confirmation == null ? Confirmation.AS_COUNTED : confirmation;
         String note = notes == null || notes.isBlank() ? null : notes.strip();
         if (note != null && note.length() > REASON_MAX) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                     "A note on an approval is at most " + REASON_MAX + " characters");
         }
-        Approval approval = tx.execute(status -> approval(id, actor, version, customerSku));
+        Approval approval = tx.execute(status -> approval(id, version, customerSku, confirmed));
         try (PrintFileCopy submitted = PrintFileCopy.download(storage, approval.printReady().key(),
                 approval.printReadyChecksum());
              PrintFileCopy stamped = PrintFileCopy.empty()) {
@@ -203,7 +225,7 @@ public class DesignReviewService {
             try (InputStream content = Files.newInputStream(stamped.path());
                  PreparedFiles print = files.prepare(FileCategory.DESIGN_RENDER,
                          new FileUpload("print-ready.pdf", "application/pdf", size, content))) {
-                return tx.execute(status -> approve(id, actor, note, approval, print, pages));
+                return tx.execute(status -> approveLocked(id, actor, note, approval, print, pages));
             }
         } catch (IOException ex) {
             throw new StorageException("Could not read the stamped print file", ex);
@@ -225,11 +247,12 @@ public class DesignReviewService {
 
     // ---- returning ----
 
-    private DesignWorkflowService.DraftView returnDesign(UUID id, UUID actor, long version, String reason) {
+    private DesignWorkflowService.DraftView returned(UUID id, UUID actor, long version, DesignReturns.Note note) {
         DesignDraftJpaEntity draft = lockPending(id, version);
-        draft.returnToDraft(actor, reason, clock.instant());
+        returns.requireSuggestionOffered(draft, note);
+        draft.returnToDraft(actor, note.note(), clock.instant());
         drafts.saveAndFlush(draft);
-        decide(draft, actor, DesignDecisionType.RETURNED, reason);
+        returns.record(draft, actor, DesignDecisionType.RETURNED, note);
         reviewRounds.decided(id, "RETURNED", actor, draft.getReviewedAt());
         events.publishEvent(new DesignReviewed(id, draft.getOwnerUserId(), "RETURNED", draft.getSku(),
                 draft.getReviewedAt()));
@@ -241,10 +264,11 @@ public class DesignReviewService {
     /** What the approval reads first, and checks again under the lock: nothing it was decided on may have moved. */
     private record Approval(long version, String layoutChecksum, Map<DesignArtifactRole, UUID> files,
                             StoredFile printReady, String printReadyChecksum, PrintConfig template,
-                            String productName, UomConversion carton, String customerSku) {
+                            String productName, UomConversion carton, String customerSku, String ruleFingerprint,
+                            Confirmation confirmation) {
     }
 
-    private Approval approval(UUID id, UUID actor, long version, String customerSku) {
+    private Approval approval(UUID id, long version, String customerSku, Confirmation confirmation) {
         DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         requirePending(draft, version);
         // Checked before the slow stamping: a code the rules refuse or something else holds fails at once (12 §4.5).
@@ -260,15 +284,18 @@ public class DesignReviewService {
         }
         PrintConfig template = printConfigs.byId(draft.getTemplateId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND));
-        // Checked before the slow stamping, and again under the lock.
-        printRuleToApprove(draft);
+        // Checked before the slow stamping, and again under the lock: the rule, and what the coordinator confirms.
+        PrintRules.Rule rule = printRuleToApprove(draft);
+        confirmedPrint(draft, rule, template, layout.getDocument(), confirmation);
         for (DesignArtifactRole role : SUBMITTED) {
             DesignArtifactJpaEntity file = submitted.get(role) == null ? null
                     : artifacts.findById(submitted.get(role)).orElse(null);
             if (file == null || !file.getDraftId().equals(id) || !layout.getChecksum().equals(file.getDocumentChecksum())
-                    || !Long.valueOf(template.printVersion()).equals(file.getTemplateVersion())) {
+                    || !Long.valueOf(template.printVersion()).equals(file.getTemplateVersion())
+                    || !rule.fingerprint().equals(file.getPrintRuleFingerprint())) {
                 // What the files are drawn on changed after the design was submitted (its print version moved: a
-                // rename or an activation does not move it): they no longer fit it. Return it.
+                // rename or an activation does not move it; or the effective print rule of its method changed, design-
+                // 3d-print plan §10.1 V1): they no longer fit it. Return it.
                 // Only a reviewer gets here, and only the customer can render the files again: told as such, under
                 // the same code the customer's own refusal carries.
                 throw new BusinessException(ErrorCode.DESIGN_FILES_OUTDATED, "The submitted " + role
@@ -285,11 +312,11 @@ public class DesignReviewService {
                 List.of()).stream().filter(unit -> unit.active() && unit.factor() > 1)
                 .max(Comparator.comparingInt(UomConversion::factor)).orElse(null);
         return new Approval(draft.getVersion(), layout.getChecksum(), submitted, print.storedFile(),
-                print.getChecksum(), template, productName, carton, sku);
+                print.getChecksum(), template, productName, carton, sku, rule.fingerprint(), confirmation);
     }
 
-    private DesignWorkflowService.DraftView approve(UUID id, UUID actor, String note, Approval approval,
-                                                    PreparedFiles print, int printPages) {
+    private DesignWorkflowService.DraftView approveLocked(UUID id, UUID actor, String note, Approval approval,
+                                                          PreparedFiles print, int printPages) {
         DesignDraftJpaEntity draft = lockPending(id, approval.version());
         DesignDocumentJpaEntity layout = documents.findById(id).orElseThrow();
         if (!layout.getChecksum().equals(approval.layoutChecksum()) || !draft.getCurrentArtifacts().entrySet()
@@ -304,13 +331,17 @@ public class DesignReviewService {
         }
         PrintRules.Rule rule = printRuleToApprove(draft);
         String ruleFingerprint = rule.fingerprint();
+        if (!ruleFingerprint.equals(approval.ruleFingerprint())) {
+            throw new BusinessException(ErrorCode.CONFLICT,
+                    "The print rule of the design's method changed while the design was being approved");
+        }
         DesignArtifactJpaEntity stampedFile = newArtifact(id, DesignArtifactRole.PRINT_READY, print,
                 approval.layoutChecksum(), approval.template().printVersion(), ruleFingerprint);
         // The code of the SKU issued below, still free, its product locked from here until this commits.
         String customerSku = customerSkus.claimSku(draft.getSku(), approval.customerSku());
         // What it is printed with, frozen below and printed on the instruction first (task 3.3).
-        DesignSnapshotPrint approvedPrint = DesignSnapshotPrint.asCounted(draft.getPrintMethodCode(),
-                draft.getPrintLayout(), draft.getCountedColours(), rule.json());
+        DesignSnapshotPrint approvedPrint = confirmedPrint(draft, rule, approval.template(), layout.getDocument(),
+                approval.confirmation());
         byte[] sheet = instructions.render(new ProductionInstructionSheet.Facts(customerSku, approval.productName(),
                 draft.getSku(), approval.template(), approval.carton(), approval.layoutChecksum(),
                 stampedFile.getChecksum(), actor, now, printPages, approvedPrint, rule.option().methodName(),
@@ -362,20 +393,30 @@ public class DesignReviewService {
 
     /**
      * The effective print rule the design is approved under and frozen into its snapshot: the rule of its print method
-     * and layout as it is now. A method no longer offered for the template, or a count over its limit, is refused -
-     * the customer chooses again; approving over the limit with a reason comes with task 2.4.
+     * and layout as it is now. A method no longer offered for the template is refused - the customer chooses again.
      */
     private PrintRules.Rule printRuleToApprove(DesignDraftJpaEntity draft) {
-        PrintRules.Rule rule = printRules.effective(draft.getTemplateId(), draft.getPrintMethodCode(),
-                draft.getPrintLayout()).orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT,
+        return printRules.effective(draft.getTemplateId(), draft.getPrintMethodCode(), draft.getPrintLayout())
+                .orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT,
                         "The print method chosen is not offered for this template any more")
                         .localized("refusal.design.printMethodUnavailable"));
+    }
+
+    /**
+     * What the snapshot freezes of how the design prints: its method and layout - always the draft's, staff never change
+     * them (owner decision 2026-12-14) - and the colours and plates the coordinator confirmed, checked against the rule
+     * ({@link DesignSnapshotPrint#confirmed}).
+     */
+    private static DesignSnapshotPrint confirmedPrint(DesignDraftJpaEntity draft, PrintRules.Rule rule,
+                                                      PrintConfig template, String layout, Confirmation confirmation) {
         Integer counted = draft.getCountedColours();
-        if (counted == null || counted > rule.maxColours()) {
-            throw new BusinessException(ErrorCode.CONFLICT, "The design has more colours than its print method allows")
-                    .localized("refusal.design.colourCountExceeded", rule.maxColours());
+        if (counted == null) {
+            throw new BusinessException(ErrorCode.CONFLICT, "The design was submitted without its colours counted");
         }
-        return rule;
+        return DesignSnapshotPrint.confirmed(draft.getPrintMethodCode(), draft.getPrintLayout(), counted,
+                confirmation.colourCount(), confirmation.plateCount(),
+                LayoutPreflight.platesBeyondColours(CanonicalJson.parse(layout), template, rule.option()),
+                confirmation.overLimitReason(), rule.maxColours(), rule.option().overLimitPolicy(), rule.json());
     }
 
     private DesignArtifactJpaEntity newArtifact(UUID designId, DesignArtifactRole role, PreparedFiles prepared,

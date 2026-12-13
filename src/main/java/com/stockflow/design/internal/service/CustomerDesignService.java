@@ -260,6 +260,46 @@ public class CustomerDesignService {
     }
 
     /**
+     * The draft printed with another method and layout offered on its template (design-3d-print plan §11.3: the
+     * customer takes a return's suggestion with one click, or changes their mind): the layout's {@code print} block
+     * names them, its underbase and inks kept, and the design's columns follow. The files rendered before no longer fit
+     * the layout - its checksum moved - so the studio renders them again before the design is submitted.
+     *
+     * @throws BusinessException 404 for anyone but the owner; 409 {@code CONFLICT} on a stale version,
+     *         {@code DESIGN_NOT_DRAFT}; 400 {@code VALIDATION_FAILED} on {@code printMethodCode} for a pair the
+     *         template does not offer
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "design", resourceId = "#id")
+    public DocumentView choosePrint(UUID id, UUID actor, long version, String methodCode, String layoutCode) {
+        if (methodCode == null || layoutCode == null) {
+            throw invalid("printMethodCode", "printMethodCode and printLayout are given together", "PrintChoice");
+        }
+        DesignDraftJpaEntity draft = lockOwnDraft(id, actor, version);
+        if (draft.getTemplateId() == null) {
+            throw new BusinessException(ErrorCode.CONFLICT, "This design was not started on a template");
+        }
+        PrintConfig template = printConfigs.byId(draft.getTemplateId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND));
+        DesignDocumentRules.PrintChoice choice = offeredChoice(template, methodCode.strip(), layoutCode.strip());
+        DesignDocumentJpaEntity stored = documents.findById(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT, "The design has no layout yet"));
+        if (!(CanonicalJson.parse(stored.getDocument()) instanceof Map<?, ?> document)) {
+            throw new BusinessException(ErrorCode.CONFLICT, "The design's layout is not a JSON object");
+        }
+        Map<String, Object> chosen = DesignDocumentRules.withPrintChoice(document, choice);
+        String layout = canonical(chosen);
+        Instant at = clock.instant();
+        stored.replace(layout, CanonicalJson.sha256Hex(layout), at);
+        documents.saveAndFlush(stored);
+        if (choosePrintOf(draft, chosen)) {
+            drafts.saveAndFlush(draft);
+        } else {
+            entityManager.lock(draft, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+        }
+        return new DocumentView(id, draft.getVersion(), layout, stored.getChecksum(), at);
+    }
+
+    /**
      * The template the design is drawn on, as {@link TemplateShapes} writes it: for an approved design the template
      * frozen in its snapshot, so it reopens exactly as approved (BR-08); otherwise the template as it is now, whether
      * or not it is still active (B39).
