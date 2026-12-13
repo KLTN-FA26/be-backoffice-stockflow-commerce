@@ -687,6 +687,29 @@ Lock order: order row → (installments) → SKU advisory locks. A case is writt
 An installment has no OVERDUE status any more (WF-05 fix plan, section 8): overdue is `Installment.overdue(today)` /
 `payment.installment_is_overdue`, worked out from the due day; there is no nightly overdue job.
 
+### Print methods and the design review (ADR-0020)
+
+The print configuration is `product`'s: methods (`product.print_methods`), the matrix of print product type x layout
+(`print_method_rules`), variant exceptions (`print_variant_rules`), manual type assignments, and the history
+(`print_rule_changes`, one change set per save). `PrintRuleResolver` is the one place the tiers merge, per template
+(`PrintMethods.optionsOf(templateId)`); `product.effective_print_rule` repeats it in SQL and
+`PrintRuleSqlParityIntegrationTest` keeps the two equal - change both or neither. The band check (a frame must fit the
+template's own band) is Java only, reported as `BAND` in `/print-methods/effective`. A method save locks the method row
+and checks the version read; `POST /print-methods/{id}/impact` runs the same edit on a copy and writes nothing. Other
+modules' counts come through `product :: spi` and are null, never 0, while nobody answers.
+
+A design carries its method and layout (`design_draft.print_method_code`, `print_layout`) and, once submitted, the
+colours the server counted over the whole design and its review flags (`counted_colours`, `review_flags`, one
+`LayoutPreflight` finding each, graded BLOCK / REVIEW / NOTE). A batch submission (`DesignBatchSubmissionService`) reads
+images and runs the preflight with no transaction held (`DesignImageAnalysisService` downloads with no connection
+pinned), then one short transaction locks the project, then each design in id order. A submitted design waits in
+`SALES_REVIEW`, then `PENDING_REVIEW` for the coordinator; staff never change the method - a return may suggest one
+(`design_decision.suggested_print_method_code`). A rendered file stores the rule's fingerprint
+(`design_artifact.print_rule_fingerprint`), never a rules version. The approved snapshot freezes method, layout,
+confirmed colours and plates and the rule (`design_snapshot.print_rule`); every reader takes the facts from there
+(`design :: api DesignPrints`, `SkuDesign.print`) and shows them descriptive only - no price reads them. Producers
+declare the methods they print and a production order takes only the lines its producer can print (`LinePrintMethods`).
+
 ---
 
 ## 5. Known traps — do not reintroduce these
