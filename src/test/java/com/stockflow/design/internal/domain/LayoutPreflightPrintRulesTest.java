@@ -191,6 +191,25 @@ class LayoutPreflightPrintRulesTest {
     }
 
     @Test
+    void moreThanTwelveColoursIsRefusedEvenUnderAReviewPolicy() {
+        Rule rule = new Rule();
+        rule.policy = "REVIEW";
+        String[] inks = new String[13];
+        for (int i = 0; i < inks.length; i++) {
+            inks[i] = ink(String.format("#%02X1010", 0x20 + i * 8));
+        }
+        LayoutPreflight.Result thirteen = assess(cleanCup(print("ONE_SIDE", false, inks)), cup(PET), rule.build());
+        assertThat(thirteen.countedColours()).isEqualTo(13);
+        assertThat(only(thirteen, "COLOR_COUNT_EXCEEDED").level()).isEqualTo(Level.BLOCK);
+        assertThat(thirteen.blocked()).isTrue();
+
+        LayoutPreflight.Result twelve = assess(cleanCup(print("ONE_SIDE", false,
+                java.util.Arrays.copyOf(inks, 12))), cup(PET), rule.build());
+        assertThat(only(twelve, "COLOR_COUNT_EXCEEDED").level()).isEqualTo(Level.REVIEW);
+        assertThat(twelve.blocked()).isFalse();
+    }
+
+    @Test
     void whiteIsAnInkOnAClearCupCountedOnlyWhenTheMethodCountsWhiteAndNoInkOnWhitePaper() {
         Rule rule = new Rule();
         String withWhite = print("ONE_SIDE", false, ink("#1A1A1A"), ink("#FFFFFF", "white"));

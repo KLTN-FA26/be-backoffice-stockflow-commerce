@@ -405,8 +405,9 @@ public class DesignReviewService {
 
     /**
      * What the snapshot freezes of how the design prints: its method and layout - always the draft's, staff never change
-     * them (owner decision 2026-12-14) - and the colours and plates the coordinator confirmed, checked against the rule
-     * ({@link DesignSnapshotPrint#confirmed}).
+     * them (owner decision 2026-12-14) - and the colours and plates the coordinator confirmed, checked against the
+     * limit the submission was held to: the rule's, and on a black-only template one colour with no approval over it
+     * ({@link DesignSnapshotPrint#confirmedOn}).
      */
     private static DesignSnapshotPrint confirmedPrint(DesignDraftJpaEntity draft, PrintRules.Rule rule,
                                                       PrintConfig template, String layout, Confirmation confirmation) {
@@ -414,7 +415,8 @@ public class DesignReviewService {
         if (counted == null) {
             throw new BusinessException(ErrorCode.CONFLICT, "The design was submitted without its colours counted");
         }
-        return DesignSnapshotPrint.confirmed(draft.getPrintMethodCode(), draft.getPrintLayout(), counted,
+        return DesignSnapshotPrint.confirmedOn(template.blackOnly(), draft.getPrintMethodCode(),
+                draft.getPrintLayout(), counted,
                 confirmation.colourCount(), confirmation.plateCount(),
                 LayoutPreflight.platesBeyondColours(CanonicalJson.parse(layout), template, rule.option()),
                 confirmation.overLimitReason(), rule.maxColours(), rule.option().overLimitPolicy(), rule.json());

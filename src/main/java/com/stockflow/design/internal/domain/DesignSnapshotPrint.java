@@ -94,6 +94,23 @@ public record DesignSnapshotPrint(String methodCode, String layout, int colourCo
         return new DesignSnapshotPrint(methodCode, layout, colours, plates, reason, rule);
     }
 
+    /**
+     * {@link #confirmed} held to the limit the design was submitted under ({@code PrintColours}): on a black-only
+     * template one colour, and over it nothing is approved whatever the method's policy - the submission refused such
+     * a design, so a REVIEW method must not let the coordinator approve it with a reason either (plan §10.1 V12).
+     *
+     * @param blackOnly whether the template prints black only
+     */
+    @SuppressWarnings("java:S107")
+    public static DesignSnapshotPrint confirmedOn(boolean blackOnly, String methodCode, String layout,
+                                                  int machineColours, Integer confirmedColours,
+                                                  Integer confirmedPlates, int extraPlates, String overLimitReason,
+                                                  int maxColours, String overLimitPolicy, String rule) {
+        return confirmed(methodCode, layout, machineColours, confirmedColours, confirmedPlates, extraPlates,
+                overLimitReason, blackOnly ? Math.min(1, maxColours) : maxColours,
+                blackOnly ? "BLOCK" : overLimitPolicy, rule);
+    }
+
     private static BusinessException invalid(String field, String message, String code) {
         return new BusinessException(ErrorCode.VALIDATION_FAILED, message, List.of(new FieldError(field, message,
                 code)));

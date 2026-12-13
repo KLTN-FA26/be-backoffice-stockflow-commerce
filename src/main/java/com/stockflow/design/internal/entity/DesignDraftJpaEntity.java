@@ -207,10 +207,16 @@ public class DesignDraftJpaEntity extends BaseEntity {
         reviewedAt = at;
     }
 
-    /** A deleted draft (BR-16): kept with its history, seen by nobody. */
+    /**
+     * A deleted draft (BR-16): kept with its history, seen by nobody. Only a submitted or approved design keeps a
+     * count ({@code ck_design_draft_print_submitted}), so an archived one drops it; the approved snapshot keeps what was
+     * confirmed.
+     */
     public void archive(Instant at) {
         status = DesignStatus.ARCHIVED;
         archivedAt = at;
+        countedColours = null;
+        reviewFlags = null;
     }
 
     public UUID getCustomerId() { return customerId; }

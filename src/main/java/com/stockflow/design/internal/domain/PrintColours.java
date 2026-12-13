@@ -34,12 +34,17 @@ import java.util.Set;
  * </ul>
  *
  * <p>Over the limit is {@code COLOR_COUNT_EXCEEDED}: refused under a method whose policy is {@code BLOCK}, sent to the
- * coordinator flagged under {@code REVIEW} (§4.3).</p>
+ * coordinator flagged under {@code REVIEW} (§4.3) - unless it is over {@link #MOST_COLOURS}, which no method prints and
+ * no approval can record ({@code ck_design_snapshot_colours}): sent on, it could be neither approved nor fixed by the
+ * coordinator, so it is refused whatever the policy.</p>
  */
 final class PrintColours {
 
     /** The process colours a continuous image or many solid inks print as. */
     static final int PROCESS_COLOURS = 4;
+
+    /** The most colours any design is printed in: a method's limit is 1-12, and a snapshot records at most 12. */
+    static final int MOST_COLOURS = 12;
 
     /** The materials white is left bare on (§4.2): it is no ink there. */
     static final Set<String> WHITE_MATERIALS = Set.of("paper-white", "kraft-white");
@@ -120,7 +125,7 @@ final class PrintColours {
         int colours = base + (rule.whiteCounts() ? white + underbase : 0);
         int plates = base + white + underbase;
         if (colours > limit) {
-            boolean refuse = blackOnly || !"REVIEW".equals(rule.overLimitPolicy());
+            boolean refuse = blackOnly || !"REVIEW".equals(rule.overLimitPolicy()) || colours > MOST_COLOURS;
             issues.add(new Issue("COLOR_COUNT_EXCEEDED", refuse ? Level.BLOCK : Level.REVIEW, null, null,
                     colours + " colours; the print method allows " + limit,
                     values("counted", colours, "limit", limit)));
