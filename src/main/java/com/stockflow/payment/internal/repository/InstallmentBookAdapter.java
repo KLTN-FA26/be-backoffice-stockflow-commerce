@@ -63,6 +63,7 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
                 i.contractId(), i.contractInstallmentId(), i.orderId(), i.customerId(), i.contractNumber(),
                 i.orderNumber(), i.seq(), i.name(), i.milestone(), i.deliveryBatchId(), i.deliveryBatchSeq(),
                 i.amount(), i.currency(), i.dueDays()));
+        entity.applySplit(i.amount(), i.splitRole(), i.parentInstallmentId(), i.dueBasis());
         entity.apply(i.paidAmount(), i.reducedAmount(), i.reachedAt(), i.dueDate(), i.status(), i.paidAt(),
                 i.cancelledAt());
         return toDomain(installments.saveAndFlush(entity));
@@ -192,8 +193,12 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
 
     @Override
     public PaymentReceipt record(PaymentReceipt r) {
-        PaymentReceiptJpaEntity entity = receipts.saveAndFlush(new PaymentReceiptJpaEntity(r.id(), r.customerId(),
-                r.reference(), r.receivedOn(), r.amount(), r.currency(), r.note(), r.recordedBy(), r.recordedAt()));
+        PaymentReceiptJpaEntity fresh = new PaymentReceiptJpaEntity(r.id(), r.customerId(), r.reference(),
+                r.receivedOn(), r.amount(), r.currency(), r.note(), r.recordedBy(), r.recordedAt());
+        if (r.kind() == PaymentReceipt.Kind.OFFSET) {
+            fresh.offset(r.customerCreditId());
+        }
+        PaymentReceiptJpaEntity entity = receipts.saveAndFlush(fresh);
         for (PaymentReceipt.Line line : r.lines()) {
             entityManager.createNativeQuery("""
                             INSERT INTO payment.payment_receipt_line (id, receipt_id, installment_id, amount)
@@ -448,13 +453,14 @@ class InstallmentBookAdapter implements InstallmentBook, InstallmentSearch {
                 e.getCustomerId(), e.getContractNumber(), e.getOrderNumber(), e.getSeq(), e.getName(),
                 e.getMilestone(), e.getDeliveryBatchId(), e.getDeliveryBatchSeq(), e.getAmount(), e.getPaidAmount(),
                 e.getReducedAmount(), e.getCurrency(), e.getDueDays(), e.getReachedAt(), e.getDueDate(),
-                e.getStatus(), e.getPaidAt(), e.getCancelledAt(), e.getVersion());
+                e.getStatus(), e.getPaidAt(), e.getCancelledAt(), e.getVersion(), e.getSplitRole(),
+                e.getParentInstallmentId(), e.getDueBasis());
     }
 
     private static PaymentReceipt toDomain(PaymentReceiptJpaEntity e, List<PaymentReceipt.Line> lines) {
         return new PaymentReceipt(e.getId(), e.getCustomerId(), e.getReference(), e.getReceivedOn(), e.getAmount(),
                 e.getCurrency(), e.getNote(), e.getStatus(), e.getRecordedBy(), e.getRecordedAt(), e.getVoidedBy(),
-                e.getVoidedAt(), e.getVoidReason(), lines, e.getVersion());
+                e.getVoidedAt(), e.getVoidReason(), lines, e.getVersion(), e.getKind(), e.getCustomerCreditId());
     }
 
     private static BigDecimal decimal(Object value) {

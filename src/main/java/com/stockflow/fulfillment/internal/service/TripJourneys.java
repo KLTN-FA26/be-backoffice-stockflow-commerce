@@ -123,6 +123,43 @@ class TripJourneys {
     }
 
     /**
+     * A delivery entered on the driver's behalf (GT-16, P5): the milestones it follows, entered with it when missing -
+     * DEPARTED (a trip of before, or one the driver never tapped out of the warehouse) and the shipment's ARRIVED -
+     * on behalf, with the same note, through the same rules ({@link Journey#require}). The caller holds the trip's
+     * row lock; the trip's version is not compared (the record is checked against the shipment's).
+     *
+     * @return the shipment's ARRIVED milestone, entered now or before
+     */
+    public TrackingMilestoneJpaEntity enterForDelivery(DispatchLoad load, UUID shipmentId, String note,
+                                                       CurrentUser actor) {
+        Journey journey = journeyOf(load);
+        Instant now = clock.instant();
+        if (!journey.departed()) {
+            journey.require(Journey.Milestone.DEPARTED, null);
+            record(new TrackingMilestoneJpaEntity(Identifiers.newId(), load.id(), Journey.Milestone.DEPARTED.name(),
+                    null, actor.userId(), now, true, note), load.code(), Journey.Milestone.DEPARTED);
+            journey = journeyOf(load);
+        }
+        java.util.Optional<TrackingMilestoneJpaEntity> arrived = arrivedMilestone(shipmentId);
+        if (arrived.isPresent()) {
+            return arrived.get();
+        }
+        journey.require(Journey.Milestone.ARRIVED, shipmentId);
+        TrackingMilestoneJpaEntity row = new TrackingMilestoneJpaEntity(Identifiers.newId(), load.id(),
+                Journey.Milestone.ARRIVED.name(), shipmentId, actor.userId(), now, true, note);
+        record(row, load.code(), Journey.Milestone.ARRIVED);
+        log.info("Load {}: milestones of shipment {} entered on behalf with its delivery ({})", load.code(),
+                shipmentId, LogSafe.text(note));
+        return row;
+    }
+
+    /** The shipment's ARRIVED milestone, on whichever trip (once per shipment). */
+    public java.util.Optional<TrackingMilestoneJpaEntity> arrivedMilestone(UUID shipmentId) {
+        return milestones.findByShipmentIdInAndMilestone(List.of(shipmentId), Journey.Milestone.ARRIVED.name())
+                .stream().findFirst();
+    }
+
+    /**
      * The journey of a trip as it stands: its milestones, and the shipments on its manifest with their status. The
      * ARRIVED milestones are read per shipment, on whichever trip (once per shipment).
      */

@@ -52,19 +52,21 @@ class ReturnReceiptController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Open a return receipt (DRAFT) for a returned shipment or an approved return request",
+    @Operation(summary = "Open a return receipt (DRAFT) for a failed shipment, the refused cartons of a delivery with "
+            + "exceptions, or an approved return request",
             description = """
-                    Exactly one of `shipmentId` (a shipment the carrier brought back: `RETURNED`; one receipt per \
-                    trip) and `returnRequestId` (a return request approved and its refund not settled - \
-                    AWAITING_RETURN, RECEIVED, SETTLEMENT_PENDING, EXPIRED, or CANCELLED after approval: WF-05 \
-                    Q-11; its `receiptOpenable`). The \
+                    Exactly one of `shipmentId` and `returnRequestId` (a return request approved and its refund not \
+                    settled - AWAITING_RETURN, RECEIVED, SETTLEMENT_PENDING, EXPIRED, or CANCELLED after approval: \
+                    WF-05 Q-11; its `receiptOpenable`). P7a (03 §4.2): a shipment is `DELIVERY_FAILED` - every \
+                    carton comes back, `cartons[].source` FAILED_SHIPMENT, and confirming the receipt makes the \
+                    shipment RETURNED - or `RETURNED` already (a later trip, one receipt per trip), or \
+                    `DELIVERED_WITH_EXCEPTIONS` - only its cartons currently REFUSED come back \
+                    (`expectedCartons`), source REFUSED_CARTON, and the shipment's status does not change. The \
                     receipt is at the warehouse the goods left from, into `quarantineLocationCode`, a usable \
-                    QUARANTINE area of it - except a shipment the carrier brought back for a reason Sales decide \
-                    (any but LOST / DAMAGED, or none; WF-05 redelivery 2026-12-02), whose cartons go back to the \
-                    DISPATCH area each left from (`returnsToDispatchOrigin`, `expectedCartons[].returnLocationCode`) \
-                    and which takes no quarantine area (`RETURN_DISPATCH_ORIGIN_UNKNOWN`, 409, when a carton's area \
-                    is unknown or unusable; `details.lpns`). Refusals: `VALIDATION_FAILED` (neither or both), `SHIPMENT_NOT_FOUND`, \
-                    `RETURN_REQUEST_NOT_FOUND` (404), `SHIPMENT_NOT_RETURNED`, `RETURN_NOT_AWAITING_GOODS`, \
+                    QUARANTINE area of it: every carton goes into quarantine (the way back to the dispatch areas, \
+                    `returnsToDispatchOrigin`, stays only on receipts opened before Part 7). Refusals: `VALIDATION_FAILED` (neither or both), `SHIPMENT_NOT_FOUND`, \
+                    `RETURN_REQUEST_NOT_FOUND` (404), `SHIPMENT_NOT_RETURNED` (not failed, returned or delivered \
+                    with refused cartons), `RETURN_NOT_AWAITING_GOODS`, \
                     `RETURN_RECEIPT_ALREADY_OPEN` (409, one DRAFT at a time per shipment and per return request; \
                     `details.receiptId` names it), `LOCATION_NOT_FOUND`, `LOCATION_AREA_MISMATCH`, \
                     `LOCATION_NOT_USABLE`.""")

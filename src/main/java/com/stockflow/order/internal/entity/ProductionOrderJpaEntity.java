@@ -118,6 +118,10 @@ public class ProductionOrderJpaEntity extends BaseEntity {
     @Column(name = "replaces_production_order_id", updatable = false)
     private UUID replacesProductionOrderId;
 
+    /** P7c: the shortfall card a MAKE_UP makes the missing cartons of; written once. */
+    @Column(name = "shortfall_card_id", updatable = false)
+    private UUID shortfallCardId;
+
     protected ProductionOrderJpaEntity() {
     }
 
@@ -202,5 +206,13 @@ public class ProductionOrderJpaEntity extends BaseEntity {
     public Instant getClosedAt() { return closedAt; }
     public String getClosingReason() { return closingReason; }
     public ProductionOrderKind getKind() { return kind; }
+
+    /** P7c: a new MAKE_UP of the missing cartons of shortfall card {@code cardId}. */
+    public void makingUp(UUID cardId) {
+        this.kind = ProductionOrderKind.MAKE_UP;
+        this.shortfallCardId = cardId;
+    }
+
+    public UUID getShortfallCardId() { return shortfallCardId; }
     public UUID getReplacesProductionOrderId() { return replacesProductionOrderId; }
 }

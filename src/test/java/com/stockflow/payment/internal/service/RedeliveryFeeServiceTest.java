@@ -1,6 +1,8 @@
 package com.stockflow.payment.internal.service;
 
 import com.stockflow.payment.api.RedeliveryFees;
+import com.stockflow.payment.internal.domain.CustomerMoneyBook;
+import com.stockflow.payment.internal.domain.CustomerPayable;
 import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentBook;
 import com.stockflow.payment.internal.domain.InstallmentMilestone;
@@ -26,7 +28,8 @@ import static org.mockito.Mockito.when;
 /**
  * WF-05 redelivery spec PR 2 (15 §4.10 step 30): {@link RedeliveryFeeService#charge} opens the revived FAILED_TRIP_FEE
  * item at the redelivery handover - the fee plus the VAT fixed at the decision, due with three days to pay, the contract's next fee
- * number - and refuses what the caller worked out wrong.
+ * number - and refuses what the caller worked out wrong. GT-44: {@link RedeliveryFeeService#cancelWithdrawn} cancels
+ * the item of a decision Sales withdrew; what was paid on it is a FEE_CANCELLED payable of the order.
  */
 class RedeliveryFeeServiceTest {
 
@@ -35,7 +38,12 @@ class RedeliveryFeeServiceTest {
     private static final UUID CONTRACT = UUID.randomUUID();
 
     private final InstallmentBook book = mock(InstallmentBook.class);
+    private final CustomerMoneyBook money = mock(CustomerMoneyBook.class);
     private final RedeliveryFeeService service = new RedeliveryFeeService(book);
+
+    {
+        service.money(money);
+    }
 
     private List<Installment> plan() {
         Installment onSigning = Installment.open(CONTRACT, UUID.randomUUID(), ORDER, UUID.randomUUID(), "HD-1",
@@ -85,5 +93,66 @@ class RedeliveryFeeServiceTest {
         when(book.lockOfOrder(ORDER)).thenReturn(new ArrayList<>());
         assertThatThrownBy(() -> service.charge(command("100", "8"))).isInstanceOf(IllegalStateException.class);
         verify(book, never()).save(any());
+    }
+
+    private Installment feeItem(List<Installment> plan) {
+        return Installment.openFailedTripFee(plan.getFirst(), Installment.FIRST_FEE_SEQ, "Phí giao lại hàng",
+                new BigDecimal("324000"), AT, java.time.LocalDate.ofInstant(AT, InstallmentService.BUSINESS_ZONE));
+    }
+
+    @Test
+    @DisplayName("GT-44: a fee unpaid is cancelled and nothing is owed back")
+    void withdrawnUnpaid() {
+        List<Installment> plan = plan();
+        Installment fee = feeItem(plan);
+        plan.add(fee);
+        when(book.lockOfOrder(ORDER)).thenReturn(plan);
+        when(book.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        BigDecimal paid = service.cancelWithdrawn(ORDER, UUID.randomUUID(), fee.id(), AT.plusSeconds(60));
+
+        assertThat(paid).isEqualByComparingTo("0");
+        assertThat(fee.status()).isEqualTo(InstallmentStatus.CANCELLED);
+        verify(money, never()).insert(any(CustomerPayable.class));
+    }
+
+    @Test
+    @DisplayName("GT-44: a fee paid in part is cancelled all the same; what was paid is a FEE_CANCELLED payable")
+    void withdrawnPaidInPart() {
+        List<Installment> plan = plan();
+        Installment fee = feeItem(plan);
+        fee.pay(new BigDecimal("100000"), AT);
+        plan.add(fee);
+        when(book.lockOfOrder(ORDER)).thenReturn(plan);
+        when(book.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        UUID caseId = UUID.randomUUID();
+
+        BigDecimal paid = service.cancelWithdrawn(ORDER, caseId, fee.id(), AT.plusSeconds(60));
+
+        assertThat(paid).isEqualByComparingTo("100000");
+        assertThat(fee.status()).isEqualTo(InstallmentStatus.CANCELLED);
+        ArgumentCaptor<CustomerPayable> payable = ArgumentCaptor.forClass(CustomerPayable.class);
+        verify(money).insert(payable.capture());
+        assertThat(payable.getValue().sourceKind()).isEqualTo(CustomerPayable.SourceKind.FEE_CANCELLED);
+        assertThat(payable.getValue().amount()).isEqualByComparingTo("100000");
+        assertThat(payable.getValue().feeInstallmentId()).isEqualTo(fee.id());
+        assertThat(payable.getValue().sourceId()).isEqualTo(fee.id());
+        assertThat(payable.getValue().failureCaseId()).isEqualTo(caseId);
+        assertThat(payable.getValue().orderId()).isEqualTo(ORDER);
+    }
+
+    @Test
+    @DisplayName("GT-44: a fee cancelled already is left as it is")
+    void withdrawnTwice() {
+        List<Installment> plan = plan();
+        Installment fee = feeItem(plan);
+        fee.cancelFailedTripFee(AT);
+        plan.add(fee);
+        when(book.lockOfOrder(ORDER)).thenReturn(plan);
+
+        assertThat(service.cancelWithdrawn(ORDER, UUID.randomUUID(), fee.id(), AT.plusSeconds(60)))
+                .isEqualByComparingTo("0");
+        verify(book, never()).save(any());
+        verify(money, never()).insert(any(CustomerPayable.class));
     }
 }

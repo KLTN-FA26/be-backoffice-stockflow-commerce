@@ -206,7 +206,8 @@ class OrderCompletionHoldGuardsTest {
     }
 
     @Test
-    @DisplayName("Q-17: PARTIALLY_FULFILLED → PARTIALLY_REFUNDED waits for a held order's release")
+    @DisplayName("Q-17, P9 (TT-8): a held order waits; released, it no longer goes PARTIALLY_REFUNDED - it stays "
+            + "PARTIALLY_FULFILLED and closes from there")
     void holdKeepsThePartRefundBack() {
         Order order = shipped();
         order.recordShipmentDelivered(S1, day(1), STAFF);
@@ -232,14 +233,14 @@ class OrderCompletionHoldGuardsTest {
         assertThat(order.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
 
         when(candidates.completionHeld(id)).thenReturn(false);
-        assertThat(failures.followRefunds(id, STAFF)).isTrue();
-        assertThat(order.status()).isEqualTo(OrderStatus.PARTIALLY_REFUNDED);
+        assertThat(failures.followRefunds(id, STAFF)).as("P9: the refund branch takes no new order").isFalse();
+        assertThat(order.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
     }
 
     @Test
     @DisplayName("audit r3 LM-1: held while its deliveries stood, both corrected to failures and brought back - the "
             + "order is RETURNED with nothing delivered and its refund recorded, a fee kept: it waits RETURNED, quietly "
-            + "(never reaching the hold trigger), and goes PARTIALLY_REFUNDED once released")
+            + "(never reaching the hold trigger); released, it stays RETURNED (P9: no refund branch) and closes from there")
     void heldOrderBroughtBackWholeWaitsForTheRelease() {
         Order order = shipped();
         order.recordShipmentDelivered(S1, day(1), STAFF);
@@ -272,13 +273,13 @@ class OrderCompletionHoldGuardsTest {
         verify(repository, never()).save(any());
 
         when(candidates.completionHeld(id)).thenReturn(false);
-        assertThat(failures(day(6)).followRefunds(id, STAFF)).isTrue();
-        assertThat(order.status()).isEqualTo(OrderStatus.PARTIALLY_REFUNDED);
+        assertThat(failures(day(6)).followRefunds(id, STAFF)).isFalse();
+        assertThat(order.status()).as("P9 (TT-8)").isEqualTo(OrderStatus.RETURNED);
     }
 
     @Test
-    @DisplayName("audit r3 LM-1: a held whole carrier return refunded in full waits too - REFUNDED is an entry into the "
-            + "refund branch as PARTIALLY_REFUNDED is, by both paths")
+    @DisplayName("audit r3 LM-1, P9: a held whole carrier return refunded in full waits too; released, it stays "
+            + "RETURNED - REFUNDED is no longer written (TT-8)")
     void heldOrderRefundedInFullWaitsToo() {
         Order order = shipped();
         for (UUID shipment : List.of(S1, S2)) {
@@ -299,8 +300,8 @@ class OrderCompletionHoldGuardsTest {
         assertThat(order.status()).isEqualTo(OrderStatus.RETURNED);
 
         when(candidates.completionHeld(id)).thenReturn(false);
-        assertThat(failures(day(5)).followRefunds(id, STAFF)).isTrue();
-        assertThat(order.status()).isEqualTo(OrderStatus.REFUNDED);
+        assertThat(failures(day(5)).followRefunds(id, STAFF)).isFalse();
+        assertThat(order.status()).isEqualTo(OrderStatus.RETURNED);
     }
 
     private DeliveryFailureService failures(Instant now) {
@@ -334,8 +335,8 @@ class OrderCompletionHoldGuardsTest {
 
         assertThat(at(day(20)).close(id)).as("inside the closing delay from its deliveries' end").isFalse();
         when(payments.refundProgress(id)).thenReturn(new RefundProgress(new java.math.BigDecimal("1"),
-                new java.math.BigDecimal("1")));
-        assertThat(at(day(40)).close(id)).as("money was made refundable: the refund branch's").isFalse();
+                java.math.BigDecimal.ZERO));
+        assertThat(at(day(40)).close(id)).as("P9 (TT-14): money still to refund keeps it open").isFalse();
         when(payments.refundProgress(id)).thenReturn(RefundProgress.NONE);
         when(candidates.completionHeld(id)).thenReturn(true);
         assertThat(at(day(40)).close(id)).as("held (Q-17)").isFalse();

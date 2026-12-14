@@ -42,6 +42,14 @@ public class PickJpaEntity extends BaseEntity {
     private UUID redeliveryCaseId;
 
     /**
+     * P7c (17 §4.16 step 74): the "Giao thiếu N thùng" card whose make-up delivery this task picks - a second task of
+     * the card's batch; null otherwise. Never with {@link #redeliveryCaseId} ({@code ck_pick_one_redelivery});
+     * {@code tg_pick_make_up_card}: a card of this order and batch, its make-up released.
+     */
+    @Column(name = "make_up_card_id", updatable = false)
+    private UUID makeUpCardId;
+
+    /**
      * The task's human number {@code PK-yyyyMMdd-nnnn}, given once when it is opened ({@code PickNumbers}); the back
      * office showed a slice of the UUID before. {@code uk_pick_task_number}, {@code tg_pick_task_number} (never changes).
      */
@@ -319,6 +327,22 @@ public class PickJpaEntity extends BaseEntity {
     public PickJpaEntity forRedelivery(UUID caseId) {
         this.redeliveryCaseId = caseId;
         return this;
+    }
+
+    public UUID getMakeUpCardId() { return makeUpCardId; }
+
+    /** P7c: the task picks the make-up delivery of this shortfall card (set once, when the task is opened). */
+    public PickJpaEntity forMakeUp(UUID cardId) {
+        this.makeUpCardId = cardId;
+        return this;
+    }
+
+    /**
+     * What the order knows this second pick by ({@code OrderService.redelivery}, {@code redeliveryToPick}, the
+     * handover): the failure case it delivers again, or the shortfall card it makes up (P7c); null for a first pick.
+     */
+    public UUID getRedeliveryKey() {
+        return redeliveryCaseId != null ? redeliveryCaseId : makeUpCardId;
     }
 
     /** Set once, when the task is opened, before it is first saved. */

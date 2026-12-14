@@ -155,10 +155,11 @@ class FinanceFiguresAdapter implements FinanceFigures {
             customer = "AND customer_id = :customer";
             params.addValue("customer", customerIdOrNull);
         }
+        // P8 (TT-17): an offset receipt brought no money in; "tiền đã thu trong kỳ" counts bank money only.
         return jdbc.query("""
                 SELECT received_on, SUM(amount) AS amount, COUNT(*) AS n
                   FROM payment.payment_receipt
-                 WHERE status = 'RECORDED' AND currency = 'VND'
+                 WHERE status = 'RECORDED' AND currency = 'VND' AND kind = 'BANK'
                    AND received_on BETWEEN CAST(:from AS date) AND CAST(:to AS date) %s
                  GROUP BY received_on
                  ORDER BY received_on""".formatted(customer), params,

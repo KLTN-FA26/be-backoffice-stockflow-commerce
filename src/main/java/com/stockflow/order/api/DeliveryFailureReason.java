@@ -14,6 +14,8 @@ public enum DeliveryFailureReason {
     CUSTOMER_ABSENT,
     REFUSED,
     WRONG_ADDRESS,
+    /** 09 §4.3 step 5 (P5): the vehicle broke down or could not reach the address - the seller's, never the customer's. */
+    VEHICLE_ISSUE,
     LOST,
     DAMAGED,
     OTHER;

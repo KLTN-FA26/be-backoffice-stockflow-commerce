@@ -180,7 +180,10 @@ class FulfillmentServiceImpl implements FulfillmentService {
                 .numbered(numbers.next(BusinessCalendar.date(now)))
                 .forDeliveryBatch(redelivery.isPresent() ? redelivery.get().deliveryBatchId()
                         : batch.map(com.stockflow.order.api.ReleasedBatch::batchId).orElse(null))
-                .forRedelivery(redelivery.map(com.stockflow.order.api.RedeliveryToPick::caseId).orElse(null));
+                .forRedelivery(redelivery.filter(r -> !r.makeUp())
+                        .map(com.stockflow.order.api.RedeliveryToPick::caseId).orElse(null))
+                .forMakeUp(redelivery.filter(com.stockflow.order.api.RedeliveryToPick::makeUp)
+                        .map(com.stockflow.order.api.RedeliveryToPick::caseId).orElse(null));
         pick.assign(assignedUserId, now);
         picks.saveAndFlush(pick);      // the pick row first: its lines' trigger and foreign key look for it
         packs.save(new PackJpaEntity(Identifiers.newId(), pick.getId(), PackStatus.PENDING, null));
@@ -289,10 +292,25 @@ class FulfillmentServiceImpl implements FulfillmentService {
                 && order.lifecycle().holdReason() == com.stockflow.order.api.HoldReason.INVENTORY;
     }
 
-    /** The delivery failure cases {@code picks} were opened for: their redeliveries have a task already. */
-    private static Set<UUID> redeliveryCasesOf(List<PickJpaEntity> picks) {
-        return picks.stream().map(PickJpaEntity::getRedeliveryCaseId).filter(java.util.Objects::nonNull)
-                .collect(java.util.stream.Collectors.toSet());
+    /**
+     * The delivery failure cases (and make-up cards) {@code picks} were opened for: their redeliveries have a task
+     * already. GT-30: a case whose redelivery failed again is released again, and only a pick opened since that release
+     * picks it - one opened before picked the earlier trip.
+     */
+    private Set<UUID> redeliveryCasesOf(List<PickJpaEntity> picks) {
+        Set<UUID> picked = new java.util.HashSet<>();
+        picks.stream().filter(pick -> pick.getRedeliveryKey() != null)
+                .collect(java.util.stream.Collectors.groupingBy(PickJpaEntity::getRedeliveryKey))
+                .forEach((key, ofKey) -> {
+                    java.time.Instant releasedAt = ofKey.stream().anyMatch(pick -> pick.getRedeliveryCaseId() != null)
+                            ? orders.redelivery(key).map(com.stockflow.order.api.RedeliveryToPick::releasedAt)
+                            .orElse(null) : null;
+                    if (ofKey.stream().anyMatch(pick -> com.stockflow.order.api.RedeliveryToPick.pickedForRelease(
+                            pick.getCreatedAt(), releasedAt))) {
+                        picked.add(key);
+                    }
+                });
+        return picked;
     }
 
     @Override
@@ -536,8 +554,8 @@ class FulfillmentServiceImpl implements FulfillmentService {
         }
         // Redelivery spec §3.1.4: a redelivery's task says so, and which batch it rides with - read only for those
         // (one case lookup per redelivery task, never per ordinary row).
-        Integer travelsWithSeq = pick.getRedeliveryCaseId() == null ? null : orders
-                .redelivery(pick.getRedeliveryCaseId()).map(com.stockflow.order.api.RedeliveryToPick::travelsWithBatchSeq)
+        Integer travelsWithSeq = pick.getRedeliveryKey() == null ? null : orders
+                .redelivery(pick.getRedeliveryKey()).map(com.stockflow.order.api.RedeliveryToPick::travelsWithBatchSeq)
                 .orElse(null);
         return new FulfillmentTask(pick.getId(), pick.getOrderId(), pick.getOrderNumber(), pick.getWarehouseId(),
                 pick.getAssignedUserId(), assignedUserName, pick.getStatus().name(),
@@ -546,7 +564,7 @@ class FulfillmentServiceImpl implements FulfillmentService {
                 lines, null, null, pick.getDestination(), pick.getStagingLocationCode(), pick.getStagedAt(),
                 pick.getMovedToDispatchAt(), null, pick.getTaskNumber(),
                 warehouse == null ? null : warehouse.prefix(), warehouse == null ? null : warehouse.name(),
-                pick.getRedeliveryCaseId(), travelsWithSeq);
+                pick.getRedeliveryCaseId(), travelsWithSeq, pick.getMakeUpCardId());
     }
 
     private String nameOf(UUID userId) {

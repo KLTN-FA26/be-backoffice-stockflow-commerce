@@ -57,7 +57,7 @@ SELECT pg_temp.expect_fail('a delivered shipment never has its units closed',
     format('UPDATE ordering.order_shipment SET units_closed_at = now() WHERE id = %L', :'delivered_shipment'));
 
 -- The same shipment as if it had failed: only a LOST one is closed while DELIVERY_FAILED.
-UPDATE ordering.order_shipment SET status = 'DELIVERY_FAILED', failure_reason = 'REFUSED'
+UPDATE ordering.order_shipment SET status = 'DELIVERY_FAILED', failure_reason = 'REFUSED', delivered_on = NULL
  WHERE id = :'delivered_shipment';
 SELECT pg_temp.expect_fail('a shipment failed as REFUSED is not closed as lost',
     format('UPDATE ordering.order_shipment SET units_closed_at = now() WHERE id = %L', :'delivered_shipment'));
@@ -97,7 +97,7 @@ SELECT pg_temp.expect_fail('LIQUIDATED carries its moment',
 
 -- The same order as if every shipment had come back: nothing delivered.
 -- Received back for a reason Sales decide (V20270202000100): units owed again, path fixed with them.
-UPDATE ordering.order_shipment SET status = 'RETURNED', failure_reason = 'REFUSED',
+UPDATE ordering.order_shipment SET status = 'RETURNED', failure_reason = 'REFUSED', delivered_on = NULL,
        units_closed_at = coalesce(outcome_at, now()), path_fixed_at = coalesce(outcome_at, now())
  WHERE order_id = :'delivered_order' AND status = 'DELIVERED';
 SELECT pg_temp.expect_fail('a contract whose order delivered nothing is not completed',
@@ -149,13 +149,18 @@ SELECT pg_temp.expect_fail('COMPLETED is an origin only of a completed order',
            :'delivered_order2'));
 
 -- ---------------------------------------------------------------- edges (BE-40, X-8, BE-46)
+-- P9 (V20270402001000, GT-34): a delivery corrected to a failure while a claim was open sends the order back to SHIPPED,
+-- no longer to DELIVERY_FAILED.
 SELECT pg_temp.expect_true('the return path leads back to the delivery path',
     (SELECT count(*) FROM ordering.order_status_transition
       WHERE (from_status, to_status) IN (('RETURN_REQUESTED', 'COMPLETED'), ('RETURN_REQUESTED', 'REFUNDED'),
                                          ('RETURN_REQUESTED', 'PARTIALLY_REFUNDED'),
-                                         ('RETURN_REQUESTED', 'DELIVERY_FAILED'),
+                                         ('RETURN_REQUESTED', 'SHIPPED'),
                                          ('RETURN_REQUESTED', 'PARTIALLY_FULFILLED'), ('RETURNED', 'DELIVERED'),
-                                         ('RETURNED', 'COMPLETED'), ('RETURNED', 'DELIVERY_FAILED'),
+                                         ('RETURNED', 'COMPLETED'), ('RETURNED', 'SHIPPED'),
                                          ('RETURNED', 'PARTIALLY_FULFILLED'))) = 9);
+SELECT pg_temp.expect_true('and never into DELIVERY_FAILED (P9)',
+    NOT EXISTS (SELECT 1 FROM ordering.order_status_transition
+                 WHERE from_status IN ('RETURN_REQUESTED', 'RETURNED') AND to_status = 'DELIVERY_FAILED'));
 
 ROLLBACK;

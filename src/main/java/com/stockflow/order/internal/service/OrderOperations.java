@@ -171,6 +171,46 @@ public class OrderOperations {
         return order;
     }
 
+    /**
+     * P7a: {@link DeliveryFailureService#decide}. The "làm hộ" entry (17 BR-32) is written first, in this transaction,
+     * so the decision records whether it was made on the owner's behalf.
+     */
+    public DeliveryFailureService.CaseView decideFailureCase(UUID orderId, UUID caseId,
+                                                             DeliveryFailureService.Decide command, UUID by) {
+        boolean forOwner = onBehalf.record(orderId, by,
+                command.decision() == com.stockflow.order.internal.domain.DeliveryFailureDecision.Kind.TERMINATE
+                        ? OnBehalfAction.CANCEL_UNDELIVERED : OnBehalfAction.REDELIVER);
+        return deliveryFailures.decide(orderId, caseId, command, by, forOwner);
+    }
+
+    /**
+     * P7b, GT-43: {@link ShortfallCardService#execute} - Sales choose (on a card waiting for them) and carry out in one
+     * step - recorded as done on the owner's behalf when someone else does it.
+     */
+    public com.stockflow.order.api.AfterSalesCards.ShortfallCardView executeShortfall(UUID orderId, UUID cardId,
+            long version, com.stockflow.order.internal.domain.ShortfallCard.Choice choice, UUID targetBatchId,
+            UUID by) {
+        boolean forOwner = onBehalf.record(orderId, by, OnBehalfAction.REDELIVER);
+        return shortfallCards.execute(orderId, cardId, version, choice, targetBatchId, by, forOwner);
+    }
+
+    private ShortfallCardService shortfallCards;
+
+    /** By setter, so the constructor every module test builds stays as it was. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void shortfallCards(ShortfallCardService cards) {
+        this.shortfallCards = cards;
+    }
+
+    /** P7a: {@link DeliveryFailureService#withdrawDecision}. */
+    public DeliveryFailureService.CaseView withdrawFailureDecision(UUID orderId, UUID caseId, UUID decisionId,
+                                                                   String reason, long version, UUID by) {
+        DeliveryFailureService.CaseView view = deliveryFailures.withdrawDecision(orderId, caseId, decisionId, reason,
+                version, by);
+        onBehalf.record(orderId, by, OnBehalfAction.REDELIVER);
+        return view;
+    }
+
     /** WF-05 redelivery spec R2: {@link DeliveryFailureService#redeliver}. */
     public DeliveryFailureService.CaseView redeliver(UUID orderId, UUID caseId,
                                                      DeliveryFailureService.Redeliver command, UUID by) {

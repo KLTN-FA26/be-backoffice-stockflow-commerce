@@ -46,7 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * BR-55; delivery round P4, contract P4): a trip assigned to driver A, handed over, tapped "Rời kho", "Đã tới nơi" and
  * "Về kho" by A - never seen nor tapped by driver B, nor by a warehouse role - "Về kho" refused while its shipment is
  * HANDED_OVER, and once COMPLETED the vehicle and the driver take a new trip. The shipment's outcome is recorded by the
- * warehouse manager's web form here (a fixture: delivery round P5 moves it to the driver).
+ * driver on the app (delivery round P5): once, never by another driver, never with a reason of before.
  *
  * <p>Its own context, hence its own database.</p>
  */
@@ -276,9 +276,27 @@ class DriverTripIntegrationTest {
                 .andExpect(jsonPath("$.details.shipmentCodes[0]")
                         .value(arrived.path("pendingShipmentCodes").get(0).asText()));
 
-        // The outcome (fixture: the warehouse manager's web form until P5), then "Về kho".
-        as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"),
-                "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\"}")).andExpect(status().isOk());
+        // P5: the driver records the outcome on the app - once - then "Về kho".
+        assertThat(arrived.path("stops").get(0).path("canRecord").asBoolean()).isTrue();
+        String failed = "{\"result\":\"FAILED\",\"version\":%d,\"failureReason\":\"CUSTOMER_ABSENT\","
+                + "\"evidenceUploadIds\":[\"%s\"]}";
+        driver(b, body(post(TRIPS + "/" + loadId + "/shipments/" + shipment + "/delivery"),
+                failed.formatted(versionOf(a, loadId), UUID.randomUUID()))).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("LOAD_NOT_FOUND"));
+        driver(a, body(post(TRIPS + "/" + loadId + "/shipments/" + shipment + "/delivery"),
+                failed.formatted(versionOf(a, loadId), UUID.randomUUID()).replace("CUSTOMER_ABSENT", "LOST")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("DELIVERY_REASON_RETIRED"));
+        JsonNode recorded = data(driver(a, body(post(TRIPS + "/" + loadId + "/shipments/" + shipment + "/delivery"),
+                failed.formatted(versionOf(a, loadId), UUID.randomUUID()))).andExpect(status().isOk()));
+        assertThat(recorded.path("stops").get(0).path("status").asText()).isEqualTo("DELIVERY_FAILED");
+        assertThat(recorded.path("stops").get(0).path("result").asText()).isEqualTo("FAILED");
+        assertThat(recorded.path("stops").get(0).path("canRecord").asBoolean()).isFalse();
+        assertThat(recorded.path("canReturn").asBoolean()).as("every shipment has its record").isTrue();
+        driver(a, body(post(TRIPS + "/" + loadId + "/shipments/" + shipment + "/delivery"),
+                failed.formatted(recorded.path("version").asLong(), UUID.randomUUID())))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("SHIPMENT_ALREADY_SETTLED"));
+        assertThat(jdbc.queryForObject("SELECT result || '|' || entered_on_behalf FROM fulfillment.delivery_record "
+                + "WHERE shipment_id = ?", String.class, shipment)).isEqualTo("FAILED|false");
         JsonNode back = data(driver(a, body(post(TRIPS + "/" + loadId + "/returned"),
                 version(versionOf(a, loadId)))).andExpect(status().isOk()));
         assertThat(back.path("status").asText()).isEqualTo("COMPLETED");

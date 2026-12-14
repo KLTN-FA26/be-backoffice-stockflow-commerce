@@ -44,7 +44,18 @@ public enum CorrectionBasis {
      * buyer) when the provider or the tax office asks for one. Whether the law reads this case as an error after all is
      * G12's question for the accountant; if it does, {@link #requiresAgreement} is the one line to change.</p>
      */
-    DELIVERY_FAILED;
+    DELIVERY_FAILED,
+    /**
+     * The cartons received of the delivery the invoice was drawn up for were corrected by the warehouse manager after
+     * the invoice was issued (kltn-docs 09 §4.3 step 10; 21 §4.4, BR-19; TT-9; owner decision impl-giao-p6-q1 of
+     * 11/12/2026): the system draws up the difference - a decrease or an increase, never both in one adjustment - at
+     * the original's unit price and VAT rate, fee lines untouched. As {@link #DELIVERY_FAILED}, the invoice was not drawn
+     * up wrongly: the delivery's result is what was corrected, on the signed delivery note and the 1-5 files the
+     * warehouse manager attached; so <b>no agreement is required, one may be attached</b>, and the accountant confirms
+     * the reading with the rules (like G12). As a failed delivery's reduction it is issued, never voided by hand
+     * ({@link #systemOnly}). Its direction is the sign of its lines ({@code ck_einvoice_delivery_corrected}).
+     */
+    DELIVERY_CORRECTED;
 
     /** Whether the written agreement of both parties must be on the invoice before it is sent (khoản 1 điểm b). */
     public boolean requiresAgreement() {
@@ -52,26 +63,32 @@ public enum CorrectionBasis {
     }
 
     /**
-     * Whether an agreement - or, for a failed delivery, the written evidence of it - may be attached to the draft:
-     * required for an error ({@link #requiresAgreement}), optional for {@link #DELIVERY_FAILED}, refused otherwise.
+     * Whether an agreement - or, for a failed or corrected delivery, the written evidence of it - may be attached to the
+     * draft: required for an error ({@link #requiresAgreement}), optional for {@link #DELIVERY_FAILED} and
+     * {@link #DELIVERY_CORRECTED}, refused otherwise.
      */
     public boolean acceptsAgreement() {
-        return this == ERROR || this == DELIVERY_FAILED;
+        return this == ERROR || this == DELIVERY_FAILED || this == DELIVERY_CORRECTED;
     }
 
+
+
     /**
-     * Whether only the system draws it up: a {@link #DELIVERY_FAILED} reduction follows the correction of a delivery,
-     * reduces the whole invoice, and is never drawn up, nor voided, by hand.
+     * Whether only the system draws it up: a {@link #DELIVERY_FAILED} reduction and a {@link #DELIVERY_CORRECTED}
+     * difference follow the warehouse manager's correction of a delivery, and are never drawn up, nor voided, by hand -
+     * voided only under a {@code VoidReasonCode} (UNSENDABLE_REVERSAL by the accountant when no provider can send it;
+     * DELIVERY_CORRECTED_BACK by the system when the delivery was corrected again before it left; {@code
+     * tg_einvoice_reversal_kept}). P6: the back office treats the two alike.
      */
     public boolean systemOnly() {
-        return this == DELIVERY_FAILED;
+        return this == DELIVERY_FAILED || this == DELIVERY_CORRECTED;
     }
 
     /**
      * Whether every line reduces: a return, a discount and a failed delivery never add to an invoice (khoản 6 điểm c:
-     * below zero).
+     * below zero). An error and a corrected delivery may add.
      */
     public boolean decreaseOnly() {
-        return this != ERROR;
+        return this != ERROR && this != DELIVERY_CORRECTED;
     }
 }

@@ -419,12 +419,18 @@ SELECT pg_temp.expect_fail('F85 the same file kept twice with one load', $q$
 
 -- 3-6: a delivery corrected by hand, a proof of delivery (V20261108001800).
 -- Decision 2026-12-04 (V20270311000100): a correction comes with its evidence, written in the same transaction.
+-- P6 (V20270331000700): these rows are a demo shipment's, whatever it is now - written as history
+-- (fulfillment.replay_history), so the correction's own columns are what is checked; 99_outcome_correction attacks a
+-- correction against the shipment it corrects.
+SET LOCAL fulfillment.replay_history = 'on';
 SELECT pg_temp.expect_ok('F103 a delivery corrected to a failure, with its reason, why and its evidence', $q$
     WITH c AS (
         INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
-                                                             reason, corrected_by, corrected_at, undone_delivered_at)
+                                                             reason, corrected_by, corrected_at, undone_delivered_at,
+                                                             received_before, received_after)
         SELECT md5('qa:doc:f103')::uuid, id, 'DELIVERED', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT',
-               'the customer says nothing arrived', md5('demo:user:approver')::uuid, NOW(), NOW() - INTERVAL '1 day'
+               'the customer says nothing arrived', md5('demo:user:approver')::uuid, NOW(), NOW() - INTERVAL '1 day',
+               2, 0
           FROM fulfillment.shipment LIMIT 1
         RETURNING id)
     INSERT INTO fulfillment.delivery_outcome_correction_file (id, correction_id, storage_key, file_name, content_type,
@@ -435,20 +441,22 @@ SELECT pg_temp.expect_ok('F103 a delivery corrected to a failure, with its reaso
 -- Audit r3 EINV-1 (V20261224000200): a correction of a delivery keeps the delivery it undid, never a later one.
 SELECT pg_temp.expect_fail('F103a a delivery corrected to a failure without the delivery it undid', $q$
     INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
-                                                         reason, corrected_by, corrected_at)
+                                                         reason, corrected_by, corrected_at, received_before,
+                                                         received_after)
     SELECT gen_random_uuid(), id, 'DELIVERED', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT', 'x',
-           md5('demo:user:approver')::uuid, NOW()
+           md5('demo:user:approver')::uuid, NOW(), 2, 0
       FROM fulfillment.shipment LIMIT 1 $q$);
 SELECT pg_temp.expect_fail('F103b a correction back to delivered naming an undone delivery', $q$
     INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, reason,
-                                                         corrected_by, corrected_at, undone_delivered_at)
+                                                         corrected_by, corrected_at, undone_delivered_at, received_before,
+                                                         received_after)
     SELECT gen_random_uuid(), id, 'DELIVERY_FAILED', 'DELIVERED', 'x', md5('demo:user:approver')::uuid, NOW(),
-           NOW() - INTERVAL '1 day'
+           NOW() - INTERVAL '1 day', 0, 2
       FROM fulfillment.shipment LIMIT 1 $q$);
 SELECT pg_temp.expect_fail('F104 a correction to a failure without its reason', $q$
     INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, reason, corrected_by,
-                                                         corrected_at)
-    SELECT gen_random_uuid(), id, 'DELIVERED', 'DELIVERY_FAILED', 'x', md5('demo:user:approver')::uuid, NOW()
+                                                         corrected_at, received_before, received_after)
+    SELECT gen_random_uuid(), id, 'DELIVERED', 'DELIVERY_FAILED', 'x', md5('demo:user:approver')::uuid, NOW(), 2, 0
       FROM fulfillment.shipment LIMIT 1 $q$);
 SELECT pg_temp.expect_fail('F105 a correction rewritten (append-only)', $q$
     UPDATE fulfillment.delivery_outcome_correction SET reason = 'later' WHERE id = md5('qa:doc:f103')::uuid $q$);
@@ -461,15 +469,16 @@ SELECT pg_temp.expect_fail('F106 a proof of delivery outside the documents', $q$
 -- Decision 2026-12-04 (V20270311000100): every outcome set by hand has its evidence when the transaction commits.
 SELECT pg_temp.expect_fail_by('F107 a correction to a failure without its evidence', 'has no evidence', $q$
     INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, failure_reason,
-                                                         reason, corrected_by, corrected_at, undone_delivered_at)
+                                                         reason, corrected_by, corrected_at, undone_delivered_at,
+                                                         received_before, received_after)
     SELECT gen_random_uuid(), id, 'DELIVERED', 'DELIVERY_FAILED', 'CUSTOMER_ABSENT', 'x',
-           md5('demo:user:approver')::uuid, NOW(), NOW() - INTERVAL '1 day'
+           md5('demo:user:approver')::uuid, NOW(), NOW() - INTERVAL '1 day', 2, 0
       FROM fulfillment.shipment LIMIT 1 $q$);
 SELECT pg_temp.expect_fail_by('F108 a correction to delivered without a proof of delivery naming it',
                               'has no proof of delivery', $q$
     INSERT INTO fulfillment.delivery_outcome_correction (id, shipment_id, from_status, to_status, reason,
-                                                         corrected_by, corrected_at)
-    SELECT gen_random_uuid(), id, 'DELIVERY_FAILED', 'DELIVERED', 'x', md5('demo:user:approver')::uuid, NOW()
+                                                         corrected_by, corrected_at, received_before, received_after)
+    SELECT gen_random_uuid(), id, 'DELIVERY_FAILED', 'DELIVERED', 'x', md5('demo:user:approver')::uuid, NOW(), 0, 2
       FROM fulfillment.shipment LIMIT 1 $q$);
 SELECT pg_temp.expect_fail('F109 the evidence of a correction rewritten (append-only)', $q$
     UPDATE fulfillment.delivery_outcome_correction_file SET file_name = 'later.jpg'

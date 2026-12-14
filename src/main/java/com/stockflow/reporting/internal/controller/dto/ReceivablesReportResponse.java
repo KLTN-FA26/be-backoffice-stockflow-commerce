@@ -50,7 +50,9 @@ public record ReceivablesReportResponse(
             @Schema(description = "All unpaid signing installments, including those due today or later") BigDecimal signingUnpaid,
             @Schema(description = "receivable + signingUnpaid; committedNotReached remains separate") BigDecimal totalOwed,
             @Schema(description = "Absolute credit use: exposure, shown beside creditLimit") BigDecimal creditUsed,
-            @Schema(description = "overdue + signingOverdue, computed today; compare with a credit review snapshot using its submittedAt") BigDecimal overdueForCreditCheck) {
+            @Schema(description = "overdue + signingOverdue, computed today; compare with a credit review snapshot using its submittedAt") BigDecimal overdueForCreditCheck,
+            @Schema(description = "P8 (15 §4.7, TT-12): \"khoản trừ còn lại\" - what is left of the customer's OPEN "
+                    + "credits; never taken off receivable, exposure, available or totalOwed") BigDecimal creditRemaining) {
     }
 
     @Schema(name = "ReceivableTotals", description = "Column sums of one currency")
@@ -67,6 +69,7 @@ public record ReceivablesReportResponse(
             BigDecimal committedNotReached,
             BigDecimal exposure,
             @Schema(description = "Installments due on signing past their due day: apart from the other sums")
-            BigDecimal signingOverdue, BigDecimal signingUnpaid, BigDecimal totalOwed, BigDecimal overdueForCreditCheck) {
+            BigDecimal signingOverdue, BigDecimal signingUnpaid, BigDecimal totalOwed, BigDecimal overdueForCreditCheck,
+            @Schema(description = "P8: the customers' credits left") BigDecimal creditRemaining) {
     }
 }

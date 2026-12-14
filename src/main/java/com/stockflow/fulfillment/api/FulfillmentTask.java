@@ -32,7 +32,9 @@ import java.util.UUID;
  * @param redeliveryCaseId the delivery failure case whose returned goods the task picks again (WF-05 redelivery spec
  *                         §3.1.4): a second pick of a batch picked once already; null for an ordinary task
  * @param travelsWithBatchSeq a redelivery riding with the order's next batch: that batch's seq - the two tasks go on
- *                         one vehicle; null otherwise
+ *                         one vehicle; null otherwise. P7c: for a make-up, the batch it was released with
+ * @param makeUpCardId     P7c: the "Giao thiếu N thùng" card whose make-up delivery the task picks - a second pick of
+ *                         the card's batch (17 §4.16 step 74); null otherwise
  */
 public record FulfillmentTask(
         UUID taskId,
@@ -59,11 +61,26 @@ public record FulfillmentTask(
         String warehouseCode,
         String warehouseName,
         UUID redeliveryCaseId,
-        Integer travelsWithBatchSeq
+        Integer travelsWithBatchSeq,
+        UUID makeUpCardId
 ) {
     public FulfillmentTask {
         lines = lines == null ? null : List.copyOf(lines);
         destination = destination == null ? PickDestination.DISPATCH : destination;
+    }
+
+    /** A task that picks no make-up delivery. */
+    public FulfillmentTask(UUID taskId, UUID orderId, String orderNumber, UUID warehouseId, UUID assignedUserId,
+                           String assignedUserName, String pickStatus, String packStatus, Instant assignedAt,
+                           Instant startedAt, Instant pickedAt, Instant packedAt, List<Line> lines,
+                           PaymentDue paymentDue, UUID shipmentId, PickDestination destination,
+                           String stagingLocationCode, Instant stagedAt, Instant movedToDispatchAt,
+                           Boolean topUpAvailable, String taskNumber, String warehouseCode, String warehouseName,
+                           UUID redeliveryCaseId, Integer travelsWithBatchSeq) {
+        this(taskId, orderId, orderNumber, warehouseId, assignedUserId, assignedUserName, pickStatus, packStatus,
+                assignedAt, startedAt, pickedAt, packedAt, lines, paymentDue, shipmentId, destination,
+                stagingLocationCode, stagedAt, movedToDispatchAt, topUpAvailable, taskNumber, warehouseCode,
+                warehouseName, redeliveryCaseId, travelsWithBatchSeq, null);
     }
 
     /** A task picked to dispatch, as written before team plan 4C-5 gave tasks a destination. */
@@ -98,14 +115,14 @@ public record FulfillmentTask(
         return new FulfillmentTask(taskId, orderId, orderNumber, warehouseId, assignedUserId, assignedUserName,
                 pickStatus, packStatus, assignedAt, startedAt, pickedAt, packedAt, lines, due, shipmentId,
                 destination, stagingLocationCode, stagedAt, movedToDispatchAt, topUpAvailable, taskNumber,
-                warehouseCode, warehouseName, redeliveryCaseId, travelsWithBatchSeq);
+                warehouseCode, warehouseName, redeliveryCaseId, travelsWithBatchSeq, makeUpCardId);
     }
 
     public FulfillmentTask withShipment(UUID shipment) {
         return new FulfillmentTask(taskId, orderId, orderNumber, warehouseId, assignedUserId, assignedUserName,
                 pickStatus, packStatus, assignedAt, startedAt, pickedAt, packedAt, lines, paymentDue, shipment,
                 destination, stagingLocationCode, stagedAt, movedToDispatchAt, topUpAvailable, taskNumber,
-                warehouseCode, warehouseName, redeliveryCaseId, travelsWithBatchSeq);
+                warehouseCode, warehouseName, redeliveryCaseId, travelsWithBatchSeq, makeUpCardId);
     }
 
     /** The same task saying whether a top-up would add lines to it (07 §4.3 step 7). */
@@ -113,7 +130,7 @@ public record FulfillmentTask(
         return new FulfillmentTask(taskId, orderId, orderNumber, warehouseId, assignedUserId, assignedUserName,
                 pickStatus, packStatus, assignedAt, startedAt, pickedAt, packedAt, lines, paymentDue, shipmentId,
                 destination, stagingLocationCode, stagedAt, movedToDispatchAt, available, taskNumber, warehouseCode,
-                warehouseName, redeliveryCaseId, travelsWithBatchSeq);
+                warehouseName, redeliveryCaseId, travelsWithBatchSeq, makeUpCardId);
     }
 
     /** Money the order must receive before its goods may be handed to the carrier. */

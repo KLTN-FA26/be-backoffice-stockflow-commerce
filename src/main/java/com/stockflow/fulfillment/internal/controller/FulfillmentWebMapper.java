@@ -23,7 +23,7 @@ class FulfillmentWebMapper {
                         task.paymentDue().amountDueBeforeHandover(), task.paymentDue().currency()),
                 task.shipmentId(), task.destination().name(), task.stagingLocationCode(), task.stagedAt(),
                 task.movedToDispatchAt(), task.topUpAvailable(), task.taskNumber(), task.warehouseCode(),
-                task.warehouseName(), task.redeliveryCaseId(), task.travelsWithBatchSeq());
+                task.warehouseName(), task.redeliveryCaseId(), task.travelsWithBatchSeq(), task.makeUpCardId());
     }
 
     AssigneeResponse toResponse(FulfillmentAssignee assignee) {

@@ -29,6 +29,14 @@ final class PaymentResources {
      */
     static final String BANK_LEDGER = "payment-bank-ledger";
 
+    /**
+     * P8 (no permission of its own, owner decision impl-giao-p8): Sales record the customer's refund-or-credit choice and
+     * a change of mind under the order module's permission for deciding on a delivery's aftermath - as carrying out a
+     * shortfall card (P7b) - and the customer chooses refund or credit on the portal under {@link #SALES_ORDERS} UPDATE.
+     */
+    static final String SALES_ORDER_HOLDS = "sales-order-holds";
+    static final String SALES_ORDERS = "sales-orders";
+
     private PaymentResources() {
     }
 }
