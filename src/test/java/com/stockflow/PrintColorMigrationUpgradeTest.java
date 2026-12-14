@@ -29,14 +29,16 @@ class PrintColorMigrationUpgradeTest {
             flyway(postgres, BEFORE).migrate();
             try (Connection db = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(),
                     postgres.getPassword())) {
-                // Another full-colour template keeps its rule; read it before.
-                String other = RawSql.text(db, """
-                        SELECT ct.id::text FROM product.customization_templates ct
+                // Another full-colour template keeps its rule; read it before. The demo seed may hold no other
+                // template offering screen printing: then there is nothing to compare.
+                String others = """
+                        FROM product.customization_templates ct
                          WHERE ct.id <> %s AND ct.print_color = 'FULL_COLOR'
-                           AND product.effective_print_rule(ct.id, 'SCREEN', 'ONE_SIDE') IS NOT NULL
-                         ORDER BY ct.id LIMIT 1""".formatted(TEMPLATE));
-                String otherBefore = RawSql.text(db, "SELECT product.effective_print_rule('" + other
-                        + "', 'SCREEN', 'ONE_SIDE')::text");
+                           AND product.effective_print_rule(ct.id, 'SCREEN', 'ONE_SIDE') IS NOT NULL""".formatted(TEMPLATE);
+                String other = RawSql.number(db, "SELECT count(*) " + others) == 0 ? null
+                        : RawSql.text(db, "SELECT ct.id::text " + others + " ORDER BY ct.id LIMIT 1");
+                String otherBefore = other == null ? null : RawSql.text(db, "SELECT product.effective_print_rule('"
+                        + other + "', 'SCREEN', 'ONE_SIDE')::text");
                 RawSql.update(db, "UPDATE product.customization_templates SET print_color = 'BLACK_ONLY' WHERE id = "
                         + TEMPLATE);
                 long cells = RawSql.number(db, """
@@ -62,8 +64,10 @@ class PrintColorMigrationUpgradeTest {
                         + ", 'SCREEN', 'ONE_SIDE') #>> '{sources,maxColours}'")).isEqualTo("EXCEPTION");
                 assertThat(RawSql.text(db, "SELECT product.effective_print_rule(" + TEMPLATE
                         + ", 'SCREEN', 'ONE_SIDE') ->> 'whiteInk'")).isEqualTo("true");
-                assertThat(RawSql.text(db, "SELECT product.effective_print_rule('" + other
-                        + "', 'SCREEN', 'ONE_SIDE')::text")).isEqualTo(otherBefore);
+                if (other != null) {
+                    assertThat(RawSql.text(db, "SELECT product.effective_print_rule('" + other
+                            + "', 'SCREEN', 'ONE_SIDE')::text")).isEqualTo(otherBefore);
+                }
                 assertThat(RawSql.number(db, """
                         SELECT count(*) FROM information_schema.columns
                          WHERE table_schema = 'product' AND table_name = 'customization_templates'

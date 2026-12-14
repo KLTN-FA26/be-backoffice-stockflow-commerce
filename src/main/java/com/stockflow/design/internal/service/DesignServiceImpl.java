@@ -127,7 +127,7 @@ class DesignServiceImpl implements DesignService {
      * being handed out, and each is checked when it is.
      */
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = BusinessException.class)
     public FulfillmentArtifact fulfillmentDownload(UUID snapshotId, String expectedChecksum, DesignArtifactRole role) {
         var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         requireSha256(expectedChecksum);
@@ -169,7 +169,7 @@ class DesignServiceImpl implements DesignService {
      * the one frozen at approval. Saved under the name the customer uploaded it with.
      */
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = BusinessException.class)
     public FulfillmentAsset assetDownload(UUID snapshotId, String expectedChecksum, UUID assetId) {
         var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         requireSha256(expectedChecksum);
@@ -212,7 +212,7 @@ class DesignServiceImpl implements DesignService {
      * digest proves the original against the checksum frozen with the snapshot.
      */
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = BusinessException.class)
     public FulfillmentSourceFile sourceFileDownload(UUID snapshotId, String expectedChecksum, UUID sourceFileId) {
         var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         requireSha256(expectedChecksum);
@@ -349,6 +349,12 @@ class DesignServiceImpl implements DesignService {
         return digest;
     }
 
+    /**
+     * The refusal of a file the store no longer holds. The three hand-outs throwing it do not mark the caller's
+     * transaction rollback-only ({@code noRollbackFor}): they only read, and the production order's dossier catches
+     * it to name the file and go on with the rest - joined to its read-only transaction, a rollback mark would turn
+     * that answer into an {@code UnexpectedRollbackException} at commit.
+     */
     private static BusinessException missing() {
         return new BusinessException(ErrorCode.PRINT_FILE_MISSING,
                 "The object store no longer holds this file of the approved design");

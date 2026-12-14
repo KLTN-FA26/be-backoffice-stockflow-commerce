@@ -1000,7 +1000,7 @@ class DesignReviewIntegrationTest {
                 .andExpect(jsonPath("$.data.designs[0].salesOutcome").doesNotExist())
                 .andExpect(jsonPath("$.data.designs[0].roundState").value("WITHDRAWN"))
                 .andExpect(jsonPath("$.data.designs[0].design").doesNotExist());
-        assertThat(data(mvc.perform(get("/api/v1/design-sales-reviews").param("decided", "false")))
+        assertThat(data(mvc.perform(get("/api/v1/design-sales-reviews").param("status", "WAITING")))
                 .get("items").findValuesAsText("id")).doesNotContain(again);
         forward(again, version()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.outcomes[0].outcome").value("SKIPPED"));
