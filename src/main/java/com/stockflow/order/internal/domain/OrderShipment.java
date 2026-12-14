@@ -423,7 +423,10 @@ public final class OrderShipment {
      *         DAMAGED - the carrier's, which the receipt settles ({@code Order.closeReturnedShipment})
      */
     void releaseUnitsForDecision(Instant at) {
-        if (status != OrderShipmentStatus.RETURNED || !holdsUnits()
+        // P7c (17 §4.15 step 64, "Chấm dứt ... ghi được từ khi ca mở, kể cả khi hàng chưa về"): a shipment the driver
+        // recorded DELIVERY_FAILED is on its way back until its receipt makes it RETURNED; a termination before then
+        // takes its units in the same way.
+        if (status != OrderShipmentStatus.RETURNED && status != OrderShipmentStatus.DELIVERY_FAILED || !holdsUnits()
                 || failureReason != null && !failureReason.waitsForSalesDecision()) {
             throw new IllegalStateException(("Shipment %s is %s%s%s: only a shipment brought back for a reason Sales "
                     + "decide, its units still on it, has them owed again").formatted(id, status,

@@ -789,8 +789,11 @@ public class DeliveryFailureService {
             case TERMINATE -> {
                 failure.recordTermination(decision);
                 cases.save(failure);
-                CancellationFee agreed = command.cancellationFee() == null ? null
-                        : new CancellationFee(command.cancellationFee(), "DELIVERY_FAILED", null,
+                // P7c (fixing P7a; contract A: cancellationFee >= 0): a fee of 0 is no fee - the closure takes none - and
+                // the agreed amount's detail is the basis Sales wrote (Order.requireRemainderFee wants one).
+                CancellationFee agreed = command.cancellationFee() == null || command.cancellationFee().signum() == 0
+                        ? null
+                        : new CancellationFee(command.cancellationFee(), "DELIVERY_FAILED", decision.basisNote(),
                         command.cancellationFeeBearer() == null
                                 ? com.stockflow.order.api.CancellationFeeBearer.CUSTOMER
                                 : command.cancellationFeeBearer());
