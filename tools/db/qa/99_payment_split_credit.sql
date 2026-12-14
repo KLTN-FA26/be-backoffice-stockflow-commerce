@@ -6,7 +6,7 @@
 -- chosen once as a credit; refunded + credited never exceed what is payable; an offset receipt pays one installment or
 -- fee item (TT-22) of another order of the credit's customer, its credit's "used" what its live offsets paid; a
 -- cancelled fee's payable is what was paid on a redelivery fee cancelled with its decision (GT-44). Needs the demo seed
--- (SO-20261129-950003, delivered with exceptions; SO-20261129-950004 of the same customer). Rolled back at the end.
+-- (SO-<date>-950003, delivered with exceptions; SO-<date>-950004 of the same customer). Rolled back at the end.
 -- =============================================================================
 BEGIN;
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
@@ -319,6 +319,6 @@ SELECT pg_temp.expect_true('an e-invoice line names a decision only as a redeliv
     AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_einvoice_line_delivery_failure_decision'));
 SELECT pg_temp.expect_true('nothing of a demo order is left to refund (P9 closes it from RETURNED)',
     NOT EXISTS (SELECT 1 FROM ordering.customer_order o WHERE payment.order_refund_remaining(o.id) > 0
-                   AND o.order_number NOT LIKE 'SO-20261129-950003'));
+                   AND o.order_number NOT LIKE 'SO-%-950003'));
 
 ROLLBACK;
