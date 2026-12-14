@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -52,20 +53,21 @@ class SnapshotPrintsService implements DesignPrints {
                 .toList()));
     }
 
-    /** {@link #ofSnapshots} of snapshots already loaded, by id: one read per distinct method name. */
+    /** {@link #ofSnapshots} of snapshots already loaded, by id: one read per distinct method. */
     Map<UUID, DesignPrint> printsOf(Collection<DesignSnapshotJpaEntity> loaded) {
-        Map<String, String> names = new HashMap<>();
+        Map<String, Optional<PrintMethodSummary>> methods = new HashMap<>();
         Map<UUID, DesignPrint> prints = new HashMap<>();
         for (DesignSnapshotJpaEntity snapshot : loaded) {
             String code = snapshot.getPrintMethodCode();
             if (code == null) {
                 continue;
             }
-            String name = names.computeIfAbsent(code, c -> printMethods.methodByCode(c)
-                    .map(PrintMethodSummary::name).orElse(c));
-            prints.put(snapshot.getId(), new DesignPrint(code, name, snapshot.getPrintLayout(),
-                    snapshot.getColourCount(), snapshot.getPlateCount(), snapshot.getOverLimitReason(),
-                    inks(json, snapshot.getDocument())));
+            Optional<PrintMethodSummary> method = methods.computeIfAbsent(code, printMethods::methodByCode);
+            prints.put(snapshot.getId(), new DesignPrint(code, method.map(PrintMethodSummary::name).orElse(code),
+                    snapshot.getPrintLayout(), snapshot.getColourCount(), snapshot.getPlateCount(),
+                    snapshot.getOverLimitReason(), inks(json, snapshot.getDocument()),
+                    method.map(PrintMethodSummary::minOrderQuantity).orElse(null),
+                    method.map(PrintMethodSummary::leadTimeDays).orElse(null)));
         }
         return prints;
     }

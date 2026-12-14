@@ -9,6 +9,8 @@ import java.util.List;
  * A print method's specification and, optionally, its whole matrix: the create form and the one "Save" of the edit
  * screen. On a save, every field left out keeps the stored value, {@code customerNote} sent empty removes the note,
  * and {@code cells} left out keeps the matrix while {@code cells} sent (even empty) replaces it whole.
+ * {@code minOrderQuantity} and {@code leadTimeDays} sent as 0 remove the figure, as an empty note removes the note: a
+ * JSON null cannot be told from a field left out.
  */
 @Schema(description = "A print method's specification and matrix")
 public record PrintMethodRequest(
@@ -38,6 +40,12 @@ public record PrintMethodRequest(
         @Schema(description = "Shown to customers; empty removes it")
         String customerNote,
         Integer sortOrder,
+        @Schema(description = "Pieces, above 0; the fewest an order of the method should be. Shown and flagged, never "
+                + "priced. Left out keeps it; 0 removes it (not declared)", example = "1000")
+        Integer minOrderQuantity,
+        @Schema(description = "Working days printing takes, 1-365. Shown only. Left out keeps it; 0 removes it",
+                example = "5")
+        Integer leadTimeDays,
         @Schema(description = "Left out: the matrix is kept; sent: it is replaced whole")
         List<PrintCellRequest> cells,
         @Schema(description = "Why, kept in the history; at most 500 characters")

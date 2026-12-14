@@ -86,13 +86,14 @@ public class PrintMethodService {
     /**
      * A method's specification and matrix as the editor sends them. On an update every field left out (null) keeps
      * the stored value; {@code customerNote} sent empty removes the note; {@code cells} left out keeps the matrix,
-     * sent (even empty) replaces it whole - a cell not listed is switched off.
+     * sent (even empty) replaces it whole - a cell not listed is switched off. {@code minOrderQuantity} and
+     * {@code leadTimeDays} sent as 0 remove the figure (not declared), as an empty note removes the note.
      */
     public record Edit(String name, PrintInkMode inkMode, Integer maxColours, Boolean whiteInk, Boolean whiteCounts,
                        Boolean whiteUnderbase, PrintToneMode toneMode, BigDecimal minLineMm, BigDecimal minTextPt,
                        BigDecimal minReverseLineMm, BigDecimal minReverseTextPt, Boolean specialInks,
                        OverLimitPolicy overLimitPolicy, TaperedCupArtwork taperedCupArtwork, String customerNote,
-                       Integer sortOrder, List<Cell> cells) {
+                       Integer sortOrder, List<Cell> cells, Integer minOrderQuantity, Integer leadTimeDays) {
     }
 
     /**
@@ -137,7 +138,8 @@ public class PrintMethodService {
                 edit.minReverseTextPt(), bool(edit.specialInks()),
                 Objects.requireNonNullElse(edit.overLimitPolicy(), OverLimitPolicy.BLOCK),
                 Objects.requireNonNullElse(edit.taperedCupArtwork(), TaperedCupArtwork.FLAT_DEVELOPED),
-                note(edit.customerNote(), null), Objects.requireNonNullElse(edit.sortOrder(), 0));
+                note(edit.customerNote(), null), Objects.requireNonNullElse(edit.sortOrder(), 0),
+                figure(edit.minOrderQuantity(), null), figure(edit.leadTimeDays(), null));
         PrintMethod method = PrintMethod.create(Identifiers.newId(), code, spec);
         if (methods.existsByCode(method.code())) {
             throw new BusinessException(ErrorCode.PRINT_METHOD_CODE_TAKEN,
@@ -219,7 +221,9 @@ public class PrintMethodService {
                 Objects.requireNonNullElse(edit.overLimitPolicy(), old.overLimitPolicy()),
                 Objects.requireNonNullElse(edit.taperedCupArtwork(), old.taperedCupArtwork()),
                 note(edit.customerNote(), old.customerNote()),
-                Objects.requireNonNullElse(edit.sortOrder(), old.sortOrder()));
+                Objects.requireNonNullElse(edit.sortOrder(), old.sortOrder()),
+                figure(edit.minOrderQuantity(), old.minOrderQuantity()),
+                figure(edit.leadTimeDays(), old.leadTimeDays()));
         if (!spec.name().equalsIgnoreCase(old.name())) {
             requireNameFree(spec.name(), method.id());
         }
@@ -504,6 +508,17 @@ public class PrintMethodService {
 
     private static boolean bool(Boolean value) {
         return Boolean.TRUE.equals(value);
+    }
+
+    /**
+     * A minimum or a lead time: left out, {@code kept}; sent as 0, none (not declared). Any other value goes to
+     * {@link PrintMethodSpec}, which refuses one below 1.
+     */
+    private static Integer figure(Integer sent, Integer kept) {
+        if (sent == null) {
+            return kept;
+        }
+        return sent == 0 ? null : sent;
     }
 
     /** Left out: {@code kept}; sent empty: none. */

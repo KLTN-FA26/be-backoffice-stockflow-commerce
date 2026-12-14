@@ -16,12 +16,22 @@ import java.util.List;
  * @param overLimitReason why a design over the method's colour limit was approved anyway; null within the limit
  * @param inks            the inks of the approved layout ({@code print.inks}), in its order; empty for a layout drawn
  *                        before inks were declared, and for a snapshot with no layout
+ * @param minOrderQuantity the method's default minimum order quantity in pieces now, like {@code methodName} not
+ *                         frozen: a term of the method, not of the design. Null when the method declares none or is
+ *                         gone. Shown and flagged, never priced or enforced
+ * @param leadTimeDays     the method's default lead time in working days now; null when not declared
  */
 public record DesignPrint(String methodCode, String methodName, String layout, int colourCount, int plateCount,
-                          String overLimitReason, List<Ink> inks) {
+                          String overLimitReason, List<Ink> inks, Integer minOrderQuantity, Integer leadTimeDays) {
 
     public DesignPrint {
         inks = inks == null ? List.of() : List.copyOf(inks);
+    }
+
+    /** The print of a design whose method declares neither figure. */
+    public DesignPrint(String methodCode, String methodName, String layout, int colourCount, int plateCount,
+                       String overLimitReason, List<Ink> inks) {
+        this(methodCode, methodName, layout, colourCount, plateCount, overLimitReason, inks, null, null);
     }
 
     /**

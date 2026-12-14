@@ -48,7 +48,8 @@ import java.util.StringJoiner;
  * margins and bleed is {@code print-rule/1|SCREEN|ONE_SIDE|SPOT|3|true|true|true|SOLID|0.35|8.00|0.50|10.00|true|
  * BLOCK|FLAT_DEVELOPED|60.00|-|-|-|3.00|3.00|3.00|3.00}.</p>
  *
- * <p>Not in it: the names, the customer note, the sort order, the status (an INACTIVE method is refused on its own),
+ * <p>Not in it: the names, the customer note, the sort order, the minimum order quantity and the lead time (shown to
+ * people, never checked against a drawing), the status (an INACTIVE method is refused on its own),
  * the product type (moving a variant to another type that gives the same rule redraws nothing), the sources, and the
  * template and its print version (compared on their own). When the list of fields changes the prefix becomes
  * {@code print-rule/2}, and every file waiting for review is then outdated on purpose.</p>

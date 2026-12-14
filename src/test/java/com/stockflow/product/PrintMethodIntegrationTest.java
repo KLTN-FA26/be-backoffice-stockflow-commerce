@@ -2,6 +2,7 @@ package com.stockflow.product;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.product.api.PrintMethods;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredIntegrationTest;
 import jakarta.persistence.EntityManager;
@@ -42,6 +43,7 @@ class PrintMethodIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
+    @Autowired PrintMethods printMethods;
 
     private PrintRuleApi api;
     private String suffix;
@@ -224,6 +226,97 @@ class PrintMethodIntegrationTest {
         assertThat(after.get(0).path("action").asText()).isEqualTo("UPDATE");
         assertThat(after.get(1).path("action").asText()).isEqualTo("UPDATE");
         assertThat(after).extracting(r -> r.path("tier").asText()).contains("METHOD", "MATRIX_CELL");
+    }
+
+    @Test
+    @DisplayName("Minimum order quantity and lead time: saved like any field, 0 removes one, history kept, range refused")
+    void minimumAndLeadTime() throws Exception {
+        Map<String, Object> body = newMethod();
+        body.put("minOrderQuantity", 500);
+        body.put("leadTimeDays", 8);
+        JsonNode created = api.data("SALES_MANAGER", api.body(post("/api/v1/print-methods"), body), 201);
+        UUID id = UUID.fromString(created.path("id").asText());
+        assertThat(created.path("minOrderQuantity").asInt()).isEqualTo(500);
+        assertThat(created.path("leadTimeDays").asInt()).isEqualTo(8);
+        assertThat(history(id)).anySatisfy(row -> {
+            assertThat(row.path("tier").asText()).isEqualTo("METHOD");
+            assertThat(row.path("after").path("minOrderQuantity").asInt()).isEqualTo(500);
+        });
+
+        JsonNode raised = api.data("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id),
+                Map.of("version", created.path("version").asLong(), "minOrderQuantity", 700)), 200);
+        assertThat(raised.path("minOrderQuantity").asInt()).isEqualTo(700);
+        assertThat(raised.path("leadTimeDays").asInt()).as("left out: kept").isEqualTo(8);
+        assertThat(raised.path("version").asLong()).isGreaterThan(created.path("version").asLong());
+        JsonNode change = history(id).get(0);
+        assertThat(change.path("action").asText()).isEqualTo("UPDATE");
+        assertThat(change.path("before").path("minOrderQuantity").asInt()).isEqualTo(500);
+        assertThat(change.path("after").path("minOrderQuantity").asInt()).isEqualTo(700);
+
+        int rows = history(id).size();
+        JsonNode same = api.data("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id),
+                Map.of("version", raised.path("version").asLong(), "minOrderQuantity", 700, "leadTimeDays", 8)), 200);
+        assertThat(same.path("version").asLong()).as("the same figures: nothing written")
+                .isEqualTo(raised.path("version").asLong());
+        assertThat(history(id)).hasSize(rows);
+
+        JsonNode cleared = api.data("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id),
+                Map.of("version", raised.path("version").asLong(), "leadTimeDays", 0)), 200);
+        assertThat(cleared.has("leadTimeDays")).as("0 removes it (nulls are left out)").isFalse();
+        assertThat(cleared.path("minOrderQuantity").asInt()).isEqualTo(700);
+        assertThat(jdbc.queryForObject("SELECT lead_time_days IS NULL FROM product.print_methods WHERE id = ?",
+                Boolean.class, id)).isTrue();
+
+        long version = cleared.path("version").asLong();
+        JsonNode negative = api.call("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id),
+                Map.of("version", version, "minOrderQuantity", -5)), 400);
+        assertThat(PrintRuleApi.code(negative)).isEqualTo("PRINT_RULE_INVALID");
+        assertThat(negative.path("fieldErrors").get(0).path("field").asText()).isEqualTo("minOrderQuantity");
+        JsonNode tooLong = api.call("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + id),
+                Map.of("version", version, "leadTimeDays", 366)), 400);
+        assertThat(tooLong.path("fieldErrors").get(0).path("field").asText()).isEqualTo("leadTimeDays");
+    }
+
+    @Test
+    @DisplayName("The minimum and lead time are no print rule: options keep their fingerprints, the impact is none")
+    void figuresDoNotStaleRenderedFiles() throws Exception {
+        UUID screen = PrintRuleApi.method("SCREEN");
+        JsonNode before = api.data("SALES_MANAGER", get("/api/v1/print-methods/" + screen), 200);
+        assertThat(before.path("minOrderQuantity").asInt()).as("seeded starting value").isEqualTo(1000);
+        assertThat(before.path("leadTimeDays").asInt()).isEqualTo(5);
+        Map<String, String> fingerprints = screenFingerprints();
+        assertThat(fingerprints).isNotEmpty();
+
+        Map<String, Object> edit = Map.of("version", before.path("version").asLong(), "minOrderQuantity", 2500,
+                "leadTimeDays", 12);
+        JsonNode impact = api.data("SALES_MANAGER", api.body(post("/api/v1/print-methods/" + screen + "/impact"),
+                edit), 200);
+        assertThat(impact.path("templates")).as("no option lost, changed or gained").isEmpty();
+        assertThat(impact.path("pendingReviews").asLong(0)).as("no waiting design made stale").isZero();
+
+        JsonNode saved = api.data("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + screen), edit), 200);
+        try {
+            assertThat(screenFingerprints()).as("the same rule: a rendered file stays current")
+                    .isEqualTo(fingerprints);
+            assertThat(printMethods.optionsOf(PrintRuleApi.DEMO_TEMPLATE)).filteredOn(o -> o.methodCode()
+                    .equals("SCREEN")).allSatisfy(o -> {
+                        assertThat(o.minOrderQuantity()).isEqualTo(2500);
+                        assertThat(o.leadTimeDays()).isEqualTo(12);
+                    });
+            assertThat(printMethods.methodByCode("SCREEN")).hasValueSatisfying(m ->
+                    assertThat(m.minOrderQuantity()).isEqualTo(2500));
+        } finally {
+            api.data("SALES_MANAGER", api.body(put("/api/v1/print-methods/" + screen), Map.of("version",
+                    saved.path("version").asLong(), "minOrderQuantity", 1000, "leadTimeDays", 5)), 200);
+        }
+    }
+
+    /** The demo cup's screen-printing options, fingerprint by layout. */
+    private Map<String, String> screenFingerprints() {
+        Map<String, String> found = new LinkedHashMap<>();
+        printMethods.optionsOf(PrintRuleApi.DEMO_TEMPLATE).stream().filter(o -> o.methodCode().equals("SCREEN"))
+                .forEach(o -> found.put(o.printLayout(), o.fingerprint()));
+        return found;
     }
 
     @Test

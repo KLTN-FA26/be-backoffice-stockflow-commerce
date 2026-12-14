@@ -41,7 +41,8 @@ public final class PrintRulesPersistenceMapper {
         PrintMethodSpec spec = new PrintMethodSpec(row.getName(), row.getInkMode(), row.getMaxColours(),
                 row.isWhiteInk(), row.isWhiteCounts(), row.isWhiteUnderbase(), row.getToneMode(), row.getMinLineMm(),
                 row.getMinTextPt(), row.getMinReverseLineMm(), row.getMinReverseTextPt(), row.isSpecialInks(),
-                row.getOverLimitPolicy(), row.getTaperedCupArtwork(), row.getCustomerNote(), row.getSortOrder());
+                row.getOverLimitPolicy(), row.getTaperedCupArtwork(), row.getCustomerNote(), row.getSortOrder(),
+                row.getMinOrderQuantity(), row.getLeadTimeDays());
         return new PrintMethod(row.getId(), row.getCode(), spec, row.getStatus(), row.getVersion(),
                 row.getCells().stream().map(PrintRulesPersistenceMapper::toDomain).toList());
     }
@@ -91,6 +92,7 @@ public final class PrintRulesPersistenceMapper {
                 s.toneMode(), s.minLineMm(), s.minTextPt(), s.minReverseLineMm(), s.minReverseTextPt(),
                 s.specialInks(), s.overLimitPolicy(), s.taperedCupArtwork(), s.customerNote(), method.status(),
                 s.sortOrder());
+        row.applyTerms(s.minOrderQuantity(), s.leadTimeDays());
     }
 
     private static void apply(PrintCellValues v, PrintMethodRuleJpaEntity row) {

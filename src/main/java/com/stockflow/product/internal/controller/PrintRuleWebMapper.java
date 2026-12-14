@@ -54,7 +54,7 @@ class PrintRuleWebMapper {
                 r.minReverseLineMm(), r.minReverseTextPt(), r.specialInks(),
                 parse(OverLimitPolicy.class, r.overLimitPolicy(), "overLimitPolicy"),
                 parse(TaperedCupArtwork.class, r.taperedCupArtwork(), "taperedCupArtwork"), r.customerNote(),
-                r.sortOrder(), cells);
+                r.sortOrder(), cells, r.minOrderQuantity(), r.leadTimeDays());
     }
 
     private static PrintMethodService.Cell toCell(PrintCellRequest c, String at) {
@@ -115,7 +115,7 @@ class PrintRuleWebMapper {
                 s.inkMode().name(), s.maxColours(), s.whiteInk(), s.whiteCounts(), s.whiteUnderbase(),
                 s.toneMode().name(), s.minLineMm(), s.minTextPt(), s.minReverseLineMm(), s.minReverseTextPt(),
                 s.specialInks(), s.overLimitPolicy().name(), s.taperedCupArtwork().name(), s.customerNote(),
-                s.sortOrder(), cells,
+                s.sortOrder(), s.minOrderQuantity(), s.leadTimeDays(), cells,
                 new PrintMethodResponse.Usage(u.variants(), u.designs(), u.pendingReviews(), u.producers()));
     }
 

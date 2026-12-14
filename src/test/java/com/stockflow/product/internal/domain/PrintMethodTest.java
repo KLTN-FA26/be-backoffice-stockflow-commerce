@@ -51,6 +51,35 @@ class PrintMethodTest {
     }
 
     @Test
+    void aMinimumOrderQuantityIsAtLeastOnePieceAndALeadTimeOneToAYear() {
+        refusedAt(() -> figures(0, null), "minOrderQuantity");
+        refusedAt(() -> figures(-1, null), "minOrderQuantity");
+        refusedAt(() -> figures(null, 0), "leadTimeDays");
+        refusedAt(() -> figures(null, 366), "leadTimeDays");
+        PrintMethodSpec declared = figures(1, 365);
+        assertThat(declared.minOrderQuantity()).isEqualTo(1);
+        assertThat(declared.leadTimeDays()).isEqualTo(365);
+        PrintMethodSpec undeclared = figures(null, null);
+        assertThat(undeclared.minOrderQuantity()).as("not declared").isNull();
+        assertThat(undeclared.leadTimeDays()).isNull();
+        assertThat(screen().minOrderQuantity()).as("the short constructor declares neither").isNull();
+    }
+
+    @Test
+    void theFiguresAreInTheHistoryRowButNotInTheFingerprint() {
+        PrintMethod method = PrintMethod.create(UUID.randomUUID(), "SCREEN", figures(1000, 5));
+        assertThat(PrintRuleRows.of(method)).containsEntry("minOrderQuantity", 1000).containsEntry("leadTimeDays", 5);
+        PrintMethod other = PrintMethod.create(UUID.randomUUID(), "SCREEN", figures(5000, 9));
+        assertThat(PrintRuleRows.of(method)).isNotEqualTo(PrintRuleRows.of(other));
+    }
+
+    private static PrintMethodSpec figures(Integer minOrderQuantity, Integer leadTimeDays) {
+        return new PrintMethodSpec("X", PrintInkMode.SPOT, 2, false, false, false, PrintToneMode.SOLID, mm("0.2"),
+                mm("6"), mm("0.2"), mm("8"), false, OverLimitPolicy.BLOCK, TaperedCupArtwork.FLAT_DEVELOPED, null, 0,
+                minOrderQuantity, leadTimeDays);
+    }
+
+    @Test
     void thresholdsAreAboveZeroWithTwoDecimalsAtMost() {
         refusedAt(() -> new PrintMethodSpec("X", PrintInkMode.SPOT, 2, false, false, false, PrintToneMode.SOLID,
                 mm("0"), mm("6"), mm("0.2"), mm("8"), false, OverLimitPolicy.BLOCK, TaperedCupArtwork.FLAT_DEVELOPED,

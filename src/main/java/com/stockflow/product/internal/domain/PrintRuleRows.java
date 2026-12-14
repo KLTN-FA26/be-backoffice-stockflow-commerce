@@ -34,6 +34,8 @@ public final class PrintRuleRows {
         row.put("taperedCupArtwork", s.taperedCupArtwork().name());
         row.put("customerNote", s.customerNote());
         row.put("sortOrder", s.sortOrder());
+        row.put("minOrderQuantity", s.minOrderQuantity());
+        row.put("leadTimeDays", s.leadTimeDays());
         row.put("status", method.status().name());
         return row;
     }

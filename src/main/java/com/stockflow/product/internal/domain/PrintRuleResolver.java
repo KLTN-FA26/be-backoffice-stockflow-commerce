@@ -254,7 +254,7 @@ public final class PrintRuleResolver {
                 merged.seamMode() == null ? null : merged.seamMode().name(), merged.seamGapMm(),
                 orZero(merged.safeTopMm()), orZero(merged.safeBottomMm()), orZero(merged.safeSideMm()),
                 orZero(merged.bleedMm()), type == null ? null : type.id(), type == null ? null : type.code(),
-                type == null ? null : type.name(), sources, null);
+                type == null ? null : type.name(), sources, null, spec.minOrderQuantity(), spec.leadTimeDays());
         return withFingerprint(unsigned);
     }
 
@@ -266,7 +266,7 @@ public final class PrintRuleResolver {
                 o.specialInks(), o.overLimitPolicy(), o.taperedCupArtwork(), o.frameWidthMm(), o.frameHeightMm(),
                 o.seamMode(), o.seamGapMm(), o.safeTopMm(), o.safeBottomMm(), o.safeSideMm(), o.bleedMm(),
                 o.printProductTypeId(), o.productTypeCode(), o.productTypeName(), o.sources(),
-                PrintRuleFingerprint.of(o));
+                PrintRuleFingerprint.of(o), o.minOrderQuantity(), o.leadTimeDays());
     }
 
     private static void source(Map<String, String> sources, String field, Object fromException, Object fromCell) {

@@ -70,6 +70,17 @@ class PrintRuleFingerprintTest {
     }
 
     @Test
+    @DisplayName("The method's minimum order quantity and lead time are not in it: changing them outdates no file")
+    void minimumAndLeadTimeAreNotARule() {
+        PrintOption base = screenOneSide();
+        PrintOption declared = with(with(base, "minOrderQuantity", 1000), "leadTimeDays", 5);
+        PrintOption changed = with(with(base, "minOrderQuantity", 9000), "leadTimeDays", 30);
+        assertThat(PrintRuleFingerprint.of(declared)).isEqualTo(PrintRuleFingerprint.of(base))
+                .isEqualTo(PrintRuleFingerprint.of(changed));
+        assertThat(PrintRuleFingerprint.canonical(changed)).isEqualTo(PrintRuleFingerprint.canonical(base));
+    }
+
+    @Test
     @DisplayName("60 and 60.00 are the same frame")
     void scaleDoesNotMatter() {
         PrintOption sixty = option(null, "SCREEN", "ONE_SIDE", 3, new BigDecimal("60"), null, null, null,

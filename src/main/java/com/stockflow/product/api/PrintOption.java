@@ -43,6 +43,9 @@ import java.util.UUID;
  *                           on. A cell value no tier states is absent (a margin is then 0, a frame none)
  * @param fingerprint        the rule's SHA-256 (64 lower-case hex digits) over the canonical string of
  *                           {@code print-rule/1}: equal exactly when every field that decides printability is equal
+ * @param minOrderQuantity   the method's minimum order quantity in pieces, or null when it declares none. Shown, never
+ *                           priced or enforced, and not in {@code fingerprint}: changing it outdates no design
+ * @param leadTimeDays       the method's lead time in working days, or null; shown only, not in {@code fingerprint}
  */
 public record PrintOption(UUID templateId, UUID printMethodId, String methodCode, String methodName,
                           String customerNote, String printLayout, String inkMode, int maxColours, boolean whiteInk,
@@ -52,10 +55,29 @@ public record PrintOption(UUID templateId, UUID printMethodId, String methodCode
                           BigDecimal frameWidthMm, BigDecimal frameHeightMm, String seamMode, BigDecimal seamGapMm,
                           BigDecimal safeTopMm, BigDecimal safeBottomMm, BigDecimal safeSideMm, BigDecimal bleedMm,
                           UUID printProductTypeId, String productTypeCode, String productTypeName,
-                          Map<String, String> sources, String fingerprint) {
+                          Map<String, String> sources, String fingerprint, Integer minOrderQuantity,
+                          Integer leadTimeDays) {
 
     public PrintOption {
         sources = sources == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sources));
+    }
+
+    /** An option of a method that declares neither a minimum order quantity nor a lead time. */
+    @SuppressWarnings("java:S107") // one argument per field of the rule
+    public PrintOption(UUID templateId, UUID printMethodId, String methodCode, String methodName,
+                       String customerNote, String printLayout, String inkMode, int maxColours, boolean whiteInk,
+                       boolean whiteCounts, boolean whiteUnderbase, String toneMode, BigDecimal minLineMm,
+                       BigDecimal minTextPt, BigDecimal minReverseLineMm, BigDecimal minReverseTextPt,
+                       boolean specialInks, String overLimitPolicy, String taperedCupArtwork,
+                       BigDecimal frameWidthMm, BigDecimal frameHeightMm, String seamMode, BigDecimal seamGapMm,
+                       BigDecimal safeTopMm, BigDecimal safeBottomMm, BigDecimal safeSideMm, BigDecimal bleedMm,
+                       UUID printProductTypeId, String productTypeCode, String productTypeName,
+                       Map<String, String> sources, String fingerprint) {
+        this(templateId, printMethodId, methodCode, methodName, customerNote, printLayout, inkMode, maxColours,
+                whiteInk, whiteCounts, whiteUnderbase, toneMode, minLineMm, minTextPt, minReverseLineMm,
+                minReverseTextPt, specialInks, overLimitPolicy, taperedCupArtwork, frameWidthMm, frameHeightMm,
+                seamMode, seamGapMm, safeTopMm, safeBottomMm, safeSideMm, bleedMm, printProductTypeId,
+                productTypeCode, productTypeName, sources, fingerprint, null, null);
     }
 
     /** Whether this is the option of {@code methodCode} in {@code printLayout}. */

@@ -14,12 +14,20 @@ import java.math.BigDecimal;
  * @param minLineMm         thinnest positive line; the four thresholds are above 0
  * @param minReverseLineMm  thinnest reversed (knocked-out) line
  * @param customerNote      a short note shown to the customer, or null for none
+ * @param minOrderQuantity  the fewest pieces an order of the method should be, above 0; null = not declared. Shown and
+ *                          flagged on a line below it, never priced and never refused (owner rule: quotes do not price
+ *                          by print method); not a print rule, so not in the fingerprint
+ * @param leadTimeDays      working days printing by the method takes, 1-365; null = not declared. Shown only
  */
 public record PrintMethodSpec(String name, PrintInkMode inkMode, int maxColours, boolean whiteInk,
                               boolean whiteCounts, boolean whiteUnderbase, PrintToneMode toneMode,
                               BigDecimal minLineMm, BigDecimal minTextPt, BigDecimal minReverseLineMm,
                               BigDecimal minReverseTextPt, boolean specialInks, OverLimitPolicy overLimitPolicy,
-                              TaperedCupArtwork taperedCupArtwork, String customerNote, int sortOrder) {
+                              TaperedCupArtwork taperedCupArtwork, String customerNote, int sortOrder,
+                              Integer minOrderQuantity, Integer leadTimeDays) {
+
+    /** {@code ck_print_methods_lead_time_days}: a working-day figure beyond a year is a typing mistake. */
+    public static final int MAX_LEAD_TIME_DAYS = 365;
 
     /** {@code numeric(6,2)}: the largest threshold the column holds. */
     private static final BigDecimal MAX_THRESHOLD = new BigDecimal("9999.99");
@@ -58,6 +66,25 @@ public record PrintMethodSpec(String name, PrintInkMode inkMode, int maxColours,
             throw PrintRules.invalid("taperedCupArtwork", "NotNull", "Choose the artwork shape for a tapered cup");
         }
         customerNote = PrintRules.optionalText(customerNote, "customerNote", 200);
+        // ck_print_methods_min_order_quantity, ck_print_methods_lead_time_days.
+        if (minOrderQuantity != null && minOrderQuantity < 1) {
+            throw PrintRules.invalid("minOrderQuantity", "Range", "The minimum order quantity is at least 1 piece");
+        }
+        if (leadTimeDays != null && (leadTimeDays < 1 || leadTimeDays > MAX_LEAD_TIME_DAYS)) {
+            throw PrintRules.invalid("leadTimeDays", "Range", "The lead time is 1 to 365 working days");
+        }
+    }
+
+    /** A method that declares neither a minimum order quantity nor a lead time. */
+    @SuppressWarnings("java:S107") // one argument per column of the method's specification
+    public PrintMethodSpec(String name, PrintInkMode inkMode, int maxColours, boolean whiteInk, boolean whiteCounts,
+                           boolean whiteUnderbase, PrintToneMode toneMode, BigDecimal minLineMm, BigDecimal minTextPt,
+                           BigDecimal minReverseLineMm, BigDecimal minReverseTextPt, boolean specialInks,
+                           OverLimitPolicy overLimitPolicy, TaperedCupArtwork taperedCupArtwork, String customerNote,
+                           int sortOrder) {
+        this(name, inkMode, maxColours, whiteInk, whiteCounts, whiteUnderbase, toneMode, minLineMm, minTextPt,
+                minReverseLineMm, minReverseTextPt, specialInks, overLimitPolicy, taperedCupArtwork, customerNote,
+                sortOrder, null, null);
     }
 
     private static BigDecimal requireThreshold(BigDecimal value, String field) {

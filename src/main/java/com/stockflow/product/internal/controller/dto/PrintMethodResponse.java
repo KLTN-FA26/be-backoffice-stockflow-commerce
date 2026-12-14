@@ -1,5 +1,7 @@
 package com.stockflow.product.internal.controller.dto;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
@@ -29,6 +31,8 @@ public record PrintMethodResponse(
         String taperedCupArtwork,
         String customerNote,
         int sortOrder,
+        @Schema(description = "Pieces; null = not declared. Descriptive, never priced") Integer minOrderQuantity,
+        @Schema(description = "Working days; null = not declared. Descriptive") Integer leadTimeDays,
         List<Cell> cells,
         Usage usage
 ) {

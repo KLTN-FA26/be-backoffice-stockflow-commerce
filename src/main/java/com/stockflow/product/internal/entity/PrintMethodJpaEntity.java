@@ -88,6 +88,12 @@ public class PrintMethodJpaEntity extends BaseEntity {
     @Column(name = "sort_order", nullable = false)
     private int sortOrder;
 
+    @Column(name = "min_order_quantity")
+    private Integer minOrderQuantity;
+
+    @Column(name = "lead_time_days")
+    private Integer leadTimeDays;
+
     @OneToMany(mappedBy = "printMethod", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private List<PrintMethodRuleJpaEntity> cells = new ArrayList<>();
 
@@ -124,6 +130,12 @@ public class PrintMethodJpaEntity extends BaseEntity {
         this.sortOrder = sortOrder;
     }
 
+    /** The method's minimum order quantity and lead time: shown beside it, not part of its print rule. */
+    public void applyTerms(Integer minOrderQuantity, Integer leadTimeDays) {
+        this.minOrderQuantity = minOrderQuantity;
+        this.leadTimeDays = leadTimeDays;
+    }
+
     /** Appends a cell and points it back here; it is inserted with the method on the next flush. */
     public void addCell(PrintMethodRuleJpaEntity cell) {
         cell.attachTo(this);
@@ -148,5 +160,7 @@ public class PrintMethodJpaEntity extends BaseEntity {
     public String getCustomerNote() { return customerNote; }
     public PrintConfigStatus getStatus() { return status; }
     public int getSortOrder() { return sortOrder; }
+    public Integer getMinOrderQuantity() { return minOrderQuantity; }
+    public Integer getLeadTimeDays() { return leadTimeDays; }
     public List<PrintMethodRuleJpaEntity> getCells() { return cells; }
 }
