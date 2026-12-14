@@ -318,7 +318,7 @@ class OrderLifecycleIntegrationTest {
     @Test
     @DisplayName("split, RTM-RETURNED-PARTIAL: one shipment delivered, the other failed and returned - its unit not "
             + "closed on the carrier's word (Q-7), the order PARTIALLY_FULFILLED with no hold (never DELIVERED as a whole), and "
-            + "nothing is left for staff to close")
+            + "the rest is not closed by hand while the failure's case is open (P7a, 17 §4.8 step 33)")
     void oneDeliveredOneReturned() {
         OrderSummary order = picking(3);
         orders.markPacked(order.orderId(), staff);
@@ -340,8 +340,11 @@ class OrderLifecycleIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT units_closed_at IS NULL FROM ordering.order_shipment WHERE id = ?",
                 Boolean.class, s2)).as("the shipment still holds its unit").isTrue();
         assertThat(orders.remainderClosures(order.orderId())).as("nothing settled before the receipt").isEmpty();
+        // P7a (17 §4.8 step 33, §4.15 step 67; GT-2): the failure opened its case at once, whatever the reason - Sales
+        // decide or terminate it; the ordinary closure of the rest is refused while it is open.
         assertThat(code(catchThrowable(() -> orders.closeRemainder(order.orderId(), CancellationReasonCode.OTHER,
-                "khách không lấy lại", staff)))).as("nothing left to close").isEqualTo(ErrorCode.ORDER_INVALID_TRANSITION);
+                "khách không lấy lại", staff)))).as("the open case decides the rest")
+                .isEqualTo(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION);
         assertThat(statusOf(order.orderId())).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
     }
 
@@ -618,7 +621,8 @@ class OrderLifecycleIntegrationTest {
     @Test
     @DisplayName("a closure of one order leaves it SHIPPED; its last shipment then fails and comes back: its unit "
             + "waits for its return receipt (Q-7) - nothing closed on the report - and the order is PARTIALLY_FULFILLED "
-            + "(DELIVERY_FAILED -> PARTIALLY_FULFILLED, checked by tg_order_status_transition) with nothing left to close")
+            + "(DELIVERY_FAILED -> PARTIALLY_FULFILLED, checked by tg_order_status_transition); the rest is not closed by "
+            + "hand while the failure's case is open (P7a)")
     void secondClosureIsNotLost() {
         OrderSummary order = picking(4);
         UUID a = UUID.randomUUID();
@@ -635,8 +639,10 @@ class OrderLifecycleIntegrationTest {
         assertThat(orders.remainderClosures(order.orderId())).as("only the first closure so far").hasSize(1);
         assertThat(jdbc.queryForObject("SELECT cancelled_quantity FROM ordering.order_line WHERE order_id = ?",
                 Integer.class, order.orderId())).as("two pieces closed by the first closure").isEqualTo(2);
+        // P7a (GT-2): a LOST failure opens its case too, and the open case refuses the ordinary closure.
         assertThat(code(catchThrowable(() -> orders.closeRemainder(order.orderId(), CancellationReasonCode.OTHER,
-                "hàng thất lạc", staff)))).as("nothing left to close").isEqualTo(ErrorCode.ORDER_INVALID_TRANSITION);
+                "hàng thất lạc", staff)))).as("the open case decides the rest")
+                .isEqualTo(ErrorCode.ORDER_DELIVERY_FAILURE_USE_DECISION);
         assertThat(orders.remainderClosures(order.orderId())).as("a refused closure leaves no row").hasSize(1);
     }
 

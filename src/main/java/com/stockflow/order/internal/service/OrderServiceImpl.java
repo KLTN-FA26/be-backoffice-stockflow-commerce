@@ -1112,10 +1112,22 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     @Override
     public OrderSummary recordShipmentDelivered(UUID orderId, UUID shipmentId, Instant at, UUID by) {
         Order order = lockOrder(orderId);
+        boolean failedBefore = order.shipments().stream().anyMatch(s -> s.id().equals(shipmentId)
+                && s.status() == OrderShipmentStatus.DELIVERY_FAILED);
+        if (failedBefore && failureCases != null) {
+            // P7a: a failure taken back to a delivery (ShipmentService.correctOutcome) is a correction like P6's - a
+            // redelivery decided on it stands, and is withdrawn first.
+            failureCases.requireCorrectable(shipmentId);
+        }
         if (!order.recordShipmentDelivered(shipmentId, at, by)) {
             return toSummary(order);
         }
         log.info("Order {}: shipment {} delivered, order {}", order.orderNumber(), shipmentId, order.status());
+        if (failedBefore && failureCases != null) {
+            // P7a: the case the failure opened closes OUTCOME_CORRECTED before the hold is weighed, as in corrected():
+            // left OPEN, it kept the order held and later batches back for a shipment the customer received.
+            failureCases.correctedAway(order, shipmentId, by, at);
+        }
         followDeliveryFailureHold(order, by, at);
         OrderSummary summary = saved(order);
         caseDelivered(order, shipmentId, by, at);
