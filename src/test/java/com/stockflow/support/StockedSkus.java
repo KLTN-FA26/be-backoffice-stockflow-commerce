@@ -56,8 +56,9 @@ public final class StockedSkus {
                 ReferenceRows.designProject(jdbc, customerId));
         jdbc.update("""
                 insert into design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
-                    artifact_manifest)
-                values (?, ?, ?, 'https://example.com/print.pdf', now(), now(), '[]'::jsonb)""",
+                    artifact_manifest%s)
+                values (?, ?, ?, 'https://example.com/print.pdf', now(), now(), '[]'::jsonb%s)"""
+                .formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
                 snapshot, draft, "c".repeat(64));
         jdbc.update("""
                 insert into product.customer_skus (id, product_id, variant_id, customer_id, design_snapshot_id, sku, name)
