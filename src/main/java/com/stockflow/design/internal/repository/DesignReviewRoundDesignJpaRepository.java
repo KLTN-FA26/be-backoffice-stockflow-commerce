@@ -23,4 +23,9 @@ public interface DesignReviewRoundDesignJpaRepository
     List<DesignReviewRoundDesignJpaEntity> findByRoundId(UUID roundId);
 
     List<DesignReviewRoundDesignJpaEntity> findByRoundIdIn(Collection<UUID> roundIds);
+
+    /** The rows that approved any of {@code draftIds}, with their round: what an approved snapshot was approved in. */
+    @Query("select m, r from DesignReviewRoundDesignJpaEntity m, DesignReviewRoundJpaEntity r "
+            + "where r.id = m.roundId and m.draftId in :draftIds and m.outcome = 'APPROVED'")
+    List<Object[]> approvedIn(@Param("draftIds") Collection<UUID> draftIds);
 }

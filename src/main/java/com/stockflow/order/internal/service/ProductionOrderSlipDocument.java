@@ -20,6 +20,7 @@ import com.stockflow.common.document.DocumentParts;
 import com.stockflow.common.document.Letterhead;
 import com.stockflow.common.document.SellerLetterhead;
 import com.stockflow.design.api.DesignPrint;
+import com.stockflow.design.api.ImageRightsCommitment;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -64,10 +65,20 @@ class ProductionOrderSlipDocument {
 
     /**
      * One line of the slip. {@code cartonSize} is null when the SKU has no carton size recorded; {@code print} is what
-     * the line's design was approved to be printed with (task 3.3), null when it could not be read.
+     * the line's design was approved to be printed with (task 3.3), null when it could not be read;
+     * {@code imageRights} is who confirmed holding the rights to its images and when (owner item 4, 2026-12-14), null
+     * when the design was approved before the commitment was recorded - the slip then says so, naming nobody.
      */
     record SlipLine(String sku, String name, int cartons, int unitsPerCarton, int totalUnits, String cartonSize,
-                    String packingRequirements, UUID designSnapshotId, String printFileChecksum, DesignPrint print) {
+                    String packingRequirements, UUID designSnapshotId, String printFileChecksum, DesignPrint print,
+                    ImageRightsCommitment imageRights) {
+
+        /** A line whose design's image rights are not shown. */
+        SlipLine(String sku, String name, int cartons, int unitsPerCarton, int totalUnits, String cartonSize,
+                 String packingRequirements, UUID designSnapshotId, String printFileChecksum, DesignPrint print) {
+            this(sku, name, cartons, unitsPerCarton, totalUnits, cartonSize, packingRequirements, designSnapshotId,
+                    printFileChecksum, print, null);
+        }
 
         /** A line whose design's print is not shown. */
         SlipLine(String sku, String name, int cartons, int unitsPerCarton, int totalUnits, String cartonSize,
@@ -146,6 +157,9 @@ class ProductionOrderSlipDocument {
                 details.add(t.getString("production-order.pdf.packing").formatted(line.packingRequirements()));
             }
             details.addAll(print(t, line.print()));
+            if (line.print() != null) {
+                details.add(imageRights(t, line.imageRights()));
+            }
             details.add(t.getString("production-order.pdf.printFile").formatted(line.designSnapshotId(),
                     line.printFileChecksum()));
             rows.add(List.of(Cell.of(String.valueOf(++number)), Cell.of(line.sku()),
@@ -182,6 +196,19 @@ class ProductionOrderSlipDocument {
             details.add(t.getString("production-order.pdf.overLimit").formatted(print.overLimitReason()));
         }
         return details;
+    }
+
+    /**
+     * Who confirmed holding the rights to the design's images, under which wording and when; a design approved before
+     * submissions recorded the commitment says it was not recorded, naming nobody.
+     */
+    static String imageRights(ResourceBundle t, ImageRightsCommitment rights) {
+        if (rights == null) {
+            return t.getString("production-order.pdf.imageRights.none");
+        }
+        return t.getString("production-order.pdf.imageRights").formatted(present(rights.confirmedByName())
+                ? rights.confirmedByName() : String.valueOf(rights.confirmedBy()),
+                DocumentFormats.moment(rights.confirmedAt()), rights.terms());
     }
 
     /** A print layout in the bundle's words; its code when the bundle has none for it. */

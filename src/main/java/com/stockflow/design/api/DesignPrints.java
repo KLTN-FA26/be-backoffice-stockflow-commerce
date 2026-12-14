@@ -16,4 +16,12 @@ public interface DesignPrints {
      * for the snapshots, one per distinct print method name). An unknown id is absent; empty in, empty out.
      */
     Map<UUID, DesignPrint> ofSnapshots(Collection<UUID> designSnapshotIds);
+
+    /**
+     * The image-rights commitment each of {@code designSnapshotIds} was approved under: that of the review round whose
+     * row approved it - the round submitted by the customer who agreed to the terms. Absent for an unknown id and for a
+     * snapshot approved in no round (one approved before the commitment was recorded): never a guessed person. In a
+     * fixed number of reads whatever the count.
+     */
+    Map<UUID, ImageRightsCommitment> imageRightsOf(Collection<UUID> designSnapshotIds);
 }

@@ -26,6 +26,7 @@ import com.stockflow.design.api.DesignService;
 import com.stockflow.design.api.FulfillmentArtifact;
 import com.stockflow.design.api.FulfillmentAsset;
 import com.stockflow.design.api.FulfillmentSourceFile;
+import com.stockflow.design.api.ImageRightsCommitment;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.identity.api.StaffUser;
 import com.stockflow.inventory.api.PackagingRequest;
@@ -157,11 +158,13 @@ public class ProductionOrderDispatch {
 
     /**
      * Everything a producer is handed for one line of a production order (task 3.4): the slip (once sent), the files
-     * of the approved bundle, the customer's original images and the source files - each only when it exists.
+     * of the approved bundle, the customer's original images and the source files - each only when it exists - and
+     * who confirmed holding the rights to its images ({@code imageRights}, null for a design approved before
+     * submissions recorded the commitment).
      */
     public record Dossier(UUID productionOrderId, String productionOrderCode, UUID lineId, String sku,
                           UUID designSnapshotId, String printFileChecksum, DesignPrint print,
-                          List<DossierFile> files) {
+                          List<DossierFile> files, ImageRightsCommitment imageRights) {
     }
 
     private final ProductionOrderRepository productionOrders;
@@ -302,10 +305,13 @@ public class ProductionOrderDispatch {
         List<ProductionOrderSlipDocument.SlipLine> lines = new ArrayList<>();
         Map<String, String> names = names(production);
         Map<UUID, DesignPrint> printOf = printsOf(production);
+        Map<UUID, ImageRightsCommitment> rightsOf = prints.imageRightsOf(production.lines().stream()
+                .map(ProductionOrder.Line::designSnapshotId).filter(java.util.Objects::nonNull).distinct().toList());
         for (ProductionOrder.Line line : production.lines()) {
             lines.add(new ProductionOrderSlipDocument.SlipLine(line.sku(), names.get(line.sku()), line.cartons(),
                     line.unitsPerCarton(), line.totalUnits(), size(sizes.get(line.sku())), line.packingRequirements(),
-                    line.designSnapshotId(), line.printFileChecksum(), printOf.get(line.designSnapshotId())));
+                    line.designSnapshotId(), line.printFileChecksum(), printOf.get(line.designSnapshotId()),
+                    rightsOf.get(line.designSnapshotId())));
         }
         var coordinator = identity.user(production.drawnUpBy());
         return new Slip(new ProductionOrderSlipDocument.Facts(production.code(), at, seller.name(), producer.code(),
@@ -474,7 +480,8 @@ public class ProductionOrderDispatch {
         log.info("Production order {}: the dossier of line {} ({} files) handed out", production.code(), line.sku(),
                 files.size());
         return new Dossier(production.id(), production.code(), line.id(), line.sku(), snapshot, checksum,
-                prints.ofSnapshots(List.of(snapshot)).get(snapshot), files);
+                prints.ofSnapshots(List.of(snapshot)).get(snapshot), files,
+                prints.imageRightsOf(List.of(snapshot)).get(snapshot));
     }
 
     /**

@@ -110,7 +110,16 @@ class ProductionOrderDispatchController {
     record DossierResponse(UUID productionOrderId, String productionOrderCode, UUID lineId, String sku,
                            UUID designSnapshotId, String printFileChecksum,
                            @Schema(description = "Null when the design's print could not be read")
-                           DossierPrintResponse print, List<DossierFileResponse> files) {
+                           DossierPrintResponse print, List<DossierFileResponse> files,
+                           @Schema(description = "Who confirmed holding the rights to the design's images and when, "
+                                   + "from the review round that approved it; null for a design approved before "
+                                   + "submissions recorded the commitment")
+                           ImageRightsResponse imageRights) {
+    }
+
+    record ImageRightsResponse(@Schema(example = "IMAGE-RIGHTS/1") String terms, UUID confirmedBy,
+                               @Schema(description = "Null when the account is gone") String confirmedByName,
+                               Instant confirmedAt) {
     }
 
     private final ProductionOrderDispatch dispatch;
@@ -176,7 +185,10 @@ class ProductionOrderDispatchController {
                         .map(ink -> new InkResponse(ink.hex(), ink.name(), ink.ref(), ink.white(), ink.spot(),
                                 ink.special())).toList()),
                 dossier.files().stream().map(file -> new DossierFileResponse(file.kind().name(), file.name(),
-                        file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())).toList()));
+                        file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())).toList(),
+                dossier.imageRights() == null ? null : new ImageRightsResponse(dossier.imageRights().terms(),
+                        dossier.imageRights().confirmedBy(), dossier.imageRights().confirmedByName(),
+                        dossier.imageRights().confirmedAt())));
     }
 
     private static MessageResponse message(DeliveryAttemptSummary attempt) {

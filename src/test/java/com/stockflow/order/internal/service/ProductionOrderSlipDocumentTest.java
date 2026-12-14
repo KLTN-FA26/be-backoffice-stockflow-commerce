@@ -168,4 +168,23 @@ class ProductionOrderSlipDocumentTest {
         assertThat(text.split("Mực:", -1).length - 1).as("only the line whose layout declares inks").isEqualTo(1);
         assertThat(text.split("In: ", -1).length - 1).as("a line read with no print states none").isEqualTo(3);
     }
+
+    @Test
+    @DisplayName("owner item 4: a line names who confirmed the image rights, when and under which terms; a design "
+            + "approved before the commitment was recorded says so and names nobody")
+    void theImageRightsOfEachLine() throws Exception {
+        var print = new com.stockflow.design.api.DesignPrint("SCREEN", "In lụa", "ONE_SIDE", 2, 2, null, List.of());
+        var rights = new com.stockflow.design.api.ImageRightsCommitment("IMAGE-RIGHTS/1", UUID.randomUUID(),
+                "Nguyễn Thị Khách", Instant.parse("2026-12-10T02:30:00Z"));
+        List<ProductionOrderSlipDocument.SlipLine> lines = List.of(
+                new ProductionOrderSlipDocument.SlipLine("CUP-A", "Ly A", 12, 50, 600, null, null, DESIGN, CHECKSUM,
+                        print, rights),
+                new ProductionOrderSlipDocument.SlipLine("CUP-B", "Ly B", 12, 50, 600, null, null, DESIGN, CHECKSUM,
+                        print, null));
+
+        String text = text(document.render(facts(lines))).replaceAll("\\s+", " ");
+
+        assertThat(text).containsSubsequence("CUP-A", "Quyền sử dụng hình ảnh do Nguyễn Thị Khách cam kết lúc",
+                "(điều khoản IMAGE-RIGHTS/1)", "CUP-B", "Quyền sử dụng hình ảnh: chưa ghi nhận");
+    }
 }
