@@ -375,6 +375,30 @@ class DesignIntegrityHashTest {
                 .isSameAs(failure);
     }
 
+    /** Owner item 6: a file handed out that the store no longer holds is the design's problem, 409, not a 503. */
+    @Test
+    void aFileHandedOutThatTheStoreNoLongerHoldsIsPrintFileMissing() {
+        var snapshot = bundle();
+        gone(PREVIEW_KEY);
+
+        assertThatThrownBy(() -> service.fulfillmentDownload(snapshot.getId(), snapshot.getChecksum(),
+                DesignArtifactRole.CUSTOMER_PREVIEW))
+                .extracting(ex -> ((BusinessException) ex).errorCode())
+                .isEqualTo(com.stockflow.common.error.ErrorCode.PRINT_FILE_MISSING);
+        verifyNoInteractions(files);
+    }
+
+    @Test
+    void aFileHandedOutFromAStoreThatCannotBeReachedIsStillAStorageError() {
+        var snapshot = bundle();
+        when(storage.stat(PREVIEW_KEY)).thenThrow(new StorageException("Object store could not serve " + PREVIEW_KEY));
+        when(storage.exists(PREVIEW_KEY)).thenThrow(new StorageException("Object store could not be reached"));
+
+        assertThatThrownBy(() -> service.fulfillmentDownload(snapshot.getId(), snapshot.getChecksum(),
+                DesignArtifactRole.CUSTOMER_PREVIEW))
+                .isInstanceOf(StorageException.class);
+    }
+
     @Test
     void aBundleFullyStoredNeverAsksWhetherAFileExists() {
         var snapshot = bundle();

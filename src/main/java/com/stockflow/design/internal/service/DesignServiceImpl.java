@@ -134,7 +134,11 @@ class DesignServiceImpl implements DesignService {
         var manifest = snapshot.getArtifactManifest();
         if (manifest.isEmpty()) {
             // A legacy snapshot is one file, so checking the bundle is checking the file.
-            if (!inspect(snapshot, expectedChecksum, false).matching()) {
+            DesignVerification verified = inspect(snapshot, expectedChecksum, false);
+            if (verified.anyMissing()) {
+                throw missing();
+            }
+            if (!verified.matching()) {
                 throw new BusinessException(ErrorCode.CONFLICT, "Design integrity verification failed");
             }
         }
@@ -173,7 +177,7 @@ class DesignServiceImpl implements DesignService {
                 .findFirst().orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND,
                         "The confirmed design places no image " + assetId));
         if (!expectedChecksum.equals(snapshot.getChecksum()) || !recordedManifestAddsUp(snapshot)
-                || !asset.checksum().equals(storedDigest(asset.storageKey(), false))) {
+                || !asset.checksum().equals(digestOrMissing(asset.storageKey()))) {
             throw new BusinessException(ErrorCode.CONFLICT, "Design integrity verification failed");
         }
         var link = files.downloadLink(asset.storageKey(), asset.originalName());
@@ -217,7 +221,7 @@ class DesignServiceImpl implements DesignService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND,
                         "The confirmed design froze no source file " + sourceFileId));
         if (!expectedChecksum.equals(snapshot.getChecksum()) || !recordedManifestAddsUp(snapshot)
-                || !file.checksum().equals(storedDigest(file.storageKey(), false))) {
+                || !file.checksum().equals(digestOrMissing(file.storageKey()))) {
             throw new BusinessException(ErrorCode.CONFLICT, "Design integrity verification failed");
         }
         var link = files.downloadLink(file.storageKey(), file.originalName());
@@ -256,7 +260,7 @@ class DesignServiceImpl implements DesignService {
 
     /** One manifest entry: the recorded manifest still adds up to the approved checksum, and the stored file to it. */
     private void requireIntact(DesignSnapshotJpaEntity snapshot, DesignSnapshotArtifact item) {
-        if (!recordedManifestAddsUp(snapshot) || !item.checksum().equals(storedDigest(item.storageKey(), false))) {
+        if (!recordedManifestAddsUp(snapshot) || !item.checksum().equals(digestOrMissing(item.storageKey()))) {
             throw new BusinessException(ErrorCode.CONFLICT, "Design integrity verification failed");
         }
     }
@@ -329,6 +333,25 @@ class DesignServiceImpl implements DesignService {
             }
             throw unread;
         }
+    }
+
+    /**
+     * {@link #digestIfStored}, refusing a key the store holds no object under as {@code PRINT_FILE_MISSING} (409): the
+     * approved file is gone, which a retry does not cure - the design's problem (BR-10), as the production order's
+     * draw-up tells it - while a store that cannot be reached is still {@code STORAGE_ERROR} (503). A caller handing out
+     * several files (the production order's dossier) leaves this one out and names it, rather than failing them all.
+     */
+    private String digestOrMissing(String key) {
+        String digest = digestIfStored(key, false);
+        if (digest == null) {
+            throw missing();
+        }
+        return digest;
+    }
+
+    private static BusinessException missing() {
+        return new BusinessException(ErrorCode.PRINT_FILE_MISSING,
+                "The object store no longer holds this file of the approved design");
     }
 
     /**

@@ -211,6 +211,38 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
                 .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRINT_FILE_MISMATCH));
     }
 
+    @Test
+    @DisplayName("Owner item 6: a file the store no longer holds is left out of the dossier and named in missing, "
+            + "never a 503; the producer's link to it answers 409 PRINT_FILE_MISSING")
+    void aFileGoneFromTheStoreIsNamedNotAServerFault() throws Exception {
+        sku = issueFullSku();
+        ProductionOrder sent = sent(producer);
+        Email email = awaitMail(sent.code());
+        UUID snapshot = sku.snapshotId();
+
+        storage.delete(slipKey(sent.id()));
+        storage.delete(keys.get("TECHNICAL_SPEC"));
+        storage.delete(keys.get("IMAGE"));
+        storage.delete(keys.get("SOURCE"));
+
+        ProductionOrderDispatch.Dossier dossier = dispatch.dossier(sent.id(), sent.lines().get(0).id());
+        assertThat(dossier.files()).extracting(ProductionOrderDispatch.DossierFile::kind).containsExactly(
+                DossierFileKind.PRINT_READY, DossierFileKind.PRODUCTION_INSTRUCTION, DossierFileKind.CUSTOMER_PREVIEW);
+        assertThat(dossier.missing()).extracting(ProductionOrderDispatch.MissingFile::kind).containsExactly(
+                DossierFileKind.SLIP, DossierFileKind.TECHNICAL_SPEC, DossierFileKind.ORIGINAL_IMAGE,
+                DossierFileKind.SOURCE_FILE);
+        assertThat(dossier.missing()).allSatisfy(gone -> assertThat(gone.reason()).isEqualTo("NOT_IN_STORAGE"));
+        assertThat(dossier.missing().get(0).name()).endsWith(".pdf");
+        assertThat(dossier.missing().get(1).name()).isNull();
+        assertThat(dossier.missing().get(2).name()).isEqualTo("logo.png");
+        assertThat(dossier.missing().get(3).name()).isEqualTo("logo.ai");
+
+        Link spec = link(email.text(), "/documents/TECHNICAL_SPEC");
+        assertThatThrownBy(() -> dispatch.openDocument(sent.id(), snapshot, DesignArtifactRole.TECHNICAL_SPEC,
+                spec.expires(), spec.signature()))
+                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRINT_FILE_MISSING));
+    }
+
     // ---- fixtures ---------------------------------------------------------------------------------------------------
 
     private UUID sourceFileId;
