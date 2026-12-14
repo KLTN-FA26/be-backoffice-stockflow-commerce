@@ -282,11 +282,12 @@ public interface CustomerOrders {
      */
     record DeliveryFailure(UUID shipmentId, String state, Instant decisionDueAt, String redeliveryMode,
                            Integer travelsWithBatchSeq, java.math.BigDecimal redeliveryFeeNet,
-                           java.math.BigDecimal redeliveryFeeTax, UUID redeliveryShipmentId) {
+                           java.math.BigDecimal redeliveryFeeTax, UUID redeliveryShipmentId, String shipmentCode,
+                           Integer deliveryBatchSeq, String decision, java.time.LocalDate replyDueOn) {
 
         /** Before a redelivery is decided. */
         DeliveryFailure(UUID shipmentId, String state, Instant decisionDueAt) {
-            this(shipmentId, state, decisionDueAt, null, null, null, null, null);
+            this(shipmentId, state, decisionDueAt, null, null, null, null, null, null, null, null, null);
         }
     }
 

@@ -1,6 +1,7 @@
 package com.stockflow.payment.internal.entity;
 
 import com.stockflow.common.persistence.BaseEntity;
+import com.stockflow.payment.internal.domain.Installment;
 import com.stockflow.payment.internal.domain.InstallmentMilestone;
 import com.stockflow.payment.internal.domain.InstallmentStatus;
 import jakarta.persistence.Column;
@@ -54,7 +55,8 @@ public class InstallmentJpaEntity extends BaseEntity {
     @Column(name = "delivery_batch_seq", updatable = false)
     private Short deliveryBatchSeq;
 
-    @Column(name = "amount", nullable = false, updatable = false, precision = 19, scale = 4)
+    /** The plan row's amount; lowered on an original by its split, and moved within the pair (P8, 15 BR-38). */
+    @Column(name = "amount", nullable = false, precision = 19, scale = 4)
     private BigDecimal amount;
 
     @Column(name = "paid_amount", nullable = false, precision = 19, scale = 4)
@@ -94,6 +96,20 @@ public class InstallmentJpaEntity extends BaseEntity {
     @Column(name = "overdue_announced_for", insertable = false, updatable = false)
     private LocalDate overdueAnnouncedFor;
 
+    /** P8 (15 BR-38): ORIGINAL once split, REMAINDER for the "phần còn lại" row; null otherwise. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "split_role", length = 16)
+    private Installment.SplitRole splitRole;
+
+    /** P8: the original a remainder was split from. */
+    @Column(name = "parent_installment_id", updatable = false)
+    private UUID parentInstallmentId;
+
+    /** P8 (BR-34, TT-6): due from Sales' decision to keep the goods for the customer. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "due_basis", length = 24)
+    private Installment.DueBasis dueBasis;
+
     protected InstallmentJpaEntity() {
     }
 
@@ -119,6 +135,17 @@ public class InstallmentJpaEntity extends BaseEntity {
         this.currency = currency;
         this.dueDays = dueDays;
         this.status = InstallmentStatus.NOT_DUE;
+    }
+
+    /** P8: the split and the reason it fell due early, as the domain has them; the parent is written once, at insert. */
+    public void applySplit(BigDecimal amount, Installment.SplitRole splitRole, UUID parentInstallmentId,
+                           Installment.DueBasis dueBasis) {
+        this.amount = amount;
+        this.splitRole = splitRole;
+        if (this.parentInstallmentId == null) {
+            this.parentInstallmentId = parentInstallmentId;
+        }
+        this.dueBasis = dueBasis;
     }
 
     /** What moves: the money, the milestone and the status (the rest is {@code updatable = false}). */
@@ -155,4 +182,7 @@ public class InstallmentJpaEntity extends BaseEntity {
     public Instant getPaidAt() { return paidAt; }
     public Instant getCancelledAt() { return cancelledAt; }
     public LocalDate getOverdueAnnouncedFor() { return overdueAnnouncedFor; }
+    public Installment.SplitRole getSplitRole() { return splitRole; }
+    public UUID getParentInstallmentId() { return parentInstallmentId; }
+    public Installment.DueBasis getDueBasis() { return dueBasis; }
 }

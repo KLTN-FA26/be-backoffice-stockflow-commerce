@@ -56,12 +56,24 @@ class OrderStockAllocation {
             // A hold taken for goods that came back stands for its delivery failure case after release too (WF-05
             // fix plan, section 2); nothing when it stood for none.
             deliveryFailures.carry(allocation.reservationId(), allocation.holdIds());
+            // P7c: and a hold taken for a make-up delivery, for its shortfall card.
+            if (shortfallCards != null) {
+                shortfallCards.carry(allocation.reservationId(), allocation.holdIds());
+            }
         }
         if (!result.allocations().isEmpty()) {
             log.info("Order {}: {} reservation(s) allocated in {}", order.orderNumber(), result.allocations().size(),
                     result.warehouseCode());
         }
         return result.allocations().size();
+    }
+
+    private com.stockflow.order.internal.domain.ShortfallCards shortfallCards;
+
+    /** Injected by setter (P7c), as {@link #releaseDestinations}. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void shortfallCards(com.stockflow.order.internal.domain.ShortfallCards shortfallCards) {
+        this.shortfallCards = shortfallCards;
     }
 
     /** Injected by setter: the constructor is the one the module's tests build. */

@@ -79,6 +79,9 @@ class ProcurementModuleTest {
     // Redelivery spec PR 2: order opens the redelivery fee item through payment :: api (OrderServiceImpl setter).
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.RedeliveryFees redeliveryFeesMock;
+    /** P8 (15 BR-37): a reduction Sales carry out settles its money through payment :: api, in its transaction. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.OrderReductions orderReductionsMock;
     /** The contract liquidation reads payment's books for the order's papers (business documents). */
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.ContractLedger contractLedgerMock;

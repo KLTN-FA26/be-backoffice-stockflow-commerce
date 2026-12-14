@@ -248,17 +248,21 @@ class OrderSettlementServiceTest {
     }
 
     @Test
-    @DisplayName("TT-4: a completed order with a refund owed completes, but does not close until it is refunded")
-    void aCompletedOrderOwingARefundCompletesButDoesNotClose() {
+    @DisplayName("P9 (TT-14, 17 §4.6 step 21): a delivered order with a refund owed does not complete - nor close - "
+            + "until nothing is left to refund (refunded, or kept by the customer as a credit)")
+    void aRefundOwedKeepsTheOrderFromCompleting() {
         Order order = OrderFixtures.delivered(NOW);
         when(repository.findByIdForUpdate(order.id())).thenReturn(Optional.of(order));
         when(payments.refundProgress(order.id().value())).thenReturn(progress(200, 0));
 
-        assertThat(at(LATER).complete(order.id().value())).as("completion does not wait for a refund").isTrue();
-        assertThat(at(LATER.plus(Duration.ofDays(31))).close(order.id().value())).isFalse();
-        assertThat(order.status()).isEqualTo(OrderStatus.COMPLETED);
+        assertThat(at(LATER).complete(order.id().value())).as("completion waits for the refund (TT-14)").isFalse();
+        assertThat(order.status()).isEqualTo(OrderStatus.DELIVERED);
 
-        when(payments.refundProgress(order.id().value())).thenReturn(progress(200, 200));
+        // Kept as a credit: RefundProgress.of takes what is credited off what is to refund.
+        when(payments.refundProgress(order.id().value())).thenReturn(RefundProgress.of(BigDecimal.valueOf(200),
+                BigDecimal.ZERO, BigDecimal.valueOf(200)));
+        assertThat(at(LATER).complete(order.id().value())).isTrue();
+        assertThat(order.status()).isEqualTo(OrderStatus.COMPLETED);
         assertThat(at(LATER.plus(Duration.ofDays(31))).close(order.id().value())).isTrue();
     }
 

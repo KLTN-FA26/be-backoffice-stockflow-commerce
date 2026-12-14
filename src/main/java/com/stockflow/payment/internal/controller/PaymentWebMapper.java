@@ -67,7 +67,10 @@ final class PaymentWebMapper {
                                 r.receiptId(), r.reference(), r.receivedOn(), r.amount(), r.status().name(),
                                 r.recordedAt())).toList(), i.daysOverdue(today), i.deliveryBatchId(),
                 batch == null ? null : batch.deliveredAt(),
-                i.deliveryBatchId() == null ? null : batch != null && batch.closed(), null, null);
+                i.deliveryBatchId() == null ? null : batch != null && batch.closed(), null, null,
+                i.splitRole() == null ? null : i.splitRole().name(), i.parentInstallmentId(),
+                i.isRemainder() ? i.seq() - Installment.REMAINDER_SEQ_OFFSET : null,
+                i.dueBasis() == null ? null : i.dueBasis().name());
     }
 
     static OrderInstallmentsResponse toResponse(
@@ -131,7 +134,8 @@ final class PaymentWebMapper {
                             i == null ? null : i.milestone().name());
                 }).toList(), r.recordedBy() == null ? null : names.get(r.recordedBy()),
                 r.voidedBy() == null ? null : names.get(r.voidedBy()), voidable,
-                voidBlockedBy == null ? null : voidBlockedBy.name());
+                voidBlockedBy == null ? null : voidBlockedBy.name())
+                .withKind(r.kind().name(), r.customerCreditId());
     }
 
     /** The label of a customer from a batch read; null when there is no batch (a customer's own view) or no such customer. */
@@ -179,7 +183,13 @@ final class PaymentWebMapper {
                         || r.status() == RefundRecord.Status.RECORDED)
                 .map(r -> forCustomer ? forCustomer(r) : toResponse(r, names, labels)).toList(), d.feeOwed(),
                 forCustomer ? null : d.settlements().stream().map(OrderSettlement::companyFee)
-                        .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add));
+                        .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add),
+                standing.credited(),
+                d.payables() == null ? null : d.payables().payables().stream()
+                        .map(p -> CustomerPayableController.payable(d.payables(), p,
+                                forCustomer ? java.util.Map.of() : names)).toList(),
+                d.payables() == null ? null : d.payables().credits().stream()
+                        .map(CustomerPayableController::summaryOf).toList());
     }
 
     /** What the customer sees of a refund made: the money and the statement line, not the accountant's note or name. */
@@ -193,11 +203,10 @@ final class PaymentWebMapper {
     /** A row of the accountant's work list: amounts only, {@code remaining} what is still owed (TT-4). */
     static OrderRefundResponse toResponse(
             OrderRefund o) {
-        var standing = RefundStanding.of(o.orderId(), o.refundable(),
-                o.refunded());
+        var standing = RefundStanding.of(o.orderId(), o.refundable(), o.refunded(), o.credited());
         return new OrderRefundResponse(o.orderId(), o.orderNumber(),
                 o.currency(), standing.status().name(), o.refundable(), o.refunded(), o.remaining(), null, null,
-                o.feeOwed(), null);
+                o.feeOwed(), null, o.credited(), null, null);
     }
 
     /**
@@ -222,6 +231,18 @@ final class PaymentWebMapper {
     static java.util.Map<java.util.UUID, String> namesOf(IdentityService identities,
             java.util.Collection<RefundRecord> records) {
         var ids = records.stream().flatMap(r -> java.util.stream.Stream.of(r.recordedBy(), r.voidedBy()))
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        return ids.isEmpty() ? java.util.Map.of() : identities.displayNames(ids);
+    }
+
+    /** The staff named on an order's refund - its records' and who recorded each payable's choice - in one read. */
+    static java.util.Map<java.util.UUID, String> namesOf(IdentityService identities,
+            RefundService.OrderRefundDetail detail) {
+        var ids = java.util.stream.Stream.concat(
+                        detail.records().stream().flatMap(r -> java.util.stream.Stream.of(r.recordedBy(), r.voidedBy())),
+                        detail.payables() == null ? java.util.stream.Stream.<java.util.UUID>empty()
+                                : detail.payables().payables().stream().map(
+                                        com.stockflow.payment.internal.domain.CustomerPayable::chosenBy))
                 .filter(java.util.Objects::nonNull).distinct().toList();
         return ids.isEmpty() ? java.util.Map.of() : identities.displayNames(ids);
     }

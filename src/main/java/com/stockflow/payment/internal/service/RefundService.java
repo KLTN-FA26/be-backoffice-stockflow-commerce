@@ -69,7 +69,22 @@ public class RefundService {
      */
     public record OrderRefundDetail(RefundStanding standing, String orderNumber, String currency,
                                     List<OrderSettlement> settlements, List<RefundRecord> records,
-                                    java.math.BigDecimal feeOwed) {
+                                    java.math.BigDecimal feeOwed, CustomerPayableService.OrderPayables payables) {
+
+        /** Without the payables (a caller that reads the settlements only). */
+        public OrderRefundDetail(RefundStanding standing, String orderNumber, String currency,
+                                 List<OrderSettlement> settlements, List<RefundRecord> records,
+                                 java.math.BigDecimal feeOwed) {
+            this(standing, orderNumber, currency, settlements, records, feeOwed, null);
+        }
+    }
+
+    /** P8 (15 §5.2, BR-39): the order's payables and credits - its "phải hoàn", "đã chuyển thành khoản trừ". */
+    private CustomerPayableService payables;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void payables(CustomerPayableService payables) {
+        this.payables = payables;
     }
 
     /** What the accountant records. */
@@ -200,6 +215,11 @@ public class RefundService {
                 .filter(com.stockflow.payment.internal.domain.Installment::isFeeItem)
                 .map(com.stockflow.payment.internal.domain.Installment::outstanding)
                 .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+        if (payables != null) {
+            CustomerPayableService.OrderPayables owed = payables.payables(orderId, ownCustomerId);
+            return new OrderRefundDetail(RefundStanding.of(orderId, owed.figures()), order.orderNumber(),
+                    order.currency(), settlements, records, feeOwed, owed);
+        }
         return new OrderRefundDetail(RefundStanding.of(orderId, settlements, records), order.orderNumber(),
                 order.currency(), settlements, records, feeOwed);
     }
@@ -245,12 +265,17 @@ public class RefundService {
      */
     private OrderRefundDetail announced(OrderRefundDetail detail, UUID orderId, UUID by, Instant at,
                                         RefundRecord voided) {
-        events.publishEvent(new OrderRefundRecorded(orderId, detail.orderNumber(), detail.standing().refundable(),
+        // P8: what is to refund in money - payable less what the customer kept as a credit (15 §5.2).
+        events.publishEvent(new OrderRefundRecorded(orderId, detail.orderNumber(),
+                detail.standing().refundable().subtract(detail.standing().credited()).max(java.math.BigDecimal.ZERO),
                 detail.standing().refunded(), detail.currency(), by, at, voided == null ? null : voided.id()));
         return detail;
     }
 
     private RefundStanding standingOf(UUID orderId) {
+        if (payables != null) {
+            return RefundStanding.of(orderId, payables.figures(orderId));
+        }
         return RefundStanding.of(orderId, book.ofOrder(orderId), book.recordsOf(orderId));
     }
 

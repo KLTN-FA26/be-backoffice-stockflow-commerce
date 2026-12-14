@@ -34,7 +34,27 @@ public record OrderRefundResponse(UUID orderId, @Schema(example = "SO-20261108-0
                                           + "cancellation or closures - the customer is charged none of it. The "
                                           + "accountant's \"Phí do công ty chịu\"; 0 for none. Null in lists and on "
                                           + "the customer's view", nullable = true)
-                                  BigDecimal feeBorneByCompany) {
+                                  BigDecimal feeBorneByCompany,
+                                  @Schema(description = "P8 (15 §5.2): \"đã chuyển thành khoản trừ\" - what the "
+                                          + "customer kept as credits, less what was turned back into a refund. "
+                                          + "refundable is \"phải hoàn\", remaining \"còn phải hoàn\" = refundable - "
+                                          + "refunded - credited")
+                                  BigDecimal credited,
+                                  @Schema(nullable = true, description = "P8: each sum payable to the customer and "
+                                          + "their choice (GET /api/v1/orders/{orderId}/payables); null in lists")
+                                  List<CustomerPayableResponses.Payable> payables,
+                                  @Schema(nullable = true, description = "P8: the credits kept from this order; null "
+                                          + "in lists")
+                                  List<CustomerPayableResponses.CreditSummary> credits) {
+
+    /** Without the P8 figures: nothing credited, no payables listed. */
+    public OrderRefundResponse(UUID orderId, String orderNumber, String currency, String refundStatus,
+                               BigDecimal refundable, BigDecimal refunded, BigDecimal remaining,
+                               List<Settlement> settlements, List<RefundRecordResponse> records, BigDecimal feeOwed,
+                               BigDecimal feeBorneByCompany) {
+        this(orderId, orderNumber, currency, refundStatus, refundable, refunded, remaining, settlements, records,
+                feeOwed, feeBorneByCompany, BigDecimal.ZERO, null, null);
+    }
 
     /**
      * One cancellation or closure: the money it found, the fee and how it was paid.

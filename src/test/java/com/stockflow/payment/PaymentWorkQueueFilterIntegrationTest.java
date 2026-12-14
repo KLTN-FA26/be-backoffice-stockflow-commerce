@@ -232,9 +232,11 @@ class PaymentWorkQueueFilterIntegrationTest {
 
     /**
      * What a cancellation of the signed order would leave to refund: 100,000 VND collected, no fee, all of it
-     * refundable (the settlement row as {@code PaymentService.settleCancellation} writes it).
+     * refundable (the settlement row as {@code PaymentService.settleCancellation} writes it), and the customer's payable
+     * it opens (P8, {@code OrderSettlementService.save}): the refunds list reads the payables.
      */
     private UUID refundable(ConfirmedOrders.Signed signed) {
+        UUID settlement = Identifiers.newId();
         tx.executeWithoutResult(s -> {
             jdbc.execute("SET LOCAL session_replication_role = replica");
             jdbc.update("""
@@ -245,7 +247,14 @@ class PaymentWorkQueueFilterIntegrationTest {
                            'VND', 100000, 100000, 100000, NOW()
                       FROM ordering.customer_order o
                       JOIN ordering.sales_contract k ON k.order_id = o.id AND k.status <> 'CANCELLED'
-                     WHERE o.id = ?""", Identifiers.newId(), signed.orderId());
+                     WHERE o.id = ?""", settlement, signed.orderId());
+            jdbc.update("""
+                    INSERT INTO payment.customer_payable (id, order_id, customer_id, order_number, currency,
+                        source_kind, settlement_id, amount)
+                    SELECT ?, s.order_id, s.customer_id, s.order_number, s.currency, 'SETTLEMENT', s.id,
+                           s.refundable_amount
+                      FROM payment.order_settlement s
+                     WHERE s.id = ?""", Identifiers.newId(), settlement);
         });
         return signed.orderId();
     }

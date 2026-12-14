@@ -57,6 +57,14 @@ public class OrderSettlementService {
     private final InstallmentBook installments;
     private final SettlementBook settlements;
 
+    /** P8 (15 §4.5 step 15, BR-36): every settlement that makes money refundable makes a payable of it. */
+    private CustomerPayableService payables;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void payables(CustomerPayableService payables) {
+        this.payables = payables;
+    }
+
     OrderSettlementService(InstallmentBook installments, SettlementBook settlements) {
         this.installments = installments;
         this.settlements = settlements;
@@ -137,8 +145,8 @@ public class OrderSettlementService {
             return Optional.empty();
         }
         // WF-05 TT-5: what earlier settlements made refundable is not refundable again (15 BR-14).
-        java.math.BigDecimal refundableBefore = settlements.ofOrder(command.orderId()).stream()
-                .map(OrderSettlement::refundable).reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+        java.math.BigDecimal refundableBefore = refundableBefore(command.orderId(),
+                settlements.ofOrder(command.orderId()));
         OrderSettlement.Outcome outcome = OrderSettlement.returned(ofOrder, command.returnRequestId(),
                 command.deliveryBatchId(), command.returnedAmount(), command.handedOverBatches(), refundableBefore,
                 command.settledBy(), command.settledAt(), day(command.settledAt()));
@@ -187,8 +195,7 @@ public class OrderSettlementService {
             return Optional.empty();
         }
         // As a return (TT-5): what earlier settlements made refundable is not refundable again (15 BR-14).
-        java.math.BigDecimal refundableBefore = earlier.stream()
-                .map(OrderSettlement::refundable).reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+        java.math.BigDecimal refundableBefore = refundableBefore(command.orderId(), earlier);
         OrderSettlement.Outcome outcome = OrderSettlement.shipmentReturned(ofOrder, command.sourceId(),
                 command.shipmentId(), command.deliveryBatchId(), command.goodsValue(), waived,
                 command.handedOverBatches(), refundableBefore, command.settledBy(), command.settledAt(),
@@ -204,9 +211,24 @@ public class OrderSettlementService {
     /** {@link com.stockflow.payment.api.PaymentService#refundProgress}, read in the caller's transaction. */
     @Transactional(propagation = Propagation.SUPPORTS, readOnly = true)
     public RefundProgress refundProgress(java.util.UUID orderId) {
+        if (payables != null) {
+            // P8 (15 §5.2, BR-39): payable less what was kept as a credit is what is to refund in money.
+            var figures = payables.figures(orderId);
+            return RefundProgress.of(figures.payable(), figures.refunded(), figures.credited());
+        }
         RefundStanding standing = RefundStanding.of(orderId, settlements.ofOrder(orderId),
                 settlements.recordsOf(orderId));
         return new RefundProgress(standing.refundable(), standing.refunded());
+    }
+
+    /**
+     * What earlier settlements - and, since P8, reductions (15 BR-37) - made payable to the customer out of the money
+     * collected: not payable again (15 BR-14). A cancelled reduction's payable no longer counts.
+     */
+    private java.math.BigDecimal refundableBefore(java.util.UUID orderId, List<OrderSettlement> earlier) {
+        java.math.BigDecimal settled = earlier.stream().map(OrderSettlement::refundable)
+                .reduce(java.math.BigDecimal.ZERO, java.math.BigDecimal::add);
+        return payables == null ? settled : settled.max(payables.figures(orderId).payable());
     }
 
     /** {@link com.stockflow.payment.api.PaymentService#refundVoidReason}, read in the caller's transaction. */
@@ -225,6 +247,9 @@ public class OrderSettlementService {
             InstallmentDuePublisher.publish(dueEvents, dueOrders, outcome.feeItem());
         }
         settlements.save(outcome.settlement());
+        if (payables != null) {
+            payables.openForSettlement(outcome.settlement());
+        }
         return outcome.settlement();
     }
 

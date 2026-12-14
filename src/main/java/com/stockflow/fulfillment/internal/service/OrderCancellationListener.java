@@ -65,7 +65,7 @@ class OrderCancellationListener {
         // Every task of the order is locked, in the order the order's cancellation locks them, then only the one
         // picking the case's goods again is cancelled.
         picks.lockAllByOrderId(event.orderId()).stream()
-                .filter(pick -> event.caseId().equals(pick.getRedeliveryCaseId()))
+                .filter(pick -> event.caseId().equals(pick.getRedeliveryKey()))
                 .forEach(pick -> cancel(pick, event.orderNumber()));
     }
 

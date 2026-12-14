@@ -45,7 +45,15 @@ public record PaymentReceiptResponse(UUID receiptId, UUID customerId,
                                      String voidBlockedBy,
                                      @Schema(nullable = true, description = "The bank transfer (SePay) the receipt "
                                              + "was recorded from; null for one the accountant recorded by hand")
-                                     BankTransfer bankTransaction) {
+                                     BankTransfer bankTransaction,
+                                     @Schema(description = "P8 (15 §4.2 step 6c): BANK - money through the bank, with "
+                                             + "its statement reference; OFFSET - paid out of a customer credit "
+                                             + "(customerCreditId), no reference, no bank transaction",
+                                             allowableValues = {"BANK", "OFFSET"})
+                                     String kind,
+                                     @Schema(nullable = true, description = "OFFSET: the customer credit it used "
+                                             + "(GET /api/v1/customer-credits/{id}); null for BANK")
+                                     UUID customerCreditId) {
 
     /** Every field but the bank transfer: a receipt read without it. */
     public PaymentReceiptResponse(UUID receiptId, UUID customerId, String customerName, String customerCode,
@@ -55,14 +63,21 @@ public record PaymentReceiptResponse(UUID receiptId, UUID customerId,
                                   String voidedByName, Boolean voidable, String voidBlockedBy) {
         this(receiptId, customerId, customerName, customerCode, reference, receivedOn, amount, currency, note, status,
                 recordedBy, recordedAt, voidedBy, voidedAt, voidReason, lines, recordedByName, voidedByName, voidable,
-                voidBlockedBy, null);
+                voidBlockedBy, null, "BANK", null);
     }
 
     /** The same receipt with the transfer it was recorded from (null: none). */
     public PaymentReceiptResponse withBankTransaction(BankTransfer transfer) {
         return new PaymentReceiptResponse(receiptId, customerId, customerName, customerCode, reference, receivedOn,
                 amount, currency, note, status, recordedBy, recordedAt, voidedBy, voidedAt, voidReason, lines,
-                recordedByName, voidedByName, voidable, voidBlockedBy, transfer);
+                recordedByName, voidedByName, voidable, voidBlockedBy, transfer, kind, customerCreditId);
+    }
+
+    /** P8: of its kind, and the credit an offset used. */
+    public PaymentReceiptResponse withKind(String receiptKind, UUID creditId) {
+        return new PaymentReceiptResponse(receiptId, customerId, customerName, customerCode, reference, receivedOn,
+                amount, currency, note, status, recordedBy, recordedAt, voidedBy, voidedAt, voidReason, lines,
+                recordedByName, voidedByName, voidable, voidBlockedBy, bankTransaction, receiptKind, creditId);
     }
 
     /**

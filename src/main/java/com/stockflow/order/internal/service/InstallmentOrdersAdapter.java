@@ -123,6 +123,81 @@ class InstallmentOrdersAdapter implements InstallmentOrders {
                 .orElse(HandedOverGoods.NONE);
     }
 
+    private com.stockflow.order.internal.domain.ShortfallCards shortfallCards;
+
+    /** P8: the cards whose make-up shipments a batch's first delivery leaves out ({@link #batchReceipts}). */
+    @org.springframework.beans.factory.annotation.Autowired
+    void shortfallCards(com.stockflow.order.internal.domain.ShortfallCards shortfallCards) {
+        this.shortfallCards = shortfallCards;
+    }
+
+    /**
+     * P8 (15 §4.1 step 2a, BR-38): per batch of the signed schedule, its first delivery once it is over - the shipments
+     * that carried the batch's goods (not a make-up shipment, which settles the shortfall; not one whose units left it -
+     * carried again by a redelivery, or closed) all DELIVERED or DELIVERED_WITH_EXCEPTIONS, one of them with
+     * exceptions - what they carried and what the customer received, at each order line's unit price with VAT per
+     * carton (the reduction's price, {@link ShortfallCardService#grossPerCarton}). A batch still waiting for one of its
+     * shipments, or one with a failed shipment not delivered again, is not here yet.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, BatchReceipt> batchReceipts(UUID orderId) {
+        Order order = orders.findById(new OrderId(orderId)).orElse(null);
+        if (order == null || order.shipments().isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Set<UUID> makeUps = shortfallCards == null ? java.util.Set.of() : shortfallCards.ofOrder(orderId)
+                .stream().map(com.stockflow.order.internal.domain.ShortfallCard::makeUpShipmentId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        java.util.Map<UUID, com.stockflow.order.internal.domain.OrderLine> lines = new java.util.HashMap<>();
+        order.lines().forEach(line -> lines.put(line.id(), line));
+        java.util.Map<UUID, java.util.List<OrderShipment>> byBatch = new java.util.LinkedHashMap<>();
+        for (OrderShipment shipment : order.shipments()) {
+            if (shipment.deliveryBatchId() == null || makeUps.contains(shipment.id())
+                    || shipment.redeliveredAt() != null || !shipment.holdsUnits() && !shipment.awaitsDecision()
+                    && shipment.status() != com.stockflow.order.api.OrderShipmentStatus.DELIVERED
+                    && shipment.status() != com.stockflow.order.api.OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+                continue;
+            }
+            byBatch.computeIfAbsent(shipment.deliveryBatchId(), batch -> new java.util.ArrayList<>()).add(shipment);
+        }
+        java.util.Map<UUID, BatchReceipt> receipts = new java.util.HashMap<>();
+        byBatch.forEach((batchId, shipments) -> {
+            boolean over = shipments.stream().allMatch(s -> s.outcomeAt() != null
+                    && (s.status() == com.stockflow.order.api.OrderShipmentStatus.DELIVERED
+                    || s.status() == com.stockflow.order.api.OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS));
+            boolean exceptions = shipments.stream()
+                    .anyMatch(s -> s.status() == com.stockflow.order.api.OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS);
+            if (!over || !exceptions) {
+                return;
+            }
+            java.math.BigDecimal carried = java.math.BigDecimal.ZERO;
+            java.math.BigDecimal received = java.math.BigDecimal.ZERO;
+            for (OrderShipment shipment : shipments) {
+                for (var entry : shipment.quantities().entrySet()) {
+                    var line = lines.get(entry.getKey());
+                    if (line == null) {
+                        continue;
+                    }
+                    int perCarton = line.unitsPerCarton() == null || line.unitsPerCarton() <= 0 ? 1
+                            : line.unitsPerCarton();
+                    int cartons = entry.getValue() / perCarton;
+                    int got = shipment.status() == com.stockflow.order.api.OrderShipmentStatus.DELIVERED ? cartons
+                            : Math.min(cartons, shipment.receivedCartons().getOrDefault(entry.getKey(), 0));
+                    java.math.BigDecimal gross = ShortfallCardService.grossPerCarton(line);
+                    carried = carried.add(gross.multiply(java.math.BigDecimal.valueOf(cartons)));
+                    received = received.add(gross.multiply(java.math.BigDecimal.valueOf(got)));
+                }
+            }
+            java.time.Instant at = shipments.stream().map(OrderShipment::outcomeAt).max(java.time.Instant::compareTo)
+                    .orElseThrow();
+            if (carried.signum() > 0) {
+                receipts.put(batchId, new BatchReceipt(batchId, carried, received, at));
+            }
+        });
+        return receipts;
+    }
+
     private static InstallmentOrder toInstallmentOrder(Order order) {
         return new InstallmentOrder(order.id().value(), order.orderNumber().value(), order.customerId(),
                 order.status().name(), order.total().currency().getCurrencyCode(), order.status().mayBePutOnHold(),
