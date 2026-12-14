@@ -1813,6 +1813,18 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             + "all, or its reason corrected to the carrier's";
 
     /**
+     * P7a: a case opened at a failure whose shipment's reason is now the carrier's (LOST / DAMAGED), its goods not back
+     * yet - nothing of it waits for Sales: its return receipt settles the shipment and closes the case.
+     */
+    private static boolean carriersCaseOnItsWay(Order order,
+                                                com.stockflow.order.internal.domain.DeliveryFailureCase failure) {
+        return failure.awaitingReceipt() && order.shipments().stream()
+                .filter(s -> s.id().equals(failure.failedShipmentId())).findFirst()
+                .map(s -> s.failureReason() != null && !s.failureReason().waitsForSalesDecision())
+                .orElse(false);
+    }
+
+    /**
      * Team decision 2026-12-02 (WF-05 redelivery): the order is ON_HOLD for {@code DELIVERY_FAILED} from the moment a
      * delivery of it fails for a reason Sales decide - not from the return receipt as before (17 §4.15 step 63, now
      * superseded) - and stays so while the goods come back, are received at the dispatch area they left from and are
@@ -1825,11 +1837,17 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      *       suspended. A case waiting for Sales (OPEN) is theirs to decide; the system never lifts that.</li>
      * </ul>
      * Nothing closes, settles or cancels anything here.
+     *
+     * <p>P7a: every failure opens its case at once (17 §4.15 step 62), so a case OPEN before the goods are back no
+     * longer means Sales decide: one whose shipment's reason was corrected to the carrier's (LOST / DAMAGED) is settled
+     * by its receipt ({@link #carriersCaseOnItsWay}) and keeps no hold - else the correction never lifted the hold the
+     * first reason raised, and the order stayed held past the receipt that closed the case.</p>
      */
     private void followDeliveryFailureHold(Order order, UUID by, Instant at) {
         if (order.deliveryFailureHoldUndone()) {
             boolean caseOpen = deliveryFailures.ofOrder(order.id().value()).stream()
-                    .anyMatch(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN);
+                    .filter(c -> c.status() == com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN)
+                    .anyMatch(c -> !carriersCaseOnItsWay(order, c));
             if (!caseOpen) {
                 String heldFor = order.holdNote();
                 order.liftUndoneDeliveryFailure(FAILURE_UNDONE_NOTE, by, at);

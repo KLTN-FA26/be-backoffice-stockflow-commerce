@@ -2162,6 +2162,17 @@ public final class Order extends AggregateRoot {
                 && (shipment.failureReason() == null || shipment.failureReason().waitsForSalesDecision());
     }
 
+    /**
+     * P7c (17 §4.15 step 64 row 5: a termination "ghi được từ khi ca mở, kể cả khi hàng chưa về"): a shipment the
+     * driver recorded DELIVERY_FAILED (P7a) still holds its units while the goods ride back - its receipt makes it
+     * RETURNED - for a reason Sales decide. A termination takes those units in as it takes a reported return's.
+     */
+    private boolean failedOnItsWayBack(OrderShipment shipment) {
+        return shipment.status() == OrderShipmentStatus.DELIVERY_FAILED && shipment.holdsUnits()
+                && remainderClosedAt == null
+                && (shipment.failureReason() == null || shipment.failureReason().waitsForSalesDecision());
+    }
+
     /** A failed delivery still to be decided: failed and pending, or reported back and waiting for Sales. */
     private boolean failedStillToDecide(OrderShipment shipment) {
         return shipment.status() == OrderShipmentStatus.DELIVERY_FAILED && shipment.pending() || waitsForSales(shipment);
@@ -2179,7 +2190,7 @@ public final class Order extends AggregateRoot {
     public java.util.Set<UUID> releaseReturnsOnTheirWay(Instant at, UUID by) {
         java.util.Set<UUID> released = new java.util.LinkedHashSet<>();
         for (OrderShipment shipment : shipments) {
-            if (waitsForSales(shipment)) {
+            if (waitsForSales(shipment) || failedOnItsWayBack(shipment)) {
                 shipment.releaseUnitsForDecision(java.util.Objects.requireNonNull(at, "at"));
                 released.add(shipment.id());
             }

@@ -313,5 +313,49 @@ class OrderHoldAtFailureTest {
 
             assertThat(summary.status()).isEqualTo(OrderStatus.DELIVERED);
         }
+
+        @Test
+        @DisplayName("P7a: a failure recorded OTHER then corrected to the carrier's DAMAGED, its case OPEN from the "
+                + "failure and its goods not back - nothing waits for Sales, so the correction lifts the hold")
+        void correctedToTheCarriersReasonLiftsTheHoldDespiteItsOpenCase() {
+            Order order = loaded(bothHandedOver());
+            service.recordShipmentDeliveryFailed(order.id().value(), S2, DeliveryFailureReason.OTHER, "xe báo hoàn",
+                    day(1), STAFF);
+            assertThat(order.status()).isEqualTo(OrderStatus.ON_HOLD);
+            var opened = com.stockflow.order.internal.domain.DeliveryFailureCase.openOnFailure(UUID.randomUUID(),
+                    order.id().value(), S2, null, UUID.randomUUID(), DeliveryFailureReason.OTHER, "xe báo hoàn",
+                    java.util.Map.of(order.lines().get(1).id(), 5), day(1), java.time.LocalDate.of(2026, 1, 2),
+                    java.time.LocalDate.of(2026, 1, 9));
+            when(cases.findByShipment(S2)).thenReturn(Optional.of(opened));
+            when(cases.ofOrder(order.id().value())).thenReturn(List.of(opened));
+
+            OrderSummary summary = service.correctShipmentFailureReason(order.id().value(), S2,
+                    DeliveryFailureReason.DAMAGED, null, STAFF);
+
+            assertThat(summary.status()).as("S2 failed, S1 still out").isEqualTo(OrderStatus.SHIPPED);
+            assertThat(order.holdReason()).isNull();
+            assertThat(opened.status()).as("the case waits for its receipt")
+                    .isEqualTo(com.stockflow.order.internal.domain.DeliveryFailureCase.Status.OPEN);
+        }
+
+        @Test
+        @DisplayName("P7a: a case OPEN for a reason Sales decide keeps the hold the failure raised")
+        void anOpenCaseForSalesKeepsTheHold() {
+            Order order = loaded(bothHandedOver());
+            service.recordShipmentDeliveryFailed(order.id().value(), S2, DeliveryFailureReason.OTHER, "xe báo hoàn",
+                    day(1), STAFF);
+            var opened = com.stockflow.order.internal.domain.DeliveryFailureCase.openOnFailure(UUID.randomUUID(),
+                    order.id().value(), S2, null, UUID.randomUUID(), DeliveryFailureReason.OTHER, "xe báo hoàn",
+                    java.util.Map.of(order.lines().get(1).id(), 5), day(1), java.time.LocalDate.of(2026, 1, 2),
+                    java.time.LocalDate.of(2026, 1, 9));
+            when(cases.findByShipment(S2)).thenReturn(Optional.of(opened));
+            when(cases.ofOrder(order.id().value())).thenReturn(List.of(opened));
+
+            OrderSummary summary = service.correctShipmentFailureReason(order.id().value(), S2,
+                    DeliveryFailureReason.REFUSED, null, STAFF);
+
+            assertThat(summary.status()).isEqualTo(OrderStatus.ON_HOLD);
+            assertThat(order.holdReason()).isEqualTo(HoldReason.DELIVERY_FAILED);
+        }
     }
 }
