@@ -53,14 +53,18 @@ CREATE FUNCTION pg_temp.receipt(id_key TEXT, order_key TEXT, shipment_key TEXT, 
         area)
 $$;
 
--- A carton scanned on a receipt, as a statement.
+-- A carton scanned on a receipt, as a statement. A shipment's carton comes back as a failed shipment's (P7a,
+-- V20270401000200: the source is named on a shipment receipt's carton only).
 CREATE FUNCTION pg_temp.scan(receipt_key TEXT, carton_key TEXT, lpn TEXT, lot TEXT, quantity INT) RETURNS TEXT
     LANGUAGE sql AS $$
     SELECT format($f$
         INSERT INTO procurement.goods_receipt_return_cartons (id, receipt_id, stock_package_id, lpn, sku, lot_number,
-                                                              quantity, scanned_by)
+                                                              quantity, scanned_by, source)
         VALUES (gen_random_uuid(), md5(%L)::uuid, md5(%L)::uuid, %L, 'LY-GIAY-DEMO-12OZ-XANH', %L, %s,
-                md5('demo:user:editor')::uuid)$f$, receipt_key, carton_key, lpn, lot, quantity)
+                md5('demo:user:editor')::uuid,
+                (SELECT CASE WHEN g.return_shipment_id IS NOT NULL THEN 'FAILED_SHIPMENT' END
+                   FROM procurement.goods_receipts g WHERE g.id = md5(%L)::uuid))$f$,
+        receipt_key, carton_key, lpn, lot, quantity, receipt_key)
 $$;
 
 -- Fixtures, written with triggers and foreign keys off (what the cartons and orders went through before is not this
@@ -245,9 +249,9 @@ SELECT pg_temp.expect_fail('RC6 a carton scanned on a receipt that was never wri
     pg_temp.scan('qa52:blind', 'qa52:c1', 'QA52-LPN-1', 'PO-QA52-LOT', 4));
 SELECT pg_temp.expect_fail('RC7 a carton with a blank condition note', $q$
     INSERT INTO procurement.goods_receipt_return_cartons (id, receipt_id, stock_package_id, lpn, sku, lot_number,
-                                                          quantity, condition_note, scanned_by)
+                                                          quantity, condition_note, scanned_by, source)
     VALUES (gen_random_uuid(), md5('qa52:r:s1')::uuid, md5('qa52:c1')::uuid, 'QA52-LPN-1', 'LY-GIAY-DEMO-12OZ-XANH',
-            'PO-QA52-LOT', 4, '  ', md5('demo:user:editor')::uuid) $q$);
+            'PO-QA52-LOT', 4, '  ', md5('demo:user:editor')::uuid, 'FAILED_SHIPMENT') $q$);
 SELECT pg_temp.expect_ok('RC8 the shipped carton, with its LPN, count and original lot',
     pg_temp.scan('qa52:r:s1', 'qa52:c1', 'QA52-LPN-1', 'PO-QA52-LOT', 4));
 SELECT pg_temp.expect_fail('RC9 the same carton scanned twice on the receipt',

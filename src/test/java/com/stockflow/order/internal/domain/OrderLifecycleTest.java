@@ -318,14 +318,14 @@ class OrderLifecycleTest {
     class WholeOrder {
 
         @Test
-        @DisplayName("PACKED → SHIPPED → DELIVERY_FAILED → DELIVERED, announced once delivered")
+        @DisplayName("PACKED → SHIPPED; a failure leaves it SHIPPED (P9, GT-34); → DELIVERED, announced once delivered")
         void failedThenDelivered() {
             Order order = packed();
             order.markShipped(NOW, STAFF);
             assertThat(order.shippedAt()).isEqualTo(NOW);
-            assertThat(order.markDeliveryFailed(DeliveryFailureReason.CUSTOMER_ABSENT, null, NOW, STAFF)).isTrue();
             assertThat(order.markDeliveryFailed(DeliveryFailureReason.CUSTOMER_ABSENT, null, NOW, STAFF)).isFalse();
-            assertThat(order.deliveryFailureReason()).isEqualTo(DeliveryFailureReason.CUSTOMER_ABSENT);
+            assertThat(order.status()).isEqualTo(OrderStatus.SHIPPED);
+            assertThat(order.deliveryFailureReason()).isNull();
             order.pullDomainEvents();
             order.markDelivered(NOW, STAFF);
             assertThat(order.status()).isEqualTo(OrderStatus.DELIVERED);
@@ -684,7 +684,7 @@ class OrderLifecycleTest {
         }
 
         @Test
-        @DisplayName("one shipment delivered, another failed: DELIVERY_FAILED; redelivered: DELIVERED")
+        @DisplayName("one shipment delivered, another failed: still SHIPPED (P9, GT-34); redelivered: DELIVERED")
         void oneDeliveredOneFailedThenRedelivered() {
             Order order = packed();
             order.recordHandover(handover(S1, cups(order), 10));
@@ -693,8 +693,8 @@ class OrderLifecycleTest {
             order.recordShipmentDelivered(S1, NOW, STAFF);
             assertThat(order.status()).as("one still in transit").isEqualTo(OrderStatus.SHIPPED);
             order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.CUSTOMER_ABSENT, null, NOW, STAFF);
-            assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
-            assertThat(order.deliveryFailureReason()).isEqualTo(DeliveryFailureReason.CUSTOMER_ABSENT);
+            assertThat(order.status()).isEqualTo(OrderStatus.SHIPPED);
+            assertThat(order.deliveryFailureReason()).isNull();
             order.recordShipmentDelivered(S2, NOW, STAFF);
             assertThat(order.status()).isEqualTo(OrderStatus.DELIVERED);
             assertThat(order.deliveryFailureReason()).isNull();
@@ -741,11 +741,11 @@ class OrderLifecycleTest {
             order.recordHandover(handover(S2, lids(order), 5));
             order.recordShipmentDeliveryFailed(S1, DeliveryFailureReason.DAMAGED, null, NOW, STAFF);
             order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.DAMAGED, null, NOW, STAFF);
-            assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+            assertThat(order.status()).as("P9 (GT-34): a failure leaves it SHIPPED").isEqualTo(OrderStatus.SHIPPED);
             order.recordShipmentReturned(S1, NOW, STAFF);
-            assertThat(order.status()).as("the other still failed, not back yet").isEqualTo(OrderStatus.DELIVERY_FAILED);
+            assertThat(order.status()).as("the other still failed, not back yet").isEqualTo(OrderStatus.SHIPPED);
             order.recordShipmentReturned(S2, NOW, STAFF);
-            assertThat(order.status()).isEqualTo(OrderStatus.RETURNED);
+            assertThat(order.status()).as("SHIPPED → RETURNED").isEqualTo(OrderStatus.RETURNED);
             assertThat(order.outstandingUnits()).isZero();
             assertThat(order.refunded(true, STAFF, NOW, "refund recorded")).isTrue();
             assertThat(order.status()).isEqualTo(OrderStatus.REFUNDED);

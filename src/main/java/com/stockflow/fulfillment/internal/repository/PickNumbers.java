@@ -7,8 +7,8 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 
 /**
- * Pick task numbers {@code PK-yyyyMMdd-nnnn} from {@code platform.document_sequence}, as {@link LoadNumbers} does for
- * loads: a number people read off a scanner and say aloud, where the task had only its UUID. Drawn in the transaction
+ * Pick task numbers {@code PK-yyyyMMdd-nnnn} from {@code platform.document_sequence}, as goods receipts are numbered
+ * (GR-): a number people read off a scanner and say aloud, where the task had only its UUID. Drawn in the transaction
  * that opens the task (its row lock on the day's sequence row is held until commit, as for every document number).
  * {@code tg_pick_task_number} draws from the same sequence for a row inserted without one, so the two never collide.
  */

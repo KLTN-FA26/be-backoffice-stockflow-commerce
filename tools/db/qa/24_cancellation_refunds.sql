@@ -330,6 +330,13 @@ SELECT pg_temp.expect_ok('CR41 a receipt that paid the fee item, voided', $q$
      WHERE id = md5('qa24:fee1')::uuid $q$);
 
 \echo '--- refunds recorded (15 §4.5 step 16, BR-14)'
+-- P8 (V20270402000300): every settlement that makes money refundable makes a payable of it, as the application does;
+-- what is refunded is held to the payables.
+INSERT INTO payment.customer_payable (id, order_id, customer_id, order_number, currency, source_kind, settlement_id,
+                                      amount)
+SELECT gen_random_uuid(), s.order_id, s.customer_id, s.order_number, s.currency, 'SETTLEMENT', s.id, s.refundable_amount
+  FROM payment.order_settlement s
+ WHERE s.order_id = md5('qa24:order')::uuid AND s.refundable_amount > 0;
 CREATE TEMP TABLE qa24_refund (stmt TEXT);
 INSERT INTO qa24_refund VALUES ($q$
     INSERT INTO payment.refund_record (id, order_id, customer_id, order_number, amount, currency, refunded_on,

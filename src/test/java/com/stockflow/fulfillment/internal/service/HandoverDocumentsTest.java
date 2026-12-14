@@ -1,6 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
-import com.stockflow.support.Bookings;
+import com.stockflow.support.TripAssignments;
 import com.stockflow.common.domain.Money;
 import com.stockflow.fulfillment.internal.domain.DispatchLoad;
 import com.stockflow.fulfillment.internal.domain.LoadPlan;
@@ -68,6 +68,7 @@ class HandoverDocumentsTest {
 
     private Setup setup;
     private DispatchLoad load;
+    private DispatchLoad.Crew crew;
     private DispatchLoadJpaEntity header;
 
     @BeforeEach
@@ -91,7 +92,8 @@ class HandoverDocumentsTest {
             load.addShipment(new DispatchLoad.ShipmentFacts(row.getId(), row.getCode(), WAREHOUSE,
                     ShipmentStatus.READY_TO_DISPATCH, null), by, NOW);
         }
-        Bookings.book(load, "51C-123.45", "Tai", null, "WB-1", by, NOW);
+        crew = TripAssignments.crew("51C-123.45", "Tai", "0912000001");
+        load.assign(crew, null, by, NOW);
         header = new DispatchLoadJpaEntity(load.snapshot());
         header.apply(load.snapshot());
         // The plan's two parcels, one per shipment, placed on the vehicle.
@@ -203,14 +205,34 @@ class HandoverDocumentsTest {
         assertThat(docs.hash(contents())).as("an address").isNotEqualTo(before);
         when(orders.findById(orderId)).thenReturn(Optional.of(setup.order1()));
 
-        // Driver, plate, waybill number.
-        DispatchLoad other = DispatchLoad.restore(load.snapshot());
-        other.recordDriver("Hùng", null);
-        assertThat(docs.hash(docs.contents(header, other, ctx))).as("the driver").isNotEqualTo(before);
+        // Assigned again (BR-37, XR-2): another driver, another vehicle - even under the same name or plate - or the
+        // driver's phone copied anew.
+        DispatchLoad otherDriver = DispatchLoad.restore(load.snapshot());
+        otherDriver.assign(new DispatchLoad.Crew(crew.vehicleId(), crew.vehiclePlate(), UUID.randomUUID(), "Hùng",
+                crew.driverPhone()), null, by, NOW);
+        assertThat(docs.hash(docs.contents(header, otherDriver, ctx))).as("the driver").isNotEqualTo(before);
+        DispatchLoad sameName = DispatchLoad.restore(load.snapshot());
+        sameName.assign(new DispatchLoad.Crew(crew.vehicleId(), crew.vehiclePlate(), UUID.randomUUID(),
+                crew.driverName(), crew.driverPhone()), null, by, NOW);
+        assertThat(docs.hash(docs.contents(header, sameName, ctx))).as("another driver of the same name")
+                .isNotEqualTo(before);
         DispatchLoad replated = DispatchLoad.restore(load.snapshot());
-        Bookings.book(replated, "51D-999.99", "Tài", null, "WB-1", UUID.randomUUID(), NOW);
+        replated.assign(new DispatchLoad.Crew(UUID.randomUUID(), "51D-999.99", crew.driverUserId(),
+                crew.driverName(), crew.driverPhone()), null, by, NOW);
         String replatedHash = docs.hash(docs.contents(header, replated, ctx));
         assertThat(replatedHash).as("the plate").isNotEqualTo(before);
+        DispatchLoad samePlate = DispatchLoad.restore(load.snapshot());
+        samePlate.assign(new DispatchLoad.Crew(UUID.randomUUID(), crew.vehiclePlate(), crew.driverUserId(),
+                crew.driverName(), crew.driverPhone()), null, by, NOW);
+        assertThat(docs.hash(docs.contents(header, samePlate, ctx))).as("another vehicle under the same plate")
+                .isNotEqualTo(before);
+        DispatchLoad rephoned = DispatchLoad.restore(load.snapshot());
+        rephoned.assign(new DispatchLoad.Crew(crew.vehicleId(), crew.vehiclePlate(), crew.driverUserId(),
+                crew.driverName(), "0912999999"), null, by, NOW);
+        assertThat(docs.hash(docs.contents(header, rephoned, ctx))).as("the driver's phone").isNotEqualTo(before);
+        DispatchLoad again = DispatchLoad.restore(load.snapshot());
+        assertThat(again.assign(crew, null, by, NOW.plusSeconds(60))).as("the same crew again").isFalse();
+        assertThat(docs.hash(docs.contents(header, again, ctx))).as("changes nothing").isEqualTo(before);
 
         // A label printed again: the label version is not part of it.
         PackageJpaEntity relabelled = packages.findByShipmentIdIn(List.of()).getFirst();
@@ -242,13 +264,13 @@ class HandoverDocumentsTest {
     void thePackOnTheScreen() {
         UUID loadId = header.getId();
         when(prints.findFirstByLoadIdOrderByPrintedAtDescIdDesc(loadId)).thenReturn(Optional.empty());
-        assertThat(docs.pack(loadId, LoadStatus.VEHICLE_BOOKED, this::contents)).isEmpty();
+        assertThat(docs.pack(loadId, LoadStatus.ASSIGNED, this::contents)).isEmpty();
 
         var print = new DispatchLoadDocumentPrintJpaEntity(UUID.randomUUID(), loadId, NOW, by,
-                LoadStatus.VEHICLE_BOOKED, docs.hash(contents()));
+                LoadStatus.ASSIGNED, docs.hash(contents()));
         when(prints.findFirstByLoadIdOrderByPrintedAtDescIdDesc(loadId)).thenReturn(Optional.of(print));
         when(items.findByPrintIdOrderBySeqAsc(print.getId())).thenReturn(List.of());
-        assertThat(docs.pack(loadId, LoadStatus.VEHICLE_BOOKED, this::contents)).get()
+        assertThat(docs.pack(loadId, LoadStatus.ASSIGNED, this::contents)).get()
                 .satisfies(p -> {
                     assertThat(p.printId()).isEqualTo(print.getId());
                     assertThat(p.current()).isTrue();
@@ -256,7 +278,7 @@ class HandoverDocumentsTest {
 
         UUID orderId = setup.order1().orderId();
         when(orders.findById(orderId)).thenReturn(Optional.of(order("SO-0001", orderId, "9 Đường Khác")));
-        assertThat(docs.pack(loadId, LoadStatus.VEHICLE_BOOKED, this::contents)).get()
+        assertThat(docs.pack(loadId, LoadStatus.ASSIGNED, this::contents)).get()
                 .satisfies(p -> assertThat(p.current()).isFalse());
 
         assertThat(docs.pack(loadId, LoadStatus.DISPATCHED, () -> {

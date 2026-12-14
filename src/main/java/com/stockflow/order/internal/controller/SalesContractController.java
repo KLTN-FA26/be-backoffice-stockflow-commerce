@@ -434,7 +434,8 @@ class SalesContractController {
     private static SalesContracts.AgreementInput agreement(SalesContractRequests.Draft request) {
         if (request.specialTerms() == null && request.penaltyPercent() == null
                 && request.quantityTolerancePercent() == null && request.warrantyMonths() == null
-                && request.sellerSigner() == null && request.buyerSigner() == null) {
+                && request.sellerSigner() == null && request.buyerSigner() == null
+                && request.shortfallChoiceDays() == null && request.failedDeliveryFeeClause() == null) {
             return null;
         }
         return new SalesContracts.AgreementInput(request.specialTerms(), request.penaltyPercent(),
@@ -442,6 +443,6 @@ class SalesContractController {
                 request.sellerSigner() == null ? null : new SalesContracts.SellerSigner(request.sellerSigner().name(),
                         request.sellerSigner().title(), request.sellerSigner().authorizationRef()),
                 request.buyerSigner() == null ? null : new SalesContracts.BuyerSigner(request.buyerSigner().name(),
-                        request.buyerSigner().title()));
+                        request.buyerSigner().title()), request.shortfallChoiceDays(), request.failedDeliveryFeeClause());
     }
 }

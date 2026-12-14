@@ -52,7 +52,8 @@ import java.util.stream.Collectors;
  *
  * <p>The delivery batch is the pick's (4B-8: one pick per released batch); a redelivery's pick names its delivery
  * failure case instead, whose batch it is. The vehicles are the loads holding the shipment now, plus the one it left
- * on: a shipment may span several vehicles of a plan (LP-3), and each is a line of the note. The names of the SKUs
+ * on: one since BR-56 (11/12/2026); a shipment of a plan confirmed before may span several vehicles (legacy LP-3), and
+ * each is a line of the note. The names of the SKUs
  * carried are the catalogue's, read for all of them in one call ({@code ProductService.variantNamesOf}).</p>
  */
 @Service
@@ -172,7 +173,7 @@ public class DeliveryNoteService {
     Optional<DeliveryBatchReferences.Reference> batchOf(ShipmentJpaEntity shipment, OrderSummary order) {
         Optional<PickJpaEntity> pick = Optional.ofNullable(context.tasks(List.of(shipment)).get(shipment.getId()))
                 .flatMap(picks::findById);
-        UUID caseId = pick.map(PickJpaEntity::getRedeliveryCaseId).orElse(null);
+        UUID caseId = pick.map(PickJpaEntity::getRedeliveryKey).orElse(null);
         UUID batchId = caseId != null
                 ? orders.redelivery(caseId).map(RedeliveryToPick::deliveryBatchId).orElse(null)
                 : pick.map(PickJpaEntity::getDeliveryBatchId).orElse(null);

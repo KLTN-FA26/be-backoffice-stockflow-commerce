@@ -68,13 +68,6 @@ public final class FulfillmentPermissions {
     public static final String CONTROLLED_CANCELLATIONS = "fulfillment-controlled-cancellations";
 
     /**
-     * READ: the import template and past imports; CREATE: preview and import a file of vehicle bookings (3-3; kltn-docs
-     * 09 §4.4 "Nhập hàng loạt từ file"; V20261108001500; since 04/12/2026 a line books a vehicle). Dispatchers,
-     * warehouse managers and the system admin. The code keeps its old name: roles and clients know it.
-     */
-    public static final String WAYBILL_IMPORTS = "fulfillment-waybill-imports";
-
-    /**
      * UPDATE: record a milestone of a vehicle's journey the carrier told the warehouse about - picked up, on its way
      * (kltn-docs 09 §4.5, decision 2026-12-02; V20270206000120). Warehouse manager and system admin.
      */

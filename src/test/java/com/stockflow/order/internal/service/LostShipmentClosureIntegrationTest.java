@@ -179,7 +179,8 @@ class LostShipmentClosureIntegrationTest {
                         consent)));
         UUID second = handOverTwoCartons();
         orders.recordShipmentDeliveryFailed(orderId, second, DeliveryFailureReason.LOST, null, staff);
-        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        assertThat(orders.findById(orderId).orElseThrow().status()).as("P9 (GT-34): a failure leaves it SHIPPED")
+                .isEqualTo(OrderStatus.SHIPPED);
         assertThat(installmentOrders.deliveredInFullAt(orderId)).as("batch 2 is still to be decided").isEmpty();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ?", Long.class,
                 orderId)).isZero();
@@ -219,7 +220,7 @@ class LostShipmentClosureIntegrationTest {
         // Batch 1 arrived, batch 2 was lost (PARTIALLY_FULFILLED); nothing is refundable, so nothing was refunded: it
         // is not "Hoàn một phần" (WF-05 BE-45, audit r2 contract M-6) - it stays PARTIALLY_FULFILLED and the nightly
         // settlement closes it from there (Order.closeWithoutRefund).
-        assertThat(statusHistory()).endsWith("DELIVERY_FAILED>PARTIALLY_FULFILLED");
+        assertThat(statusHistory()).endsWith("SHIPPED>PARTIALLY_FULFILLED");
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         OrderSettlementService settlement = context.getBean(OrderSettlementService.class);
         assertThat(settlement.closingCandidates(0, 1000)).as("a closing candidate from PARTIALLY_FULFILLED")

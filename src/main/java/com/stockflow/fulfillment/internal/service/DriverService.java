@@ -13,8 +13,10 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.Role;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.contracts.DriverTransferred;
+import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DriverProfileChangeJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DriverProfileJpaEntity;
+import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DriverProfileChangeJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DriverProfileJpaRepository;
 import com.stockflow.identity.api.AssignableUser;
@@ -51,6 +53,10 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Scope: a warehouse-bound caller sees and changes only the profiles of the warehouses they are assigned to; one of
  * another warehouse is answered as not found. A transfer is checked against the profile's warehouse only: the
  * destination need be one of the driver's warehouses, not the manager's.</p>
+ *
+ * <p>A driver on a trip ASSIGNED or DISPATCHED (kltn-docs 09 BR-49, XR-2) is neither stopped nor moved to another
+ * warehouse ({@code DRIVER_ON_TRIP}, naming the trip; {@code tg_driver_profile_on_trip} says it again). The phone may
+ * still be corrected: the trip keeps the one it copied.</p>
  */
 @Service
 @Transactional
@@ -76,14 +82,17 @@ class DriverService implements Drivers {
     private final IdentityService identity;
     private final WarehouseService warehouses;
     private final ApplicationEventPublisher publisher;
+    private final DispatchLoadJpaRepository trips;
 
     DriverService(DriverProfileJpaRepository profiles, DriverProfileChangeJpaRepository changes,
-                  IdentityService identity, WarehouseService warehouses, ApplicationEventPublisher publisher) {
+                  IdentityService identity, WarehouseService warehouses, ApplicationEventPublisher publisher,
+                  DispatchLoadJpaRepository trips) {
         this.profiles = profiles;
         this.changes = changes;
         this.identity = identity;
         this.warehouses = warehouses;
         this.publisher = publisher;
+        this.trips = trips;
     }
 
     @Override
@@ -212,6 +221,9 @@ class DriverService implements Drivers {
         if (!problems.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Invalid driver status", problems);
         }
+        if (INACTIVE.equals(target) && !INACTIVE.equals(row.getStatus())) {
+            requireNotOnTrip(row);
+        }
         row.changeStatus(target);
         return save(row, Identifiers.newId(), "STATUS", null, why, actor);
     }
@@ -237,6 +249,7 @@ class DriverService implements Drivers {
         }
         requireActiveWarehouse(toWarehouseId, "toWarehouseId");
         requireAssigned(row.getUserId(), toWarehouseId);
+        requireNotOnTrip(row);
         UUID from = row.getWarehouseId();
         row.moveTo(toWarehouseId);
         UUID changeId = Identifiers.newId();
@@ -294,6 +307,19 @@ class DriverService implements Drivers {
             throw new BusinessException(ErrorCode.DRIVER_NOT_FOUND);
         }
         return row;
+    }
+
+    /** 09 BR-49 (XR-2): a driver on a trip not back yet is neither stopped nor moved. */
+    private void requireNotOnTrip(DriverProfileJpaEntity row) {
+        trips.findByDriverUserIdInAndStatusIn(List.of(row.getUserId()), LoadAssignments.ON_TRIP).stream().findFirst()
+                .ifPresent(trip -> {
+                    throw onTrip(row.getUserId(), trip);
+                });
+    }
+
+    private static BusinessException onTrip(UUID userId, DispatchLoadJpaEntity trip) {
+        return new BusinessException(ErrorCode.DRIVER_ON_TRIP, "Driver %s is on trip %s".formatted(userId,
+                trip.getCode()), List.of(), Map.of("loadId", trip.getId().toString(), "loadCode", trip.getCode()));
     }
 
     /** The profile's warehouse must be one the System Admin assigned the account to (owner decision q5). */

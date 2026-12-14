@@ -17,6 +17,8 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- The booking of a vehicle is history since V20270329000100 (XR-2): these checks write it on purpose.
+SET LOCAL fulfillment.replay_history = 'on';
 CREATE FUNCTION pg_temp.expect_fail_by(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     BEGIN
@@ -78,10 +80,9 @@ INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, statu
 VALUES (md5('qa99m:load2')::uuid, 'LD-QA-99M2', gen_random_uuid(), md5('demo:wh:HCM')::uuid,
         'CANCELLED', NOW(), 'qa');
 
-\echo '--- the booked price of a load (ck_dispatch_load_booked_price, ck_dispatch_load_price_planned)'
-SELECT pg_temp.expect_fail_by('M1 a price on a load still PLANNED', 'ck_dispatch_load_price_planned', $q$
-    UPDATE fulfillment.dispatch_load SET booked_price = 1900000, booked_price_at = NOW()
-     WHERE id = md5('qa99m:load')::uuid $q$);
+\echo '--- the booked price of a load (ck_dispatch_load_booked_price)'
+-- M1 / M8 (a price on a PLANNED load) went with ck_dispatch_load_price_planned in V20270329000100: a trip
+-- brought back from VEHICLE_BOOKED keeps its booking, read-only (99_load_assignment.sql).
 UPDATE fulfillment.dispatch_load SET status = 'VEHICLE_BOOKED',
        booked_at = NOW(), booked_by = md5('demo:user:editor')::uuid WHERE id = md5('qa99m:load')::uuid;
 SELECT pg_temp.expect_fail_by('M2 a price without the time it was recorded', 'ck_dispatch_load_booked_price', $q$
@@ -99,9 +100,6 @@ SELECT pg_temp.expect_ok('M6 the agreed price with the time it was recorded', $q
      WHERE id = md5('qa99m:load')::uuid $q$);
 SELECT pg_temp.expect_ok('M7 a price of zero (a free trip) is a price', $q$
     UPDATE fulfillment.dispatch_load SET booked_price = 0 WHERE id = md5('qa99m:load')::uuid $q$);
-SELECT pg_temp.expect_fail_by('M8 back to PLANNED keeping the price', 'ck_dispatch_load_price_planned', $q$
-    UPDATE fulfillment.dispatch_load SET status = 'PLANNED', booked_at = NULL, booked_by = NULL
-     WHERE id = md5('qa99m:load')::uuid $q$);
 
 \echo '--- the price of a cancelled booking (ck_load_booking_cancellation_price)'
 SELECT pg_temp.expect_fail_by('C1 a cancelled booking with a negative price', 'ck_load_booking_cancellation_price', $q$
@@ -126,7 +124,9 @@ SELECT pg_temp.expect_ok('T2 on its way', $q$
 SELECT pg_temp.expect_fail_by('T3 the same milestone twice for one load', 'uk_tracking_milestone', $q$
     INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, recorded_at, recorded_by)
     VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, 'PICKED_UP', NOW(), NOW(), md5('demo:user:editor')::uuid) $q$);
-SELECT pg_temp.expect_fail_by('T4 RETURNED: only a webhook could report it', 'ck_tracking_milestone_kind', $q$
+-- Since V20270330000100 RETURNED is the driver's "Về kho" (BR-55), tapped on a trip that is out: never typed with a
+-- carrier's time on a trip that is not (99_journey_milestones attacks the rest).
+SELECT pg_temp.expect_fail_by('T4 RETURNED of a trip not out, with a carrier''s time', 'tg_tracking_milestone_journey', $q$
     INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, recorded_at, recorded_by)
     VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, 'RETURNED', NOW(), NOW(), md5('demo:user:editor')::uuid) $q$);
 SELECT pg_temp.expect_fail_by('T5 RETURNING likewise', 'ck_tracking_milestone_kind', $q$
@@ -176,13 +176,13 @@ SELECT pg_temp.expect_true('G3 none of its columns exists', NOT EXISTS (
          ('ordering', 'delivery_failure_case', 'redelivery_fee_suggested'))));
 SELECT pg_temp.expect_true('G4 the carrier catalogue is gone too (V20270317000100: a booking names no carrier)', NOT EXISTS (
     SELECT 1 FROM information_schema.tables WHERE table_schema = 'fulfillment' AND table_name = 'carrier'));
-SELECT pg_temp.expect_true('G5 the milestone has recorded_by and keeps only the two kinds', EXISTS (
-    SELECT 1 FROM information_schema.columns
-     WHERE table_schema = 'fulfillment' AND table_name = 'tracking_milestone' AND column_name = 'recorded_by')
+-- V20270330000100 (XR-4): the driver's DEPARTED / ARRIVED / RETURNED joined the two kinds typed by hand before, which
+-- stay for the trips of then.
+SELECT pg_temp.expect_true('G5 the milestone has recorded_by; the two kinds of before stay beside the driver''s three',
+    EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'fulfillment' AND table_name = 'tracking_milestone' AND column_name = 'recorded_by')
     AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_tracking_milestone_kind')
-        LIKE '%PICKED_UP%IN_TRANSIT%'
-    AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_tracking_milestone_kind')
-        NOT LIKE '%RETURN%');
+        LIKE '%DEPARTED%ARRIVED%RETURNED%PICKED_UP%IN_TRANSIT%');
 SELECT pg_temp.expect_true('G6 the notifications of the removed features and the sweeper''s lock are gone', NOT EXISTS (
     SELECT 1 FROM notification.user_notification WHERE category IN ('CARRIER_BOOKING', 'FREIGHT_OVERRUN'))
     AND NOT EXISTS (SELECT 1 FROM platform.shedlock WHERE name = 'fulfillment.settleCarrierBookings'));

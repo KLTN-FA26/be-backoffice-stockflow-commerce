@@ -25,7 +25,8 @@ import java.util.Objects;
  * @param kitGroup  the physical set it was sealed in (a package's {@code kit_group_id}), or null; carried for the
  *                  caller
  * @param groupKey  the order or shipment it belongs to, or null. Carried for the caller; the planner does
- *                  not keep a group in one vehicle, since a shipment may span vehicles (LP-3, design v2 Q7)
+ *                  not keep a group in one vehicle (design v2 Q7): a shipment placed on several is split per vehicle
+ *                  when its plan is confirmed (BR-56)
  * @param fill      lower-priority cargo that only tops up the space the main cargo leaves and never needs a vehicle
  *                  of its own (docs 09 §4.2 "Ưu tiên + hàng chèn")
  */

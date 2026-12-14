@@ -1353,7 +1353,7 @@ VEHICLE = {  # preset vehicle types: kind, inner length, width, height (mm), pay
     "TRUCK-1T25": ("TRUCK", 3100, 1600, 1600, 1250), "TRUCK-2T5": ("TRUCK", 4300, 1800, 1800, 2500),
 }
 VEHICLE_PRICE = {"TRUCK-1T25": 1_450_000, "TRUCK-2T5": 2_150_000}  # agreed for the vehicle, VND excluding VAT
-WAYBILL_SEQ = {}  # (warehouse prefix, business day) -> last sequence, written out as fulfillment.waybill_counter
+WAYBILL_SEQ = {}  # (warehouse prefix, business day) -> last sequence, written out as fulfillment.trip_code_counter
 
 
 def luhn_digit(digits):
@@ -1528,9 +1528,9 @@ def deliver(sh, when, by, failure=None):
     upd("ordering.order_shipment", sh["order_shipment"], status=status, outcome_at=when, outcome_by=by,
         failure_reason=failure, failure_note="Khách vắng nhà" if failure else None)
     sh["status"] = status
-    if failure:
-        o.move("DELIVERY_FAILED", when, by, "Giao không thành công", delivery_failure_reason=failure)
-    else:
+    # P9 (17 §5.1, GT-34, V20270402001000): a failed delivery leaves the order where its shipments put it (SHIPPED);
+    # no order goes DELIVERY_FAILED any more.
+    if not failure:
         o.delivered_at = when
         o.move("DELIVERED", when, by, "Khách đã nhận hàng", delivered_at=when)
 
@@ -1928,6 +1928,11 @@ def refund_cancelled(o, settled, refunded, reference, liquidated):
         source_id=o.id, currency="VND", collected_amount=collected, closed_amount=0, reduced_amount=0,
         surplus_amount=collected, fee_amount=0, fee_covered_amount=0, refundable_amount=collected, fee_owed_amount=0,
         settled_by=U["ketoan"], settled_at=settled)
+    # P8 (15 BR-36, §4.5): a settlement that makes money refundable opens the customer's payable in the same step
+    # (OrderSettlementService.save); assert_order_refund holds the refunds to it. No choice recorded = a refund (TT-11).
+    ins("payment.customer_payable", settled, id=uid("payable:" + o.key), order_id=o.id, customer_id=o.c["id"],
+        order_number=o.number, currency="VND", source_kind="SETTLEMENT", settlement_id=uid("settlement:" + o.key),
+        amount=collected)
     ins("payment.refund_record", refunded, id=uid("refund:" + o.key), order_id=o.id, customer_id=o.c["id"],
         order_number=o.number, amount=collected, currency="VND", refunded_on=refunded.date(), reference=reference,
         note="Hoàn tiền cọc do hủy đơn", status="RECORDED", recorded_by=U["ketoan"], recorded_at=refunded)
@@ -2049,9 +2054,9 @@ def epilogue():
                          f"VALUES ({q(kind)}, {q(d)}, {last}) ON CONFLICT (document_type, sequence_date) DO UPDATE "
                          f"SET last_value = GREATEST(platform.document_sequence.last_value, EXCLUDED.last_value);")
     for (p, d), last in sorted(WAYBILL_SEQ.items()):
-        lines.append(f"INSERT INTO fulfillment.waybill_counter (warehouse_id, day, last_seq) "
+        lines.append(f"INSERT INTO fulfillment.trip_code_counter (warehouse_id, day, last_seq) "
                      f"VALUES ({q(WID[p])}, {q(d)}, {last}) ON CONFLICT (warehouse_id, day) DO UPDATE "
-                     f"SET last_seq = GREATEST(fulfillment.waybill_counter.last_seq, EXCLUDED.last_seq);")
+                     f"SET last_seq = GREATEST(fulfillment.trip_code_counter.last_seq, EXCLUDED.last_seq);")
     lines += ["", "COMMIT;", ""]
     return chr(10).join(lines)
 
@@ -2090,6 +2095,9 @@ PRELUDE = r"""
 BEGIN;
 SET LOCAL statement_timeout = 0;
 SET LOCAL lock_timeout = '30s';
+-- The trips here were booked outside the system and loaded by scanning, before XR-2 (10/12/2026): the history
+-- they replay is written on purpose (V20270329000100, tg_dispatch_load_assignment).
+SET LOCAL fulfillment.replay_history = 'on';
 
 DO $$
 BEGIN

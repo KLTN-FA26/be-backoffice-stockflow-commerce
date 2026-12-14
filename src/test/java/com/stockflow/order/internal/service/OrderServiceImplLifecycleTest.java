@@ -140,7 +140,8 @@ class OrderServiceImplLifecycleTest {
     }
 
     @Test
-    @DisplayName("a failed delivery needs a note for OTHER (VALIDATION_FAILED) and is idempotent for the same report")
+    @DisplayName("a failed delivery needs a note for OTHER (VALIDATION_FAILED); the order stays SHIPPED and nothing is "
+            + "written (P9, GT-34)")
     void deliveryFailure() {
         Order order = OrderFixtures.released();
         order.markPacked(NOW, STAFF);
@@ -150,10 +151,10 @@ class OrderServiceImplLifecycleTest {
         assertThat(codeOf(() -> service.recordDeliveryFailure(order.id().value(), DeliveryFailureReason.OTHER, " ",
                 STAFF))).isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(service.recordDeliveryFailure(order.id().value(), DeliveryFailureReason.CUSTOMER_ABSENT, null, STAFF)
-                .status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+                .status()).isEqualTo(OrderStatus.SHIPPED);
         service.recordDeliveryFailure(order.id().value(), DeliveryFailureReason.CUSTOMER_ABSENT, null, STAFF);
 
-        verify(repository, org.mockito.Mockito.times(1)).save(order);
+        verify(repository, org.mockito.Mockito.never()).save(order);
     }
 
     @Test

@@ -35,6 +35,10 @@ import java.util.stream.Collectors;
  * nothing is reprinted (the repack parcels whose labels did went with 4C-7). Until then a shipment partly held by a plan is not planned elsewhere (LP-5).
  * LP-4 already refused this for an order that does not allow partial shipments. Idempotent: a parcel already moved is
  * not moved again.
+ *
+ * <p>Only the parcels the plan placed on no vehicle: the split per vehicle (BR-56, 11/12/2026) is the confirmation's
+ * ({@link ShipmentsPerVehicle}), and leaves the left-behind parcels with the shipment that kept its first vehicle's -
+ * the one split here. A shipment split off per vehicle has no left-behind parcel.</p>
  */
 @Component
 class LeftBehindParcels {

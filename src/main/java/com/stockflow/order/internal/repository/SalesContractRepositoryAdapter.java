@@ -290,7 +290,8 @@ class SalesContractRepositoryAdapter implements SalesContractRepository {
                         e.getQuantityTolerancePercent(), e.getWarrantyMonths(),
                         new ContractAgreement.SellerSigner(e.getSellerSignerName(), e.getSellerSignerTitle(),
                                 e.getSellerSignerAuthorizationRef()),
-                        new ContractAgreement.BuyerSigner(e.getBuyerSignerName(), e.getBuyerSignerTitle())),
+                        new ContractAgreement.BuyerSigner(e.getBuyerSignerName(), e.getBuyerSignerTitle()),
+                        e.getShortfallChoiceDays(), e.getFailedDeliveryFeeClause()),
                         e.isNonStandardTerms())
                 .restoreSigning(e.getRevision(), e.getSignBy(), e.getCustomerSignedAt(), e.getDrawnUpBy())
                 .restoreTermsReview(e.getTermsReview(), e.getTermsReviewNote(), e.getTermsReviewRequestedBy(),

@@ -40,21 +40,24 @@ class OrderStatusTest {
             Map.entry(PICKING, EnumSet.of(PACKED, PARTIALLY_FULFILLED, ON_HOLD, CANCELLED)),
             // PARTIALLY_REFUNDED: a shipment came back while the others arrived, its part refunded (RTM-RETURNED-PARTIAL).
             // CLOSED: the same with nothing made refundable (WF-05 BE-45, audit r2 contract M-6).
-            Map.entry(PARTIALLY_FULFILLED, EnumSet.of(PACKED, SHIPPED, DELIVERY_FAILED, DELIVERED, RETURNED, ON_HOLD,
+            // P9 (GT-34): no edge into DELIVERY_FAILED from anywhere - a failed delivery is no order status.
+            Map.entry(PARTIALLY_FULFILLED, EnumSet.of(PACKED, SHIPPED, DELIVERED, RETURNED, ON_HOLD,
                     PARTIALLY_REFUNDED, CLOSED)),
             Map.entry(PACKED, EnumSet.of(SHIPPED, PARTIALLY_FULFILLED, ON_HOLD, CANCELLED)),
             Map.entry(ON_HOLD, EnumSet.of(CONFIRMED, PENDING_PAYMENT, AWAITING_STOCK, IN_PRODUCTION, READY_TO_FULFILL,
                     PICKING, PARTIALLY_FULFILLED, PACKED, CANCELLED)),
-            // ON_HOLD: a shipment came back - held for the failed delivery (WF-05 fix plan, sections 2-3).
-            Map.entry(SHIPPED, EnumSet.of(DELIVERED, DELIVERY_FAILED, PARTIALLY_FULFILLED, ON_HOLD)),
-            Map.entry(DELIVERY_FAILED, EnumSet.of(DELIVERED, RETURNED, PARTIALLY_FULFILLED, ON_HOLD)),
-            Map.entry(DELIVERED, EnumSet.of(COMPLETED, RETURN_REQUESTED, DELIVERY_FAILED)),
+            // ON_HOLD: a shipment came back - held for the failed delivery (WF-05 fix plan, sections 2-3; legacy).
+            // RETURNED (P9, 17 §5.1, GT-34): terminated with nothing delivered.
+            Map.entry(SHIPPED, EnumSet.of(DELIVERED, PARTIALLY_FULFILLED, ON_HOLD, RETURNED)),
+            // Legacy (P9): its edges out stay. SHIPPED (P6, 17 §5.1): a result corrected to a delivery with exceptions.
+            Map.entry(DELIVERY_FAILED, EnumSet.of(DELIVERED, RETURNED, PARTIALLY_FULFILLED, ON_HOLD, SHIPPED)),
+            Map.entry(DELIVERED, EnumSet.of(COMPLETED, RETURN_REQUESTED, SHIPPED)),
             // WF-05 BE-40: back to the status the claim was opened from; BE-46: where the shipments say.
             Map.entry(RETURN_REQUESTED, EnumSet.of(RETURNED, DELIVERED, COMPLETED, REFUNDED, PARTIALLY_REFUNDED,
-                    DELIVERY_FAILED, PARTIALLY_FULFILLED)),
+                    SHIPPED, PARTIALLY_FULFILLED)),
             // WF-05 X-8 (BE-45): claims ended without a refund - back to the delivery path. CLOSED: the carrier brought
             // everything back or lost it and nothing was made refundable (audit r2 contract M-6).
-            Map.entry(RETURNED, EnumSet.of(REFUNDED, PARTIALLY_REFUNDED, DELIVERED, COMPLETED, DELIVERY_FAILED,
+            Map.entry(RETURNED, EnumSet.of(REFUNDED, PARTIALLY_REFUNDED, DELIVERED, COMPLETED, SHIPPED,
                     PARTIALLY_FULFILLED, CLOSED)),
             // RETURNED (TT-4): a refund record was voided - the order waits for its refund again.
             Map.entry(REFUNDED, EnumSet.of(CLOSED, RETURN_REQUESTED, RETURNED)),
@@ -97,6 +100,14 @@ class OrderStatusTest {
         assertThat(EnumSet.allOf(OrderStatus.class).stream().filter(s -> s.canTransitionTo(CANCELLED)))
                 .containsExactlyInAnyOrder(DRAFT, PENDING_CONTRACT, PENDING_PAYMENT, CONFIRMED, AWAITING_STOCK,
                         IN_PRODUCTION, READY_TO_FULFILL, PICKING, PACKED, ON_HOLD);
+    }
+
+    @Test
+    @DisplayName("P9 (17 §5.1, GT-34): nothing moves into DELIVERY_FAILED; a legacy order still leaves it")
+    void noOrderMovesIntoDeliveryFailed() {
+        assertThat(EnumSet.allOf(OrderStatus.class).stream().filter(s -> s.canTransitionTo(DELIVERY_FAILED))).isEmpty();
+        assertThat(EnumSet.allOf(OrderStatus.class).stream().filter(DELIVERY_FAILED::canTransitionTo))
+                .containsExactlyInAnyOrder(DELIVERED, RETURNED, PARTIALLY_FULFILLED, ON_HOLD, SHIPPED);
     }
 
     @Test

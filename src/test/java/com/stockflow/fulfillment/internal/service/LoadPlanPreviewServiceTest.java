@@ -21,7 +21,6 @@ import com.stockflow.fulfillment.internal.entity.VehicleTypeJpaEntity;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
-import com.stockflow.fulfillment.internal.repository.LoadNumbers;
 import com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository;
 import com.stockflow.fulfillment.internal.repository.LoadPlanNumbers;
 import com.stockflow.fulfillment.internal.repository.LoadPlanPackageJpaRepository;
@@ -107,7 +106,7 @@ class LoadPlanPreviewServiceTest {
     };
     private final DispatchLoadJpaRepository loads = mock(DispatchLoadJpaRepository.class);
     private final DispatchLoadStore loadStore = mock(DispatchLoadStore.class);
-    private final LoadNumbers loadNumbers = mock(LoadNumbers.class);
+    private final TripCodes loadNumbers = mock(TripCodes.class);
     private final WarehouseService warehouses = mock(WarehouseService.class);
     private final com.stockflow.identity.api.IdentityService identities = mock(com.stockflow.identity.api.IdentityService.class);
     private final LoadPlanEstimateComparison estimates = mock(LoadPlanEstimateComparison.class);

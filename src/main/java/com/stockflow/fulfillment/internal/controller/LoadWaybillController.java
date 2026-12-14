@@ -2,96 +2,35 @@ package com.stockflow.fulfillment.internal.controller;
 
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.security.Action;
-import com.stockflow.common.security.AuthenticatedUser;
-import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.RequiresPermission;
-import com.stockflow.common.storage.FileUpload;
-import com.stockflow.common.storage.IncomingFiles;
-import com.stockflow.common.storage.StorageException;
-import com.stockflow.common.storage.UploadSlot;
-import com.stockflow.common.storage.UploadSlotRequest;
 import com.stockflow.fulfillment.internal.controller.dto.WaybillFileResponse;
-import com.stockflow.fulfillment.internal.service.Dispatching;
 import com.stockflow.fulfillment.internal.service.LoadWaybillFiles;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import jakarta.validation.Valid;
 import org.springframework.http.CacheControl;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestPart;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.List;
 import java.util.UUID;
 
 /**
- * A load's waybill files (the attachments of its trip) (kltn-docs 09 §4.4, BR-24, BR-28). The number itself is the system's,
- * made when the vehicle is booked (decisions NC-2, NC-2b): there is no call that sets or corrects it, and no history of
- * changes (RP-VANDON). Attaching a file is
- * the dispatcher's loading work ({@code fulfillment-dispatch:UPDATE}); reading is {@code fulfillment-shipments:READ}, as
- * the load is. Customers never see the files.
+ * A trip's waybill files of before, read-only (kltn-docs 09 §4.4, BR-28; XR-2, 10/12/2026: nothing is booked or
+ * attached any more - the attaching calls went with it). Reading is {@code fulfillment-shipments:READ}, as the trip is.
+ * Customers never see the files.
  */
 @RestController
 @RequestMapping("/api/v1/fulfillment/loads/{loadId}")
 @Tag(name = "Fulfillment - dispatch")
 class LoadWaybillController {
 
-    private final Dispatching dispatching;
     private final LoadWaybillFiles files;
-    private final DispatchWebMapper mapper;
 
-    LoadWaybillController(Dispatching dispatching, LoadWaybillFiles files, DispatchWebMapper mapper) {
-        this.dispatching = dispatching;
+    LoadWaybillController(LoadWaybillFiles files) {
         this.files = files;
-        this.mapper = mapper;
-    }
-
-    @PostMapping(path = "/waybill-files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Keep the carrier's waybill file with the load (multipart: file; PDF, image, Word or Excel)")
-    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
-    public ApiResponse<WaybillFileResponse> attach(@PathVariable UUID loadId, @RequestPart("file") MultipartFile file,
-                                                   @AuthenticatedUser CurrentUser actor) {
-        try (InputStream content = file.getInputStream()) {
-            var upload = new FileUpload(file.getOriginalFilename() == null ? "waybill" : file.getOriginalFilename(),
-                    file.getContentType(), file.getSize(), content);
-            return ApiResponse.ok(toResponse(files.attach(loadId, IncomingFiles.sent(List.of(upload)),
-                    actor.userId())));
-        } catch (IOException ex) {
-            throw new StorageException("Could not read the multipart upload", ex);
-        }
-    }
-
-    @PostMapping(path = "/waybill-files/uploads", consumes = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(summary = "Step one of a waybill file uploaded straight to storage: a signed PUT for the declared file")
-    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
-    public ResponseEntity<ApiResponse<UploadSlot>> beginUpload(@PathVariable UUID loadId,
-                                                               @Valid @RequestBody UploadSlotRequest request,
-                                                               @AuthenticatedUser CurrentUser actor) {
-        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
-                .body(ApiResponse.ok(files.beginUpload(loadId, request, actor.userId())));
-    }
-
-    @PostMapping(path = "/waybill-files", consumes = MediaType.APPLICATION_JSON_VALUE)
-    @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Keep a waybill file uploaded through /uploads; the same uploadId again answers the same file")
-    @RequiresPermission(resource = FulfillmentResources.DISPATCH, action = Action.UPDATE)
-    public ApiResponse<WaybillFileResponse> attachUploaded(@PathVariable UUID loadId,
-                                                           @Valid @RequestBody WaybillFileResponse.Uploaded body,
-                                                           @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(toResponse(files.attach(loadId,
-                IncomingFiles.uploaded(actor.userId(), List.of(body.uploadId())), actor.userId())));
     }
 
     @GetMapping("/waybill-files")

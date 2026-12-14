@@ -15,10 +15,17 @@ import java.util.UUID;
  *                  same order before paying the refund out. Zero for none; never set off here
  */
 public record OrderRefund(UUID orderId, String orderNumber, UUID customerId, String currency, BigDecimal refundable,
-                          BigDecimal refunded, BigDecimal remaining, BigDecimal feeOwed) {
+                          BigDecimal refunded, BigDecimal remaining, BigDecimal feeOwed, BigDecimal credited) {
 
     public OrderRefund {
         feeOwed = feeOwed == null ? BigDecimal.ZERO : feeOwed;
+        credited = credited == null ? BigDecimal.ZERO : credited;
+    }
+
+    /** Nothing kept as a credit (P8): {@code credited} zero. */
+    public OrderRefund(UUID orderId, String orderNumber, UUID customerId, String currency, BigDecimal refundable,
+                       BigDecimal refunded, BigDecimal remaining, BigDecimal feeOwed) {
+        this(orderId, orderNumber, customerId, currency, refundable, refunded, remaining, feeOwed, BigDecimal.ZERO);
     }
 
     /** Without the fee owed: zero. */

@@ -296,10 +296,11 @@ SELECT pg_temp.expect_fail('O64b SHIPPED → CANCELLED (BR-031: after shipping, 
            cancellation_reason = 'x' WHERE id = md5('qa:order:l1')::uuid $q$);
 SELECT pg_temp.expect_fail('O65 DELIVERED without delivered_at', $q$
     UPDATE ordering.customer_order SET status = 'DELIVERED' WHERE id = md5('qa:order:l1')::uuid $q$);
-SELECT pg_temp.expect_ok('O65b failed, then delivered on a retry', $q$
+SELECT pg_temp.expect_fail('O65a a failed delivery is no order status (P9, GT-34): SHIPPED stays, never DELIVERY_FAILED', $q$
     UPDATE ordering.customer_order SET status = 'DELIVERY_FAILED', delivery_failure_reason = 'CUSTOMER_ABSENT'
-     WHERE id = md5('qa:order:l1')::uuid;
-    UPDATE ordering.customer_order SET status = 'DELIVERED', delivery_failure_reason = NULL, delivered_at = NOW()
+     WHERE id = md5('qa:order:l1')::uuid $q$);
+SELECT pg_temp.expect_ok('O65b failed and still SHIPPED, then delivered on a retry', $q$
+    UPDATE ordering.customer_order SET status = 'DELIVERED', delivered_at = NOW()
      WHERE id = md5('qa:order:l1')::uuid $q$);
 SELECT pg_temp.expect_fail('O66 COMPLETED without completed_at', $q$
     UPDATE ordering.customer_order SET status = 'COMPLETED' WHERE id = md5('qa:order:l1')::uuid $q$);

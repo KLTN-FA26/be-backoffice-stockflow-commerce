@@ -1,7 +1,8 @@
 package com.stockflow.fulfillment.internal.service;
 
-import com.stockflow.support.Bookings;
+import com.stockflow.support.TripAssignments;
 import com.stockflow.common.domain.Money;
+import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
@@ -18,7 +19,6 @@ import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
-import com.stockflow.fulfillment.internal.repository.LoadNumbers;
 import com.stockflow.fulfillment.internal.repository.PackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.ParcelContents;
 import com.stockflow.fulfillment.internal.repository.PickJpaRepository;
@@ -52,6 +52,7 @@ import static com.stockflow.fulfillment.internal.service.FulfillmentFixtures.WAR
 import static com.stockflow.fulfillment.internal.service.FulfillmentFixtures.refusal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -70,7 +71,8 @@ class DispatchServiceTest {
     private final DispatchLoadShipmentJpaRepository members = mock(DispatchLoadShipmentJpaRepository.class);
     private final DispatchLoadPackageJpaRepository loaded = mock(DispatchLoadPackageJpaRepository.class);
     private final DispatchLoadStore store = mock(DispatchLoadStore.class);
-    private final LoadNumbers numbers = mock(LoadNumbers.class);
+    private final TripCodes tripCodes = new TripCodes(com.stockflow.support.TripAssignments.counterOf(1), "SFC");
+    private final LoadAssignments assignments = mock(LoadAssignments.class);
     private final ShipmentJpaRepository shipments = mock(ShipmentJpaRepository.class);
     private final ShipmentLocks locks = mock(ShipmentLocks.class);
     private final PackageJpaRepository packages = mock(PackageJpaRepository.class);
@@ -86,9 +88,9 @@ class DispatchServiceTest {
     private final LeftBehindParcels leftBehind = mock(LeftBehindParcels.class);
     private final com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository milestones =
             mock(com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository.class);
-    private final DispatchService service = new DispatchService(loads, members, loaded, store, numbers, shipments, locks,
+    private final DispatchService service = new DispatchService(loads, members, loaded, store, tripCodes, shipments, locks,
             packages, packageLines, picks, vehicleTypes, timeline, context, orders, warehouses, identities, planVehicles,
-            leftBehind, new Waybills(com.stockflow.support.Bookings.counterOf(1), "SFC"), milestones,
+            leftBehind, milestones,
             mock(VehicleRelayout.class), org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
             Clock.fixed(NOW, ZoneOffset.UTC));
 
@@ -100,10 +102,11 @@ class DispatchServiceTest {
     void aVehicleBeingLoaded() {
         when(warehouses.findWarehouse(WAREHOUSE)).thenReturn(Optional.of(
                 new WarehouseView(WAREHOUSE, "HCM", "HCM warehouse", "1 Le Loi", true)));
-        load = DispatchLoad.planFullTruckload(UUID.randomUUID(), "LD-20261022-0001", UUID.randomUUID(), WAREHOUSE,
-                UUID.randomUUID());
-        Bookings.book(load, "51C-123.45", "Driver Binh", "0900000009", actor.userId(), NOW.minusSeconds(900));
-        load.startLoading(actor.userId(), NOW.minusSeconds(600));
+        service.loadAssignments(assignments);
+        // A trip of before (booked outside the system, being loaded): the reads below are the same for an assigned one.
+        load = TripAssignments.loading(DispatchLoad.planFullTruckload(UUID.randomUUID(), "LD-20261022-0001",
+                UUID.randomUUID(), WAREHOUSE, UUID.randomUUID()), "51C-123.45", "Driver Binh",
+                TripAssignments.LEGACY_WAYBILL, actor.userId(), NOW.minusSeconds(600));
         header = new DispatchLoadJpaEntity(load.snapshot());
         header.apply(load.snapshot());
         when(loads.lockById(load.id())).thenReturn(Optional.of(header));
@@ -191,7 +194,7 @@ class DispatchServiceTest {
             assertThat(page.items()).singleElement().satisfies(row -> {
                 assertThat(row.expectedPackageCount()).isEqualTo(6);
                 assertThat(row.packageCount()).isZero();
-                assertThat(row.waybillNo()).isEqualTo(Bookings.SYSTEM_WAYBILL);
+                assertThat(row.waybillNo()).isEqualTo(TripAssignments.LEGACY_WAYBILL);
                 assertThat(row.status()).isEqualTo("LOADING");
                 assertThat(row.vehiclePlate()).isEqualTo("51C-123.45");
             });
@@ -214,7 +217,7 @@ class DispatchServiceTest {
                 assertThat(s.loadedCount()).isZero();
             });
             assertThat(detail.expectedPackageCount()).isEqualTo(1);
-            assertThat(detail.waybillNo()).isEqualTo(Bookings.SYSTEM_WAYBILL);
+            assertThat(detail.waybillNo()).isEqualTo(TripAssignments.LEGACY_WAYBILL);
         }
 
         @Test
@@ -488,76 +491,88 @@ class DispatchServiceTest {
             UUID unknown = UUID.randomUUID();
             when(loads.findKeyById(unknown)).thenReturn(Optional.empty());
 
-            assertThat(refusal(() -> service.book(unknown, new Dispatching.Booking(null, null, null, null, null), actor))
-                    .errorCode()).isEqualTo(ErrorCode.LOAD_NOT_FOUND);
+            assertThat(refusal(() -> service.assign(unknown, new Dispatching.AssignmentRequest(UUID.randomUUID(),
+                    UUID.randomUUID(), null, 0L), actor)).errorCode()).isEqualTo(ErrorCode.LOAD_NOT_FOUND);
             assertThat(refusal(() -> service.startLoading(unknown, actor)).errorCode()).isEqualTo(ErrorCode.LOAD_NOT_FOUND);
-            assertThat(refusal(() -> service.cancelBooking(unknown, "x", actor)).errorCode())
-                    .isEqualTo(ErrorCode.LOAD_NOT_FOUND);
+            assertThat(refusal(() -> service.unassign(unknown, new Dispatching.UnassignmentRequest("x", 0L), actor))
+                    .errorCode()).isEqualTo(ErrorCode.LOAD_NOT_FOUND);
+        }
+
+        private DispatchLoad.Crew crewChecked() {
+            DispatchLoad.Crew crew = new DispatchLoad.Crew(UUID.randomUUID(), "51C-9", UUID.randomUUID(), "An",
+                    "0912000001");
+            when(assignments.requireEligible(eq(vehicleHeader), any(), eq(crew.vehicleId()), eq(crew.driverUserId())))
+                    .thenReturn(crew);
+            return crew;
         }
 
         @Test
-        @DisplayName("a booking needs the plate and the driver's name and phone (NC-1)")
-        void bookingNeedsThePlateAndTheDriver() {
-            confirmedPlan();
-            var refused = refusal(() -> service.book(vehicle.id(), new Dispatching.Booking(null, "An", "0900",
-                    new BigDecimal("1500000"), null), actor));
-            assertThat(refused.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
-            assertThat(refused.fieldErrors()).extracting(com.stockflow.common.api.FieldError::field)
-                    .containsExactly("vehiclePlate");
-            assertThat(refusal(() -> service.book(vehicle.id(), new Dispatching.Booking("51C-9", " ", null,
-                    new BigDecimal("1500000"), null), actor)).fieldErrors())
-                    .extracting(com.stockflow.common.api.FieldError::field).containsExactly("driverName", "driverPhone");
-            assertThat(vehicle.status()).isEqualTo(LoadStatus.PLANNED);
-        }
+        @DisplayName("XR-2: a confirmed plan's trip is assigned the crew the checks let through - plate, driver and "
+                + "phone copied - and saved; the history is the store's to write")
+        void assigns() {
+            var ctx = confirmedPlan();
+            DispatchLoad.Crew crew = crewChecked();
 
-        @Test
-        @DisplayName("a confirmed plan's vehicle is booked and saved, the system makes its waybill number "
-                + "(company-warehouse-day-sequence-check digit); the plan must be CONFIRMED")
-        void books() {
-            confirmedPlan();
-            when(shipments.findByIdIn(any())).thenReturn(List.of());
+            var detail = service.assign(vehicle.id(), new Dispatching.AssignmentRequest(crew.vehicleId(),
+                    crew.driverUserId(), " cổng 2 ", vehicleHeader.getVersion()), actor);
 
-            var price = new DispatchLoad.BookedPrice(new BigDecimal("1500000.0000"), NOW);
-
-            var detail = service.book(vehicle.id(), new Dispatching.Booking("51C-9", "An", "0900",
-                    new BigDecimal("1500000"), "morning slot"), actor);
-
-            assertThat(vehicle.status()).isEqualTo(LoadStatus.VEHICLE_BOOKED);
-            assertThat(vehicle.bookedPrice()).isEqualTo(price);
-            assertThat(detail.bookedPrice().price()).isEqualByComparingTo("1500000");
-            assertThat(detail.bookingNote()).isEqualTo("morning slot");
-            assertThat(detail.waybillNo()).isEqualTo(vehicle.waybillNo()).startsWith("SFC-HCM-261022-");
-            assertThat(com.stockflow.fulfillment.internal.domain.WaybillNumber.isValid(detail.waybillNo())).isTrue();
+            assertThat(vehicle.status()).isEqualTo(LoadStatus.ASSIGNED);
+            assertThat(detail.status()).isEqualTo("ASSIGNED");
+            assertThat(detail.vehiclePlate()).isEqualTo("51C-9");
+            assertThat(detail.driverName()).isEqualTo("An");
+            assertThat(detail.assignment()).satisfies(a -> {
+                assertThat(a.vehicleId()).isEqualTo(crew.vehicleId());
+                assertThat(a.driverUserId()).isEqualTo(crew.driverUserId());
+                assertThat(a.driverPhone()).isEqualTo("0912000001");
+                assertThat(a.note()).isEqualTo("cổng 2");
+                assertThat(a.assignedBy()).isEqualTo(actor.userId());
+            });
+            assertThat(detail.waybillNo()).as("no waybill number any more").isNull();
+            verify(assignments).requireEligible(vehicleHeader, ctx.vehicle().spec().typeId(), crew.vehicleId(),
+                    crew.driverUserId());
             verify(store).save(vehicle, vehicleHeader);
         }
 
         @Test
-        @DisplayName("VC-11, O-8: a vehicle booked by hand is booked at the price agreed for it, whole VND, or not at all")
-        void bookingByHandNeedsTheAgreedPrice() {
+        @DisplayName("the trip changed since the dispatcher saw it: OPTIMISTIC_LOCK, nothing checked or saved")
+        void assignAgainstAnOldVersion() {
             confirmedPlan();
-            for (BigDecimal agreed : java.util.Arrays.asList(null, new BigDecimal("-1"), new BigDecimal("1500000.5"))) {
-                var refused = refusal(() -> service.book(vehicle.id(), new Dispatching.Booking("51C-9",
-                        "An", "0900", agreed, null), actor));
-                assertThat(refused.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
-                assertThat(refused.fieldErrors()).extracting(com.stockflow.common.api.FieldError::field)
-                        .containsExactly("agreedPrice");
-            }
+            assertThat(refusal(() -> service.assign(vehicle.id(), new Dispatching.AssignmentRequest(UUID.randomUUID(),
+                    UUID.randomUUID(), null, vehicleHeader.getVersion() + 1), actor)).errorCode())
+                    .isEqualTo(ErrorCode.OPTIMISTIC_LOCK);
+            assertThat(refusal(() -> service.unassign(vehicle.id(), new Dispatching.UnassignmentRequest("x", null),
+                    actor)).errorCode()).isEqualTo(ErrorCode.OPTIMISTIC_LOCK);
+            verify(store, never()).save(any(), any());
+        }
+
+        @Test
+        @DisplayName("a crew the checks refuse is refused, writing nothing (LOAD_VEHICLE_BUSY names the other trip)")
+        void aBusyVehicleIsRefused() {
+            confirmedPlan();
+            UUID vehicleId = UUID.randomUUID();
+            when(assignments.requireEligible(any(), any(), eq(vehicleId), any())).thenThrow(new BusinessException(
+                    ErrorCode.LOAD_VEHICLE_BUSY, "Vehicle 51C-9 is on trip SFC-HCM-261022-002-7"));
+
+            assertThat(refusal(() -> service.assign(vehicle.id(), new Dispatching.AssignmentRequest(vehicleId,
+                    UUID.randomUUID(), null, vehicleHeader.getVersion()), actor)).errorCode())
+                    .isEqualTo(ErrorCode.LOAD_VEHICLE_BUSY);
             assertThat(vehicle.status()).isEqualTo(LoadStatus.PLANNED);
             verify(store, never()).save(any(), any());
         }
 
         @Test
-        @DisplayName("a vehicle whose plan was reopened is not booked: INVALID_LOAD_PLAN_TRANSITION")
-        void planMustBeConfirmedToBook() {
+        @DisplayName("a vehicle whose plan was reopened is not assigned: INVALID_LOAD_PLAN_TRANSITION")
+        void planMustBeConfirmedToAssign() {
             var ctx = confirmedPlan();
             ctx.plan().reopen("again", false, actor.userId(), NOW);
 
-            assertThat(refusal(() -> service.book(vehicle.id(), new Dispatching.Booking("51C-9", "An", "0900",
-                    new BigDecimal("1500000"), null), actor)).errorCode()).isEqualTo(ErrorCode.INVALID_LOAD_PLAN_TRANSITION);
+            assertThat(refusal(() -> service.assign(vehicle.id(), new Dispatching.AssignmentRequest(UUID.randomUUID(),
+                    UUID.randomUUID(), null, vehicleHeader.getVersion()), actor)).errorCode())
+                    .isEqualTo(ErrorCode.INVALID_LOAD_PLAN_TRANSITION);
         }
 
         @Test
-        @DisplayName("loading cannot start before a vehicle is booked: INVALID_LOAD_TRANSITION")
+        @DisplayName("loading cannot start on a trip that is not booked (none is any more): INVALID_LOAD_TRANSITION")
         void loadingNeedsABooking() {
             confirmedPlan();
             when(shipments.findByIdIn(any())).thenReturn(List.of());
@@ -568,32 +583,22 @@ class DispatchServiceTest {
         }
 
         @Test
-        @DisplayName("BR-14: loading a booked vehicle splits off the parcels its plan left behind, once")
-        void startingToLoadSplitsTheLeftBehind() {
-            var ctx = confirmedPlan();
-            Bookings.book(vehicle, "51C-9", null, null, actor.userId(), NOW);
-            when(shipments.findByIdIn(any())).thenReturn(List.of());
-
-            service.startLoading(vehicle.id(), actor);
-
-            assertThat(vehicle.status()).isEqualTo(LoadStatus.LOADING);
-            verify(leftBehind).splitOff(ctx.plan(), actor.userId(), NOW);
-
-            org.mockito.Mockito.clearInvocations(leftBehind);
-            service.startLoading(vehicle.id(), actor);
-            verify(leftBehind, never()).splitOff(any(), any(), any());
-        }
-
-        @Test
-        @DisplayName("a booking that fell through is recorded; the load keeps showing its booking to cancel outside")
-        void cancelsABooking() {
+        @DisplayName("an assigned trip is unassigned with a reason: PLANNED, the crew let go; without a reason "
+                + "VALIDATION_FAILED")
+        void unassigns() {
             confirmedPlan();
-            Bookings.book(vehicle, "51C-9", null, null, actor.userId(), NOW);
+            DispatchLoad.Crew crew = crewChecked();
+            service.assign(vehicle.id(), new Dispatching.AssignmentRequest(crew.vehicleId(), crew.driverUserId(), null,
+                    vehicleHeader.getVersion()), actor);
 
-            var detail = service.cancelBooking(vehicle.id(), "truck broke down", actor);
+            assertThat(refusal(() -> service.unassign(vehicle.id(), new Dispatching.UnassignmentRequest(" ",
+                    vehicleHeader.getVersion()), actor)).errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+            var detail = service.unassign(vehicle.id(), new Dispatching.UnassignmentRequest("truck broke down",
+                    vehicleHeader.getVersion()), actor);
 
             assertThat(vehicle.status()).isEqualTo(LoadStatus.PLANNED);
-            assertThat(detail.bookingCancelReason()).isEqualTo("truck broke down");
+            assertThat(detail.assignment()).isNull();
+            assertThat(detail.vehiclePlate()).isNull();
         }
 
         @Test
@@ -646,7 +651,7 @@ class DispatchServiceTest {
 
             assertThat(manifest.loadCode()).isEqualTo(load.code());
             assertThat(manifest.warehouseName()).isEqualTo("HCM warehouse");
-            assertThat(manifest.waybillNo()).isEqualTo(Bookings.SYSTEM_WAYBILL);
+            assertThat(manifest.waybillNo()).isEqualTo(TripAssignments.LEGACY_WAYBILL);
             assertThat(manifest.packageCount()).isEqualTo(1);
             assertThat(manifest.totalWeightKg()).isEqualByComparingTo("5");
             assertThat(manifest.shipments()).singleElement().satisfies(line -> {

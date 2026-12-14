@@ -68,6 +68,10 @@ class NoRoleNameAccessTest {
             new Allowed("assistant/internal/controller/dto/NextStepsResponse.java",
                     "\"PRODUCTION\", \"CARRIER\", \"SALES_MANAGER\"})",
                     "the rest of the same who-acts-next label list as the line above"),
+            new Allowed("order/internal/controller/dto/ShortfallCardResponse.java",
+                    "allowableValues = {\"UNDER_THRESHOLD\", \"EXPIRED\", \"SALES\", \"CUSTOMER\"}",
+                    "the shortfall card's choice source (who recorded the choice, GT-43), shown on the card: it is "
+                            + "read from the card's row, grants nothing and is never compared with the user's roles"),
             new Allowed("fulfillment/internal/service/DispatchService.java", "case CUSTOMER -> \"chờ khách xác nhận\";",
                     "HoldReason.CUSTOMER (waiting for the customer to confirm a change) worded in the handover refusal; no role is read"),
             new Allowed("assistant/internal/service/OrderNextSteps.java", "case \"CUSTOMER\" -> WaitingOn.CUSTOMER;",
@@ -137,8 +141,12 @@ class NoRoleNameAccessTest {
             new Allowed("fulfillment/internal/service/DriverService.java",
                     "private static final String DRIVER_ROLE = Role.DRIVER.authority();",
                     "who may have a driver profile (the account's eligibility, kltn-docs 09 BR-48), not the caller"),
+            new Allowed("fulfillment/internal/service/LoadAssignments.java",
+                    "private static final String DRIVER_ROLE = Role.DRIVER.authority();",
+                    "who may drive a trip (the assigned account's eligibility, kltn-docs 09 BR-49, XR-2), not the "
+                            + "caller"),
             new Allowed("fulfillment/internal/service/DispatchService.java", "missing.add(\"DRIVER\");",
-                    "what a booked vehicle lacks before its pack is printed (09 BR-37): the load's driver field, not "
+                    "what a LOADING trip of before lacks before its pack is printed (09 BR-37): the load's driver field, not "
                             + "the role"),
             new Allowed("identity/internal/controller/MeController.java", "!authority.startsWith(\"ROLE_\")",
                     "GET /me/permissions lists permissions: role-prefixed authorities are left out"),

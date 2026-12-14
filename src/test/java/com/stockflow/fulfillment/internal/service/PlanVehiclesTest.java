@@ -1,6 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
-import com.stockflow.support.Bookings;
+import com.stockflow.support.TripAssignments;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.fulfillment.internal.domain.DispatchLoad;
 import com.stockflow.fulfillment.internal.domain.LoadPlan;
@@ -235,10 +235,11 @@ class PlanVehiclesTest {
         }
 
         @Test
-        @DisplayName("another vehicle that is booked, loading or not yet booked holds the drop back: "
+        @DisplayName("another vehicle that is assigned, booked or loading (of before) or not yet assigned holds the drop back: "
                 + "LOAD_PLAN_OTHER_VEHICLES_NOT_LEFT")
         void anotherVehicleHasNotLeft() {
-            for (LoadStatus status : List.of(LoadStatus.PLANNED, LoadStatus.VEHICLE_BOOKED, LoadStatus.LOADING)) {
+            for (LoadStatus status : List.of(LoadStatus.PLANNED, LoadStatus.ASSIGNED, LoadStatus.VEHICLE_BOOKED,
+                    LoadStatus.LOADING)) {
                 otherIs(status);
                 assertThat(refusal(() -> planVehicles.requireOtherVehiclesLeft(ofSecond())).errorCode())
                         .as(status.name()).isEqualTo(ErrorCode.LOAD_PLAN_OTHER_VEHICLES_NOT_LEFT);
@@ -428,20 +429,20 @@ class PlanVehiclesTest {
         }
 
         @Test
-        @DisplayName("on a BOOKED vehicle nothing was loaded, so the shipment simply leaves the manifest: the load stays "
-                + "booked with the rest, no parcel waits to be unloaded and no unload row is written (decision "
+        @DisplayName("on an ASSIGNED vehicle nothing was loaded, so the shipment simply leaves the manifest: the trip stays "
+                + "assigned with the rest, no parcel waits to be unloaded and no unload row is written (decision "
                 + "XUAT4-HUY-XEP 04/12/2026: no 'chờ dỡ')")
         void aBookedVehicleLosesTheShipmentWithNothingToUnload() {
             DispatchLoad load = openLoadWith(shipmentId);
             UUID other = UUID.randomUUID();
             load.addShipment(new DispatchLoad.ShipmentFacts(other, "SO-2-S1", WAREHOUSE,
                     ShipmentStatus.READY_TO_DISPATCH, null), UUID.randomUUID(), NOW);
-            Bookings.book(load, "51C-1", "An", null, "WB-1", UUID.randomUUID(), NOW);
+            TripAssignments.assign(load, "51C-1", "An", null, UUID.randomUUID(), NOW);
             DispatchLoadJpaEntity row = stored(load);
 
             planVehicles.withdraw(shipmentId, NOW);
 
-            assertThat(load.status()).isEqualTo(LoadStatus.VEHICLE_BOOKED);
+            assertThat(load.status()).isEqualTo(LoadStatus.ASSIGNED);
             assertThat(load.activeShipments()).containsExactly(other);
             assertThat(load.unloads()).isEmpty();
             assertThat(load.pendingUnloads()).isEmpty();
@@ -469,7 +470,7 @@ class PlanVehiclesTest {
 
             assertThat(planVehicles.partlyGone(shipmentId)).isTrue();
 
-            DispatchLoadJpaEntity booked = load(LoadStatus.VEHICLE_BOOKED, null);
+            DispatchLoadJpaEntity booked = load(LoadStatus.ASSIGNED, null);
             when(loads.findByIdIn(Set.of(onLoad))).thenReturn(List.of(booked));
             assertThat(planVehicles.partlyGone(shipmentId)).isFalse();
         }

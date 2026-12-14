@@ -10,6 +10,7 @@ import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.TripCrews;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -47,8 +48,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * WF04 load planning against the docs (RTM 09-shipping-A): the selection modes a load plan and an order estimate store
  * (09 §4.2, WF4-LP-MODES: "Giữ nguyên dòng", "Vượt sức chứa"), a shipment taken out of a PLANNED plan that only sends
- * its vehicles to be recalculated (09 §4.2 step 9, 09A-158), a cancelled booking kept in the load's history (09 §4.2
- * step 6, 09A-125) and an order estimate built from the LPN cartons allocated to it (09 §4.0 step 2, 09A-84).
+ * its vehicles to be recalculated (09 §4.2 step 9, 09A-158), an unassigned vehicle and driver kept in the trip's
+ * history (09 §4.2 step 6, BR-49, XR-2) and an order estimate built from the LPN cartons allocated to it (09 §4.0
+ * step 2, 09A-84).
  *
  * <p>The sofa carton weighs 1 200 kg here: a 2.5 t truck carries two of them, or one with a little else.</p>
  */
@@ -353,9 +355,10 @@ class LoadPlanModesIntegrationTest {
 
     @Test
     @DisplayName("09 §4.2 step 9: a shipment taken out of a reopened plan frees its cartons; only the vehicle that "
-            + "shared them waits to be recalculated, the plan stays PLANNED; then the plan confirms - and a cancelled "
-            + "booking of its load stays in the load's history (09 §4.2 step 6)")
-    void oneShipmentOutThenABookingCancelled() throws Exception {
+            + "shared them waits to be recalculated, the plan stays PLANNED; then the plan confirms - and a vehicle and "
+            + "driver assigned to its trip then unassigned with a reason stay in the trip's history (09 §4.2 step 6, "
+            + "BR-49, XR-2)")
+    void oneShipmentOutThenATripUnassigned() throws Exception {
         UUID twoSofas = packed(order(2, 0));
         UUID oneSofaAndTables = packed(order(1, 2));
         UUID oneSofa = packed(order(1, 0));
@@ -420,23 +423,44 @@ class LoadPlanModesIntegrationTest {
         JsonNode confirmed = step(after, "/confirmation", version(after));
         assertThat(confirmed.path("status").asText()).isEqualTo("CONFIRMED");
 
-        // A booking of its first load, then cancelled: the load is cleared, its history keeps the booking.
+        // Its first trip given a vehicle and a driver, then unassigned with why (BR-49): the trip is PLANNED again
+        // with nothing on it, keeps its code, and its history keeps both steps, newest first.
         String loadId = confirmed.path("vehicles").get(0).path("load").path("loadId").asText();
-        dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\",\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Lê Văn Lài\",\"driverPhone\":\"0901234567\""
-                + "}")).andExpect(status().isOk());
-        dispatch(body(post(LOADS + "/" + loadId + "/booking-cancellation"), "{\"reason\":\"Xe không tới\"}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("PLANNED"))
-                .andExpect(jsonPath("$.data.waybillNo").doesNotExist());
-        Map<String, Object> kept = jdbc.queryForMap("""
-                SELECT waybill_no, vehicle_plate, driver_name, driver_phone, booked_at, cancelled_by, reason
-                  FROM fulfillment.load_booking_cancellation WHERE load_id = ?::uuid""", loadId);
-        assertThat((String) kept.get("waybill_no")).matches("SFC-[A-Z0-9]+-\\d{6}-\\d{3}-\\d");
-        assertThat(kept.get("vehicle_plate")).isEqualTo("51C-123.45");
-        assertThat(kept.get("driver_name")).isEqualTo("Lê Văn Lài");
-        assertThat(kept.get("driver_phone")).isEqualTo("0901234567");
-        assertThat(kept.get("booked_at")).isNotNull();
-        assertThat(kept.get("cancelled_by")).isEqualTo(dispatcher);
-        assertThat(kept.get("reason")).isEqualTo("Xe không tới");
+        TripCrews.Crew crew = tx.execute(s -> TripCrews.forTrip(jdbc, loadId));
+        JsonNode assigned = data(dispatch(body(post(LOADS + "/" + loadId + "/assignment"),
+                TripCrews.body(crew, TripCrews.version(jdbc, loadId)))).andExpect(status().isOk()));
+        assertThat(assigned.path("status").asText()).isEqualTo("ASSIGNED");
+        assertThat(assigned.path("vehiclePlate").asText()).isEqualTo(crew.plate());
+        dispatch(body(post(LOADS + "/" + loadId + "/unassignment"), "{\"reason\":\" \",\"version\":"
+                + assigned.path("version").asLong() + "}")).andExpect(status().isBadRequest());
+        JsonNode unassigned = data(dispatch(body(post(LOADS + "/" + loadId + "/unassignment"),
+                "{\"reason\":\"Xe không tới\",\"version\":" + assigned.path("version").asLong() + "}"))
+                .andExpect(status().isOk()));
+        assertThat(unassigned.path("status").asText()).isEqualTo("PLANNED");
+        assertThat(unassigned.path("code").asText()).isEqualTo(assigned.path("code").asText());
+        assertThat(unassigned.hasNonNull("assignedVehicle")).isFalse();
+        assertThat(unassigned.hasNonNull("assignedDriver")).isFalse();
+        assertThat(unassigned.hasNonNull("vehiclePlate")).isFalse();
+        assertThat(unassigned.hasNonNull("waybillNo")).isFalse();
+        JsonNode history = data(dispatch(get(LOADS + "/" + loadId + "/assignments")).andExpect(status().isOk()));
+        assertThat(history.findValuesAsText("action")).containsExactly("UNASSIGN", "ASSIGN");
+        JsonNode kept = history.get(0);
+        assertThat(kept.path("vehicleId").asText()).isEqualTo(crew.vehicleId().toString());
+        assertThat(kept.path("vehiclePlate").asText()).isEqualTo(crew.plate());
+        assertThat(kept.path("driverUserId").asText()).isEqualTo(crew.driverUserId().toString());
+        assertThat(kept.path("driverName").asText()).isEqualTo(crew.driverName());
+        assertThat(kept.path("reason").asText()).isEqualTo("Xe không tới");
+        assertThat(kept.path("actedBy").asText()).isEqualTo(dispatcher.toString());
+        assertThat(kept.hasNonNull("actedAt")).isTrue();
+        assertThat(history.get(1).hasNonNull("reason")).isFalse();
+        // The vehicle and the driver are free again: the form offers both, busy on no trip.
+        JsonNode options = data(dispatch(get(LOADS + "/" + loadId + "/assignment-options")).andExpect(status().isOk()));
+        assertThat(options.path("vehicles")).filteredOn(v -> v.path("vehicleId").asText()
+                .equals(crew.vehicleId().toString())).singleElement()
+                .satisfies(v -> assertThat(v.hasNonNull("busyLoadId")).isFalse());
+        assertThat(options.path("drivers")).filteredOn(d -> d.path("userId").asText()
+                .equals(crew.driverUserId().toString())).singleElement()
+                .satisfies(d -> assertThat(d.hasNonNull("busyLoadId")).isFalse());
     }
 
     // ---- 09 §4.0: the order estimate -----------------------------------------------------------

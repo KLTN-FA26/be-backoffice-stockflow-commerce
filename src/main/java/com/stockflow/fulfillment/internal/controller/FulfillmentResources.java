@@ -13,7 +13,6 @@ final class FulfillmentResources {
     static final String PICKING = FulfillmentPermissions.PICKING;
     static final String PACKING = FulfillmentPermissions.PACKING;
     static final String PACKING_ASSIGNMENT = FulfillmentPermissions.PACKING_ASSIGNMENT;
-    static final String WAYBILL_IMPORTS = FulfillmentPermissions.WAYBILL_IMPORTS;
     static final String VEHICLE_TYPES = FulfillmentPermissions.VEHICLE_TYPES;
     static final String VEHICLES = FulfillmentPermissions.VEHICLES;
     static final String DRIVERS = FulfillmentPermissions.DRIVERS;
@@ -23,6 +22,8 @@ final class FulfillmentResources {
     static final String DISPATCH = FulfillmentPermissions.DISPATCH;
     static final String CONTROLLED_CANCELLATIONS = FulfillmentPermissions.CONTROLLED_CANCELLATIONS;
     static final String TRACKING_MILESTONES = FulfillmentPermissions.TRACKING_MILESTONES;
+    /** Delivery round P4 (V20270330000300): the driver's own trips on the app - the role DRIVER only. */
+    static final String DRIVER_TRIPS = "driver-trips";
     static final String DELIVERY_CORRECTIONS = FulfillmentPermissions.DELIVERY_CORRECTIONS;
     /**
      * The order module's resource, declared there ({@code OrderResources.ORDERS}): a customer reads their own order's

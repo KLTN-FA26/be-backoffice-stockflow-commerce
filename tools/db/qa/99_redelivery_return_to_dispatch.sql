@@ -94,7 +94,8 @@ SELECT pg_temp.expect_true('the demo has a DELIVERED shipment',
 CREATE TEMP TABLE qa99_shipment ON COMMIT DROP AS
     SELECT id, order_id, warehouse_id FROM fulfillment.shipment WHERE status = 'DELIVERED' ORDER BY id LIMIT 1;
 SET LOCAL session_replication_role = replica;
-UPDATE fulfillment.shipment SET status = 'RETURNED', failure_reason = 'LOST' WHERE id = (SELECT id FROM qa99_shipment);
+UPDATE fulfillment.shipment SET status = 'RETURNED', failure_reason = 'LOST', delivered_on = NULL
+ WHERE id = (SELECT id FROM qa99_shipment);
 SET LOCAL session_replication_role = origin;
 SELECT pg_temp.expect_fail('a LOST return comes back into quarantine, never to the dispatch area',
     $$INSERT INTO procurement.goods_receipts (id, receipt_number, warehouse_id, status, received_at, received_by,
@@ -105,7 +106,9 @@ SELECT pg_temp.expect_fail('a LOST return comes back into quarantine, never to t
 SET LOCAL session_replication_role = replica;
 UPDATE fulfillment.shipment SET failure_reason = NULL WHERE id = (SELECT id FROM qa99_shipment);
 SET LOCAL session_replication_role = origin;
-SELECT pg_temp.expect_ok('the same return for a reason Sales decide names no quarantine area (back to dispatch)',
+-- P7a (V20270401000200, owner): every receipt opened from now on comes back into quarantine - the way back to the
+-- dispatch areas is only for the receipts opened before.
+SELECT pg_temp.expect_fail('a new return for a reason Sales decide names a quarantine area too (P7a)',
     $$INSERT INTO procurement.goods_receipts (id, receipt_number, warehouse_id, status, received_at, received_by,
                                               receipt_type, customer_order_id, return_shipment_id, return_request_id,
                                               quarantine_location_id)

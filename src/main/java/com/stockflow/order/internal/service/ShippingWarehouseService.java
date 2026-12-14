@@ -619,6 +619,21 @@ public class ShippingWarehouseService {
             // WF-05 review N2: topping up ordinary orders now would hand them the cartons the case is waiting for.
             throw caseFailed;
         }
+        // P7c (17 §4.13 step 54a, §4.16 step 74): a make-up delivery short of stock is the seller's debt to a customer
+        // already served - it is topped up as soon as goods arrive, before the orders still to be delivered, the oldest
+        // carried out first. A failure is logged: the next arrival tries again.
+        for (UUID orderId : shortfallCards == null ? List.<UUID>of()
+                : shortfallCards.ordersWantingMakeUpHeld(sku == null ? null : List.of(sku))) {
+            try {
+                Boolean more = eachOrder.execute(status -> holdMakeUps(orderId));
+                if (Boolean.TRUE.equals(more)) {
+                    toppedUp++;
+                }
+            } catch (RuntimeException e) {
+                log.warn("Order {}: holding the stock of its make-up delivery failed; the next arrival tries again",
+                        orderId, e);
+            }
+        }
         for (UUID orderId : orders.waitingForStockAtShippingWarehouse()) {
             if (!shortOf(orderId, sku)) {
                 continue;
@@ -733,6 +748,182 @@ public class ShippingWarehouseService {
             }
         }
         return more;
+    }
+
+    /**
+     * P7c (17 §4.16 step 74, §4.13 step 54a): every make-up delivery of the order carried out and not released holds,
+     * at the warehouse it ships from, the whole cartons of each missing line it does not hold yet - from the SKU's
+     * stock there, as any hold; what is not there is held when goods arrive ({@link #topUpWaiting}). The holds are the
+     * order line's (as a batch's or a failure case's) and recorded for the card, so the release allocates exactly them.
+     * Under the order's row lock, taken here.
+     *
+     * @return whether anything more was held
+     */
+    @Transactional
+    public boolean holdMakeUps(UUID orderId) {
+        Order order = orders.findByIdForUpdate(new OrderId(orderId)).orElse(null);
+        if (order == null) {
+            return false;
+        }
+        boolean more = holdMakeUps(order);
+        if (more) {
+            orders.save(order);
+        }
+        return more;
+    }
+
+    /** The same on an order the caller locked and will save. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public boolean holdMakeUps(Order order) {
+        if (shortfallCards == null) {
+            return false;
+        }
+        List<com.stockflow.order.internal.domain.ShortfallCard> wanting = shortfallCards.makeUpsOf(order.id().value())
+                .stream().filter(com.stockflow.order.internal.domain.ShortfallCard::makeUpAwaitingRelease).toList();
+        if (wanting.isEmpty()) {
+            return false;
+        }
+        Map<UUID, OrderLine> lines = linesById(order);
+        Set<Sku> skus = new java.util.TreeSet<>(java.util.Comparator.comparing(Sku::code));
+        wanting.forEach(card -> card.lines().forEach(l -> {
+            OrderLine line = lines.get(l.orderLineId());
+            if (line != null) {
+                skus.add(line.sku());
+            }
+        }));
+        if (skus.isEmpty()) {
+            return false;
+        }
+        inventory.prepareReservation(skus);
+        boolean more = false;
+        for (com.stockflow.order.internal.domain.ShortfallCard card : wanting) {
+            String warehouseCode = warehouses.codeOf(card.makeUpWarehouseId()).orElse(null);
+            if (warehouseCode == null) {
+                continue;
+            }
+            List<com.stockflow.order.internal.domain.ShortfallCards.Hold> taken = shortfallCards.holdsOf(card.id());
+            Map<UUID, Integer> held = heldMakeUpUnits(taken);
+            for (com.stockflow.order.internal.domain.ShortfallCard.Line missing : card.lines()) {
+                OrderLine line = lines.get(missing.orderLineId());
+                if (line == null) {
+                    continue;
+                }
+                int perCarton = unitsPerCarton(line);
+                int cartons = missing.missingCartons() - held.getOrDefault(line.id(), 0) / perCarton;
+                if (cartons <= 0) {
+                    continue;
+                }
+                // One request per attempt: the card, the line, how many holds it took for it, the warehouse - a retry
+                // holds once, a later arrival holds again.
+                long attempts = taken.stream().filter(hold -> hold.orderLineId().equals(line.id())).count();
+                String attempt = "make-up:%s:%s:%d:%s".formatted(card.id(), line.id(), attempts, warehouseCode);
+                HoldStockCommand command = new HoldStockCommand(UUID.nameUUIDFromBytes(
+                        attempt.getBytes(StandardCharsets.UTF_8)), order.id().value(), line.sku(), warehouseCode,
+                        cartons, perCarton);
+                HoldStockResult result = inventory.holdAtWarehouse(command);
+                if (!result.reservationIds().isEmpty()) {
+                    order.holdMore(line.id(), result.reservationIds());
+                    shortfallCards.recordHolds(card.id(), line.id(), result.reservationIds());
+                    more = true;
+                    log.info("Order {}: {} of {} carton(s) of {} held for the make-up of card {} at {}",
+                            order.orderNumber(), result.cartonsHeld(), cartons, line.sku(), card.code(), warehouseCode);
+                }
+            }
+        }
+        return more;
+    }
+
+    /**
+     * P7c: the holds of a make-up still HELD, when it holds every missing carton of every line - what its release
+     * allocates; refused otherwise, naming the lines short (the warehouse manager releases it as soon as stock
+     * suffices, 17 §4.16 step 74).
+     *
+     * @throws BusinessException {@code ORDER_STOCK_NOT_HELD}
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Set<UUID> heldForMakeUp(Order order, com.stockflow.order.internal.domain.ShortfallCard card) {
+        List<String> short_ = makeUpShortOf(order, card);
+        if (!short_.isEmpty()) {
+            throw new BusinessException(ErrorCode.ORDER_STOCK_NOT_HELD, ("The make-up of shortfall card %s is not held in "
+                    + "full at its warehouse: %s. It is released once the stock is there").formatted(card.code(),
+                    String.join(", ", short_)));
+        }
+        Set<UUID> ids = new LinkedHashSet<>();
+        shortfallCards.holdsOf(card.id()).forEach(hold -> ids.add(hold.reservationId()));
+        Set<UUID> live = new LinkedHashSet<>();
+        inventory.holds(ids).stream().filter(hold -> hold.status() == HoldView.Status.HELD)
+                .forEach(hold -> live.add(hold.reservationId()));
+        return live;
+    }
+
+    /**
+     * Owner decision 12/12/2026: a make-up cancelled by a closure of the rest gives its holds back - those still HELD
+     * (allocations of a release included); a carton picked already is fulfillment's to put back (RedeliveryWithdrawn).
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void releaseMakeUpHolds(com.stockflow.order.internal.domain.ShortfallCard card) {
+        Set<UUID> ids = new LinkedHashSet<>();
+        shortfallCards.holdsOf(card.id()).forEach(hold -> ids.add(hold.reservationId()));
+        if (ids.isEmpty()) {
+            return;
+        }
+        inventory.holds(ids).stream().filter(hold -> hold.status() == HoldView.Status.HELD)
+                .forEach(hold -> inventory.release(hold.reservationId(), "ORDER_CANCELLED"));
+    }
+
+    /** P7c: the cartons a make-up still lacks per order line - missing less held; empty when it holds them all. */
+    public Map<UUID, Integer> makeUpShortCartons(Order order, com.stockflow.order.internal.domain.ShortfallCard card) {
+        Map<UUID, Integer> held = heldMakeUpUnits(shortfallCards.holdsOf(card.id()));
+        Map<UUID, OrderLine> lines = linesById(order);
+        Map<UUID, Integer> short_ = new java.util.LinkedHashMap<>();
+        for (com.stockflow.order.internal.domain.ShortfallCard.Line missing : card.lines()) {
+            OrderLine line = lines.get(missing.orderLineId());
+            int perCarton = line == null ? 1 : unitsPerCarton(line);
+            int lacking = missing.missingCartons() - held.getOrDefault(missing.orderLineId(), 0) / perCarton;
+            if (lacking > 0) {
+                short_.put(missing.orderLineId(), lacking);
+            }
+        }
+        return short_;
+    }
+
+    /** P7c: the lines a make-up does not hold in full yet ("SKU (held of wanted cartons)"); empty when it does. */
+    public List<String> makeUpShortOf(Order order, com.stockflow.order.internal.domain.ShortfallCard card) {
+        Map<UUID, Integer> held = heldMakeUpUnits(shortfallCards.holdsOf(card.id()));
+        Map<UUID, OrderLine> lines = linesById(order);
+        List<String> short_ = new ArrayList<>();
+        for (com.stockflow.order.internal.domain.ShortfallCard.Line missing : card.lines()) {
+            OrderLine line = lines.get(missing.orderLineId());
+            int perCarton = line == null ? 1 : unitsPerCarton(line);
+            int heldCartons = held.getOrDefault(missing.orderLineId(), 0) / perCarton;
+            if (heldCartons < missing.missingCartons()) {
+                short_.add("%s (%d of %d cartons)".formatted(missing.sku(), heldCartons, missing.missingCartons()));
+            }
+        }
+        return short_;
+    }
+
+    private Map<UUID, Integer> heldMakeUpUnits(List<com.stockflow.order.internal.domain.ShortfallCards.Hold> taken) {
+        Map<UUID, Integer> held = new HashMap<>();
+        if (taken.isEmpty()) {
+            return held;
+        }
+        Map<UUID, UUID> lineOf = new HashMap<>();
+        taken.forEach(hold -> lineOf.put(hold.reservationId(), hold.orderLineId()));
+        for (HoldView hold : inventory.holds(lineOf.keySet())) {
+            if (hold.status() == HoldView.Status.HELD) {
+                held.merge(lineOf.get(hold.reservationId()), hold.quantity(), Integer::sum);
+            }
+        }
+        return held;
+    }
+
+    private com.stockflow.order.internal.domain.ShortfallCards shortfallCards;
+
+    /** Injected by setter: the constructor is the one the module's tests build (P7c). */
+    @org.springframework.beans.factory.annotation.Autowired
+    void shortfallCards(com.stockflow.order.internal.domain.ShortfallCards shortfallCards) {
+        this.shortfallCards = shortfallCards;
     }
 
     /**
@@ -1260,6 +1451,10 @@ public class ShippingWarehouseService {
                 DeliveryBatchRecords.Hold batch = recorded.get(hold.reservationId());
                 if (batch != null) {
                     batchRecords.recordHolds(orderId, batch.batchId(), line.id(), List.of(kept.get()));
+                }
+                if (shortfallCards != null) {
+                    // P7c: what is kept of a make-up's hold still stands for its card.
+                    shortfallCards.carry(hold.reservationId(), List.of(kept.get()));
                 }
             }
             left -= cut;

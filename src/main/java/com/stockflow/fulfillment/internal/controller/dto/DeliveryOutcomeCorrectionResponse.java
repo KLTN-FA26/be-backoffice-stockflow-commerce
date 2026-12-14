@@ -11,11 +11,14 @@ import java.util.UUID;
  * @param files the correction's evidence, oldest first; {@code proofOfDelivery} true for a correction to DELIVERED,
  *              whose files are the shipment's proofs of delivery (downloaded through .../pod-files/{fileId}), false
  *              for a correction to DELIVERY_FAILED (downloaded through .../delivery-outcome-corrections/{id}/files)
+ * @param cartonOutcomesChanged P6: the cartons in force were written again by it
+ * @param receivedBefore        P6: the cartons the customer received before it; {@code receivedAfter} after it
  */
 public record DeliveryOutcomeCorrectionResponse(UUID correctionId, String fromStatus, String toStatus,
                                                 String failureReason, String failureNote, String reason,
                                                 UUID correctedBy, String correctedByName, Instant correctedAt,
-                                                List<EvidenceFile> files) {
+                                                List<EvidenceFile> files, boolean cartonOutcomesChanged,
+                                                int receivedBefore, int receivedAfter) {
 
     public record EvidenceFile(UUID fileId, String fileName, String contentType, long sizeBytes, UUID uploadedBy,
                                String uploadedByName, Instant uploadedAt, boolean proofOfDelivery) {

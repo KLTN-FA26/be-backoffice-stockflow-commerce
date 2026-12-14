@@ -30,8 +30,9 @@ public interface PickJpaRepository extends BaseJpaRepository<PickJpaEntity> {
      * The delivery failure case whose goods the task of pack {@code packId} picked again (WF-05 fix plan, section 2);
      * empty for the first pick of its goods. What a shipment made from that pack tells the order at the handover.
      */
-    @org.springframework.data.jpa.repository.Query("select p.redeliveryCaseId from PickJpaEntity p, PackJpaEntity k "
-            + "where k.pickId = p.id and k.id = :packId and p.redeliveryCaseId is not null")
+    @org.springframework.data.jpa.repository.Query("select coalesce(p.redeliveryCaseId, p.makeUpCardId) "
+            + "from PickJpaEntity p, PackJpaEntity k where k.pickId = p.id and k.id = :packId "
+            + "and (p.redeliveryCaseId is not null or p.makeUpCardId is not null)")
     java.util.Optional<java.util.UUID> redeliveryCaseOfPack(@org.springframework.data.repository.query.Param("packId")
                                                             java.util.UUID packId);
 

@@ -61,7 +61,23 @@ public interface AfterSalesCards {
     record DeliveryFailureCard(UUID caseId, UUID orderId, String orderNumber, UUID customerId, UUID shipmentId,
                                String status, String reasonCode, String redeliveryMode, Integer travelsWithBatchSeq,
                                BigDecimal feeGross, String currency, UUID redeliveredShipmentId, Instant updatedAt,
-                               boolean awaitingReceipt, Instant dueAt) {
+                               boolean awaitingReceipt, Instant dueAt, String shipmentCode, Integer deliveryBatchSeq,
+                               String decision, java.time.LocalDate replyDueOn) {
+
+        /**
+         * P7a: as the customer may read it - the shipment's code and batch, the direction of the decision in force
+         * ({@code REDELIVER_SEPARATE} ... {@code TERMINATE}) and the last day to answer; never whose fault Sales found nor
+         * their basis (16 BR-07).
+         */
+        public DeliveryFailureCard(UUID caseId, UUID orderId, String orderNumber, UUID customerId, UUID shipmentId,
+                                   String status, String reasonCode, String redeliveryMode,
+                                   Integer travelsWithBatchSeq, BigDecimal feeGross, String currency,
+                                   UUID redeliveredShipmentId, Instant updatedAt, boolean awaitingReceipt,
+                                   Instant dueAt) {
+            this(caseId, orderId, orderNumber, customerId, shipmentId, status, reasonCode, redeliveryMode,
+                    travelsWithBatchSeq, feeGross, currency, redeliveredShipmentId, updatedAt, awaitingReceipt, dueAt,
+                    null, null, null, null);
+        }
 
         /** Without the receipt and the answer period. */
         public DeliveryFailureCard(UUID caseId, UUID orderId, String orderNumber, UUID customerId, UUID shipmentId,
@@ -69,7 +85,8 @@ public interface AfterSalesCards {
                                    Integer travelsWithBatchSeq, BigDecimal feeGross, String currency,
                                    UUID redeliveredShipmentId, Instant updatedAt) {
             this(caseId, orderId, orderNumber, customerId, shipmentId, status, reasonCode, redeliveryMode,
-                    travelsWithBatchSeq, feeGross, currency, redeliveredShipmentId, updatedAt, false, null);
+                    travelsWithBatchSeq, feeGross, currency, redeliveredShipmentId, updatedAt, false, null, null, null,
+                    null, null);
         }
     }
 
@@ -78,4 +95,37 @@ public interface AfterSalesCards {
     Optional<ReturnCard> returnRequest(UUID returnRequestId);
 
     Optional<DeliveryFailureCard> deliveryFailure(UUID caseId);
+
+    /**
+     * P7b (17 §4.16, §5.8): a "Giao thiếu N thùng" card as the customer may see it - the shipment, the cartons missing
+     * per line and why, the threshold, the directions open and Sales' choice (information only since GT-43); never an
+     * LPN, an incident, an internal note or a member of staff (16 BR-07). Empty for no such card.
+     */
+    Optional<ShortfallCardView> shortfall(UUID cardId);
+
+    /** A shortfall card, the customer's view (contract {@code ShortfallCardResponse} without staff names). */
+    record ShortfallCardView(UUID cardId, String code, UUID orderId, String orderNumber, UUID customerId,
+                             UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Integer deliveryBatchSeq,
+                             java.time.LocalDate deliveredOn, String status, int missingCartons,
+                             Integer thresholdPercent, Integer thresholdCartons, boolean aboveThreshold,
+                             boolean legacyContract, java.util.List<ShortfallLine> lines,
+                             java.util.List<ShortfallOption> options, String choice, String choiceSource,
+                             Instant chosenAt, UUID chosenBy, java.time.LocalDate chooseDueOn, Instant executedAt,
+                             UUID executedBy, UUID makeUpShipmentId, UUID reductionId, Instant reductionReversedAt,
+                             long version, Instant updatedAt, String makeUpShipmentCode,
+                             Integer makeUpTravelsWithBatchSeq, Instant makeUpReleasedAt,
+                             boolean makeUpSwitchedToSeparate) {
+    }
+
+    /** One order line's shortfall: what the shipment carried, what was received, what is missing and why. */
+    record ShortfallLine(UUID orderLineId, String sku, String productName, int shipmentCartons, int receivedCartons,
+                         int missingCartons, java.util.List<String> reasons) {
+    }
+
+    /**
+     * A direction open to Sales on a card waiting for them (GT-43): {@code MAKE_UP_WITH_NEXT_BATCH} (with the batch's
+     * seq and id), {@code MAKE_UP_SEPARATE}, {@code REDUCE}.
+     */
+    record ShortfallOption(String choice, boolean available, Integer targetBatchSeq, UUID targetBatchId) {
+    }
 }

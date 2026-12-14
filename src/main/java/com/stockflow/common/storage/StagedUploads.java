@@ -101,6 +101,15 @@ public class StagedUploads {
      *         for a declaration the category refuses; {@code RATE_LIMITED} past the hourly budget
      */
     public UploadSlot begin(FileCategory category, UUID ownerId, UploadSlotRequest request) {
+        return begin(category, ownerId, request, null);
+    }
+
+    /**
+     * As {@link #begin(FileCategory, UUID, UploadSlotRequest)}, the slot remembering what the owning module says the
+     * file is for ({@code purpose}, e.g. a delivery's proof or a refused carton's photo): {@link #purposeOf} reads it
+     * back when the upload is attached, so a file uploaded for one thing is not attached as another. Null: none.
+     */
+    public UploadSlot begin(FileCategory category, UUID ownerId, UploadSlotRequest request, String purpose) {
         if (ownerId == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
@@ -128,6 +137,9 @@ public class StagedUploads {
         session.put("sha256", request.sha256());
         session.put("created", now.toString());
         session.put("incoming", incoming);
+        if (purpose != null && !purpose.isBlank()) {
+            session.put("purpose", purpose);
+        }
         redis.opsForHash().putAll(SESSION + uploadId, session);
         redis.expire(SESSION + uploadId, properties.sessionTtl());
         PresignedUpload put = storage.presignedUploadUrl(incoming, type, request.sizeBytes(), request.sha256(),
@@ -146,6 +158,18 @@ public class StagedUploads {
             return Optional.empty();
         }
         return Optional.ofNullable(session.get("attached"));
+    }
+
+    /**
+     * What the upload was declared for when its slot was given ({@link #begin(FileCategory, UUID, UploadSlotRequest,
+     * String)}). Empty for an upload that is not the caller's, has expired, or was declared for nothing in particular.
+     */
+    public Optional<String> purposeOf(FileCategory category, UUID ownerId, UUID uploadId) {
+        Map<String, String> session = read(uploadId);
+        if (session.isEmpty() || !owns(session, category, ownerId)) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(session.get("purpose"));
     }
 
     /**
