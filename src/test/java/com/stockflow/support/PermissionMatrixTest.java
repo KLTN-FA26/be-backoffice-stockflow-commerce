@@ -455,13 +455,15 @@ class PermissionMatrixTest {
             Map.entry("product-products:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("product-variants:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             // V20270410000300 (design-3d-print plan §3.5, owner answer Q2): the Sales Manager keeps the print
-            // configuration; the coordinator and Sales Staff read it.
+            // configuration; Sales Staff read it. V20270416000100 (owner decision 2026-12-14): the coordinator edits it.
             Map.entry("product-print-methods:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
             Map.entry("product-print-methods:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
-            Map.entry("product-print-methods:CREATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
-            Map.entry("product-print-methods:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("product-print-methods:CREATE", Set.of(Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("product-print-methods:UPDATE", Set.of(Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR,
+                    Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-shipment-cancellations:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 09B G13, kltn-docs 09 §2: Sales send the customer the POD / waybill file; never the customer (BR-05).
             Map.entry("fulfillment-delivery-documents:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,

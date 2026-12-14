@@ -84,7 +84,7 @@ class PrintMethodIntegrationTest {
     }
 
     @Test
-    @DisplayName("Sales read the seeded methods with their matrix and usage; only the Sales Manager writes")
+    @DisplayName("Sales read the seeded methods, matrix and usage; the Sales Manager and the coordinator write")
     void readAndPermissions() throws Exception {
         JsonNode list = api.data("SALES_STAFF", get("/api/v1/print-methods").param("status", "ACTIVE"), 200);
         List<String> codes = new ArrayList<>();
@@ -117,8 +117,12 @@ class PrintMethodIntegrationTest {
         assertThat(PrintRuleApi.code(api.call("SALES_STAFF", api.body(post("/api/v1/print-methods"), newMethod()),
                 403))).isNotBlank();
         api.call("WAREHOUSE_STAFF", get("/api/v1/print-methods"), 403);
-        api.call("PRODUCTION_COORDINATOR", api.body(put("/api/v1/print-methods/" + PrintRuleApi.method("SCREEN")),
-                Map.of("version", 0, "name", "x")), 403);
+        // V20270416000100 (owner decision 2026-12-14): the coordinator edits the configuration too; a save of the
+        // version read that changes nothing passes the guard and writes nothing.
+        JsonNode saved = api.data("PRODUCTION_COORDINATOR",
+                api.body(put("/api/v1/print-methods/" + PrintRuleApi.method("SCREEN")),
+                        Map.of("version", screen.path("version").asLong())), 200);
+        assertThat(saved.path("version").asLong()).isEqualTo(screen.path("version").asLong());
     }
 
     @Test
