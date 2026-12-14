@@ -46,7 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * (kltn-docs 09 §4.3 steps 1-5, 9; BR-28, BR-46, BR-50, BR-52, BR-53, BR-55; delivery round P5, contract P5): delivered
  * in full (the order delivered, its draft invoice drawn up); delivered with exceptions (every carton on the vehicle,
  * an incident required for the missing and the crushed one; the order's shipment keeps the cartons received, the order
- * stays SHIPPED, no invoice yet - P6); refused whole (every carton refused with its photo); entered on the driver's
+ * stays SHIPPED, its draft invoice drawn up by the cartons received - P6); refused whole (every carton refused with its photo); entered on the driver's
  * behalf on the web, the milestones it follows entered with it. Files are any upload id (OutcomeEvidenceUploads).
  *
  * <p>Its own context, hence its own database.</p>
@@ -290,7 +290,8 @@ class DriverDeliveryIntegrationTest {
 
     @Test
     @DisplayName("DELIVERED_WITH_EXCEPTIONS: every carton once, an incident for the missing and the crushed one; the "
-            + "order's shipment keeps the cartons received, the order stays SHIPPED, no invoice drawn up (P6)")
+            + "order's shipment keeps the cartons received, the order stays SHIPPED, its draft invoice by the cartons "
+            + "received (P6)")
     void deliveredWithExceptions() throws Exception {
         Out out = arrived(3);
         List<String> ids = cartons(out);
@@ -335,9 +336,17 @@ class DriverDeliveryIntegrationTest {
                 .andExpect(status().isOk()));
         assertThat(seen.path("deliveryRecord").path("cartons")).hasSize(3);
         assertThat(seen.path("deliveryRecord").path("missingCartons").asInt()).isEqualTo(1);
-        Thread.sleep(2_000);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM invoicing.einvoice WHERE shipment_id = ?", Long.class,
-                out.shipment())).as("P6 invoices by the cartons received; nothing is guessed before").isZero();
+        // P6 (21 §4.1, BR-19): the draft is drawn up by the cartons received - the one carton, never the refused or
+        // the missing one - dated the delivery day.
+        com.stockflow.support.Await.until("the draft invoice of the cartons received", java.time.Duration.ofSeconds(15),
+                () -> jdbc.queryForObject("SELECT count(*) FROM invoicing.einvoice WHERE shipment_id = ?", Long.class,
+                        out.shipment()) == 1);
+        assertThat(jdbc.queryForObject("SELECT sum(l.quantity) FROM invoicing.einvoice_line l JOIN invoicing.einvoice e "
+                + "ON e.id = l.einvoice_id WHERE e.shipment_id = ? AND l.kind = 'GOODS'", Long.class, out.shipment()))
+                .as("P6 invoices by the cartons received").isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT e.issue_date = s.delivered_on FROM invoicing.einvoice e "
+                + "JOIN fulfillment.shipment s ON s.id = e.shipment_id WHERE e.shipment_id = ?", Boolean.class,
+                out.shipment())).as("dated the delivery day").isTrue();
     }
 
     @Test

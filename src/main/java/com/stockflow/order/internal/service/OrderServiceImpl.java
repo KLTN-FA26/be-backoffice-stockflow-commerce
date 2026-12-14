@@ -1240,7 +1240,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     @Override
     public OrderSummary correctShipmentFailureReason(UUID orderId, UUID shipmentId,
                                                      com.stockflow.order.api.DeliveryFailureReason reason,
-                                                     String note) {
+                                                     String note, UUID by) {
         Order order = lockOrder(orderId);
         // The case of the returned goods keeps the shipment's reason (tg_delivery_failure_case): Sales decide on it, so
         // it does not move under them once the goods are received back. A case opened at the carrier's report (17 §4.15
@@ -1257,7 +1257,10 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             return toSummary(order);
         }
         log.info("Order {}: failure reason of shipment {} corrected to {}", order.orderNumber(), shipmentId, reason);
-        followDeliveryFailureHold(order, null, clock.instant());
+        // A correction to the carrier's reason (LOST / DAMAGED) undoes the failure Sales were to decide: the hold it put
+        // on is lifted in the manager's name (ck_order_hold_resolution: a resolved hold says by whom).
+        Instant at = clock.instant();
+        followDeliveryFailureHold(order, by, at);
         OrderSummary summary = saved(order);
         opened.ifPresent(failure -> {
             com.stockflow.order.internal.domain.OrderShipment shipment = order.shipments().stream()
@@ -1266,7 +1269,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
             deliveryFailures.save(failure);
         });
         // Round 4 m4-1: a redelivery trip's reason is one of its fee's facts.
-        reevaluateTripFees(order, null, clock.instant());
+        reevaluateTripFees(order, by, at);
         return summary;
     }
 
