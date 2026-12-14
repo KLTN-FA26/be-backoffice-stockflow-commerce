@@ -46,9 +46,11 @@ class FailureCaseGtMigrationUpgradeTest {
                 assertThat(RawSql.text(db, "SELECT status FROM ordering.delivery_failure_case WHERE id = ?::uuid",
                         CASE)).as("its status kept").isEqualTo("CANCELLED");
                 RawSql.update(db, "SET session_replication_role = replica");
+                // Reopened as an open case would be (no closure), so that only the GT rule can refuse it: PostgreSQL
+                // checks a row's CHECKs by name, and ck_delivery_failure_case_closed comes before _gt.
                 RawSql.refusedBy(db, "ck_delivery_failure_case_gt", "a legacy case never waits for the customer",
-                        "UPDATE ordering.delivery_failure_case SET status = 'AWAITING_CUSTOMER' WHERE id = ?::uuid",
-                        CASE);
+                        "UPDATE ordering.delivery_failure_case SET status = 'AWAITING_CUSTOMER', closed_at = NULL, "
+                                + "closed_by = NULL WHERE id = ?::uuid", CASE);
                 RawSql.refusedBy(db, "ck_delivery_failure_case_gt", "a legacy case takes no GT column",
                         "UPDATE ordering.delivery_failure_case SET fault_group = 'CUSTOMER' WHERE id = ?::uuid", CASE);
                 RawSql.update(db, "SET session_replication_role = origin");

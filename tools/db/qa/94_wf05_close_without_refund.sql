@@ -71,7 +71,8 @@ UPDATE ordering.order_completion_hold SET released_at = now(), released_by = :'s
 -- ---------------------------------------------------------------- ended by the carrier
 -- Every shipment brought back; one of them still on its way back (its receipt not confirmed).
 SET LOCAL session_replication_role = replica;
-UPDATE ordering.order_shipment SET status = 'RETURNED', failure_reason = 'REFUSED', units_closed_at = NULL
+UPDATE ordering.order_shipment SET status = 'RETURNED', failure_reason = 'REFUSED', units_closed_at = NULL,
+       delivered_on = NULL
  WHERE order_id = :'ord';
 SET LOCAL session_replication_role = origin;
 SELECT pg_temp.expect_fail('not closed while a shipment is on its way back',

@@ -66,7 +66,7 @@ SELECT u.id AS some_user FROM identity.app_user u ORDER BY u.id LIMIT 1 \gset
 -- A whole carrier return: every shipment brought back, its units closed (set without their triggers: what is checked
 -- is the edge into the refund branch, not how the order got there).
 SET LOCAL session_replication_role = replica;
-UPDATE ordering.order_shipment SET status = 'RETURNED', failure_reason = 'REFUSED',
+UPDATE ordering.order_shipment SET status = 'RETURNED', failure_reason = 'REFUSED', delivered_on = NULL,
        units_closed_at = coalesce(outcome_at, now())
  WHERE order_id = :'ord';
 UPDATE ordering.customer_order SET status = 'RETURNED', status_before_return = NULL WHERE id = :'ord';

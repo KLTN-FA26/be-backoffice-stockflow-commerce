@@ -731,6 +731,9 @@ class PermissionMatrixTest {
                 // Contract e-signing plan: a well-formed change request, so only the owner check refuses another's contract.
                 Map.entry("POST /api/v1/orders/me/{orderId}/contract/change-request",
                         "{\"version\":0,\"reason\":\"Please split the goods in two deliveries\"}"),
+                // P7b: a well-formed choice, so only the owner check refuses another customer's card.
+                Map.entry("POST /api/v1/orders/me/{orderId}/shortfall-cards/{cardId}/choice",
+                        "{\"choice\":\"REDUCE\",\"version\":0}"),
                 // Likewise a well-formed signature: another customer's contract is refused by the owner check, not the body.
                 Map.entry("POST /api/v1/orders/me/{orderId}/contract/sign",
                         "{\"version\":0,\"otp\":\"123456\",\"signerName\":\"Mallory\",\"signerTitle\":\"Director\","
@@ -1245,7 +1248,9 @@ class PermissionMatrixTest {
             RequiresPermission rp = byKey.get(key).rp();
             assertThat(rp).as(key + " is guarded").isNotNull();
             assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key).isEqualTo(PermissionCode.parse(code));
-            assertThat(rp.scope()).as(key).isEqualTo(DataScope.ALL);
+            // The customer's own endpoints (/me) are OWN like every other /me handler; their owner check is in the
+            // service (aCustomerCannotReachAnotherCustomersData).
+            assertThat(rp.scope()).as(key).isEqualTo(key.contains("/me/") ? DataScope.OWN : DataScope.ALL);
         });
         assertThat(roles.resolve(List.of(Role.SALES_STAFF.authority())).permissions())
                 .contains(PermissionCode.parse("sales-order-holds:UPDATE"),
