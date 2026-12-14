@@ -107,9 +107,9 @@ class CustomerSkuIntegrationTest {
                     + "current_artifacts, project_id) "
                     + "VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)", draft, customerId, productId,
                     ReferenceRows.designProject(jdbc, customerId));
-            jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest" + ApprovedPrint.COLUMNS + ") VALUES (?, ?, ?, "
-                    + "'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb" + ApprovedPrint.VALUES + ")",
+            jdbc.update(("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
+                    + "created_at, artifact_manifest%s" + ") VALUES (?, ?, ?, "
+                    + "'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb%s)").formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
                     snapshot, draft, "a".repeat(64));
         });
         return snapshot;

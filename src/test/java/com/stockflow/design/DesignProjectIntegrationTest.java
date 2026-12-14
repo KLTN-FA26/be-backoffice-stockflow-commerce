@@ -270,10 +270,9 @@ class DesignProjectIntegrationTest {
                     + "size_bytes, stored_at, checksum, created_at, artifact_role) VALUES (?, ?, "
                     + "'design-artifacts/2026/11/' || ? || '.png', 'preview.png', 'image/png', 10, NOW(), ?, NOW(), "
                     + "'CUSTOMER_PREVIEW')", preview, approved, preview.toString(), "c".repeat(64));
-            jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec" + ApprovedPrint.COLUMNS
-                    + ") VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo'"
-                    + ApprovedPrint.VALUES + ")", UUID.randomUUID(),
+            jdbc.update(("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
+                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec%s"
+                    + ") VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo'%s)").formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES), UUID.randomUUID(),
                     approved, "a".repeat(64), preview, manager, manager);
         });
         return approved.toString();

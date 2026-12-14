@@ -156,7 +156,7 @@ final class PrintColours {
 
     static Map<String, Object> values(Object... pairs) {
         Map<String, Object> map = new LinkedHashMap<>();
-        for (int i = 0; i < pairs.length; i += 2) {
+        for (int i = 0; i + 1 < pairs.length; i += 2) {
             map.put((String) pairs[i], pairs[i + 1]);
         }
         return map;

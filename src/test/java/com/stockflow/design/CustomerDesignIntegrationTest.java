@@ -568,10 +568,10 @@ class CustomerDesignIntegrationTest {
                     + "size_bytes, stored_at, checksum, created_at, artifact_role) VALUES (?, ?::uuid, "
                     + "'design-artifacts/2026/11/' || ? || '.png', 'preview.png', 'image/png', 10, NOW(), ?, NOW(), "
                     + "'CUSTOMER_PREVIEW')", preview, id, preview.toString(), "c".repeat(64));
-            jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec" + ApprovedPrint.COLUMNS
+            jdbc.update(("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
+                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec%s"
                     + ") VALUES (?, ?::uuid, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, "
-                    + "'Logo'" + ApprovedPrint.VALUES + ")", snapshot, id,
+                    + "'Logo'%s)").formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES), snapshot, id,
                     "a".repeat(64), preview, staff, staff);
         });
 
@@ -694,10 +694,9 @@ class CustomerDesignIntegrationTest {
                     + "size_bytes, stored_at, checksum, created_at, artifact_role) VALUES (?, ?, "
                     + "'design-artifacts/2026/11/' || ? || '.png', 'preview.png', 'image/png', 10, NOW(), ?, NOW(), "
                     + "'CUSTOMER_PREVIEW')", preview, approved, preview.toString(), "c".repeat(64));
-            jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec" + ApprovedPrint.COLUMNS
-                    + ") VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo'"
-                    + ApprovedPrint.VALUES + ")", Identifiers.newId(),
+            jdbc.update(("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
+                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec%s"
+                    + ") VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo'%s)").formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES), Identifiers.newId(),
                     approved, "a".repeat(64), preview, staff, staff);
             for (int i = 0; i < 50; i++) {
                 jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, "
