@@ -730,14 +730,20 @@ class RedeliveryIntegrationTest {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         OrderSummary order = ftlOrder(2, customer);
         UUID orderId = order.orderId();
-        // A contract sent before PR 1: its days are written once, so the trigger is off for this one update.
-        String trigger = "tg_sales_contract_failed_delivery_reply_days";
-        tx.executeWithoutResult(s -> jdbc.execute("ALTER TABLE ordering.sales_contract DISABLE TRIGGER " + trigger));
+        // A contract sent before PR 1 - and so before P7b's terms (V20270401000300: no fee clause, no shortfall days;
+        // both or neither): its days and terms are written once, so the triggers are off for this one update. With the
+        // fee clause left TRUE the contract would charge the fee whatever its reply days say (14 BR-50).
+        List<String> triggers = List.of("tg_sales_contract_failed_delivery_reply_days",
+                "tg_sales_contract_shortfall_terms");
+        triggers.forEach(trigger -> tx.executeWithoutResult(s -> jdbc.execute(
+                "ALTER TABLE ordering.sales_contract DISABLE TRIGGER " + trigger)));
         try {
             tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.sales_contract SET failed_delivery_reply_days "
-                    + "= NULL WHERE order_id = ?", orderId));
+                    + "= NULL, failed_delivery_fee_clause = NULL, shortfall_choice_days = NULL WHERE order_id = ?",
+                    orderId));
         } finally {
-            tx.executeWithoutResult(s -> jdbc.execute("ALTER TABLE ordering.sales_contract ENABLE TRIGGER " + trigger));
+            triggers.forEach(trigger -> tx.executeWithoutResult(s -> jdbc.execute(
+                    "ALTER TABLE ordering.sales_contract ENABLE TRIGGER " + trigger)));
         }
         UUID caseId = returnedAndOpen(order, "REFUSED");
         JsonNode open = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);

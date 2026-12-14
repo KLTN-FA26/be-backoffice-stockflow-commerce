@@ -295,7 +295,7 @@ class ShortfallCardsAdapter implements ShortfallCards {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
                         SELECT h.card_id, h.order_line_id, h.reservation_id FROM ordering.delivery_shortfall_card_hold h
-                         WHERE """ + where + " ORDER BY h.created_at, h.reservation_id")
+                         WHERE\s""" + where + " ORDER BY h.created_at, h.reservation_id")
                 .setParameter("id", id).getResultList();
         return rows.stream().map(r -> new Hold((UUID) r[0], (UUID) r[1], (UUID) r[2])).toList();
     }

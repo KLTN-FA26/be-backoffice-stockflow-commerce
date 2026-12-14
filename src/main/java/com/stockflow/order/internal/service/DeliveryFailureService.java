@@ -1602,7 +1602,8 @@ public class DeliveryFailureService {
             boolean overdue = failure.overdue(com.stockflow.common.domain.BusinessCalendar.date(clock.instant()));
             boolean terminated = failure.closedReason() == DeliveryFailureCase.ClosedReason.TERMINATED;
             return new CaseView(failure, order.orderNumber().value(), order.customerId(), order.status(), held, ready,
-                    awaiting, days.days(), gtDue, overdue, days.printed(), next,
+                    // P7b (14 BR-50): the dialog's "may a fee be charged" is the rule decide() applies.
+                    awaiting, days.days(), gtDue, overdue, chargesFailedDelivery(order.id().value()), next,
                     rides == null ? null : batches.batch(order, rides)
                             .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null),
                     options, awaiting && noticeAllowed(failure, days),

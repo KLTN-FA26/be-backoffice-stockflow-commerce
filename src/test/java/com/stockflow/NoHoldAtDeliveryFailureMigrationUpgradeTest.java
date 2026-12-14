@@ -26,6 +26,7 @@ class NoHoldAtDeliveryFailureMigrationUpgradeTest {
     private static final String MIGRATION = "20270401001100";
 
     private static final String USER = "00000000-0000-4000-8000-00000011c0aa";
+    private static final String CUSTOMER = "00000000-0000-4000-8000-00000011c0cc";
     private static final String HELD = "00000000-0000-4000-8000-00000011c001";
     private static final String HELD_OVER_ANOTHER = "00000000-0000-4000-8000-00000011c002";
 
@@ -65,13 +66,17 @@ class NoHoldAtDeliveryFailureMigrationUpgradeTest {
         RawSql.update(db, "SET session_replication_role = replica");
         RawSql.update(db, "INSERT INTO identity.app_user (id, username, email, status, created_at) VALUES (?::uuid, "
                 + "'upgrade-p7c', 'upgrade-p7c@example.com', 'ACTIVE', NOW())", USER);
+        // A real customer: the migration writes each order row twice in one transaction, and PostgreSQL checks a
+        // foreign key again on the second write of a row the same transaction wrote, unchanged key or not.
+        RawSql.update(db, "INSERT INTO customer.customer (id, full_name, email, status, created_at) VALUES (?::uuid, "
+                + "'Upgrade P7c', 'upgrade-p7c-customer@example.com', 'ACTIVE', NOW())", CUSTOMER);
         int number = 990001;
         for (String order : new String[] {HELD, HELD_OVER_ANOTHER}) {
             RawSql.update(db, "INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, "
                     + "total_amount, currency, placed_at, created_at, hold_reason, status_before_hold, hold_note) "
-                    + "VALUES (?::uuid, ?, gen_random_uuid(), gen_random_uuid(), "
+                    + "VALUES (?::uuid, ?, ?::uuid, gen_random_uuid(), "
                     + "'ON_HOLD', 1000, 'VND', NOW(), NOW(), 'DELIVERY_FAILED', 'PARTIALLY_FULFILLED', 'REFUSED')",
-                    order, "SO-20270401-" + number++);
+                    order, "SO-20270401-" + number++, CUSTOMER);
             RawSql.update(db, "INSERT INTO ordering.order_hold (id, order_id, reason, raised_at, created_at, note, "
                     + "raised_by) VALUES (gen_random_uuid(), ?::uuid, 'DELIVERY_FAILED', NOW(), NOW(), 'REFUSED', "
                     + "?::uuid)", order, USER);

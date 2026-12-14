@@ -1228,7 +1228,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         log.info("Order {}: shipment {} delivered, order {}", order.orderNumber(), shipmentId, order.status());
         if (failedBefore && failureCases != null) {
             // P7a: the case the failure opened closes OUTCOME_CORRECTED before the hold is weighed, as in corrected():
-            // left OPEN, it kept the order held and later batches back for a shipment the customer received.
+            // left OPEN, it held later batches back (caseAwaitsSales) for a shipment the customer received.
             failureCases.correctedAway(order, shipmentId, by, at);
         }
         followDeliveryFailureHold(order, by, at);
@@ -1767,6 +1767,9 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         java.util.List<com.stockflow.order.internal.domain.DeliveryFailureCase> missed = deliveryFailures.ofOrder(orderId).stream()
                 .filter(com.stockflow.order.internal.domain.DeliveryFailureCase::released)
                 .filter(c -> c.redeliveryMode() == com.stockflow.order.internal.domain.RedeliveryMode.WITH_NEXT_BATCH)
+                // A GT case stays REDELIVERY (released) after its goods left, until their result (GT-30): one whose
+                // redelivery was handed over - on any vehicle of the plan, BR-56 - rode with its batch.
+                .filter(c -> c.redeliveryShipmentId() == null)
                 .filter(c -> stillRiding == null || !stillRiding.contains(c.id())).toList();
         if (missed.isEmpty()) {
             return;

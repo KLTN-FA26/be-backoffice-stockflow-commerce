@@ -104,7 +104,7 @@ class ShortfallCardIntegrationTest {
     private UUID picker;
     private UUID dispatcher;
     private UUID sales;
-    private UUID truck5t;
+    private UUID truck8t;
     private ConfirmedOrders confirmedOrders;
     private CustomerSkuRows.Issued cup;
 
@@ -115,7 +115,9 @@ class ShortfallCardIntegrationTest {
         picker = staff("WAREHOUSE_STAFF", HCM);
         dispatcher = staff("WAREHOUSE_STAFF", HCM);
         sales = staff("SALES_STAFF");
-        truck5t = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-5T'", UUID.class);
+        // An 8-tonne box (7 400 x 2 350 x 2 300 mm) carries the twelve 2 150 x 950 x 900 mm cartons a test ships at most
+        // on one vehicle; a 5-tonne one carries eight, and the plan would split a ten-carton shipment over two (BR-56).
+        truck8t = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-8T'", UUID.class);
         confirmedOrders = new ConfirmedOrders(context);
         // The test's own cup, so the stock it ships and makes up is nobody else's.
         cup = CustomerSkuRows.like(jdbc, tx, entityManager, DemoData.CUSTOMER_ID, DemoData.SKU_STOCKED, 2);
@@ -493,10 +495,10 @@ class ShortfallCardIntegrationTest {
         return CartonStationSupport.ship(this::packer, jdbc, json, task, null);
     }
 
-    /** {@code shipment} on a confirmed plan of one 5-tonne truck, crewed, handed over, DEPARTED and ARRIVED. */
+    /** {@code shipment} on a confirmed plan of one 8-tonne truck, crewed, handed over, DEPARTED and ARRIVED. */
     private Out arrivedOnTrip(UUID shipment) throws Exception {
         JsonNode plan = data(dispatch(body(post(PLANS), "{\"requestId\":\"" + UUID.randomUUID() + "\",\"warehouseId\":\""
-                + HCM + "\",\"shipmentIds\":[\"" + shipment + "\"],\"vehicleTypeIds\":[\"" + truck5t
+                + HCM + "\",\"shipmentIds\":[\"" + shipment + "\"],\"vehicleTypeIds\":[\"" + truck8t
                 + "\"],\"selectionMode\":\"SINGLE_TYPE\"}")).andExpect(status().isCreated()));
         for (String step : List.of("/calculation", "/confirmation")) {
             plan = data(dispatch(body(post(PLANS + "/" + plan.path("loadPlanId").asText() + step),
