@@ -659,7 +659,8 @@ class DeliveryFailureGoodsReceivedTest {
                         assertThat(e.fieldErrors()).extracting(com.stockflow.common.api.FieldError::field)
                                 .containsExactly("basis"));
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
-        assertThat(order.status()).isEqualTo(com.stockflow.order.api.OrderStatus.DELIVERY_FAILED);
+        assertThat(order.status()).as("P9 (GT-34): a failure leaves the order SHIPPED")
+                .isEqualTo(com.stockflow.order.api.OrderStatus.SHIPPED);
     }
 
     @Test

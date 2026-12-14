@@ -183,11 +183,15 @@ public class OrderOperations {
         return deliveryFailures.decide(orderId, caseId, command, by, forOwner);
     }
 
-    /** P7b: {@link ShortfallCardService#execute}, recorded as done on the owner's behalf when someone else does it. */
+    /**
+     * P7b, GT-43: {@link ShortfallCardService#execute} - Sales choose (on a card waiting for them) and carry out in one
+     * step - recorded as done on the owner's behalf when someone else does it.
+     */
     public com.stockflow.order.api.AfterSalesCards.ShortfallCardView executeShortfall(UUID orderId, UUID cardId,
-                                                                                    long version, UUID by) {
+            long version, com.stockflow.order.internal.domain.ShortfallCard.Choice choice, UUID targetBatchId,
+            UUID by) {
         boolean forOwner = onBehalf.record(orderId, by, OnBehalfAction.REDELIVER);
-        return shortfallCards.execute(orderId, cardId, version, by, forOwner);
+        return shortfallCards.execute(orderId, cardId, version, choice, targetBatchId, by, forOwner);
     }
 
     private ShortfallCardService shortfallCards;

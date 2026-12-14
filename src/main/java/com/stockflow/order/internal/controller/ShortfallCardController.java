@@ -34,9 +34,10 @@ import java.util.stream.Stream;
 
 /**
  * The "Giao thiếu N thùng" cards (P7b; kltn-docs 17 §4.16, §5.8): staff read them on the order and in Sales' work
- * list and carry the choice out under the permission deciding a delivery failure (sales-order-holds:UPDATE), as a
- * reversal of a reduction; the customer reads their own order's and chooses (sales-orders, own scope). Handler methods
- * are public: the permission aspect needs a proxied public method.
+ * list; Sales choose and carry the choice out in one step under the permission deciding a delivery failure
+ * (sales-order-holds:UPDATE). GT-43 (14/12/2026): the customer only reads their own order's cards (sales-orders:READ,
+ * own scope) - they no longer choose - and a reduction is final (no reversal). Handler methods are public: the
+ * permission aspect needs a proxied public method.
  */
 @RestController
 @RequestMapping("/api/v1/orders")
@@ -70,7 +71,8 @@ class ShortfallCardController {
     }
 
     @GetMapping("/shortfall-cards")
-    @Operation(summary = "P7b: Sales' work list - shortfall cards in status (ANSWERED: waiting to be carried out), "
+    @Operation(summary = "P7b: Sales' work list - shortfall cards in status (SENT: waiting for Sales to choose; "
+            + "ANSWERED: chosen by the threshold or pre-selected past the day, waiting to be carried out), "
             + "changed last first, at most limit (200); responsibleToMe=true keeps the cards of the customers the "
             + "caller owns or covers today")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.ALL)
@@ -83,48 +85,27 @@ class ShortfallCardController {
     }
 
     @PostMapping("/{orderId}/shortfall-cards/{cardId}/execution")
-    @Operation(summary = "P7b (17 §4.16 step 74): Sales carry the card's choice out - REDUCE makes the reduction "
-            + "(OrderReduced, P8 lowers the money); a make-up is handed to the warehouse. 404 NOT_FOUND; 409 "
-            + "OPTIMISTIC_LOCK, SHORTFALL_CARD_NOT_ACTIONABLE (not ANSWERED)")
+    @Operation(summary = "P7b, GT-43 (17 §4.16 steps 72-74): Sales choose and carry the card out in one step - on a "
+            + "SENT card choice is required (MAKE_UP_WITH_NEXT_BATCH with targetBatchId, MAKE_UP_SEPARATE, or REDUCE); "
+            + "an ANSWERED card is carried out as chosen. REDUCE makes the reduction (OrderReduced, P8 lowers the "
+            + "money); a make-up is handed to the warehouse. Final. 404 NOT_FOUND; 409 OPTIMISTIC_LOCK, "
+            + "SHORTFALL_CARD_NOT_ACTIONABLE, DELIVERY_BATCH_NOT_NEXT; 400 VALIDATION_FAILED")
     @RequiresPermission(resource = OrderResources.HOLDS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<ShortfallCardResponse> execute(@PathVariable UUID orderId, @PathVariable UUID cardId,
             @Valid @RequestBody ShortfallCardRequests.Execution request, @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(staff(List.of(operations.executeShortfall(orderId, cardId, request.version(),
-                user.userId()))).getFirst());
-    }
-
-    @PostMapping("/{orderId}/reductions/{reductionId}/reversal")
-    @Operation(summary = "P7b (TT-9): Sales reverse a reduction before a correction gives its cartons back - reason, "
-            + "and the version of the shortfall card that made it; OrderReductionReversed (P8). Answers the card. 404 "
-            + "NOT_FOUND; 409 OPTIMISTIC_LOCK, ORDER_REDUCTION_NOT_REVERSIBLE (reversed already); 400 VALIDATION_FAILED")
-    @RequiresPermission(resource = OrderResources.HOLDS, action = Action.UPDATE, scope = DataScope.ALL)
-    public ApiResponse<ShortfallCardResponse> reverse(@PathVariable UUID orderId, @PathVariable UUID reductionId,
-            @Valid @RequestBody ShortfallCardRequests.Reversal request, @AuthenticatedUser CurrentUser user) {
-        ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(staff(List.of(cards.reverseReduction(orderId, reductionId, request.reason(),
-                request.version(), user.userId()))).getFirst());
+                request.choice(), request.targetBatchId(), user.userId()))).getFirst());
     }
 
     @GetMapping("/me/{orderId}/shortfall-cards")
-    @Operation(summary = "P7b: the signed-in customer's order's shortfall cards - no LPN, incident, internal note or "
-            + "staff name. 404 NOT_FOUND for another customer's order")
+    @Operation(summary = "P7b: the signed-in customer's order's shortfall cards, as information (GT-43: Sales choose) "
+            + "- no LPN, incident, internal note or staff name. 404 NOT_FOUND for another customer's order")
     @RequiresPermission(resource = OrderResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<List<ShortfallCardResponse>> mine(@PathVariable UUID orderId,
                                                          @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(cards.ofOwnOrder(ownCustomerId(user), orderId).stream()
                 .map(view -> toResponse(view, Map.of(), false)).toList());
-    }
-
-    @PostMapping("/me/{orderId}/shortfall-cards/{cardId}/choice")
-    @Operation(summary = "P7b (17 §4.16 step 72): the customer chooses on a SENT card - MAKE_UP_WITH_NEXT_BATCH "
-            + "(while a batch is left), MAKE_UP_SEPARATE (always) or REDUCE - on the version read. 404 NOT_FOUND; 409 "
-            + "OPTIMISTIC_LOCK, SHORTFALL_CARD_NOT_ACTIONABLE")
-    @RequiresPermission(resource = OrderResources.ORDERS, action = Action.UPDATE, scope = DataScope.OWN)
-    public ApiResponse<ShortfallCardResponse> choose(@PathVariable UUID orderId, @PathVariable UUID cardId,
-            @Valid @RequestBody ShortfallCardRequests.Choice request, @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(toResponse(cards.choose(ownCustomerId(user), orderId, cardId, request.choice(),
-                request.version(), user.userId()), Map.of(), false));
     }
 
     private UUID ownCustomerId(CurrentUser user) {
@@ -148,7 +129,7 @@ class ShortfallCardController {
                 v.lines().stream().map(l -> new ShortfallCardResponse.Line(l.orderLineId(), l.sku(), l.productName(),
                         l.shipmentCartons(), l.receivedCartons(), l.missingCartons(), l.reasons())).toList(),
                 v.options().stream().map(o -> new ShortfallCardResponse.Option(o.choice(), o.available(),
-                        o.targetBatchSeq(), null)).toList(),
+                        o.targetBatchSeq(), null, o.targetBatchId())).toList(),
                 v.choice(), v.choiceSource(), v.chosenAt(),
                 staff && v.chosenBy() != null ? people.get(v.chosenBy()) : null, v.chooseDueOn(), v.executedAt(),
                 staff && v.executedBy() != null ? people.get(v.executedBy()) : null, v.makeUpShipmentId(),

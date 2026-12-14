@@ -768,7 +768,9 @@ class DispatchHandoverIntegrationTest {
         // shipments, and the failure case alone holds later batches back.
         assertThat(statusOf(order)).as("one failed, one still out: SHIPPED, not held").isEqualTo(OrderStatus.SHIPPED);
         outcome(second, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"REFUSED\"}").andExpect(status().isOk());
-        assertThat(statusOf(order)).as("both failed, nothing else out").isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // P9 (17 §5.1, GT-34): a failed delivery is no order status - still SHIPPED; the customer reads the failure
+        // from the shipments (deliveryState).
+        assertThat(statusOf(order)).as("both failed, nothing else out").isEqualTo(OrderStatus.SHIPPED);
         String view = as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.deliveryState").value("DELIVERY_FAILED"))
                 .andReturn().getResponse().getContentAsString();
@@ -916,11 +918,15 @@ class DispatchHandoverIntegrationTest {
 
         outcome(shipment, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\"}")
                 .andExpect(status().isOk());
-        // P7c (owner 12/12/2026, BR-42): no hold at a failed delivery - the whole order is DELIVERY_FAILED.
-        assertThat(statusOf(order)).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // P7c (owner 12/12/2026, BR-42): no hold at a failed delivery. P9 (17 §5.1, GT-34): nor an order status - the
+        // whole order stays SHIPPED and keeps no failure of its own, so the one shipment it shows the customer (read
+        // from the order) still reads as handed over; the failure is the fulfillment shipment's.
+        assertThat(statusOf(order)).isEqualTo(OrderStatus.SHIPPED);
         as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId())).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.shipments[0].status").value("DELIVERY_FAILED"))
-                .andExpect(jsonPath("$.data.shipments[0].failureReason").value("CUSTOMER_ABSENT"));
+                .andExpect(jsonPath("$.data.shipments[0].status").value("HANDED_OVER"))
+                .andExpect(jsonPath("$.data.shipments[0].failureReason").doesNotExist());
+        assertThat(jdbc.queryForObject("SELECT failure_reason FROM fulfillment.shipment WHERE id = ?", String.class,
+                shipment)).isEqualTo("CUSTOMER_ABSENT");
         // P5: recorded once; the delivery that followed is the warehouse manager's correction.
         oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome-correction"),
                 "{\"outcome\":\"DELIVERED\",\"reason\":\"delivered after all\"}")).andExpect(status().isOk());

@@ -276,32 +276,40 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
             throw new IllegalArgumentException(
                     "No customer to list: a caller who answers for none is answered without a read");
         }
+        // P8 (15 §5.2, BR-39): an order's refund is its payables in force (every settlement's refundable, a reduction's
+        // excess), less the refunds recorded, less what the customer kept as a credit.
         String from = """
-                  FROM (SELECT s.order_id, MAX(s.order_number) AS order_number, MAX(CAST(s.customer_id AS VARCHAR))
-                               AS customer_id, MAX(s.currency) AS currency, SUM(s.refundable_amount) AS refundable,
+                  FROM (SELECT p.order_id, MAX(p.order_number) AS order_number, MAX(CAST(p.customer_id AS VARCHAR))
+                               AS customer_id, MAX(p.currency) AS currency,
+                               SUM(p.amount) FILTER (WHERE p.cancelled_at IS NULL) AS refundable,
                                COALESCE((SELECT SUM(r.amount) FROM payment.refund_record r
-                                          WHERE r.order_id = s.order_id AND r.status = 'RECORDED'), 0) AS refunded,
-                               GREATEST(MAX(COALESCE(s.last_modified_at, s.created_at)),
+                                          WHERE r.order_id = p.order_id AND r.status = 'RECORDED'), 0) AS refunded,
+                               COALESCE((SELECT SUM(c.amount - c.refunded_amount) FROM payment.customer_credit c
+                                          WHERE c.source_order_id = p.order_id), 0) AS credited,
+                               GREATEST(MAX(COALESCE(p.last_modified_at, p.created_at)),
                                         (SELECT MAX(COALESCE(r.last_modified_at, r.created_at))
-                                           FROM payment.refund_record r WHERE r.order_id = s.order_id),
+                                           FROM payment.refund_record r WHERE r.order_id = p.order_id),
+                                        (SELECT MAX(COALESCE(c.last_modified_at, c.created_at))
+                                           FROM payment.customer_credit c WHERE c.source_order_id = p.order_id),
                                         (SELECT MAX(COALESCE(i.last_modified_at, i.created_at))
                                            FROM payment.installment i
-                                          WHERE i.order_id = s.order_id
+                                          WHERE i.order_id = p.order_id
                                             AND i.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE',
                                                                 'ADDRESS_CHANGE_FEE'))) AS changed_at,
                                COALESCE((SELECT SUM(i.amount - i.reduced_amount - i.paid_amount)
                                            FROM payment.installment i
-                                          WHERE i.order_id = s.order_id
+                                          WHERE i.order_id = p.order_id
                                             AND i.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE',
                                                                 'ADDRESS_CHANGE_FEE')
                                             AND i.status NOT IN ('PAID', 'CANCELLED')), 0) AS fee_owed
-                          FROM payment.order_settlement s
-                         WHERE (CAST(:customer AS UUID) IS NULL OR s.customer_id = :customer)%s
-                         GROUP BY s.order_id
-                        HAVING SUM(s.refundable_amount) > 0) o
-                 WHERE CAST(:outstanding AS BOOLEAN) IS NULL OR (o.refunded < o.refundable) = :outstanding"""
+                          FROM payment.customer_payable p
+                         WHERE (CAST(:customer AS UUID) IS NULL OR p.customer_id = :customer)%s
+                         GROUP BY p.order_id
+                        HAVING SUM(p.amount) FILTER (WHERE p.cancelled_at IS NULL) > 0) o
+                 WHERE CAST(:outstanding AS BOOLEAN) IS NULL
+                    OR (o.refunded + o.credited < o.refundable) = :outstanding"""
                 // Role screens Q-10: the caller's own customers, matched in this schema (no other schema is joined).
-                .formatted(customerIds == null ? "" : " AND s.customer_id = ANY(CAST(:customers AS uuid[]))");
+                .formatted(customerIds == null ? "" : " AND p.customer_id = ANY(CAST(:customers AS uuid[]))");
         MapSqlParameterSource params = new MapSqlParameterSource("customer", customerId)
                 .addValue("customers", customerIds == null ? null
                         : customerIds.stream().map(UUID::toString).toArray(String[]::new))
@@ -310,13 +318,14 @@ class SettlementBookAdapter implements SettlementBook, RefundSearch {
         long total = count("SELECT count(*)" + from, params);
         List<OrderRefund> content = jdbc.query("""
                         SELECT o.order_id, o.order_number, o.customer_id, o.currency, o.refundable, o.refunded,
-                               GREATEST(o.refundable - o.refunded, 0) AS remaining, o.fee_owed""" + from
+                               GREATEST(o.refundable - o.refunded - o.credited, 0) AS remaining, o.fee_owed,
+                               o.credited""" + from
                         // WF-05 (owner, SORT-COL-0303): the order whose refund moved last first - a settlement, a refund
                         // recorded or voided, a fee item of the order changed. Not the age of the debt (TT-4 had the oldest first).
                         + " ORDER BY o.changed_at DESC, o.order_id DESC LIMIT :limit OFFSET :offset", params,
                 (rs, n) -> new OrderRefund(rs.getObject(1, UUID.class), rs.getString(2),
                         UUID.fromString(rs.getString(3)), rs.getString(4), rs.getBigDecimal(5), rs.getBigDecimal(6),
-                        rs.getBigDecimal(7), rs.getBigDecimal(8)));
+                        rs.getBigDecimal(7), rs.getBigDecimal(8), rs.getBigDecimal(9)));
         return new PageImpl<>(content, pageable, total);
     }
 

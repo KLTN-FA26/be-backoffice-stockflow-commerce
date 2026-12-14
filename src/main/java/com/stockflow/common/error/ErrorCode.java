@@ -845,15 +845,25 @@ public enum ErrorCode {
     DELIVERY_FAILURE_ALREADY_RELEASED("This decision was released to the warehouse already and is no longer withdrawn",
             409),
     /** P7b (17 §5.8): the shortfall card is not in a state, or offers no direction, for this. */
-    SHORTFALL_CARD_NOT_ACTIONABLE("This shortfall card cannot be chosen or carried out now", 409),
+    SHORTFALL_CARD_NOT_ACTIONABLE("This shortfall card cannot be carried out now, or that direction is not open", 409),
     /**
-     * P7b (TT-9): a correction would give back cartons whose shortfall was already reduced off the order; the reduction
-     * is reversed first.
+     * P7b, GT-43: a correction would give back cartons whose shortfall was already reduced off the order or made up;
+     * both are final, so the correction is refused.
      */
-    SHORTFALL_REDUCTION_IN_PLACE("Cartons of this shortfall were reduced off the order; reverse the reduction first",
-            409),
-    /** P7b: the reduction was reversed already, or is not of this order. */
-    ORDER_REDUCTION_NOT_REVERSIBLE("This reduction cannot be reversed", 409),
+    SHORTFALL_REDUCTION_IN_PLACE("Cartons of this shortfall were reduced off the order or made up; that is final, so "
+            + "the delivery is not corrected this way", 409),
+    /** P8 (15 §4.5, BR-36): no such sum payable to the customer on this order. */
+    CUSTOMER_PAYABLE_NOT_FOUND("No such sum payable to the customer on this order", 404),
+    /** P8 (TT-11, TT-19): the sum was kept as a credit, its reduction reversed, or nothing of the order is to refund. */
+    CUSTOMER_PAYABLE_CHOICE_NOT_ALLOWED("The customer's choice cannot be recorded on this sum now", 409),
+    /** P8 (15 §5.6): no such customer credit (or another customer's). */
+    CUSTOMER_CREDIT_NOT_FOUND("No such customer credit", 404),
+    /** P8 (15 §5.6): the credit is used up or was turned back into a refund. */
+    CUSTOMER_CREDIT_NOT_OPEN("This customer credit is not open", 409),
+    /** P8 (15 §4.2 step 6c, BR-36): an offset receipt never pays an installment of the credit's own order. */
+    OFFSET_RECEIPT_SELF("A credit is not offset against an installment of the order it came from", 409),
+    /** P8 (15 §4.2 step 6c): more than is left of the credit. */
+    OFFSET_RECEIPT_EXCEEDS_CREDIT("The amount is more than is left of the credit", 409),
     /**
      * P7c (17 §4.16 step 74): the make-up delivery of a shortfall card was released and is not handed over yet; nothing
      * more of the order is released until it is (as goods delivered again, DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT).

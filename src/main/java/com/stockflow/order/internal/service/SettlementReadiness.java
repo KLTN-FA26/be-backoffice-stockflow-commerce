@@ -234,7 +234,8 @@ public class SettlementReadiness {
             if (branch != Branch.NONE && facts.shippingFeeUninvoiced()) {
                 blockers.add(Blocker.SHIPPING_FEE_UNINVOICED);
             }
-            if (branch != Branch.COMPLETION && facts.refundOwed()) {
+            // P9 (TT-14, 17 §4.6 step 21): an order completes - as it closes - only once nothing is left to refund.
+            if (facts.refundOwed()) {
                 blockers.add(Blocker.REFUND_OUTSTANDING);
             }
             if (facts.held()) {

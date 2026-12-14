@@ -49,7 +49,7 @@ public final class Installment {
     private final InstallmentMilestone milestone;
     private final UUID deliveryBatchId;
     private final Integer deliveryBatchSeq;
-    private final BigDecimal amount;
+    private BigDecimal amount;
     private BigDecimal paidAmount;
     private BigDecimal reducedAmount;
     private final String currency;
@@ -60,6 +60,25 @@ public final class Installment {
     private Instant paidAt;
     private Instant cancelledAt;
     private final long version;
+    /** P8 (15 BR-38): ORIGINAL once split; REMAINDER for the "phần còn lại" row; null otherwise. */
+    private SplitRole splitRole;
+    /** P8: the original a remainder was split from; null for every other installment. */
+    private final UUID parentInstallmentId;
+    /** P8 (BR-34, TT-6): why it fell due when that is not its milestone; null otherwise. */
+    private DueBasis dueBasis;
+
+    /** P8 (15 BR-38, TT-10): how an installment after delivery stands in a split by the cartons received. */
+    public enum SplitRole { ORIGINAL, REMAINDER }
+
+    /**
+     * P8: an installment due for another reason than its milestone - Sales decided to keep the goods of a failed
+     * delivery for the customer (17 §4.15, 15 BR-34, TT-6), so it is due from the decision day, the money paid an
+     * advance; no later delivery moves that day.
+     */
+    public enum DueBasis { HOLD_FOR_CUSTOMER }
+
+    /** A remainder is numbered 40 after its original (41..60), past the plan rows and the fee items. */
+    public static final int REMAINDER_SEQ_OFFSET = 40;
 
     /** Restores one as stored, nothing taken off it by a closure. */
     public Installment(UUID id, UUID contractId, UUID contractInstallmentId, UUID orderId, UUID customerId,
@@ -78,12 +97,33 @@ public final class Installment {
                        UUID deliveryBatchId, Integer deliveryBatchSeq, BigDecimal amount, BigDecimal paidAmount,
                        BigDecimal reducedAmount, String currency, Integer dueDays, Instant reachedAt, LocalDate dueDate,
                        InstallmentStatus status, Instant paidAt, Instant cancelledAt, long version) {
+        this(id, contractId, contractInstallmentId, orderId, customerId, contractNumber, orderNumber, seq, name,
+                milestone, deliveryBatchId, deliveryBatchSeq, amount, paidAmount, reducedAmount, currency, dueDays,
+                reachedAt, dueDate, status, paidAt, cancelledAt, version, null, null, null);
+    }
+
+    /**
+     * Restores one as stored, with where it stands in a split (P8, 15 BR-38) and why it fell due when that is not its
+     * milestone ({@link DueBasis}).
+     */
+    public Installment(UUID id, UUID contractId, UUID contractInstallmentId, UUID orderId, UUID customerId,
+                       String contractNumber, String orderNumber, int seq, String name, InstallmentMilestone milestone,
+                       UUID deliveryBatchId, Integer deliveryBatchSeq, BigDecimal amount, BigDecimal paidAmount,
+                       BigDecimal reducedAmount, String currency, Integer dueDays, Instant reachedAt, LocalDate dueDate,
+                       InstallmentStatus status, Instant paidAt, Instant cancelledAt, long version,
+                       SplitRole splitRole, UUID parentInstallmentId, DueBasis dueBasis) {
+        this.splitRole = splitRole;
+        this.parentInstallmentId = parentInstallmentId;
+        this.dueBasis = dueBasis;
+        if ((splitRole == SplitRole.REMAINDER) != (parentInstallmentId != null)) {
+            throw new IllegalArgumentException("Only a remainder names the installment it was split from");
+        }
         this.id = Objects.requireNonNull(id, "id");
         this.contractId = Objects.requireNonNull(contractId, "contractId");
         this.milestone = Objects.requireNonNull(milestone, "milestone");
-        // ck_installment_fee_item: a fee item names no plan row, every other installment names its own.
-        if (milestone.feeItem() != (contractInstallmentId == null)) {
-            throw new IllegalArgumentException("Only a fee item has no plan row");
+        // ck_installment_fee_item: a fee item names no plan row, nor does a remainder; every other names its own.
+        if ((milestone.feeItem() || splitRole == SplitRole.REMAINDER) != (contractInstallmentId == null)) {
+            throw new IllegalArgumentException("Only a fee item or a remainder has no plan row");
         }
         this.contractInstallmentId = contractInstallmentId;
         this.orderId = Objects.requireNonNull(orderId, "orderId");
@@ -451,6 +491,135 @@ public final class Installment {
         return amount.subtract(reducedAmount);
     }
 
+    // ---- P8: the split by the cartons received (15 §4.1 step 2a, BR-38), the hold for the customer (BR-34) ------------
+
+    /**
+     * Whether it may be split now (15 BR-38): paid after delivery, tied to a delivery batch, a row of the plan not split
+     * yet, its milestone not come and not due for another reason, not cancelled.
+     */
+    public boolean splittable() {
+        return milestone == InstallmentMilestone.AFTER_DELIVERY && deliveryBatchId != null && splitRole == null
+                && dueBasis == null && reachedAt == null && status != InstallmentStatus.CANCELLED
+                && contractInstallmentId != null;
+    }
+
+    /**
+     * Splits it by the cartons received (15 §4.1 step 2a, BR-38, TT-10): this one keeps {@code share} - what the
+     * cartons received are worth of what it is owed, rounded down by the caller so the odd dong goes to the remainder -
+     * and is due from {@code day} plus its days, as a full delivery would be; the rest is a new REMAINDER of the same
+     * batch, milestone and days, not due until the batch is delivered in full (the make-up delivery, or the
+     * reduction). What the customer paid early belongs to this one first: paid above the share, this one keeps what was
+     * paid - PAID - and the remainder is only what is still unpaid, which is the same money owed by the same days as
+     * moving the excess across, without moving a receipt line ({@code check_installment_paid}).
+     *
+     * @return the remainder to save with it; empty when nothing is left over (paid in full, or the share is all of it) -
+     *         this one is then only reached - or when nothing was received and nothing paid: it waits whole
+     */
+    public java.util.Optional<Installment> split(BigDecimal share, Instant at, LocalDate day, String remainderName) {
+        Objects.requireNonNull(share, "share");
+        if (!splittable()) {
+            throw new IllegalStateException("Installment %d of contract %s is not split now".formatted(seq,
+                    contractNumber));
+        }
+        BigDecimal owed = amount.subtract(reducedAmount);
+        BigDecimal keep = share.max(paidAmount).min(owed);
+        BigDecimal rest = owed.subtract(keep);
+        if (keep.signum() <= 0) {
+            return java.util.Optional.empty();
+        }
+        if (rest.signum() <= 0) {
+            reach(at, day);
+            return java.util.Optional.empty();
+        }
+        Installment remainder = new Installment(Identifiers.newId(), contractId, null, orderId, customerId,
+                contractNumber, orderNumber, seq + REMAINDER_SEQ_OFFSET, Objects.requireNonNull(remainderName),
+                milestone, deliveryBatchId, deliveryBatchSeq, rest, BigDecimal.ZERO, BigDecimal.ZERO, currency, dueDays,
+                null, null, InstallmentStatus.NOT_DUE, null, null, 0L, SplitRole.REMAINDER, id, null);
+        this.amount = keep.add(reducedAmount);
+        this.splitRole = SplitRole.ORIGINAL;
+        settle(at);
+        reach(at, day);
+        return java.util.Optional.of(remainder);
+    }
+
+    /**
+     * The cartons received were corrected while a shortfall remains (TT-20, 15 §4.6 step 19d): the original keeps
+     * {@code share} of what the two are owed together, as {@link #split} worked it out - never below what it was paid,
+     * never leaving the remainder below what it was paid and had taken off, nor empty. Only while the remainder is not
+     * due: once the make-up delivery made it due, the two stand as they are.
+     *
+     * @return whether money moved between them
+     */
+    public boolean resplit(Installment remainder, BigDecimal share, Instant at) {
+        Objects.requireNonNull(remainder, "remainder");
+        Objects.requireNonNull(share, "share");
+        if (splitRole != SplitRole.ORIGINAL || remainder.splitRole != SplitRole.REMAINDER
+                || !id.equals(remainder.parentInstallmentId)) {
+            throw new IllegalArgumentException("Not an original and its remainder");
+        }
+        if (remainder.reachedAt != null || !remainder.status.takesMoney() || status == InstallmentStatus.CANCELLED) {
+            return false;
+        }
+        BigDecimal mine = amount.subtract(reducedAmount);
+        BigDecimal theirs = remainder.amount.subtract(remainder.reducedAmount);
+        BigDecimal total = mine.add(theirs);
+        BigDecimal upper = total.subtract(remainder.paidAmount);
+        if (remainder.paidAmount.signum() == 0 && remainder.reducedAmount.signum() == 0) {
+            upper = upper.subtract(BigDecimal.ONE);
+        }
+        BigDecimal target = share.max(paidAmount).min(upper).max(paidAmount);
+        BigDecimal delta = target.subtract(mine);
+        if (delta.signum() == 0) {
+            return false;
+        }
+        this.amount = amount.add(delta);
+        remainder.amount = remainder.amount.subtract(delta);
+        settle(at);
+        remainder.settle(at);
+        return true;
+    }
+
+    /** After its amount moved: PAID exactly when paid and taken off cover it, PARTIALLY_PAID when they no longer do. */
+    private void settle(Instant at) {
+        boolean covered = paidAmount.add(reducedAmount).compareTo(amount) == 0;
+        if (covered && paidAmount.signum() > 0 && status != InstallmentStatus.PAID) {
+            this.status = InstallmentStatus.PAID;
+            this.paidAt = at;
+        } else if (!covered && status == InstallmentStatus.PAID) {
+            this.status = InstallmentStatus.PARTIALLY_PAID;
+            this.paidAt = null;
+        } else if (covered && paidAmount.signum() == 0 && status.takesMoney()) {
+            this.status = InstallmentStatus.CANCELLED;
+            this.cancelledAt = at;
+        }
+    }
+
+    /**
+     * Sales decided to keep the goods of a failed delivery for the customer (17 §4.15, 15 BR-34, TT-6): paid after
+     * delivery and not due yet, it is due from {@code day} plus its days, and stays due from then whatever the later
+     * deliveries say - the money is paid ahead of the invoice.
+     *
+     * @return whether it fell due now
+     */
+    public boolean reachForHold(Instant at, LocalDate day) {
+        if (milestone != InstallmentMilestone.AFTER_DELIVERY || dueBasis != null || reachedAt != null
+                || status == InstallmentStatus.CANCELLED) {
+            return false;
+        }
+        if (!reach(at, day)) {
+            return false;
+        }
+        this.dueBasis = DueBasis.HOLD_FOR_CUSTOMER;
+        return true;
+    }
+
+    public SplitRole splitRole() { return splitRole; }
+    /** The original a remainder was split from; null for every other installment. */
+    public UUID parentInstallmentId() { return parentInstallmentId; }
+    public DueBasis dueBasis() { return dueBasis; }
+    public boolean isRemainder() { return splitRole == SplitRole.REMAINDER; }
+    public boolean isOriginal() { return splitRole == SplitRole.ORIGINAL; }
+
     /**
      * A fee item rather than a row of the contract's plan: a cancellation fee (15 §4.6 step 18), the address change
      * surcharge (HOP-DONG-API-2 §C3.1), or - on rows written before WF-05 decision Q-19 removed it - the fee of a failed
@@ -501,6 +670,10 @@ public final class Installment {
 
     /** {@link #transferReference()} of an installment read as a row, without restoring it. */
     public static String transferReference(String contractNumber, int seq, boolean feeItem) {
+        if (seq > LAST_FEE_SEQ) {
+            // P8: a remainder reads as its original's place in the plan, "CL" (còn lại) after it.
+            return contractNumber + " DOT" + (seq - REMAINDER_SEQ_OFFSET) + "CL";
+        }
         return feeItem ? contractNumber + " FEE" + (seq - FIRST_FEE_SEQ + 1) : contractNumber + " DOT" + seq;
     }
 }

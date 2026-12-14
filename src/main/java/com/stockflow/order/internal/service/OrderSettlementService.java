@@ -187,8 +187,10 @@ public class OrderSettlementService {
         SettlementReadiness.Facts facts = readiness.facts(order, contract);
         // WF-05 GH-2: Sales paused the completion while a delivery is verified (OrderCompletionHolds) - completed, the
         // delivery could no longer be corrected. Passed by tonight; found again once the hold is released.
-        if (facts.held() || !order.complete(now, facts.window(), facts.openReturn(), facts.owing(),
-                facts.awaitingInvoice())) {
+        // P9 (TT-14, 17 §4.6 step 21): the fifth condition since 11/12/2026 - nothing left to refund (refunded, or kept
+        // by the customer as a credit); an order still owing a refund stays DELIVERED and is tried again the next night.
+        if (facts.held() || facts.refundOwed() || !order.complete(now, facts.window(), facts.openReturn(),
+                facts.owing(), facts.awaitingInvoice())) {
             return false;
         }
         repository.save(order);
@@ -249,9 +251,10 @@ public class OrderSettlementService {
             return false;
         }
         boolean closed = withoutRefund
-                ? order.closeWithoutRefund(clock.instant(), closeAfter, facts.owing(),
-                        payments.refundProgress(orderId).refundable().signum() > 0, facts.held(),
-                        facts.windowsCloseAt())
+                // P9 (TT-8, TT-14): it closes from where it is once nothing is left to refund - the refund branch
+                // (REFUNDED / PARTIALLY_REFUNDED) takes no new order.
+                ? order.closeWithoutRefund(clock.instant(), closeAfter, facts.owing(), facts.refundOwed(),
+                        facts.held(), facts.windowsCloseAt())
                 : order.close(clock.instant(), closeAfter, facts.owing(), facts.refundOwed(), facts.held(),
                         fromRefund ? facts.windowsCloseAt() : null);
         if (!closed) {

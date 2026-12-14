@@ -87,8 +87,9 @@ class OrderReleaseController {
 
     /** G3-2: the carrier could not deliver the order (kltn-docs 09 §4.3 step 2); the same rule as above for shipments. */
     @PostMapping("/{orderId}/delivery-failure")
-    @Operation(summary = "Record that the carrier could not deliver the order (SHIPPED → DELIVERY_FAILED), with the "
-            + "reason; 409 ORDER_DELIVERY_VIA_SHIPMENT for an order with shipments")
+    @Operation(summary = "Record that the carrier could not deliver the order, with the reason; the order stays SHIPPED "
+            + "(P9, GT-34: a failed delivery is no order status); 409 ORDER_DELIVERY_VIA_SHIPMENT for an order with "
+            + "shipments")
     @RequiresPermission(resource = OrderResources.DELIVERY_OUTCOMES, action = Action.APPROVE, scope = DataScope.ALL)
     public ApiResponse<OrderResponse> deliveryFailed(@PathVariable UUID orderId,
                                                      @Valid @RequestBody DeliveryFailureRequest request,

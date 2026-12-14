@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.contracts.OrderReduced;
-import com.stockflow.contracts.OrderReductionReversed;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.internal.service.OrderReleases;
 import com.stockflow.order.internal.service.ShortfallCardService;
@@ -57,13 +56,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * "Giao thiếu N thùng" cards end to end (P7b, P7c; kltn-docs 17 §4.6 step 20, §4.16 steps 68-74, §5.5, §5.8, BR-40,
- * BR-41; GT-12, GT-18 ... GT-28; TT-9; contract P7-api-contract C), through the driver app, the real filter chain, the
- * release, the pick, the carton check, the load plan and the handover: the card is drawn from the driver's delivery
- * with exceptions on its own; at or under the contract's tolerance it is answered REDUCE, above it the customer chooses
- * (or the day passes and REDUCE is chosen for them); Sales carry it out. A reduction takes the missing cartons off what
- * the order owes - the order and its batch are delivered - and a reversal owes them again; a make-up delivers them on a
- * shipment of the old batch, on its own or with the next batch, and the order is delivered once that shipment is. A
- * correction of the delivery supersedes the card, and never gives back what was reduced.
+ * BR-41; GT-12, GT-18 ... GT-28, GT-43; contract P7-api-contract C, P8-api-contract "Thay đổi 14/12/2026"), through the
+ * driver app, the real filter chain, the release, the pick, the carton check, the load plan and the handover: the card
+ * is drawn from the driver's delivery with exceptions on its own; at or under the contract's tolerance it is answered
+ * REDUCE, above it it waits for Sales (or the day passes and REDUCE is pre-selected); Sales choose and carry it out in
+ * one step - the customer only reads it (GT-43). A reduction takes the missing cartons off what the order owes - the
+ * order and its batch are delivered - and is final; a make-up delivers them on a shipment of the old batch, on its own
+ * or with the next batch, and the order is delivered once that shipment is. A correction of the delivery supersedes the
+ * card, and never gives back what was reduced.
  *
  * <p>Fixtures are {@link FailureCaseIntegrationTest}'s (the trip as the driver finds it), kept here so the classes can
  * change apart. Its own context, hence its own database.</p>
@@ -129,8 +129,9 @@ class ShortfallCardIntegrationTest {
     @Test
     @DisplayName("GT-18, GT-28, BR-40: 1 of 10 cartons refused under a 10% tolerance - the card is drawn ANSWERED, REDUCE "
             + "(UNDER_THRESHOLD); the order waits SHIPPED, its batch IN_DELIVERY; carried out, the reduction (OrderReduced) "
-            + "settles the carton - the order DELIVERED, the batch DELIVERED; reversed (TT-9), the carton is owed again")
-    void underTheThresholdReducedThenReversed() throws Exception {
+            + "settles the carton - the order DELIVERED, the batch DELIVERED; GT-43: final - another choice is refused, "
+            + "and so is a correction giving the carton back")
+    void underTheThresholdReducedIsFinal() throws Exception {
         Out out = arrived(10);
         UUID orderId = orderOf(out.shipment());
         tolerance(orderId, 10);
@@ -151,9 +152,14 @@ class ShortfallCardIntegrationTest {
         assertThat(orderStatus(orderId)).as("BR-40: delivered with exceptions, not delivered").isEqualTo("SHIPPED");
         assertThat(batchStates(orderId)).containsExactly("IN_DELIVERY");
 
+        // GT-43: an answered card is carried out as it is - another direction is refused.
+        execute(orderId, card, "\"choice\":\"MAKE_UP_SEPARATE\"").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SHORTFALL_CARD_NOT_ACTIONABLE"));
+
         UUID cardId = UUID.fromString(card.path("cardId").asText());
-        JsonNode executed = data(execute(orderId, card).andExpect(status().isOk()));
+        JsonNode executed = data(execute(orderId, card, "\"choice\":\"REDUCE\"").andExpect(status().isOk()));
         assertThat(executed.path("status").asText()).isEqualTo("EXECUTED");
+        assertThat(executed.path("choiceSource").asText()).as("the threshold chose it").isEqualTo("UNDER_THRESHOLD");
         UUID reductionId = UUID.fromString(executed.path("reductionId").asText());
         assertThat(recorded.matching(OrderReduced.class, e -> e.reductionId().equals(reductionId))).singleElement()
                 .satisfies(e -> {
@@ -166,29 +172,21 @@ class ShortfallCardIntegrationTest {
         assertThat(settled(out.shipment())).containsEntry("reduced", 1).containsEntry("made_up", 0);
         assertThat(jdbc.queryForObject("SELECT quantity FROM ordering.order_line WHERE order_id = ?", Integer.class,
                 orderId)).as("the lines keep their counts").isEqualTo(10 * cup.unitsPerCarton());
+        assertThat(executed.hasNonNull("reductionReversedAt")).isFalse();
 
-        // TT-9: the carton was received after all - the reduction is reversed before the correction says so.
-        JsonNode reversed = data(sales(body(post(ORDERS + "/" + orderId + "/reductions/" + reductionId + "/reversal"),
-                "{\"reason\":\"Khách xác nhận đã nhận đủ\",\"version\":" + executed.path("version").asLong() + "}"))
-                .andExpect(status().isOk()));
-        assertThat(reversed.path("reductionReversedAt").asText()).isNotBlank();
-        assertThat(recorded.matching(OrderReductionReversed.class, e -> e.reductionId().equals(reductionId)))
-                .hasSize(1);
-        assertThat(orderStatus(orderId)).as("the carton owed again").isEqualTo("SHIPPED");
-        assertThat(settled(out.shipment())).containsEntry("reduced", 0);
-        sales(body(post(ORDERS + "/" + orderId + "/reductions/" + reductionId + "/reversal"),
-                "{\"reason\":\"again\",\"version\":" + reversed.path("version").asLong() + "}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("ORDER_REDUCTION_NOT_REVERSIBLE"));
-
-        correct(out, 10, "khách nhận đủ 10 thùng").andExpect(status().isOk());
+        // GT-43: the reduction is final - carried out once, and a correction giving the carton back is refused.
+        execute(orderId, executed).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SHORTFALL_CARD_NOT_ACTIONABLE"));
+        correct(out, 10, "khách nhận đủ 10 thùng").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SHORTFALL_REDUCTION_IN_PLACE"));
         assertThat(orderStatus(orderId)).isEqualTo("DELIVERED");
+        assertThat(settled(out.shipment())).containsEntry("reduced", 1);
     }
 
     @Test
     @DisplayName("§5.8: above the threshold the card is SENT; a correction finding one more carton refused SUPERSEDES "
-            + "it; past the day to choose REDUCE is chosen for the customer (EXPIRED); carried out, a correction "
-            + "giving the cartons back is refused until the reduction is reversed (SHORTFALL_REDUCTION_IN_PLACE)")
+            + "it; past the day to choose REDUCE is pre-selected (EXPIRED) and Sales carry it out; a correction "
+            + "giving the cartons back is refused - a reduction is final (SHORTFALL_REDUCTION_IN_PLACE, GT-43)")
     void supersededThenExpiredThenReduced() throws Exception {
         Out out = arrived(3);
         UUID orderId = orderOf(out.shipment());
@@ -233,10 +231,10 @@ class ShortfallCardIntegrationTest {
     }
 
     @Test
-    @DisplayName("GT-20, step 74: the customer chooses a separate make-up; Sales carry it out - the carton owed again "
-            + "(PARTIALLY_FULFILLED) and held at the warehouse; released on its own, picked as a second pick of the "
-            + "old batch, checked, planned, handed over (the card names the shipment) and delivered - the order and "
-            + "its batch DELIVERED")
+    @DisplayName("GT-20, GT-43, step 74: Sales choose a separate make-up and carry it out in one step (the customer only "
+            + "reads the card) - the carton owed again (PARTIALLY_FULFILLED) and held at the warehouse; released on "
+            + "its own, picked as a second pick of the old batch, checked, planned, handed over (the card names the "
+            + "shipment) and delivered - the order and its batch DELIVERED")
     void aSeparateMakeUpIsDelivered() throws Exception {
         Out out = arrived(2);
         UUID orderId = orderOf(out.shipment());
@@ -245,21 +243,28 @@ class ShortfallCardIntegrationTest {
         JsonNode card = awaitCard(orderId, "SENT");
         UUID cardId = UUID.fromString(card.path("cardId").asText());
 
-        // The customer, on the portal: the version read; a REDUCE card's choice made once.
-        JsonNode chosen = data(customer(body(post(ORDERS + "/me/" + orderId + "/shortfall-cards/" + cardId + "/choice"),
-                "{\"choice\":\"MAKE_UP_SEPARATE\",\"version\":" + card.path("version").asLong() + "}"))
-                .andExpect(status().isOk()));
-        assertThat(chosen.path("status").asText()).isEqualTo("ANSWERED");
-        assertThat(chosen.path("choiceSource").asText()).isEqualTo("CUSTOMER");
+        // GT-43: the customer reads the card and no longer chooses on it.
+        JsonNode theirs = data(customer(get(ORDERS + "/me/" + orderId + "/shortfall-cards")).andExpect(status().isOk()));
+        assertThat(theirs).singleElement().satisfies(c -> assertThat(c.path("status").asText()).isEqualTo("SENT"));
         customer(body(post(ORDERS + "/me/" + orderId + "/shortfall-cards/" + cardId + "/choice"),
-                "{\"choice\":\"REDUCE\",\"version\":" + chosen.path("version").asLong() + "}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("SHORTFALL_CARD_NOT_ACTIONABLE"));
+                "{\"choice\":\"REDUCE\",\"version\":" + card.path("version").asLong() + "}"))
+                .andExpect(status().is4xxClientError());
+        assertThat(cardRow(cardId)).containsEntry("status", "SENT");
+        // A card waiting for Sales is carried out with a direction; a batch only with the next batch.
+        execute(orderId, card).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        execute(orderId, card, "\"choice\":\"MAKE_UP_SEPARATE\",\"targetBatchId\":\"" + UUID.randomUUID() + "\"")
+                .andExpect(status().isBadRequest());
 
         // 17 §4.16 step 74: the carton comes from the SKU's stock at the shipping warehouse.
         CustomerSkuRows.stock(jdbc, tx, cup.sku(), cup.unitsPerCarton());
-        JsonNode executed = data(execute(orderId, cards(orderId).get(0)).andExpect(status().isOk()));
+        JsonNode executed = data(execute(orderId, card, "\"choice\":\"MAKE_UP_SEPARATE\"")
+                .andExpect(status().isOk()));
         assertThat(executed.path("status").asText()).isEqualTo("EXECUTED");
+        assertThat(executed.path("choice").asText()).isEqualTo("MAKE_UP_SEPARATE");
+        assertThat(executed.path("choiceSource").asText()).isEqualTo("SALES");
+        assertThat(executed.path("chosenByName").asText()).as("who chose: the Sales user").isNotBlank();
+        assertThat(executed.path("chosenAt").asText()).isEqualTo(executed.path("executedAt").asText());
         // Null fields are left out of the JSON (spring.jackson.default-property-inclusion: non_null): absent, not null.
         assertThat(executed.hasNonNull("makeUpShipmentId")).as("named once handed over").isFalse();
         assertThat(executed.hasNonNull("makeUpReleasedAt")).as("released by the release").isFalse();
@@ -312,12 +317,24 @@ class ShortfallCardIntegrationTest {
         JsonNode card = awaitCard(orderId, "SENT");
         assertThat(options(card)).containsEntry("MAKE_UP_WITH_NEXT_BATCH", true);
         UUID cardId = UUID.fromString(card.path("cardId").asText());
-        customer(body(post(ORDERS + "/me/" + orderId + "/shortfall-cards/" + cardId + "/choice"),
-                "{\"choice\":\"MAKE_UP_WITH_NEXT_BATCH\",\"version\":" + card.path("version").asLong() + "}"))
-                .andExpect(status().isOk());
+        JsonNode nextBatch = null;
+        for (JsonNode option : card.path("options")) {
+            if ("MAKE_UP_WITH_NEXT_BATCH".equals(option.path("choice").asText())) {
+                nextBatch = option;
+            }
+        }
+        assertThat(nextBatch).isNotNull();
+        assertThat(nextBatch.path("targetBatchSeq").asInt()).isEqualTo(2);
+        assertThat(nextBatch.path("targetBatchId").asText()).isEqualTo(batches.get(1).toString());
+        // GT-43: Sales name the batch the option names - none, or another, is refused.
+        execute(orderId, card, "\"choice\":\"MAKE_UP_WITH_NEXT_BATCH\"").andExpect(status().isBadRequest());
+        execute(orderId, card, "\"choice\":\"MAKE_UP_WITH_NEXT_BATCH\",\"targetBatchId\":\"" + batches.get(0) + "\"")
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("DELIVERY_BATCH_NOT_NEXT"));
 
         CustomerSkuRows.stock(jdbc, tx, cup.sku(), cup.unitsPerCarton());
-        JsonNode executed = data(execute(orderId, cards(orderId).get(0)).andExpect(status().isOk()));
+        JsonNode executed = data(execute(orderId, card, "\"choice\":\"MAKE_UP_WITH_NEXT_BATCH\",\"targetBatchId\":\""
+                + batches.get(1) + "\"").andExpect(status().isOk()));
+        assertThat(executed.path("choiceSource").asText()).isEqualTo("SALES");
         assertThat(executed.path("makeUpTravelsWithBatchSeq").asInt()).isEqualTo(2);
         assertThat(cardRow(cardId)).containsEntry("make_up_travels_with_batch_id", batches.get(1));
         assertThat(cardRow(cardId).get("make_up_released_at")).as("it waits for batch 2").isNull();
@@ -371,8 +388,14 @@ class ShortfallCardIntegrationTest {
     }
 
     private ResultActions execute(UUID orderId, JsonNode card) throws Exception {
+        return execute(orderId, card, null);
+    }
+
+    /** GT-43: Sales choose and carry out in one step; {@code fields} the JSON fields beside the version, if any. */
+    private ResultActions execute(UUID orderId, JsonNode card, String fields) throws Exception {
         return sales(body(post(ORDERS + "/" + orderId + "/shortfall-cards/" + card.path("cardId").asText()
-                + "/execution"), "{\"version\":" + card.path("version").asLong() + "}"));
+                + "/execution"), "{\"version\":" + card.path("version").asLong()
+                + (fields == null ? "" : "," + fields) + "}"));
     }
 
     private static Map<String, Boolean> options(JsonNode card) {

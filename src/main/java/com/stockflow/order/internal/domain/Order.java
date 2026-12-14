@@ -149,7 +149,10 @@ public final class Order extends AggregateRoot {
      * of the moments {@link #deliveredInFullAt} takes the latest of.
      */
     private Instant remainderClosedAt;
-    /** Set while DELIVERY_FAILED: the reason of the (first) failed delivery. */
+    /**
+     * Set while DELIVERY_FAILED: the reason of the (first) failed delivery. Legacy rows only since P9 (GT-34): no order
+     * moves into DELIVERY_FAILED any more ({@link #markDeliveryFailed}, {@link #shipmentsStatus}).
+     */
     private DeliveryFailureReason deliveryFailureReason;
     /**
      * 4B-9: the id of the closure {@link #closeRemainder} made in this unit of work, which the service hands payment
@@ -610,8 +613,8 @@ public final class Order extends AggregateRoot {
 
     /**
      * The carrier delivered it, as the warehouse manager records when the carrier reports back
-     * (kltn-docs 09 §4.3, 17 §4.3): SHIPPED or DELIVERY_FAILED (a retry) → DELIVERED. Payment makes the contract's
-     * installments paid after delivery due from the event (15 §4.1 step 2).
+     * (kltn-docs 09 §4.3, 17 §4.3): SHIPPED (or a legacy DELIVERY_FAILED, a retry) → DELIVERED. Payment makes the
+     * contract's installments paid after delivery due from the event (15 §4.1 step 2).
      *
      * <p>The whole order at once: only for an order whose goods went out without shipments recorded on it (G4-Q5). An
      * order with shipments is delivered shipment by shipment ({@link #recordShipmentDelivered}).</p>
@@ -629,10 +632,17 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * The carrier reported the order not delivered (09 §4.3 step 2): SHIPPED → DELIVERY_FAILED, with the reason and,
-     * for OTHER, a note. The whole order at once, as {@link #markDelivered}; idempotent for the same reason.
+     * The carrier reported the order not delivered (09 §4.3 step 2), with the reason and, for OTHER, a note. The whole
+     * order at once, as {@link #markDelivered} - an order handed over before shipments were recorded on it (historical).
      *
-     * @return whether this changed the order
+     * <p>P9 (kltn-docs 17 §5.1, GT-9, GT-34): a failed delivery is no order status any more - the order stays SHIPPED,
+     * and the report changes nothing on it (the shipment keeps the failure and its reason in fulfillment); it is
+     * delivered or brought back ({@link #markReturnedToOrigin}) from there. Before, SHIPPED → DELIVERY_FAILED. A legacy
+     * DELIVERY_FAILED order stays as it is too.</p>
+     *
+     * @return whether this changed the order: never since P9
+     * @throws InvalidOrderTransitionException for an order not SHIPPED (nor a legacy DELIVERY_FAILED) - a DELIVERED one
+     *         included: a delivery is corrected to a failure only shipment by shipment ({@link #correctShipmentToFailed})
      */
     public boolean markDeliveryFailed(DeliveryFailureReason reason, String note, Instant now, UUID by) {
         java.util.Objects.requireNonNull(reason, "reason");
@@ -641,22 +651,19 @@ public final class Order extends AggregateRoot {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A failed delivery for OTHER must say why in the note");
         }
         requireNoShipments();
-        if (status == OrderStatus.DELIVERY_FAILED) {
-            return false;
-        }
-        if (status == OrderStatus.DELIVERED) {
-            // DELIVERED -> DELIVERY_FAILED is the warehouse manager's correction of a shipment the carrier reported
-            // wrongly (correctShipmentToFailed, E17), never a failure recorded for the whole order.
+        if (status != OrderStatus.SHIPPED && status != OrderStatus.DELIVERY_FAILED) {
+            // A DELIVERED order is corrected shipment by shipment (correctShipmentToFailed, E17), never as a failure
+            // recorded for the whole order; any other status has nothing with the carrier to fail.
             throw new InvalidOrderTransitionException(orderNumber, status, OrderStatus.DELIVERY_FAILED);
         }
-        transitionTo(OrderStatus.DELIVERY_FAILED, by, withNote(reason.name(), trimmed), now);
-        this.deliveryFailureReason = reason;
-        return true;
+        // P9 (GT-34): the order stays SHIPPED; nothing to write.
+        return false;
     }
 
     /**
      * The goods of a failed delivery came back to the warehouse (09 §4.3 step 3, RTO through the returns receipt):
-     * DELIVERY_FAILED → RETURNED. Nothing was billed, so nothing is owed for them. The whole order at once.
+     * SHIPPED (P9, GT-34 - a failure leaves it there) or a legacy DELIVERY_FAILED → RETURNED. Nothing was billed, so
+     * nothing is owed for them. The whole order at once.
      *
      * @return whether this changed the order
      */
@@ -1771,24 +1778,6 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * TT-9: a reduction reversed - its cartons are owed again on the delivery with exceptions (a correction is about to
-     * say they were received after all). A delivered order goes back to SHIPPED; never once the order completed, as a
-     * correction is not made then either.
-     *
-     * @throws BusinessException {@code DELIVERY_CORRECTION_ORDER_COMPLETED}
-     */
-    public boolean revertReduction(UUID shipmentId, Map<UUID, Integer> cartons, Instant at, UUID by) {
-        requireDeliveriesCorrectable();
-        OrderShipment shipment = requireShipment(shipmentId);
-        OrderStatus before = status;
-        Map<UUID, Integer> back = new LinkedHashMap<>();
-        cartons.forEach((line, count) -> back.put(line, -count));
-        shipment.reduceShortfall(back, at);
-        followShipments(ShipmentChange.OUTCOME, at, by);
-        return status != before;
-    }
-
-    /**
      * Owner decision 12/12/2026: the rest of the order is closed (or the failed delivery terminated) while a make-up of
      * {@code cartons} per line was not handed over - it is cancelled, and its cartons, owed again, are reduced off the
      * order instead (the caller writes the reduction and publishes OrderReduced). Called before the closure, so the
@@ -2207,8 +2196,8 @@ public final class Order extends AggregateRoot {
      * Review C1 / M1 (17 §4.15 step 64 (c), D58 (3c)): Sales terminate while goods of shipments reported back for a
      * reason Sales decide are still on their way - their receipt not confirmed. Those units leave their shipments owed
      * again now, so the closure of the rest that follows closes them too: a termination closes the whole undelivered
-     * part, and the later receipt only books the goods in. The order leaves DELIVERY_FAILED for PARTIALLY_FULFILLED (the
-     * state a closure starts from) unless it is held, which the caller lifts.
+     * part, and the later receipt only books the goods in. The order goes PARTIALLY_FULFILLED (the state a closure
+     * starts from; from SHIPPED, or a legacy DELIVERY_FAILED) unless it is held, which the caller lifts.
      *
      * @return the shipments whose units it moved
      */
@@ -2250,7 +2239,8 @@ public final class Order extends AggregateRoot {
      * never come back, so its units are closed on their lines now and the caller has payment settle them as a carrier
      * return (Q-2), at this moment (no goods come back to be counted). The shipment stays DELIVERY_FAILED with its
      * reason; the order follows its shipments as if it had come back - PARTIALLY_FULFILLED when others arrived,
-     * RETURNED when none did. Before this, such an order sat in DELIVERY_FAILED with no way out but a false RETURNED.
+     * RETURNED when none did. Before this, such an order sat in DELIVERY_FAILED (SHIPPED since P9) with no way out but a
+     * false RETURNED.
      *
      * <p>Goods found and brought back afterwards are owed to nobody: the shipment may still be recorded RETURNED, and
      * its receipt closes nothing again ({@link #closeReturnedShipment}). It is never delivered on this order any more
@@ -2455,7 +2445,8 @@ public final class Order extends AggregateRoot {
      * shipment DELIVERED, or a delivery date for an order delivered whole - and none of the edges the pause keeps it
      * from is behind it. Those edges are completion, closing (also from the refund branch) and → PARTIALLY_REFUNDED, so
      * every status before CLOSED counts - DELIVERED, PARTIALLY_FULFILLED, RETURN_REQUESTED, RETURNED, REFUNDED,
-     * PARTIALLY_REFUNDED, and SHIPPED / DELIVERY_FAILED with one shipment arrived - except COMPLETED and CANCELLED, and an
+     * PARTIALLY_REFUNDED, and SHIPPED (or a legacy DELIVERY_FAILED) with one shipment arrived - except COMPLETED and
+     * CANCELLED, and an
      * order that completed once (a late claim open on it): its deliveries are no longer corrected, and the claim's end
      * takes it back to COMPLETED. The one rule {@code OrderCompletionHolds.hold} applies and the order's settlement
      * block shows ({@code completionHoldable}), so the back office offers the action exactly where it is accepted.
@@ -2484,7 +2475,7 @@ public final class Order extends AggregateRoot {
      * thiếu"; 17 §5 "Partially Fulfilled → chốt"): the units in no shipment - never picked, or owed again by a shipment
      * that came back (received back for a reason Sales decide, redelivery spec R1, or before WF-05 Q-7) - will not be
      * delivered; a termination of a failed delivery closes them here. A shipment the carrier reported back still holds its
-     * units until its return receipt closes them ({@link #closeReturnedShipment}): this closes none of them. The order then shows its shipments (SHIPPED, DELIVERY_FAILED, DELIVERED or RETURNED);
+     * units until its return receipt closes them ({@link #closeReturnedShipment}): this closes none of them. The order then shows its shipments (SHIPPED, DELIVERED or RETURNED);
      * {@code OrderRemainderClosed} tells fulfillment to stop the rest; the money is settled on the contract's installments
      * by payment in the caller's transaction (4B-9). Only from PARTIALLY_FULFILLED: an order on hold is resolved first.
      * Nothing is left labelled at dispatch here; see {@link #closeRemainder(CancellationReasonCode, String,
@@ -2639,9 +2630,9 @@ public final class Order extends AggregateRoot {
     /**
      * The order's status from its shipments, after one of them changed (see {@link OrderStatus}): an order with units
      * not in any shipment and not closed is partial (or stays PACKED while those are packed and nothing came back); one
-     * with every unit in a shipment or closed is in transit while a shipment is, failed once all have an outcome and one
-     * failed and is still to be decided, delivered once all arrived, partly fulfilled when some arrived and others came
-     * back or were lost (RTM-RETURNED-PARTIAL), returned when none arrived. On hold it waits: resolving looks again. An
+     * with every unit in a shipment or closed is in transit while a shipment is - SHIPPED, which a failure still to be
+     * decided leaves it too (P9, GT-34; DELIVERY_FAILED before) -, delivered once all arrived, partly fulfilled when
+     * some arrived and others came back or were lost (RTM-RETURNED-PARTIAL), returned when none arrived. On hold it waits: resolving looks again. An
      * order on its return path keeps its status ({@link #STATUS_OF_ITS_OWN}; a RETURNED order with goods delivered is
      * one too - its claim came back).
      *
@@ -2676,7 +2667,9 @@ public final class Order extends AggregateRoot {
             target = shipmentsStatus();
         }
         if (target != status) {
-            if (reason == null && target == OrderStatus.DELIVERY_FAILED) {
+            if (reason == null && target == OrderStatus.SHIPPED) {
+                // P9 (GT-34): a failure still to be decided is no status of the order; its history keeps the failure's
+                // reason, as the step into DELIVERY_FAILED did.
                 reason = shipments.stream().filter(this::failedStillToDecide).map(OrderShipment::failureReason)
                         .filter(java.util.Objects::nonNull).map(Enum::name).findFirst().orElse(null);
             }
@@ -2685,22 +2678,25 @@ public final class Order extends AggregateRoot {
                     .orElse(at);
             switch (target) {
                 case SHIPPED -> this.shippedAt = lastHandover;
-                case DELIVERY_FAILED, DELIVERED -> this.shippedAt = shippedAt == null ? lastHandover : shippedAt;
+                case DELIVERED -> this.shippedAt = shippedAt == null ? lastHandover : shippedAt;
                 default -> { }
             }
         }
-        this.deliveryFailureReason = status == OrderStatus.DELIVERY_FAILED
-                ? shipments.stream().filter(this::failedStillToDecide).map(OrderShipment::failureReason)
-                        .filter(java.util.Objects::nonNull).findFirst().orElse(DeliveryFailureReason.OTHER)
-                : null;
+        // P9 (GT-34): the order never stays DELIVERY_FAILED once its shipments are looked at (shipmentsStatus) - a
+        // legacy row leaves it here, and the reason goes with it (ck_order_delivery_failure).
+        this.deliveryFailureReason = null;
         followDeliveredAt();
     }
 
     /**
-     * What the order's shipments say, every unit of it being in a shipment or closed: in transit while one is, failed
-     * while one failed and is still to be decided, delivered when all arrived, partly fulfilled when some arrived and
-     * the others came back or were lost, returned when none arrived. An order delivered whole, with no shipment, is
-     * DELIVERED.
+     * What the order's shipments say, every unit of it being in a shipment or closed: in transit while one is, delivered
+     * when all arrived, partly fulfilled when some arrived and the others came back or were lost, returned when none
+     * arrived. An order delivered whole, with no shipment, is DELIVERED.
+     *
+     * <p>P9 (kltn-docs 17 §5.1, GT-9, GT-34): a failed delivery still to be decided - failed and pending, or reported
+     * back and waiting for Sales - is no status of the order: it stays SHIPPED, or PARTIALLY_FULFILLED if it was, as a
+     * delivery with exceptions does; a DELIVERED order whose delivery is corrected to a failure goes back to SHIPPED, and
+     * a legacy DELIVERY_FAILED one moves to SHIPPED. Its failure case holds later batches back (BR-42).</p>
      */
     private OrderStatus shipmentsStatus() {
         if (shipments.isEmpty()) {
@@ -2712,13 +2708,12 @@ public final class Order extends AggregateRoot {
         if (shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.HANDED_OVER)) {
             return OrderStatus.SHIPPED;
         }
-        if (shipments.stream().anyMatch(this::failedStillToDecide)) {
-            return OrderStatus.DELIVERY_FAILED;
-        }
-        if (shipments.stream().anyMatch(OrderShipment::shortfallOpen)) {
+        if (shipments.stream().anyMatch(this::failedStillToDecide)
+                || shipments.stream().anyMatch(OrderShipment::shortfallOpen)) {
             // P5 (17 §5.1, rows Shipped and Delivered): a delivery with exceptions does not move the order - it stays
             // SHIPPED (or PARTIALLY_FULFILLED, if it was), never DELIVERED while a shortfall waits for its reduction or
             // make-up delivery (P7, BR-41). P7c: once every missing carton is reduced or made up it counts as delivered.
+            // P9 (GT-9, GT-34): a failed delivery still to be decided likewise - DELIVERY_FAILED before.
             return status == OrderStatus.PARTIALLY_FULFILLED ? OrderStatus.PARTIALLY_FULFILLED : OrderStatus.SHIPPED;
         }
         if (shipments.stream().anyMatch(OrderShipment::deliveredSettled)) {
@@ -3036,13 +3031,17 @@ public final class Order extends AggregateRoot {
      * RETURNED / PARTIALLY_FULFILLED → CLOSED while a shipment is still to be decided or on its way back, for an order a
      * customer's return made RETURNED, or once a settlement of it made money refundable.</p>
      *
-     * @param madeRefundable whether a settlement of the order made money refundable (payment's
-     *                       {@code RefundProgress.refundable} above zero): such an order is the refund branch's
+     * <p>P9 (kltn-docs 15 §5.2, 17 §4.6 step 22; TT-8, TT-14): the refund branch takes no new order - a refund is
+     * information on the order's payment, not its status - so an order whose settlements made money refundable closes
+     * from here too, once nothing is left to refund (refunded, or kept by the customer as a credit).</p>
+     *
+     * @param refundOwed whether money is still to refund to the customer (payment's
+     *                   {@code RefundProgress.outstanding} above zero): the order waits for it
      * @return whether this changed the order
      */
-    public boolean closeWithoutRefund(Instant now, java.time.Duration after, boolean owing, boolean madeRefundable,
+    public boolean closeWithoutRefund(Instant now, java.time.Duration after, boolean owing, boolean refundOwed,
                                       boolean held, Instant windowsCloseAt) {
-        if (madeRefundable || !endedByCarrier()) {
+        if (refundOwed || !endedByCarrier()) {
             return false;
         }
         return closeSince(deliveriesEndedAt().orElse(null), now, after, owing, false, held, windowsCloseAt);
@@ -3096,8 +3095,8 @@ public final class Order extends AggregateRoot {
      * before. The delivery date is unchanged, so the window is not reopened.
      *
      * <p>A delivery corrected to a failure while the claim was open (BE-46) is not undone by the claim ending: an order
-     * opened from DELIVERED goes where its shipments say ({@link #deliveryPathStatus}) - DELIVERY_FAILED while that
-     * shipment is still to be decided, PARTIALLY_FULFILLED once it came back.</p>
+     * opened from DELIVERED goes where its shipments say ({@link #deliveryPathStatus}) - SHIPPED while that shipment is
+     * still to be decided (P9, GT-34; DELIVERY_FAILED before), PARTIALLY_FULFILLED once it came back.</p>
      *
      * @return whether this changed the order
      */
@@ -3159,11 +3158,7 @@ public final class Order extends AggregateRoot {
     private void leaveReturnPath(OrderStatus target, UUID by, String reason, Instant at) {
         transitionTo(target, by, reason, at);
         this.statusBeforeReturn = null;
-        if (target == OrderStatus.DELIVERY_FAILED) {
-            this.deliveryFailureReason = shipments.stream()
-                    .filter(s -> s.status() == OrderShipmentStatus.DELIVERY_FAILED && s.pending())
-                    .map(OrderShipment::failureReason).findFirst().orElse(DeliveryFailureReason.OTHER);
-        }
+        // P9 (GT-34): never DELIVERY_FAILED - deliveryPathStatus says SHIPPED for a failure still to be decided.
         followDeliveredAt();
     }
 

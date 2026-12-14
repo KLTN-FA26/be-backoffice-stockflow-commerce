@@ -288,7 +288,8 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
                 var finalHoldNote = managed.getHoldNote();
                 // The same for the failed delivery's reason: a step through DELIVERY_FAILED carries one, every other
                 // step none (ck_order_delivery_failure) - an order held at its failure passes DELIVERY_FAILED on its way
-                // to ON_HOLD, which carries none (WF-05 redelivery, 2026-12-02).
+                // to ON_HOLD, which carries none (WF-05 redelivery, 2026-12-02). Since P9 (GT-34) no step goes through
+                // DELIVERY_FAILED; kept for the rule's sake.
                 var finalFailureReason = managed.getDeliveryFailureReason();
                 for (int i = 0; i < steps.size() - 1; i++) {
                     OrderStatus step = steps.get(i).to();
@@ -373,7 +374,7 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
             }
             shipment.receivedCartons().forEach((lineId, cartons) ->
                     shipments.recordReceivedCartons(shipment.id(), lineId, cartons));
-            // P7c: how its missing cartons were settled - every line, so a reversal writes its zero back.
+            // P7c: how its missing cartons were settled - every line, so a line with none writes its zero.
             if (shipment.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
                 for (UUID lineId : shipment.quantities().keySet()) {
                     shipments.recordSettledCartons(shipment.id(), lineId,

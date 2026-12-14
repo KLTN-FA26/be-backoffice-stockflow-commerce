@@ -88,4 +88,21 @@ class DeliveryFailureDecisionTest {
         assertThatThrownBy(() -> withdrawn.withdrawn("again", UUID.randomUUID(), Instant.now()))
                 .isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    @DisplayName("GT-44: a fee is cancelled by Sales' withdrawal, not by the system's (a missed ride) nor with no fee")
+    void feeCancelledBySalesWithdrawal() {
+        var charged = new DeliveryFailureDecision(UUID.randomUUID(), 1, REDELIVER_SEPARATE, CUSTOMER, "asked again",
+                null, null, null, null, null, new java.math.BigDecimal("300000"), new java.math.BigDecimal("8.00"),
+                new java.math.BigDecimal("24000"), UUID.randomUUID(), null, UUID.randomUUID(), Instant.now(), false,
+                null, null, null);
+        assertThat(charged.feeCancelled()).as("in force").isFalse();
+        assertThat(charged.withdrawn("customer cancelled", UUID.randomUUID(), Instant.now()).feeCancelled()).isTrue();
+        assertThat(charged.withdrawn("MISSED_RIDE", null, Instant.now()).feeCancelled())
+                .as("the system's withdrawal keeps the fee").isFalse();
+        var free = new DeliveryFailureDecision(UUID.randomUUID(), 1, REDELIVER_SEPARATE, CUSTOMER, "asked again",
+                null, null, null, null, null, null, null, null, null, null, UUID.randomUUID(), Instant.now(), false,
+                null, null, null);
+        assertThat(free.withdrawn("customer cancelled", UUID.randomUUID(), Instant.now()).feeCancelled()).isFalse();
+    }
 }

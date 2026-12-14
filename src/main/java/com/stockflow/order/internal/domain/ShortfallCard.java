@@ -11,15 +11,18 @@ import java.util.UUID;
 
 /**
  * The "Giao thiếu N thùng" card of a delivery with exceptions (P7b; kltn-docs 17 §4.16, §5.8, BR-40 - BR-43; GT-18 ...
- * GT-28 as the owner changed them on 11/12/2026). The cartons the customer refused (WET, TORN, CRUSHED, WRONG_ITEM) or
- * that went missing are the seller's to put right: the customer chooses to have them delivered again - with the next
- * batch, or separately (always offered, q2) - or reduced off the order; at or under the contract's quantity tolerance
- * the choice is made for them (REDUCE), and past the day to choose too, under a contract of the rule (GT-27).
+ * GT-28 as the owner changed them on 11/12/2026, GT-43 on 14/12/2026). The cartons the customer refused (WET, TORN,
+ * CRUSHED, WRONG_ITEM) or that went missing are the seller's to put right: Sales - only Sales, GT-43 - choose to have
+ * them delivered again - with the next batch, or separately (always offered, q2) - or reduced off the order, and carry
+ * the choice out in the same step; the choice is final (no reversal). At or under the contract's quantity tolerance
+ * REDUCE is chosen by the threshold, and past the day to choose it is pre-selected, under a contract of the rule (GT-27);
+ * Sales carry those out too. The customer reads the card, as information.
  *
  * <pre>
- *   drawn up ─▶ SENT (above the threshold, or a contract from before the rule)
+ *   drawn up ─▶ SENT (above the threshold, or a contract from before the rule): waiting for Sales
  *            ─▶ ANSWERED (at or under the threshold: REDUCE, UNDER_THRESHOLD)
- *   SENT ─customer chooses / past the day (REDUCE, EXPIRED)─▶ ANSWERED ─Sales carry it out─▶ EXECUTED
+ *   SENT ─past the day (REDUCE, EXPIRED)─▶ ANSWERED ─Sales carry it out─▶ EXECUTED
+ *   SENT ─Sales choose and carry it out (SALES), one step─▶ (ANSWERED ─▶) EXECUTED
  *   SENT, ANSWERED ─a correction of the delivery─▶ SUPERSEDED (by the next card) or EXPIRED (nothing missing)
  * </pre>
  *
@@ -30,7 +33,7 @@ public final class ShortfallCard {
 
     public enum Status { SENT, ANSWERED, EXECUTED, SUPERSEDED, EXPIRED;
 
-        /** Waiting for the customer or for Sales: the shipment's one live card. */
+        /** Waiting for Sales - to choose (SENT) or to carry out (ANSWERED): the shipment's one live card. */
         public boolean live() {
             return this == SENT || this == ANSWERED;
         }
@@ -39,7 +42,7 @@ public final class ShortfallCard {
     /** The three directions (17 §4.16 step 72). */
     public enum Choice { MAKE_UP_WITH_NEXT_BATCH, MAKE_UP_SEPARATE, REDUCE }
 
-    /** Who made the choice. */
+    /** Who made the choice. CUSTOMER only on cards chosen before GT-43 (14/12/2026): the customer chooses no more. */
     public enum ChoiceSource { CUSTOMER, UNDER_THRESHOLD, EXPIRED, SALES }
 
     /** One order line's shortfall: what the shipment carried, what the customer kept, what is missing and why. */
@@ -54,7 +57,7 @@ public final class ShortfallCard {
         }
     }
 
-    /** One direction as the customer is offered it; {@code targetBatchSeq} for the next batch. */
+    /** One direction open on the card; {@code targetBatchSeq} for the next batch. */
     public record Option(Choice choice, boolean available, Integer targetBatchSeq) {
     }
 
@@ -148,7 +151,7 @@ public final class ShortfallCard {
     /**
      * Draws the card of a delivery with exceptions up (GT-28): SENT, or ANSWERED with REDUCE chosen when the missing
      * cartons are at or under the contract's threshold. {@code thresholdPercent} null: a contract from before the rule -
-     * no threshold, every card goes to the customer (GT-27).
+     * no threshold, every card waits for Sales (GT-27).
      *
      * @param chooseDays the contract's days to choose; the day to choose is the delivery day plus them
      */
@@ -174,8 +177,8 @@ public final class ShortfallCard {
     }
 
     /**
-     * What the customer may choose (q2): the next batch only while one is left to take the cartons along
-     * ({@code nextBatchSeq}); separately and reducing always.
+     * The directions open (q2): the next batch only while one is left to take the cartons along ({@code nextBatchSeq});
+     * separately and reducing always. Sales choose among them on a SENT card (GT-43).
      */
     public List<Option> options(Integer nextBatchSeq) {
         return List.of(new Option(Choice.MAKE_UP_WITH_NEXT_BATCH, nextBatchSeq != null, nextBatchSeq),
@@ -183,25 +186,27 @@ public final class ShortfallCard {
     }
 
     /**
-     * The customer's choice (17 §4.16 step 72): only on a SENT card, by the day to choose or after it while it is still
-     * SENT (a contract from before the rule is never reduced by itself); with the next batch naming it.
+     * Sales choose (17 §4.16 step 72 as GT-43 changed it, 14/12/2026): only on a SENT card - by the day to choose or
+     * after it while it is still SENT (a contract from before the rule is never reduced by itself); with the next batch
+     * naming it. The caller carries the choice out in the same transaction ({@link #execute} / {@link #executeMakeUp}):
+     * a choice is never left waiting, and never taken back.
      *
-     * @param snapshot what the customer was shown and chose, kept as evidence (JSON)
+     * @param snapshot what Sales were shown and chose, kept as evidence (JSON)
      */
-    public void choose(Choice chosen, UUID by, UUID nextBatchId, String snapshot, Instant at) {
+    public void chooseForSales(Choice chosen, UUID by, UUID nextBatchId, String snapshot, Instant at) {
         if (status != Status.SENT) {
-            throw notActionable("is %s; only a card sent to the customer is chosen".formatted(status));
+            throw notActionable("is %s; only a card waiting for Sales is chosen".formatted(status));
         }
         if (chosen == Choice.MAKE_UP_WITH_NEXT_BATCH && nextBatchId == null) {
             throw notActionable("has no batch left to take the cartons along");
         }
-        chooseFor(chosen, ChoiceSource.CUSTOMER, Objects.requireNonNull(by, "by"),
+        chooseFor(chosen, ChoiceSource.SALES, Objects.requireNonNull(by, "by"),
                 chosen == Choice.MAKE_UP_WITH_NEXT_BATCH ? nextBatchId : null, at);
         this.choiceSnapshot = Objects.requireNonNull(snapshot, "snapshot");
         this.status = Status.ANSWERED;
     }
 
-    /** GT-19: past the day to choose, a card under the rule is reduced for the customer; one from before is not. */
+    /** GT-19: past the day to choose, a card under the rule has REDUCE pre-selected for Sales; one from before not. */
     public boolean expiresToReduce(LocalDate today) {
         return status == Status.SENT && !legacyContract && today.isAfter(chooseDueOn);
     }
@@ -211,7 +216,7 @@ public final class ShortfallCard {
         return status == Status.SENT && legacyContract && today.isAfter(chooseDueOn);
     }
 
-    /** The day passed: REDUCE chosen for the customer (EXPIRED). */
+    /** The day passed: REDUCE pre-selected (EXPIRED); Sales still carry it out. */
     public void expireToReduce(Instant at) {
         if (status != Status.SENT || legacyContract) {
             throw new IllegalStateException("Shortfall card " + code + " is not reduced by its due day");
@@ -230,7 +235,7 @@ public final class ShortfallCard {
 
     /**
      * Sales carry the choice out (17 §4.16 step 74): a reduction names the reduction made in the same transaction; a
-     * make-up is handed to the warehouse.
+     * make-up is handed to the warehouse. Final: nothing undoes it (GT-43).
      */
     public void execute(UUID reduction, UUID by, boolean forOwner, Instant at) {
         if (status != Status.ANSWERED) {

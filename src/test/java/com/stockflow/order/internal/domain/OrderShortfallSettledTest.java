@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
@@ -113,20 +114,18 @@ class OrderShortfallSettledTest {
     }
 
     @Test
-    @DisplayName("TT-9: a reversal owes the cartons again - the delivered order goes back to SHIPPED")
-    void reversalOwesAgain() {
+    @DisplayName("GT-43: a reduction is final - nothing gives its cartons back")
+    void reductionIsFinal() {
         Order order = shortOfTwoCups();
         order.reduceShortfall(S1, Map.of(cups(order), 2), day(3), STAFF);
-        assertThat(order.revertReduction(S1, Map.of(cups(order), 2), day(4), STAFF)).isTrue();
-        assertThat(order.status()).isEqualTo(OrderStatus.SHIPPED);
-        assertThat(shipment(order, S1).reducedCartons()).isEmpty();
-        assertThat(shipment(order, S1).shortfallSettledAt()).isNull();
-        assertThat(order.deliveredInFullAt()).isEmpty();
-        assertThat(order.deliveredAt()).isNull();
+        assertThatThrownBy(() -> order.reduceShortfall(S1, Map.of(cups(order), -2), day(4), STAFF))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(order.status()).isEqualTo(OrderStatus.DELIVERED);
+        assertThat(shipment(order, S1).reducedCartons()).containsEntry(cups(order), 2);
     }
 
     @Test
-    @DisplayName("TT-9: a correction does not give back cartons reduced or made up - the reduction is reversed first")
+    @DisplayName("GT-43: a correction does not give back cartons reduced or made up - both are final")
     void correctionRefusedWhileSettled() {
         Order order = shortOfTwoCups();
         order.reduceShortfall(S1, Map.of(cups(order), 1), day(3), STAFF);

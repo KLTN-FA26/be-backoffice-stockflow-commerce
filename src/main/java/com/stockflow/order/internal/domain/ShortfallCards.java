@@ -14,7 +14,10 @@ import java.util.UUID;
  */
 public interface ShortfallCards {
 
-    /** A reduction: cartons taken off the order (17 §4.16 step 74), reverted once (TT-9). */
+    /**
+     * A reduction: cartons taken off the order (17 §4.16 step 74). Final since GT-43 (14/12/2026): {@code revertedAt}
+     * and its companions are read only for a reduction reversed before (TT-9 as it was); nothing reverts one now.
+     */
     record Reduction(UUID id, UUID orderId, String source, UUID sourceId, UUID executedBy, Instant executedAt,
                      Instant revertedAt, UUID revertedBy, String revertReason, List<ReductionLine> lines) {
         public Reduction {
@@ -61,9 +64,6 @@ public interface ShortfallCards {
     void saveReduction(Reduction reduction);
 
     Optional<Reduction> findReduction(UUID reductionId);
-
-    /** Records the reversal of a reduction in force. */
-    void revertReduction(UUID reductionId, UUID by, Instant at, String reason);
 
     // ---- P7c: make-up deliveries ---------------------------------------------------------------------------------
 

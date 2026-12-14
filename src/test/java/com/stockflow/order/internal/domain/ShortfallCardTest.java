@@ -23,7 +23,7 @@ class ShortfallCardTest {
 
     private static final Instant AT = Instant.parse("2026-12-12T03:00:00Z");
     private static final LocalDate DELIVERED = LocalDate.of(2026, 12, 12);
-    private static final UUID CUSTOMER_USER = UUID.randomUUID();
+    private static final UUID SALES_USER = UUID.randomUUID();
 
     private static ShortfallCard card(int shipmentCartons, int missing, Integer percent) {
         return ShortfallCard.drawUp(UUID.randomUUID(), "SO-1-GT1", UUID.randomUUID(), UUID.randomUUID(),
@@ -74,7 +74,7 @@ class ShortfallCardTest {
     }
 
     @Test
-    @DisplayName("GT-19: past the day to choose a card under the rule is reduced for the customer")
+    @DisplayName("GT-19: past the day to choose a card under the rule has REDUCE pre-selected for Sales")
     void expiresToReduce() {
         ShortfallCard card = card(100, 5, 2);
         assertThat(card.expiresToReduce(DELIVERED.plusDays(7))).as("the last day is in time").isFalse();
@@ -85,18 +85,22 @@ class ShortfallCardTest {
     }
 
     @Test
-    @DisplayName("The customer chooses once; the next batch needs one left; then Sales carry it out once")
+    @DisplayName("GT-43: Sales choose once (SALES, who and when); the next batch needs one left; then carry it out once")
     void chooseThenExecute() {
         ShortfallCard card = card(100, 5, 2);
-        assertThatThrownBy(() -> card.choose(ShortfallCard.Choice.MAKE_UP_WITH_NEXT_BATCH, CUSTOMER_USER, null, "{}",
-                AT)).isInstanceOf(BusinessException.class)
+        assertThatThrownBy(() -> card.chooseForSales(ShortfallCard.Choice.MAKE_UP_WITH_NEXT_BATCH, SALES_USER, null,
+                "{}", AT)).isInstanceOf(BusinessException.class)
                 .extracting(e -> ((BusinessException) e).errorCode())
                 .isEqualTo(ErrorCode.SHORTFALL_CARD_NOT_ACTIONABLE);
         UUID batch = UUID.randomUUID();
-        card.choose(ShortfallCard.Choice.MAKE_UP_WITH_NEXT_BATCH, CUSTOMER_USER, batch, "{\"choice\":1}", AT);
+        card.chooseForSales(ShortfallCard.Choice.MAKE_UP_WITH_NEXT_BATCH, SALES_USER, batch, "{\"choice\":1}", AT);
         assertThat(card.targetBatchId()).isEqualTo(batch);
-        assertThatThrownBy(() -> card.choose(ShortfallCard.Choice.REDUCE, CUSTOMER_USER, null, "{}", AT))
-                .isInstanceOf(BusinessException.class);
+        assertThat(card.choiceSource()).isEqualTo(ShortfallCard.ChoiceSource.SALES);
+        assertThat(card.chosenBy()).isEqualTo(SALES_USER);
+        assertThat(card.chosenAt()).isEqualTo(AT);
+        assertThat(card.status()).isEqualTo(ShortfallCard.Status.ANSWERED);
+        assertThatThrownBy(() -> card.chooseForSales(ShortfallCard.Choice.REDUCE, SALES_USER, null, "{}", AT))
+                .as("the choice is made once").isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> card.execute(UUID.randomUUID(), UUID.randomUUID(), false, AT))
                 .as("a make-up makes no reduction").isInstanceOf(IllegalArgumentException.class);
         card.execute(null, UUID.randomUUID(), true, AT);

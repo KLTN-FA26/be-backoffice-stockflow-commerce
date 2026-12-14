@@ -2,6 +2,8 @@ package com.stockflow.payment.internal.controller;
 
 import com.stockflow.common.api.ApiResponse;
 import com.stockflow.common.api.PageResponse;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.export.ExportResponses;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.security.Action;
@@ -90,6 +92,24 @@ class PaymentReceiptController {
     public ApiResponse<PaymentReceiptResponse> record(@Valid @RequestBody RecordReceiptRequest request,
                                                       @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
+        if (request.offset()) {
+            // P8 (15 §4.2 step 6c): one line out of a customer credit, no statement reference, received today.
+            if (request.customerCreditId() == null || request.reference() != null || request.lines().size() != 1
+                    || request.receivedOn() != null && !request.receivedOn().equals(receipts.today())) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "An offset receipt pays one installment out "
+                        + "of a credit, with no statement reference, dated today").localized("refusal.offset.shape");
+            }
+            var line = request.lines().getFirst();
+            return ApiResponse.ok(toResponse(receipts.recordOffset(new PaymentReceiptService.RecordOffsetCommand(
+                    request.customerId(), request.customerCreditId(), request.note(),
+                    new PaymentReceipt.Payment(line.installmentId(), line.amount()), user.userId()))));
+        }
+        if (request.kind() != null && !"BANK".equalsIgnoreCase(request.kind().strip())
+                || request.customerCreditId() != null || request.reference() == null || request.reference().isBlank()
+                || request.receivedOn() == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A bank receipt names its statement reference "
+                    + "and the day the money was received").localized("refusal.payment.referenceRequired");
+        }
         var detail = receipts.record(new PaymentReceiptService.RecordReceiptCommand(request.customerId(),
                 request.reference(), request.receivedOn(), request.note(), request.lines().stream()
                 .map(line -> new PaymentReceipt.Payment(line.installmentId(), line.amount())).toList(),

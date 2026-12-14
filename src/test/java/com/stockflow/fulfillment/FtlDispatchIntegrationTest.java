@@ -1313,7 +1313,8 @@ class FtlDispatchIntegrationTest {
                 + "\"failureReason\":\"CUSTOMER_ABSENT\",\"reason\":\"the customer says nothing arrived\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.shipment.status").value("DELIVERY_FAILED"));
         // P7c (owner 12/12/2026, 17 BR-42, GT-9): no hold at a failed delivery - the order follows its one shipment.
-        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // P9 (17 §5.1, GT-34): a delivery corrected to a failure takes the order back to SHIPPED, never DELIVERY_FAILED.
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(jdbc.queryForObject("SELECT from_status || '>' || to_status || ':' || reason FROM "
                 + "fulfillment.delivery_outcome_correction WHERE shipment_id = ?", String.class, shipment))
                 .isEqualTo("DELIVERED>DELIVERY_FAILED:the customer says nothing arrived");
@@ -3015,7 +3016,8 @@ class FtlDispatchIntegrationTest {
     @DisplayName("RTM-RETURNED with a delivery schedule: batch 1 is damaged on the way - its case OPEN from the failure "
             + "holds batch 2 back (DELIVERY_FAILURE_DECISION_PENDING, P7a); received back, its units closed, nothing of "
             + "it owed and its case closed, so batch 2 is the next released; handed over and delivered, the order stays "
-            + "PARTIALLY_FULFILLED (part of it came back) and the refund of batch 1 moves it to PARTIALLY_REFUNDED")
+            + "PARTIALLY_FULFILLED (part of it came back); the refund of batch 1 leaves it there with nothing left to "
+            + "refund (P9: no PARTIALLY_REFUNDED any more - TT-8)")
     void aReturnedBatchDoesNotHoldBackTheNext() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         CustomerSkuRows.Issued cup = cupOf(customer);
@@ -3064,9 +3066,12 @@ class FtlDispatchIntegrationTest {
                 .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
 
         recordRefund(orderId, new BigDecimal("24000000"));
-        Await.until("the order follows its refund", ASYNC,
-                () -> orders.findById(orderId).orElseThrow().status() == OrderStatus.PARTIALLY_REFUNDED);
-        assertThat(statusHistory(orderId)).noneMatch(change -> change.endsWith(">RETURNED"));
+        assertThat(jdbc.queryForObject("SELECT payment.order_refund_remaining(?)", BigDecimal.class, orderId))
+                .as("P9: refunded - nothing left to refund").isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(orders.findById(orderId).orElseThrow().status()).as("P9 (TT-8): the refund moves no status")
+                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(statusHistory(orderId)).noneMatch(change -> change.endsWith(">RETURNED")
+                || change.endsWith("REFUNDED"));
     }
 
     /**
@@ -3226,7 +3231,7 @@ class FtlDispatchIntegrationTest {
             + "receipt makes the shipment RETURNED, takes the cartons into quarantine, closes the units and settles them "
             + "with no fee (SHIPMENT_RETURNED), and closes the case at once (TERMINATED), a record of what came back: "
             + "nothing left to decide (409); the nightly settlement leaves the order while the refund is not made, and "
-            + "the refund recorded moves it to REFUNDED")
+            + "the refund recorded leaves it RETURNED with nothing left to refund (P9, TT-8)")
     void aReturnedShipmentReturnsTheOrderUntilItIsRefunded() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         OrderSummary order = ftlOrder(2, customer);
@@ -3350,12 +3355,11 @@ class FtlDispatchIntegrationTest {
         assertThat(refundRefused(orderId, new BigDecimal("24000001"))).isEqualTo(REFUND_EXCEEDS_REFUNDABLE);
         // The accountant records the refund (15 §4.5 step 16): everything paid went back, the order follows it.
         recordRefund(orderId, new BigDecimal("24000000"));
-        Await.until("the order follows its refund", ASYNC,
-                () -> orders.findById(orderId).orElseThrow().status() == OrderStatus.REFUNDED);
-        assertThat(statusHistory(orderId)).endsWith("RETURNED>REFUNDED");
-        assertThat(settlements.failedDeliveryCandidates(0, 1000)).doesNotContain(orderId);
-        assertThat(jdbc.queryForObject("SELECT refunded_at IS NOT NULL FROM ordering.customer_order WHERE id = ?",
-                Boolean.class, orderId)).as("what the closing run counts its delay from").isTrue();
+        assertThat(jdbc.queryForObject("SELECT payment.order_refund_remaining(?)", BigDecimal.class, orderId))
+                .isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(settlements.settleFailedDelivery(orderId)).as("P9: the refund branch takes no new order").isFalse();
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.RETURNED);
+        assertThat(statusHistory(orderId)).noneMatch(change -> change.endsWith("REFUNDED"));
     }
 
     // ---- F7: the money of a cancellation, every amount worked out by hand ---------------------------------------
@@ -3578,7 +3582,7 @@ class FtlDispatchIntegrationTest {
             + "(16,800,000, not due); the shipment fails (DAMAGED) and comes back - closed 24,000,000 at its receipt, "
             + "the installment after delivery reduced whole and CANCELLED, no fee, the 7,200,000 paid refundable; no "
             + "fee is kept on it afterwards (its case is closed, 409); a refund above it is refused, and the refund of "
-            + "all of it makes the order REFUNDED")
+            + "all of it leaves nothing to refund, the order RETURNED (P9, TT-8)")
     void aReturnedShipmentOfAnOrderPaidInPartIsSettled() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         UUID accountant = staff("ACCOUNTANT");
@@ -3613,17 +3617,19 @@ class FtlDispatchIntegrationTest {
 
         assertThat(refundRefused(orderId, new BigDecimal("7200001"))).isEqualTo(REFUND_EXCEEDS_REFUNDABLE);
         recordRefund(orderId, new BigDecimal("7200000"));
-        Await.until("the order follows its refund", ASYNC,
-                () -> orders.findById(orderId).orElseThrow().status() == OrderStatus.REFUNDED);
+        assertThat(jdbc.queryForObject("SELECT payment.order_refund_remaining(?)", BigDecimal.class, orderId))
+                .isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.RETURNED);
     }
 
     @Test
     @DisplayName("RTM-RETURNED-PARTIAL: two batches of 2 cartons (48,000,000, paid on signing); batch 1 delivered, "
-            + "batch 2 fails (DAMAGED) - DELIVERY_FAILED while its case is OPEN, no hold (P7c), nothing settled - and "
+            + "batch 2 fails (DAMAGED) - still SHIPPED while its case is OPEN (P9, GT-34), no hold (P7c), nothing "
+            + "settled - and "
             + "comes back: its 4 pieces "
             + "closed, 24,000,000 refundable (not 48,000,000), the order PARTIALLY_FULFILLED with no hold, never "
-            + "DELIVERED; the case is closed at the receipt; the refund recorded moves the order straight to "
-            + "PARTIALLY_REFUNDED, never through RETURNED")
+            + "DELIVERED; the case is closed at the receipt; the refund recorded leaves it PARTIALLY_FULFILLED with "
+            + "nothing left to refund (P9, TT-8), never through RETURNED")
     void aReturnedBatchAfterADeliveredOneIsRefundedInPart() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         CustomerSkuRows.Issued cup = cupOf(customer);
@@ -3649,9 +3655,10 @@ class FtlDispatchIntegrationTest {
         UUID[] next = handedOver(second);
         failed(next[0], "DAMAGED");
         // P7a: the case opened at the failure is OPEN until the goods are seen. P7c (owner 12/12/2026, BR-42): no hold
-        // is put on at the failure - the order follows its shipments, batch 2 failed and nothing else out.
+        // is put on at the failure - the order follows its shipments, batch 2 failed and nothing else out. P9 (GT-34):
+        // a failure is no order status - SHIPPED.
         assertThat(caseRow(caseOf(next[0]))).containsEntry("status", "OPEN");
-        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(openHolds(orderId)).isEmpty();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ?", Long.class,
                 orderId)).as("nothing settled before the goods are seen (Q-7)").isZero();
@@ -3675,20 +3682,21 @@ class FtlDispatchIntegrationTest {
 
         assertThat(refundRefused(orderId, new BigDecimal("24000001"))).isEqualTo(REFUND_EXCEEDS_REFUNDABLE);
         recordRefund(orderId, new BigDecimal("24000000"));
-        Await.until("the order follows its refund", ASYNC,
-                () -> orders.findById(orderId).orElseThrow().status() == OrderStatus.PARTIALLY_REFUNDED);
+        assertThat(jdbc.queryForObject("SELECT payment.order_refund_remaining(?)", BigDecimal.class, orderId))
+                .isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(settlements.settleFailedDelivery(orderId)).as("P9: the refund branch takes no new order").isFalse();
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         List<String> history = statusHistory(orderId);
-        assertThat(history).endsWith("PARTIALLY_FULFILLED>PARTIALLY_REFUNDED");
-        assertThat(history).as("never through RETURNED, never DELIVERED as a whole")
-                .noneMatch(change -> change.endsWith(">RETURNED") || change.endsWith(">DELIVERED"));
-        assertThat(settlements.failedDeliveryCandidates(0, 1000)).doesNotContain(orderId);
+        assertThat(history).as("never through RETURNED, never DELIVERED as a whole, never refunded as a status")
+                .noneMatch(change -> change.endsWith(">RETURNED") || change.endsWith(">DELIVERED")
+                        || change.endsWith("REFUNDED"));
     }
 
     @Test
     @DisplayName("RTM-RETURNED, one order on two shipments: the first comes back - its 2 pieces closed and settled, the "
             + "first's case OPEN from its failure; the second fails too - each receipt closes and settles its own "
             + "shipment and closes its case at once, holding nothing; nothing delivered, the order RETURNED, and the "
-            + "refund of both closures makes the order REFUNDED")
+            + "refund of both closures leaves nothing to refund, the order RETURNED (P9, TT-8)")
     void twoShipmentsComeBackAndEachIsClosedOnItsOwn() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         OrderSummary order = ftlOrder(2, customer);
@@ -3725,8 +3733,9 @@ class FtlDispatchIntegrationTest {
         assertThat(heldForCase(second)).as("held for no one").isZero();
 
         recordRefund(orderId, new BigDecimal("24000000"));
-        Await.until("the order follows its refund", ASYNC,
-                () -> orders.findById(orderId).orElseThrow().status() == OrderStatus.REFUNDED);
+        assertThat(jdbc.queryForObject("SELECT payment.order_refund_remaining(?)", BigDecimal.class, orderId))
+                .isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.RETURNED);
     }
 
     @Test
@@ -3891,13 +3900,14 @@ class FtlDispatchIntegrationTest {
                 "1 ON_SIGNING PAID 7200000/7200000/0", "2 AFTER_DELIVERY NOT_DUE 16800000/0/0");
         OrderSummary waitingOrder = orders.findById(orderId).orElseThrow();
         // P7c (owner 12/12/2026, 17 BR-42, GT-9): no hold at the failure nor at the receipt - the order follows its
-        // shipments: DELIVERY_FAILED from the failure (never RETURNED while the goods were on their way back, step
-        // 62), PARTIALLY_FULFILLED at the receipt, its units owed again; the case alone waits for Sales.
+        // shipments: SHIPPED from the failure (P9, GT-34 - DELIVERY_FAILED before; never RETURNED while the goods were
+        // on their way back, step 62), PARTIALLY_FULFILLED at the receipt, its units owed again; the case alone waits
+        // for Sales.
         assertThat(waitingOrder.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         assertThat(waitingOrder.lifecycle().holdReason()).isNull();
         assertThat(openHolds(orderId)).isEmpty();
         assertThat(statusHistory(orderId)).as("never RETURNED while the goods were on their way back (step 62)")
-                .endsWith("DELIVERY_FAILED>PARTIALLY_FULFILLED");
+                .endsWith("SHIPPED>PARTIALLY_FULFILLED");
 
         JsonNode waiting = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
         assertThat(waiting.path("status").asText()).isEqualTo("OPEN");
@@ -3987,8 +3997,10 @@ class FtlDispatchIntegrationTest {
         sales(get(ORDERS + "/" + orderId + "/contract/liquidation")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.details.reason").value("STILL_PERFORMED"));
         recordRefund(orderId, new BigDecimal("7200000"));
-        Await.until("the order follows its refund", ASYNC,
-                () -> orders.findById(orderId).orElseThrow().status() == OrderStatus.REFUNDED);
+        assertThat(jdbc.queryForObject("SELECT payment.order_refund_remaining(?)", BigDecimal.class, orderId))
+                .isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(orders.findById(orderId).orElseThrow().status()).as("P9 (TT-8): no REFUNDED")
+                .isEqualTo(OrderStatus.RETURNED);
         // The terminated contract is liquidated on paper once its money is settled: everything paid refunded.
         byte[] liquidation = sales(get(ORDERS + "/" + orderId + "/contract/liquidation")).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsByteArray();
@@ -4258,8 +4270,9 @@ class FtlDispatchIntegrationTest {
         assertThat(jdbc.queryForMap("SELECT status, receipt_id, goods_back_at FROM ordering.delivery_failure_case "
                 + "WHERE id = ?", caseId)).containsEntry("status", "OPEN").containsEntry("receipt_id", null)
                 .containsEntry("goods_back_at", null);
-        // P7c (owner 12/12/2026, BR-42): no hold at the failure - the order follows its one shipment.
-        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // P7c (owner 12/12/2026, BR-42): no hold at the failure - the order follows its one shipment; P9 (GT-34): it
+        // stays SHIPPED.
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(openHolds(orderId)).isEmpty();
         JsonNode onItsWay = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
         assertThat(onItsWay.path("awaitingReceipt").asBoolean()).isTrue();
