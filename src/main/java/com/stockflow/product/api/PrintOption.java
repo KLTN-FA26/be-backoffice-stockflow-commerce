@@ -10,7 +10,7 @@ import java.util.UUID;
  * One way a customer may print on one customization template: a print method in a layout, with the rule in force for
  * it once the three tiers are merged (design-3d-print plan §3.2; data design d). The one answer every reader takes -
  * the studio, the server-side check, the review screen, the production order - so nobody merges the tiers again.
- * Enumerations are their names, as {@link PrintConfig#printColor} is.
+ * Enumerations are their names.
  *
  * <p>Every millimetre or point value has scale 2, as {@code numeric(n,2)} stores it. The fields in
  * {@code fingerprint} are the ones that decide whether a design prints; the names, the note, the product type and the
@@ -23,9 +23,8 @@ import java.util.UUID;
  * @param customerNote       the method's short note for the customer, or null
  * @param printLayout        {@code ONE_SIDE}, {@code TWO_SIDES} or {@code FULL_WRAP}
  * @param inkMode            {@code SPOT}, {@code PROCESS} or {@code PROCESS_SPOT}
- * @param maxColours         the colours one design may use: exception, else matrix cell, else method; 1 on a
- *                           {@code BLACK_ONLY} template
- * @param whiteInk           whether white ink may be used; false on a {@code BLACK_ONLY} template
+ * @param maxColours         the colours one design may use: exception, else matrix cell, else method
+ * @param whiteInk           whether white ink may be used
  * @param toneMode           {@code SOLID}, {@code TINT} or {@code PHOTO}
  * @param overLimitPolicy    {@code BLOCK} or {@code REVIEW}
  * @param taperedCupArtwork  {@code FLAT_DEVELOPED} or {@code RECT_MEDIAN}
@@ -38,8 +37,8 @@ import java.util.UUID;
  *                           switched the option on
  * @param productTypeCode    that type's code, or null
  * @param productTypeName    that type's name, or null
- * @param sources            where each value came from, by field name: {@code METHOD}, {@code MATRIX},
- *                           {@code EXCEPTION} or {@code TEMPLATE}; {@code allowed} says which tier switched the option
+ * @param sources            where each value came from, by field name: {@code METHOD}, {@code MATRIX}
+ *                           or {@code EXCEPTION}; {@code allowed} says which tier switched the option
  *                           on. A cell value no tier states is absent (a margin is then 0, a frame none)
  * @param fingerprint        the rule's SHA-256 (64 lower-case hex digits) over the canonical string of
  *                           {@code print-rule/1}: equal exactly when every field that decides printability is equal

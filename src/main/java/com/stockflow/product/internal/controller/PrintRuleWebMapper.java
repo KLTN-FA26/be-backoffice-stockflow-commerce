@@ -172,7 +172,7 @@ class PrintRuleWebMapper {
                     PrintProductType type = r.type();
                     PrintProductType manual = r.manualType();
                     return new EffectivePrintRulesResponse.Template(t.templateId(), t.code(), t.name(), t.active(),
-                            t.printColor(), name(r.template().shape()), r.template().material(),
+                            name(r.template().shape()), r.template().material(),
                             type == null ? null : type.id(), type == null ? null : type.code(),
                             type == null ? null : type.name(), name(r.typeSource()), name(r.typeProblem()),
                             manual == null ? null : manual.id(), manual == null ? null : manual.code(),

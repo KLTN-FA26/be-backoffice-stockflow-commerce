@@ -5,6 +5,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.design.api.DesignPrint;
 import com.stockflow.design.api.DesignPrints;
+import com.stockflow.design.api.ImageRightsCommitment;
+import com.stockflow.design.internal.entity.DesignReviewRoundDesignJpaEntity;
+import com.stockflow.design.internal.entity.DesignReviewRoundJpaEntity;
+import com.stockflow.design.internal.repository.DesignReviewRoundDesignJpaRepository;
+import com.stockflow.identity.api.IdentityService;
 import com.stockflow.design.internal.entity.DesignSnapshotJpaEntity;
 import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
 import com.stockflow.product.api.PrintMethodSummary;
@@ -13,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -37,11 +43,61 @@ class SnapshotPrintsService implements DesignPrints {
     private final DesignSnapshotJpaRepository snapshots;
     private final PrintMethods printMethods;
     private final ObjectMapper json;
+    private final DesignReviewRoundDesignJpaRepository roundRows;
+    private final IdentityService identities;
 
-    SnapshotPrintsService(DesignSnapshotJpaRepository snapshots, PrintMethods printMethods, ObjectMapper json) {
+    SnapshotPrintsService(DesignSnapshotJpaRepository snapshots, PrintMethods printMethods, ObjectMapper json,
+                          DesignReviewRoundDesignJpaRepository roundRows, IdentityService identities) {
         this.snapshots = snapshots;
         this.printMethods = printMethods;
         this.json = json;
+        this.roundRows = roundRows;
+        this.identities = identities;
+    }
+
+    /**
+     * Three reads: the snapshots, the round rows that approved their designs, the submitters' names. A snapshot is
+     * matched to the row that approved it at its own moment - the approval writes the row's {@code decided_at} and the
+     * snapshot's {@code confirmed_at} from one clock reading - taking the latest row not after it, so a design approved
+     * again after a change takes its second round's commitment, never its first.
+     */
+    @Override
+    public Map<UUID, ImageRightsCommitment> imageRightsOf(Collection<UUID> designSnapshotIds) {
+        if (designSnapshotIds == null || designSnapshotIds.isEmpty()) {
+            return Map.of();
+        }
+        List<DesignSnapshotJpaEntity> loaded = snapshots.findAllById(designSnapshotIds.stream()
+                .filter(Objects::nonNull).distinct().toList());
+        if (loaded.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, List<Object[]>> rowsByDraft = new HashMap<>();
+        for (Object[] row : roundRows.approvedIn(loaded.stream().map(DesignSnapshotJpaEntity::getDraftId)
+                .distinct().toList())) {
+            rowsByDraft.computeIfAbsent(((DesignReviewRoundDesignJpaEntity) row[0]).getDraftId(),
+                    k -> new ArrayList<>()).add(row);
+        }
+        Map<UUID, DesignReviewRoundJpaEntity> roundOf = new HashMap<>();
+        for (DesignSnapshotJpaEntity snapshot : loaded) {
+            DesignReviewRoundJpaEntity best = null;
+            Instant bestAt = null;
+            for (Object[] row : rowsByDraft.getOrDefault(snapshot.getDraftId(), List.of())) {
+                Instant at = ((DesignReviewRoundDesignJpaEntity) row[0]).getDecidedAt();
+                if (!at.isAfter(snapshot.getConfirmedAt()) && (bestAt == null || at.isAfter(bestAt))) {
+                    best = (DesignReviewRoundJpaEntity) row[1];
+                    bestAt = at;
+                }
+            }
+            if (best != null) {
+                roundOf.put(snapshot.getId(), best);
+            }
+        }
+        Map<UUID, String> names = roundOf.isEmpty() ? Map.of() : identities.displayNames(roundOf.values().stream()
+                .map(DesignReviewRoundJpaEntity::getSubmittedBy).distinct().toList());
+        Map<UUID, ImageRightsCommitment> found = new HashMap<>();
+        roundOf.forEach((id, round) -> found.put(id, new ImageRightsCommitment(round.getImageRightsTerms(),
+                round.getSubmittedBy(), names.get(round.getSubmittedBy()), round.getSubmittedAt())));
+        return found;
     }
 
     @Override

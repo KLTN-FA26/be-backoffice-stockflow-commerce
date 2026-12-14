@@ -110,7 +110,31 @@ class ProductionOrderDispatchController {
     record DossierResponse(UUID productionOrderId, String productionOrderCode, UUID lineId, String sku,
                            UUID designSnapshotId, String printFileChecksum,
                            @Schema(description = "Null when the design's print could not be read")
-                           DossierPrintResponse print, List<DossierFileResponse> files) {
+                           DossierPrintResponse print, List<DossierFileResponse> files,
+                           @Schema(description = "Who confirmed holding the rights to the design's images and when, "
+                                   + "from the review round that approved it; null for a design approved before "
+                                   + "submissions recorded the commitment")
+                           ImageRightsResponse imageRights,
+                           @Schema(description = "Files the dossier should hold but the object store no longer does: "
+                                   + "left out of files, never a server fault (503 is only a store that cannot be "
+                                   + "reached). Empty when nothing is missing")
+                           List<MissingFileResponse> missing) {
+    }
+
+    /** A file left out of the dossier because the store no longer holds it. */
+    @Schema(name = "ProductionOrderDossierMissingFile")
+    record MissingFileResponse(@Schema(description = "SLIP, PRINT_READY, TECHNICAL_SPEC, PRODUCTION_INSTRUCTION, "
+            + "CUSTOMER_PREVIEW, ORIGINAL_IMAGE or SOURCE_FILE") String kind,
+                               @Schema(description = "The file's name when known without the file: the slip's, an "
+                                       + "image's or a source file's; null for a file of the approved bundle")
+                               String name,
+                               @Schema(description = "NOT_IN_STORAGE: the store holds no object under its key")
+                               String reason) {
+    }
+
+    record ImageRightsResponse(@Schema(example = "IMAGE-RIGHTS/1") String terms, UUID confirmedBy,
+                               @Schema(description = "Null when the account is gone") String confirmedByName,
+                               Instant confirmedAt) {
     }
 
     private final ProductionOrderDispatch dispatch;
@@ -161,8 +185,10 @@ class ProductionOrderDispatchController {
     @Operation(summary = "The whole dossier of one line (task 3.4): the slip once sent, every file of the approved "
             + "design - print file, production instruction, technical spec, preview - its original images and source "
             + "files, each only when it exists, as links of minutes issued after checking each file against what was "
-            + "approved; and what the design is printed with. A manifest of links, not an archive. 404 "
-            + "PRODUCTION_ORDER_NOT_FOUND, 409 PRINT_FILE_MISMATCH or PRODUCTION_ORDER_SLIP_MISMATCH")
+            + "approved; and what the design is printed with. A manifest of links, not an archive. A file the store no "
+            + "longer holds is left out and named in missing[] (kind, name, reason NOT_IN_STORAGE). 404 "
+            + "PRODUCTION_ORDER_NOT_FOUND, 409 PRINT_FILE_MISMATCH or PRODUCTION_ORDER_SLIP_MISMATCH, 503 "
+            + "STORAGE_ERROR only when the store cannot be reached")
     @RequiresPermission(resource = OrderResources.PRODUCTION_DISPATCH, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<DossierResponse> dossier(@PathVariable UUID id, @PathVariable UUID lineId,
                                                 @AuthenticatedUser CurrentUser user) {
@@ -176,7 +202,12 @@ class ProductionOrderDispatchController {
                         .map(ink -> new InkResponse(ink.hex(), ink.name(), ink.ref(), ink.white(), ink.spot(),
                                 ink.special())).toList()),
                 dossier.files().stream().map(file -> new DossierFileResponse(file.kind().name(), file.name(),
-                        file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())).toList()));
+                        file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())).toList(),
+                dossier.imageRights() == null ? null : new ImageRightsResponse(dossier.imageRights().terms(),
+                        dossier.imageRights().confirmedBy(), dossier.imageRights().confirmedByName(),
+                        dossier.imageRights().confirmedAt()),
+                dossier.missing().stream().map(gone -> new MissingFileResponse(gone.kind().name(), gone.name(),
+                        gone.reason())).toList()));
     }
 
     private static MessageResponse message(DeliveryAttemptSummary attempt) {

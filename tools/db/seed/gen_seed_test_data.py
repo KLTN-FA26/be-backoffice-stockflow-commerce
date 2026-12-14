@@ -360,7 +360,7 @@ for pcode, pname, cat, taxc, model, axis, variants in PRODUCTS:
             product_attribute_option_id=uid(f"po:{pcode}:{vcode}"))
         tid = uid("template:" + sku)
         ins("product.customization_templates", id=tid, variant_id=vid, code="STD", name=f"Mẫu in {label}",
-            min_dpi=300, print_color="FULL_COLOR", allowed_file_formats=("image/png", "image/jpeg"),
+            min_dpi=300, allowed_file_formats=("image/png", "image/jpeg"),
             max_file_size_mb=20, is_active=True, model_params_json={"kind": model})
         cup = model == "parametric-cup"
         ins("product.print_areas", id=uid("printarea:" + sku), template_id=tid, code="BODY" if cup else "FRONT",

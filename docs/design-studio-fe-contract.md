@@ -60,11 +60,11 @@ All need a signed-in customer. A design is its owner's; anyone else gets 404, so
 
 ### Template (P2)
 `GET /api/v1/catalog/variants/{slug}/customization` returns the active template of that variant.
-Each template is `{templateId, code, name, sku, minDpi, printColor, allowedFileFormats, maxFileSizeMb,
-allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?}`. Filter `templates[]` by `sku`. `printColor` is
-`FULL_COLOR` or `BLACK_ONLY` (kltn-docs 01 §4.10, 2026-12-02; it replaced `colorMode` and `maxColors`): on a black-only
-template the text, its outline, strokes and the background must be `#000000` (preflight `COLOR_NOT_ALLOWED`); an
-uploaded image is never checked. A cup's `material` may also be `pp`.
+Each template is `{templateId, code, name, sku, minDpi, allowedFileFormats, maxFileSizeMb,
+allowedFontCodes?, model, printAreas, hasCartonSpec, model3d?, printOptions}`. Filter `templates[]` by `sku`. The
+template no longer limits the ink's colour (`printColor` was removed on 2026-12-14): how many colours a design may use
+is its print option's `maxColours`, which a variant exception may set to 1 - one colour of any hue. A cup's `material`
+may also be `pp`.
 - `model` is the cup or bag geometry:
   - `{kind: "parametric-cup", topDiameterMm, bottomDiameterMm, heightMm, rimMm, bandTopOffsetMm, bandBottomOffsetMm,
     material}`;

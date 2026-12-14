@@ -199,6 +199,20 @@ public class DesignDraftJpaEntity extends BaseEntity {
         reviewFlags = null;
     }
 
+    /**
+     * Withdrawn by its customer while it waited for Sales (owner item 5): the draft it was before the submission.
+     * Nobody reviewed it, so the last review stays as it was - none for a first submission, the earlier return
+     * otherwise - and what was counted at the submission goes, as the next submission counts again.
+     */
+    public void withdrawToDraft() {
+        if (status != DesignStatus.SALES_REVIEW) {
+            throw new IllegalStateException("Only a design waiting for Sales is withdrawn");
+        }
+        status = DesignStatus.DRAFT;
+        countedColours = null;
+        reviewFlags = null;
+    }
+
     /** Approved (BR-09): files, snapshot and the customer's SKU were issued in the same step; final (BR-08). */
     public void approve(UUID reviewer, Instant at) {
         status = DesignStatus.APPROVED;

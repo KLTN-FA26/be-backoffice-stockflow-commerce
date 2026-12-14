@@ -14,8 +14,6 @@ import java.util.UUID;
  * @param code               unique per variant
  * @param name               what the customer is shown
  * @param minDpi             the lowest effective resolution an image may be placed at (kltn-docs 12 BR-05, B34)
- * @param printColor         {@code FULL_COLOR} or {@code BLACK_ONLY}: whether a design may use any colour or only black
- *                           ink (kltn-docs 01 §4.10, owner decision 2026-12-02); an uploaded image is never recoloured
  * @param allowedFileFormats MIME types a customer may upload into a design on this template
  * @param maxFileSizeMb      the largest upload, in megabytes
  * @param allowedFontCodes   the fonts a design may use, or null for every font the studio offers
@@ -28,14 +26,14 @@ import java.util.UUID;
  * @param model3d            the {@code .glb} the model was measured from and its print-area-to-mesh map; never null
  * @param printVersion       the print version: moves only when what a customer's exported files are drawn on
  *                           changes (product owner, 2026-11-20, decision 1) - the model and its print areas'
- *                           geometry; the resolution, print colour, file formats and size, and
+ *                           geometry; the resolution, file formats and size, and
  *                           fonts; the {@code .glb} and its mesh map. Not the name, an area's name, being
  *                           active or not, nor the reference die-line, which only sits beside the design for comparison
  *                           and goes into no exported file. A design's files are current while the print version they
  *                           were drawn on is the template's
  */
 public record PrintConfig(UUID templateId, UUID productId, UUID variantId, String sku, String code, String name,
-                          int minDpi, String printColor, List<String> allowedFileFormats, int maxFileSizeMb,
+                          int minDpi, List<String> allowedFileFormats, int maxFileSizeMb,
                           List<String> allowedFontCodes, boolean active, ProductModel model,
                           List<PrintArea> printAreas, String referenceFileKey, String referenceFileName,
                           long version, TemplateModel3d model3d, long printVersion) {
@@ -49,17 +47,12 @@ public record PrintConfig(UUID templateId, UUID productId, UUID variantId, Strin
 
     /** A template with no 3D model, its print version its version (as every template was until decision 1). */
     public PrintConfig(UUID templateId, UUID productId, UUID variantId, String sku, String code, String name,
-                       int minDpi, String printColor, List<String> allowedFileFormats, int maxFileSizeMb,
+                       int minDpi, List<String> allowedFileFormats, int maxFileSizeMb,
                        List<String> allowedFontCodes, boolean active, ProductModel model,
                        List<PrintArea> printAreas, String referenceFileKey, String referenceFileName, long version) {
-        this(templateId, productId, variantId, sku, code, name, minDpi, printColor, allowedFileFormats, maxFileSizeMb,
+        this(templateId, productId, variantId, sku, code, name, minDpi, allowedFileFormats, maxFileSizeMb,
                 allowedFontCodes, active, model, printAreas, referenceFileKey, referenceFileName, version,
                 TemplateModel3d.NONE, version);
-    }
-
-    /** Only black ink: every colour a design sets must be {@link PrintColor#BLACK} (kltn-docs 12 BR-05). */
-    public boolean blackOnly() {
-        return PrintColor.BLACK_ONLY.name().equals(printColor);
     }
 
     /** The print area with {@code code}, or null when the template has none. */

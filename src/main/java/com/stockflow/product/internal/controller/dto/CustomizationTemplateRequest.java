@@ -31,9 +31,6 @@ public record CustomizationTemplateRequest(
                 + "omitted (B34)")
         Integer minDpi,
 
-        @Schema(example = "FULL_COLOR", description = "FULL_COLOR or BLACK_ONLY; FULL_COLOR when omitted")
-        String printColor,
-
         @Schema(description = "Types a customer may upload into a design: image/png, image/jpeg, image/webp")
         @NotEmpty(message = "allowedFileFormats is required")
         List<String> allowedFileFormats,

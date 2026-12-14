@@ -43,11 +43,18 @@ public class DesignWorkflowService {
     private final CustomerDesignService customerDesigns;
     private final DesignProjectService projects;
     private final com.stockflow.product.api.CustomerSkus customerSkus;
+    private final com.stockflow.design.internal.repository.DesignArtifactJpaRepository artifacts;
+    private final com.fasterxml.jackson.databind.ObjectMapper json;
 
+    @SuppressWarnings("java:S107")
     public DesignWorkflowService(DesignDraftJpaRepository drafts, DesignSnapshotJpaRepository snapshots,
                                  DesignDecisionJpaRepository decisions, DraftViews views,
                                  CustomerDesignService customerDesigns, DesignProjectService projects,
-                                 com.stockflow.product.api.CustomerSkus customerSkus) {
+                                 com.stockflow.product.api.CustomerSkus customerSkus,
+                                 com.stockflow.design.internal.repository.DesignArtifactJpaRepository artifacts,
+                                 com.fasterxml.jackson.databind.ObjectMapper json) {
+        this.artifacts = artifacts;
+        this.json = json;
         this.drafts = drafts;
         this.snapshots = snapshots;
         this.decisions = decisions;
@@ -72,7 +79,7 @@ public class DesignWorkflowService {
             UUID parentSnapshotId, String sku, String templateCode, Instant reviewRequestedAt,
             Instant reviewedAt, Instant updatedAt, UUID projectId, String previewUrl, String variantName,
             String productName, String customerSku, String customerName, Integer unitsPerCarton,
-            String projectName, String projectStatus, String reviewedByName, String printColor,
+            String projectName, String projectStatus, String reviewedByName,
             String variantSlug, PrintView print, ReturnView lastReturn) { }
 
     /**
@@ -82,7 +89,17 @@ public class DesignWorkflowService {
      * the template.
      */
     public record PrintView(String methodCode, String methodName, String layout, Integer countedColours,
-                            List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy) { }
+                            List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy,
+                            ConfirmedPrintView confirmed) { }
+
+    /**
+     * What an approved design is printed with, as its snapshot froze it (owner item 8; {@link ConfirmedPrints}): the
+     * method and its name at approval, the layout, the colours and plates the coordinator confirmed, why it was approved
+     * over the limit (null within it) and the fingerprint of the rule its print file was drawn under (null when the
+     * file recorded none).
+     */
+    public record ConfirmedPrintView(String methodCode, String methodName, String layout, int colourCount,
+                                     int plateCount, String overLimitReason, String ruleFingerprint) { }
 
     /**
      * The latest return of a design (plan §4.3, §11.3): {@code decision} {@code SALES_RETURNED} or {@code RETURNED},
@@ -102,7 +119,7 @@ public class DesignWorkflowService {
     public record SnapshotView(UUID id, UUID draftId, UUID artifactId, String checksum, String spec,
             UUID confirmedBy, Instant confirmedAt, List<SnapshotArtifactView> artifacts, String document,
             String documentChecksum, List<SnapshotAssetView> assets, String customerSku,
-            List<SnapshotSourceFileView> sourceFiles) { }
+            List<SnapshotSourceFileView> sourceFiles, ConfirmedPrintView print) { }
 
     public record SnapshotArtifactView(UUID artifactId, DesignArtifactRole role, String originalName,
                                        String contentType, long sizeBytes, String checksum) { }
@@ -163,8 +180,13 @@ public class DesignWorkflowService {
     public SnapshotView snapshot(UUID id, UUID actor) {
         readable(id, actor, DesignReadRights.NONE);
         var snapshot = snapshots.findByDraftId(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        String fingerprint = snapshot.getArtifactId() == null ? null : artifacts.findById(snapshot.getArtifactId())
+                .map(com.stockflow.design.internal.entity.DesignArtifactJpaEntity::getPrintRuleFingerprint)
+                .orElse(null);
         return snapshotView(snapshot, customerSkus.ofSnapshot(snapshot.getId())
-                .map(com.stockflow.product.api.CustomerSku::sku).orElse(null));
+                .map(com.stockflow.product.api.CustomerSku::sku).orElse(null), ConfirmedPrints.of(
+                snapshot.getPrintMethodCode(), snapshot.getPrintLayout(), snapshot.getColourCount(),
+                snapshot.getPlateCount(), snapshot.getOverLimitReason(), snapshot.getPrintRule(), fingerprint, json));
     }
 
     /**
@@ -206,8 +228,7 @@ public class DesignWorkflowService {
         authenticated(actor);
         var draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
-                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id),
-                () -> drafts.forwardedBySales(id));
+                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id));
         return draft;
     }
 
@@ -217,7 +238,7 @@ public class DesignWorkflowService {
         }
     }
 
-    static SnapshotView snapshotView(DesignSnapshotJpaEntity s, String customerSku) {
+    static SnapshotView snapshotView(DesignSnapshotJpaEntity s, String customerSku, ConfirmedPrintView print) {
         return new SnapshotView(s.getId(), s.getDraftId(), s.getArtifactId(), s.getChecksum(), s.getSpec(),
                 s.getConfirmedBy(), s.getConfirmedAt(), s.getArtifactManifest().stream().map(value ->
                 new SnapshotArtifactView(value.artifactId(), value.role(), value.originalName(), value.contentType(),
@@ -227,6 +248,6 @@ public class DesignWorkflowService {
                         asset.checksum(), asset.widthPx(), asset.heightPx())).toList(),
                 customerSku, s.getSourceFiles().stream().map(file -> new SnapshotSourceFileView(file.sourceFileId(),
                         file.assetId(), file.format().name(), file.originalName(), file.contentType(),
-                        file.sizeBytes(), file.checksum())).toList());
+                        file.sizeBytes(), file.checksum())).toList(), print);
     }
 }

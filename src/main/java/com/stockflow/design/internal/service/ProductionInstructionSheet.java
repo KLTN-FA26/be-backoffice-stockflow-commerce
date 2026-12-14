@@ -92,10 +92,8 @@ class ProductionInstructionSheet {
         product.add(field(t, "design.instruction.product", facts.productName()));
         product.add(field(t, "design.instruction.variant", facts.sourceSku()));
         product.add(field(t, "design.instruction.template", template.code() + " - " + template.name()));
-        product.add(field(t, "design.instruction.printColor", t.getString("design.instruction.printColor."
-                + template.printColor()) + " - " + template.minDpi() + " DPI"));
-        // Task 3.3: the method, the layout and the confirmed colours replace nothing yet - the colour mode stays above
-        // until the black-only rule is decided (plan §10.1 V12).
+        product.add(field(t, "design.instruction.resolution", template.minDpi() + " DPI"));
+        // How it prints is the method's, as the snapshot froze it; the template no longer limits the ink's colour.
         if (facts.print() != null) {
             DesignSnapshotPrint print = facts.print();
             String layoutKey = "print.layout." + print.layout();

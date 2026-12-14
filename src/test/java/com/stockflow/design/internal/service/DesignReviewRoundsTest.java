@@ -110,6 +110,35 @@ class DesignReviewRoundsTest {
         verify(history).save(any());
     }
 
+    /** Owner item 5: a withdrawn design is settled for the round; the last one waiting closes it, with no Sales outcome. */
+    @Test
+    void aWithdrawalOfTheLastDesignStillWaitingClosesTheRoundWithNoSalesOutcome() {
+        UUID withdrawn = UUID.randomUUID();
+        var round = new DesignReviewRoundJpaEntity(UUID.randomUUID(), actor, at.minusSeconds(3600), "IMAGE-RIGHTS/1");
+        var returned = new DesignReviewRoundDesignJpaEntity(round.getId(), UUID.randomUUID());
+        returned.salesReturn(actor, at.minusSeconds(300));
+        var member = new DesignReviewRoundDesignJpaEntity(round.getId(), withdrawn);
+        when(members.waiting(withdrawn)).thenReturn(Optional.of(member));
+        when(rounds.lockById(member.getRoundId())).thenReturn(Optional.of(round));
+        when(members.findByRoundId(round.getId())).thenReturn(List.of(returned, member));
+
+        reviewRounds.withdrawn(withdrawn, actor, at);
+
+        assertThat(member.getOutcome()).isEqualTo("WITHDRAWN");
+        assertThat(member.getSalesOutcome()).isNull();
+        assertThat(member.roundState()).isEqualTo("WITHDRAWN");
+        assertThat(round.getClosedAt()).isEqualTo(at);
+        verify(history).save(any());
+    }
+
+    @Test
+    void onlyADesignStillWithSalesIsWithdrawn() {
+        var member = new DesignReviewRoundDesignJpaEntity(UUID.randomUUID(), UUID.randomUUID());
+        member.salesForward(actor, at);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> member.withdraw(at))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
     @Test
     void theCoordinatorCannotDecideWhatSalesHaveNotForwarded() {
         var member = new DesignReviewRoundDesignJpaEntity(UUID.randomUUID(), UUID.randomUUID());

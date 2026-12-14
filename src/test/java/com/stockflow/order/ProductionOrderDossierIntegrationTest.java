@@ -119,6 +119,9 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
                 .containsExactly(DossierFileKind.SLIP, DossierFileKind.PRINT_READY);
         assertThat(dossier.print().methodCode()).isEqualTo("SCREEN");
         assertThat(dossier.print().inks()).isEmpty();
+        // Approved in no review round (as the demo's snapshots): the commitment is not recorded, nobody is named.
+        assertThat(dossier.imageRights()).isNull();
+        assertThat(slip).contains("Quyền sử dụng hình ảnh: chưa ghi nhận");
     }
 
     // ---- 3.3 and 3.4: a full design ---------------------------------------------------------------------------------
@@ -168,6 +171,20 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
         });
         assertThat(dossier.print().inks()).extracting(ink -> ink.hex()).containsExactly("#D82C35", "#FFFFFF");
         assertThat(dossier.print().inks().get(1).white()).isTrue();
+        // Owner item 4: the round that approved it names who vouched for its images, when, under which wording.
+        assertThat(dossier.imageRights()).isNotNull();
+        assertThat(dossier.imageRights().terms()).isEqualTo("IMAGE-RIGHTS/1");
+        assertThat(dossier.imageRights().confirmedBy()).isEqualTo(submitterOf(snapshot));
+        assertThat(dossier.imageRights().confirmedAt()).isNotNull();
+        assertThat(slip).contains("(điều khoản IMAGE-RIGHTS/1)").doesNotContain("chưa ghi nhận");
+    }
+
+    private UUID submitterOf(UUID snapshot) {
+        return jdbc.queryForObject("""
+                SELECT r.submitted_by FROM design.design_review_round r
+                  JOIN design.design_review_round_design rd ON rd.round_id = r.id
+                  JOIN design.design_snapshot s ON s.draft_id = rd.draft_id
+                 WHERE s.id = ?""", UUID.class, snapshot);
     }
 
     @Test
@@ -192,6 +209,38 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
         assertThatThrownBy(() -> dispatch.openSourceFile(sent.id(), snapshot, sourceFileId, source.expires(),
                 source.signature()))
                 .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRINT_FILE_MISMATCH));
+    }
+
+    @Test
+    @DisplayName("Owner item 6: a file the store no longer holds is left out of the dossier and named in missing, "
+            + "never a 503; the producer's link to it answers 409 PRINT_FILE_MISSING")
+    void aFileGoneFromTheStoreIsNamedNotAServerFault() throws Exception {
+        sku = issueFullSku();
+        ProductionOrder sent = sent(producer);
+        Email email = awaitMail(sent.code());
+        UUID snapshot = sku.snapshotId();
+
+        storage.delete(slipKey(sent.id()));
+        storage.delete(keys.get("TECHNICAL_SPEC"));
+        storage.delete(keys.get("IMAGE"));
+        storage.delete(keys.get("SOURCE"));
+
+        ProductionOrderDispatch.Dossier dossier = dispatch.dossier(sent.id(), sent.lines().get(0).id());
+        assertThat(dossier.files()).extracting(ProductionOrderDispatch.DossierFile::kind).containsExactly(
+                DossierFileKind.PRINT_READY, DossierFileKind.PRODUCTION_INSTRUCTION, DossierFileKind.CUSTOMER_PREVIEW);
+        assertThat(dossier.missing()).extracting(ProductionOrderDispatch.MissingFile::kind).containsExactly(
+                DossierFileKind.SLIP, DossierFileKind.TECHNICAL_SPEC, DossierFileKind.ORIGINAL_IMAGE,
+                DossierFileKind.SOURCE_FILE);
+        assertThat(dossier.missing()).allSatisfy(gone -> assertThat(gone.reason()).isEqualTo("NOT_IN_STORAGE"));
+        assertThat(dossier.missing().get(0).name()).endsWith(".pdf");
+        assertThat(dossier.missing().get(1).name()).isNull();
+        assertThat(dossier.missing().get(2).name()).isEqualTo("logo.png");
+        assertThat(dossier.missing().get(3).name()).isEqualTo("logo.ai");
+
+        Link spec = link(email.text(), "/documents/TECHNICAL_SPEC");
+        assertThatThrownBy(() -> dispatch.openDocument(sent.id(), snapshot, DesignArtifactRole.TECHNICAL_SPEC,
+                spec.expires(), spec.signature()))
+                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PRINT_FILE_MISSING));
     }
 
     // ---- fixtures ---------------------------------------------------------------------------------------------------
@@ -293,6 +342,19 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
                     .formatted(com.stockflow.support.ApprovedPrint.COLUMNS, com.stockflow.support.ApprovedPrint.VALUES),
                     snapshot, draft, checksum, print.key(), manifest.append("]").toString(), print.id(), reviewer,
                     reviewer, document, documentChecksum, assets, sources);
+            // The round it was approved in, decided at the snapshot's own moment (one NOW() per transaction), as the
+            // approval writes them.
+            UUID round = Identifiers.newId();
+            jdbc.update("""
+                    INSERT INTO design.design_review_round (id, project_id, submitted_by, submitted_at, closed_at,
+                        version, created_at, image_rights_terms)
+                    SELECT ?, d.project_id, ?, NOW() - interval '1 hour', NOW(), 0, NOW(), 'IMAGE-RIGHTS/1'
+                      FROM design.design_draft d WHERE d.id = ?""", round, reviewer, draft);
+            jdbc.update("""
+                    INSERT INTO design.design_review_round_design (round_id, draft_id, outcome, decided_at,
+                        sales_outcome, sales_decided_at, sales_decided_by)
+                    VALUES (?, ?, 'APPROVED', NOW(), 'FORWARDED', NOW() - interval '30 minutes', ?)""",
+                    round, draft, reviewer);
         });
         return tx.execute(s -> {
             UUID variant = Identifiers.newId();

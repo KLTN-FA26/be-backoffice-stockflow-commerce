@@ -66,7 +66,7 @@ public class PrintOptionService implements PrintMethods {
 
     /** A template with its effective rule, as the admin looks it up. */
     public record TemplateRule(UUID templateId, String code, String name, boolean active, UUID variantId,
-                               String printColor, PrintRuleResolver.Resolution resolution) {
+                               PrintRuleResolver.Resolution resolution) {
     }
 
     /** A variant as the print screens name it. */
@@ -201,8 +201,7 @@ public class PrintOptionService implements PrintMethods {
         PrintRuleResolver resolver = new PrintRuleResolver(every, types.findAll());
         return found.stream()
                 .map(t -> new TemplateRule(t.getId(), t.getCode(), t.getName(), t.isActive(), t.getVariantId(),
-                        t.getPrintColor(), resolver.resolve(
-                        TemplatePrintFacts.of(t.getId(), t.getVariantId(), t.getModelParams(), t.getPrintColor()),
+                        resolver.resolve(TemplatePrintFacts.of(t.getId(), t.getVariantId(), t.getModelParams()),
                         manual.get(t.getVariantId()),
                         exceptionsByVariant.getOrDefault(t.getVariantId(), List.of()))))
                 .toList();

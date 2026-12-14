@@ -38,11 +38,6 @@ public interface DesignDraftJpaRepository extends BaseJpaRepository<DesignDraftJ
             + "AND p.status = 'OPEN')", nativeQuery = true)
     boolean hasOpenQuoteRequest(@Param("id") UUID id);
 
-    /** Whether Sales forwarded the design in a review round (design-3d-print plan §11): it went through their step. */
-    @Query(value = "SELECT EXISTS (SELECT 1 FROM design.design_review_round_design WHERE draft_id = :id "
-            + "AND sales_outcome = 'FORWARDED')", nativeQuery = true)
-    boolean forwardedBySales(@Param("id") UUID id);
-
     /**
      * A user's own designs in the given statuses (BR-03: a design is its owner's alone), in a design project
      * ({@code inProject} true), in none (false) or either (null). A specification so that an absent filter binds no

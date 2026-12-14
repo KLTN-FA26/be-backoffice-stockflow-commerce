@@ -16,6 +16,7 @@ import com.stockflow.common.storage.FileStorage;
 import com.stockflow.common.storage.FileTransfers;
 import com.stockflow.common.storage.FileUpload;
 import com.stockflow.common.storage.PreparedFiles;
+import com.stockflow.common.storage.StorageException;
 import com.stockflow.contracts.ProductionOrderSampleApproved;
 import com.stockflow.contracts.ProductionOrderSent;
 import com.stockflow.contracts.ProductionOrderStopped;
@@ -26,6 +27,7 @@ import com.stockflow.design.api.DesignService;
 import com.stockflow.design.api.FulfillmentArtifact;
 import com.stockflow.design.api.FulfillmentAsset;
 import com.stockflow.design.api.FulfillmentSourceFile;
+import com.stockflow.design.api.ImageRightsCommitment;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.identity.api.StaffUser;
 import com.stockflow.inventory.api.PackagingRequest;
@@ -156,12 +158,25 @@ public class ProductionOrderDispatch {
     }
 
     /**
+     * A file the dossier should hold but the object store no longer does (owner item 6): named rather than failing the
+     * dossier. {@code name} is the file's name when it is known without the file (null for a file of the approved
+     * bundle, named by its {@code kind}); {@code reason} is {@link #NOT_IN_STORAGE}, the only one so far.
+     */
+    public record MissingFile(DossierFileKind kind, String name, String reason) {
+
+        /** The store answered that it holds no object under the file's key. */
+        public static final String NOT_IN_STORAGE = "NOT_IN_STORAGE";
+    }
+
+    /**
      * Everything a producer is handed for one line of a production order (task 3.4): the slip (once sent), the files
-     * of the approved bundle, the customer's original images and the source files - each only when it exists.
+     * of the approved bundle, the customer's original images and the source files - each only when it exists - and
+     * who confirmed holding the rights to its images ({@code imageRights}, null for a design approved before
+     * submissions recorded the commitment). {@code missing} names what the store no longer holds.
      */
     public record Dossier(UUID productionOrderId, String productionOrderCode, UUID lineId, String sku,
                           UUID designSnapshotId, String printFileChecksum, DesignPrint print,
-                          List<DossierFile> files) {
+                          List<DossierFile> files, ImageRightsCommitment imageRights, List<MissingFile> missing) {
     }
 
     private final ProductionOrderRepository productionOrders;
@@ -302,10 +317,13 @@ public class ProductionOrderDispatch {
         List<ProductionOrderSlipDocument.SlipLine> lines = new ArrayList<>();
         Map<String, String> names = names(production);
         Map<UUID, DesignPrint> printOf = printsOf(production);
+        Map<UUID, ImageRightsCommitment> rightsOf = prints.imageRightsOf(production.lines().stream()
+                .map(ProductionOrder.Line::designSnapshotId).filter(java.util.Objects::nonNull).distinct().toList());
         for (ProductionOrder.Line line : production.lines()) {
             lines.add(new ProductionOrderSlipDocument.SlipLine(line.sku(), names.get(line.sku()), line.cartons(),
                     line.unitsPerCarton(), line.totalUnits(), size(sizes.get(line.sku())), line.packingRequirements(),
-                    line.designSnapshotId(), line.printFileChecksum(), printOf.get(line.designSnapshotId())));
+                    line.designSnapshotId(), line.printFileChecksum(), printOf.get(line.designSnapshotId()),
+                    rightsOf.get(line.designSnapshotId())));
         }
         var coordinator = identity.user(production.drawnUpBy());
         return new Slip(new ProductionOrderSlipDocument.Facts(production.code(), at, seller.name(), producer.code(),
@@ -428,12 +446,16 @@ public class ProductionOrderDispatch {
      * every other file here does; an archive streamed by the server would hold a request - and its transaction - for
      * as long as tens of megabytes take to read and pack.
      *
-     * <p>Only what exists is listed: no slip before the production order is sent, and a demo snapshot holds the print
-     * file alone. One file no longer matching refuses the whole dossier: half a dossier would look complete.</p>
+     * <p>Only what exists is listed: no slip before the production order is sent, and only the files the snapshot
+     * froze. A file the store no longer holds is not a server fault (owner item 6): it is left out and named in
+     * {@code missing}, told apart from a store that cannot be reached as the draw-up tells {@code PRINT_FILE_MISSING}
+     * from {@code STORAGE_ERROR} - the store is asked whether the object exists once reading it failed; an unreachable
+     * store still fails the whole dossier, 503. One file no longer matching refuses the whole dossier: half a dossier
+     * would look complete.</p>
      *
      * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND} (also outside a warehouse-bound caller's
      *         warehouses, or a line of another production order); {@code PRINT_FILE_MISMATCH};
-     *         {@code PRODUCTION_ORDER_SLIP_MISMATCH}
+     *         {@code PRODUCTION_ORDER_SLIP_MISMATCH}; {@code STORAGE_ERROR} when the store cannot be reached
      */
     @Transactional(readOnly = true)
     public Dossier dossier(UUID id, UUID lineId) {
@@ -444,37 +466,70 @@ public class ProductionOrderDispatch {
         UUID snapshot = line.designSnapshotId();
         String checksum = line.printFileChecksum();
         List<DossierFile> files = new ArrayList<>();
+        List<MissingFile> missing = new ArrayList<>();
         Optional<ProductionOrderSlip> slip = slips.find(id);
         if (slip.isPresent()) {
-            DownloadLink link = intactSlipLink(production);
-            files.add(new DossierFile(DossierFileKind.SLIP, ProductionOrderSlip.fileName(production.code()),
-                    "application/pdf", slip.get().sizeBytes(), slip.get().sha256(), link.url(), link.expiresAt()));
+            String slipName = ProductionOrderSlip.fileName(production.code());
+            try {
+                DownloadLink link = intactSlipLink(production);
+                files.add(new DossierFile(DossierFileKind.SLIP, slipName, "application/pdf", slip.get().sizeBytes(),
+                        slip.get().sha256(), link.url(), link.expiresAt()));
+            } catch (StorageException unread) {
+                // Gone, or the store unreachable: only the store's own "no such object" leaves the slip out.
+                if (storage.exists(slip.get().storageKey())) {
+                    throw unread;
+                }
+                missing.add(new MissingFile(DossierFileKind.SLIP, slipName, MissingFile.NOT_IN_STORAGE));
+            }
         }
         Set<DesignArtifactRole> held = Set.copyOf(designs.confirmedRoles(snapshot));
         List<DesignArtifactRole> roles = new ArrayList<>(List.of(DesignArtifactRole.PRINT_READY));
         roles.addAll(DOCUMENTS);
         for (DesignArtifactRole role : roles.stream().filter(held::contains).toList()) {
-            FulfillmentArtifact file = checked(production, snapshot, () -> designs.fulfillmentDownload(snapshot,
-                    checksum, role));
-            files.add(new DossierFile(DossierFileKind.valueOf(role.name()), file.originalName(), file.contentType(),
-                    file.sizeBytes(), file.checksum(), file.url(), file.expiresAt()));
+            DossierFileKind kind = DossierFileKind.valueOf(role.name());
+            stored(kind, null, missing, () -> checked(production, snapshot, () -> designs.fulfillmentDownload(snapshot,
+                    checksum, role))).ifPresent(file -> files.add(new DossierFile(kind, file.originalName(),
+                    file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())));
         }
         for (var asset : designs.confirmedAssets(snapshot)) {
-            FulfillmentAsset file = checked(production, snapshot, () -> designs.assetDownload(snapshot, checksum,
-                    asset.assetId()));
-            files.add(new DossierFile(DossierFileKind.ORIGINAL_IMAGE, file.originalName(), file.contentType(),
-                    file.sizeBytes(), file.checksum(), file.url(), file.expiresAt()));
+            stored(DossierFileKind.ORIGINAL_IMAGE, asset.originalName(), missing, () -> checked(production, snapshot,
+                    () -> designs.assetDownload(snapshot, checksum, asset.assetId())))
+                    .ifPresent(file -> files.add(new DossierFile(DossierFileKind.ORIGINAL_IMAGE, file.originalName(),
+                            file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())));
         }
         for (var original : designs.confirmedSourceFiles(snapshot)) {
-            FulfillmentSourceFile file = checked(production, snapshot, () -> designs.sourceFileDownload(snapshot,
-                    checksum, original.sourceFileId()));
-            files.add(new DossierFile(DossierFileKind.SOURCE_FILE, file.originalName(), file.contentType(),
-                    file.sizeBytes(), file.checksum(), file.url(), file.expiresAt()));
+            stored(DossierFileKind.SOURCE_FILE, original.originalName(), missing, () -> checked(production, snapshot,
+                    () -> designs.sourceFileDownload(snapshot, checksum, original.sourceFileId())))
+                    .ifPresent(file -> files.add(new DossierFile(DossierFileKind.SOURCE_FILE, file.originalName(),
+                            file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())));
         }
-        log.info("Production order {}: the dossier of line {} ({} files) handed out", production.code(), line.sku(),
-                files.size());
+        if (missing.isEmpty()) {
+            log.info("Production order {}: the dossier of line {} ({} files) handed out", production.code(),
+                    line.sku(), files.size());
+        } else {
+            log.warn("Production order {}: the dossier of line {} handed out with {} files; the store no longer holds "
+                    + "{}", production.code(), line.sku(), files.size(), missing);
+        }
         return new Dossier(production.id(), production.code(), line.id(), line.sku(), snapshot, checksum,
-                prints.ofSnapshots(List.of(snapshot)).get(snapshot), files);
+                prints.ofSnapshots(List.of(snapshot)).get(snapshot), files,
+                prints.imageRightsOf(List.of(snapshot)).get(snapshot), List.copyOf(missing));
+    }
+
+    /**
+     * One file of the dossier handed out, or empty when the design module answers {@code PRINT_FILE_MISSING} - the
+     * store holds no object for it ({@code DesignService}) - which is then named in {@code missing}.
+     */
+    private static <T> Optional<T> stored(DossierFileKind kind, String name, List<MissingFile> missing,
+                                          Supplier<T> handOut) {
+        try {
+            return Optional.of(handOut.get());
+        } catch (BusinessException refused) {
+            if (refused.errorCode() != ErrorCode.PRINT_FILE_MISSING) {
+                throw refused;
+            }
+            missing.add(new MissingFile(kind, name, MissingFile.NOT_IN_STORAGE));
+            return Optional.empty();
+        }
     }
 
     /**
@@ -520,8 +575,8 @@ public class ProductionOrderDispatch {
     }
 
     /**
-     * A link route for each file of the bundle beside the print file that the design really holds (plan §10.1 V10):
-     * a demo snapshot, or one of the staff workflow, holds the print file alone and gets none. Named by role; the
+     * A link route for each file of the bundle beside the print file that the design's manifest lists (plan §10.1
+     * V10): a demo snapshot, or one of the staff workflow, lists the print file alone and gets none. Named by role; the
      * message words the role.
      */
     private List<ProductionOrderMail.File> documents(UUID id, UUID designSnapshotId) {

@@ -230,8 +230,7 @@ public class DesignSourceFileService {
         DesignDraftJpaEntity draft = drafts.findById(designId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         CustomerDesignRules.requireReader(userId, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
-                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(designId),
-                () -> drafts.forwardedBySales(designId));
+                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(designId));
     }
 
     /** The same key names the same upload: same bytes, name, format and image, or the key was reused for another. */

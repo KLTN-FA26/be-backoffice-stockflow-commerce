@@ -4,7 +4,6 @@ import com.stockflow.design.internal.domain.LayoutPreflight.Issue;
 import com.stockflow.design.internal.domain.LayoutPreflight.Level;
 import com.stockflow.product.api.BagModel;
 import com.stockflow.product.api.CupModel;
-import com.stockflow.product.api.PrintColor;
 import com.stockflow.product.api.PrintOption;
 import com.stockflow.product.api.ProductModel;
 import java.util.LinkedHashMap;
@@ -28,9 +27,7 @@ import java.util.Set;
  *       inks, as the four process colours, plus each ink marked spot on {@code PROCESS_SPOT}; one to four solid inks
  *       are that many plates. {@code PROCESS} has no spot ink to mark ({@code INK_NOT_ALLOWED});</li>
  *   <li>a special ink (metallic, fluorescent) needs a method that takes one ({@code INK_NOT_ALLOWED}); where taken, a
- *       person checks it ({@code SPECIAL_INK}, REVIEW);</li>
- *   <li>a black-only template (V12, until the "print colour" setting is decided in wave 5) wins over the method: one
- *       colour, black, no white, and over it the design is refused whatever the method's policy.</li>
+ *       person checks it ({@code SPECIAL_INK}, REVIEW).</li>
  * </ul>
  *
  * <p>Over the limit is {@code COLOR_COUNT_EXCEEDED}: refused under a method whose policy is {@code BLOCK}, sent to the
@@ -57,7 +54,7 @@ final class PrintColours {
      *
      * @param colours the colours the design counts under the method's white rules
      * @param plates  the plates or screens it takes, white and the underbase included
-     * @param limit   the colours allowed: the method's, or 1 on a black-only template
+     * @param limit   the colours the rule allows (a variant exception may lower it to one colour of any hue)
      */
     record Count(int colours, int plates, int limit) {
     }
@@ -67,19 +64,15 @@ final class PrintColours {
      *
      * @param continuousImage whether a visible image is declared continuous
      */
-    static Count count(DesignDocumentRules.PrintBlock block, PrintOption rule, ProductModel model, boolean blackOnly,
+    static Count count(DesignDocumentRules.PrintBlock block, PrintOption rule, ProductModel model,
                        boolean continuousImage, List<Issue> issues) {
         boolean whiteMaterial = WHITE_MATERIALS.contains(material(model));
-        boolean whiteInk = rule.whiteInk() && !blackOnly;
-        int limit = blackOnly ? Math.min(1, rule.maxColours()) : rule.maxColours();
+        boolean whiteInk = rule.whiteInk();
+        int limit = rule.maxColours();
         int solid = 0;
         int spot = 0;
         int white = 0;
         for (DesignDocumentRules.Ink ink : block.inks()) {
-            if (blackOnly && !PrintColor.BLACK.equalsIgnoreCase(ink.hex()) && !(whiteMaterial && isWhite(ink))) {
-                issues.add(new Issue("COLOR_NOT_ALLOWED", Level.BLOCK, null, null,
-                        "Ink " + ink.hex() + " is not black: this template prints black only", hex(ink)));
-            }
             if (isWhite(ink)) {
                 if (whiteMaterial) {
                     continue;
@@ -102,7 +95,7 @@ final class PrintColours {
                 }
             }
             if (ink.special()) {
-                issues.add(rule.specialInks() && !blackOnly
+                issues.add(rule.specialInks()
                         ? new Issue("SPECIAL_INK", Level.REVIEW, null, null,
                                 "Ink " + ink.hex() + " is a special ink: the coordinator checks it", hex(ink))
                         : new Issue("INK_NOT_ALLOWED", Level.BLOCK, null, null,
@@ -112,7 +105,7 @@ final class PrintColours {
         }
         int underbase = 0;
         if (block.underbase()) {
-            if (!rule.whiteUnderbase() || blackOnly) {
+            if (!rule.whiteUnderbase()) {
                 issues.add(new Issue("UNDERBASE_NOT_AVAILABLE", Level.BLOCK, null, null,
                         "This method lays no white underbase: turn it off", Map.of()));
             }
@@ -125,7 +118,7 @@ final class PrintColours {
         int colours = base + (rule.whiteCounts() ? white + underbase : 0);
         int plates = base + white + underbase;
         if (colours > limit) {
-            boolean refuse = blackOnly || !"REVIEW".equals(rule.overLimitPolicy()) || colours > MOST_COLOURS;
+            boolean refuse = !"REVIEW".equals(rule.overLimitPolicy()) || colours > MOST_COLOURS;
             issues.add(new Issue("COLOR_COUNT_EXCEEDED", refuse ? Level.BLOCK : Level.REVIEW, null, null,
                     colours + " colours; the print method allows " + limit,
                     values("counted", colours, "limit", limit)));

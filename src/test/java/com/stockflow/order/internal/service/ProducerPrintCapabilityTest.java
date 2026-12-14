@@ -122,4 +122,37 @@ class ProducerPrintCapabilityTest {
                     assertThat(refused.messageArguments()).containsExactly("C-2", "In offset", "IN-TEST", 1);
                 });
     }
+
+    /** Owner item 9: each line of a refusal keeps its own method; the wording speaks of no one method for all. */
+    @Test
+    @DisplayName("a refusal over lines of two methods lists each line with its own method and words it so")
+    void refusalListsEachLineWithItsOwnMethod() throws Exception {
+        List<PrintedLine> lines = List.of(line("C-4", "GONE"), line("C-2", "OFFSET"), line("C-5", "SCREEN"));
+        assertThatThrownBy(() -> capability.requirePrints(producer(SCREEN_ID), lines))
+                .isInstanceOfSatisfying(BusinessException.class, refused -> {
+                    assertThat(refused.details()).containsEntry("sku", "C-2").containsEntry("printMethod", "OFFSET")
+                            .containsEntry("skus", List.of("C-2", "C-4"))
+                            .containsEntry("lines", List.of(Map.of("sku", "C-2", "printMethod", "OFFSET"),
+                                    Map.of("sku", "C-4", "printMethod", "GONE")));
+                    for (String bundle : List.of("i18n/messages.properties", "i18n/messages_vi.properties")) {
+                        String text = message(bundle, refused.messageArguments());
+                        assertThat(text).contains("C-2", "In offset", "IN-TEST").doesNotContain("{");
+                    }
+                    assertThat(message("i18n/messages.properties", refused.messageArguments()))
+                            .contains("nor can it print 1 other SKU by its own method")
+                            .doesNotContain("prints by In offset, or");
+                });
+    }
+
+    private static String message(String bundle, Object[] arguments) {
+        var properties = new java.util.Properties();
+        try (var in = ProducerPrintCapabilityTest.class.getClassLoader().getResourceAsStream(bundle);
+             var reader = new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8)) {
+            properties.load(reader);
+        } catch (java.io.IOException unreadable) {
+            throw new java.io.UncheckedIOException(unreadable);
+        }
+        return new java.text.MessageFormat(properties.getProperty("refusal.productionOrder.printMethodNotDeclared"),
+                java.util.Locale.ROOT).format(arguments);
+    }
 }

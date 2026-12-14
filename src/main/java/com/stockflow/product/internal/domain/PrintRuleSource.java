@@ -10,7 +10,5 @@ public enum PrintRuleSource {
     /** The matrix cell of the template's print product type. */
     MATRIX,
     /** The variant's exception. */
-    EXCEPTION,
-    /** The template itself: "black only" ({@code print_color}) wins until it is retired (plan §10 V12). */
-    TEMPLATE
+    EXCEPTION
 }

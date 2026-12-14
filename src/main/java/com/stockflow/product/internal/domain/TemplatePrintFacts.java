@@ -6,17 +6,15 @@ import java.util.UUID;
 
 /**
  * What the effective print rule needs to know of a customization template (data design d step 1): its variant, the
- * shape and material of its model, and whether it prints black only.
+ * shape and material of its model.
  *
  * @param shape     the model's shape ({@link PrintShape#ofKind}), or null for a template with no model or a model of
  *                  no print shape
  * @param material  the model's material code, or null
- * @param blackOnly {@code print_color = 'BLACK_ONLY'}
  * @param band      the printable band of a cup model, which the frames must fit ({@link PrintCellValues#bandProblem});
  *                  null for a bag, and for a model whose measures are not all there
  */
-public record TemplatePrintFacts(UUID templateId, UUID variantId, PrintShape shape, String material,
-                                 boolean blackOnly, Band band) {
+public record TemplatePrintFacts(UUID templateId, UUID variantId, PrintShape shape, String material, Band band) {
 
     /**
      * A cup's printable band where the frames sit.
@@ -33,16 +31,14 @@ public record TemplatePrintFacts(UUID templateId, UUID variantId, PrintShape sha
     }
 
     /** Without a band: no frame is measured against the model. */
-    public TemplatePrintFacts(UUID templateId, UUID variantId, PrintShape shape, String material, boolean blackOnly) {
-        this(templateId, variantId, shape, material, blackOnly, null);
+    public TemplatePrintFacts(UUID templateId, UUID variantId, PrintShape shape, String material) {
+        this(templateId, variantId, shape, material, null);
     }
 
     /**
-     * From the stored row: {@code model_params_json} carries {@code kind} and {@code material}, and
-     * {@code print_color} is {@code FULL_COLOR} or {@code BLACK_ONLY}.
+     * From the stored row: {@code model_params_json} carries {@code kind} and {@code material}.
      */
-    public static TemplatePrintFacts of(UUID templateId, UUID variantId, Map<String, Object> modelParams,
-                                        String printColor) {
+    public static TemplatePrintFacts of(UUID templateId, UUID variantId, Map<String, Object> modelParams) {
         PrintShape shape = null;
         String material = null;
         if (modelParams != null) {
@@ -51,7 +47,7 @@ public record TemplatePrintFacts(UUID templateId, UUID variantId, PrintShape sha
             Object m = modelParams.get("material");
             material = m instanceof String s ? s : null;
         }
-        return new TemplatePrintFacts(templateId, variantId, shape, material, "BLACK_ONLY".equals(printColor),
+        return new TemplatePrintFacts(templateId, variantId, shape, material,
                 shape == PrintShape.CUP ? band(modelParams) : null);
     }
 

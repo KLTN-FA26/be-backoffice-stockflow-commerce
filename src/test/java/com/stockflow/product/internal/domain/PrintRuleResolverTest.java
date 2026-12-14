@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The effective rule, steps 1-9 of plan §3.2: the type (manual before automatic), the cell, the exception over the
- * cell over the method, BLACK_ONLY, and an impossible merge reported rather than offered.
+ * cell over the method, a one-colour exception, and an impossible merge reported rather than offered.
  */
 class PrintRuleResolverTest {
 
@@ -59,14 +59,14 @@ class PrintRuleResolverTest {
         return new PrintRuleResolver(List.of(offset, screenMethod), List.of(paperCup, kraftCup, bag));
     }
 
-    private TemplatePrintFacts facts(Map<String, Object> model, String printColor) {
-        return TemplatePrintFacts.of(template, variant, model, printColor);
+    private TemplatePrintFacts facts(Map<String, Object> model) {
+        return TemplatePrintFacts.of(template, variant, model);
     }
 
     @Test
     @DisplayName("Automatic match by shape and material: one option per cell, methods by sort order, values sourced")
     void automaticMatch() {
-        PrintRuleResolver.Resolution r = resolver().resolve(facts(PAPER_CUP, "FULL_COLOR"), null, List.of());
+        PrintRuleResolver.Resolution r = resolver().resolve(facts(PAPER_CUP), null, List.of());
 
         assertThat(r.type()).isEqualTo(paperCup);
         assertThat(r.typeSource()).isEqualTo(PrintRuleResolver.TypeSource.AUTOMATIC);
@@ -101,7 +101,7 @@ class PrintRuleResolverTest {
         PrintVariantRule otherVariant = PrintVariantRule.switchOff(UUID.randomUUID(), UUID.randomUUID(),
                 screenMethod.id(), PrintLayout.ONE_SIDE, "Not this variant's");
 
-        PrintRuleResolver.Resolution r = resolver().resolve(facts(PAPER_CUP, "FULL_COLOR"), null,
+        PrintRuleResolver.Resolution r = resolver().resolve(facts(PAPER_CUP), null,
                 List.of(off, twoSides, fewerColours, otherVariant));
 
         assertThat(r.options()).extracting(PrintOption::methodCode, PrintOption::printLayout)
@@ -121,7 +121,7 @@ class PrintRuleResolverTest {
     @Test
     @DisplayName("A manual type wins over the automatic match; an inactive one gives nothing and says why")
     void manualType() {
-        PrintRuleResolver.Resolution moved = resolver().resolve(facts(PAPER_CUP, "FULL_COLOR"), kraftCup.id(),
+        PrintRuleResolver.Resolution moved = resolver().resolve(facts(PAPER_CUP), kraftCup.id(),
                 List.of());
         assertThat(moved.type()).isEqualTo(kraftCup);
         assertThat(moved.typeSource()).isEqualTo(PrintRuleResolver.TypeSource.MANUAL);
@@ -130,14 +130,14 @@ class PrintRuleResolverTest {
         assertThat(moved.options().get(0).productTypeCode()).isEqualTo("CUP_KRAFT");
 
         kraftCup.deactivate(kraftCup.version());
-        PrintRuleResolver.Resolution inactive = resolver().resolve(facts(PAPER_CUP, "FULL_COLOR"), kraftCup.id(),
+        PrintRuleResolver.Resolution inactive = resolver().resolve(facts(PAPER_CUP), kraftCup.id(),
                 List.of());
         assertThat(inactive.type()).isNull();
         assertThat(inactive.typeProblem()).isEqualTo(PrintRuleResolver.TypeProblem.MANUAL_TYPE_INACTIVE);
         assertThat(inactive.manualType()).isEqualTo(kraftCup);
         assertThat(inactive.options()).isEmpty();
 
-        PrintRuleResolver.Resolution otherShape = resolver().resolve(facts(PAPER_CUP, "FULL_COLOR"), bag.id(),
+        PrintRuleResolver.Resolution otherShape = resolver().resolve(facts(PAPER_CUP), bag.id(),
                 List.of());
         assertThat(otherShape.typeProblem()).isEqualTo(PrintRuleResolver.TypeProblem.MANUAL_TYPE_OTHER_SHAPE);
         assertThat(otherShape.options()).isEmpty();
@@ -146,35 +146,41 @@ class PrintRuleResolverTest {
     @Test
     @DisplayName("No model, or no ACTIVE type for the material: no type, nothing from the matrix")
     void noType() {
-        PrintRuleResolver.Resolution noModel = resolver().resolve(facts(null, "FULL_COLOR"), null, List.of());
+        PrintRuleResolver.Resolution noModel = resolver().resolve(facts(null), null, List.of());
         assertThat(noModel.typeProblem()).isEqualTo(PrintRuleResolver.TypeProblem.NO_MODEL);
         assertThat(noModel.options()).isEmpty();
 
         PrintRuleResolver.Resolution pet = resolver().resolve(
-                facts(Map.of("kind", "parametric-cup", "material", "pet-clear"), "FULL_COLOR"), null, List.of());
+                facts(Map.of("kind", "parametric-cup", "material", "pet-clear")), null, List.of());
         assertThat(pet.typeProblem()).isEqualTo(PrintRuleResolver.TypeProblem.NO_ACTIVE_TYPE);
         assertThat(pet.options()).isEmpty();
     }
 
     @Test
-    @DisplayName("BLACK_ONLY: one colour and no white, sourced TEMPLATE; the fingerprint follows")
-    void blackOnly() {
-        PrintOption full = resolver().resolve(facts(PAPER_CUP, "FULL_COLOR"), null, List.of()).options().get(0);
-        PrintOption black = resolver().resolve(facts(PAPER_CUP, "BLACK_ONLY"), null, List.of()).options().get(0);
+    @DisplayName("One colour is a variant exception (what BLACK_ONLY became): white stays the method's, sourced METHOD")
+    void oneColourException() {
+        PrintOption full = resolver().resolve(facts(PAPER_CUP), null, List.of()).options().get(0);
+        PrintVariantRule oneColour = PrintVariantRule.allow(UUID.randomUUID(), variant, full.printMethodId(),
+                PrintLayout.valueOf(full.printLayout()),
+                new PrintCellValues(1, null, null, null, null, null, null, null, null), "Tối đa 1 màu");
+        PrintOption one = resolver().resolve(facts(PAPER_CUP), null, List.of(oneColour)).options().stream()
+                .filter(o -> o.printMethodId().equals(full.printMethodId())
+                        && o.printLayout().equals(full.printLayout()))
+                .findFirst().orElseThrow();
 
-        assertThat(black.maxColours()).isEqualTo(1);
-        assertThat(black.whiteInk()).isFalse();
-        assertThat(black.whiteCounts()).isFalse();
-        assertThat(black.whiteUnderbase()).isFalse();
-        assertThat(black.sources()).containsEntry("maxColours", "TEMPLATE").containsEntry("whiteInk", "TEMPLATE");
-        assertThat(black.fingerprint()).isNotEqualTo(full.fingerprint());
+        assertThat(one.maxColours()).isEqualTo(1);
+        assertThat(one.whiteInk()).isEqualTo(full.whiteInk());
+        assertThat(one.whiteUnderbase()).isEqualTo(full.whiteUnderbase());
+        assertThat(one.sources()).containsEntry("maxColours", "EXCEPTION").containsEntry("whiteInk", "METHOD")
+                .doesNotContainValue("TEMPLATE");
+        assertThat(one.fingerprint()).isNotEqualTo(full.fingerprint());
     }
 
     @Test
     @DisplayName("An inactive method gives no option")
     void inactiveMethod() {
         offset.deactivate(offset.version());
-        assertThat(resolver().resolve(facts(PAPER_CUP, "FULL_COLOR"), null, List.of()).options())
+        assertThat(resolver().resolve(facts(PAPER_CUP), null, List.of()).options())
                 .extracting(PrintOption::methodCode).containsOnly("SCREEN");
     }
 
@@ -183,7 +189,7 @@ class PrintRuleResolverTest {
     void incomplete() {
         PrintVariantRule noFrame = PrintVariantRule.allow(UUID.randomUUID(), variant, offset.id(),
                 PrintLayout.ONE_SIDE, PrintCellValues.NONE, "Thử một mặt");
-        PrintRuleResolver.Resolution r = resolver().resolve(facts(PAPER_CUP, "FULL_COLOR"), null, List.of(noFrame));
+        PrintRuleResolver.Resolution r = resolver().resolve(facts(PAPER_CUP), null, List.of(noFrame));
 
         assertThat(r.options()).extracting(PrintOption::methodCode, PrintOption::printLayout)
                 .doesNotContain(org.assertj.core.groups.Tuple.tuple("OFFSET", "ONE_SIDE"));
@@ -203,7 +209,7 @@ class PrintRuleResolverTest {
         PrintVariantRule on = PrintVariantRule.allow(UUID.randomUUID(), variant, pad.id(), PrintLayout.ONE_SIDE,
                 PrintCellValues.NONE, "Máy tampon riêng");
         PrintOption option = new PrintRuleResolver(List.of(pad), List.of(bag)).resolve(
-                        facts(Map.of("kind", "parametric-bag", "material", "kraft-brown"), "FULL_COLOR"), null,
+                        facts(Map.of("kind", "parametric-bag", "material", "kraft-brown")), null,
                         List.of(on))
                 .options().get(0);
         assertThat(option.sources()).doesNotContainKey("safeTopMm");
@@ -220,7 +226,7 @@ class PrintRuleResolverTest {
     @DisplayName("A frame wider than this template's band is BAND, not offered; a seam all round is not measured")
     void aFrameWiderThanTheBandIsNotOffered() {
         // About 53 mm round at the middle of the band: the 60 mm frame of the paper cup's one-side cell does not fit.
-        PrintRuleResolver.Resolution small = resolver().resolve(facts(cup("paper-white", 18, 16, 40), "FULL_COLOR"),
+        PrintRuleResolver.Resolution small = resolver().resolve(facts(cup("paper-white", 18, 16, 40)),
                 null, List.of());
         assertThat(small.options()).extracting(PrintOption::methodCode).containsExactly("OFFSET");
         assertThat(small.incomplete()).singleElement().satisfies(i -> {
@@ -231,7 +237,7 @@ class PrintRuleResolverTest {
         });
 
         // A cup of the demo's size takes it.
-        PrintRuleResolver.Resolution large = resolver().resolve(facts(cup("paper-white", 90, 60, 110), "FULL_COLOR"),
+        PrintRuleResolver.Resolution large = resolver().resolve(facts(cup("paper-white", 90, 60, 110)),
                 null, List.of());
         assertThat(large.incomplete()).isEmpty();
         assertThat(large.options()).extracting(PrintOption::methodCode).containsExactly("SCREEN", "OFFSET");
@@ -240,7 +246,7 @@ class PrintRuleResolverTest {
     @Test
     @DisplayName("On two sides each frame has half the band: a cup that fits 60 mm once does not fit it twice")
     void twoSidesHaveHalfTheBandEach() {
-        PrintRuleResolver.Resolution kraft = resolver().resolve(facts(cup("kraft", 36, 30, 60), "FULL_COLOR"), null,
+        PrintRuleResolver.Resolution kraft = resolver().resolve(facts(cup("kraft", 36, 30, 60)), null,
                 List.of());
         assertThat(kraft.options()).isEmpty();
         assertThat(kraft.incomplete()).singleElement().satisfies(i -> {
@@ -255,7 +261,7 @@ class PrintRuleResolverTest {
         PrintVariantRule tall = PrintVariantRule.allow(UUID.randomUUID(), variant, screenMethod.id(),
                 PrintLayout.ONE_SIDE, new PrintCellValues(null, null, mm("80"), null, null, null, null, null, null),
                 "Khung cao");
-        PrintRuleResolver.Resolution r = resolver().resolve(facts(cup("paper-white", 90, 60, 60), "FULL_COLOR"),
+        PrintRuleResolver.Resolution r = resolver().resolve(facts(cup("paper-white", 90, 60, 60)),
                 null, List.of(tall));
         assertThat(r.incomplete()).singleElement().satisfies(i -> {
             assertThat(i.field()).isEqualTo("frameHeightMm");
@@ -273,6 +279,6 @@ class PrintRuleResolverTest {
         TemplatePrintFacts.Band cone = TemplatePrintFacts.band(cup("paper-white", 90, 60, 110));
         assertThat(cone.circumferenceMm()).isCloseTo(Math.PI * 75, org.assertj.core.data.Offset.offset(0.001));
         assertThat(TemplatePrintFacts.band(PAPER_CUP)).isNull();
-        assertThat(facts(Map.of("kind", "parametric-bag", "material", "kraft-brown"), "FULL_COLOR").band()).isNull();
+        assertThat(facts(Map.of("kind", "parametric-bag", "material", "kraft-brown")).band()).isNull();
     }
 }

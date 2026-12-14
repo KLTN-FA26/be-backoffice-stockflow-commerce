@@ -24,9 +24,7 @@ import java.util.UUID;
  * ({@code ACTIVE}, {@code ARCHIVED}) name the design project it is in, read for the whole page, so the studio does not
  * read every project to label its designs; null when it is in none. {@code reviewedByName} is who {@code reviewedBy} is
  * (full name, else username), so a returned or approved design says who decided it; null before a decision, or when
- * the account is gone. {@code printColor} ({@code FULL_COLOR}, {@code BLACK_ONLY}) is what the template it is drawn on
- * prints in, so the reviewer sees a black-only design as one (kltn-docs 12 §4.4, 2026-12-02); null for a design on no
- * template. {@code variantSlug} is the storefront page of the variant it is drawn on (kltn-docs 13 chốt lại
+ * the account is gone. {@code variantSlug} is the storefront page of the variant it is drawn on (kltn-docs 13 chốt lại
  * 2026-12-02); the product has no page of its own. {@code print} is how it prints - the method and layout chosen, what
  * the machine counted at submission, the method's limit and policy - null before a method is chosen (design-3d-print
  * plan §4.3); {@code lastReturn} is what the latest return said, by Sales or the coordinator, with the issues and a
@@ -39,16 +37,27 @@ public record DesignDraftResponse(UUID id, UUID customerId, UUID productId, UUID
                                   Instant updatedAt, UUID previewArtifactId, UUID projectId, String previewUrl,
                                   String variantName, String productName, String customerSku,
                                   String customerName, Integer unitsPerCarton, String projectName,
-                                  String projectStatus, String reviewedByName, String printColor,
+                                  String projectStatus, String reviewedByName,
                                   String variantSlug, Print print, LastReturn lastReturn) {
 
     /**
      * How the design prints: {@code countedColours} and {@code reviewFlags} ({@code [{rule, surfaceCode, elementId,
      * estimated, limit}]}) as counted at submission, absent before; {@code maxColours} and {@code overLimitPolicy}
      * ({@code REVIEW}, {@code BLOCK}) of the method as it is now, absent when it is no longer offered.
+     * {@code confirmed}: once APPROVED, what the snapshot froze (owner item 8); absent before.
      */
     public record Print(String methodCode, String methodName, String layout, Integer countedColours,
-                        List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy) {
+                        List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy,
+                        ConfirmedPrint confirmed) {
+    }
+
+    /**
+     * What an approved design is printed with, as its snapshot froze it: the method and its name at approval, the
+     * layout, the colours and plates the coordinator confirmed, why it was approved over the limit (absent within it)
+     * and the fingerprint of the rule its print file was drawn under (absent when the file recorded none).
+     */
+    public record ConfirmedPrint(String methodCode, String methodName, String layout, int colourCount,
+                                 int plateCount, String overLimitReason, String ruleFingerprint) {
     }
 
     /**

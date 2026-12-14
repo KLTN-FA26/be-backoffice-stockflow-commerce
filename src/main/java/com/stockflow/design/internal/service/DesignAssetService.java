@@ -296,8 +296,7 @@ public class DesignAssetService {
         DesignDraftJpaEntity draft = drafts.findById(designId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         CustomerDesignRules.requireReader(userId, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
-                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(designId),
-                () -> drafts.forwardedBySales(designId));
+                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(designId));
     }
 
     private void requireRoom(UUID designId) {

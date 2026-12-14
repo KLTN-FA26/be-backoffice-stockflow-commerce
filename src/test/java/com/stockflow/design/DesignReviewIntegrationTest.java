@@ -96,6 +96,7 @@ class DesignReviewIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired RecordedEvents.Recorder recorded;
     @Autowired com.stockflow.design.internal.service.DesignSalesReviewService salesReviews;
+    @Autowired com.stockflow.design.internal.service.DesignWithdrawalService withdrawals;
     @Autowired com.stockflow.product.api.PrintMethods printMethods;
     @Autowired org.springframework.context.ApplicationContext context;
     @MockitoBean UploadInspection inspection;
@@ -343,6 +344,24 @@ class DesignReviewIntegrationTest {
         assertThat(snapshot.get("document").get("surfaces").get("BODY").get("elements").get(0).get("assetId").asText())
                 .isEqualTo(logo);
         assertThat(snapshot.get("assets").findValuesAsText("assetId")).containsExactly(logo);
+        // Owner item 8: the print as approved, from the snapshot - on the snapshot and on the design, in a list too.
+        var frozen = jdbc.queryForMap("SELECT s.colour_count, s.plate_count, a.print_rule_fingerprint "
+                + "FROM design.design_snapshot s JOIN design.design_artifact a ON a.id = s.artifact_id "
+                + "WHERE s.draft_id = ?::uuid", design);
+        assertThat(frozen.get("print_rule_fingerprint")).asString().hasSize(64);
+        for (JsonNode print : List.of(snapshot.get("print"),
+                data(mvc.perform(get("/api/v1/designs/" + design))).get("print").get("confirmed"),
+                data(mvc.perform(get("/api/v1/designs"))).get("items").findParents("id").stream()
+                        .filter(d -> design.equals(d.get("id").asText())).findFirst().orElseThrow()
+                        .get("print").get("confirmed"))) {
+            assertThat(print.get("methodCode").asText()).isEqualTo("SCREEN");
+            assertThat(print.get("methodName").asText()).isNotBlank().isNotEqualTo("SCREEN");
+            assertThat(print.get("layout").asText()).isEqualTo("ONE_SIDE");
+            assertThat(print.get("colourCount").asInt()).isEqualTo(((Number) frozen.get("colour_count")).intValue());
+            assertThat(print.get("plateCount").asInt()).isEqualTo(((Number) frozen.get("plate_count")).intValue());
+            assertThat(print.get("overLimitReason")).isNull();
+            assertThat(print.get("ruleFingerprint").asText()).isEqualTo(frozen.get("print_rule_fingerprint"));
+        }
         String customerSku = snapshot.get("customerSku").asText();
         // The code the coordinator typed (12 §4.5, chốt lại 2026-12-05).
         assertThat(customerSku).isEqualTo(customerSku(design)).startsWith(sku + "-");
@@ -937,5 +956,106 @@ class DesignReviewIntegrationTest {
                                 + version() + "}]}"))
                 .andExpect(status().isBadRequest());
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("DRAFT"));
+    }
+
+    private ResultActions withdraw(long version) throws Exception {
+        return mvc.perform(post("/api/v1/designs/" + design + "/withdrawal").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"version\":" + version + "}"));
+    }
+
+    @Test
+    void theCustomerWithdrawsADesignWaitingForSalesAndTheRoundClosesWithdrawn() throws Exception {
+        // Forwarded already (the setup's round): the coordinator's to decide, not the customer's to take back.
+        as(owner, false);
+        withdraw(version()).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_IN_SALES_REVIEW"));
+
+        String again = returnAndResubmit();
+        // Anyone but the owner is answered as if the design did not exist; a stale version is a conflict.
+        as(UUID.randomUUID(), false);
+        withdraw(version()).andExpect(status().isNotFound());
+        as(owner, false);
+        withdraw(version() - 1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CONFLICT"));
+
+        withdraw(version()).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DRAFT"));
+        assertThat(jdbc.queryForMap("SELECT outcome, sales_outcome, decided_at FROM design.design_review_round_design "
+                + "WHERE round_id = ?::uuid AND draft_id = ?::uuid", again, design))
+                .containsEntry("outcome", "WITHDRAWN").containsEntry("sales_outcome", null)
+                .extractingByKey("decided_at").isNotNull();
+        assertThat(decisions()).last().isEqualTo("WITHDRAWN");
+        // Its only design withdrawn, the round is closed as after any other last decision.
+        assertThat(jdbc.queryForObject("SELECT closed_at IS NOT NULL FROM design.design_review_round WHERE id = ?::uuid",
+                Boolean.class, again)).isTrue();
+        // Once withdrawn it is a draft: a second withdrawal, or a Sales forward, finds nothing waiting.
+        withdraw(version()).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_IN_SALES_REVIEW"));
+
+        // Sales see the round decided, the design withdrawn and not shown (it is its owner's draft again).
+        UUID manager = SalesForwarding.manager(jdbc);
+        asSales(manager);
+        mvc.perform(get("/api/v1/design-sales-reviews/" + again)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.closedAt").exists())
+                .andExpect(jsonPath("$.data.designs[0].outcome").value("WITHDRAWN"))
+                .andExpect(jsonPath("$.data.designs[0].salesOutcome").doesNotExist())
+                .andExpect(jsonPath("$.data.designs[0].roundState").value("WITHDRAWN"))
+                .andExpect(jsonPath("$.data.designs[0].design").doesNotExist());
+        assertThat(data(mvc.perform(get("/api/v1/design-sales-reviews").param("status", "WAITING")))
+                .get("items").findValuesAsText("id")).doesNotContain(again);
+        forward(again, version()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outcomes[0].outcome").value("SKIPPED"));
+
+        // Submitted again, it waits for Sales in a new round, like any draft.
+        String third = resubmit();
+        assertThat(third).isNotEqualTo(again);
+    }
+
+    @Test
+    void aWithdrawalAndASalesForwardAtOnceOneWinsAndTheOtherIsRefusedCleanly() throws Exception {
+        UUID manager = SalesForwarding.manager(jdbc);
+        UUID round = UUID.fromString(returnAndResubmit());
+        long seen = version();
+        var at = List.of(new com.stockflow.design.internal.service.DesignSalesReviewService.DesignAtVersion(
+                UUID.fromString(design), seen));
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var forwarding = pool.submit(() -> {
+                start.await();
+                return salesReviews.forward(round, manager, at).getFirst().outcome();
+            });
+            var withdrawing = pool.submit(() -> {
+                start.await();
+                try {
+                    withdrawals.withdraw(UUID.fromString(design), owner, seen);
+                    return "WITHDRAWN";
+                } catch (com.stockflow.common.error.BusinessException refused) {
+                    return refused.errorCode().name();
+                }
+            });
+            start.countDown();
+            String forwarded = forwarding.get(60, java.util.concurrent.TimeUnit.SECONDS);
+            String withdrawn = withdrawing.get(60, java.util.concurrent.TimeUnit.SECONDS);
+            if ("FORWARDED".equals(forwarded)) {
+                assertThat(withdrawn).as("forwarded first: the customer may no longer take it back")
+                        .isEqualTo("DESIGN_NOT_IN_SALES_REVIEW");
+            } else {
+                assertThat(withdrawn).as("one of the two wins").isEqualTo("WITHDRAWN");
+                assertThat(forwarded).isIn("NOT_FORWARDED", "SKIPPED");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        var row = jdbc.queryForMap("SELECT outcome, sales_outcome FROM design.design_review_round_design "
+                + "WHERE round_id = ? AND draft_id = ?::uuid", round, design);
+        String status = jdbc.queryForObject("SELECT status FROM design.design_draft WHERE id = ?::uuid", String.class,
+                design);
+        if ("FORWARDED".equals(row.get("sales_outcome"))) {
+            assertThat(row.get("outcome")).isNull();
+            assertThat(status).isEqualTo("PENDING_REVIEW");
+        } else {
+            assertThat(row).containsEntry("outcome", "WITHDRAWN").containsEntry("sales_outcome", null);
+            assertThat(status).isEqualTo("DRAFT");
+        }
     }
 }

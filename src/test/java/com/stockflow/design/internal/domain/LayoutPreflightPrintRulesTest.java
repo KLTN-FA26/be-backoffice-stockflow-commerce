@@ -71,21 +71,21 @@ class LayoutPreflightPrintRulesTest {
         }
     }
 
-    private static PrintConfig template(ProductModel model, List<PrintArea> areas, String printColor) {
+    private static PrintConfig template(ProductModel model, List<PrintArea> areas) {
         return new PrintConfig(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "SKU", "T", "Template", 300,
-                printColor, List.of("image/png", "image/jpeg"), 20, null, true, model, areas, null, null, 0);
+                List.of("image/png", "image/jpeg"), 20, null, true, model, areas, null, null, 0);
     }
 
     private static PrintConfig cup(CupModel model) {
         return template(model, List.of(new PrintArea("BODY", "Body", 0, 0, 251, 90, new PrintAreaShape.Rect(),
-                "body")), "FULL_COLOR");
+                "body")));
     }
 
     private static PrintConfig bag() {
         BagModel model = new BagModel(200, 80, 300, 40, 0, "kraft-brown");
         return template(model, List.of(
                 new PrintArea("FRONT", "Front", 0, 0, 200, 300, new PrintAreaShape.Rect(), "front"),
-                new PrintArea("BACK", "Back", 0, 0, 200, 300, new PrintAreaShape.Rect(), "back")), "FULL_COLOR");
+                new PrintArea("BACK", "Back", 0, 0, 200, 300, new PrintAreaShape.Rect(), "back")));
     }
 
     private static PrintSurface wall(CupModel model) {
@@ -293,22 +293,22 @@ class LayoutPreflightPrintRulesTest {
     }
 
     @Test
-    void aBlackOnlyTemplateWinsOverTheMethod() {
+    void aOneColourRuleTakesOneInkOfAnyHueAndFollowsTheMethodsPolicyOverIt() {
+        // Task 5.1: what "black only" became - a rule of one colour (a variant exception) - with no hue forced.
         Rule rule = new Rule();
+        rule.maxColours = 1;
         rule.policy = "REVIEW";
-        PrintConfig blackOnly = template(PET, cup(PET).printAreas(), "BLACK_ONLY");
-        Object red = doc(print("ONE_SIDE", false, ink("#000000"), ink("#FF0000")), "BODY", NONE,
-                image("logo", LOGO, mid(PET), middleV(PET), 30, "flat", "\"#000000\""));
+        Object red = doc(print("ONE_SIDE", false, ink("#FF0000")), "BODY", NONE,
+                image("logo", LOGO, mid(PET), middleV(PET), 30, "flat", "\"#FF0000\""));
 
-        LayoutPreflight.Result result = assess(red, blackOnly, rule.build());
+        LayoutPreflight.Result one = assess(red, cup(PET), rule.build());
 
-        assertThat(result.colourLimit()).isEqualTo(1);
-        assertThat(only(result, "COLOR_NOT_ALLOWED").values()).containsEntry("hex", "#FF0000");
-        // Over the black-only limit is refused even under a REVIEW policy.
-        assertThat(only(result, "COLOR_COUNT_EXCEEDED").level()).isEqualTo(Level.BLOCK);
-        Object white = doc(print("ONE_SIDE", false, ink("#000000"), ink("#FFFFFF", "white")), "BODY", NONE,
+        assertThat(one.colourLimit()).isEqualTo(1);
+        assertThat(rules(one)).doesNotContain("COLOR_NOT_ALLOWED", "COLOR_COUNT_EXCEEDED");
+        Object two = doc(print("ONE_SIDE", false, ink("#000000"), ink("#FF0000")), "BODY", NONE,
                 image("logo", LOGO, mid(PET), middleV(PET), 30, "flat", "\"#000000\""));
-        assertThat(rules(assess(white, blackOnly, rule.build()))).contains("WHITE_NOT_AVAILABLE");
+        assertThat(only(assess(two, cup(PET), rule.build()), "COLOR_COUNT_EXCEEDED").level())
+                .isEqualTo(Level.REVIEW);
     }
 
     @Test

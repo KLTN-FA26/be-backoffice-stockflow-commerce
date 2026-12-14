@@ -366,6 +366,8 @@ class PermissionMatrixTest {
                     + "{fileId}/download-url", "fulfillment-shipments:READ"),
             Map.entry("POST /api/v1/customers/{customerId}/status", "customer-status:APPROVE"),
             Map.entry("GET /api/v1/catalog/products/availability", "catalog-storefront:READ"),
+            // Owner item 5 (2026-12-14): a customer withdraws their design from Sales.
+            Map.entry("POST /api/v1/designs/{id}/withdrawal", "design-designs:UPDATE"),
             // QĐ-A (V20270102000100): born permission-guarded; listed so the guards cannot drift.
             Map.entry("POST /api/v1/credit-requests/{id}/recommendation", "customer-credit-requests:UPDATE"),
             Map.entry("POST /api/v1/credit-requests/{id}/approval", "customer-credit-requests:APPROVE"),
@@ -752,6 +754,8 @@ class PermissionMatrixTest {
                         + "\"projectId\":\"" + victimProject + "\"}"),
                 Map.entry("PUT /api/v1/designs/{id}/name", "{\"version\":0,\"name\":\"stolen\"}"),
                 Map.entry("POST /api/v1/designs/{id}/archive", "{\"version\":0}"),
+                // Owner item 5: a well-formed withdrawal, so only the owner check refuses the victim's design.
+                Map.entry("POST /api/v1/designs/{id}/withdrawal", "{\"version\":0}"),
                 Map.entry("POST /api/v1/designs/{id}/print-choice",
                         "{\"version\":0,\"printMethodCode\":\"SCREEN\",\"printLayout\":\"ONE_SIDE\"}"),
                 // A-3: a well-formed report, so only the owner check can refuse a history row on the victim's design.

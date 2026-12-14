@@ -1,7 +1,6 @@
 package com.stockflow.design.internal.domain;
 
 import com.stockflow.product.api.PrintArea;
-import com.stockflow.product.api.PrintColor;
 import com.stockflow.product.api.PrintConfig;
 import com.stockflow.product.api.PrintOption;
 import java.math.BigDecimal;
@@ -39,11 +38,7 @@ import java.util.Set;
  *       counted from the pixel size the server measured, not the one the browser sent;</li>
  *   <li>{@code ASSET_INVALID} - an image that is not one of this design's, or no longer of a type or size the
  *       template takes;</li>
- *   <li>{@code FONT_NOT_ALLOWED} - text in a font the template does not allow;</li>
- *   <li>{@code COLOR_NOT_ALLOWED} - on a black-only template, a colour the design sets that is not black: text or its
- *       outline, a drawing's stroke, a background colour, any pattern background (two colours), or an ink of the list.
- *       An uploaded image is not checked - it is never recoloured, and the coordinator judges it (kltn-docs 01 §4.10,
- *       12 §4.3, BR-05; owner decision 2026-12-02). A black-only template wins over the method (V12).</li>
+ *   <li>{@code FONT_NOT_ALLOWED} - text in a font the template does not allow.</li>
  * </ul>
  *
  * <h2>The rules of the print method (a layout of schema version 2, against the effective {@link PrintOption})</h2>
@@ -189,7 +184,7 @@ public final class LayoutPreflight {
         List<PlacedImage> images = placedImages(document);
         if (block != null) {
             boolean continuous = images.stream().anyMatch(image -> image.tone() == ImageTone.CONTINUOUS);
-            count = PrintColours.count(block, rule, template.model(), template.blackOnly(), continuous, designIssues);
+            count = PrintColours.count(block, rule, template.model(), continuous, designIssues);
             if (readings.skipped() > 0) {
                 designIssues.add(new Issue("IMAGES_NOT_ANALYSED", Level.REVIEW, null, null, readings.skipped()
                         + " images were not read by the server: the coordinator checks their colours",
@@ -211,9 +206,6 @@ public final class LayoutPreflight {
             if (surface.get("background") instanceof Map<?, ?> fill && !"none".equals(fill.get("kind"))) {
                 painted = true;
                 background = true;
-                if (template.blackOnly() && !blackBackground(fill)) {
-                    issues.add(colorIssue(area.code(), null));
-                }
             }
             List<?> elements = surface.get("elements") instanceof List<?> list ? list : List.of();
             List<Issue> found = new ArrayList<>();
@@ -251,7 +243,7 @@ public final class LayoutPreflight {
             return 0;
         }
         boolean continuous = placedImages(document).stream().anyMatch(image -> image.tone() == ImageTone.CONTINUOUS);
-        PrintColours.Count count = PrintColours.count(block, rule, template.model(), template.blackOnly(), continuous,
+        PrintColours.Count count = PrintColours.count(block, rule, template.model(), continuous,
                 new ArrayList<>());
         return Math.max(count.plates() - count.colours(), 0);
     }
@@ -266,9 +258,9 @@ public final class LayoutPreflight {
             return block != null;
         }
 
-        /** A finding the method's over-limit policy may soften to REVIEW (never on a black-only template). */
+        /** A finding the method's over-limit policy may soften to REVIEW. */
         Level softened() {
-            return "REVIEW".equals(rule.overLimitPolicy()) && !template.blackOnly() ? Level.REVIEW : Level.BLOCK;
+            return "REVIEW".equals(rule.overLimitPolicy()) ? Level.REVIEW : Level.BLOCK;
         }
     }
 
@@ -363,9 +355,6 @@ public final class LayoutPreflight {
                 case "drawing" -> {
                     issues.addAll(areaIssues(code, id, surface, frames, placement, strokeBox(element.get("strokes")),
                             new Flip(false, false), false));
-                    if (template.blackOnly() && !blackStrokes(element.get("strokes"))) {
-                        issues.add(colorIssue(code, id));
-                    }
                     if (context.printRules()) {
                         strokeIssue(code, id, element.get("strokes"), placement, background, context)
                                 .ifPresent(issues::add);
@@ -381,11 +370,6 @@ public final class LayoutPreflight {
                         issues.add(new Issue("FONT_NOT_ALLOWED", code, id, "The template does not allow this font"));
                     }
                     issues.addAll(anchorIssues(code, id, surface, frames, placement));
-                    boolean outlineBlack = !(element.get("outline") instanceof Map<?, ?> outline)
-                            || isBlack(outline.get("color"));
-                    if (template.blackOnly() && !(isBlack(element.get("color")) && outlineBlack)) {
-                        issues.add(colorIssue(code, id));
-                    }
                     if (context.printRules()) {
                         issues.addAll(textIssues(code, id, element, placement, background, context));
                     }
@@ -539,34 +523,6 @@ public final class LayoutPreflight {
     }
 
     private record Flip(boolean x, boolean y) {
-    }
-
-    private static Issue colorIssue(String code, String id) {
-        return new Issue("COLOR_NOT_ALLOWED", code, id, "This template prints black only");
-    }
-
-    /** Black as the studio writes it ({@code #000000}, either case); anything else, a missing colour too, is not. */
-    private static boolean isBlack(Object color) {
-        return color instanceof String hex && PrintColor.BLACK.equalsIgnoreCase(hex);
-    }
-
-    /** A colour background in black; a pattern has two colours and is never black only. */
-    private static boolean blackBackground(Map<?, ?> background) {
-        return "color".equals(background.get("kind")) && isBlack(background.get("color"));
-    }
-
-    /** Every drawn stroke black; an erase stroke prints nothing, whatever colour it carries. */
-    private static boolean blackStrokes(Object strokes) {
-        if (!(strokes instanceof List<?> list)) {
-            return true;
-        }
-        for (Object item : list) {
-            if (item instanceof Map<?, ?> stroke && !"erase".equals(stroke.get("mode"))
-                    && !isBlack(stroke.get("color"))) {
-                return false;
-            }
-        }
-        return true;
     }
 
     /**

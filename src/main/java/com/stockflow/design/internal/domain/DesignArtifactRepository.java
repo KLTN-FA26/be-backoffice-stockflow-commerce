@@ -11,8 +11,6 @@ public interface DesignArtifactRepository {
     boolean hasSnapshot(UUID designId);
     /** Whether the design is on its project's open quote request: what lets the sales staff read it (plan D7). */
     boolean quoteRequestOpen(UUID designId);
-    /** Whether Sales forwarded the design in a review round: what lets Sales read it once approved (plan §11). */
-    boolean forwardedBySales(UUID designId);
     void attach(DesignArtifact artifact);
     List<DesignArtifact> findArtifacts(UUID designId);
 }

@@ -41,7 +41,7 @@ public record ProductionOrderMail(UUID productionOrderId, String code, String pr
      * @param print      the print method, layout and confirmed colours the design was approved for; null when the
      *                   design could not be read
      * @param documents  the other files of the approved bundle - technical spec, production instruction, preview - one
-     *                   link each, only those the bundle holds (a demo snapshot holds the print file alone)
+     *                   link each, only those the bundle lists (a demo snapshot lists the print file alone)
      * @param sourceFiles the vector originals frozen with the design (task 4.3), one link each; empty when none
      */
     public record Line(String sku, String name, int cartons, int unitsPerCarton, int totalUnits, String cartonSize,

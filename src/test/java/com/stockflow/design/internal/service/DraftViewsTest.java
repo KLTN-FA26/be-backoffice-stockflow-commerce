@@ -36,7 +36,16 @@ import static org.mockito.Mockito.when;
  */
 class DraftViewsTest {
 
-    private record Snapshot(UUID getDraftId, UUID getId) implements DesignSnapshotJpaRepository.SnapshotOf { }
+    /** An approved snapshot with its frozen print (owner item 8): screen, one side, 2 colours on 3 plates. */
+    private record Snapshot(UUID getDraftId, UUID getId) implements DesignSnapshotJpaRepository.ConfirmedPrintOf {
+        @Override public String getPrintMethodCode() { return "SCREEN"; }
+        @Override public String getPrintLayout() { return "ONE_SIDE"; }
+        @Override public int getColourCount() { return 2; }
+        @Override public int getPlateCount() { return 3; }
+        @Override public String getOverLimitReason() { return null; }
+        @Override public String getPrintRule() { return "{\"methodName\":\"In lụa\"}"; }
+        @Override public String getRuleFingerprint() { return "f".repeat(64); }
+    }
 
     private final ProductService products = mock(ProductService.class);
     private final DesignDocumentJpaRepository documents = mock(DesignDocumentJpaRepository.class);
@@ -49,7 +58,7 @@ class DraftViewsTest {
     private final IdentityService identities = mock(IdentityService.class);
     private final DraftViews views = new DraftViews(products, documents, mock(DesignArtifactJpaRepository.class),
             mock(FileTransfers.class), snapshots, customerSkus, customers, units, projects, identities,
-            mock(com.stockflow.product.api.PrintConfigs.class), mock(PrintRules.class),
+            mock(PrintRules.class),
             mock(com.stockflow.design.internal.repository.DesignDecisionJpaRepository.class),
             mock(com.stockflow.design.internal.repository.DesignDecisionIssueJpaRepository.class),
             new com.fasterxml.jackson.databind.ObjectMapper());
@@ -73,7 +82,7 @@ class DraftViewsTest {
         UUID mugSnapshot = UUID.randomUUID();
         when(products.findById(product)).thenReturn(Optional.empty());
         when(documents.savedAt(any())).thenReturn(List.of());
-        when(snapshots.snapshotsOf(anyCollection())).thenReturn(List.of(new Snapshot(cup.getId(), cupSnapshot),
+        when(snapshots.confirmedPrintsOf(anyCollection())).thenReturn(List.of(new Snapshot(cup.getId(), cupSnapshot),
                 new Snapshot(mug.getId(), mugSnapshot)));
         when(customerSkus.ofSnapshots(anyCollection())).thenReturn(Map.of(
                 cupSnapshot, sku(cupSnapshot, "LY12-0101-001"), mugSnapshot, sku(mugSnapshot, "LY12-0101-002")));
@@ -96,7 +105,7 @@ class DraftViewsTest {
                 .containsExactly("Quán A", "Quán A", "Quán B");
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Collection<UUID>> asked = ArgumentCaptor.forClass(Collection.class);
-        verify(snapshots, times(1)).snapshotsOf(asked.capture());
+        verify(snapshots, times(1)).confirmedPrintsOf(asked.capture());
         assertThat(asked.getValue()).as("only an approved design has a SKU")
                 .containsExactlyInAnyOrder(cup.getId(), mug.getId());
         verify(customerSkus, times(1)).ofSnapshots(anyCollection());
@@ -116,7 +125,7 @@ class DraftViewsTest {
 
         assertThat(shown.customerSku()).isNull();
         assertThat(shown.customerName()).isEqualTo("Quán A");
-        verify(snapshots, never()).snapshotsOf(anyCollection());
+        verify(snapshots, never()).confirmedPrintsOf(anyCollection());
         verify(customerSkus, never()).ofSnapshots(anyCollection());
     }
 

@@ -37,5 +37,10 @@ public enum DesignDecisionType {
      * Sales returned the submitted design to the customer, with a note, the elements at fault and perhaps another print
      * method to use (task 2.14).
      */
-    SALES_RETURNED
+    SALES_RETURNED,
+    /**
+     * The customer withdrew the design while it waited for Sales (owner item 5, 2026-12-14): a draft again, its round
+     * row closed WITHDRAWN; the notes name the round.
+     */
+    WITHDRAWN
 }
