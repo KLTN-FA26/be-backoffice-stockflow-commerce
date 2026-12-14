@@ -44,7 +44,9 @@ SELECT pg_temp.expect_fail('a cart cannot be written',
 SELECT pg_temp.expect_fail('a cart line cannot be written',
     $q$INSERT INTO ordering.cart_line (id, cart_id, sku, quantity) VALUES (gen_random_uuid(), gen_random_uuid(), 'X', 1)$q$);
 SELECT pg_temp.expect_true('no foreign key points at a cart',
-    NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype = 'f' AND c.confrelid::regclass::text LIKE '%cart%'));
+    -- Named whole: a carton (fulfillment.shipment_carton_outcome, P5) is no cart.
+    NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype = 'f'
+                AND c.confrelid::regclass::text ~ '(^|\.)cart(_line)?$'));
 SELECT pg_temp.expect_true('no column, index or function still names a cart table',
     NOT EXISTS (SELECT 1 FROM pg_proc WHERE prosrc ILIKE '%ordering.cart%')
     AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'ordering' AND tablename LIKE 'cart%'));

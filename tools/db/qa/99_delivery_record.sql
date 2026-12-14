@@ -55,7 +55,7 @@ $$ SELECT u.id FROM identity.app_user u WHERE u.username = wanted $$;
 -- Fixtures, as the application would have left them (the handover's and the journey's own checks are elsewhere): a
 -- confirmed plan of HCM with one TRUCK-2T5 vehicle; its trip DISPATCHED with driver demo.taixe.hcm.1, DEPARTED,
 -- carrying shipments 1-5 HANDED_OVER and ARRIVED (shipment 5 not arrived) and shipment 6 READY_TO_DISPATCH (LP-3);
--- two parcels each, placed on the vehicle; a trip 2 ASSIGNED.
+-- two parcels each, placed on the vehicle; a trip 2 ASSIGNED (driver demo.taixe.hcm.2).
 SET LOCAL session_replication_role = replica;
 INSERT INTO fulfillment.load_plan (id, code, request_id, warehouse_id, status, calculated_at, confirmed_at, confirmed_by,
                                    consolidation_allowed)
@@ -78,7 +78,8 @@ VALUES (md5('qa99d:load:1')::uuid, 'SFC-QA-D-1', gen_random_uuid(), md5('demo:wh
         md5('demo:user:editor')::uuid, 'QD1-100.01', 'Tai', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours',
         md5('demo:user:editor')::uuid, 6, 12),
        (md5('qa99d:load:2')::uuid, 'SFC-QA-D-2', gen_random_uuid(), md5('demo:wh:HCM')::uuid, 'ASSIGNED',
-        md5('qa99d:pv:2')::uuid, md5('qa99d:v:2')::uuid, NULL, NULL, NULL, 'QD2-100.02', NULL, NULL, NULL, NULL, 0, 0);
+        md5('qa99d:pv:2')::uuid, md5('qa99d:v:2')::uuid, pg_temp.driver('demo.taixe.hcm.2'), NOW() - INTERVAL '1 hour',
+        md5('demo:user:editor')::uuid, 'QD2-100.02', 'Tai 2', NULL, NULL, NULL, 0, 0);
 INSERT INTO fulfillment.shipment (id, order_id, status, code, warehouse_id, ready_at, handed_over_at, handed_over_by,
                                   load_id, package_count, created_at)
 SELECT md5('qa99d:s:' || n)::uuid, (SELECT o.id FROM ordering.customer_order o ORDER BY o.id LIMIT 1),

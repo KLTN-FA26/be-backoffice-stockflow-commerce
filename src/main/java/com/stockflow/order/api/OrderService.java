@@ -180,9 +180,11 @@ public interface OrderService {
      *
      * @throws com.stockflow.common.error.BusinessException {@code SHIPMENT_FAILURE_REASON_LOCKED} once the case is
      *         opened; {@code ORDER_SHIPMENT_INVALID_TRANSITION}; {@code VALIDATION_FAILED} (OTHER without a note)
+     * @param by the warehouse manager who corrected it: a hold for the failed delivery the correction undoes is lifted
+     *           in their name
      */
     OrderSummary correctShipmentFailureReason(UUID orderId, UUID shipmentId, DeliveryFailureReason reason,
-                                              String note);
+                                              String note, UUID by);
 
     /**
      * A delivery the carrier reported wrongly, corrected to a failure by the warehouse manager (09 §4.3 step 5, E17):
