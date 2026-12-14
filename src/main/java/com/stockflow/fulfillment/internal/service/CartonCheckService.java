@@ -722,8 +722,8 @@ class CartonCheckService implements CartonChecks {
                 continue;
             }
             if (planVehicles.partlyGone(row.getId())) {
-                // SCRUM-392 (LP-3): a vehicle of its load plan already left with some of its cartons - they are with
-                // the carrier. The order refuses its cancellation once goods left (goodsLeftAt, review of #162), so
+                // SCRUM-392 (legacy LP-3, plans confirmed before BR-56): a vehicle of its load plan already left with
+                // some of its cartons - they are with the carrier. The order refuses its cancellation once goods left (goodsLeftAt, review of #162), so
                 // this is only a net: left as it is for a person to resolve.
                 log.error("Order {} cancelled, but shipment {} already left in part on a load plan's vehicle: "
                         + "not cancelled - resolve it by hand", pick.getOrderNumber(), row.getCode());
@@ -1020,7 +1020,7 @@ class CartonCheckService implements CartonChecks {
      * order's; null for a task of an order without a schedule.
      */
     private Map<UUID, Integer> batchUnits(Context ctx) {
-        UUID redeliveryCase = ctx.pick().getRedeliveryCaseId();
+        UUID redeliveryCase = ctx.pick().getRedeliveryKey();
         if (redeliveryCase != null) {
             // WF-05 fix plan, section 2: a redelivery's task expects the units that came back, not the whole batch
             // again (a line it does not carry is expected at 0, as a batch's task expects of the other batches' lines).

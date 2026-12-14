@@ -158,8 +158,8 @@ class OrderReturnPathTest {
         assertThat(order.deliveredInFullAt()).as("payment's date is gone").isEmpty();
 
         order.withdrawReturn(STAFF, day(4), "RETURN_ENDED");
-        assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
-        assertThat(order.deliveryFailureReason()).isEqualTo(DeliveryFailureReason.CUSTOMER_ABSENT);
+        assertThat(order.status()).as("P9 (GT-34): SHIPPED, no longer DELIVERY_FAILED").isEqualTo(OrderStatus.SHIPPED);
+        assertThat(order.deliveryFailureReason()).isNull();
         assertThat(order.deliveredAt()).isNull();
 
         order.recordShipmentDelivered(S2, day(6), STAFF);
@@ -210,11 +210,13 @@ class OrderReturnPathTest {
     }
 
     @Test
-    @DisplayName("every new edge is in the transition table: RETURN_REQUESTED and RETURNED back to the delivery path")
+    @DisplayName("every new edge is in the transition table: RETURN_REQUESTED and RETURNED back to the delivery path "
+            + "- SHIPPED, no longer DELIVERY_FAILED (P9, V20270402001000)")
     void newEdges() {
         assertThat(OrderStatus.edges()).contains("RETURN_REQUESTED>COMPLETED", "RETURN_REQUESTED>REFUNDED",
-                "RETURN_REQUESTED>PARTIALLY_REFUNDED", "RETURN_REQUESTED>DELIVERY_FAILED",
+                "RETURN_REQUESTED>PARTIALLY_REFUNDED", "RETURN_REQUESTED>SHIPPED",
                 "RETURN_REQUESTED>PARTIALLY_FULFILLED", "RETURNED>DELIVERED", "RETURNED>COMPLETED",
-                "RETURNED>DELIVERY_FAILED", "RETURNED>PARTIALLY_FULFILLED");
+                "RETURNED>SHIPPED", "RETURNED>PARTIALLY_FULFILLED")
+                .doesNotContain("RETURN_REQUESTED>DELIVERY_FAILED", "RETURNED>DELIVERY_FAILED");
     }
 }

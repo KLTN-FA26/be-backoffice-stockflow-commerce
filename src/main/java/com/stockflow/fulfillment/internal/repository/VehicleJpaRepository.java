@@ -47,4 +47,8 @@ public interface VehicleJpaRepository extends BaseJpaRepository<VehicleJpaEntity
     @Query("select v.warehouseId as warehouseId, v.vehicleTypeId as vehicleTypeId, v.status as status, "
             + "count(v) as vehicles from VehicleJpaEntity v group by v.warehouseId, v.vehicleTypeId, v.status")
     List<FleetCount> countAll();
+
+    /** The vehicles of a type at a warehouse in a status, by plate: the candidates of a trip's assignment (09 BR-42). */
+    List<VehicleJpaEntity> findByWarehouseIdAndVehicleTypeIdAndStatusOrderByPlateAsc(UUID warehouseId, UUID vehicleTypeId,
+                                                                                    String status);
 }

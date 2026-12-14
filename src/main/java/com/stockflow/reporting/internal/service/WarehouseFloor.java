@@ -38,7 +38,7 @@ public record WarehouseFloor(
         Section<FulfillmentFloorQueries.PutBackCard> putBacks,
         @Schema(description = "Goods and return receipts still DRAFT: being counted")
         Section<GoodsReceiptSummary> receiptsInProgress,
-        @Schema(description = "Truck loads to load and hand over: LOADING, then VEHICLE_BOOKED, then PLANNED")
+        @Schema(description = "Trips to hand over: LOADING (of before), then ASSIGNED, then VEHICLE_BOOKED (of before), then PLANNED")
         Section<FulfillmentFloorQueries.LoadCard> loadsToLoad,
         @Schema(description = "Production orders due to arrive at this warehouse within two days, or late")
         Section<IncomingProduction> incomingProduction,

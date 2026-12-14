@@ -12,9 +12,11 @@ import com.stockflow.common.security.AssignedWarehouses;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.WarehouseScope;
 import com.stockflow.contracts.VehicleTransferred;
+import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.VehicleChangeJpaEntity;
 import com.stockflow.fulfillment.internal.entity.VehicleJpaEntity;
 import com.stockflow.fulfillment.internal.entity.VehicleTypeJpaEntity;
+import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.VehicleChangeJpaRepository;
 import com.stockflow.fulfillment.internal.repository.VehicleJpaRepository;
 import com.stockflow.fulfillment.internal.repository.VehicleTypeJpaRepository;
@@ -48,6 +50,11 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Scope: a warehouse-bound caller sees and changes only the vehicles of the warehouses they are assigned to; one of
  * another warehouse is answered as not found, so its plate is not disclosed. A transfer is checked against the
  * vehicle's warehouse only: the manager sends it to a warehouse they need not be assigned to.</p>
+ *
+ * <p>A vehicle on a trip ASSIGNED or DISPATCHED (kltn-docs 09 BR-49, XR-2) keeps what the trip was assigned with: it is
+ * not sent to maintenance, stopped, moved to another warehouse or given another type ({@code VEHICLE_ON_TRIP}, naming
+ * the trip; {@code tg_vehicle_on_trip} says it again). Its plate and note may still be corrected: the trip keeps the
+ * plate it copied.</p>
  */
 @Service
 @Transactional
@@ -66,14 +73,16 @@ class VehicleService implements Vehicles {
     private final VehicleTypeJpaRepository types;
     private final WarehouseService warehouses;
     private final ApplicationEventPublisher publisher;
+    private final DispatchLoadJpaRepository trips;
 
     VehicleService(VehicleJpaRepository vehicles, VehicleChangeJpaRepository changes, VehicleTypeJpaRepository types,
-                   WarehouseService warehouses, ApplicationEventPublisher publisher) {
+                   WarehouseService warehouses, ApplicationEventPublisher publisher, DispatchLoadJpaRepository trips) {
         this.vehicles = vehicles;
         this.changes = changes;
         this.types = types;
         this.warehouses = warehouses;
         this.publisher = publisher;
+        this.trips = trips;
     }
 
     @Override
@@ -168,7 +177,13 @@ class VehicleService implements Vehicles {
                     "a vehicle changes warehouse only by a transfer");
         }
         requireVersion(row, vehicle.version());
+        String status = row.getStatus();
+        UUID type = row.getVehicleTypeId();
         fill(row, vehicle, row.getStatus());
+        if (!AVAILABLE.equals(row.getStatus()) && !row.getStatus().equals(status)
+                || !Objects.equals(type, row.getVehicleTypeId())) {
+            requireNotOnTrip(row);
+        }
         return save(row, "UPDATED", null, null, actor);
     }
 
@@ -179,7 +194,11 @@ class VehicleService implements Vehicles {
         if (status == null || status.isBlank()) {
             throw invalid("status", "VEHICLE_STATUS_INVALID", "AVAILABLE, MAINTENANCE or INACTIVE");
         }
-        row.changeStatus(status(status, "status"));
+        String target = status(status, "status");
+        if (!AVAILABLE.equals(target) && !target.equals(row.getStatus())) {
+            requireNotOnTrip(row);
+        }
+        row.changeStatus(target);
         return save(row, "STATUS", null, null, actor);
     }
 
@@ -202,6 +221,7 @@ class VehicleService implements Vehicles {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Invalid vehicle transfer", problems);
         }
         requireActiveWarehouse(toWarehouseId, "toWarehouseId");
+        requireNotOnTrip(row);
         UUID from = row.getWarehouseId();
         row.moveTo(toWarehouseId);
         UUID changeId = Identifiers.newId();
@@ -304,6 +324,19 @@ class VehicleService implements Vehicles {
             throw new BusinessException(ErrorCode.VEHICLE_NOT_FOUND);
         }
         return row;
+    }
+
+    /** 09 BR-49 (XR-2): a vehicle on a trip not back yet stays as the trip needs it. */
+    private void requireNotOnTrip(VehicleJpaEntity row) {
+        trips.findByVehicleIdInAndStatusIn(List.of(row.getId()), LoadAssignments.ON_TRIP).stream().findFirst()
+                .ifPresent(trip -> {
+                    throw onTrip(row.getPlate(), trip);
+                });
+    }
+
+    private static BusinessException onTrip(String plate, DispatchLoadJpaEntity trip) {
+        return new BusinessException(ErrorCode.VEHICLE_ON_TRIP, "Vehicle %s is on trip %s".formatted(plate,
+                trip.getCode()), List.of(), Map.of("loadId", trip.getId().toString(), "loadCode", trip.getCode()));
     }
 
     private void requireActiveWarehouse(UUID warehouseId, String field) {

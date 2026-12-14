@@ -17,13 +17,13 @@ import java.util.ResourceBundle;
 import java.util.UUID;
 
 /**
- * Tells the customer that goods of their order left with a carrier (3-6; kltn-docs 00 §6 "Đơn đã bàn giao vận chuyển",
- * 17 BR-27, E23): one in-app notice per vehicle and order, in the portal account's inbox, naming the carrier, the
- * waybill number and the plate - what 17 BR-27 says the customer sees of each vehicle. Not by e-mail (E23: e-mail to
- * customers is a later phase).
+ * Tells the customer that goods of their order left on a vehicle (3-6; kltn-docs 00 §6 "Đơn đã bàn giao vận chuyển",
+ * 17 BR-27, 09 BR-24, E23): one in-app notice per vehicle and order, in the portal account's inbox, naming the trip
+ * code, the plate and the driver (XR-2) - what the customer sees of each vehicle; a trip of before names its waybill
+ * number and the plate. Not by e-mail (E23: e-mail to customers is a later phase).
  *
- * <p>The carrier's name and the plate come from the warehouse's records, not from anything the customer typed; the
- * driver is never named. A customer whose portal account is not activated yet has no inbox: nothing is posted, and the
+ * <p>The plate and the driver's name are those copied onto the trip when it was assigned, never anything the customer
+ * typed; the driver's phone is never given. A customer whose portal account is not activated yet has no inbox: nothing is posted, and the
  * order page still shows the vehicle. A redelivered event posts nothing twice
  * ({@code vehicle-handed-over:<load>:<order>}).</p>
  */
@@ -58,11 +58,18 @@ class VehicleHandoverNotificationListener {
 
     static InboxMessage message(VehicleHandedOver event) {
         ResourceBundle texts = ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
-        // NC-7: the customer is told the waybill number (when there is one) and the plate - no carrier is named.
-        String body = event.waybillNo() == null || event.waybillNo().isBlank()
-                ? texts.getString("inbox.order.vehicle.left.body.noWaybill").formatted(orDash(event.vehiclePlate()))
-                : texts.getString("inbox.order.vehicle.left.body").formatted(event.waybillNo(),
-                        orDash(event.vehiclePlate()));
+        // 09 BR-24, §4.2 step 8 (XR-2): the customer is told the trip code, the plate and the driver's name; a trip of
+        // before (NC-7) its waybill number and the plate. No carrier, never the driver's phone.
+        String body;
+        if (event.waybillNo() != null && !event.waybillNo().isBlank()) {
+            body = texts.getString("inbox.order.vehicle.left.body").formatted(event.waybillNo(),
+                    orDash(event.vehiclePlate()));
+        } else if (event.loadCode() != null && !event.loadCode().isBlank()) {
+            body = texts.getString("inbox.order.vehicle.left.body.trip").formatted(event.loadCode(),
+                    orDash(event.vehiclePlate()), orDash(event.driverName()));
+        } else {
+            body = texts.getString("inbox.order.vehicle.left.body.noWaybill").formatted(orDash(event.vehiclePlate()));
+        }
         return new InboxMessage(CATEGORY, InboxSeverity.INFO,
                 texts.getString("inbox.order.vehicle.left.title").formatted(event.orderNumber()),
                 body.length() <= InboxMessage.BODY_MAX ? body : body.substring(0, InboxMessage.BODY_MAX),

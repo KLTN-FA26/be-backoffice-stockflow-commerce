@@ -16,6 +16,7 @@ import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.TripCrews;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -59,6 +60,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * vehicle back to PLANNED with the same layout while the others carry on; the whole plan refused once a vehicle left;
  * parcels locked until scanned off; scan-off and the warehouse manager's override; the permission; left-behind splits
  * untouched; the order-cancelled-while-loading path in both orders.
+ *
+ * <p>Since XR-2 nothing is booked and nothing starts loading: a vehicle being loaded is a trip of before, LOADING with
+ * its booking, written by {@link TripCrews#loadingOfBefore}; a vehicle not loading is ASSIGNED one of the company's
+ * own vehicles and drivers.</p>
  *
  * <p>Shares its context, hence its database, with {@link FtlDispatchIntegrationTest}.</p>
  */
@@ -285,12 +290,24 @@ class ControlledUnloadIntegrationTest {
         return data(dispatch(get(LOADS + "/" + loadId)).andExpect(status().isOk()));
     }
 
-    /** Booked with the carrier's waybill number (3-2: required before the handover), one per load. */
-    private JsonNode book(String loadId, String plate) throws Exception {
-        return data(dispatch(body(post(LOADS + "/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\""
-                + (plate == null ? "" : ",\"vehiclePlate\":\"" + plate + "\"") + ",\"driverName\":\"Tai\""
-                + ",\"waybillNo\":\"WB-" + loadId + "\"}"))
-                .andExpect(status().isOk()));
+    /**
+     * The trip given a fresh vehicle and driver of its warehouse (09 §4.2 step 6, BR-42, XR-2): ASSIGNED - a vehicle
+     * that is not being loaded, so it is cancelled the plain way and never under control.
+     */
+    private JsonNode assign(String loadId) throws Exception {
+        TripCrews.Crew crew = tx.execute(s -> TripCrews.forTrip(jdbc, loadId));
+        return data(dispatch(body(post(LOADS + "/" + loadId + "/assignment"),
+                TripCrews.body(crew, TripCrews.version(jdbc, loadId)))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ASSIGNED")));
+    }
+
+    /**
+     * The trip made one of before (SCRUM-474's subject): booked outside the system and being loaded - LOADING, with
+     * its plate, driver and waybill number. Nothing reaches LOADING any more (XR-2), so the history is written on
+     * purpose ({@link TripCrews#loadingOfBefore}); unlike the old "start loading" it splits no left-behind parcel off.
+     */
+    private void loadingOfBefore(String loadId, String plate) {
+        tx.executeWithoutResult(s -> TripCrews.loadingOfBefore(jdbc, loadId, plate, "Tai", "WB-" + loadId));
     }
 
     private ResultActions scanOnto(String loadId, String label) throws Exception {
@@ -377,9 +394,9 @@ class ControlledUnloadIntegrationTest {
         throw new AssertionError("no vehicle carries " + shipment);
     }
 
+    /** A trip of before, LOADING, with every parcel its plan placed on it scanned on board. */
     private void loadAll(String loadId) throws Exception {
-        book(loadId, "51C-" + loadId.substring(0, 6));
-        dispatch(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isOk());
+        loadingOfBefore(loadId, "51C-" + loadId.substring(0, 6));
         for (String label : labels(load(loadId))) {
             scanOnto(loadId, label).andExpect(status().isOk());
         }
@@ -406,7 +423,7 @@ class ControlledUnloadIntegrationTest {
         JsonNode layoutBefore = data(dispatch(get(PLANS + "/" + planId + "/vehicles/1/layout")).andExpect(status().isOk()));
         List<String> parcels = labels(load(v1));
         assertThat(parcels).hasSize(2);
-        book(v2, "51C-222.22");
+        assign(v2);
         loadAll(v1);
         assertThat(load(v1).path("loadedPackageCount").asInt()).isEqualTo(2);
 
@@ -431,7 +448,7 @@ class ControlledUnloadIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT cancelled_by FROM fulfillment.dispatch_load WHERE id = ?::uuid",
                 UUID.class, v1)).isEqualTo(manager);
 
-        // Back to PLANNED: same plan vehicle, same layout, same manifest, nothing loaded, another truck to be booked.
+        // Back to PLANNED: same plan vehicle, same layout, same manifest, nothing loaded, another truck to be found.
         assertThat(replacement.path("loadId").asText()).isNotEqualTo(v1);
         assertThat(cancelled.path("replacementLoadId").asText()).isEqualTo(replacement.path("loadId").asText());
         assertThat(load(v1).path("replacementLoadCode").asText()).isEqualTo(replacement.path("code").asText());
@@ -452,7 +469,7 @@ class ControlledUnloadIntegrationTest {
             assertThat(v.path("load").path("status").asText()).isEqualTo("PLANNED");
         });
         assertThat(pendingLabels(afterPlan)).containsExactlyInAnyOrderElementsOf(parcels);
-        assertThat(load(v2).path("status").asText()).as("the other vehicle carries on").isEqualTo("VEHICLE_BOOKED");
+        assertThat(load(v2).path("status").asText()).as("the other vehicle carries on").isEqualTo("ASSIGNED");
         // Called off again: answered as it is, nothing more is made.
         JsonNode again = data(cancelVehicle(v1, XE_HONG).andExpect(status().isOk()));
         assertThat(again.path("replacement").path("loadId").asText()).isEqualTo(replacement.path("loadId").asText());
@@ -466,10 +483,10 @@ class ControlledUnloadIntegrationTest {
                 packageIdOf(parcels.getFirst())));
         assertThat(net).hasMessageContaining("tg_package_awaiting_unload");
 
-        // Locked: the replacement is booked and loading, but the parcels are still on the broken truck.
+        // Locked: the replacement is being loaded (a trip of before, as the broken truck), but the parcels are still on
+        // the broken truck.
         String vehicle = replacement.path("loadId").asText();
-        book(vehicle, "51C-333.33");
-        dispatch(post(LOADS + "/" + vehicle + "/loading-start")).andExpect(status().isOk());
+        loadingOfBefore(vehicle, "51C-333.33");
         JsonNode refused = body(scanOnto(vehicle, parcels.getFirst()).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("PACKAGE_UNLOAD_PENDING")));
         assertThat(refused.path("message").asText()).contains(cancelled.path("code").asText());
@@ -506,10 +523,7 @@ class ControlledUnloadIntegrationTest {
             scanOnto(vehicle, label).andExpect(status().isOk());
         }
         assertThat(data(handOver(vehicle).andExpect(status().isOk())).path("status").asText()).isEqualTo("DISPATCHED");
-        dispatch(post(LOADS + "/" + v2 + "/loading-start")).andExpect(status().isOk());
-        for (String label : labels(load(v2))) {
-            scanOnto(v2, label).andExpect(status().isOk());
-        }
+        // The other truck, assigned, leaves by its documents - nothing scanned (XR-2).
         handOver(v2).andExpect(status().isOk());
         assertThat(planStatus(plan)).isEqualTo("DISPATCHED");
         assertThat(shipmentStatus(shipment)).isEqualTo("HANDED_OVER");
@@ -520,7 +534,8 @@ class ControlledUnloadIntegrationTest {
     @Test
     @DisplayName("point 3: once a vehicle has left (DISPATCHED) the whole plan cannot be cancelled "
             + "(LOAD_PLAN_VEHICLE_DISPATCHED) - the other vehicle is cancelled on its own and the plan stays CONFIRMED; "
-            + "a left vehicle, a vehicle not loading yet and a load of no plan (the removed parcel shipping) are not "
+            + "a left vehicle, a vehicle not loading (PLANNED or ASSIGNED) and a load of no plan (the removed parcel "
+            + "shipping) are not "
             + "cancelled under control (INVALID_LOAD_TRANSITION); the plain cancel is still refused (BR-14)")
     void wholePlanRefusedOnceAVehicleLeft() throws Exception {
         UUID shipment = packed(ftlOrder(2))[0];
@@ -548,8 +563,12 @@ class ControlledUnloadIntegrationTest {
         assertThat(result.path("replacement").path("status").asText()).isEqualTo("PLANNED");
         assertThat(planStatus(plan)).isEqualTo("CONFIRMED");
         assertThat(load(v1).path("status").asText()).as("the vehicle that left is untouched").isEqualTo("DISPATCHED");
-        // Not loading yet: its booking is cancelled the old way, not under control.
-        cancelVehicle(result.path("replacement").path("loadId").asText(), XE_HONG).andExpect(status().isConflict())
+        // Not loading: planned or assigned, it is unassigned or cancelled the plain way, not under control (XR-2).
+        String replacementId = result.path("replacement").path("loadId").asText();
+        cancelVehicle(replacementId, XE_HONG).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
+        assign(replacementId);
+        cancelVehicle(replacementId, XE_HONG).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
         cancelVehicle(historyLoad("51C-999.99"), XE_HONG).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
@@ -557,18 +576,22 @@ class ControlledUnloadIntegrationTest {
 
     /**
      * A load of the parcel shipping that was removed (V20261108000400), straight into the table: it has no plan's vehicle,
-     * which only a closed load may lack, so it is history - signed and gone.
+     * which only a closed load may lack, so it is history - signed and gone. Its waybill number is a booking of before,
+     * written on purpose ({@code fulfillment.replay_history}, V20270329000100).
      */
     private String historyLoad(String plate) {
         UUID id = Identifiers.newId();
-        tx.executeWithoutResult(s -> jdbc.update("""
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL fulfillment.replay_history = 'on'");
+            jdbc.update("""
                 INSERT INTO fulfillment.dispatch_load (id, code, request_id, warehouse_id, vehicle_plate,
                     status, loading_started_at, dispatched_at, dispatched_by, carrier_representative, shipment_count,
                     package_count, waybill_no)
                 VALUES (?, ?, gen_random_uuid(), ?, ?, 'DISPATCHED', NOW(), NOW(), ?, 'Tai', 1, 1,
                         'WB-' || gen_random_uuid())""",
                 id, "LD-UL-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(), HCM, plate,
-                dispatcher));
+                dispatcher);
+        });
         return id.toString();
     }
 
@@ -719,7 +742,7 @@ class ControlledUnloadIntegrationTest {
 
     @Test
     @DisplayName("point 4: the whole plan is cancelled at once (KHAC + note) while a truck is loading - the plan, the "
-            + "loading truck (parcels locked) and the booked truck (plain) are CANCELLED together; the plan lists the "
+            + "loading truck (parcels locked) and the assigned truck (plain) are CANCELLED together; the plan lists the "
             + "parcels still to scan off; the shipment is no candidate and no new plan takes it (PACKAGE_UNLOAD_PENDING) "
             + "until every parcel is off, then it can be planned again; calling it off again changes nothing")
     void wholePlanCancelledAtOnce() throws Exception {
@@ -730,7 +753,7 @@ class ControlledUnloadIntegrationTest {
         String v2 = loadOf(plan, 2);
         List<String> onTruck = labels(load(v1));
         loadAll(v1);
-        book(v2, "51C-777.77");
+        assign(v2);
 
         JsonNode cancelled = data(cancelPlan(plan, "KHAC", "the customer moved the pickup").andExpect(status().isOk()));
         assertThat(cancelled.path("status").asText()).isEqualTo("CANCELLED");
@@ -744,11 +767,12 @@ class ControlledUnloadIntegrationTest {
         assertThat(loading.path("cancelReasonCode").asText()).isEqualTo("KHAC");
         assertThat(loading.hasNonNull("replacementLoadId")).as("a whole-plan cancel has no replacement").isFalse();
         assertThat(pendingLabels(loading)).containsExactlyInAnyOrderElementsOf(onTruck);
-        JsonNode booked = load(v2);
-        assertThat(booked.path("status").asText()).isEqualTo("CANCELLED");
-        assertThat(booked.hasNonNull("cancelReasonCode")).as("a truck not loading is cancelled the plain way").isFalse();
-        assertThat(booked.path("carrierBookingToCancel").asBoolean()).isTrue();
-        assertThat(booked.path("pendingUnloads")).isEmpty();
+        JsonNode assigned = load(v2);
+        assertThat(assigned.path("status").asText()).isEqualTo("CANCELLED");
+        assertThat(assigned.hasNonNull("cancelReasonCode")).as("a truck not loading is cancelled the plain way").isFalse();
+        assertThat(assigned.path("carrierBookingToCancel").asBoolean())
+                .as("the company's own vehicle: no booking outside the system to cancel (XR-2)").isFalse();
+        assertThat(assigned.path("pendingUnloads")).isEmpty();
         assertThat(pendingLabels(cancelled)).containsExactlyInAnyOrderElementsOf(onTruck);
         cancelled.path("pendingUnloads").forEach(u -> assertThat(u.path("loadId").asText()).isEqualTo(v1));
         assertThat(cancelled.path("pendingUnloads").get(0).path("vehicleSeq").asInt()).isEqualTo(1);
@@ -824,7 +848,7 @@ class ControlledUnloadIntegrationTest {
         }
         wm(body(post(PLANS + "/" + planId + "/controlled-cancellation"), "{\"expectedVersion\":1,\"reasonCode\":\"NOPE\","
                 + "\"note\":\"x\"}")).andExpect(status().isBadRequest());
-        // The vehicle is not loading: the plain ways (booking, plan) apply.
+        // The vehicle is not loading: the plain ways (unassignment, plan) apply.
         cancelVehicle(loadId, XE_HONG).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
         // A stale version is refused like every plan write.
@@ -848,9 +872,10 @@ class ControlledUnloadIntegrationTest {
     // ---- point 8 ---------------------------------------------------------------------------------
 
     @Test
-    @DisplayName("point 8: parcels already split off as 'left behind' stay as they are - a vehicle called off after the "
-            + "split leaves the new shipment, its labels and the shipment it was split from untouched, and the "
-            + "replacement starting to load splits nothing again")
+    @DisplayName("point 8 (XR-2): parcels left behind are split off once, at the handover of the vehicle that leaves - a "
+            + "vehicle of before called off under control splits nothing, and its replacement, assigned and handed "
+            + "over, splits them into a new shipment once, its labels untouched; that shipment still waits for "
+            + "dispatch, as a candidate")
     void leftBehindSplitsAreUntouched() throws Exception {
         OrderSummary order = ftlOrder(2);
         tx.executeWithoutResult(s -> jdbc.update(
@@ -869,33 +894,32 @@ class ControlledUnloadIntegrationTest {
                 + ",\"note\":\"next truck\"}");
         plan = step(plan, "/confirmation", version(plan));
         String loadId = loadOf(plan, 1);
-        book(loadId, "51C-555.55");
-        dispatch(post(LOADS + "/" + loadId + "/loading-start")).andExpect(status().isOk());
-        UUID rest = jdbc.queryForObject("SELECT shipment_id FROM fulfillment.package WHERE id = ?::uuid", UUID.class,
-                stays);
-        assertThat(rest).isNotEqualTo(shipment);
+        loadingOfBefore(loadId, "51C-555.55");
         Integer labelVersion = jdbc.queryForObject("SELECT label_version FROM fulfillment.package WHERE id = ?::uuid",
                 Integer.class, stays);
 
         JsonNode result = data(cancelVehicle(loadId, XE_HONG).andExpect(status().isOk()));
         assertThat(result.path("replacement").path("status").asText()).isEqualTo("PLANNED");
-        String again = result.path("replacement").path("loadId").asText();
-        book(again, "51C-666.66");
-        dispatch(post(LOADS + "/" + again + "/loading-start")).andExpect(status().isOk());
-
         assertThat(jdbc.queryForObject("SELECT shipment_id FROM fulfillment.package WHERE id = ?::uuid", UUID.class,
-                stays)).isEqualTo(rest);
+                stays)).as("the controlled cancel splits nothing").isEqualTo(shipment);
+
+        // The replacement is assigned and leaves: its handover splits the parcel left behind off, once.
+        String again = result.path("replacement").path("loadId").asText();
+        assign(again);
+        handOver(again).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"));
+        UUID rest = jdbc.queryForObject("SELECT shipment_id FROM fulfillment.package WHERE id = ?::uuid", UUID.class,
+                stays);
+        assertThat(rest).isNotEqualTo(shipment);
         assertThat(jdbc.queryForMap("SELECT status, package_count FROM fulfillment.shipment WHERE id = ?", rest))
                 .containsEntry("status", "READY_TO_DISPATCH").containsEntry("package_count", 1);
-        assertThat(jdbc.queryForObject("SELECT package_count FROM fulfillment.shipment WHERE id = ?", Integer.class,
-                shipment)).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT status, package_count FROM fulfillment.shipment WHERE id = ?", shipment))
+                .containsEntry("status", "HANDED_OVER").containsEntry("package_count", 1);
         assertThat(jdbc.queryForObject("SELECT label_version FROM fulfillment.package WHERE id = ?::uuid",
                 Integer.class, stays)).as("the split reprints no label").isEqualTo(labelVersion);
+        // Handed over again: answered as it is, the split is not repeated.
+        handOver(again).andExpect(status().isOk());
         assertThat(jdbc.queryForObject("SELECT count(*) FROM fulfillment.shipment WHERE order_id = ?", Integer.class,
                 order.orderId())).as("no third shipment: the split is not repeated").isEqualTo(2);
-        // The same after the whole plan is called off: the left-behind shipment still waits for dispatch, as a candidate.
-        cancelPlan(plan, "XE_HONG", "no truck today").andExpect(status().isOk());
-        assertThat(shipmentStatus(rest)).isEqualTo("READY_TO_DISPATCH");
         assertThat(data(dispatch(get(BASE + "/load-plan-candidates?warehouseId=" + HCM)).andExpect(status().isOk()))
                 .findValuesAsText("shipmentId")).contains(rest.toString());
     }
@@ -1059,8 +1083,9 @@ class ControlledUnloadIntegrationTest {
     }
 
     @Test
-    @DisplayName("UNLOAD-DROP refusals: a vehicle carrying parcels of a shipment that also left on the other vehicle is not "
-            + "dropped (LOAD_PLAN_VEHICLE_SHARES_ORDER, nothing changes); a booked vehicle (cancel its booking first), a "
+    @DisplayName("UNLOAD-DROP refusals: a vehicle carrying a shipment of an order that may not ship in parts, whose other "
+            + "shipment (split per vehicle, BR-56) left on the other vehicle, is not dropped (LOAD_PLAN_VEHICLE_SHARES_ORDER, "
+            + "nothing changes); an assigned vehicle (unassign it first), a "
             + "vehicle being loaded (cancel it under control) and a load of no plan (the removed parcel shipping) are "
             + "INVALID_LOAD_TRANSITION")
     void aDropIsRefusedWhenItWouldSplitAShipmentOrTheVehicleIsNotPlanned() throws Exception {
@@ -1072,17 +1097,23 @@ class ControlledUnloadIntegrationTest {
         loadAll(v1);
         handOver(v1).andExpect(status().isOk());
 
-        // The shipment's parcels are on both vehicles; the one on v1 left.
+        // The order's cartons are on both vehicles - its shipment split per vehicle at the confirmation (BR-56) - and
+        // vehicle 1's left; the order may not ship in parts, so vehicle 2 is not dropped.
+        assertThat(load(v2).path("shipments").get(0).path("shipmentId").asText()).isNotEqualTo(shipment.toString());
         dropVehicle(v2, note).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("LOAD_PLAN_VEHICLE_SHARES_ORDER"));
         assertThat(load(v2).path("status").asText()).isEqualTo("PLANNED");
         assertThat(planStatus(plan)).isEqualTo("CONFIRMED");
         assertThat(planOf(plan).path("vehicles")).hasSize(2);
 
-        book(v2, "51C-333.33");
+        assign(v2);
         dropVehicle(v2, note).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
-        dispatch(post(LOADS + "/" + v2 + "/loading-start")).andExpect(status().isOk());
+        // Unassigned (back to PLANNED), then a trip of before being loaded: cancelled under control, not dropped.
+        dispatch(body(post(LOADS + "/" + v2 + "/unassignment"), "{\"reason\":\"the driver is ill\",\"version\":"
+                + TripCrews.version(jdbc, v2) + "}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PLANNED"));
+        loadingOfBefore(v2, "51C-333.33");
         dropVehicle(v2, note).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("INVALID_LOAD_TRANSITION"));
         dropVehicle(v1, note).andExpect(status().isConflict())

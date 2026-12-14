@@ -5,6 +5,7 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -38,7 +39,18 @@ public final class Shipment {
                            Instant readyAt, UUID readyBy, Instant handedOverAt, UUID handedOverBy, Instant outcomeAt,
                            UUID outcomeBy, DeliveryFailureReason failureReason, String failureNote,
                            Instant cancelledAt, String cancelReason, UUID loadId,
-                           boolean wholeOrderHandover) {
+                           boolean wholeOrderHandover, LocalDate deliveredOn) {
+
+        /** Without a delivery day (a shipment not delivered, or read before P5). */
+        public Snapshot(UUID id, String code, UUID orderId, UUID packId, UUID warehouseId, UUID requestId,
+                        int packageCount, boolean partial, String partialNote, ShipmentStatus status,
+                        Instant readyAt, UUID readyBy, Instant handedOverAt, UUID handedOverBy, Instant outcomeAt,
+                        UUID outcomeBy, DeliveryFailureReason failureReason, String failureNote,
+                        Instant cancelledAt, String cancelReason, UUID loadId, boolean wholeOrderHandover) {
+            this(id, code, orderId, packId, warehouseId, requestId, packageCount, partial, partialNote, status,
+                    readyAt, readyBy, handedOverAt, handedOverBy, outcomeAt, outcomeBy, failureReason, failureNote,
+                    cancelledAt, cancelReason, loadId, wholeOrderHandover, null);
+        }
 
         /** Without a load (shipments as G4-5 made them). */
         public Snapshot(UUID id, String code, UUID orderId, UUID packId, UUID warehouseId, UUID requestId,
@@ -48,7 +60,7 @@ public final class Shipment {
                         Instant cancelledAt, String cancelReason) {
             this(id, code, orderId, packId, warehouseId, requestId, packageCount, partial, partialNote, status,
                     readyAt, readyBy, handedOverAt, handedOverBy, outcomeAt, outcomeBy, failureReason, failureNote,
-                    cancelledAt, cancelReason, null, false);
+                    cancelledAt, cancelReason, null, false, null);
         }
     }
 
@@ -74,6 +86,7 @@ public final class Shipment {
     private String cancelReason;
     private UUID loadId;
     private boolean wholeOrderHandover;
+    private LocalDate deliveredOn;
     private final List<Step> recorded = new ArrayList<>();
 
     private Shipment(Snapshot s) {
@@ -99,6 +112,7 @@ public final class Shipment {
         this.cancelReason = s.cancelReason();
         this.loadId = s.loadId();
         this.wholeOrderHandover = s.wholeOrderHandover();
+        this.deliveredOn = s.deliveredOn();
     }
 
     /**
@@ -252,7 +266,59 @@ public final class Shipment {
         outcomeBy = by;
         failureReason = reason;
         failureNote = note;
+        deliveredOn = null;
         recorded.add(new Step(status, at, by, note));
+        return true;
+    }
+
+    /**
+     * The warehouse manager corrects a delivery result (09 §4.3 step 10, §5.1; P6; {@link OutcomeCorrection} checked
+     * it): to DELIVERED, DELIVERED_WITH_EXCEPTIONS or DELIVERY_FAILED from another of the three, or the cartons of a
+     * delivery with exceptions (the status stays). A delivery corrected to another delivery is the same delivery: its
+     * time and day stay. A failure corrected to a delivery is dated {@code at}, the delivery it stands for; a delivery
+     * corrected to a failure is dated {@code at}, the correction. The driver's record is not touched (BR-50): the
+     * correction is a row of its own.
+     *
+     * @return whether the status changed (false for a delivery with exceptions whose cartons alone change)
+     * @throws BusinessException {@code DELIVERY_CORRECTION_NOT_ALLOWED} for a shipment with no result, or RETURNED
+     */
+    public boolean correctResult(ShipmentStatus target, DeliveryFailureReason reason, String note, UUID by,
+                                 Instant at) {
+        recorder(by);
+        if (!status.correctableTo(target)) {
+            throw new BusinessException(ErrorCode.DELIVERY_CORRECTION_NOT_ALLOWED, ("Shipment %s is %s: only a delivery "
+                    + "result is corrected, to another").formatted(code, status));
+        }
+        if (status == target) {
+            return false;
+        }
+        switch (target) {
+            case DELIVERY_FAILED -> {
+                Objects.requireNonNull(reason, "reason");
+                if (reason == DeliveryFailureReason.OTHER && (note == null || note.isBlank())) {
+                    throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                            "A failure for another reason says what it was");
+                }
+                failureReason = reason;
+                failureNote = note;
+                deliveredOn = null;
+                outcomeAt = Objects.requireNonNull(at, "at");
+            }
+            case DELIVERED, DELIVERED_WITH_EXCEPTIONS -> {
+                if (status == ShipmentStatus.DELIVERY_FAILED) {
+                    outcomeAt = Objects.requireNonNull(at, "at");
+                    deliveredOn = com.stockflow.common.domain.BusinessCalendar.date(at);
+                    failureReason = null;
+                    failureNote = null;
+                } else if (deliveredOn == null && outcomeAt != null) {
+                    deliveredOn = com.stockflow.common.domain.BusinessCalendar.date(outcomeAt);
+                }
+            }
+            default -> throw new IllegalStateException(target.name());
+        }
+        status = target;
+        outcomeBy = by;
+        recorded.add(new Step(status, outcomeAt, by, note));
         return true;
     }
 
@@ -282,7 +348,46 @@ public final class Shipment {
         return true;
     }
 
+    /**
+     * The driver's delivery record (09 §4.3 steps 3-5, BR-50; {@link DeliveryRecording} checked it): the shipment
+     * leaves HANDED_OVER once, for DELIVERED, DELIVERED_WITH_EXCEPTIONS (dated {@code deliveredOn}, the Vietnam day it
+     * was recorded) or DELIVERY_FAILED with its reason. Not a retry, not a correction: from HANDED_OVER only.
+     *
+     * @throws BusinessException {@code SHIPMENT_ALREADY_SETTLED} for a shipment that has its outcome;
+     *         {@code SHIPMENT_STATE_CONFLICT} for one not handed over; {@code DELIVERY_REASON_RETIRED}
+     */
+    public void recordDelivery(DeliveryRecording.Result result, DeliveryFailureReason reason, String note,
+                               UUID by, Instant at) {
+        recorder(by);
+        Objects.requireNonNull(result, "result");
+        if (status != ShipmentStatus.HANDED_OVER) {
+            throw new BusinessException(Journey.awaitsOutcome(status) ? ErrorCode.SHIPMENT_STATE_CONFLICT
+                    : ErrorCode.SHIPMENT_ALREADY_SETTLED, "Shipment %s is %s: its delivery is recorded once, while it "
+                    .formatted(code, status) + "is with the driver (09 BR-50)");
+        }
+        switch (result) {
+            case DELIVERED -> delivered(by, at);
+            case DELIVERED_WITH_EXCEPTIONS -> {
+                move(ShipmentStatus.DELIVERED_WITH_EXCEPTIONS);
+                outcomeAt = at;
+                outcomeBy = by;
+                deliveredOn = com.stockflow.common.domain.BusinessCalendar.date(at);
+                recorded.add(new Step(status, at, by, null));
+            }
+            case FAILED -> {
+                Objects.requireNonNull(reason, "reason");
+                if (reason.retired()) {
+                    throw new BusinessException(ErrorCode.DELIVERY_REASON_RETIRED, ("%s is a reason of before (09 §4.3 "
+                            + "step 5): record the cartons and a transport incident").formatted(reason));
+                }
+                failed(reason, note, by, at);
+            }
+        }
+    }
+
     public String failureNote() { return failureNote; }
+    /** The Vietnam day it was delivered (whole or with exceptions); null otherwise. */
+    public LocalDate deliveredOn() { return deliveredOn; }
 
     private boolean delivered(UUID by, Instant at) {
         if (!move(ShipmentStatus.DELIVERED)) {
@@ -290,6 +395,7 @@ public final class Shipment {
         }
         outcomeAt = at;
         outcomeBy = by;
+        deliveredOn = com.stockflow.common.domain.BusinessCalendar.date(at);
         recorded.add(new Step(status, at, by, null));
         return true;
     }
@@ -363,7 +469,7 @@ public final class Shipment {
     public Snapshot snapshot() {
         return new Snapshot(id, code, orderId, packId, warehouseId, requestId, packageCount, partial, partialNote,
                 status, readyAt, readyBy, handedOverAt, handedOverBy, outcomeAt, outcomeBy, failureReason, failureNote,
-                cancelledAt, cancelReason, loadId, wholeOrderHandover);
+                cancelledAt, cancelReason, loadId, wholeOrderHandover, deliveredOn);
     }
 
     public UUID id() { return id; }

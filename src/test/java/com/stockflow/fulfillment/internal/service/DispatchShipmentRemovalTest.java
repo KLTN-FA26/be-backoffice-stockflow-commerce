@@ -1,6 +1,6 @@
 package com.stockflow.fulfillment.internal.service;
 
-import com.stockflow.support.Bookings;
+import com.stockflow.support.TripAssignments;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
@@ -26,7 +26,6 @@ import com.stockflow.fulfillment.internal.repository.DispatchLoadJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadShipmentJpaRepository;
 import com.stockflow.fulfillment.internal.repository.DispatchLoadStore;
-import com.stockflow.fulfillment.internal.repository.LoadNumbers;
 import com.stockflow.fulfillment.internal.repository.LoadPlanJpaRepository;
 import com.stockflow.fulfillment.internal.repository.LoadPlanPackageJpaRepository;
 import com.stockflow.fulfillment.internal.repository.LoadPlanStore;
@@ -92,18 +91,17 @@ class DispatchShipmentRemovalTest {
             mock(LoadPlanVehicleJpaRepository.class), mock(LoadPlanPackageJpaRepository.class), loads,
             mock(DispatchLoadShipmentJpaRepository.class), store));
     private final DispatchService service = new DispatchService(loads, mock(DispatchLoadShipmentJpaRepository.class),
-            mock(DispatchLoadPackageJpaRepository.class), store, mock(LoadNumbers.class), shipments,
+            mock(DispatchLoadPackageJpaRepository.class), store, mock(TripCodes.class), shipments,
             mock(ShipmentLocks.class), mock(PackageJpaRepository.class), contents, mock(PickJpaRepository.class),
             mock(VehicleTypeJpaRepository.class), mock(ShipmentTimeline.class), mock(ShipmentContext.class), orders, mock(WarehouseService.class),
             mock(IdentityService.class), planVehicles, mock(LeftBehindParcels.class),
-            new Waybills(com.stockflow.support.Bookings.counterOf(1), "SFC"),
             mock(com.stockflow.fulfillment.internal.repository.TrackingMilestoneJpaRepository.class), relayouts,
             org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
             Clock.fixed(NOW, ZoneOffset.UTC));
 
     private final CurrentUser actor = FulfillmentFixtures.user();
 
-    /** A plan's vehicle: its load booked, its plan, its shipments. */
+    /** A plan's vehicle: its trip assigned a vehicle and a driver (XR-2), its plan, its shipments. */
     private record Booked(LoadPlan plan, LoadPlan.Vehicle vehicle, DispatchLoad load, DispatchLoadJpaEntity header,
                           LoadPlanJpaEntity planHeader, Map<UUID, CargoPackage> cartons, Map<UUID, UUID> shipmentOf) { }
 
@@ -134,7 +132,7 @@ class DispatchShipmentRemovalTest {
         shipmentOf.entrySet().stream().filter(e -> here.contains(e.getKey())).map(Map.Entry::getValue).distinct()
                 .forEach(id -> load.addShipment(new DispatchLoad.ShipmentFacts(id, "SHP-" + id.toString().substring(0, 4),
                         WAREHOUSE, ShipmentStatus.READY_TO_DISPATCH, null), actor.userId(), NOW));
-        Bookings.book(load, "51C-1", "An", null, "WB-1", actor.userId(), NOW);
+        TripAssignments.assign(load, "51C-1", "An", null, actor.userId(), NOW);
         DispatchLoadJpaEntity header = new DispatchLoadJpaEntity(load.snapshot());
         header.apply(load.snapshot());
         LoadPlanJpaEntity planHeader = new LoadPlanJpaEntity(plan.snapshot());
@@ -210,7 +208,7 @@ class DispatchShipmentRemovalTest {
     }
 
     @Test
-    @DisplayName("a shipment leaves the booked vehicle and the plan: the load stays VEHICLE_BOOKED with its booking, the "
+    @DisplayName("a shipment leaves the assigned vehicle and the plan: the trip stays ASSIGNED with its crew, the "
             + "shipment is off its manifest (no unload row), its parcel is released REMOVED_FROM_VEHICLE, the vehicle keeps "
             + "a layout of the rest; an order with nothing left in the plan is not asked")
     void aShipmentLeavesTheVehicle() {
@@ -221,11 +219,11 @@ class DispatchShipmentRemovalTest {
 
         var detail = service.removeShipments(v.load().id(), removal(v, version, b), actor);
 
-        assertThat(detail.status()).isEqualTo("VEHICLE_BOOKED");
-        assertThat(v.load().status()).isEqualTo(LoadStatus.VEHICLE_BOOKED);
+        assertThat(detail.status()).isEqualTo("ASSIGNED");
+        assertThat(v.load().status()).isEqualTo(LoadStatus.ASSIGNED);
         assertThat(v.load().activeShipments()).containsExactly(a);
         assertThat(v.load().pendingUnloads()).isEmpty();
-        assertThat(v.load().waybillNo()).isNotNull();
+        assertThat(v.load().assignment()).as("the crew stays").isNotNull();
         assertThat(v.plan().members()).filteredOn(m -> m.shipmentId().equals(b)).singleElement().satisfies(m -> {
             assertThat(m.active()).isFalse();
             assertThat(m.releaseReason()).isEqualTo(LoadPlanReleaseReason.REMOVED_FROM_VEHICLE);
@@ -238,8 +236,8 @@ class DispatchShipmentRemovalTest {
     }
 
     @Test
-    @DisplayName("refused, writing nothing: a vehicle that is not booked, a shipment not on its manifest, every shipment of "
-            + "the vehicle")
+    @DisplayName("refused, writing nothing: a trip not assigned (LOAD_NOT_ASSIGNED), a shipment not on its manifest, every "
+            + "shipment of the vehicle")
     void refusedBeforeAnythingIsLaidOut() {
         UUID a = UUID.randomUUID();
         UUID b = UUID.randomUUID();
@@ -251,11 +249,11 @@ class DispatchShipmentRemovalTest {
         assertThat(stranger.fieldErrors()).extracting(f -> f.field()).containsExactly("shipmentIds");
         var all = refusal(() -> service.removeShipments(v.load().id(), removal(v, version, a, b), actor));
         assertThat(all.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(all.getMessage()).contains("cancel its booking or drop it from the plan");
+        assertThat(all.getMessage()).contains("unassign it or drop it from the plan");
 
-        v.load().cancelBooking("the carrier cancelled", actor.userId(), NOW);
+        v.load().unassign("the truck broke down", actor.userId(), NOW);
         assertThat(refusal(() -> service.removeShipments(v.load().id(), removal(v, version, b), actor)).errorCode())
-                .as("PLANNED again").isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
+                .as("PLANNED again").isEqualTo(ErrorCode.LOAD_NOT_ASSIGNED);
         verify(store, never()).save(any(), any());
         verify(planStore, never()).save(any(), any(), any());
         verify(relayouts, never()).solve(any());

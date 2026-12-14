@@ -120,9 +120,10 @@ class ShipmentTest {
     void table(ShipmentStatus from) {
         EnumSet<ShipmentStatus> allowed = switch (from) {
             case READY_TO_DISPATCH -> EnumSet.of(ShipmentStatus.HANDED_OVER, ShipmentStatus.CANCELLED);
-            case HANDED_OVER -> EnumSet.of(ShipmentStatus.DELIVERED, ShipmentStatus.DELIVERY_FAILED);
+            case HANDED_OVER -> EnumSet.of(ShipmentStatus.DELIVERED, ShipmentStatus.DELIVERED_WITH_EXCEPTIONS,
+                    ShipmentStatus.DELIVERY_FAILED);
             case DELIVERY_FAILED -> EnumSet.of(ShipmentStatus.DELIVERED, ShipmentStatus.RETURNED);
-            case DELIVERED, RETURNED, CANCELLED -> EnumSet.noneOf(ShipmentStatus.class);
+            case DELIVERED, DELIVERED_WITH_EXCEPTIONS, RETURNED, CANCELLED -> EnumSet.noneOf(ShipmentStatus.class);
         };
         for (ShipmentStatus to : ShipmentStatus.values()) {
             assertThat(from.canTransitionTo(to)).as(from + " > " + to).isEqualTo(allowed.contains(to));
@@ -232,5 +233,43 @@ class ShipmentTest {
                 NOW.minusSeconds(1), now))).isEqualTo(ErrorCode.SHIPMENT_DELIVERY_TIME_BEFORE_HANDOVER);
         assertThat(shipment.correctOutcome(ShipmentStatus.DELIVERED, null, null, COORDINATOR,
                 NOW.plusSeconds(60), now)).isTrue();
+    }
+
+    @Test
+    @DisplayName("P5: the driver's record moves HANDED_OVER once - delivered (dated the Vietnam day), with exceptions, "
+            + "or failed with a reason of today")
+    void driversRecord() {
+        Shipment delivered = ready();
+        delivered.handOver(LOAD, false, PACKER, NOW);
+        Instant evening = Instant.parse("2026-10-21T18:30:00Z"); // 01:30 on the 22nd in Vietnam
+        delivered.recordDelivery(DeliveryRecording.Result.DELIVERED, null, null, COORDINATOR, evening);
+        assertThat(delivered.status()).isEqualTo(ShipmentStatus.DELIVERED);
+        assertThat(delivered.deliveredOn()).isEqualTo(java.time.LocalDate.of(2026, 10, 22));
+        assertThat(((BusinessException) catchThrowable(() -> delivered.recordDelivery(
+                DeliveryRecording.Result.DELIVERED, null, null, COORDINATOR, NOW))).errorCode())
+                .isEqualTo(ErrorCode.SHIPMENT_ALREADY_SETTLED);
+
+        Shipment partly = ready();
+        partly.handOver(LOAD, false, PACKER, NOW);
+        partly.recordDelivery(DeliveryRecording.Result.DELIVERED_WITH_EXCEPTIONS, null, null, COORDINATOR, NOW);
+        assertThat(partly.status()).isEqualTo(ShipmentStatus.DELIVERED_WITH_EXCEPTIONS);
+        assertThat(partly.deliveredOn()).isEqualTo(java.time.LocalDate.of(2026, 10, 21));
+        assertThat(partly.pullRecorded()).extracting(Shipment.Step::status)
+                .contains(ShipmentStatus.DELIVERED_WITH_EXCEPTIONS);
+
+        Shipment failed = ready();
+        failed.handOver(LOAD, false, PACKER, NOW);
+        assertThat(((BusinessException) catchThrowable(() -> failed.recordDelivery(DeliveryRecording.Result.FAILED,
+                DeliveryFailureReason.DAMAGED, null, COORDINATOR, NOW))).errorCode())
+                .isEqualTo(ErrorCode.DELIVERY_REASON_RETIRED);
+        failed.recordDelivery(DeliveryRecording.Result.FAILED, DeliveryFailureReason.VEHICLE_ISSUE, null, COORDINATOR,
+                NOW);
+        assertThat(failed.status()).isEqualTo(ShipmentStatus.DELIVERY_FAILED);
+        assertThat(failed.failureReason()).isEqualTo(DeliveryFailureReason.VEHICLE_ISSUE);
+        assertThat(failed.deliveredOn()).isNull();
+
+        Shipment waiting = ready();
+        assertThat(((BusinessException) catchThrowable(() -> waiting.recordDelivery(DeliveryRecording.Result.DELIVERED,
+                null, null, COORDINATOR, NOW))).errorCode()).isEqualTo(ErrorCode.SHIPMENT_STATE_CONFLICT);
     }
 }

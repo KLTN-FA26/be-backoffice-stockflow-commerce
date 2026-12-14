@@ -11,8 +11,10 @@ import java.util.UUID;
 
 /**
  * Nightly (Saigon) completion and closing of orders (G3-2, see {@link OrderSettlementService}), and - WF-05 fix plan,
- * section 2 - the settling of orders whose failed delivery was cancelled: RETURNED, their refunds made, they move on
- * to REFUNDED / PARTIALLY_REFUNDED so that a later night closes them. One instance at a time; bounded batches, each
+ * section 2 - the settling of orders whose failed delivery was cancelled: RETURNED, their refunds made, they moved on
+ * to REFUNDED / PARTIALLY_REFUNDED so that a later night closed them. P9 (TT-8, TT-14): that step moves nothing any more
+ * ({@code DeliveryFailureService.LEGACY_REFUND_BRANCH}) - such an order closes from RETURNED / PARTIALLY_FULFILLED once
+ * nothing is left to refund, and a DELIVERED one completes only then. One instance at a time; bounded batches, each
  * order in its own transaction. A candidate the aggregate refuses (still owing, a return open, a refund not made -
  * which, since TT-4, also keeps a COMPLETED / REFUNDED / PARTIALLY_REFUNDED order from closing) stays as it is and is
  * looked at again the next night.
@@ -36,7 +38,8 @@ class OrderSettlementJob {
     public void settle() {
         int completed = drain(Step.COMPLETE);
         // Before the closing: an order whose failed delivery was cancelled and settled tonight is not old enough to
-        // close tonight, but it must be REFUNDED / PARTIALLY_REFUNDED for a later night to find it.
+        // close tonight. P9 (TT-8): it no longer moves to REFUNDED / PARTIALLY_REFUNDED - the step is kept for the
+        // legacy branch's switch and moves nothing; CLOSE takes such an order from where it is.
         int settled = drain(Step.SETTLE_FAILED_DELIVERY);
         int closed = drain(Step.CLOSE);
         // WF-05 Q-6: the contracts of orders cancelled after signing, once the cancellation's money is settled.

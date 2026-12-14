@@ -9,14 +9,20 @@ import com.stockflow.common.security.Action;
 import com.stockflow.common.security.AuthenticatedUser;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.RequiresPermission;
-import com.stockflow.fulfillment.internal.controller.dto.DeliveryOutcomeCorrectionRequest;
+import com.stockflow.fulfillment.internal.controller.dto.OutcomeCorrectionRequest;
 import com.stockflow.fulfillment.internal.controller.dto.FailureReasonCorrectionRequest;
-import com.stockflow.fulfillment.internal.controller.dto.DeliveryOutcomeRequest;
+import com.stockflow.fulfillment.internal.controller.dto.DeliveryRecordRequest;
+import com.stockflow.fulfillment.internal.controller.dto.OnBehalfDeliveryRequest;
+import com.stockflow.fulfillment.internal.controller.dto.WaybillFileResponse;
+import com.stockflow.common.api.FieldError;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
+import com.stockflow.fulfillment.internal.service.DeliveryRecords;
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentCancellationRequest;
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentRowResponse;
 import com.stockflow.fulfillment.internal.service.DeliveryNoteService;
-import com.stockflow.fulfillment.internal.service.DeliveryOutcomeEvidence;
+import com.stockflow.fulfillment.internal.service.OutcomeCorrections;
 import com.stockflow.fulfillment.internal.service.ShipmentCancellations;
 import com.stockflow.fulfillment.internal.service.Shipments;
 import io.swagger.v3.oas.annotations.Operation;
@@ -34,6 +40,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -60,11 +67,14 @@ class ShipmentController {
     private final DispatchWebMapper mapper;
     private final DeliveryNoteService deliveryNotes;
     private final ShipmentCancellations cancellations;
-    private final DeliveryOutcomeEvidence evidence;
+    private final DeliveryRecords deliveries;
+    private final OutcomeCorrections corrections;
 
     ShipmentController(Shipments shipments, DispatchWebMapper mapper, DeliveryNoteService deliveryNotes,
-                       ShipmentCancellations cancellations, DeliveryOutcomeEvidence evidence) {
-        this.evidence = evidence;
+                       ShipmentCancellations cancellations, DeliveryRecords deliveries,
+                       OutcomeCorrections corrections) {
+        this.corrections = corrections;
+        this.deliveries = deliveries;
         this.shipments = shipments;
         this.mapper = mapper;
         this.deliveryNotes = deliveryNotes;
@@ -108,28 +118,56 @@ class ShipmentController {
     }
 
     @PostMapping("/{shipmentId}/delivery-outcome")
-    @Operation(summary = "Record what the carrier reported: DELIVERED, DELIVERY_FAILED (with failureReason; OTHER needs "
-            + "a note) or RETURNED; the order follows. A delivery makes the batch's installments after delivery due. "
-            + "RETURNED (the goods are back at the warehouse) is final for the shipment: its return receipt is opened, "
-            + "and the shipment's money - its own batch's installments first, the surplus to refund - is settled when "
-            + "the warehouse confirms that receipt (WF-05 Q-2, Q-7), not here. Nothing is billed here. "
-            + "fulfillment-delivery-outcomes:UPDATE and :APPROVE for every outcome, RETURNED included (403 FORBIDDEN "
-            + "without APPROVE). DELIVERED requires evidenceUploadIds: 1-5 PDFs or images uploaded through "
-            + "POST .../delivery-outcome/uploads, kept as its proofs of delivery with the outcome (decision 2026-12-04; "
-            + "400 VALIDATION_FAILED without them, with more, or with them on another outcome). DELIVERED takes an "
-            + "optional deliveredAt (ISO-8601, the time the carrier delivered; "
-            + "default now): it is the order's delivery time and dates the draft invoice; 422 "
-            + "SHIPMENT_DELIVERY_TIME_IN_FUTURE / SHIPMENT_DELIVERY_TIME_BEFORE_HANDOVER / "
-            + "SHIPMENT_DELIVERY_TIME_BEFORE_FAILURE, 400 VALIDATION_FAILED with another outcome. 409 "
-            + "SHIPMENT_STATE_CONFLICT")
+    @Operation(summary = "'Nhập thay' (09 §4.3, BR-50, GT-16): the warehouse manager enters the shipment's delivery on "
+            + "the driver's behalf, with the driver's body and rules (DELIVERED / DELIVERED_WITH_EXCEPTIONS / FAILED, "
+            + "proofs, cartons, photos, incidents - see POST /driver/trips/{id}/shipments/{shipmentId}/delivery), "
+            + "onBehalfNote (required) and the shipment's version; the trip's DEPARTED and the shipment's ARRIVED are "
+            + "entered on behalf with it when missing. The order follows (a delivery makes the batch's installments "
+            + "after delivery due; one with exceptions does not, P6/P8). fulfillment-delivery-outcomes:UPDATE and "
+            + ":APPROVE (403 without). A failed shipment becomes RETURNED only when its return receipt is confirmed "
+            + "(P7, POST /goods-receipts/returns); {\"outcome\":\"RETURNED\"} is gone. 400 VALIDATION_FAILED, DELIVERY_CARTONS_INCOMPLETE, "
+            + "DELIVERY_EXCEPTION_SHAPE, DELIVERY_INCIDENT_REQUIRED, DELIVERY_FILES_INVALID, DELIVERY_REASON_RETIRED; "
+            + "409 OPTIMISTIC_LOCK, SHIPMENT_ALREADY_SETTLED, SHIPMENT_NOT_ON_TRIP, TRACKING_MILESTONE_LOAD_NOT_DISPATCHED,"
+            + " SHIPMENT_STATE_CONFLICT")
     @RequiresPermission(resource = FulfillmentResources.DELIVERY_OUTCOMES, action = Action.UPDATE)
-    @Auditable(action = AuditAction.TRANSITION, resourceType = "shipment", resourceId = "#shipmentId")
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "shipment", resourceId = "#shipmentId",
+            details = "{result: #request.result(), outcome: #request.outcome(), onBehalf: true}")
     public ApiResponse<ShipmentResponse> recordOutcome(@PathVariable UUID shipmentId,
-            @Valid @RequestBody DeliveryOutcomeRequest request, @AuthenticatedUser CurrentUser actor) {
-        // 09 BR-02, WF-05 Q-7: every outcome takes APPROVE as well - required by the service, for every caller.
-        return ApiResponse.ok(mapper.toResponse(evidence.recordOutcome(shipmentId, new Shipments.Outcome(
-                request.outcome(), request.failureReason(), request.note(), request.deliveredAt()),
-                request.evidenceUploadIds(), actor)));
+            @Valid @RequestBody OnBehalfDeliveryRequest request, @AuthenticatedUser CurrentUser actor) {
+        // 09 BR-02, WF-05 Q-7: every outcome takes APPROVE as well - required by the services, for every caller.
+        DeliveryRecordRequest delivery = request.delivery();
+        if (delivery.result() == null || delivery.result().isBlank() || delivery.version() == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A delivery entered on behalf has its result and "
+                    + "the shipment's version", List.of(FieldError.of("result", "required"),
+                    FieldError.of("version", "required")));
+        }
+        actor.require(FulfillmentResources.DELIVERY_OUTCOMES, Action.APPROVE);
+        deliveries.record(deliveries.tripIdOf(shipmentId), shipmentId, new DeliveryRecords.Recording(
+                delivery.toRequest(), delivery.version(), delivery.onBehalfNote()),
+                DeliveryRecords.Recorder.ON_BEHALF, actor);
+        return ApiResponse.ok(mapper.toResponse(shipments.get(shipmentId)));
+    }
+
+    @GetMapping("/{shipmentId}/cartons")
+    @Operation(summary = "The cartons of the shipment on its trip's vehicle (every shipping carton of one on no trip): "
+            + "packageId, labelCode, lpn, sku, productName - to enter a delivery by carton. 404 SHIPMENT_NOT_FOUND")
+    @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
+    public ApiResponse<List<DeliveryRecords.CartonLine>> cartons(@PathVariable UUID shipmentId) {
+        return ApiResponse.ok(deliveries.shipmentCartons(shipmentId));
+    }
+
+    @GetMapping("/{shipmentId}/files/{fileId}/download-url")
+    @Operation(summary = "A short-lived link saving a file of the shipment's delivery record (a proof of delivery, a "
+            + "failure photo, a refused carton's photo, a photo of an incident of the shipment) under its name; "
+            + "audited. 404 NOT_FOUND")
+    @RequiresPermission(resource = FulfillmentResources.SHIPMENTS, action = Action.READ)
+    @Auditable(action = AuditAction.EXPORT, resourceType = "delivery-file", resourceId = "#fileId",
+            details = "{shipmentId: #shipmentId}")
+    public ResponseEntity<ApiResponse<WaybillFileResponse.Link>> fileLink(@PathVariable UUID shipmentId,
+                                                                         @PathVariable UUID fileId) {
+        var link = deliveries.shipmentFileLink(shipmentId, fileId);
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(ApiResponse.ok(new WaybillFileResponse.Link(link.url(), link.expiresAt())));
     }
 
     @PostMapping("/{shipmentId}/cancellation")
@@ -152,20 +190,24 @@ class ShipmentController {
     }
 
     @PostMapping("/{shipmentId}/delivery-outcome-correction")
-    @Operation(summary = "Correct an outcome the carrier reported wrongly: DELIVERED <-> DELIVERY_FAILED, with a reason, "
-            + "while the order is not completed; the shipment takes no carrier report for its outcome afterwards (E17). "
-            + "409 ORDER_DELIVERY_NOT_CORRECTABLE for a completed order or a delivery that billed the customer; "
-            + "409 ORDER_DELIVERY_HAS_RETURN, to DELIVERY_FAILED, while a return request against the shipment is open "
-            + "or resolved. Correcting to DELIVERED takes the same optional deliveredAt as recording one. Both directions "
-            + "require evidenceUploadIds: 1-5 PDFs or images uploaded through POST .../delivery-outcome-correction/"
-            + "uploads (decision 2026-12-04; 400 VALIDATION_FAILED without them)")
+    @Operation(summary = "The warehouse manager corrects a delivery result (09 §4.3 step 10, §5.1; E17; P6): outcome "
+            + "DELIVERED | DELIVERED_WITH_EXCEPTIONS | DELIVERY_FAILED - every direction, and DELIVERED_WITH_EXCEPTIONS "
+            + "to itself with other cartons - with the shipment's version, a reason and 1-5 evidenceUploadIds (uploads "
+            + "of kind POD when the new result has cartons received, FAILURE_EVIDENCE when it failed, through POST "
+            + ".../delivery-outcome/uploads); cartons (every carton on the vehicle) with DELIVERED_WITH_EXCEPTIONS and "
+            + "with DELIVERY_FAILED / REFUSED, a carton refused before for the same criterion keeping its photos; "
+            + "incidents covering missing or damaged cartons not in a standing one. The driver's record is not "
+            + "changed; the corrections are listed on the shipment. 409 DELIVERY_CORRECTION_ORDER_COMPLETED, "
+            + "DELIVERY_CORRECTION_NOT_ALLOWED (no result yet, RETURNED), DELIVERY_CORRECTION_RETURNED_CARTON "
+            + "(details.packageIds), OPTIMISTIC_LOCK, ORDER_DELIVERY_HAS_RETURN; 400 DELIVERY_CORRECTION_NOTHING_CHANGED, "
+            + "DELIVERY_CARTONS_INCOMPLETE, DELIVERY_EXCEPTION_SHAPE, DELIVERY_INCIDENT_REQUIRED, DELIVERY_FILES_INVALID, "
+            + "DELIVERY_REASON_RETIRED, VALIDATION_FAILED")
     @RequiresPermission(resource = FulfillmentResources.DELIVERY_CORRECTIONS, action = Action.UPDATE)
-    @Auditable(action = AuditAction.TRANSITION, resourceType = "shipment", resourceId = "#shipmentId")
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "shipment", resourceId = "#shipmentId",
+            details = "{outcome: #request.outcome()}")
     public ApiResponse<ShipmentResponse> correctOutcome(@PathVariable UUID shipmentId,
-            @Valid @RequestBody DeliveryOutcomeCorrectionRequest request, @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(evidence.correctOutcome(shipmentId, new Shipments.Correction(
-                request.outcome(), request.failureReason(), request.note(), request.reason(), request.deliveredAt()),
-                request.evidenceUploadIds(), actor)));
+            @Valid @RequestBody OutcomeCorrectionRequest request, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(mapper.toResponse(corrections.correct(shipmentId, request.toCorrection(), actor)));
     }
 
     @PostMapping("/{shipmentId}/failure-reason-correction")

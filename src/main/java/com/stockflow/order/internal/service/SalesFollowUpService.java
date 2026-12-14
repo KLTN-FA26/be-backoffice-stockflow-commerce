@@ -432,6 +432,37 @@ public class SalesFollowUpService {
                 sourceType, sourceId.toString(), dedupeKey));
     }
 
+    /**
+     * P7b (GT-27): shortfall cards of contracts from before the rule, past their day to choose - nothing is reduced by
+     * itself; their customer's Sales are told, once per card.
+     *
+     * @return the notices posted
+     */
+    public int remindShortfallsOverdue(List<com.stockflow.order.internal.domain.ShortfallCard> overdue,
+                                       java.util.Map<UUID, UUID> customerOfOrder,
+                                       java.util.Map<UUID, String> orderNumbers) {
+        if (overdue.isEmpty()) {
+            return 0;
+        }
+        ResourceBundle texts = texts();
+        SalesRecipients.Chooser sales = recipients.chooser().load(overdue.stream()
+                .map(card -> customerOfOrder.get(card.orderId())).filter(java.util.Objects::nonNull).toList());
+        int told = 0;
+        for (com.stockflow.order.internal.domain.ShortfallCard card : overdue) {
+            UUID customer = customerOfOrder.get(card.orderId());
+            if (customer == null) {
+                continue;
+            }
+            String number = orderNumbers.get(card.orderId());
+            told += post(sales.of(customer), texts, InboxSeverity.WARN,
+                    texts.getString("inbox.sales.follow-up.shortfall-overdue.title").formatted(number),
+                    texts.getString("inbox.sales.follow-up.shortfall-overdue.body").formatted(card.code(), number,
+                            card.missingCartons(), DAY.format(card.chooseDueOn())),
+                    "/admin/orders/" + card.orderId(), "ORDER", card.orderId(), "shortfall-overdue:" + card.id());
+        }
+        return told;
+    }
+
     private static ResourceBundle texts() {
         return ResourceBundle.getBundle("i18n.messages", Locale.forLanguageTag("vi"));
     }

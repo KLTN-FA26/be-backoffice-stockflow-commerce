@@ -6,7 +6,6 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.storage.DownloadLink;
 import com.stockflow.common.storage.FileTransfers;
-import com.stockflow.fulfillment.internal.domain.LoadStatus;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadJpaEntity;
 import com.stockflow.fulfillment.internal.entity.DispatchLoadShipmentJpaEntity;
 import com.stockflow.fulfillment.internal.entity.LoadWaybillFileJpaEntity;
@@ -135,14 +134,14 @@ public class OrderDeliveryDocuments {
         }
     }
 
-    /** The vehicles that left with each shipment (a shipment may span vehicles, LP-3), by shipment. */
+    /** The vehicles that left with each shipment (one since BR-56; several for a legacy LP-3 shipment), by shipment. */
     private Map<UUID, List<DispatchLoadJpaEntity>> vehiclesOf(Set<UUID> shipmentIds) {
         if (shipmentIds.isEmpty()) {
             return Map.of();
         }
         List<DispatchLoadShipmentJpaEntity> rows = manifests.findByShipmentIdIn(shipmentIds);
         Map<UUID, DispatchLoadJpaEntity> left = loads.findByIdIn(rows.stream().map(DispatchLoadShipmentJpaEntity::getLoadId)
-                        .collect(Collectors.toSet())).stream().filter(l -> l.getStatus() == LoadStatus.DISPATCHED)
+                        .collect(Collectors.toSet())).stream().filter(l -> l.getStatus().hasLeft())
                 .collect(Collectors.toMap(DispatchLoadJpaEntity::getId, Function.identity()));
         return rows.stream().filter(r -> left.containsKey(r.getLoadId())).collect(Collectors.groupingBy(
                 DispatchLoadShipmentJpaEntity::getShipmentId, Collectors.collectingAndThen(Collectors.toList(),

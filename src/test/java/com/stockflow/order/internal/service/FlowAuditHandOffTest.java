@@ -348,24 +348,20 @@ class FlowAuditHandOffTest {
         }
 
         /**
-         * WF-05 redelivery (team decision 2026-12-02): a failed delivery holds the order at once. Two shipments handed
-         * over; S1 delivered, S2 failed and reported back - the order ON_HOLD for it, its return waiting for Sales.
+         * P7c (owner 12/12/2026, 17 BR-42, GT-9): a failed delivery no longer holds the order - its case alone holds
+         * later batches back. Only the lids (S2) handed over, failed and reported back, their receipt pending; the cups
+         * are still to ship, so the order is PARTIALLY_FULFILLED, not on hold, with a return waiting for Sales.
          */
-        private Order heldForAReturn() {
-            UUID s1 = UUID.randomUUID();
+        private Order returnWaitingForSales() {
             UUID s2 = UUID.randomUUID();
             Order order = OrderFixtures.released();
             order.decidePartialShipment(true);
             order.startPicking(STAFF, NOW);
-            order.markPacked(NOW, STAFF);
-            order.recordHandover(new com.stockflow.order.api.ShipmentHandover(s1, List.of(
-                    new com.stockflow.order.api.ShipmentHandover.Line(order.lines().get(0).id(), 10)), NOW, STAFF));
             order.recordHandover(new com.stockflow.order.api.ShipmentHandover(s2, List.of(
                     new com.stockflow.order.api.ShipmentHandover.Line(order.lines().get(1).id(), 5)), NOW, STAFF));
-            order.recordShipmentDelivered(s1, NOW, STAFF);
             order.recordShipmentDeliveryFailed(s2, com.stockflow.order.api.DeliveryFailureReason.CUSTOMER_ABSENT, null,
                     NOW, STAFF);
-            order.holdForFailedDelivery(NOW, STAFF);
+            assertThat(order.holdForFailedDelivery(NOW, STAFF)).as("P7c: never a hold").isEmpty();
             order.recordShipmentReturned(s2, NOW, STAFF);
             when(repository.findById(order.id())).thenReturn(Optional.of(order));
             when(failures.ofOrder(order.id().value())).thenReturn(List.of());
@@ -373,11 +369,13 @@ class FlowAuditHandOffTest {
         }
 
         @Test
-        @DisplayName("held for a failed delivery whose return waits for Sales: the release's own refusal, "
-                + "DELIVERY_FAILURE_DECISION_PENDING, not a bare ORDER_ON_HOLD - the page and the button agree")
+        @DisplayName("a failed delivery whose return waits for Sales: the order is not held (P7c), and the release "
+                + "refuses with DELIVERY_FAILURE_DECISION_PENDING - the page and the button agree")
         void heldForAReturnNamesTheDecisionSalesOwe() {
-            Order order = heldForAReturn();
-            assertThat(order.status()).isEqualTo(OrderStatus.ON_HOLD);
+            Order order = returnWaitingForSales();
+            assertThat(order.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+            assertThat(order.heldForDeliveryFailure()).isFalse();
+            assertThat(order.returnAwaitingDecision()).isTrue();
 
             OrderReleases.ReleaseReadiness readiness = service.readiness(order.id().value());
 

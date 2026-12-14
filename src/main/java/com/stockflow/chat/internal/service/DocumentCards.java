@@ -544,7 +544,11 @@ public class DocumentCards {
                         invoice.invoiceNumber()).map(String::valueOf).orElse(invoice.code()), null, false));
     }
 
-    /** A shipment was handed over, delivered or not delivered: a short card, the order's earlier one superseded. */
+    /**
+     * A shipment was handed over, delivered or not delivered: a short card, the order's earlier one superseded. A
+     * delivery with exceptions (P5) posts none here: the customer's card for it is "Giao thiếu N thùng" (P7, from
+     * {@code ShipmentDeliveredWithExceptions}), and a status card the chat does not know would read raw.
+     */
     public void shipmentChanged(ShipmentStatusChanged event) {
         if (event.customerId() == null || event.orderId() == null
                 || !List.of("HANDED_OVER", "DELIVERED", "DELIVERY_FAILED").contains(event.status())) {
@@ -679,6 +683,27 @@ public class DocumentCards {
     }
 
     /**
+     * P7b (17 §4.16): a "Giao thiếu N thùng" card drawn up or moved - its card in the customer's conversation, the
+     * customer's view of it (no LPN, incident, internal note or staff), information only - Sales choose and carry it out
+     * (GT-43): open while it waits for Sales, acted once carried out, cancelled when superseded or expired.
+     */
+    public void shortfallChanged(UUID cardId) {
+        afterSales.shortfall(cardId).ifPresent(card -> {
+            ObjectNode payload = json.valueToTree(card);
+            payload.remove("chosenBy");
+            payload.remove("executedBy");
+            CardState state = switch (card.status()) {
+                case "EXECUTED" -> CardState.ACTED;
+                case "SUPERSEDED", "EXPIRED" -> CardState.CANCELLED;
+                default -> CardState.OPEN;
+            };
+            documentCard(new ContextRef(ContextKind.ORDER, card.orderId()), List.of(), CardKind.DELIVERY_SHORTFALL,
+                    "cardId", card.cardId(), card.customerId(), payload, state,
+                    "Giao thiếu " + card.missingCartons() + " thùng: đơn " + card.orderNumber());
+        });
+    }
+
+    /**
      * D11.3: a delivery failure case opened or moved - its card: open while waiting or being delivered again, acted once
      * delivered again, cancelled when what was not delivered was cancelled. No internal note, no carton list.
      */
@@ -689,7 +714,15 @@ public class DocumentCards {
             payload.put("orderId", failure.orderId().toString());
             payload.put("orderNumber", failure.orderNumber());
             payload.put("shipmentId", failure.shipmentId() == null ? null : failure.shipmentId().toString());
-            payload.putNull("shipmentCode");
+            payload.put("shipmentCode", failure.shipmentCode());
+            // P7a: the batch, the direction decided and the last day to answer - never the fault or the basis.
+            if (failure.deliveryBatchSeq() == null) {
+                payload.putNull("deliveryBatchSeq");
+            } else {
+                payload.put("deliveryBatchSeq", failure.deliveryBatchSeq());
+            }
+            payload.put("decision", failure.decision());
+            payload.put("replyDueOn", failure.replyDueOn() == null ? null : failure.replyDueOn().toString());
             payload.put("status", failure.status());
             payload.put("reasonCode", failure.reasonCode());
             payload.put("redeliveryMode", failure.redeliveryMode());
@@ -709,6 +742,7 @@ public class DocumentCards {
             payload.putPOJO("dueAt", failure.dueAt());
             CardState state = switch (failure.status()) {
                 case "REDELIVERED" -> CardState.ACTED;
+                case "AWAITING_CUSTOMER" -> CardState.OPEN;
                 case "CANCELLED" -> CardState.CANCELLED;
                 default -> CardState.OPEN;
             };

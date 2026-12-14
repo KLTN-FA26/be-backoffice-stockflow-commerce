@@ -8,8 +8,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.UUID;
 
 /**
- * Load plan numbers {@code LP-yyyyMMdd-nnnn} from {@code platform.document_sequence}, as {@link LoadNumbers} does for
- * loads; and the lock that makes creating a plan idempotent under concurrency.
+ * Load plan numbers {@code LP-yyyyMMdd-nnnn} from {@code platform.document_sequence}, as goods receipts are numbered
+ * (GR-); and the lock that makes creating a plan idempotent under concurrency.
  */
 @Component
 public class LoadPlanNumbers {

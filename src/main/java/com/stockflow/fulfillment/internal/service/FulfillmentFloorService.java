@@ -34,7 +34,11 @@ class FulfillmentFloorService implements FulfillmentFloorQueries {
     /** The check sessions in progress read to find the caller's: a station has a few at a time. */
     private static final int SESSIONS_READ = 50;
     /** Loads to load, most advanced first. */
-    private static final List<String> LOAD_STATUSES = List.of("LOADING", "VEHICLE_BOOKED", "PLANNED");
+    /**
+     * The trips still to hand over, nearest to leaving first: LOADING (of before), ASSIGNED (a vehicle and driver of the
+     * company, XR-2), VEHICLE_BOOKED (of before, only in data written before XR-2), PLANNED.
+     */
+    private static final List<String> LOAD_STATUSES = List.of("LOADING", "ASSIGNED", "VEHICLE_BOOKED", "PLANNED");
 
     private final PickingFloorReads reads;
     private final DeliveryBatchWindows windows;

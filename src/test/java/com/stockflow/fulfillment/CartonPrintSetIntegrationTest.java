@@ -508,8 +508,11 @@ class CartonPrintSetIntegrationTest {
             }
         });
 
-        assertThat(statements).as("a test scan reads").isNotEmpty().allSatisfy(sql -> assertThat(sql)
-                .as("no write in a test scan").startsWith("select"));
+        // A scheduled job may extend its ShedLock lease on the same connection pool while the scans run: that write is
+        // the scheduler's, not the scan's.
+        assertThat(statements).as("a test scan reads").isNotEmpty()
+                .filteredOn(sql -> !sql.contains("platform.shedlock"))
+                .allSatisfy(sql -> assertThat(sql).as("no write in a test scan").startsWith("select"));
         assertThat(snapshot()).isEqualTo(before);
     }
 

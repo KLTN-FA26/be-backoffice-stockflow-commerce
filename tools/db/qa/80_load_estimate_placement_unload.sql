@@ -6,6 +6,9 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+-- The unload checks write a trip of before (booked, loading, a waybill number): replay it as history past
+-- tg_dispatch_load_assignment, as the other legacy scripts do (V20270329000100).
+SET LOCAL fulfillment.replay_history = 'on';
 -- Refused by the named rule: a statement that breaks something else proves nothing.
 CREATE FUNCTION pg_temp.expect_fail_by(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN

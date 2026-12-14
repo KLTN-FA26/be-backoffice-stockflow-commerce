@@ -282,7 +282,7 @@ class P8ToolsTest {
         @DisplayName("the description says there is no tracking number, so none is made up, that a failure reason on "
                 + "a delivered shipment is an earlier attempt's, and that there is no date filter")
         void whatTheDescriptionSays() {
-            assertThat(tool.spec().description()).contains("carry no tracking number", "never give one",
+            assertThat(tool.spec().description()).contains("no other tracking number", "never give or invent one",
                     "an earlier attempt's, not the outcome", "there is no date filter");
         }
     }

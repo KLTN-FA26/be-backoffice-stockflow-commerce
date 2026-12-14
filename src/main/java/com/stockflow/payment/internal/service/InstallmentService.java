@@ -232,8 +232,146 @@ public class InstallmentService {
             reach(orderId, InstallmentMilestone.AFTER_DELIVERY, at);
             return;
         }
+        split(orderId, false);
         follow(orderId, false);
     }
+
+    /**
+     * P8 (15 §4.1 step 2a, BR-38; TT-9, TT-10, TT-20): a delivery of the order with exceptions - recorded, or corrected
+     * - is worked into its installments after delivery tied to the batch, from the order's facts
+     * ({@link InstallmentOrders#batchReceipts}), then the milestones follow the order as on every path ({@link
+     * #follow}): a remainder falls due once its batch is delivered in full (the make-up delivery, or the reduction).
+     *
+     * @param correction the delivery result was corrected (P6): an original whose batch's first delivery is no longer
+     *                   over - a shipment of it corrected to a failure - is not due until it is again
+     */
+    public void deliveredWithExceptions(UUID orderId, boolean correction) {
+        orders.lockForPayment(orderId);
+        split(orderId, correction);
+        follow(orderId, correction);
+    }
+
+    /**
+     * The split itself, under the order's and the installments' locks (15 BR-38). For each installment after delivery
+     * tied to a batch whose first delivery is over with exceptions:
+     * <ul>
+     *   <li>not split, its milestone not come: split by the share received, rounded down - the odd dong to the
+     *       remainder - the original due from the delivery ({@link Installment#split});</li>
+     *   <li>split, the remainder not due yet: the share worked out again from what is received now (a correction,
+     *       TT-20), the original reached again if a correction had taken its milestone back;</li>
+     *   <li>split, and the batch's first delivery no longer over (a correction to a failure): the original is not due
+     *       until the goods are delivered again (as {@link Installment#withdrawMilestone}).</li>
+     * </ul>
+     * A batch already delivered in full (its shortfall settled before this ran) is left to {@link #follow}: nothing is
+     * left to wait for.
+     */
+    private void split(UUID orderId, boolean correction) {
+        java.util.Map<UUID, InstallmentOrders.BatchReceipt> receipts = orders.batchReceipts(orderId);
+        java.util.Map<UUID, Instant> delivered = orders.batchesDeliveredAt(orderId);
+        List<Installment> ofOrder = book.lockOfOrder(orderId);
+        java.util.Map<UUID, Installment> remainders = new java.util.HashMap<>();
+        ofOrder.stream().filter(Installment::isRemainder).forEach(r -> remainders.put(r.parentInstallmentId(), r));
+        for (Installment installment : ofOrder) {
+            if (installment.milestone() != InstallmentMilestone.AFTER_DELIVERY || installment.deliveryBatchId() == null
+                    || installment.isRemainder() || installment.dueBasis() != null) {
+                continue;
+            }
+            InstallmentOrders.BatchReceipt receipt = receipts.get(installment.deliveryBatchId());
+            if (installment.isOriginal()) {
+                followSplit(installment, remainders.get(installment.id()), receipt, correction);
+                continue;
+            }
+            if (receipt == null || !receipt.shortfall() || !installment.splittable()
+                    || delivered.containsKey(installment.deliveryBatchId())) {
+                continue;
+            }
+            BigDecimal owed = installment.amount().subtract(installment.reducedAmount());
+            Instant at = receipt.receivedAt();
+            Optional<Installment> remainder = installment.split(share(owed, receipt), at,
+                    LocalDate.ofInstant(at, BUSINESS_ZONE), remainderName(installment.name()));
+            if (!installment.reached() && remainder.isEmpty()) {
+                // Nothing received and nothing paid: it waits whole for the batch, as before the split.
+                continue;
+            }
+            book.save(installment);
+            remainder.ifPresent(book::save);
+            fellDue(installment);
+            log.info("Installment {} of contract {}: split by the cartons received - {} due by {}{}", installment.seq(),
+                    installment.contractNumber(), installment.amount(), installment.dueDate(),
+                    remainder.map(r -> ", " + r.amount() + " left until the shortfall is settled").orElse(""));
+        }
+    }
+
+    private void followSplit(Installment original, Installment remainder, InstallmentOrders.BatchReceipt receipt,
+                             boolean correction) {
+        if (receipt == null) {
+            if (correction && original.withdrawMilestone()) {
+                book.save(original);
+                log.info("Installment {} of contract {}: its delivery was corrected to a failure, not due until the "
+                        + "goods are delivered again", original.seq(), original.contractNumber());
+            }
+            return;
+        }
+        Instant at = receipt.receivedAt();
+        boolean changed = original.reach(at, LocalDate.ofInstant(at, BUSINESS_ZONE));
+        boolean moved = false;
+        if (remainder != null && receipt.shortfall()) {
+            BigDecimal pair = original.amount().subtract(original.reducedAmount())
+                    .add(remainder.amount().subtract(remainder.reducedAmount()));
+            moved = original.resplit(remainder, share(pair, receipt), clock.instant());
+        }
+        if (changed || moved) {
+            book.save(original);
+            if (moved) {
+                book.save(remainder);
+            }
+            if (changed) {
+                fellDue(original);
+            }
+            log.info("Installment {} of contract {}: {} after the delivery's correction", original.seq(),
+                    original.contractNumber(), moved ? "split again, " + original.amount() + " due" : "due again");
+        }
+    }
+
+    /** The share of {@code owed} the cartons received are worth, rounded down to the dong (15 BR-38). */
+    static BigDecimal share(BigDecimal owed, InstallmentOrders.BatchReceipt receipt) {
+        if (receipt.carriedValue().signum() <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return owed.multiply(receipt.receivedValue()).divide(receipt.carriedValue(), 0, java.math.RoundingMode.DOWN);
+    }
+
+    /**
+     * Sales decided to keep the goods of a failed delivery for the customer (17 §4.15, 15 BR-34; TT-6): the installments
+     * after delivery tied to the batch - every one tied to no batch when the order has no schedule - fall due from the
+     * decision day and stay due from it; the money paid is paid ahead of the invoice.
+     *
+     * @param deliveryBatchId the batch of the failed shipment; null for an order without a delivery schedule
+     */
+    public void heldForCustomer(UUID orderId, UUID deliveryBatchId, Instant at, LocalDate day) {
+        orders.lockForPayment(orderId);
+        for (Installment installment : book.lockOfOrder(orderId)) {
+            boolean ofBatch = deliveryBatchId == null ? installment.deliveryBatchId() == null
+                    : deliveryBatchId.equals(installment.deliveryBatchId());
+            if (ofBatch && installment.reachForHold(at, day)) {
+                book.save(installment);
+                fellDue(installment);
+                log.info("Installment {} of contract {} is due by {}: the goods are kept for the customer",
+                        installment.seq(), installment.contractNumber(), installment.dueDate());
+            }
+        }
+    }
+
+    /** The original's name and the suffix, within the 100 characters a name has. */
+    static String remainderName(String original) {
+        int room = 100 - REMAINDER_SUFFIX.length() - 1;
+        String head = original.length() > room ? original.substring(0, room).strip() : original.strip();
+        return head + " " + REMAINDER_SUFFIX;
+    }
+
+    /** What a remainder's name adds to its original's, after a space, in the business's language. */
+    static final String REMAINDER_SUFFIX = java.util.ResourceBundle.getBundle("i18n.messages",
+            java.util.Locale.forLanguageTag("vi")).getString("payment.remainder-name-suffix");
 
     /**
      * A delivery of the order was corrected to a failure (kltn-docs 09 §4.3 step 5, 15 §4.1; E17: the milestone of an
@@ -301,6 +439,11 @@ public class InstallmentService {
         }
         for (Installment installment : book.lockOfOrder(orderId)) {
             if (installment.milestone() != InstallmentMilestone.AFTER_DELIVERY) {
+                continue;
+            }
+            // P8: an original is due from its own delivery (reconcileSplits keeps it), one due from Sales' decision to
+            // keep the goods stays so (TT-6); neither follows the batch's or the order's day.
+            if (installment.isOriginal() || installment.dueBasis() != null) {
                 continue;
             }
             Instant from = installment.deliveryBatchId() == null ? whole

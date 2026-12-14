@@ -18,8 +18,7 @@ import java.util.UUID;
  * @param loadPlanId           the plan this load is a vehicle of (SCRUM-392), with its code, the vehicle's seq and type
  *                             code; the parcels listed are those the plan placed on it. Absent only on a load of the
  *                             parcel shipping that was removed
- * @param bookedAt             when the vehicle was booked (VEHICLE_BOOKED and later); null before or after a booking
- *                             cancellation, whose time and reason are kept in {@code bookingCancelledAt/Reason}
+ * @param bookedAt             history: when the vehicle of before was booked; null on a trip assigned
  * @param pendingUnloads       parcels of cancelled orders still on the vehicle: unload them (POST .../unloads) before
  *                             the handover (409 LOAD_UNLOAD_PENDING)
  * @param cancelReasonCode     XE_HONG, SAI_XE, KIEN_KHONG_VUA or KHAC when it was called off under control (SCRUM-474);
@@ -30,10 +29,19 @@ import java.util.UUID;
  * @param carrierBookingToCancel CANCELLED after it was booked (the plan reopened or cancelled, or the system called it
  *                             off with nothing left to carry - {@code cancelReason} "auto-cancelled: ..."): the
  *                             vehicle booked outside the system is still booked there - cancel it there
- * @param waybillNo            the waybill number the system made when the vehicle was booked, {@code
- *                             <company>-<warehouse code>-<YYMMDD>-<sequence>-<check digit>}; never typed. A load booked
- *                             before the rule keeps the number it had
- * @param bookingNote          the optional note typed with the booking; null when none
+ * @param code                 the trip code (09 BR-24): {@code <company>-<warehouse code>-<YYMMDD>-<sequence>-<check
+ *                             digit>}, made when the plan was confirmed; {@code LD-...} on a trip of before
+ * @param vehiclePlate         the plate, and {@code driverName} / {@code driverPhone} the driver, copied onto the trip
+ *                             when it was assigned (XR-2, q2): what every paper and notification prints; on a trip of
+ *                             before, what its booking recorded
+ * @param waybillNo            history: the waybill number of a vehicle booked before XR-2; read-only, null on a trip
+ *                             assigned. {@code bookedAt}, {@code bookedBy*}, {@code bookedPrice*}, {@code bookingNote}
+ *                             and {@code bookingCancel*} are that booking's, read-only likewise
+ * @param bookingNote          history: the note typed with the booking of before; null when none
+ * @param assignedVehicle      the company's vehicle on the trip (XR-2); null while not assigned and on trips of before
+ * @param assignedDriver       the driver on the trip, name and phone as copied; null likewise
+ * @param assignedAt           when the vehicle and driver were assigned, by {@code assignedBy} / {@code assignedByName};
+ *                             {@code assignmentNote} the optional note
  * @param vehicle              the vehicle the plan put this load on (NC-1b): type name and cargo box, read-only here -
  *                             changed by "Đổi loại xe" in the plan; null on a load with no plan vehicle
  * @param loadingStartedByName the display name of {@code loadingStartedBy}; null before loading started or if unknown
@@ -42,15 +50,22 @@ import java.util.UUID;
  * @param bookedPrice          VC-11: the price agreed for the booking, whole VND excluding VAT, with
  *                             {@code bookedPriceAt}, when it was recorded; null while not booked, or booked before the
  *                             price was recorded
- * @param trackingMilestones   09 §4.5 (decision 2026-12-02): the milestones of the journey the warehouse manager
- *                             recorded, oldest first; empty when none
+ * @param trackingMilestones   09 §4.5, BR-51: the trip's journey in the order recorded - DEPARTED, ARRIVED (per
+ *                             shipment), RETURNED, tapped by the driver or entered on the driver's behalf (GT-16) -
+ *                             and the PICKED_UP / IN_TRANSIT typed before; empty when none
  * @param orders               the orders of {@code shipments}, each once, by order number - the same list the load's row
  *                             in {@code GET /loads} carries
  * @param documentPack         the latest print of the vehicle's handover document pack; null while none was printed, and
  *                             on a load that is planned or cancelled
- * @param missingForPack       what a booked vehicle still lacks before its pack can be printed: {@code DRIVER},
- *                             {@code PLATE}, {@code WAYBILL}, {@code REPRINT} (a carton whose label is to be printed
- *                             again); empty when nothing, and on a vehicle that is not booked
+ * @param missingForPack       what an assigned vehicle still lacks before its pack can be printed:
+ *                             {@code DRIVER_NOT_ELIGIBLE} (the assigned driver's profile was stopped, moved, the account
+ *                             closed or taken off the warehouse since: the handover would refuse it, assign another),
+ *                             {@code REPRINT} (a carton whose label is to be printed again); a LOADING trip of before
+ *                             also {@code DRIVER}, {@code PLATE}, {@code WAYBILL}; empty when nothing, and on a trip not
+ *                             assigned. Only the load's detail carries it
+ * @param completedAt          "Về kho" (BR-55): when the trip came back to its warehouse (COMPLETED), by
+ *                             {@code completedByName}; {@code completedOnBehalf} when the warehouse manager entered it for
+ *                             the driver (GT-16). Null / false until then
  */
 public record LoadResponse(UUID loadId, String code, UUID warehouseId, String warehouseName, String status,
                            String vehiclePlate, String driverName,
@@ -70,7 +85,22 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
                            String loadingStartedByName, String bookedByName, String warehouseCode,
                            BigDecimal bookedPrice, Instant bookedPriceAt, List<TrackingMilestone> trackingMilestones,
                            List<LoadOrderResponse> orders, DocumentPack documentPack, List<String> missingForPack,
-                           String bookingNote, Vehicle vehicle) {
+                           String bookingNote, Vehicle vehicle, AssignedVehicleResponse assignedVehicle,
+                           AssignedDriverResponse assignedDriver, Instant assignedAt, UUID assignedBy,
+                           String assignedByName, String assignmentNote, Instant completedAt,
+                           String completedByName, boolean completedOnBehalf, List<Incident> incidents) {
+
+    /** A transport incident of the trip (09 BR-53; P5), oldest first; {@code shipmentCode} null when none named. */
+    public record Incident(UUID incidentId, String type, String cause, UUID shipmentId, String shipmentCode,
+                           List<IncidentPackage> packages, List<File> photos, Instant recordedAt,
+                           String recordedByName, boolean enteredByManager, Instant cancelledAt,
+                           String cancelReason) { }
+
+    /** A carton of an incident. */
+    public record IncidentPackage(UUID packageId, String labelCode, String lpn) { }
+
+    /** A photo, downloaded through {@code GET /loads/{id}/files/{fileId}/download-url}. */
+    public record File(UUID fileId, String fileName, String contentType) { }
 
     /**
      * The vehicle of the load plan (decision NC-1b): its type and the cargo box the plan was calculated for.
@@ -86,8 +116,8 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
      * The latest print of the vehicle's handover document pack (09 BR-37): who printed it and when, whether the load still
      * says what the paper says, and the documents to tick at the handover.
      *
-     * @param current false once a shipment, a carton, a delivery address, the driver, the plate or the waybill number
-     *                changed after the print: the handover is refused (409 LOAD_DOCUMENTS_OUTDATED) until it is printed
+     * @param current false once a shipment, a carton, a delivery address, the vehicle or the driver (a new
+     *                assignment) changed after the print: the handover is refused (409 LOAD_DOCUMENTS_OUTDATED) until it is printed
      *                again
      */
     public record DocumentPack(UUID printId, Instant printedAt, UUID printedBy, String printedByName, boolean current,
@@ -114,12 +144,17 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
     }
 
     /**
-     * A milestone of the journey (09 §4.5): PICKED_UP or IN_TRANSIT, when the carrier said it happened
-     * ({@code reportedAt}), when and by whom it was typed ({@code recordedBy} null on the rows the carrier's webhook
-     * wrote before 2026-12-02).
+     * A milestone of the journey (09 §4.5, BR-51): DEPARTED, ARRIVED (of {@code shipmentId} / {@code shipmentCode}) or
+     * RETURNED at {@code recordedAt}, the moment it was tapped, by {@code recordedBy} / {@code recordedByName} - the
+     * driver, or the warehouse manager on the driver's behalf ({@code enteredOnBehalf}, with {@code note}, GT-16). On a
+     * milestone of before (PICKED_UP, IN_TRANSIT; read-only) {@code carrierReportedAt} is when the carrier said it
+     * happened and {@code recordedAt} when it was typed ({@code recordedBy} null on the rows the carrier's webhook wrote
+     * before 2026-12-02); {@code reportedAt} is the same as {@code carrierReportedAt}, kept for the screens that read
+     * it.
      */
-    public record TrackingMilestone(String milestone, Instant reportedAt, Instant recordedAt, UUID recordedBy,
-                                    String recordedByName) {
+    public record TrackingMilestone(String milestone, Instant reportedAt, Instant carrierReportedAt,
+                                    Instant recordedAt, UUID recordedBy, String recordedByName, UUID shipmentId,
+                                    String shipmentCode, boolean enteredOnBehalf, String note) {
     }
 
     /**

@@ -10,6 +10,7 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.contracts.OrderCancelled;
 import com.stockflow.contracts.ShipmentStatusChanged;
+import com.stockflow.fulfillment.internal.domain.TripCode;
 import com.stockflow.order.api.CancelOrderCommand;
 import com.stockflow.order.api.CancellationReasonCode;
 import com.stockflow.order.api.OrderService;
@@ -20,12 +21,14 @@ import com.stockflow.support.Await;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
+import com.stockflow.support.HandoverFlow;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RecordedEvents;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestUsers;
+import com.stockflow.support.TripCrews;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -71,11 +74,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * G4-2a (SCRUM-288/292/293) through the real filter chain, permission aspect, warehouse scope and database: a load
- * plan's vehicle booked with a carrier and loading, parcels scanned against its manifest (every wrong scan refused with
+ * plan's vehicle being loaded, parcels scanned against its manifest (every wrong scan refused with
  * its own code, a retried scan harmless), the signature that hands the shipments over and moves the order in the same
  * transaction (09 BR-03), the outcomes the coordinator records and what they make due, and the customer's view of their
  * shipments (BR-05). Every order ships as a full truckload through a load plan and nothing is collected on delivery
  * (kltn-docs 09 BR-08): the plan is only the way onto a vehicle here, {@link LoadPlanIntegrationTest} tests it.
+ *
+ * <p>Scanning is a LOADING trip's, and since XR-2 nothing books a vehicle or starts loading: the vehicle scanned here is
+ * a trip of before, written by {@link TripCrews#loadingOfBefore}. The assignment of the company's own vehicle and
+ * driver that replaced the booking (09 §4.2 step 6, BR-42, BR-49) is {@code assigningTheCompanysVehicleAndDriver}.</p>
  *
  * <p>Every order is a contract's ({@link ConfirmedOrders}): paid in full on signing, paying 30% on signing and the rest
  * before delivery - which holds the goods at the signature until it is paid (15 BR-08) - or paying after delivery on the
@@ -103,6 +110,8 @@ class DispatchHandoverIntegrationTest {
     private static final UUID HCM = DemoData.WAREHOUSE_HCM;
     private static final String BASE = "/api/v1/fulfillment";
     private static final String PLANS = BASE + "/load-plans";
+    /** 09 BR-24: {@code <company>-<warehouse code>-<YYMMDD>-<sequence>-<Luhn digit>}. */
+    private static final String TRIP_CODE = "SFC-[A-Z0-9]+-\\d{6}-\\d{3,}-\\d";
     private static final String MEASURES = "{\"weightKg\":52.5,\"lengthCm\":215,\"widthCm\":95,\"heightCm\":90}";
 
     @Autowired MockMvc mvc;
@@ -125,6 +134,7 @@ class DispatchHandoverIntegrationTest {
     private UUID dispatcher;
     private UUID secondDispatcher;
     private UUID dispatcherElsewhere;
+    private UUID elsewhere;
     private UUID accountant;
     private UUID customerUser;
     private UUID otherCustomerUser;
@@ -144,7 +154,7 @@ class DispatchHandoverIntegrationTest {
         picker = staff("WAREHOUSE_STAFF", HCM);
         dispatcher = staff("WAREHOUSE_STAFF", HCM);
         secondDispatcher = staff("WAREHOUSE_STAFF", HCM);
-        UUID elsewhere = tx.execute(s -> otherWarehouse());
+        elsewhere = tx.execute(s -> otherWarehouse());
         dispatcherElsewhere = staff("WAREHOUSE_STAFF", elsewhere);
         accountant = staff("ACCOUNTANT");
         customerUser = staff("CUSTOMER");
@@ -343,10 +353,10 @@ class DispatchHandoverIntegrationTest {
     }
 
     /**
-     * These shipments' load plan on one 5 t truck, its vehicle booked with {@code carrier} and loading: the vehicle's
-     * load, LOADING. Every order leaves this way (09 BR-08).
+     * These shipments' load plan on one 5 t truck, its vehicle a trip of before being loaded: the vehicle's load,
+     * LOADING. Every order leaves on a vehicle of a plan (09 BR-08).
      */
-    private JsonNode vehicle(UUID carrier, UUID... shipments) throws Exception {
+    private JsonNode vehicle(UUID... shipments) throws Exception {
         return loading(plannedVehicle(shipments));
     }
 
@@ -368,12 +378,23 @@ class DispatchHandoverIntegrationTest {
         return plan.path("vehicles").get(0).path("load").path("loadId").asText();
     }
 
-    /** The vehicle booked with {@code carrier} and its waybill number (09 §4.2 step 6) and loading: LOADING. */
+    /**
+     * The vehicle made one of before - booked outside the system with its waybill number and being loaded, LOADING -
+     * the only trip parcels are scanned onto: nothing is booked or starts loading any more (XR-2), so the history is
+     * written on purpose ({@link TripCrews#loadingOfBefore}).
+     */
     private JsonNode loading(String loadId) throws Exception {
-        dispatch(body(post(BASE + "/loads/" + loadId + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\",\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + loadId
-                + "\"}")).andExpect(status().isOk());
-        return data(dispatch(post(BASE + "/loads/" + loadId + "/loading-start")).andExpect(status().isOk())
+        tx.executeWithoutResult(s -> TripCrews.loadingOfBefore(jdbc, loadId, "51C-123.45", "Tai", "WB-" + loadId));
+        return data(dispatch(get(BASE + "/loads/" + loadId)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("LOADING")));
+    }
+
+    /** The trip given a fresh vehicle and driver of its warehouse (09 §4.2 step 6, XR-2): ASSIGNED. */
+    private JsonNode assign(UUID user, String role, String loadId) throws Exception {
+        TripCrews.Crew crew = tx.execute(s -> TripCrews.forTrip(jdbc, loadId));
+        return data(as(user, role, body(post(BASE + "/loads/" + loadId + "/assignment"),
+                TripCrews.body(crew, TripCrews.version(jdbc, loadId)))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ASSIGNED")));
     }
 
     private ResultActions scan(UUID user, String load, UUID scanId, String code) throws Exception {
@@ -404,6 +425,36 @@ class DispatchHandoverIntegrationTest {
         return oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"), body));
     }
 
+    /** The delivery failure case of {@code shipment} - opened at its failure since P7a. */
+    private Map<String, Object> caseOf(UUID shipment) {
+        return jdbc.queryForMap("SELECT status, legacy, closed_reason, receipt_id FROM ordering.delivery_failure_case "
+                + "WHERE shipment_id = ?", shipment);
+    }
+
+    /**
+     * The HCM clerk receives every carton of the failed {@code shipment} back on a return receipt into the quarantine
+     * area and confirms it (P7a, 03 §4.2): the one way a failed shipment becomes RETURNED now.
+     */
+    private void receivedBack(UUID shipment) {
+        var receipts = context.getBean(com.stockflow.procurement.internal.service.ReturnReceiptService.class);
+        var clerk = new com.stockflow.common.security.CurrentUser(picker, "clerk",
+                java.util.Set.of(com.stockflow.common.security.Role.WAREHOUSE_STAFF), java.util.Set.of(),
+                DataScope.WAREHOUSE, java.util.Set.of("HCM"), java.util.Set.of(HCM));
+        List<String> lpns = jdbc.queryForList("""
+                SELECT coalesce(p.lpn, l.lpn) FROM fulfillment.package p
+                  LEFT JOIN fulfillment.pick_line l ON l.id = p.pick_line_id
+                 WHERE p.shipment_id = ? AND coalesce(p.lpn, l.lpn) IS NOT NULL""", String.class, shipment);
+        assertThat(lpns).isNotEmpty();
+        WithCurrentUser.call(clerk, DataScope.WAREHOUSE, () -> {
+            var draft = receipts.create(new com.stockflow.procurement.internal.service.ReturnReceiptService.Create(
+                    shipment, null, "HCM-QC01", "refused at the door"), picker);
+            for (String lpn : lpns) {
+                receipts.scan(draft.id(), lpn, null, picker);
+            }
+            return receipts.confirm(draft.id(), picker);
+        });
+    }
+
     private Map<String, Object> shipmentRow(UUID shipment) {
         return jdbc.queryForMap("SELECT status, load_id, handed_over_by FROM fulfillment.shipment "
                 + "WHERE id = ?", shipment);
@@ -417,7 +468,7 @@ class DispatchHandoverIntegrationTest {
     // ---- the whole flow ------------------------------------------------------------------------
 
     @Test
-    @DisplayName("an order paid on signing: its load plan's vehicle booked with a carrier and loading, every scan rule, "
+    @DisplayName("an order paid on signing: its load plan's vehicle being loaded (a trip of before), every scan rule, "
             + "signature hands it over (order SHIPPED), repeat harmless, manifest, customer view, delivered (order "
             + "DELIVERED), who may do what")
     void aStockOrderLeavesOnASignedManifest() throws Exception {
@@ -426,20 +477,22 @@ class DispatchHandoverIntegrationTest {
         List<String> parcels = labels(shipment);
         assertThat(statusOf(order)).isEqualTo(OrderStatus.PACKED);
 
-        // 09 §4.2 step 5: the shipment waits at dispatch; its plan's vehicle is booked with GHN and starts loading.
+        // 09 §4.2 step 5: the shipment waits at dispatch; its plan's vehicle is loaded.
         dispatch(get(BASE + "/shipments?status=READY_TO_DISPATCH&warehouseId=" + HCM + "&size=200"))
                 .andExpect(status().isOk());
         JsonNode load = vehicle(shipment);
         assertThat(load.path("shipmentCount").asInt()).isEqualTo(1);
         assertThat(load.path("expectedPackageCount").asInt()).isEqualTo(2);
-        // NC-1b, NC-2: the booking shows the plan's vehicle (type, box, payload) and the system's waybill number.
+        // NC-1b: the load shows the plan's vehicle (type, box, payload); the trip code was made when the plan was
+        // confirmed (09 BR-24), with its check digit; the waybill number is the booking's of before, read-only.
         assertThat(load.path("vehicle").path("typeName").asText()).isNotBlank();
         assertThat(load.path("vehicle").path("boxLengthMm").asInt()).isPositive();
         assertThat(load.path("vehicle").path("maxPayloadKg").decimalValue()).isPositive();
-        assertThat(load.path("waybillNo").asText()).matches("SFC-[A-Z0-9]+-\\d{6}-\\d{3}-\\d");
-        assertThat(load.has("carrierId")).isFalse();
         String loadId = load.path("loadId").asText();
-        assertThat(load.path("code").asText()).matches("LD-\\d{8}-\\d{4}");
+        assertThat(load.path("waybillNo").asText()).isEqualTo("WB-" + loadId);
+        assertThat(load.has("carrierId")).isFalse();
+        assertThat(load.path("code").asText()).matches(TRIP_CODE);
+        assertThat(TripCode.isValid(load.path("code").asText())).isTrue();
 
         // Who may load: not Sales, not a customer, not another warehouse.
         oc(get(BASE + "/loads/" + loadId)).andExpect(status().isOk());
@@ -547,7 +600,9 @@ class DispatchHandoverIntegrationTest {
         outcome(shipment, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipment.status").value("DELIVERED"))
                 .andExpect(jsonPath("$.data.timeline[2].recordedBy").value(coordinator.toString()));
-        outcome(shipment, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isOk());
+        // P5: one record per shipment - the same delivery again is SHIPMENT_ALREADY_SETTLED (no longer a no-op).
+        outcome(shipment, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_ALREADY_SETTLED"));
         assertThat(statusOf(order)).isEqualTo(OrderStatus.DELIVERED);
         as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.deliveryState").value("DELIVERED"))
@@ -686,7 +741,8 @@ class DispatchHandoverIntegrationTest {
     }
 
     @Test
-    @DisplayName("09 §4.3: failed (customer absent) then delivered on a retry; another failed then returned; OTHER "
+    @DisplayName("09 §4.3: failed (customer absent) then corrected to delivered (P5: no retry); another refused whole "
+            + "then received back on its return receipt (P7a: each failure opens its case at once); OTHER "
             + "needs a note; an outcome before the handover is refused; an order on credit, delivered, owes what it pays "
             + "after delivery")
     void outcomesPerShipment() throws Exception {
@@ -694,8 +750,9 @@ class DispatchHandoverIntegrationTest {
         UUID task = pickedTask(order);
         UUID first = ship(task, true, 1);
         UUID second = ship(task, false, 1);
+        // Not handed over yet: on no trip, so no delivery to record (P5).
         outcome(first, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_STATE_CONFLICT"));
+                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_NOT_ON_TRIP"));
         String load = vehicle(first, second).path("loadId").asText();
         scan(load, labels(first).getFirst()).andExpect(status().isOk());
         scan(load, labels(second).getFirst()).andExpect(status().isOk());
@@ -707,26 +764,44 @@ class DispatchHandoverIntegrationTest {
         outcome(first, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\",\"note\":"
                 + "\"gate locked, private note\"}").andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.shipment.failureReason").value("CUSTOMER_ABSENT"));
-        assertThat(statusOf(order)).as("one failed, one still out: held at the failure (WF-05, 2026-12-02)")
-                .isEqualTo(OrderStatus.ON_HOLD);
+        // P7c (owner 12/12/2026, 17 BR-42, GT-9): a failed delivery puts no hold on the order - it follows its
+        // shipments, and the failure case alone holds later batches back.
+        assertThat(statusOf(order)).as("one failed, one still out: SHIPPED, not held").isEqualTo(OrderStatus.SHIPPED);
         outcome(second, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"REFUSED\"}").andExpect(status().isOk());
-        // WF-05 redelivery (team decision 2026-12-02): held at the first failure for Sales to decide.
-        assertThat(statusOf(order)).isEqualTo(OrderStatus.ON_HOLD);
+        // P9 (17 §5.1, GT-34): a failed delivery is no order status - still SHIPPED; the customer reads the failure
+        // from the shipments (deliveryState).
+        assertThat(statusOf(order)).as("both failed, nothing else out").isEqualTo(OrderStatus.SHIPPED);
         String view = as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.deliveryState").value("DELIVERY_FAILED"))
                 .andReturn().getResponse().getContentAsString();
         assertThat(view).contains("CUSTOMER_ABSENT").doesNotContain("private note");
 
-        outcome(first, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isOk());
+        // P5: no redelivery on the spot - a failure is recorded once; the warehouse manager corrects it (P6).
+        outcome(first, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("SHIPMENT_ALREADY_SETTLED"));
+        // P7a (17 §4.15 step 62): each failure opened its case at once; the one corrected away closes as corrected.
+        assertThat(caseOf(second)).containsEntry("status", "OPEN").containsEntry("legacy", false);
+        oc(body(post(BASE + "/shipments/" + first + "/delivery-outcome-correction"),
+                "{\"outcome\":\"DELIVERED\",\"reason\":\"delivered after all\"}")).andExpect(status().isOk());
+        assertThat(caseOf(first)).containsEntry("status", "CANCELLED")
+                .containsEntry("closed_reason", "OUTCOME_CORRECTED");
+        // P7a (03 §4.2, 09 §5): nobody records "RETURNED" by hand any more - the old body is no delivery record...
         as(manager, "WAREHOUSE_MANAGER", body(post(BASE + "/shipments/" + second + "/delivery-outcome"),
-                "{\"outcome\":\"RETURNED\"}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.shipment.status").value("RETURNED"));
+                "{\"outcome\":\"RETURNED\"}")).andExpect(status().isBadRequest());
+        // ...the confirmed return receipt is what makes the refused shipment RETURNED.
+        receivedBack(second);
+        assertThat(shipmentRow(second)).containsEntry("status", "RETURNED");
         outcome(second, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isConflict());
+        Await.until("the return receipt attached to the refused shipment's case", ASYNC,
+                () -> caseOf(second).get("receipt_id") != null);
         OrderSummary after = orders.findById(order.orderId()).orElseThrow();
         assertThat(after.lifecycle().shipments()).extracting(s -> s.status().name())
                 .containsExactlyInAnyOrder("DELIVERED", "RETURNED");
-        assertThat(after.status()).as("one delivered, one back: what is left may ship again")
-                .isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(after.status()).as("one delivered, one back and its case still OPEN: its units owed again, not "
+                + "held (P7c)").isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
+        assertThat(caseOf(second)).containsEntry("status", "OPEN");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_hold WHERE order_id = ? AND reason = "
+                + "'DELIVERY_FAILED'", Long.class, order.orderId())).as("no DELIVERY_FAILED hold row").isZero();
 
         OrderSummary credit = order(Plan.AFTER_DELIVERY, 2, 1_000_000);
         UUID creditShipment = ship(pickedTask(credit), false, 2);
@@ -843,12 +918,18 @@ class DispatchHandoverIntegrationTest {
 
         outcome(shipment, "{\"outcome\":\"DELIVERY_FAILED\",\"failureReason\":\"CUSTOMER_ABSENT\"}")
                 .andExpect(status().isOk());
-        // WF-05 redelivery (team decision 2026-12-02): ON_HOLD from the failure.
-        assertThat(statusOf(order)).isEqualTo(OrderStatus.ON_HOLD);
+        // P7c (owner 12/12/2026, BR-42): no hold at a failed delivery. P9 (17 §5.1, GT-34): nor an order status - the
+        // whole order stays SHIPPED and keeps no failure of its own, so the one shipment it shows the customer (read
+        // from the order) still reads as handed over; the failure is the fulfillment shipment's.
+        assertThat(statusOf(order)).isEqualTo(OrderStatus.SHIPPED);
         as(customerUser, "CUSTOMER", get("/api/v1/orders/me/" + order.orderId())).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.shipments[0].status").value("DELIVERY_FAILED"))
-                .andExpect(jsonPath("$.data.shipments[0].failureReason").value("CUSTOMER_ABSENT"));
-        outcome(shipment, "{\"outcome\":\"DELIVERED\"}").andExpect(status().isOk());
+                .andExpect(jsonPath("$.data.shipments[0].status").value("HANDED_OVER"))
+                .andExpect(jsonPath("$.data.shipments[0].failureReason").doesNotExist());
+        assertThat(jdbc.queryForObject("SELECT failure_reason FROM fulfillment.shipment WHERE id = ?", String.class,
+                shipment)).isEqualTo("CUSTOMER_ABSENT");
+        // P5: recorded once; the delivery that followed is the warehouse manager's correction.
+        oc(body(post(BASE + "/shipments/" + shipment + "/delivery-outcome-correction"),
+                "{\"outcome\":\"DELIVERED\",\"reason\":\"delivered after all\"}")).andExpect(status().isOk());
         assertThat(statusOf(order)).isEqualTo(OrderStatus.DELIVERED);
         awaitDueAfterDelivery(order);
         assertThat(afterDelivery(order).get("amount")).isEqualTo(2_000_000L);
@@ -907,8 +988,8 @@ class DispatchHandoverIntegrationTest {
     }
 
     @Test
-    @DisplayName("FE #61: SYSTEM_ADMIN passes every role gate (load plan, booking and its cancellation, "
-            + "loading, scan, sign, outcome); shipments carry their task (label reprint)")
+    @DisplayName("FE #61: SYSTEM_ADMIN passes every role gate (load plan, assignment and unassignment of the vehicle "
+            + "and driver (XR-2), document pack and handover, outcome); shipments carry their task (label reprint)")
     void systemAdminAndShipmentContext() throws Exception {
         UUID admin = staff("SYSTEM_ADMIN");
         OrderSummary order = order(Plan.PAID_ON_SIGNING, 2, 1_000_000);
@@ -925,21 +1006,13 @@ class DispatchHandoverIntegrationTest {
         }
         assertThat(plan.path("vehicles")).hasSize(1);
         String loadId = plan.path("vehicles").get(0).path("load").path("loadId").asText();
-        String booking = "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\",\"vehiclePlate\":\"51C-123.45\","
-                + "\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + loadId + "\"}";
-        as(admin, "SYSTEM_ADMIN", body(post(BASE + "/loads/" + loadId + "/booking"), booking))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("VEHICLE_BOOKED"));
-        as(admin, "SYSTEM_ADMIN", body(post(BASE + "/loads/" + loadId + "/booking-cancellation"),
-                "{\"reason\":\"test\"}")).andExpect(status().isOk())
+        JsonNode assigned = assign(admin, "SYSTEM_ADMIN", loadId);
+        assertThat(assigned.path("shipments").get(0).path("taskId").asText()).isEqualTo(task.toString());
+        as(admin, "SYSTEM_ADMIN", body(post(BASE + "/loads/" + loadId + "/unassignment"), "{\"reason\":\"test\","
+                + "\"version\":" + version(loadId) + "}")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("PLANNED"));
-        as(admin, "SYSTEM_ADMIN", body(post(BASE + "/loads/" + loadId + "/booking"), booking))
-                .andExpect(status().isOk());
-        as(admin, "SYSTEM_ADMIN", post(BASE + "/loads/" + loadId + "/loading-start")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.shipments[0].taskId").value(task.toString()));
-        as(admin, "SYSTEM_ADMIN", body(post(BASE + "/loads/" + loadId + "/scans"), "{\"packageCode\":\""
-                + labels(shipment).getFirst() + "\"}")).andExpect(status().isOk());
-        as(admin, "SYSTEM_ADMIN", body(post(BASE + "/loads/" + loadId + "/handover"), "{\"version\":"
-                + version(loadId) + ",\"carrierRepresentative\":\"Tai\",\"vehiclePlate\":\"51C\",\"signed\":true}"))
+        assign(admin, "SYSTEM_ADMIN", loadId);
+        HandoverFlow.confirm(r -> as(admin, "SYSTEM_ADMIN", r), BASE + "/loads", loadId)
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DISPATCHED"));
         as(admin, "SYSTEM_ADMIN", body(post(BASE + "/shipments/" + shipment + "/delivery-outcome"),
                 "{\"outcome\":\"DELIVERED\"}")).andExpect(status().isOk());
@@ -949,44 +1022,119 @@ class DispatchHandoverIntegrationTest {
     }
 
     @Test
-    @DisplayName("NC-1, NC-2: a vehicle is booked outside the system with no carrier - plate, driver, phone and price are "
-            + "required, the note is not; the system makes the waybill number (kept when booked again, new after a "
-            + "cancelled booking); another warehouse's staff cannot book it")
-    void bookingWithoutACarrier() throws Exception {
+    @DisplayName("09 §4.2 step 6, BR-42, BR-49 (XR-2): nothing is booked outside the system - the trip, its code made "
+            + "at plan confirmation (BR-24) and no waybill number, is given a vehicle and a driver of its warehouse: "
+            + "both required; the form offers them; a vehicle of another type or a driver of another warehouse is not "
+            + "eligible; a stale version is refused; a vehicle or driver on another trip is busy, naming it; unassigned "
+            + "with a reason, the trip is PLANNED again and its history keeps both; another warehouse's staff cannot")
+    void assigningTheCompanysVehicleAndDriver() throws Exception {
         UUID shipment = ship(pickedTask(order(Plan.PAID_ON_SIGNING, 2, 1_000_000)), false, 2);
         String loadId = plannedVehicle(shipment);
-        String booking = BASE + "/loads/" + loadId + "/booking";
-        String valid = "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Tai\","
-                + "\"driverPhone\":\"0900000000\",\"note\":\"gate 3\"}";
-        // Required: plate, driver name and phone, price.
-        for (String missing : List.of("vehiclePlate", "driverName", "driverPhone", "agreedPrice")) {
-            dispatch(body(post(booking), valid.replaceAll(",?\"" + missing + "\":(\"[^\"]*\"|\\d+)", "")))
-                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
-        }
-        // A carrier is not a field any more: it is ignored, never needed.
-        JsonNode booked = data(dispatch(body(post(booking), valid)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("VEHICLE_BOOKED"))
-                .andExpect(jsonPath("$.data.bookingNote").value("gate 3")));
-        String number = booked.path("waybillNo").asText();
-        assertThat(number).matches("SFC-[A-Z0-9]+-\\d{6}-\\d{3}-\\d");
-        assertThat(booked.path("vehicle").path("typeName").asText()).isNotBlank();
-        // Booked again with other details: replaced, the number stays.
-        assertThat(data(dispatch(body(post(booking), valid.replace("51C-123.45", "51C-999.99")))
-                .andExpect(status().isOk())).path("waybillNo").asText()).isEqualTo(number);
-        // Voided with the cancelled booking, never reused: the next booking has another number.
-        dispatch(body(post(BASE + "/loads/" + loadId + "/booking-cancellation"), "{\"reason\":\"no driver\"}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.waybillNo").doesNotExist());
-        String next = data(dispatch(body(post(booking), valid)).andExpect(status().isOk())).path("waybillNo").asText();
-        assertThat(next).isNotEqualTo(number);
-        assertThat(jdbc.queryForList("SELECT waybill_no FROM fulfillment.load_booking_cancellation WHERE load_id = "
-                + "?::uuid", String.class, loadId)).containsExactly(number);
-        // Another warehouse's staff cannot book it.
-        UUID fresh = ship(pickedTask(order(Plan.PAID_ON_SIGNING, 2, 1_000_000)), false, 2);
-        String freshLoad = plannedVehicle(fresh);
-        as(dispatcherElsewhere, "WAREHOUSE_STAFF", body(post(BASE + "/loads/" + freshLoad + "/booking"), valid))
-                .andExpect(status().isForbidden());
-        assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.dispatch_load WHERE id = ?::uuid", String.class,
-                freshLoad)).isEqualTo("PLANNED");
+        String loads = BASE + "/loads/" + loadId;
+        JsonNode planned = data(dispatch(get(loads)).andExpect(status().isOk()));
+        String code = planned.path("code").asText();
+        assertThat(code).matches(TRIP_CODE);
+        assertThat(TripCode.isValid(code)).isTrue();
+        assertThat(planned.path("waybillNo").isNull() || planned.path("waybillNo").isMissingNode()).isTrue();
+        TripCrews.Crew crew = tx.execute(s -> TripCrews.forTrip(jdbc, loadId));
+        long version = version(loadId);
+
+        // Required: the vehicle and the driver.
+        dispatch(body(post(loads + "/assignment"), "{\"driverUserId\":\"" + crew.driverUserId() + "\",\"version\":"
+                + version + "}")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        dispatch(body(post(loads + "/assignment"), "{\"vehicleId\":\"" + crew.vehicleId() + "\",\"version\":"
+                + version + "}")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+
+        // The form: the plan vehicle's type, the warehouse's vehicles of that type, its drivers - none busy yet.
+        JsonNode options = data(dispatch(get(loads + "/assignment-options")).andExpect(status().isOk()));
+        assertThat(options.path("vehicleType").path("typeCode").asText()).isEqualTo("TRUCK-5T");
+        assertThat(options.path("vehicles")).anySatisfy(v -> {
+            assertThat(v.path("vehicleId").asText()).isEqualTo(crew.vehicleId().toString());
+            assertThat(v.path("plate").asText()).isEqualTo(crew.plate());
+            assertThat(v.hasNonNull("busyLoadCode")).isFalse();
+        });
+        assertThat(options.path("drivers")).anySatisfy(d -> {
+            assertThat(d.path("userId").asText()).isEqualTo(crew.driverUserId().toString());
+            assertThat(d.path("name").asText()).isEqualTo(crew.driverName());
+        });
+
+        // Not eligible: a vehicle of another type; a driver of another warehouse.
+        UUID otherType = jdbc.queryForObject("SELECT id FROM fulfillment.vehicle_type WHERE code = 'TRUCK-1T25'",
+                UUID.class);
+        TripCrews.Crew wrongType = tx.execute(s -> TripCrews.at(jdbc, HCM, otherType));
+        TripCrews.Crew elsewhereCrew = tx.execute(s -> TripCrews.at(jdbc, elsewhere, truck5t));
+        dispatch(body(post(loads + "/assignment"), TripCrews.body(new TripCrews.Crew(wrongType.vehicleId(),
+                wrongType.plate(), crew.driverUserId(), crew.driverName()), version)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("LOAD_VEHICLE_NOT_ELIGIBLE"));
+        dispatch(body(post(loads + "/assignment"), TripCrews.body(new TripCrews.Crew(crew.vehicleId(), crew.plate(),
+                elsewhereCrew.driverUserId(), elsewhereCrew.driverName()), version)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("LOAD_DRIVER_NOT_ELIGIBLE"));
+        // A version the dispatcher did not see.
+        dispatch(body(post(loads + "/assignment"), TripCrews.body(crew, version + 7)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
+        // Another warehouse's staff and Sales cannot assign it.
+        as(dispatcherElsewhere, "WAREHOUSE_STAFF", body(post(loads + "/assignment"), TripCrews.body(crew, version)))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.errorCode").value("OUT_OF_DATA_SCOPE"));
+        sales(body(post(loads + "/assignment"), TripCrews.body(crew, version))).andExpect(status().isForbidden());
+        assertThat(version(loadId)).as("nothing refused changed the trip").isEqualTo(version);
+
+        // Assigned: the plate and the driver's name and phone copied onto the trip (q2), the note kept.
+        JsonNode assigned = data(dispatch(body(post(loads + "/assignment"), "{\"vehicleId\":\"" + crew.vehicleId()
+                + "\",\"driverUserId\":\"" + crew.driverUserId() + "\",\"note\":\"gate 3\",\"version\":" + version
+                + "}")).andExpect(status().isOk()));
+        assertThat(assigned.path("status").asText()).isEqualTo("ASSIGNED");
+        assertThat(assigned.path("vehiclePlate").asText()).isEqualTo(crew.plate());
+        assertThat(assigned.path("driverName").asText()).isEqualTo(crew.driverName());
+        assertThat(assigned.path("driverPhone").asText()).isNotBlank();
+        assertThat(assigned.path("assignedVehicle").path("vehicleId").asText()).isEqualTo(crew.vehicleId().toString());
+        assertThat(assigned.path("assignedDriver").path("userId").asText()).isEqualTo(crew.driverUserId().toString());
+        assertThat(assigned.path("assignmentNote").asText()).isEqualTo("gate 3");
+        assertThat(assigned.path("assignedByName").asText()).isEqualTo("test-" + dispatcher);
+        assertThat(assigned.path("code").asText()).as("the trip keeps its code").isEqualTo(code);
+        assertThat(assigned.path("waybillNo").isNull() || assigned.path("waybillNo").isMissingNode()).isTrue();
+
+        // BR-49: one trip at a time - the same vehicle, or the same driver, on another trip is busy, naming it.
+        UUID other = ship(pickedTask(order(Plan.PAID_ON_SIGNING, 2, 1_000_000)), false, 2);
+        String otherLoad = plannedVehicle(other);
+        TripCrews.Crew free = tx.execute(s -> TripCrews.forTrip(jdbc, otherLoad));
+        long otherVersion = version(otherLoad);
+        dispatch(body(post(BASE + "/loads/" + otherLoad + "/assignment"), TripCrews.body(new TripCrews.Crew(
+                crew.vehicleId(), crew.plate(), free.driverUserId(), free.driverName()), otherVersion)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("LOAD_VEHICLE_BUSY"))
+                .andExpect(jsonPath("$.details.loadCode").value(code));
+        dispatch(body(post(BASE + "/loads/" + otherLoad + "/assignment"), TripCrews.body(new TripCrews.Crew(
+                free.vehicleId(), free.plate(), crew.driverUserId(), crew.driverName()), otherVersion)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("LOAD_DRIVER_BUSY"))
+                .andExpect(jsonPath("$.details.loadCode").value(code));
+        assertThat(data(dispatch(get(BASE + "/loads/" + otherLoad + "/assignment-options")).andExpect(status().isOk()))
+                .path("vehicles")).anySatisfy(v -> {
+                    assertThat(v.path("vehicleId").asText()).isEqualTo(crew.vehicleId().toString());
+                    assertThat(v.path("busyLoadCode").asText()).isEqualTo(code);
+                });
+
+        // Unassigned with a reason (required): PLANNED again, the vehicle and driver free, the history keeps both.
+        dispatch(body(post(loads + "/unassignment"), "{\"reason\":\" \",\"version\":" + version(loadId) + "}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        JsonNode unassigned = data(dispatch(body(post(loads + "/unassignment"), "{\"reason\":\"no driver\","
+                + "\"version\":" + version(loadId) + "}")).andExpect(status().isOk()));
+        assertThat(unassigned.path("status").asText()).isEqualTo("PLANNED");
+        assertThat(unassigned.hasNonNull("assignedVehicle")).isFalse();
+        assertThat(unassigned.hasNonNull("vehiclePlate")).isFalse();
+        JsonNode history = data(dispatch(get(loads + "/assignments")).andExpect(status().isOk()));
+        assertThat(history).hasSize(2);
+        assertThat(history.get(0).path("action").asText()).isEqualTo("UNASSIGN");
+        assertThat(history.get(0).path("reason").asText()).isEqualTo("no driver");
+        assertThat(history.get(0).path("vehiclePlate").asText()).isEqualTo(crew.plate());
+        assertThat(history.get(1).path("action").asText()).isEqualTo("ASSIGN");
+        assertThat(history.get(1).path("note").asText()).isEqualTo("gate 3");
+        assertThat(history.get(1).path("driverName").asText()).isEqualTo(crew.driverName());
+        assertThat(history.get(1).path("actedByName").asText()).isEqualTo("test-" + dispatcher);
+        // The vehicle is free again: the other trip takes it.
+        dispatch(body(post(BASE + "/loads/" + otherLoad + "/assignment"), TripCrews.body(new TripCrews.Crew(
+                crew.vehicleId(), crew.plate(), free.driverUserId(), free.driverName()), version(otherLoad))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("ASSIGNED"));
     }
 
     // ---- E2E QA 2026-10-21 ---------------------------------------------------------------------------

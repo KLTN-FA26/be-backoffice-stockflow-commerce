@@ -778,6 +778,12 @@ public final class EInvoice {
                 throw new BusinessException(ErrorCode.EINVOICE_CORRECTION_NOT_APPLICABLE,
                         "An adjustment for a return or a trade discount only reduces (line %d)".formatted(line.lineNo()));
             }
+            // P6 (ck_einvoice_delivery_corrected): the difference of a corrected delivery is one way, line by line.
+            if (basis == CorrectionBasis.DELIVERY_CORRECTED && (line.kind() == EInvoiceLine.Kind.NOTE
+                    || Integer.signum(line.quantity()) != Integer.signum(lines.getFirst().quantity()))) {
+                throw new BusinessException(ErrorCode.EINVOICE_CORRECTION_NOT_APPLICABLE, ("An adjustment for a corrected "
+                        + "delivery reduces or adds, every line the same way (line %d)").formatted(line.lineNo()));
+            }
         }
         if (covered.add(corrections.liveAdjustmentTotal()).add(totals.total()).signum() < 0) {
             throw new BusinessException(ErrorCode.EINVOICE_ADJUSTMENT_EXCEEDS_INVOICE,
@@ -1397,8 +1403,8 @@ public final class EInvoice {
         }
         boolean reduction = correctionBasis != null && correctionBasis.systemOnly();
         if (reduction && code == null) {
-            throw new BusinessException(ErrorCode.EINVOICE_CORRECTION_NOT_APPLICABLE, ("Invoice %s reduces an invoice "
-                    + "whose delivery was corrected to a failure: it is issued, not voided").formatted(this.code));
+            throw new BusinessException(ErrorCode.EINVOICE_CORRECTION_NOT_APPLICABLE, ("Invoice %s adjusts an invoice "
+                    + "whose delivery was corrected: it is issued, not voided").formatted(this.code));
         }
         if (!reduction && code != null) {
             throw new BusinessException(ErrorCode.EINVOICE_CORRECTION_NOT_APPLICABLE,

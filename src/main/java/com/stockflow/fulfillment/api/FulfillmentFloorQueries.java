@@ -59,7 +59,11 @@ public interface FulfillmentFloorQueries {
                        List<String> overflowLocationCodes) {
     }
 
-    /** A truck load still to be loaded and handed over: PLANNED, VEHICLE_BOOKED or LOADING. */
+    /**
+     * A trip still to be handed over: PLANNED, ASSIGNED, or LOADING / VEHICLE_BOOKED of before. {@code code} is the trip
+     * code (09 BR-24); {@code vehiclePlate} and {@code driverName} the assigned vehicle and driver as copied onto it;
+     * {@code waybillNo} history - the waybill number of a vehicle booked before XR-2, null on a trip assigned.
+     */
     record LoadCard(UUID loadId, String code, String status, String vehiclePlate,
                     String driverName, int shipments, int cartons, Instant loadingStartedAt, UUID loadPlanId,
                     String loadPlanCode, Integer vehicleSeq, String waybillNo) {
@@ -81,7 +85,7 @@ public interface FulfillmentFloorQueries {
     /** The cartons waiting to be put back ({@code GET /fulfillment/put-backs}), in the screen's order. */
     PageResponse<PutBackCard> putBacks(CurrentUser user, UUID warehouseId, int limit);
 
-    /** The loads still to load: LOADING first, then VEHICLE_BOOKED, then PLANNED. */
+    /** The trips still to hand over: LOADING first, then ASSIGNED, then VEHICLE_BOOKED (of before), then PLANNED. */
     PageResponse<LoadCard> loadsToLoad(UUID warehouseId, int limit);
 
     /** {@code userId}'s work in {@code warehouseId} from {@code from}, inclusive, to {@code to}, exclusive. */

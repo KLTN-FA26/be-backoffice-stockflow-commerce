@@ -19,12 +19,14 @@ import com.stockflow.support.Await;
 import com.stockflow.support.CartonRows;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
+import com.stockflow.support.HandoverFlow;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RecordedEvents;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.TestUsers;
+import com.stockflow.support.TripCrews;
 import com.stockflow.support.WithCurrentUser;
 import jakarta.persistence.EntityManager;
 import org.apache.pdfbox.Loader;
@@ -770,13 +772,13 @@ class CartonCheckStationIntegrationTest {
     // ---- loading and shipping ----------------------------------------------------------------------
 
     @Test
-    @DisplayName("a LABELED carton loads and ships through the load plan: plan, book, load by scanning its LPN, hand over; "
-            + "the order's lines come from the pick lines; the order is SHIPPED")
+    @DisplayName("a LABELED carton ships through the load plan: plan, a vehicle and a driver of the warehouse assigned "
+            + "(09 §4.2 step 6, XR-2), the document pack printed and ticked, handed over - nobody scans the cartons on "
+            + "(XUAT4-XEP); the order's lines come from the pick lines; the order is SHIPPED")
     void aLabeledCartonShipsThroughTheLoadPlan() throws Exception {
         OrderSummary order = order(2);
         UUID task = pickedTask(order);
         UUID shipment = CartonStationSupport.ship(asPackerWorker(), jdbc, json, task, null);
-        List<String> mine = lpns(task);
 
         String plan = data(dispatch(body(post(BASE + "/load-plans"), "{\"requestId\":\"" + UUID.randomUUID()
                 + "\",\"warehouseId\":\"" + HCM + "\",\"shipmentIds\":[\"" + shipment + "\"],\"vehicleTypeIds\":[\""
@@ -789,24 +791,15 @@ class CartonCheckStationIntegrationTest {
         }
         assertThat(planView.path("status").asText()).isEqualTo("CONFIRMED");
         String load = planView.path("vehicles").get(0).path("load").path("loadId").asText();
-        dispatch(body(post(BASE + "/loads/" + load + "/booking"), "{\"agreedPrice\":1500000,\"vehiclePlate\":\"51C-000.00\",\"driverName\":\"Tai\",\"driverPhone\":\"0900000000\",\"vehiclePlate\":\"51C-123.45\",\"driverName\":\"Tai\",\"waybillNo\":\"WB-" + load + "\"}"))
-                .andExpect(status().isOk());
-        dispatch(post(BASE + "/loads/" + load + "/loading-start")).andExpect(status().isOk());
+        TripCrews.Crew crew = tx.execute(s -> TripCrews.forTrip(jdbc, load));
+        dispatch(body(post(BASE + "/loads/" + load + "/assignment"), TripCrews.body(crew, TripCrews.version(jdbc, load))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("ASSIGNED"));
         JsonNode view = data(dispatch(get(BASE + "/loads/" + load)).andExpect(status().isOk()));
         assertThat(view.path("expectedPackageCount").asInt()).isEqualTo(2);
 
-        // Each carton is scanned by the LPN on its label; the whole carton count must be on board.
-        dispatch(body(post(BASE + "/loads/" + load + "/scans"), "{\"scanId\":\"" + UUID.randomUUID()
-                + "\",\"packageCode\":\"" + mine.get(0).toLowerCase() + "\"}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.loadedPackageCount").value(1));
-        dispatch(body(post(BASE + "/loads/" + load + "/handover"), "{\"version\":"
-                + dispatchVersion(load) + ",\"carrierRepresentative\":\"Nguyen Van Tai\",\"signed\":true}"))
-                .andExpect(status().isConflict());
-        dispatch(body(post(BASE + "/loads/" + load + "/scans"), "{\"scanId\":\"" + UUID.randomUUID()
-                + "\",\"packageCode\":\"" + mine.get(1) + "\"}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.loadedPackageCount").value(2));
-        dispatch(body(post(BASE + "/loads/" + load + "/handover"), "{\"version\":" + dispatchVersion(load)
-                + ",\"carrierRepresentative\":\"Nguyen Van Tai\",\"signed\":true}")).andExpect(status().isOk());
+        // The vehicle leaves by its documents with both cartons the plan placed on it.
+        HandoverFlow.confirm(this::dispatch, BASE + "/loads", load).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DISPATCHED"));
 
         assertThat(jdbc.queryForObject("SELECT status FROM fulfillment.shipment WHERE id = ?", String.class, shipment))
                 .isEqualTo("HANDED_OVER");
@@ -859,10 +852,6 @@ class CartonCheckStationIntegrationTest {
         data(dispatch(body(post(BASE + "/load-plans/" + plan + "/calculation"), "{\"expectedVersion\":"
                 + planView.path("version").asLong() + "}")).andExpect(status().isOk()));
         assertThat((BigDecimal) carton(mine.get(0)).get("length_cm")).isEqualByComparingTo("230");
-    }
-
-    private long dispatchVersion(String load) throws Exception {
-        return data(dispatch(get(BASE + "/loads/" + load)).andExpect(status().isOk())).path("version").asLong();
     }
 
     // ---- the carton spec ---------------------------------------------------------------------------

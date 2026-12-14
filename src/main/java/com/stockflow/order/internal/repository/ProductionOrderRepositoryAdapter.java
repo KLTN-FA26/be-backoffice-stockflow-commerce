@@ -164,6 +164,7 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
             if (order.replacement().isPresent()) {
                 entity.replacing(order.replacement().get().replacesId());
             }
+            order.makeUpCardId().ifPresent(entity::makingUp);
         } else if (entity.getVersion() != order.version()) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK,
                     "Production order %s changed since it was read".formatted(order.code()));
@@ -369,7 +370,8 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
                 .toList());
         return entities.stream().map(e -> toDomain(e, lines.getOrDefault(e.getId(), List.of()),
                 e.getKind() == ProductionOrderKind.REPLACEMENT ? new ProductionOrder.Replacement(
-                        e.getReplacesProductionOrderId(), writeOffs.getOrDefault(e.getId(), List.of())) : null))
+                        e.getReplacesProductionOrderId(), writeOffs.getOrDefault(e.getId(), List.of())) : null)
+                .restoreMakeUpCard(e.getShortfallCardId()))
                 .toList();
     }
 

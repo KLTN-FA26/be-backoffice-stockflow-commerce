@@ -12,9 +12,9 @@
  * a staging area, in the pick line's own transaction (SCRUM-275, team plan 4C-5). No other module may use
  * {@code consumption}. It implements inventory's {@code spi}: which consumed cartons are picked for an order and not
  * handed over yet, asked when an LPN label is printed again (kltn-docs 03 §4.1 step 4). From order it uses {@code api}, and implements {@code spi}: which units of an order are labelled
- * and not handed over, asked when Sales closes the rest of an order (WF4-CLOSE-REST, 2026-11-13). Vehicles are booked
- * outside the system and declared by hand (decisions 2026-12-02, 04/12/2026: no carrier is named, the system makes the
- * waybill number): the module calls no one and hears from none.</p>
+ * and not handed over, asked when Sales closes the rest of an order (WF4-CLOSE-REST, 2026-11-13). Trips are driven
+ * by the company's own vehicles and drivers, assigned here (XR-2, 10/12/2026; each trip has one system-made trip code,
+ * BR-24): the module calls no one and hears from none.</p>
  *
  * <p>The module has two packages and the split is the whole point:</p>
  * <ul>
