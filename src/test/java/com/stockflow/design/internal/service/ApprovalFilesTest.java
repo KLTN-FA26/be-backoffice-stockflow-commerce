@@ -254,9 +254,9 @@ class ApprovalFilesTest {
             assertThat(text).contains("LỆNH SẢN XUẤT IN", "CUP12-0312345678-01", "Ly giấy 12oz", "CARTON 50",
                     "Thân ly", "PDF/X-4", "IEC61966-2.1", "10:00", "CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT",
                     "NGƯỜI LẬP", "BỘ PHẬN SẢN XUẤT", "NGƯỜI DUYỆT");
-            // Task 3.3: the method, layout and confirmed colours, and the inks of the layout; the colour mode stays.
+            // Task 3.3: the method, layout and confirmed colours, and the inks of the layout; the template's colour mode went with print_color.
             assertThat(text.replaceAll("\\s+", " ")).contains("In lụa - quấn toàn thân - 2 màu đã xác nhận, 3 bản/khung",
-                    "Đỏ #D82C35 PMS 186 C; Trắng #FFFFFF", "Màu in, độ phân giải").doesNotContain("Duyệt vượt");
+                    "Đỏ #D82C35 PMS 186 C; Trắng #FFFFFF", "Độ phân giải tối thiểu").doesNotContain("Duyệt vượt");
             DocumentSamples.keep("production-instruction-sample", sheet);
         }
     }
