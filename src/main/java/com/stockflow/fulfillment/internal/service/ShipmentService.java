@@ -327,7 +327,7 @@ class ShipmentService implements Shipments, com.stockflow.fulfillment.api.Shipme
                     + "shipments were recorded: its failure reason cannot be corrected here").formatted(row.getCode()));
         }
         // The order's shipment follows in this transaction: the case its returned goods open is born with its reason.
-        orders.correctShipmentFailureReason(row.getOrderId(), row.getId(), orderReason(reason), note);
+        orders.correctShipmentFailureReason(row.getOrderId(), row.getId(), orderReason(reason), note, by);
         Instant now = clock.instant();
         reasonCorrections.save(new com.stockflow.fulfillment.internal.entity.FailureReasonCorrectionJpaEntity(
                 com.stockflow.common.id.Identifiers.newId(), row.getId(), fromReason.name(), fromNote, reason.name(),
