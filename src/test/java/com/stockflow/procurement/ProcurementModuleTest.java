@@ -72,6 +72,10 @@ class ProcurementModuleTest {
     // through payment :: api; neither module is booted here.
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.design.api.SkuDesigns skuDesignsMock;
+    // ADR-0020: order reads the approved print of a line's design; design is not booted here (product is, and
+    // answers for the print methods itself).
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.design.api.DesignPrints designPrintsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.CustomerInstallments customerInstallmentsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
