@@ -815,6 +815,54 @@ class FulfillmentServiceImplTest {
     }
 
     @Test
+    void aCaseReleasedAgainAfterItsRedeliveryFailedGetsANewPick() {
+        // GT-30: the case's first trip was picked, handed over and failed; Sales decided again and it was released
+        // again. The first trip's pick was opened before this release, so it does not count: the second trip is picked.
+        UUID picker = UUID.randomUUID();
+        var order = releasedOrder(picker);
+        UUID caseId = UUID.randomUUID();
+        Instant releasedAgain = Instant.parse("2027-04-03T01:00:00Z");
+        var firstTrip = new PickJpaEntity(UUID.randomUUID(), order.orderId(), "SO-TEST", HCM, PickStatus.PICKED)
+                .forRedelivery(caseId);
+        org.springframework.test.util.ReflectionTestUtils.setField(firstTrip, "createdAt",
+                releasedAgain.minus(java.time.Duration.ofDays(2)));
+        when(picks.findAllByOrderId(order.orderId())).thenReturn(List.of(firstTrip));
+        var redelivery = new com.stockflow.order.api.RedeliveryToPick(caseId, null, Set.of(UUID.randomUUID()),
+                java.util.Map.of(), null, null, false, releasedAgain);
+        when(orders.redelivery(caseId)).thenReturn(Optional.of(redelivery));
+        when(orders.redeliveryToPick(eq(order.orderId()), org.mockito.ArgumentMatchers.argThat(
+                picked -> picked != null && !picked.contains(caseId)))).thenReturn(Optional.of(redelivery));
+
+        service.createTask(order.orderId(), picker, unlimitedManager());
+
+        assertThat(savedByCreateTask().getRedeliveryCaseId()).as("the second trip's pick").isEqualTo(caseId);
+    }
+
+    @Test
+    void aCasePickedSinceItsReleaseGetsNoSecondPick() {
+        // The same release asked again (a repeated request): the pick opened since it already picks it.
+        UUID picker = UUID.randomUUID();
+        var order = releasedOrder(picker);
+        UUID caseId = UUID.randomUUID();
+        Instant released = Instant.parse("2027-04-03T01:00:00Z");
+        var thisTrip = new PickJpaEntity(UUID.randomUUID(), order.orderId(), "SO-TEST", HCM, PickStatus.PENDING)
+                .forRedelivery(caseId);
+        org.springframework.test.util.ReflectionTestUtils.setField(thisTrip, "createdAt",
+                released.plus(java.time.Duration.ofMinutes(5)));
+        when(picks.findAllByOrderId(order.orderId())).thenReturn(List.of(thisTrip));
+        when(orders.redelivery(caseId)).thenReturn(Optional.of(new com.stockflow.order.api.RedeliveryToPick(caseId,
+                null, Set.of(), java.util.Map.of(), null, null, false, released)));
+        org.mockito.ArgumentCaptor<java.util.Collection<UUID>> picked =
+                org.mockito.ArgumentCaptor.forClass(java.util.Collection.class);
+        when(orders.redeliveryToPick(eq(order.orderId()), picked.capture())).thenReturn(Optional.empty());
+
+        service.createTask(order.orderId(), picker, unlimitedManager());
+
+        assertThat(picked.getValue()).as("counted as picked").containsExactly(caseId);
+        verify(picks, never()).saveAndFlush(any());
+    }
+
+    @Test
     void noRedeliveryTakesNoOrderLockBeforeTheUsualPath() {
         UUID picker = UUID.randomUUID();
         var order = releasedOrder(picker);
