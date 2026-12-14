@@ -175,16 +175,37 @@ class ProductionOrderController {
                         @Schema(description = "A short-lived link to the design's preview image; null when none")
                         String previewUrl,
                         @Schema(description = "Task 3.1: what the design is printed with; null when it has none. "
-                                + "Descriptive, never priced")
+                                + "Descriptive, never priced. Its minOrderQuantity and leadTimeDays are the "
+                                + "producer's own for the method (to readers who see the producer), else the method's; "
+                                + "belowMinimum compares totalUnits")
                         com.stockflow.order.internal.controller.dto.LinePrintResponse print) {
 
-        static LineResponse of(ProductionOrder.Line l, ProductionOrderLabels.Labels labels) {
+        /**
+         * The line with what its producer states for the design's method, else the method's figures, against its
+         * pieces: shown to the coordinator, never a refusal or a date.
+         *
+         * @param producerId the production order's producer; null for a reader the producer is hidden from (G-2), who
+         *                   is shown the method's figures, never the producer's own terms
+         */
+        static LineResponse of(ProductionOrder.Line l, ProductionOrderLabels.Labels labels, UUID producerId) {
             com.stockflow.design.api.SkuDesign design = labels.design(l.sku());
             return new LineResponse(l.id(), l.orderLineId(), l.sku(), l.cartons(), l.unitsPerCarton(), l.totalUnits(),
                     l.designSnapshotId(), l.printFileChecksum(), l.packingRequirements(), l.receivedCartons(),
                     labels.productName(l.sku()), design == null ? null : design.name(),
                     design == null ? null : design.previewUrl(),
-                    com.stockflow.order.internal.controller.dto.LinePrintResponse.of(design));
+                    print(design == null ? null : design.print(), l.totalUnits(), labels, producerId));
+        }
+
+        private static com.stockflow.order.internal.controller.dto.LinePrintResponse print(
+                com.stockflow.design.api.DesignPrint print, int units, ProductionOrderLabels.Labels labels,
+                UUID producerId) {
+            if (print == null) {
+                return null;
+            }
+            com.stockflow.order.internal.domain.ProducerPrintTerms terms = labels.printTerms(producerId,
+                    print.methodCode()).effective(print.minOrderQuantity(), print.leadTimeDays());
+            return com.stockflow.order.internal.controller.dto.LinePrintResponse.of(print, units,
+                    terms.minOrderQuantity(), terms.leadTimeDays());
         }
     }
 
@@ -335,7 +356,8 @@ class ProductionOrderController {
                     p.kind(), p.replacement().map(ProductionOrder.Replacement::replacesId).orElse(null),
                     p.replacement().map(r -> r.writeOffs().stream().map(ProductionOrder.WriteOff::adjustmentId)
                             .toList()).orElse(List.of()), shown.capacity(), shown.capacity() ? capacity : null,
-                    p.lines().stream().map(l -> LineResponse.of(l, labels)).toList(),
+                    p.lines().stream().map(l -> LineResponse.of(l, labels,
+                            shown.producer() ? p.producerId() : null)).toList(),
                     history == null ? null : history.stream().map(h -> new HistoryResponse(h.from(), h.to(),
                             h.reason(), h.by(), h.at(), labels.person(h.by()))).toList(),
                     p.version(), labels.orderNumber(p.salesOrderId()), customer == null ? null : customer.name(),

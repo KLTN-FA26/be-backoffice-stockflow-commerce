@@ -10,7 +10,11 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.common.security.ScopeGuards;
+import com.stockflow.common.api.FieldError;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.order.internal.domain.Producer;
+import com.stockflow.order.internal.domain.ProducerPrintTerms;
 import com.stockflow.order.internal.service.ProducerService;
 import com.stockflow.product.api.PrintMethodSummary;
 import io.swagger.v3.oas.annotations.Operation;
@@ -34,6 +38,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -75,18 +80,71 @@ class ProducerController {
             @Schema(description = "On update: the version the producer was read at") Long version,
             @Schema(description = "The print methods it can do, by id, each ACTIVE when first declared. Empty: none "
                     + "declared, it takes every method. On update, absent keeps those declared")
-            @Size(max = 50, message = "printMethodIds holds at most 50 methods") Set<UUID> printMethodIds
+            @Size(max = 50, message = "printMethodIds holds at most 50 methods") Set<UUID> printMethodIds,
+            @Schema(description = "The print methods it can do, each with the minimum order quantity and lead time it "
+                    + "states for it (null: the method's default). Replaces methods and figures whole; send it or "
+                    + "printMethodIds, not both. printMethodIds alone keeps the figures of the methods it keeps")
+            @Size(max = 50, message = "printMethods holds at most 50 methods")
+            List<@Valid @NotNull(message = "a print method is required") PrintMethodTermsRequest> printMethods
     ) {
         Producer.Details details() {
             return new Producer.Details(name, contactName, contactPhone, email, channel, standardLeadDays, note);
         }
+
+        /**
+         * The methods with their figures, or null when {@code printMethods} was not sent.
+         *
+         * @throws BusinessException {@code VALIDATION_FAILED} when both lists are sent, or one method twice
+         */
+        Map<UUID, ProducerPrintTerms> printMethodTerms() {
+            if (printMethods == null) {
+                return null;
+            }
+            if (printMethodIds != null) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                        "Send printMethods or printMethodIds, not both",
+                        List.of(new FieldError("printMethods", "Send printMethods or printMethodIds, not both",
+                                "Exclusive")));
+            }
+            Map<UUID, ProducerPrintTerms> terms = new LinkedHashMap<>();
+            for (int i = 0; i < printMethods.size(); i++) {
+                PrintMethodTermsRequest m = printMethods.get(i);
+                if (terms.put(m.id(), new ProducerPrintTerms(m.minOrderQuantity(), m.leadTimeDays())) != null) {
+                    throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A print method is listed twice",
+                            List.of(new FieldError("printMethods[" + i + "].id", "Listed twice", "Duplicate")));
+                }
+            }
+            return terms;
+        }
     }
 
-    /** A print method a producer declares, as the producer screen names it. */
+    /** A print method a producer declares, with what it states for it. */
+    @Schema(name = "ProducerPrintMethodTermsRequest")
+    record PrintMethodTermsRequest(
+            @NotNull(message = "id is required") UUID id,
+            @Schema(description = "Pieces; null = the method's default")
+            @Min(value = 1, message = "minOrderQuantity is at least 1") Integer minOrderQuantity,
+            @Schema(description = "Working days, 1-365; null = the method's default")
+            @Min(value = 1, message = "leadTimeDays is 1 to 365") @Max(value = 365, message = "leadTimeDays is 1 to 365")
+            Integer leadTimeDays) {
+    }
+
+    /**
+     * A print method a producer declares, as the producer screen names it, with the figures it states and those in
+     * force (its own, else the method's): shown, never enforced.
+     */
     @Schema(name = "ProducerPrintMethod")
     record PrintMethodRef(UUID id, String code, String name,
                           @Schema(description = "ACTIVE or INACTIVE (switched off since it was declared)")
-                          String status) {
+                          String status,
+                          @Schema(description = "Pieces the producer states; null = the method's default")
+                          Integer minOrderQuantity,
+                          @Schema(description = "Working days the producer states; null = the method's default")
+                          Integer leadTimeDays,
+                          @Schema(description = "The producer's minimum, else the method's; null when neither states one")
+                          Integer effectiveMinOrderQuantity,
+                          @Schema(description = "The producer's lead time, else the method's; null when neither states one")
+                          Integer effectiveLeadTimeDays) {
     }
 
     /** A producer of the catalogue. */
@@ -101,7 +159,12 @@ class ProducerController {
                     .filter(Objects::nonNull)
                     .sorted(Comparator.comparingInt(PrintMethodSummary::sortOrder)
                             .thenComparing(PrintMethodSummary::code))
-                    .map(m -> new PrintMethodRef(m.id(), m.code(), m.name(), m.status())).toList();
+                    .map(m -> {
+                        ProducerPrintTerms own = p.printTermsOf(m.id());
+                        ProducerPrintTerms effective = own.effective(m.minOrderQuantity(), m.leadTimeDays());
+                        return new PrintMethodRef(m.id(), m.code(), m.name(), m.status(), own.minOrderQuantity(),
+                                own.leadTimeDays(), effective.minOrderQuantity(), effective.leadTimeDays());
+                    }).toList();
             return new ProducerResponse(p.id(), p.code(), p.name(), p.contactName(), p.contactPhone(), p.email(),
                     p.channel(), p.standardLeadDays(), p.status(), p.note(), p.version(), declared);
         }
@@ -146,19 +209,20 @@ class ProducerController {
                                                   @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(view(producers.register(request.code(), request.details(),
-                request.printMethodIds())));
+                request.printMethodIds(), request.printMethodTerms())));
     }
 
     @PutMapping("/{id}")
     @Operation(summary = "Edit a producer, or take it out of use (INACTIVE) - read at `version`. The code never "
-            + "changes; `printMethodIds` absent keeps the declared methods. 404 PRINT_METHOD_NOT_FOUND; 409 PRINT_METHOD_INACTIVE "
+            + "changes; `printMethodIds` and `printMethods` absent keep the declared methods. 404 PRINT_METHOD_NOT_FOUND; 409 PRINT_METHOD_INACTIVE "
             + "for a method newly declared")
     @RequiresPermission(resource = OrderResources.PRODUCERS, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<ProducerResponse> update(@PathVariable UUID id, @Valid @RequestBody ProducerRequest request,
                                                 @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(view(producers.update(id, request.version() == null ? -1
-                : request.version(), request.details(), request.status(), request.printMethodIds())));
+                : request.version(), request.details(), request.status(), request.printMethodIds(),
+                request.printMethodTerms())));
     }
 
     private ProducerResponse view(Producer producer) {

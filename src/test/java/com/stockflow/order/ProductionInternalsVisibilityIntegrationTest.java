@@ -3,6 +3,8 @@ package com.stockflow.order;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.security.Role;
+import com.stockflow.order.internal.domain.Producer;
+import com.stockflow.order.internal.domain.ProducerPrintTerms;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
@@ -24,6 +26,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -113,7 +116,33 @@ class ProductionInternalsVisibilityIntegrationTest extends ProductionOrderDispat
             assertThat(print.path("colourCount").asInt()).isEqualTo(2);
             assertThat(print.path("plateCount").asInt()).isEqualTo(2);
             assertThat(print.path("methodName").asText()).isNotBlank();
+            // The producer declares no method, so states nothing: screen printing's seeded 1000 pieces and 5 days
+            // are in force, and the line's 12 cartons of 50 are below the minimum - shown, the order still sent.
+            assertThat(print.path("minOrderQuantity").asInt()).isEqualTo(1000);
+            assertThat(print.path("leadTimeDays").asInt()).isEqualTo(5);
+            assertThat(print.path("belowMinimum").asBoolean()).isTrue();
         }
+    }
+
+    @Test
+    @DisplayName("A production order line shows the producer's own minimum for the method, else the method's lead "
+            + "time, against the line's pieces; nothing refused")
+    void theLineShowsTheProducersOwnFigures() throws Exception {
+        UUID screen = jdbc.queryForObject("SELECT id FROM product.print_methods WHERE code = 'SCREEN'", UUID.class);
+        Producer own = producers.register(producerCode(), new Producer.Details("Xưởng in riêng", null, null, null,
+                Producer.Channel.PDF, 14, null), null, Map.of(screen, new ProducerPrintTerms(500, null)));
+        ProductionOrder draft = drafted(own);
+        JsonNode print = read(Role.PRODUCTION_COORDINATOR, coordinator,
+                get("/api/v1/production-orders/" + draft.id())).path("lines").get(0).path("print");
+        assertThat(print.path("minOrderQuantity").asInt()).as("its own").isEqualTo(500);
+        assertThat(print.path("leadTimeDays").asInt()).as("the method's, it states none").isEqualTo(5);
+        assertThat(print.path("belowMinimum").asBoolean()).as("12 cartons of 50 = 600 >= 500").isFalse();
+
+        // G-2: Sales do not see the producer, so not its own terms either - the method's 1000 pieces.
+        JsonNode salesPrint = read(Role.SALES_STAFF, sale, get("/api/v1/production-orders/" + draft.id()))
+                .path("lines").get(0).path("print");
+        assertThat(salesPrint.path("minOrderQuantity").asInt()).isEqualTo(1000);
+        assertThat(salesPrint.path("belowMinimum").asBoolean()).isTrue();
     }
 
     @Test

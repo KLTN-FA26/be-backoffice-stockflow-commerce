@@ -8,10 +8,13 @@ import com.stockflow.identity.api.IdentityService;
 import com.stockflow.order.internal.domain.DelayAlert;
 import com.stockflow.order.internal.domain.DeliveryBatchRecords.BatchWindow;
 import com.stockflow.order.internal.domain.Producer;
+import com.stockflow.order.internal.domain.ProducerPrintTerms;
 import com.stockflow.order.internal.domain.ProductionOrder;
 import com.stockflow.order.internal.domain.ProductionOrderRepository;
 import com.stockflow.order.internal.repository.ProductionOrderReferences;
 import com.stockflow.product.api.CustomerSkus;
+import com.stockflow.product.api.PrintMethodSummary;
+import com.stockflow.product.api.PrintMethods;
 import com.stockflow.warehouse.api.WarehouseService;
 import com.stockflow.warehouse.api.WarehouseView;
 import org.springframework.stereotype.Service;
@@ -35,7 +38,8 @@ import java.util.function.Function;
  * number and window in force, and the open delay flags the production schedule shows. A fixed number of reads for a
  * whole page, whatever its size - never one per production order. And what its detail page needs (#526): how to reach
  * the producer, the code of the order a replacement makes up and the live replacements of an original, and when the
- * producer accepted it.
+ * producer accepted it. And what the producer states for each line's print method (its minimum order quantity and
+ * lead time), which the line shows against its pieces - descriptive, never a refusal.
  */
 @Service
 @Transactional(readOnly = true)
@@ -48,10 +52,11 @@ public class ProductionOrderLabels {
     private final SkuDesigns designs;
     private final CustomerSkus customerSkus;
     private final DelayAlertService alerts;
+    private final PrintMethods printMethods;
 
     ProductionOrderLabels(ProductionOrderReferences references, CustomerService customers, WarehouseService warehouses,
                           IdentityService identities, SkuDesigns designs, CustomerSkus customerSkus,
-                          DelayAlertService alerts) {
+                          DelayAlertService alerts, PrintMethods printMethods) {
         this.references = references;
         this.customers = customers;
         this.warehouses = warehouses;
@@ -59,6 +64,7 @@ public class ProductionOrderLabels {
         this.designs = designs;
         this.customerSkus = customerSkus;
         this.alerts = alerts;
+        this.printMethods = printMethods;
     }
 
     /** What was found for a page of production orders; every lookup answers null for an id it does not know. */
@@ -67,10 +73,21 @@ public class ProductionOrderLabels {
                          Map<UUID, String> people, Map<String, SkuDesign> designs,
                          Map<String, String> productNames, Map<UUID, BatchWindow> batches,
                          Map<UUID, List<DelayAlert>> flags, Map<UUID, String> productionOrderCodes,
-                         Map<UUID, List<ProductionOrder.ReplacementRef>> replacements, Map<UUID, java.time.Instant> accepted) {
+                         Map<UUID, List<ProductionOrder.ReplacementRef>> replacements, Map<UUID, java.time.Instant> accepted,
+                         Map<UUID, Map<String, ProducerPrintTerms>> producerPrintTerms) {
 
         public static final Labels NONE = new Labels(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+
+        /**
+         * What producer {@code producerId} states for the print method of code {@code methodCode};
+         * {@link ProducerPrintTerms#NONE} when it states nothing (the method's figures are then in force).
+         */
+        public ProducerPrintTerms printTerms(UUID producerId, String methodCode) {
+            Map<String, ProducerPrintTerms> byMethod = get(producerPrintTerms, producerId);
+            ProducerPrintTerms found = byMethod == null || methodCode == null ? null : byMethod.get(methodCode);
+            return found == null ? ProducerPrintTerms.NONE : found;
+        }
 
         public String orderNumber(UUID id) {
             return get(orderNumbers, id);
@@ -174,7 +191,30 @@ public class ProductionOrderLabels {
                 alerts.flagsOfProductionOrders(batchOf),
                 references.productionOrderCodes(ids(orders, p -> p.replacement()
                         .map(ProductionOrder.Replacement::replacesId).orElse(null))),
-                references.replacementsOf(productionOrderIds), references.acceptedAt(productionOrderIds));
+                references.replacementsOf(productionOrderIds), references.acceptedAt(productionOrderIds),
+                printTermsByCode(ids(orders, ProductionOrder::producerId)));
+    }
+
+    /**
+     * What the producers state, by producer and method code: two reads whatever the page - the producers' figures,
+     * then the codes of the methods they name (a line names its method by code, a producer by id).
+     */
+    private Map<UUID, Map<String, ProducerPrintTerms>> printTermsByCode(List<UUID> producerIds) {
+        Map<UUID, Map<UUID, ProducerPrintTerms>> byId = references.producerPrintTerms(producerIds);
+        if (byId.isEmpty()) {
+            return Map.of();
+        }
+        Set<UUID> methodIds = new HashSet<>();
+        byId.values().forEach(m -> methodIds.addAll(m.keySet()));
+        Map<UUID, PrintMethodSummary> methods = printMethods.methodsById(methodIds);
+        Map<UUID, Map<String, ProducerPrintTerms>> byCode = new LinkedHashMap<>();
+        byId.forEach((producerId, terms) -> terms.forEach((methodId, stated) -> {
+            PrintMethodSummary method = methods.get(methodId);
+            if (method != null) {
+                byCode.computeIfAbsent(producerId, id -> new LinkedHashMap<>()).put(method.code(), stated);
+            }
+        }));
+        return byCode;
     }
 
     private static List<UUID> ids(Collection<ProductionOrder> orders, Function<ProductionOrder, UUID> id) {

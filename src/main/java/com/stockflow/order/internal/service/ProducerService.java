@@ -8,6 +8,7 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Pages;
 import com.stockflow.common.persistence.SortWhitelist;
 import com.stockflow.order.internal.domain.Producer;
+import com.stockflow.order.internal.domain.ProducerPrintTerms;
 import com.stockflow.order.internal.domain.ProducerRepository;
 import com.stockflow.order.internal.repository.ProducerSearch;
 import com.stockflow.product.api.PrintMethodSummary;
@@ -61,10 +62,22 @@ public class ProducerService {
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "producer", resourceId = "#result?.id()")
     public Producer register(String code, Producer.Details details, Set<UUID> printMethodIds) {
+        return register(code, details, printMethodIds, null);
+    }
+
+    /**
+     * @param printMethodIds the print methods it can do, each ACTIVE, stating nothing for them; null or empty for none
+     *                       declared (every method). Ignored when {@code printMethods} is given
+     * @param printMethods   the print methods it can do with the minimum and lead time it states for each (null terms:
+     *                       nothing stated), each ACTIVE; null to use {@code printMethodIds}
+     * @throws BusinessException {@code PRODUCER_CODE_TAKEN}; {@code VALIDATION_FAILED}; {@code PRINT_METHOD_NOT_FOUND};
+     *         {@code PRINT_METHOD_INACTIVE}
+     */
+    @Auditable(action = AuditAction.CREATE, resourceType = "producer", resourceId = "#result?.id()")
+    public Producer register(String code, Producer.Details details, Set<UUID> printMethodIds,
+                             Map<UUID, ProducerPrintTerms> printMethods) {
         Producer producer = Producer.register(code, details);
-        if (printMethodIds != null) {
-            declare(producer, printMethodIds);
-        }
+        declare(producer, printMethodIds, printMethods);
         if (producers.codeTaken(producer.code())) {
             throw codeTaken(producer.code());
         }
@@ -88,6 +101,22 @@ public class ProducerService {
     @Auditable(action = AuditAction.UPDATE, resourceType = "producer", resourceId = "#id")
     public Producer update(UUID id, long version, Producer.Details details, Producer.Status status,
                            Set<UUID> printMethodIds) {
+        return update(id, version, details, status, printMethodIds, null);
+    }
+
+    /**
+     * New details and status of a producer read at {@code version}.
+     *
+     * @param printMethodIds the print methods it can do from now on, keeping what it states for those it keeps; null
+     *                       keeps those declared, empty declares none. Ignored when {@code printMethods} is given
+     * @param printMethods   the print methods it can do from now on with what it states for each, replacing methods
+     *                       and figures whole; null to use {@code printMethodIds}
+     * @throws BusinessException {@code PRODUCER_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code VALIDATION_FAILED};
+     *         {@code PRINT_METHOD_NOT_FOUND}; {@code PRINT_METHOD_INACTIVE}
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "producer", resourceId = "#id")
+    public Producer update(UUID id, long version, Producer.Details details, Producer.Status status,
+                           Set<UUID> printMethodIds, Map<UUID, ProducerPrintTerms> printMethods) {
         Producer producer = find(id);
         if (producer.version() != version) {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK,
@@ -97,9 +126,7 @@ public class ProducerService {
         if (status != null) {
             producer.changeStatus(status);
         }
-        if (printMethodIds != null) {
-            declare(producer, printMethodIds);
-        }
+        declare(producer, printMethodIds, printMethods);
         return producers.save(producer);
     }
 
@@ -118,7 +145,17 @@ public class ProducerService {
      * choose. One it declared before may stay after it was switched off - sending the set back unchanged with an edit
      * of the name must not fail on a decision the coordinator did not make now.
      */
-    private void declare(Producer producer, Set<UUID> printMethodIds) {
+    private void declare(Producer producer, Set<UUID> printMethodIds, Map<UUID, ProducerPrintTerms> printMethods) {
+        if (printMethods != null) {
+            requireDeclarable(producer, printMethods.keySet());
+            producer.declarePrintMethods(printMethods);
+        } else if (printMethodIds != null) {
+            requireDeclarable(producer, printMethodIds);
+            producer.declarePrintMethods(printMethodIds);
+        }
+    }
+
+    private void requireDeclarable(Producer producer, Set<UUID> printMethodIds) {
         Set<UUID> added = printMethodIds.stream().filter(id -> id != null && !producer.printMethodIds().contains(id))
                 .collect(Collectors.toSet());
         Map<UUID, PrintMethodSummary> found = added.isEmpty() ? Map.of() : printMethods.methodsById(added);
@@ -132,7 +169,6 @@ public class ProducerService {
             throw new BusinessException(ErrorCode.PRINT_METHOD_INACTIVE, "A producer declares only active print "
                     + "methods: " + inactive);
         }
-        producer.declarePrintMethods(printMethodIds);
     }
 
     @Transactional(readOnly = true)

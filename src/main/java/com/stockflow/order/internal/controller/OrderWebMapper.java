@@ -103,7 +103,9 @@ final class OrderWebMapper {
                                                         : extras.design(line.sku()).name(),
                                                 extras.design(line.sku()) == null ? null
                                                         : extras.design(line.sku()).previewUrl(),
-                                                LinePrintResponse.of(extras.design(line.sku()))))
+                                                LinePrintResponse.of(extras.design(line.sku()),
+                                                        LinePrintResponse.unitsOf(line.cartons(),
+                                                                line.unitsPerCarton(), line.quantity()))))
                         .toList(),
                 summary.placedAt(), summary.createdBy(), summary.lastModifiedAt(), summary.lastModifiedBy(),
                 summary.contactName(), summary.contactEmail(), summary.contactPhone(),

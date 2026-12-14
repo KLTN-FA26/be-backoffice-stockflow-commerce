@@ -4,8 +4,10 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 
-import java.util.LinkedHashSet;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -22,7 +24,9 @@ import java.util.regex.Pattern;
  * <p>It declares the print methods its machines print, by id (design-3d-print plan §3.6, task 3.5;
  * {@code ordering.producer_print_method}). Declaring none means it takes every method: a producer registered before
  * methods existed, or one the coordinator has not asked yet, keeps receiving what it received. Which methods may be
- * declared (only ACTIVE ones) is the service's to check: the methods belong to {@code product}.</p>
+ * declared (only ACTIVE ones) is the service's to check: the methods belong to {@code product}. For each method it
+ * declares it may state its own minimum order quantity and lead time ({@link ProducerPrintTerms}); what it leaves
+ * unstated is the method's default.</p>
  */
 public final class Producer {
 
@@ -51,13 +55,14 @@ public final class Producer {
     private int standardLeadDays;
     private Status status;
     private String note;
-    private Set<UUID> printMethodIds;
+    /** The methods it declares, each with what it states for it; insertion order kept for a stable answer. */
+    private Map<UUID, ProducerPrintTerms> printMethods;
     private final long version;
 
     /** Restores one as stored. */
     public Producer(UUID id, String code, String name, String contactName, String contactPhone, String email,
-                    Channel channel, int standardLeadDays, Status status, String note, Set<UUID> printMethodIds,
-                    long version) {
+                    Channel channel, int standardLeadDays, Status status, String note,
+                    Map<UUID, ProducerPrintTerms> printMethods, long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.code = Objects.requireNonNull(code, "code");
         this.name = name;
@@ -68,7 +73,7 @@ public final class Producer {
         this.standardLeadDays = standardLeadDays;
         this.status = Objects.requireNonNull(status, "status");
         this.note = note;
-        this.printMethodIds = Set.copyOf(Objects.requireNonNull(printMethodIds, "printMethodIds"));
+        this.printMethods = copy(Objects.requireNonNull(printMethods, "printMethods"));
         this.version = version;
     }
 
@@ -89,7 +94,7 @@ public final class Producer {
             throw invalid("A producer's code is 2 to 32 letters, digits, '-' or '_', starting with a letter or digit");
         }
         Producer producer = new Producer(Identifiers.newId(), normalized, null, null, null, null, Channel.EMAIL,
-                DEFAULT_LEAD_DAYS, Status.ACTIVE, null, Set.of(), 0L);
+                DEFAULT_LEAD_DAYS, Status.ACTIVE, null, Map.of(), 0L);
         producer.edit(details);
         return producer;
     }
@@ -128,20 +133,48 @@ public final class Producer {
 
     /**
      * The print methods it can do from now on, replacing those declared; an empty set declares none, so it takes every
-     * method again.
+     * method again. What it stated for a method it keeps declaring is kept: a screen that sends only the ids must not
+     * wipe the figures another screen entered. A method newly declared states nothing.
      *
      * @throws BusinessException {@code VALIDATION_FAILED} for a null id among them
      */
     public void declarePrintMethods(Set<UUID> methodIds) {
         Objects.requireNonNull(methodIds, "methodIds");
-        Set<UUID> declared = new LinkedHashSet<>();
+        Map<UUID, ProducerPrintTerms> declared = new LinkedHashMap<>();
         for (UUID methodId : methodIds) {
+            declared.put(methodId, printMethods.getOrDefault(methodId, ProducerPrintTerms.NONE));
+        }
+        declarePrintMethods(declared);
+    }
+
+    /**
+     * The print methods it can do from now on, each with what it states for it (null terms: nothing stated), replacing
+     * those declared and their figures whole; an empty map declares none.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED} for a null id among them
+     */
+    public void declarePrintMethods(Map<UUID, ProducerPrintTerms> methods) {
+        Objects.requireNonNull(methods, "methods");
+        this.printMethods = copy(methods);
+    }
+
+    /**
+     * What it states for the method of id {@code methodId}: {@link ProducerPrintTerms#NONE} when it states nothing,
+     * does not declare the method, or declares none at all.
+     */
+    public ProducerPrintTerms printTermsOf(UUID methodId) {
+        return printMethods.getOrDefault(methodId, ProducerPrintTerms.NONE);
+    }
+
+    private static Map<UUID, ProducerPrintTerms> copy(Map<UUID, ProducerPrintTerms> methods) {
+        Map<UUID, ProducerPrintTerms> copied = new LinkedHashMap<>();
+        methods.forEach((methodId, terms) -> {
             if (methodId == null) {
                 throw invalid("A print method is named by its id");
             }
-            declared.add(methodId);
-        }
-        this.printMethodIds = Set.copyOf(declared);
+            copied.put(methodId, terms == null ? ProducerPrintTerms.NONE : terms);
+        });
+        return Collections.unmodifiableMap(copied);
     }
 
     /**
@@ -149,7 +182,7 @@ public final class Producer {
      * the method is among those it declares.
      */
     public boolean prints(UUID methodId) {
-        return printMethodIds.isEmpty() || printMethodIds.contains(methodId);
+        return printMethods.isEmpty() || printMethods.containsKey(methodId);
     }
 
     /** Takes no new production order while INACTIVE; those it has are kept. */
@@ -222,6 +255,8 @@ public final class Producer {
     public Status status() { return status; }
     public String note() { return note; }
     /** The print methods it declares; empty when it takes every method. */
-    public Set<UUID> printMethodIds() { return printMethodIds; }
+    public Set<UUID> printMethodIds() { return printMethods.keySet(); }
+    /** The print methods it declares with what it states for each; empty when it takes every method. */
+    public Map<UUID, ProducerPrintTerms> printMethods() { return printMethods; }
     public long version() { return version; }
 }

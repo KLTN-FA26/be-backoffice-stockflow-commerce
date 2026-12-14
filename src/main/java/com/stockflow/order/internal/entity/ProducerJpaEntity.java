@@ -14,14 +14,14 @@ import jakarta.persistence.Table;
 import org.hibernate.annotations.BatchSize;
 
 import java.time.Instant;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 /**
  * {@code ordering.producer} (4A-1): the code is written once; the rest is the coordinator's to edit. The print methods
- * it declares are {@code ordering.producer_print_method} rows (task 3.5), part of the producer and written under its
- * version.
+ * it declares are {@code ordering.producer_print_method} rows (task 3.5), each with the minimum order quantity and lead
+ * time it states for the method, part of the producer and written under its version.
  */
 @Entity
 @Table(name = "producer", schema = "ordering")
@@ -63,9 +63,8 @@ public class ProducerJpaEntity extends BaseEntity {
     @ElementCollection(fetch = FetchType.LAZY)
     @CollectionTable(name = "producer_print_method", schema = "ordering",
             joinColumns = @JoinColumn(name = "producer_id"))
-    @Column(name = "print_method_id", nullable = false)
     @BatchSize(size = 50)
-    private Set<UUID> printMethodIds = new HashSet<>();
+    private List<ProducerPrintMethodJpaEmbeddable> printMethods = new ArrayList<>();
 
     protected ProducerJpaEntity() {
     }
@@ -88,16 +87,16 @@ public class ProducerJpaEntity extends BaseEntity {
     }
 
     /**
-     * Replaces the declared print methods when they differ. A change of them alone also touches the row at
+     * Replaces the declared print methods and their figures when they differ. A change of them alone also touches the row at
      * {@code at}: the version then moves (a second editor holding the old one must not overwrite the set silently) and
      * the producer lists as changed, which a change of the child rows alone would do neither of.
      */
-    public void declarePrintMethods(Set<UUID> methodIds, Instant at) {
-        if (printMethodIds.equals(methodIds)) {
+    public void declarePrintMethods(List<ProducerPrintMethodJpaEmbeddable> methods, Instant at) {
+        if (new java.util.HashSet<>(printMethods).equals(new java.util.HashSet<>(methods))) {
             return;
         }
-        printMethodIds.clear();
-        printMethodIds.addAll(methodIds);
+        printMethods.clear();
+        printMethods.addAll(methods);
         if (!isNew()) {
             touch(at);
         }
@@ -112,5 +111,5 @@ public class ProducerJpaEntity extends BaseEntity {
     public int getStandardLeadDays() { return standardLeadDays; }
     public Producer.Status getStatus() { return status; }
     public String getNote() { return note; }
-    public Set<UUID> getPrintMethodIds() { return printMethodIds; }
+    public List<ProducerPrintMethodJpaEmbeddable> getPrintMethods() { return printMethods; }
 }

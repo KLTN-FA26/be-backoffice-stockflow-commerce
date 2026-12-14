@@ -86,7 +86,8 @@ final class CustomerOrderWebMapper {
                 line.cartons(), line.unitsPerCarton(),
                 line.taxRate(), line.taxAmount(), design == null ? null : design.name(),
                 design == null ? null : design.previewUrl(), line.productName(), line.variantName(),
-                LinePrintResponse.of(design));
+                LinePrintResponse.of(design, LinePrintResponse.unitsOf(line.cartons(), line.unitsPerCarton(),
+                        line.quantity())));
     }
 
     private static CustomerOrderDetailResponse.TimelineEntry toResponse(CustomerOrders.TimelineEntry entry) {

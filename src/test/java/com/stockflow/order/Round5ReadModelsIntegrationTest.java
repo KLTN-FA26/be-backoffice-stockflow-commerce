@@ -201,13 +201,28 @@ class Round5ReadModelsIntegrationTest {
      * two colours on two screens - and only that: no price or fee is derived from it.
      */
     private static void assertPrinted(JsonNode line) {
+        JsonNode print = assertPrintFacts(line);
+        // Screen printing's seeded minimum is 1000 pieces; the line's few cartons of 10 are fewer: flagged, not
+        // refused, and priced as any other line. No lead time on a quote or an order line (a producer's term).
+        assertThat(print.path("minOrderQuantity").asInt()).isEqualTo(1000);
+        assertThat(print.path("belowMinimum").asBoolean()).isTrue();
+        assertThat(print.has("leadTimeDays")).isFalse();
+        assertThat(print.size()).as("descriptive facts only").isEqualTo(7);
+    }
+
+    /** The customer SKU list carries the design's facts only: no line, so no minimum to compare. */
+    private static void assertPrintedSku(JsonNode sku) {
+        assertThat(assertPrintFacts(sku).size()).as("descriptive facts only").isEqualTo(5);
+    }
+
+    private static JsonNode assertPrintFacts(JsonNode line) {
         JsonNode print = line.path("print");
         assertThat(print.path("methodCode").asText()).isEqualTo("SCREEN");
         assertThat(print.path("methodName").asText()).isNotBlank();
         assertThat(print.path("layout").asText()).isEqualTo("ONE_SIDE");
         assertThat(print.path("colourCount").asInt()).isEqualTo(2);
         assertThat(print.path("plateCount").asInt()).isEqualTo(2);
-        assertThat(print.size()).as("descriptive facts only").isEqualTo(5);
+        return print;
     }
 
     /** The name of the product the issued SKU belongs to, as the catalogue stores it. */
@@ -347,7 +362,7 @@ class Round5ReadModelsIntegrationTest {
         assertThat(skus.get(0).path("unitsPerCarton").asInt()).isEqualTo(10);
         assertThat(skus.get(0).path("taxClass").asText()).isEqualTo("STANDARD");
         assertThat(skus.get(0).path("taxRate").decimalValue()).isEqualByComparingTo(standard);
-        assertPrinted(skus.get(0));
+        assertPrintedSku(skus.get(0));
     }
 
     @Test

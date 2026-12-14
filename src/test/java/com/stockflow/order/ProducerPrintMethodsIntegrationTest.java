@@ -186,6 +186,80 @@ class ProducerPrintMethodsIntegrationTest {
     }
 
     @Test
+    @DisplayName("its own minimum and lead time per method: shown with those in force (own, else the method's), kept "
+            + "by printMethodIds, replaced whole by printMethods; refusals")
+    void ownFiguresPerMethod() throws Exception {
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.print_methods SET min_order_quantity = 2000, "
+                + "lead_time_days = 9 WHERE id = ?", first));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.print_methods SET lead_time_days = 4 WHERE id = ?",
+                second));
+        Map<String, Object> body = producer("PF-" + suffix, null);
+        body.put("printMethods", List.of(Map.of("id", first, "minOrderQuantity", 500), Map.of("id", second)));
+        JsonNode created = call(post("/api/v1/producers"), body, 201).path("data");
+        UUID id = UUID.fromString(created.path("id").asText());
+        JsonNode a = created.path("printMethods").get(0);
+        assertThat(a.path("code").asText()).isEqualTo("PPA" + suffix);
+        assertThat(a.path("minOrderQuantity").asInt()).isEqualTo(500);
+        assertThat(a.has("leadTimeDays")).as("not stated (nulls are left out)").isFalse();
+        assertThat(a.path("effectiveMinOrderQuantity").asInt()).isEqualTo(500);
+        assertThat(a.path("effectiveLeadTimeDays").asInt()).as("the method's").isEqualTo(9);
+        JsonNode b = created.path("printMethods").get(1);
+        assertThat(b.has("minOrderQuantity")).isFalse();
+        assertThat(b.has("effectiveMinOrderQuantity")).as("neither states one").isFalse();
+        assertThat(b.path("effectiveLeadTimeDays").asInt()).isEqualTo(4);
+
+        Map<String, Object> narrow = producer(null, List.of(first));
+        narrow.put("name", "Xuong " + suffix);
+        narrow.put("version", created.path("version").asLong());
+        JsonNode narrowed = call(put("/api/v1/producers/" + id), narrow, 200).path("data");
+        assertThat(codes(narrowed)).containsExactly("PPA" + suffix);
+        assertThat(narrowed.path("printMethods").get(0).path("minOrderQuantity").asInt())
+                .as("printMethodIds keeps the figures of a method it keeps").isEqualTo(500);
+
+        Map<String, Object> restate = producer(null, null);
+        restate.put("name", "Xuong " + suffix);
+        restate.put("version", narrowed.path("version").asLong());
+        restate.put("printMethods", List.of(Map.of("id", first, "leadTimeDays", 3)));
+        JsonNode restated = call(put("/api/v1/producers/" + id), restate, 200).path("data");
+        JsonNode only = restated.path("printMethods").get(0);
+        assertThat(only.has("minOrderQuantity")).as("replaced whole: its 500 is gone").isFalse();
+        assertThat(only.path("effectiveMinOrderQuantity").asInt()).isEqualTo(2000);
+        assertThat(only.path("leadTimeDays").asInt()).isEqualTo(3);
+        assertThat(restated.path("version").asLong()).as("a change of the figures alone moves the version")
+                .isGreaterThan(narrowed.path("version").asLong());
+        assertThat(jdbc.queryForList("SELECT min_order_quantity, lead_time_days FROM ordering.producer_print_method "
+                + "WHERE producer_id = ?", id)).singleElement().satisfies(row -> {
+                    assertThat(row.get("min_order_quantity")).isNull();
+                    assertThat(row.get("lead_time_days")).isEqualTo(3);
+                });
+
+        Map<String, Object> both = producer(null, List.of(first));
+        both.put("name", "Xuong " + suffix);
+        both.put("version", restated.path("version").asLong());
+        both.put("printMethods", List.of(Map.of("id", first)));
+        assertThat(call(put("/api/v1/producers/" + id), both, 400).path("errorCode").asText())
+                .isEqualTo("VALIDATION_FAILED");
+        Map<String, Object> twice = producer(null, null);
+        twice.put("name", "Xuong " + suffix);
+        twice.put("version", restated.path("version").asLong());
+        twice.put("printMethods", List.of(Map.of("id", first), Map.of("id", first)));
+        assertThat(call(put("/api/v1/producers/" + id), twice, 400).path("errorCode").asText())
+                .isEqualTo("VALIDATION_FAILED");
+        Map<String, Object> zero = producer(null, null);
+        zero.put("name", "Xuong " + suffix);
+        zero.put("version", restated.path("version").asLong());
+        zero.put("printMethods", List.of(Map.of("id", first, "minOrderQuantity", 0, "leadTimeDays", 366)));
+        assertThat(call(put("/api/v1/producers/" + id), zero, 400).path("errorCode").asText())
+                .isEqualTo("VALIDATION_FAILED");
+        Map<String, Object> inactiveOne = producer(null, null);
+        inactiveOne.put("name", "Xuong " + suffix);
+        inactiveOne.put("version", restated.path("version").asLong());
+        inactiveOne.put("printMethods", List.of(Map.of("id", inactive, "minOrderQuantity", 10)));
+        assertThat(call(put("/api/v1/producers/" + id), inactiveOne, 409).path("errorCode").asText())
+                .isEqualTo("PRINT_METHOD_INACTIVE");
+    }
+
+    @Test
     @DisplayName("product :: spi PrintMethodProducers: the producers declaring each method, in one query")
     void producersCountedByMethod() throws Exception {
         call(post("/api/v1/producers"), producer("PC1-" + suffix, List.of(first, second)), 201);
