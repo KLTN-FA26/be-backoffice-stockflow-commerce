@@ -731,12 +731,18 @@ class FtlDispatchIntegrationTest {
             JsonNode plan = plan(List.of(packed(ftlOrder(1), false)[0]), truck5t);
             calculated.add(step(plan, "/calculation", version(plan)));
         }
+        // Every token is stubbed before the first request leaves: stubbing the mocked decoder while a worker calls it
+        // races inside Mockito, and the worker's decode then answers null (a NullPointerException in the converter).
+        List<String> bearers = new ArrayList<>();
+        for (int i = 0; i < plans; i++) {
+            bearers.add(token(dispatcher, "WAREHOUSE_STAFF"));
+        }
         var pool = java.util.concurrent.Executors.newFixedThreadPool(plans);
         try {
             List<java.util.concurrent.Future<JsonNode>> answers = new ArrayList<>();
-            for (JsonNode plan : calculated) {
-                // The token is stubbed here: stubbing the mocked decoder is not for several threads at once.
-                String bearer = token(dispatcher, "WAREHOUSE_STAFF");
+            for (int i = 0; i < plans; i++) {
+                JsonNode plan = calculated.get(i);
+                String bearer = bearers.get(i);
                 answers.add(pool.submit(() -> data(mvc.perform(body(post(PLANS + "/" + plan.path("loadPlanId").asText()
                         + "/confirmation"), version(plan)).header("Authorization", bearer))
                         .andExpect(status().isOk()))));
