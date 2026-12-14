@@ -382,7 +382,7 @@ class QuoteMergeIntegrationTest {
 
     @Test
     @DisplayName("Audit round 2 Q4: a request whose merge ask waits is not closed by Sales - QUOTE_REQUEST_MERGE_PENDING; "
-            + "a salesperson who may not act for the customer is refused first")
+            + "a salesperson who may not act for the customer is answered 404 first (owner decision 2026-12-14)")
     void aWaitingMergeAskIsNotClosedByStaff() throws Exception {
         Quotes.QuoteView quote = draft();
         UUID request = UUID.fromString(data(askMerge(quote, quote.version(), mug, 4, null)
@@ -391,8 +391,7 @@ class QuoteMergeIntegrationTest {
         UUID stranger = new StaffFixtures(jdbc, tx, entityManager).staff("SALES_STAFF");
         http.asRole(Role.SALES_STAFF, stranger, post("/api/v1/design-project-quote-requests/" + request + "/closure")
                         .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"Khach da huy\"}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
+                .andExpect(status().isNotFound());
         http.asRole(Role.SALES_STAFF, salesId, post("/api/v1/design-project-quote-requests/" + request + "/closure")
                         .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"Khach da huy\"}"))
                 .andExpect(status().isConflict())

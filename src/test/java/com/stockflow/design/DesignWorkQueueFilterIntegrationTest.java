@@ -21,6 +21,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -37,6 +38,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -48,6 +50,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * in force today, a former stand-in whose cover ended, another salesperson (owner of {@code theirs}), and a Sales
  * Manager, who answers for no customer in particular. A manager's 200 with an empty page shows the service answered
  * without the query: the query refuses an empty set of customers.</p>
+ *
+ * <p>Without {@code responsibleToMe} the inbox is still scoped (owner decision 2026-12-14): a salesperson lists the
+ * requests of the customers they may act for - owned, covered, or with no working owner - and is answered 404 on another
+ * salesperson's customer's request when closing it or drawing a quote from it; a Sales Manager lists every customer's.</p>
  *
  * <p>The designs, projects and requests are written as the design module leaves them, by SQL (as
  * {@code QuoteFromRequestIntegrationTest} does): a design APPROVED or still PENDING_REVIEW, in a project. The Q-3 list
@@ -79,6 +85,8 @@ class DesignWorkQueueFilterIntegrationTest {
     private UUID projectReady;
     private UUID projectWaiting;
     private UUID theirProjectWaiting;
+    private UUID unownedRequest;
+    private UUID theirs;
 
     @BeforeAll
     void world() {
@@ -90,7 +98,8 @@ class DesignWorkQueueFilterIntegrationTest {
         otherSale = people.salesperson();
         manager = people.account("SALES_MANAGER");
         UUID mine = customer();
-        UUID theirs = customer();
+        theirs = customer();
+        UUID unowned = customer();
         people.own(mine, owner);
         people.own(theirs, otherSale);
         people.cover(owner, standIn, today);
@@ -112,6 +121,9 @@ class DesignWorkQueueFilterIntegrationTest {
         UUID theirProject = project(theirs, account);
         theirProjectWaiting = projectRequest(theirProject, account,
                 design(theirs, account, "PENDING_REVIEW", theirProject));
+        UUID unownedProject = project(unowned, account);
+        unownedRequest = projectRequest(unownedProject, account,
+                design(unowned, account, "APPROVED", unownedProject));
     }
 
     @BeforeEach
@@ -162,6 +174,50 @@ class DesignWorkQueueFilterIntegrationTest {
         assertTile(owner, PROJECT, openReady, ids(projectReady));
         assertTile(owner, PROJECT, openWaiting, ids(projectWaiting));
         assertTile(otherSale, PROJECT, openWaiting, ids(theirProjectWaiting));
+    }
+
+    @Test
+    @DisplayName("Owner decision 2026-12-14: without responsibleToMe a salesperson lists their own and unowned "
+            + "customers' requests, never another salesperson's; a Sales Manager lists all; the total counts the scope")
+    void projectRequestsAreScopedByTheSalesReach() throws Exception {
+        Map<String, List<String>> all = Map.of();
+
+        Set<String> ownerSees = rows(Role.SALES_STAFF, owner, PROJECT, all);
+        assertThat(ownerSees).contains(projectReady.toString(), projectWaiting.toString(), unownedRequest.toString())
+                .doesNotContain(theirProjectWaiting.toString());
+        assertThat(rows(Role.SALES_STAFF, standIn, PROJECT, all)).contains(projectReady.toString())
+                .doesNotContain(theirProjectWaiting.toString());
+        Set<String> otherSees = rows(Role.SALES_STAFF, otherSale, PROJECT, all);
+        assertThat(otherSees).contains(theirProjectWaiting.toString(), unownedRequest.toString())
+                .doesNotContain(projectReady.toString(), projectWaiting.toString());
+        assertThat(rows(Role.SALES_MANAGER, manager, PROJECT, all)).contains(projectReady.toString(),
+                projectWaiting.toString(), theirProjectWaiting.toString(), unownedRequest.toString());
+
+        // The page total is counted after the scope, not before: the first page of one says how many were listed.
+        assertThat(page(Role.SALES_STAFF, owner, PROJECT, all, 0, 1).path("totalElements").asLong())
+                .isEqualTo(ownerSees.size());
+        assertThat(page(Role.SALES_STAFF, otherSale, PROJECT, all, 0, 1).path("totalElements").asLong())
+                .isEqualTo(otherSees.size());
+        // Asking for another salesperson's customer by name lists nothing either.
+        JsonNode named = page(Role.SALES_STAFF, owner, PROJECT, Map.of("customerId", List.of(theirs.toString())),
+                0, 20);
+        assertThat(named.path("totalElements").asLong()).isZero();
+        assertThat(named.path("items")).isEmpty();
+        assertThat(page(Role.SALES_MANAGER, manager, PROJECT, Map.of("customerId", List.of(theirs.toString())), 0, 20)
+                .path("totalElements").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Owner decision 2026-12-14: closing or drawing a quote from another salesperson's customer's request "
+            + "is 404, and the request stays open")
+    void actionsOnARequestOutsideTheReachAre404() throws Exception {
+        http.asRole(Role.SALES_STAFF, owner, post(PROJECT + "/" + theirProjectWaiting + "/closure")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"Khong phai khach cua toi\"}"))
+                .andExpect(status().isNotFound());
+        http.asRole(Role.SALES_STAFF, owner, post(PROJECT + "/" + theirProjectWaiting + "/quote"))
+                .andExpect(status().isNotFound());
+        assertThat(jdbc.queryForObject("SELECT status FROM design.design_project_quote_request WHERE id = ?",
+                String.class, theirProjectWaiting)).isEqualTo("OPEN");
     }
 
     // ---------------------------------------------------------------------------------------------- reading

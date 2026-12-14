@@ -35,7 +35,8 @@ public interface QuotesFromRequests {
     /**
      * Draws up the DRAFT quote of the request and closes the request.
      *
-     * @throws com.stockflow.common.error.BusinessException 404 {@code NOT_FOUND} for no such request; 409
+     * @throws com.stockflow.common.error.BusinessException 404 {@code NOT_FOUND} for no such request, and for
+     *         one of a customer {@code staff} may not act for (owner decision 2026-12-14); 409
      *         {@code DESIGN_NOT_APPROVED} while a design of it is not approved or has no customer SKU; 409
      *         {@code DESIGN_QUOTE_REQUEST_CLOSED} for a request closed without a quote drawn from it, or whose draft
      *         was cancelled before it was sent (Sales draw a quote by hand, or the customer asks again); the quote's own

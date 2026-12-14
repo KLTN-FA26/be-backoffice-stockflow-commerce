@@ -34,8 +34,9 @@ import org.springframework.stereotype.Component;
  * a redelivered event tells nobody twice. System text only: SKUs and numbers, never a design's or project's name,
  * which the customer typed.</p>
  *
- * <p>Who may <i>read</i> the request is unchanged: every holder of {@value #SALES} still sees the cards (14 BR-25);
- * drawing the quote up is for whoever may act for the customer.</p>
+ * <p>Everyone told may open the request: the owner, their cover and the managers (or admins) of an unowned customer
+ * are all within the reach the Sales box lists by - a holder of {@value #SALES} sees only the requests of customers they
+ * may act for (owner decision 2026-12-14).</p>
  */
 @Component
 class DesignQuoteRequestNotificationListener {

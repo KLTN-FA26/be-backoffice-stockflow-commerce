@@ -4,6 +4,7 @@ import com.stockflow.common.security.Action;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.customer.api.SalesReach;
 import com.stockflow.design.internal.domain.DesignReadRights;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
 
@@ -41,6 +42,27 @@ class DesignReaders {
         return new DesignReadRights(reviewer, quotes, salesReview, new LazyReach(reach, user.userId()));
     }
 
+    /**
+     * Whose quote requests the caller reads in the Sales box ({@code GET /design-project-quote-requests}; owner decision
+     * 2026-12-14): the same customers a design is read for through an open request ({@link DesignReadRights#quotesFor}),
+     * as a set for the list's {@code WHERE} clause, so the page and its total are counted after the scope. Null for
+     * every customer (a Sales Manager, an administrator); else those the caller may act for - owned, covered, or with
+     * no working owner (BR-S12). {@code responsibleToMe} narrows it to the customers they own or cover today
+     * (role screens Q-4), a subset of the first. One {@code SalesReach} read.
+     */
+    Set<UUID> quoteRequestCustomers(CurrentUser user, boolean responsibleToMe) {
+        SalesReach.Reach found = reach.reachOf(user == null ? null : user.userId(), null);
+        return responsibleToMe ? found.responsible() : quoteRequestCustomers(found);
+    }
+
+    /**
+     * The one rule both quote-request reads follow, the list's set and a design's id-by-id check: every customer for an
+     * "all customers" reach (null), else {@code SalesReach.Reach#actingFor} - exactly what {@code mayActFor} answers.
+     */
+    private static Set<UUID> quoteRequestCustomers(SalesReach.Reach found) {
+        return found.everyCustomer() ? null : found.actingFor();
+    }
+
     /** {@code SalesReach} of one user, asked on first use and kept for the rest of the request. */
     private static final class LazyReach implements DesignReadRights.Reach {
         private final SalesReach reach;
@@ -66,7 +88,8 @@ class DesignReaders {
 
         @Override
         public boolean mayActFor(UUID customerId) {
-            return found().mayActFor(customerId);
+            Set<UUID> customers = quoteRequestCustomers(found());
+            return customerId != null && (customers == null || customers.contains(customerId));
         }
     }
 }
