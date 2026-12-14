@@ -748,13 +748,19 @@ public class ProductionOrderService {
         if (shortfallCards == null || shippingWarehouses == null) {
             return java.util.Optional.empty();
         }
+        var unlocked = shortfallCards.find(cardId).orElse(null);
+        if (unlocked == null || !unlocked.makeUpAwaitingRelease() || unlocked.executedBy() == null) {
+            return java.util.Optional.empty();
+        }
+        Order order = orders.findByIdForUpdate(new com.stockflow.order.internal.domain.OrderId(unlocked.orderId()))
+                .orElseThrow();
+        // Read again under the order's lock: this runs after the execution's commit, beside whatever the warehouse does
+        // next - a release that took the lock first has released the make-up, and nothing is left to draw up for it.
         var card = shortfallCards.find(cardId).orElse(null);
         if (card == null || !card.makeUpAwaitingRelease() || card.executedBy() == null) {
             return java.util.Optional.empty();
         }
         UUID by = card.executedBy();
-        Order order = orders.findByIdForUpdate(new com.stockflow.order.internal.domain.OrderId(card.orderId()))
-                .orElseThrow();
         List<ProductionOrder> ofOrder = productionOrders.ofSalesOrder(order.id().value());
         java.util.Optional<ProductionOrder> live = ofOrder.stream()
                 .filter(p -> p.makeUpCardId().filter(cardId::equals).isPresent())
@@ -763,11 +769,15 @@ public class ProductionOrderService {
         if (live.isPresent()) {
             return live;
         }
-        // Held what the warehouse had already, at the execution; the rest is what is short.
-        shippingWarehouses.holdMakeUps(order);
+        // Held what the warehouse had already, at the execution; the rest is what is short. The order is saved only
+        // when something more was held: a save moves the order's version, and this listener runs beside the warehouse's
+        // next step on the order (the release, the task) - a needless write answered that step OPTIMISTIC_LOCK.
+        boolean heldMore = shippingWarehouses.holdMakeUps(order);
         Map<UUID, Integer> shortOf = shippingWarehouses.makeUpShortCartons(order, card);
         if (shortOf.isEmpty()) {
-            orders.save(order);
+            if (heldMore) {
+                orders.save(order);
+            }
             return java.util.Optional.empty();
         }
         java.util.Set<String> skus = new java.util.HashSet<>();
@@ -780,7 +790,9 @@ public class ProductionOrderService {
         if (producer.isEmpty()) {
             log.warn("Order {}: the make-up of shortfall card {} lacks {} carton(s) and no production order of the order "
                     + "names a producer; the coordinator draws one up", order.orderNumber(), card.code(), shortOf);
-            orders.save(order);
+            if (heldMore) {
+                orders.save(order);
+            }
             return java.util.Optional.empty();
         }
         Instant now = clock.instant();

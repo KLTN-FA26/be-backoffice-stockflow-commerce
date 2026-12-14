@@ -260,8 +260,9 @@ class ShortfallCardIntegrationTest {
         CustomerSkuRows.stock(jdbc, tx, cup.sku(), cup.unitsPerCarton());
         JsonNode executed = data(execute(orderId, cards(orderId).get(0)).andExpect(status().isOk()));
         assertThat(executed.path("status").asText()).isEqualTo("EXECUTED");
-        assertThat(executed.path("makeUpShipmentId").isNull()).as("named once handed over").isTrue();
-        assertThat(executed.path("makeUpReleasedAt").isNull()).isTrue();
+        // Null fields are left out of the JSON (spring.jackson.default-property-inclusion: non_null): absent, not null.
+        assertThat(executed.hasNonNull("makeUpShipmentId")).as("named once handed over").isFalse();
+        assertThat(executed.hasNonNull("makeUpReleasedAt")).as("released by the release").isFalse();
         assertThat(orderStatus(orderId)).as("the carton is owed again").isEqualTo("PARTIALLY_FULFILLED");
         assertThat(settled(out.shipment())).containsEntry("made_up", 1).containsEntry("reduced", 0);
         assertThat(heldForCard(cardId)).as("held from the warehouse's stock").isEqualTo(cup.unitsPerCarton());
