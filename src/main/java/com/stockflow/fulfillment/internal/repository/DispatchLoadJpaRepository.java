@@ -68,6 +68,14 @@ public interface DispatchLoadJpaRepository extends BaseJpaRepository<DispatchLoa
     List<DispatchLoadJpaEntity> findByVehicleIdInAndStatusIn(java.util.Collection<UUID> vehicleIds,
             java.util.Collection<com.stockflow.fulfillment.internal.domain.LoadStatus> statuses);
 
+    /** A driver's trips in these statuses (the app's "Chuyến của tôi", 09 §2: ASSIGNED and DISPATCHED now). */
+    List<DispatchLoadJpaEntity> findByDriverUserIdAndStatusIn(UUID driverUserId,
+            java.util.Collection<com.stockflow.fulfillment.internal.domain.LoadStatus> statuses);
+
+    /** A driver's trips back at the warehouse since {@code since}, the last back first (ix_dispatch_load_driver_completed). */
+    List<DispatchLoadJpaEntity> findByDriverUserIdAndStatusAndCompletedAtGreaterThanEqualOrderByCompletedAtDescIdDesc(
+            UUID driverUserId, com.stockflow.fulfillment.internal.domain.LoadStatus status, java.time.Instant since);
+
     /** The trips holding any of these drivers (09 BR-49: pass ASSIGNED and DISPATCHED). */
     List<DispatchLoadJpaEntity> findByDriverUserIdInAndStatusIn(java.util.Collection<UUID> driverUserIds,
             java.util.Collection<com.stockflow.fulfillment.internal.domain.LoadStatus> statuses);

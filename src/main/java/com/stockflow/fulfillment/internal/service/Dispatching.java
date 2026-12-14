@@ -92,7 +92,7 @@ public interface Dispatching {
                       String loadingStartedByName, String bookedByName, String warehouseCode,
                       BookedPriceView bookedPrice, List<TrackingMilestoneView> trackingMilestones,
                       DocumentPack documentPack, List<String> missingForPack, String bookingNote,
-                      VehicleView vehicle, AssignmentView assignment) {
+                      VehicleView vehicle, AssignmentView assignment, CompletionView completion) {
 
         public LoadDetail {
             handoverWarnings = handoverWarnings == null ? List.of() : List.copyOf(handoverWarnings);
@@ -117,7 +117,7 @@ public interface Dispatching {
                     expectedPackageCount, loadedPackageCount, version, shipments, loadPlanId, loadPlanCode, vehicleSeq,
                     vehicleTypeCode, bookedAt, bookedBy, bookingCancelledAt, bookingCancelReason, pendingUnloads,
                     carrierBookingToCancel, cancelReasonCode, replacementLoadId, replacementLoadCode, waybillNo,
-                    List.of(), null, null, null, null, List.of(), null, List.of(), null, null, null);
+                    List.of(), null, null, null, null, List.of(), null, List.of(), null, null, null, null);
         }
 
         /** The same load with the warnings found for the orders on the vehicle. */
@@ -129,9 +129,16 @@ public interface Dispatching {
                     loadPlanCode, vehicleSeq, vehicleTypeCode, bookedAt, bookedBy, bookingCancelledAt,
                     bookingCancelReason, pendingUnloads, carrierBookingToCancel, cancelReasonCode, replacementLoadId,
                     replacementLoadCode, waybillNo, warnings, loadingStartedByName, bookedByName, warehouseCode,
-                    bookedPrice, trackingMilestones, documentPack, missingForPack, bookingNote, vehicle, assignment);
+                    bookedPrice, trackingMilestones, documentPack, missingForPack, bookingNote, vehicle, assignment,
+                    completion);
         }
     }
+
+    /**
+     * "Về kho" (09 BR-55): when the trip came back, by whom, and whether the warehouse manager did it on the driver's
+     * behalf (GT-16). Null while the trip is not COMPLETED.
+     */
+    record CompletionView(Instant completedAt, UUID completedBy, String completedByName, boolean onBehalf) { }
 
     /**
      * The vehicle the load plan put this load on, as the booking shows it (decision NC-1b): its type and the cargo box
@@ -170,16 +177,23 @@ public interface Dispatching {
     record BookedPriceView(BigDecimal price, Instant at) { }
 
     /**
-     * A milestone of the vehicle's journey the warehouse manager recorded (09 §4.5, decision 2026-12-02), oldest first.
+     * A milestone of the trip's journey (09 §4.5, BR-51), in the order recorded: DEPARTED, ARRIVED (of
+     * {@code shipmentId} / {@code shipmentCode}), RETURNED - tapped by the driver or entered on the driver's behalf
+     * ({@code enteredOnBehalf}, with {@code note}, GT-16) - or PICKED_UP / IN_TRANSIT typed before (BR-36).
      *
-     * @param reportedAt     when the carrier said it happened
-     * @param recordedBy     who typed it; null on the rows the carrier's webhook wrote before 2026-12-02
+     * @param carrierReportedAt on a milestone of before only: when the carrier said it happened
+     * @param recordedAt        when it was tapped (the milestone's time), or typed (before)
+     * @param recordedBy        who; null on the rows the carrier's webhook wrote before 2026-12-02
      */
-    record TrackingMilestoneView(String milestone, Instant reportedAt, Instant recordedAt, UUID recordedBy,
-                                 String recordedByName) { }
+    record TrackingMilestoneView(String milestone, Instant carrierReportedAt, Instant recordedAt, UUID recordedBy,
+                                 String recordedByName, UUID shipmentId, String shipmentCode, boolean enteredOnBehalf,
+                                 String note) { }
 
-    /** A milestone to record: PICKED_UP or IN_TRANSIT, at the time the carrier gave. */
-    record TrackingMilestoneEntry(String milestone, Instant reportedAt) { }
+    /**
+     * A milestone the warehouse manager enters on the driver's behalf (GT-16): DEPARTED, ARRIVED (of
+     * {@code shipmentId}) or RETURNED ("Về kho"), with why, against the trip's version.
+     */
+    record TrackingMilestoneEntry(String milestone, UUID shipmentId, String note, Long version) { }
 
     /**
      * 4B-8 (kltn-docs 08 BR-11, 17 §4.4 step 17, 09 BR-18): an order on the vehicle whose goods may not leave yet, found
@@ -381,13 +395,16 @@ public interface Dispatching {
     // ---- loading of before and the controlled cancel (SCRUM-392; 09 §4.2 step 5, BR-14, BR-15) ---------------------
 
     /**
-     * A milestone of the vehicle's journey the carrier told the warehouse about outside the system (09 §4.5, decision
-     * 2026-12-02): PICKED_UP or IN_TRANSIT, at most once each per load, on a load that left (DISPATCHED), at a time not
-     * before it left and not in the future. Append-only; it moves neither the shipments nor the orders.
+     * A milestone of the trip's journey entered by the warehouse manager on the driver's behalf (09 §4.5, BR-51, BR-55,
+     * GT-16): the same rules as the driver's app ({@code TripJourneys}), recorded {@code enteredOnBehalf} by the caller,
+     * with the note. RETURNED completes the trip - also one that left before vehicles were assigned and has no driver
+     * on the app (q3 of P4: DEPARTED on its behalf first). Append-only; a milestone moves no shipment or order.
      *
      * @throws com.stockflow.common.error.BusinessException {@code LOAD_NOT_FOUND}; {@code OUT_OF_DATA_SCOPE};
-     *         {@code VALIDATION_FAILED} (unknown milestone, a time before the departure or in the future);
-     *         {@code TRACKING_MILESTONE_LOAD_NOT_DISPATCHED}; {@code TRACKING_MILESTONE_ALREADY_RECORDED}
+     *         {@code VALIDATION_FAILED} (PICKED_UP / IN_TRANSIT or an unknown milestone, ARRIVED without a shipment,
+     *         no note); {@code TRACKING_MILESTONE_ALREADY_RECORDED}; {@code OPTIMISTIC_LOCK};
+     *         {@code TRACKING_MILESTONE_LOAD_NOT_DISPATCHED}; {@code TRIP_NOT_DEPARTED}; {@code SHIPMENT_NOT_ON_TRIP};
+     *         {@code SHIPMENT_ALREADY_SETTLED}; {@code TRIP_SHIPMENTS_PENDING}
      */
     LoadDetail recordTrackingMilestone(UUID loadId, TrackingMilestoneEntry entry, CurrentUser actor);
 

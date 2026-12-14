@@ -48,7 +48,7 @@ final class FulfillmentWorkResourceDeclarations {
     static final class ControlledCancellations { private ControlledCancellations() { } }
 
     @PermissionResource(code = FulfillmentResources.TRACKING_MILESTONES, group = "Fulfillment",
-            label = "Tracking milestones of a vehicle that left", route = "/fulfillment/loads",
+            label = "Journey milestones entered on a driver's behalf", route = "/fulfillment/loads",
             apiPath = "/api/v1/fulfillment/loads", actions = {Action.UPDATE})
     static final class TrackingMilestones { private TrackingMilestones() { } }
 

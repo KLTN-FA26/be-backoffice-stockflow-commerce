@@ -497,4 +497,71 @@ class DispatchLoadTest {
         assertThat(code(() -> loadingOfBefore.dropFromPlan(UnloadReasonCode.KHAC, "x", DISPATCHER, NOW)))
                 .as("a vehicle being loaded is cancelled under control").isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
     }
+    // ---- "Về kho" (09 BR-55; delivery round P4) ---------------------------------------------------------------------
+
+    /** An assigned trip with one shipment, handed over at {@code NOW}. */
+    private static DispatchLoad leftWithItsDriver() {
+        DispatchLoad load = vehicle();
+        UUID s1 = UUID.randomUUID();
+        load.addShipment(ready(s1), DISPATCHER, NOW);
+        TripAssignments.assign(load, "51C-1", "Tai", "0912000001", DISPATCHER, NOW);
+        load.handOver(SIGNED, Map.of(s1, Set.of(UUID.randomUUID())), DISPATCHER, NOW);
+        return load;
+    }
+
+    @Test
+    @DisplayName("BR-55: a trip that left comes back COMPLETED - when, by whom, on behalf or not - once; it keeps its "
+            + "parcels, crew and handover, is final (not handed over, cancelled or unassigned again), and survives "
+            + "its snapshot")
+    void backAtTheWarehouse() {
+        DispatchLoad load = leftWithItsDriver();
+        UUID driver = load.assignment().driverUserId();
+        assertThat(load.completion()).isNull();
+        assertThat(load.complete(driver, false, NOW.plusSeconds(3600))).isTrue();
+        assertThat(load.status()).isEqualTo(LoadStatus.COMPLETED);
+        assertThat(load.status().hasLeft()).isTrue();
+        assertThat(load.status().holdsVehicleAndDriver()).as("the vehicle and the driver are free again").isFalse();
+        assertThat(load.completion()).isEqualTo(new DispatchLoad.Completion(NOW.plusSeconds(3600), driver, false));
+        assertThat(load.complete(DISPATCHER, true, NOW.plusSeconds(7200))).as("once").isFalse();
+        assertThat(load.completion().by()).isEqualTo(driver);
+
+        DispatchLoad.Snapshot back = load.snapshot();
+        assertThat(back.completion()).isEqualTo(load.completion());
+        assertThat(back.parcelCount()).as("the parcels it left with").isEqualTo(1);
+        assertThat(back.assignment()).isNotNull();
+        assertThat(DispatchLoad.restore(back).snapshot()).isEqualTo(back);
+
+        assertThat(load.handOver(SIGNED, Map.of(), DISPATCHER, NOW)).as("a trip back answers as it is").isEmpty();
+        assertThat(code(() -> load.cancel("x", DISPATCHER, NOW))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
+        assertThat(code(() -> load.unassign("x", DISPATCHER, NOW))).isEqualTo(ErrorCode.INVALID_LOAD_TRANSITION);
+    }
+
+    @Test
+    @DisplayName("BR-55: only a trip that is out comes back (TRACKING_MILESTONE_LOAD_NOT_DISPATCHED); a trip of before, "
+            + "with no driver on the app, only on the driver's behalf (q3, GT-16); never before it left")
+    void onlyATripThatLeftComesBack() {
+        DispatchLoad planned = vehicle();
+        assertThat(code(() -> planned.complete(DISPATCHER, true, NOW)))
+                .isEqualTo(ErrorCode.TRACKING_MILESTONE_LOAD_NOT_DISPATCHED);
+        DispatchLoad assigned = vehicle();
+        TripAssignments.assign(assigned, "51C-2", "Tai", null, DISPATCHER, NOW);
+        assertThat(code(() -> assigned.complete(DISPATCHER, true, NOW)))
+                .isEqualTo(ErrorCode.TRACKING_MILESTONE_LOAD_NOT_DISPATCHED);
+        assertThat(assigned.status()).isEqualTo(LoadStatus.ASSIGNED);
+
+        DispatchLoad ofBefore = loading();
+        UUID s1 = UUID.randomUUID();
+        ofBefore.addShipment(ready(s1), DISPATCHER, NOW);
+        ofBefore.handOver(SIGNED, Map.of(s1, Set.of(UUID.randomUUID())), DISPATCHER, NOW);
+        assertThat(ofBefore.assignment()).isNull();
+        assertThat(code(() -> ofBefore.complete(DISPATCHER, false, NOW.plusSeconds(60))))
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(ofBefore.status()).isEqualTo(LoadStatus.DISPATCHED);
+        assertThat(ofBefore.complete(DISPATCHER, true, NOW.plusSeconds(60))).isTrue();
+        assertThat(ofBefore.completion().onBehalf()).isTrue();
+
+        DispatchLoad left = leftWithItsDriver();
+        assertThat(catchThrowable(() -> left.complete(DISPATCHER, true, NOW.minusSeconds(1))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

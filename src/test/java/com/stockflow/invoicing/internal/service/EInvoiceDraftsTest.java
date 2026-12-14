@@ -1585,4 +1585,172 @@ class EInvoiceDraftsTest {
                 redelivery(caseId, "500000", TEN, TEN)));
         assertThat(rest.redeliveries()).isEmpty();
     }
+
+    // ---- P6: the invoice follows the cartons received (21 §4.1, §4.4, BR-19; TT-9) ------------------------------------
+
+    /** The shipment's original not voided, replaced nor reversed, as the database answers it. */
+    private void liveOriginalsFromSaved() {
+        when(invoices.findLiveOriginalOfShipment(any())).thenAnswer(call -> saved.stream()
+                .filter(invoice -> call.getArgument(0).equals(invoice.shipmentId())
+                        && invoice.type() == EInvoiceType.ORIGINAL && invoice.status() != EInvoiceStatus.VOIDED_DRAFT
+                        && !reversed.contains(invoice.id()))
+                .findFirst());
+    }
+
+    private List<EInvoice> adjustmentsOf(UUID originalId) {
+        return saved.stream().filter(invoice -> originalId.equals(invoice.originalEInvoiceId())).toList();
+    }
+
+    @Test
+    @DisplayName("P6 21 §4.1: delivered with exceptions, the draft carries the cartons received - drawn up when there "
+            + "is none")
+    void aDeliveryWithExceptionsIsDrawnUpByTheCartonsReceived() {
+        UUID shipmentId = UUID.randomUUID();
+        liveOriginalsFromSaved();
+        when(shipments.find(ORDER, shipmentId)).thenReturn(Optional.of(shipment(shipmentId, 8, 0)));
+
+        EInvoiceDrafts.CorrectionFollowed followed = drafts.followCorrectedDelivery(ORDER, shipmentId);
+
+        assertThat(followed.outcome()).isEqualTo(EInvoiceDrafts.Followed.DRAWN_UP);
+        assertThat(followed.drawn()).singleElement().satisfies(draft -> assertThat(draft.lines())
+                .filteredOn(line -> line.kind() == EInvoiceLine.Kind.GOODS)
+                .extracting(EInvoiceLine::orderLineId, EInvoiceLine::quantity)
+                .containsExactly(tuple(LINE_CUP, 8)));
+    }
+
+    @Test
+    @DisplayName("P6: a draft that says other cartons is voided and drawn up again by the new count; the same count "
+            + "again changes nothing")
+    void aDraftIsDrawnUpAgain() {
+        UUID shipmentId = UUID.randomUUID();
+        liveOriginalsFromSaved();
+        EInvoice.Snapshot first = drawUp(shipment(shipmentId, 10, 0));
+        when(shipments.find(ORDER, shipmentId)).thenReturn(Optional.of(shipment(shipmentId, 8, 0)));
+
+        EInvoiceDrafts.CorrectionFollowed followed = drafts.followCorrectedDelivery(ORDER, shipmentId);
+
+        assertThat(followed.outcome()).isEqualTo(EInvoiceDrafts.Followed.REDRAWN);
+        assertThat(saved.stream().filter(i -> i.id().equals(first.id())).findFirst().orElseThrow().status())
+                .isEqualTo(EInvoiceStatus.VOIDED_DRAFT);
+        assertThat(followed.drawn()).singleElement().satisfies(draft -> assertThat(draft.lines())
+                .filteredOn(line -> line.kind() == EInvoiceLine.Kind.GOODS).extracting(EInvoiceLine::quantity)
+                .containsExactly(8));
+        // P6 plan: the fee lines stay as the draft had them - the shipping fee share is not worked out again from 8.
+        assertThat(followed.drawn().getFirst().lines()).filteredOn(line -> line.kind() == EInvoiceLine.Kind.FEE)
+                .extracting(EInvoiceLine::feeKind, EInvoiceLine::amount)
+                .containsExactlyElementsOf(first.lines().stream().filter(line -> line.kind() == EInvoiceLine.Kind.FEE)
+                        .map(line -> tuple(line.feeKind(), line.amount())).toList());
+        assertThat(first.lines()).as("the fixture's draft carries fee lines")
+                .anyMatch(line -> line.feeKind() == EInvoiceLine.FeeKind.SHIPPING_FEE);
+        assertThat(drafts.followCorrectedDelivery(ORDER, shipmentId).outcome())
+                .isEqualTo(EInvoiceDrafts.Followed.UNCHANGED);
+    }
+
+    @Test
+    @DisplayName("P6 BR-19, TT-9: issued, fewer cartons received - a decrease of the difference at the original's "
+            + "price and rate, basis DELIVERY_CORRECTED, no fee line; more received - an increase")
+    void anIssuedInvoiceIsAdjustedByTheDifference() {
+        UUID shipmentId = UUID.randomUUID();
+        liveOriginalsFromSaved();
+        EInvoice.Snapshot original = drawUp(shipment(shipmentId, 10, 0));
+        issue(original.id(), 101);
+        when(shipments.find(ORDER, shipmentId)).thenReturn(Optional.of(shipment(shipmentId, 8, 0)));
+
+        EInvoiceDrafts.CorrectionFollowed fewer = drafts.followCorrectedDelivery(ORDER, shipmentId);
+
+        assertThat(fewer.outcome()).isEqualTo(EInvoiceDrafts.Followed.ADJUSTED);
+        EInvoice.Snapshot decrease = fewer.drawn().getFirst();
+        assertThat(decrease.type()).isEqualTo(EInvoiceType.ADJUSTMENT);
+        assertThat(decrease.correctionBasis()).isEqualTo(CorrectionBasis.DELIVERY_CORRECTED);
+        assertThat(decrease.lines()).extracting(EInvoiceLine::kind, EInvoiceLine::orderLineId, EInvoiceLine::quantity,
+                EInvoiceLine::unitPrice).containsExactly(tuple(EInvoiceLine.Kind.GOODS, LINE_CUP, -2,
+                new BigDecimal("100000")));
+        // 2 cartons x 100,000 = 200,000 before VAT, 20,000 VAT: rounded as any line.
+        assertThat(decrease.subtotal()).isEqualByComparingTo("-200000");
+        assertThat(decrease.taxTotal()).isEqualByComparingTo("-20000");
+        assertThat(decrease.agreementFileKey()).as("no agreement asked (q1 of P6)").isNull();
+
+        // The decrease issued: the invoices now say 8. Corrected again to 10: an increase of 2.
+        when(invoices.issuedDeliveryCorrectionLinesOf(original.id())).thenReturn(decrease.lines());
+        when(shipments.find(ORDER, shipmentId)).thenReturn(Optional.of(shipment(shipmentId, 10, 0)));
+        EInvoiceDrafts.CorrectionFollowed more = drafts.followCorrectedDelivery(ORDER, shipmentId);
+        assertThat(more.drawn()).singleElement().satisfies(increase -> {
+            assertThat(increase.lines()).extracting(EInvoiceLine::quantity).containsExactly(2);
+            assertThat(increase.grandTotal()).isEqualByComparingTo("220000");
+        });
+    }
+
+    @Test
+    @DisplayName("P6: cartons moved from one line to another - a decrease and an increase, each one way")
+    void aMoveBetweenLinesIsTwoAdjustments() {
+        UUID shipmentId = UUID.randomUUID();
+        liveOriginalsFromSaved();
+        EInvoice.Snapshot original = drawUp(shipment(shipmentId, 10, 0));
+        issue(original.id(), 102);
+        when(shipments.find(ORDER, shipmentId)).thenReturn(Optional.of(shipment(shipmentId, 9, 2)));
+
+        EInvoiceDrafts.CorrectionFollowed followed = drafts.followCorrectedDelivery(ORDER, shipmentId);
+
+        assertThat(followed.drawn()).hasSize(2);
+        assertThat(followed.drawn().get(0).lines()).extracting(EInvoiceLine::orderLineId, EInvoiceLine::quantity)
+                .containsExactly(tuple(LINE_CUP, -1));
+        assertThat(followed.drawn().get(1).lines()).extracting(EInvoiceLine::orderLineId, EInvoiceLine::quantity,
+                EInvoiceLine::unitPrice).containsExactly(tuple(LINE_LID, 2, new BigDecimal("50000")));
+        assertThat(adjustmentsOf(original.id())).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("P6: at the provider it is marked and followed when the provider answers; being corrected "
+            + "otherwise, it is left to the accountant")
+    void atTheProviderOrBeingCorrected() {
+        UUID shipmentId = UUID.randomUUID();
+        liveOriginalsFromSaved();
+        EInvoice.Snapshot original = drawUp(shipment(shipmentId, 10, 0));
+        saved.stream().filter(i -> i.id().equals(original.id())).findFirst().orElseThrow()
+                .submit(EInvoiceFixtures.SERIES, null, DELIVERED_AT);
+        when(shipments.find(ORDER, shipmentId)).thenReturn(Optional.of(shipment(shipmentId, 8, 0)));
+
+        assertThat(drafts.followCorrectedDelivery(ORDER, shipmentId).outcome())
+                .isEqualTo(EInvoiceDrafts.Followed.AWAITING_PROVIDER);
+        verify(invoices).markDeliveryCorrected(eq(original.id()), any());
+
+        saved.stream().filter(i -> i.id().equals(original.id())).findFirst().orElseThrow().issued(103, "SBX103",
+                "SBXL103", DELIVERED_AT, "einvoices/103.xml", "einvoices/103.pdf", DELIVERED_AT);
+        when(invoices.findUnissuedCorrectionsOf(original.id())).thenReturn(List.of(EInvoiceFixtures.draft()));
+        assertThat(drafts.followCorrectedDelivery(ORDER, shipmentId).outcome())
+                .isEqualTo(EInvoiceDrafts.Followed.LEFT_FOR_ACCOUNTANT);
+        assertThat(adjustmentsOf(original.id())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("P6: a corrected delivery's adjustment is kept as a failed delivery's reduction - never voided by hand; "
+            + "corrected again before it left, the system voids it (DELIVERY_CORRECTED_BACK) and works the difference "
+            + "out again")
+    void aCorrectedDeliverysAdjustmentIsKept() {
+        UUID shipmentId = UUID.randomUUID();
+        liveOriginalsFromSaved();
+        EInvoice.Snapshot original = drawUp(shipment(shipmentId, 10, 0));
+        issue(original.id(), 104);
+        when(shipments.find(ORDER, shipmentId)).thenReturn(Optional.of(shipment(shipmentId, 8, 0)));
+        EInvoice.Snapshot first = drafts.followCorrectedDelivery(ORDER, shipmentId).drawn().getFirst();
+        EInvoice firstAdjustment = saved.stream().filter(i -> i.id().equals(first.id())).findFirst().orElseThrow();
+
+        assertThat(catchThrowable(() -> firstAdjustment.voidDraft("nhầm", UUID.randomUUID(), DELIVERED_AT)))
+                .isInstanceOf(BusinessException.class);
+
+        // Corrected again to 9 before the decrease of 2 was issued: it goes, and a decrease of 1 takes its place.
+        // What the database answers: the adjustments of the original neither voided nor issued.
+        when(invoices.findUnissuedCorrectionsOf(original.id())).thenAnswer(call -> saved.stream()
+                .filter(i -> original.id().equals(i.originalEInvoiceId())
+                        && i.status() != EInvoiceStatus.VOIDED_DRAFT && i.status() != EInvoiceStatus.ISSUED)
+                .toList());
+        when(shipments.find(ORDER, shipmentId)).thenReturn(Optional.of(shipment(shipmentId, 9, 0)));
+        EInvoiceDrafts.CorrectionFollowed again = drafts.followCorrectedDelivery(ORDER, shipmentId);
+
+        assertThat(firstAdjustment.status()).isEqualTo(EInvoiceStatus.VOIDED_DRAFT);
+        assertThat(firstAdjustment.snapshot().voidReasonCode()).isEqualTo(EInvoice.VoidReasonCode.DELIVERY_CORRECTED_BACK);
+        assertThat(again.outcome()).isEqualTo(EInvoiceDrafts.Followed.ADJUSTED);
+        assertThat(again.drawn()).singleElement().satisfies(decrease -> assertThat(decrease.lines())
+                .extracting(EInvoiceLine::quantity).containsExactly(-1));
+    }
 }

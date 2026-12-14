@@ -49,6 +49,16 @@ public final class PaymentReceipt {
     private String voidReason;
     private final List<Line> lines;
     private final long version;
+    /** P8 (15 §4.2 step 6c): BANK money, or an OFFSET out of a customer credit. */
+    private final Kind kind;
+    /** P8: the credit an OFFSET receipt uses; null for a BANK one. */
+    private final UUID customerCreditId;
+
+    /**
+     * P8 (15 §4.2 step 6, BR-36): money that came through the bank (recorded by the accountant or the bank feed), or an
+     * offset out of a customer credit - no bank money, no statement reference, one installment of another order.
+     */
+    public enum Kind { BANK, OFFSET }
 
     /** One installment the receipt pays, and how much of it. */
     public record Line(UUID id, UUID installmentId, BigDecimal amount) {
@@ -69,9 +79,23 @@ public final class PaymentReceipt {
                           String currency, String note, PaymentReceiptStatus status, UUID recordedBy,
                           Instant recordedAt, UUID voidedBy, Instant voidedAt, String voidReason, List<Line> lines,
                           long version) {
+        this(id, customerId, reference, receivedOn, amount, currency, note, status, recordedBy, recordedAt, voidedBy,
+                voidedAt, voidReason, lines, version, Kind.BANK, null);
+    }
+
+    /** Restores one as stored, of either kind ({@code ck_payment_receipt_reference}). */
+    public PaymentReceipt(UUID id, UUID customerId, String reference, LocalDate receivedOn, BigDecimal amount,
+                          String currency, String note, PaymentReceiptStatus status, UUID recordedBy,
+                          Instant recordedAt, UUID voidedBy, Instant voidedAt, String voidReason, List<Line> lines,
+                          long version, Kind kind, UUID customerCreditId) {
+        this.kind = kind == null ? Kind.BANK : kind;
+        this.customerCreditId = customerCreditId;
+        if ((this.kind == Kind.BANK) != (reference != null) || (this.kind == Kind.OFFSET) != (customerCreditId != null)) {
+            throw new IllegalArgumentException("A bank receipt names its statement line, an offset its credit");
+        }
         this.id = Objects.requireNonNull(id, "id");
         this.customerId = Objects.requireNonNull(customerId, "customerId");
-        this.reference = Objects.requireNonNull(reference, "reference");
+        this.reference = reference;
         this.receivedOn = Objects.requireNonNull(receivedOn, "receivedOn");
         this.amount = Objects.requireNonNull(amount, "amount");
         this.currency = Objects.requireNonNull(currency, "currency");
@@ -133,6 +157,37 @@ public final class PaymentReceipt {
     }
 
     /**
+     * An offset receipt (15 §4.2 step 6c, BR-36): {@code payment} - one installment - paid out of customer credit
+     * {@code customerCreditId}, received today; no statement reference (BR-03 does not apply).
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED} for a note too long, a line missing or paying nothing, or a
+     *         fraction of a dong
+     */
+    public static PaymentReceipt recordOffset(UUID customerId, UUID customerCreditId, String currency, String note,
+                                              Payment payment, UUID by, Instant at, LocalDate today) {
+        Objects.requireNonNull(customerCreditId, "customerCreditId");
+        String text = note == null || note.isBlank() ? null : note.strip();
+        if (text != null && text.length() > TEXT_MAX) {
+            throw invalid("A note is at most %d characters".formatted(TEXT_MAX), "refusal.payment.note", TEXT_MAX);
+        }
+        if (payment == null || payment.installmentId() == null || payment.amount() == null) {
+            throw invalid("Each line names an installment and an amount", "refusal.payment.lineIncomplete");
+        }
+        if (payment.amount().signum() <= 0 || payment.amount().stripTrailingZeros().scale() > 0) {
+            throw invalid("Each line pays a whole number of dong above zero", "refusal.payment.lineAmount");
+        }
+        return new PaymentReceipt(Identifiers.newId(), Objects.requireNonNull(customerId, "customerId"), null, today,
+                payment.amount(), currency, text, PaymentReceiptStatus.RECORDED, by, at, null, null, null,
+                List.of(new Line(Identifiers.newId(), payment.installmentId(), payment.amount())), 0L, Kind.OFFSET,
+                customerCreditId);
+    }
+
+    /** What the receipt is called in messages: its statement reference, or its id for an offset. */
+    public String label() {
+        return reference != null ? reference : id.toString();
+    }
+
+    /**
      * Voided because it was wrong (15 §4.4 step 12, BR-04): kept as it was, with who, when and why. Its lines no longer
      * pay their installments - the caller takes the money back off each ({@link Installment#unpay}).
      *
@@ -141,8 +196,8 @@ public final class PaymentReceipt {
     public void voidReceipt(String reason, UUID by, Instant at) {
         if (status == PaymentReceiptStatus.VOIDED) {
             throw new BusinessException(ErrorCode.PAYMENT_RECEIPT_ALREADY_VOIDED,
-                    "Receipt %s was voided on %s".formatted(reference, voidedAt))
-                    .localized("refusal.payment.alreadyVoided", reference);
+                    "Receipt %s was voided on %s".formatted(label(), voidedAt))
+                    .localized("refusal.payment.alreadyVoided", label());
         }
         String why = reason == null ? "" : reason.strip();
         if (why.isEmpty() || why.length() > TEXT_MAX) {
@@ -192,4 +247,6 @@ public final class PaymentReceipt {
     public String voidReason() { return voidReason; }
     public List<Line> lines() { return lines; }
     public long version() { return version; }
+    public Kind kind() { return kind; }
+    public UUID customerCreditId() { return customerCreditId; }
 }

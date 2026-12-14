@@ -8,7 +8,7 @@ package com.stockflow.fulfillment.internal.domain;
  * <pre>
  *   PLANNED ─vehicle and driver of the company assigned─▶ ASSIGNED ─documents printed, ticked and confirmed─▶ DISPATCHED
  *   ASSIGNED ─unassigned (a reason)─▶ PLANNED
- *   DISPATCHED ─back at the warehouse (delivery round P4)─▶ COMPLETED
+ *   DISPATCHED ─"Về kho": the RETURNED milestone, every shipment with its outcome (BR-55)─▶ COMPLETED (final)
  *   any open status ─▶ CANCELLED (plan reopened or cancelled, nothing left on it: its parcels go back untouched)
  *   VEHICLE_BOOKED, LOADING: history (V20270329000100 refuses moving into them). A LOADING trip of before is still
  *             handed over by its documents; a booked one was planned again by that migration.
@@ -23,13 +23,24 @@ public enum LoadStatus {
     /** History: a vehicle being scanned before 04/12/2026, still handed over by its documents. */
     LOADING,
     DISPATCHED,
-    /** Back at the warehouse with every shipment's outcome (09 BR-55): written from delivery round P4 on. */
+    /**
+     * Back at the warehouse with every shipment's outcome (09 BR-55, "Về kho"): the driver's RETURNED milestone, or the
+     * warehouse manager's on the driver's behalf (GT-16). Final; the vehicle and the driver are free again.
+     */
     COMPLETED,
     CANCELLED;
 
     /** Its plan may still change what it carries, and parcels may be scanned on or off. */
     public boolean isOpen() {
         return this == PLANNED || this == ASSIGNED || this == VEHICLE_BOOKED || this == LOADING;
+    }
+
+    /**
+     * The vehicle left with its goods (handed over): out on its journey (DISPATCHED) or back (COMPLETED). Every reader
+     * that once asked "DISPATCHED?" to mean "it left" asks this.
+     */
+    public boolean hasLeft() {
+        return this == DISPATCHED || this == COMPLETED;
     }
 
     /**

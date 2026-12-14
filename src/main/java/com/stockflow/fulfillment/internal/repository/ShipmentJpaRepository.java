@@ -70,4 +70,7 @@ public interface ShipmentJpaRepository extends BaseJpaRepository<ShipmentJpaEnti
 
     /** WF-05 redelivery round 3 m-5: the shipments of several orders in one read (RidingTogether). */
     List<ShipmentJpaEntity> findByOrderIdIn(java.util.Collection<UUID> orderIds);
+
+    /** The shipments that left on (or are on) trip {@code loadId} (P6: the cartons an incident of it covers). */
+    List<ShipmentJpaEntity> findByLoadId(UUID loadId);
 }

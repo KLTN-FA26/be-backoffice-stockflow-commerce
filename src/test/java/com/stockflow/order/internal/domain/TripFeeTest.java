@@ -30,6 +30,8 @@ class TripFeeTest {
     void deliveredCharges() {
         assertThat(decide(OrderShipmentStatus.DELIVERED, null, null, false)).isEqualTo(CHARGED);
         assertThat(decide(OrderShipmentStatus.DELIVERED, DeliveryFailureReason.OTHER, null, true)).isEqualTo(CHARGED);
+        // P5 (15 BR-35): a redelivery delivered with exceptions is charged as one delivered.
+        assertThat(decide(OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS, null, null, false)).isEqualTo(CHARGED);
     }
 
     @Test

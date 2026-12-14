@@ -82,6 +82,11 @@ class PermissionMatrixTest {
      */
     private static final Map<String, String> OWN_DATA_ONLY = Map.ofEntries(
             Map.entry("GET /api/v1/installments/me/bank-transactions", "Customer comes from the token; SQL restricts both transfers and named installments to that customer"),
+            // P8 (15 §5.6): the caller's own customer credits, the customer resolved from the token, no id taken.
+            Map.entry("GET /api/v1/customer-credits/me", "the caller's own customer credits (the customer resolved from "
+                    + "the token; no id taken from the request)"),
+            Map.entry("GET /api/v1/customer-credits/me/summary", "what is left of the caller's own customer credits "
+                    + "(the customer resolved from the token; no id taken from the request)"),
             Map.entry("GET /api/v1/geo/address-suggestions", "kltn-docs 18 BR-13: Goong's suggestions for the text the "
                     + "caller typed - no customer data, no id taken from the request"),
             Map.entry("GET /api/v1/geo/address-suggestions/place", "18 BR-13: the address and point of a Goong place "
@@ -314,6 +319,28 @@ class PermissionMatrixTest {
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/assignment", "fulfillment-dispatch:UPDATE"),
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/unassignment", "fulfillment-dispatch:UPDATE"),
             Map.entry("GET /api/v1/fulfillment/loads/{loadId}/assignments", "fulfillment-shipments:READ"),
+            // Delivery round P4 (V20270330000300, contract P4): the driver's own trips on the app, driver-trips - the
+            // role DRIVER's alone; every call answers about the caller's trips only (another's is 404).
+            Map.entry("GET /api/v1/driver/trips", "driver-trips:READ"),
+            Map.entry("GET /api/v1/driver/trips/{loadId}", "driver-trips:READ"),
+            Map.entry("POST /api/v1/driver/trips/{loadId}/departed", "driver-trips:UPDATE"),
+            Map.entry("POST /api/v1/driver/trips/{loadId}/shipments/{shipmentId}/arrived", "driver-trips:UPDATE"),
+            Map.entry("POST /api/v1/driver/trips/{loadId}/returned", "driver-trips:UPDATE"),
+            Map.entry("POST /api/v1/driver/trips/{loadId}/uploads", "driver-trips:UPDATE"),
+            Map.entry("GET /api/v1/driver/trips/{loadId}/shipments/{shipmentId}/cartons", "driver-trips:READ"),
+            Map.entry("POST /api/v1/driver/trips/{loadId}/shipments/{shipmentId}/delivery", "driver-trips:UPDATE"),
+            Map.entry("POST /api/v1/driver/trips/{loadId}/incidents", "driver-trips:UPDATE"),
+            Map.entry("GET /api/v1/fulfillment/shipments/{shipmentId}/cartons", "fulfillment-shipments:READ"),
+            Map.entry("GET /api/v1/fulfillment/shipments/{shipmentId}/files/{fileId}/download-url",
+                    "fulfillment-shipments:READ"),
+            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/incidents", "fulfillment-tracking-milestones:UPDATE"),
+            // P6 (09 BR-53): the warehouse manager cancels an incident or replaces its cartons, as a result is corrected.
+            Map.entry("POST /api/v1/fulfillment/loads/{loadId}/incidents/{incidentId}/cancellation",
+                    "fulfillment-delivery-outcomes:UPDATE"),
+            Map.entry("PUT /api/v1/fulfillment/loads/{loadId}/incidents/{incidentId}/packages",
+                    "fulfillment-delivery-outcomes:UPDATE"),
+            Map.entry("GET /api/v1/fulfillment/loads/{loadId}/files/{fileId}/download-url",
+                    "fulfillment-shipments:READ"),
             Map.entry("POST /api/v1/fulfillment/shipments/{shipmentId}/delivery-outcome-correction",
                     "fulfillment-delivery-corrections:UPDATE"),
             // 09B G12 (09 edge "hoàn hàng khi còn Handed Over"): the warehouse manager corrects the failure reason.
@@ -407,6 +434,10 @@ class PermissionMatrixTest {
             Map.entry("fulfillment-drivers:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-drivers:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
+            // V20270330000300 (delivery round P4): the driver's own trips - the role DRIVER only.
+            Map.entry("driver-trips:VIEW_PAGE", Set.of(Role.DRIVER, Role.SYSTEM_ADMIN)),
+            Map.entry("driver-trips:READ", Set.of(Role.DRIVER, Role.SYSTEM_ADMIN)),
+            Map.entry("driver-trips:UPDATE", Set.of(Role.DRIVER, Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-load-plans:VIEW_PAGE", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
                     Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-load-plans:READ", Set.of(Role.WAREHOUSE_STAFF, Role.WAREHOUSE_MANAGER,
@@ -705,6 +736,9 @@ class PermissionMatrixTest {
                 // Contract e-signing plan: a well-formed change request, so only the owner check refuses another's contract.
                 Map.entry("POST /api/v1/orders/me/{orderId}/contract/change-request",
                         "{\"version\":0,\"reason\":\"Please split the goods in two deliveries\"}"),
+                // P8: a well-formed refund-or-credit choice, so only the owner check refuses another customer's order.
+                Map.entry("POST /api/v1/orders/me/{orderId}/payables/{payableId}/choice",
+                        "{\"choice\":\"CREDIT\",\"version\":0}"),
                 // Likewise a well-formed signature: another customer's contract is refused by the owner check, not the body.
                 Map.entry("POST /api/v1/orders/me/{orderId}/contract/sign",
                         "{\"version\":0,\"otp\":\"123456\",\"signerName\":\"Mallory\",\"signerTitle\":\"Director\","
@@ -1189,19 +1223,21 @@ class PermissionMatrixTest {
         Map<String, String> expected = Map.ofEntries(
                 Map.entry("GET /api/v1/orders/delivery-failures", "sales-orders:READ"),
                 Map.entry("GET /api/v1/orders/{orderId}/delivery-failures", "sales-orders:READ"),
-                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/cancellation",
-                        "sales-order-cancellations:UPDATE"),
-                // WF-05 review F6.1: what came back with no case yet is cancelled under the same permission.
-                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/cancellation",
-                        "sales-order-cancellations:UPDATE"),
-                // Redelivery spec PR 2: delivering again.
-                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery",
+                // P7a: Sales decide a case (every direction, termination included) and withdraw a decision under the
+                // permission that delivering again had; the D58 redelivery / cancellation endpoints are gone.
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/decisions",
                         "sales-order-holds:UPDATE"),
-                // Owner decision 1: withdrawing a decision not released puts the order back on its hold.
-                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-withdrawal",
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/decisions/{decisionId}/withdrawal",
                         "sales-order-holds:UPDATE"),
                 // Round 3/4: Accounting's worklist and record of redelivery fees paid and dropped, as every refund.
                 Map.entry("GET /api/v1/orders/delivery-failures/refunds-owed", "payment-refunds:READ"),
+                // P7b, GT-43: shortfall cards - read with the order, chosen and carried out in one step under the
+                // permission deciding a delivery failure; the customer only reads their own (no choice, no reversal).
+                Map.entry("GET /api/v1/orders/{orderId}/shortfall-cards", "sales-orders:READ"),
+                Map.entry("GET /api/v1/orders/shortfall-cards", "sales-orders:READ"),
+                Map.entry("POST /api/v1/orders/{orderId}/shortfall-cards/{cardId}/execution",
+                        "sales-order-holds:UPDATE"),
+                Map.entry("GET /api/v1/orders/me/{orderId}/shortfall-cards", "sales-orders:READ"),
                 Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/redelivery-fee-refunds",
                         "payment-refunds:CREATE"),
                 // Round 5 m5-3: the refunds recorded for a case, and voiding one recorded by mistake.
@@ -1214,8 +1250,13 @@ class PermissionMatrixTest {
             RequiresPermission rp = byKey.get(key).rp();
             assertThat(rp).as(key + " is guarded").isNotNull();
             assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key).isEqualTo(PermissionCode.parse(code));
-            assertThat(rp.scope()).as(key).isEqualTo(DataScope.ALL);
+            // The customer's own endpoints (/me) are OWN like every other /me handler; their owner check is in the
+            // service (aCustomerCannotReachAnotherCustomersData).
+            assertThat(rp.scope()).as(key).isEqualTo(key.contains("/me/") ? DataScope.OWN : DataScope.ALL);
         });
+        // GT-43 (14/12/2026): the customer no longer chooses on a shortfall card, and a reduction is final.
+        assertThat(byKey).doesNotContainKeys("POST /api/v1/orders/me/{orderId}/shortfall-cards/{cardId}/choice",
+                "POST /api/v1/orders/{orderId}/reductions/{reductionId}/reversal");
         assertThat(roles.resolve(List.of(Role.SALES_STAFF.authority())).permissions())
                 .contains(PermissionCode.parse("sales-order-holds:UPDATE"),
                         PermissionCode.parse("sales-order-cancellations:UPDATE"), PermissionCode.parse("sales-orders:READ"));
@@ -1225,6 +1266,45 @@ class PermissionMatrixTest {
         assertThat(roles.resolve(List.of(Role.CUSTOMER.authority())).permissions())
                 .doesNotContain(PermissionCode.parse("sales-order-holds:UPDATE"),
                         PermissionCode.parse("sales-order-cancellations:UPDATE"));
+    }
+
+    /**
+     * P8 (kltn-docs 15 §4.2 step 6c, §4.5, §5.6; TT-11): no permission of its own. What the system owes a customer and
+     * the credits they kept are read as refunds are ({@code payment-refunds:READ}; staff ALL behind the back-office
+     * check, the customer OWN); Sales record the customer's choice and a change of mind as they carry out a shortfall
+     * card ({@code sales-order-holds:UPDATE}); the customer chooses refund or credit on the portal
+     * ({@code sales-orders:UPDATE}, OWN). An offset receipt is a receipt ({@code payment-receipts:CREATE}).
+     */
+    @Test
+    void theCustomerPayableAndCreditEndpointsNeedTheirPermissions() {
+        Map<String, Handler> byKey = new HashMap<>();
+        handlers().forEach(h -> byKey.put(h.key(), h));
+        Map<String, String> expected = Map.ofEntries(
+                Map.entry("GET /api/v1/orders/{orderId}/payables", "payment-refunds:READ"),
+                Map.entry("GET /api/v1/orders/me/{orderId}/payables", "payment-refunds:READ"),
+                Map.entry("POST /api/v1/orders/{orderId}/payables/{payableId}/choice", "sales-order-holds:UPDATE"),
+                Map.entry("POST /api/v1/orders/me/{orderId}/payables/{payableId}/choice", "sales-orders:UPDATE"),
+                Map.entry("GET /api/v1/customer-credits", "payment-refunds:READ"),
+                Map.entry("GET /api/v1/customer-credits/summary", "payment-refunds:READ"),
+                Map.entry("GET /api/v1/customer-credits/{creditId}", "payment-refunds:READ"),
+                Map.entry("POST /api/v1/customer-credits/{creditId}/refund-conversion", "sales-order-holds:UPDATE"),
+                Map.entry("GET /api/v1/customer-credits/me", "payment-refunds:READ"),
+                Map.entry("GET /api/v1/customer-credits/me/summary", "payment-refunds:READ"),
+                Map.entry("GET /api/v1/customer-credits/me/{creditId}", "payment-refunds:READ"),
+                Map.entry("POST /api/v1/payment-receipts", "payment-receipts:CREATE"));
+        expected.forEach((key, code) -> {
+            assertThat(byKey).as(key).containsKey(key);
+            RequiresPermission rp = byKey.get(key).rp();
+            assertThat(rp).as(key + " is guarded").isNotNull();
+            assertThat(PermissionCode.of(rp.resource(), rp.action())).as(key).isEqualTo(PermissionCode.parse(code));
+            assertThat(rp.scope()).as(key).isEqualTo(key.contains("/me") ? DataScope.OWN : DataScope.ALL);
+        });
+        assertThat(roles.resolve(List.of(Role.ACCOUNTANT.authority())).permissions())
+                .contains(PermissionCode.parse("payment-refunds:READ"), PermissionCode.parse("payment-receipts:CREATE"))
+                .doesNotContain(PermissionCode.parse("sales-order-holds:UPDATE"));
+        assertThat(roles.resolve(List.of(Role.CUSTOMER.authority())).permissions())
+                .doesNotContain(PermissionCode.parse("sales-order-holds:UPDATE"),
+                        PermissionCode.parse("payment-receipts:CREATE"));
     }
 
     /**
@@ -1547,15 +1627,18 @@ class PermissionMatrixTest {
     /**
      * V20261129000100: only SYSTEM_ADMIN manages staff accounts, roles and permissions (kltn-docs 00 §2.5.3 item 7),
      * and every staff role reads its own inbox - the Production Coordinator was left without it. DRIVER
-     * (V20270328000100, owner decision 11/12/2026) holds nothing at all until the driver's own screens come with the
-     * delivery rounds, which grant it what they need, the inbox included.
+     * (V20270328000100, owner decision 11/12/2026) holds exactly its own trips on the app, driver-trips:*
+     * (V20270330000300, delivery round P4) - no account, no inbox, nothing of the warehouse: the later delivery rounds
+     * grant it what they need.
      */
     @Test
     void onlyTheAdministratorManagesAccountsAndEveryStaffRoleReadsItsInbox() {
         for (Role role : Role.values()) {
             Set<PermissionCode> granted = roles.resolve(List.of(role.authority())).permissions();
             if (role == Role.DRIVER) {
-                assertThat(granted).as("DRIVER holds no permission yet").isEmpty();
+                assertThat(granted).as("DRIVER holds exactly its own trips").containsExactlyInAnyOrder(
+                        PermissionCode.parse("driver-trips:VIEW_PAGE"), PermissionCode.parse("driver-trips:READ"),
+                        PermissionCode.parse("driver-trips:UPDATE"));
                 continue;
             }
             boolean identityGrant = granted.stream().anyMatch(code -> code.toString().startsWith("identity-users:")

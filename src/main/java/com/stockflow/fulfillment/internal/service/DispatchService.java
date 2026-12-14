@@ -333,7 +333,7 @@ class DispatchService implements Dispatching {
         Locked locked = lockForChange(loadId);
         if (locked.plan() == null) {
             // A load of the parcel shipping that was removed (V20261108000400): dispatched or cancelled, history only.
-            if (locked.load().status() == LoadStatus.DISPATCHED) {
+            if (locked.load().status().hasLeft()) {
                 return detail(locked.header(), locked.load());
             }
             throw new BusinessException(ErrorCode.INVALID_LOAD_TRANSITION, "Load %s is %s and cannot be handed over"
@@ -627,23 +627,21 @@ class DispatchService implements Dispatching {
                 row.getAssignmentNote());
     }
 
+    /** GT-16: through the driver's own path ({@link TripJourneys}), recorded on the driver's behalf. */
     @Override
     public LoadDetail recordTrackingMilestone(UUID loadId, TrackingMilestoneEntry entry, CurrentUser actor) {
-        Locked locked = lockForChange(loadId);
-        DispatchLoad load = locked.load();
-        DispatchLoadJpaEntity header = locked.header();
-        String milestone = TrackingMilestones.milestone(entry.milestone());
-        Instant now = clock.instant();
-        TrackingMilestones.requireRecordable(load.code(), header.getStatus(), header.getDispatchedAt(),
-                entry.reportedAt(), now);
-        if (milestones.existsByLoadIdAndMilestone(loadId, milestone)) {
-            throw new BusinessException(ErrorCode.TRACKING_MILESTONE_ALREADY_RECORDED, ("Load %s has its %s milestone "
-                    + "already; a milestone is recorded once").formatted(load.code(), milestone));
-        }
-        milestones.saveAndFlush(new com.stockflow.fulfillment.internal.entity.TrackingMilestoneJpaEntity(
-                Identifiers.newId(), loadId, milestone, entry.reportedAt(), actor.userId(), now));
-        log.info("Load {}: milestone {} recorded by hand", load.code(), milestone);
-        return detail(header, load);
+        TripJourneys.Tapped tapped = Objects.requireNonNull(journeys, "the trip journeys are not wired").tap(loadId,
+                com.stockflow.fulfillment.internal.domain.Journey.Milestone.tapped(entry.milestone()),
+                entry.shipmentId(), entry.version(), entry.note(), TripJourneys.Tapper.ON_BEHALF, actor);
+        return detail(tapped.header(), tapped.load());
+    }
+
+    private TripJourneys journeys;
+
+    /** Setter-injected, as {@link #loadAssignments}: the constructor is the one the unit tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void journeys(TripJourneys journeys) {
+        this.journeys = journeys;
     }
 
     @Override
@@ -1180,7 +1178,7 @@ class DispatchService implements Dispatching {
         DispatchLoadJpaEntity header = locked.header();
         DispatchLoad load = locked.load();
         PlanVehicles.PlanOfLoad ctx = locked.plan();
-        if (load.status() == LoadStatus.DISPATCHED) {
+        if (load.status().hasLeft()) {
             return detail(header, load);
         }
         // 1.
@@ -1264,7 +1262,7 @@ class DispatchService implements Dispatching {
         Map<UUID, DispatchLoadJpaEntity> live = legacy ? planVehicles.liveLoads(plan) : Map.of();
         UUID thisVehicle = ctx.vehicle().id();
         java.util.function.Predicate<UUID> gone = v -> v.equals(thisVehicle)
-                || live.get(v) != null && live.get(v).getStatus() == LoadStatus.DISPATCHED;
+                || live.get(v) != null && live.get(v).getStatus().hasLeft();
         Map<UUID, List<ShipmentJpaEntity>> byOrder = new java.util.TreeMap<>();
         vehiclesOfShipment.keySet().stream().map(rows::get).filter(Objects::nonNull)
                 .filter(row -> row.getStatus() == ShipmentStatus.READY_TO_DISPATCH)
@@ -1619,7 +1617,8 @@ class DispatchService implements Dispatching {
                 : ridingTogether.partnersOf(rows.values());
         // Every person the load names - who started loading, booked, dispatched, scanned each parcel on - in one call.
         Set<UUID> people = new HashSet<>();
-        Stream.of(header.getDispatchedBy(), header.getLoadingStartedBy(), header.getBookedBy(), header.getAssignedBy())
+        Stream.of(header.getDispatchedBy(), header.getLoadingStartedBy(), header.getBookedBy(), header.getAssignedBy(),
+                        header.getCompletedBy())
                 .filter(Objects::nonNull).forEach(people::add);
         onVehicle.values().stream().map(DispatchLoad.Loaded::loadedBy).filter(Objects::nonNull).forEach(people::add);
         Map<UUID, String> names = people.isEmpty() ? new HashMap<>() : new HashMap<>(identities.displayNames(people));
@@ -1662,8 +1661,10 @@ class DispatchService implements Dispatching {
                 replacement == null ? null : replacement.getId(), replacement == null ? null : replacement.getCode(),
                 header.getWaybillNo(), List.of(), names.get(header.getLoadingStartedBy()),
                 names.get(header.getBookedBy()), warehouse == null ? null : warehouse.prefix(), bookedPrice(load),
-                trackingMilestones(header.getId()), pack.documentPack(), pack.missing(), header.getBookingNote(),
-                vehicleOf(ctx), assignmentOf(header, names));
+                trackingMilestones(header.getId(), rows), pack.documentPack(), pack.missing(), header.getBookingNote(),
+                vehicleOf(ctx), assignmentOf(header, names), header.getCompletedAt() == null ? null
+                        : new CompletionView(header.getCompletedAt(), header.getCompletedBy(),
+                        names.get(header.getCompletedBy()), header.isCompletedOnBehalf()));
     }
 
     /** NC-1b: the plan vehicle's type name and cargo box (inner length × width × height, mm) and payload, as the plan has them. */
@@ -1747,18 +1748,29 @@ class DispatchService implements Dispatching {
         return p == null ? null : new BookedPriceView(p.price(), p.at());
     }
 
-    /** 09 §4.5: the milestones the warehouse manager recorded for the vehicle, oldest first, with who typed them. */
-    private List<TrackingMilestoneView> trackingMilestones(UUID loadId) {
-        var rows = milestones.findByLoadIdOrderByCarrierReportedAtAsc(loadId);
+    /**
+     * 09 §4.5, BR-51: the trip's journey in the order recorded, with who tapped or typed each milestone and, for
+     * ARRIVED, the shipment's code ({@code onManifest} holds those on the trip; another, taken off since, is read).
+     */
+    private List<TrackingMilestoneView> trackingMilestones(UUID loadId, Map<UUID, ShipmentJpaEntity> onManifest) {
+        var rows = milestones.findByLoadIdOrderByRecordedAtAscIdAsc(loadId);
         if (rows.isEmpty()) {
             return List.of();
         }
         Set<UUID> people = rows.stream().map(r -> r.getRecordedBy()).filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         Map<UUID, String> names = people.isEmpty() ? Map.of() : identities.displayNames(people);
+        Set<UUID> elsewhere = rows.stream().map(r -> r.getShipmentId())
+                .filter(id -> id != null && !onManifest.containsKey(id)).collect(Collectors.toSet());
+        Map<UUID, String> codes = new HashMap<>();
+        onManifest.values().forEach(s -> codes.put(s.getId(), s.getCode()));
+        if (!elsewhere.isEmpty()) {
+            shipments.findByIdIn(elsewhere).forEach(s -> codes.put(s.getId(), s.getCode()));
+        }
         return rows.stream().map(r -> new TrackingMilestoneView(r.getMilestone(), r.getCarrierReportedAt(),
-                r.getRecordedAt(), r.getRecordedBy(), r.getRecordedBy() == null ? null : names.get(r.getRecordedBy())))
-                .toList();
+                r.getRecordedAt(), r.getRecordedBy(), r.getRecordedBy() == null ? null : names.get(r.getRecordedBy()),
+                r.getShipmentId(), r.getShipmentId() == null ? null : codes.get(r.getShipmentId()),
+                r.isEnteredOnBehalf(), r.getNote())).toList();
     }
 
     /**

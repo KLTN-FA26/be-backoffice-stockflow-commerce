@@ -22,6 +22,8 @@ final class FulfillmentResources {
     static final String DISPATCH = FulfillmentPermissions.DISPATCH;
     static final String CONTROLLED_CANCELLATIONS = FulfillmentPermissions.CONTROLLED_CANCELLATIONS;
     static final String TRACKING_MILESTONES = FulfillmentPermissions.TRACKING_MILESTONES;
+    /** Delivery round P4 (V20270330000300): the driver's own trips on the app - the role DRIVER only. */
+    static final String DRIVER_TRIPS = "driver-trips";
     static final String DELIVERY_CORRECTIONS = FulfillmentPermissions.DELIVERY_CORRECTIONS;
     /**
      * The order module's resource, declared there ({@code OrderResources.ORDERS}): a customer reads their own order's

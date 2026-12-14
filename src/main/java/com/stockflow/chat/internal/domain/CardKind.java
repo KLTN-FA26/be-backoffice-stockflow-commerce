@@ -37,5 +37,11 @@ public enum CardKind {
     /** A return request and where it stands, from the request to the refund (D11.2). */
     RETURN_REQUEST,
     /** A delivery that failed and what Sales decided: deliver again or cancel the rest (D11.3). */
-    DELIVERY_FAILURE
+    DELIVERY_FAILURE,
+    /**
+     * P7b (17 §4.16): a delivery that left cartons missing - "Giao thiếu N thùng" - and how it is put right: delivered
+     * again with the next batch or separately, or reduced off the order. Information for the customer: Sales choose and
+     * carry it out (GT-43, 14/12/2026).
+     */
+    DELIVERY_SHORTFALL
 }

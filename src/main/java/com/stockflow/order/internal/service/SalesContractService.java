@@ -387,7 +387,11 @@ class SalesContractService implements SalesContracts {
                 given.penaltyPercent() == null ? current.penaltyPercent() : given.penaltyPercent(),
                 given.quantityTolerancePercent() == null ? current.quantityTolerancePercent()
                         : given.quantityTolerancePercent(),
-                given.warrantyMonths() == null ? current.warrantyMonths() : given.warrantyMonths(), seller, buyer);
+                given.warrantyMonths() == null ? current.warrantyMonths() : given.warrantyMonths(), seller, buyer,
+                // P7b: left out, kept - a draft is then given the standard ones (SalesContract.reviseAgreement).
+                given.shortfallChoiceDays() == null ? current.shortfallChoiceDays() : given.shortfallChoiceDays(),
+                given.failedDeliveryFeeClause() == null ? current.failedDeliveryFeeClause()
+                        : given.failedDeliveryFeeClause());
     }
 
     private static boolean blank(String text) {
@@ -1211,7 +1215,9 @@ class SalesContractService implements SalesContracts {
                 full.plannedDeliveryBatches(), null, full.signingPending(), null,
                 // §6.5: a supplement the customer was never sent is not named to them (signing stays off all the same).
                 full.openSupplement() != null && full.openSupplement().visibleToCustomer() ? full.openSupplement()
-                        : null, full.revisingFor(), null, null, full.mergeAskPending(), full.supplementInPreparation());
+                        : null, full.revisingFor(), null, null, full.mergeAskPending(), full.supplementInPreparation())
+                // P7b: the shortfall terms are the paper's - the customer reads them, not those of a draft reworked.
+                .withShortfallTerms(reopened ? null : full.shortfallTerms());
     }
 
     /** Signed by both sides: the code printed on the certificate page is the customer's to have only then. */
@@ -1820,7 +1826,13 @@ class SalesContractService implements SalesContracts {
                 ? quoteSearch.suggestedDeliveryDatesOf(orderId).stream().filter(day -> !day.isBefore(today()))
                 .toList() : List.of();
         return view.withSupplements(open, revising, contract.contentStaleSince(), mismatches).withAsks(mergeAsk, unsent)
-                .withSuggestedDeliveryDates(suggested);
+                .withSuggestedDeliveryDates(suggested).withShortfallTerms(shortfallTerms(contract));
+    }
+
+    /** P7b (14 BR-50, GT-27): the contract's shortfall terms as it prints them. */
+    static SalesContracts.ShortfallTerms shortfallTerms(SalesContract contract) {
+        return new SalesContracts.ShortfallTerms(contract.shortfallChoiceDays(), contract.failedDeliveryFeeClause(),
+                contract.shortfallChoiceDays() != null);
     }
 
     private com.stockflow.order.internal.domain.OrderAmendments amendments;

@@ -95,7 +95,7 @@ class OrderDeliveredInFullTest {
         order.recordShipmentDelivered(S1, day(2), STAFF);
         order.recordShipmentDelivered(S2, day(6), STAFF);
         order.correctShipmentToFailed(S1, DeliveryFailureReason.CUSTOMER_ABSENT, null, day(7), STAFF);
-        assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        assertThat(order.status()).as("P9 (GT-34): back to SHIPPED").isEqualTo(OrderStatus.SHIPPED);
         assertThat(order.deliveredAt()).as("no longer delivered in full").isNull();
         assertThat(order.deliveredInFullAt()).isEmpty();
 
@@ -187,12 +187,13 @@ class OrderDeliveredInFullTest {
 
     @Test
     @DisplayName("BE-17 / Q-12: a LOST shipment closed by Sales - units closed and settled now, the order out of "
-            + "DELIVERY_FAILED; never delivered on this order afterwards; its reason no longer changes")
+            + "SHIPPED (P9: no longer DELIVERY_FAILED); never delivered on this order afterwards; its reason no longer "
+            + "changes")
     void lostShipmentClosed() {
         Order order = twoShipments();
         order.recordShipmentDelivered(S1, day(1), STAFF);
         order.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.LOST, null, day(2), STAFF);
-        assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        assertThat(order.status()).as("P9 (GT-34): a failed delivery leaves it SHIPPED").isEqualTo(OrderStatus.SHIPPED);
 
         Order.ShipmentClosure closure = order.closeLostShipment(S2, "Hãng xác nhận thất lạc", day(10), STAFF);
 

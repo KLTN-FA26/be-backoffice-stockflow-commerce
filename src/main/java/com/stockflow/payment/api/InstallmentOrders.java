@@ -67,6 +67,35 @@ public interface InstallmentOrders {
     java.util.Map<UUID, Instant> batchesDeliveredAt(UUID orderId);
 
     /**
+     * P8 (kltn-docs 15 §4.1 step 2a, BR-38, TT-10): the delivery batches of the order whose first delivery is over and
+     * had exceptions - every shipment of the batch has its delivery result (DELIVERED, or DELIVERED_WITH_EXCEPTIONS),
+     * and at least one was delivered with exceptions - each with what its shipments carried and what the customer
+     * received, by value with VAT, and when the last of them was delivered. A make-up shipment is not part of it (it
+     * makes up the shortfall, its own delivery settles the remainder), nor a shipment whose units left it (carried again
+     * by a redelivery, or closed). What the after-delivery installment tied to the batch is split by. Empty for none.
+     */
+    default java.util.Map<UUID, BatchReceipt> batchReceipts(UUID orderId) {
+        return java.util.Map.of();
+    }
+
+    /**
+     * What a batch's first delivery carried and what of it the customer received (P8, 15 BR-38).
+     *
+     * @param carriedValue  the cartons its shipments carried, at their order line's unit price with VAT
+     * @param receivedValue those of them the customer received, likewise; equal to {@code carriedValue} when nothing was
+     *                      refused or missing (after a correction, say)
+     * @param receivedAt    the latest delivery among them - the day the share received is due from
+     */
+    record BatchReceipt(UUID deliveryBatchId, java.math.BigDecimal carriedValue, java.math.BigDecimal receivedValue,
+                        Instant receivedAt) {
+
+        /** Whether something carried was not received. */
+        public boolean shortfall() {
+            return receivedValue.compareTo(carriedValue) < 0;
+        }
+    }
+
+    /**
      * WF-05 decision Q-20 (BE-33): the goods of the order handed over to a carrier, and the delivery batches they
      * carried - every shipment the order knows of, whatever became of it. {@link HandedOverGoods#NONE} for no such order
      * or none handed over. Read in the caller's transaction, after {@link #lockForPayment}.

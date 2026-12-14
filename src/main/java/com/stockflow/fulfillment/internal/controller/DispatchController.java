@@ -315,17 +315,24 @@ class DispatchController {
     }
 
     @PostMapping("/{loadId}/tracking-milestones")
-    @Operation(summary = "09 §4.5 (decision 2026-12-02): a milestone of the journey the carrier told the warehouse about "
-            + "- PICKED_UP or IN_TRANSIT - at the time it gave, on a vehicle that left. Each once per load, never "
-            + "changed; it moves no shipment or order. 400 VALIDATION_FAILED (unknown milestone, reportedAt before the "
-            + "vehicle left or in the future); 404 LOAD_NOT_FOUND; 409 TRACKING_MILESTONE_LOAD_NOT_DISPATCHED, "
-            + "TRACKING_MILESTONE_ALREADY_RECORDED")
+    @Operation(summary = "09 §4.5, BR-51, BR-55 (GT-16): a milestone of the trip's journey entered on the driver's "
+            + "behalf, with the same rules as the app - DEPARTED (the trip DISPATCHED, once), ARRIVED (shipmentId "
+            + "required: a shipment on the trip still HANDED_OVER, once per shipment, after DEPARTED), RETURNED ('Về "
+            + "kho': after DEPARTED, no shipment HANDED_OVER; the trip COMPLETED, its vehicle and driver free) - with a "
+            + "note (required) and the trip's version; recorded enteredOnBehalf by the caller. A trip that left before "
+            + "vehicles were assigned is brought back the same way (DEPARTED first). Append-only; it moves no shipment "
+            + "or order. 400 VALIDATION_FAILED (PICKED_UP / IN_TRANSIT - read-only - or another milestone, ARRIVED "
+            + "without shipmentId, no note); 404 LOAD_NOT_FOUND; 409 TRACKING_MILESTONE_ALREADY_RECORDED, "
+            + "OPTIMISTIC_LOCK, TRACKING_MILESTONE_LOAD_NOT_DISPATCHED, TRIP_NOT_DEPARTED, SHIPMENT_NOT_ON_TRIP, "
+            + "SHIPMENT_ALREADY_SETTLED, TRIP_SHIPMENTS_PENDING (details.shipmentCodes)")
     @RequiresPermission(resource = FulfillmentResources.TRACKING_MILESTONES, action = Action.UPDATE)
-    @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId")
+    @Auditable(action = AuditAction.UPDATE, resourceType = "dispatch-load", resourceId = "#loadId",
+            details = "{milestone: #request.milestone(), shipmentId: #request.shipmentId(), note: #request.note()}")
     public ApiResponse<LoadResponse> recordTrackingMilestone(@PathVariable UUID loadId,
             @Valid @RequestBody TrackingMilestoneRequest request, @AuthenticatedUser CurrentUser actor) {
         return ApiResponse.ok(mapper.toResponse(dispatching.recordTrackingMilestone(loadId,
-                new Dispatching.TrackingMilestoneEntry(request.milestone(), request.reportedAt()), actor)));
+                new Dispatching.TrackingMilestoneEntry(request.milestone(), request.shipmentId(), request.note(),
+                        request.version()), actor)));
     }
 
     @PostMapping("/{loadId}/loading-start")

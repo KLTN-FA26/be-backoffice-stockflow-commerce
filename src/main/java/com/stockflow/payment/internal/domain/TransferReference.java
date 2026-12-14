@@ -32,7 +32,7 @@ public record TransferReference(List<String> contractNumbers, int seq) {
      * either after a separator or run together with the sequence ({@code \d{7,}}): split later.
      */
     private static final Pattern REFERENCE = Pattern.compile(
-            "HD ?(\\d{8}) ?(\\d{6,} \\d{1,3}|\\d{7,}) ?(DOT|FEE) ?(\\d{1,2})(?!\\d)");
+            "HD ?(\\d{8}) ?(\\d{6,} \\d{1,3}|\\d{7,}) ?(DOT|FEE) ?(\\d{1,2})(CL)?(?!\\d)");
     private static final int MAX_COUNT_DIGITS = 3;
 
     public TransferReference {
@@ -59,9 +59,17 @@ public record TransferReference(List<String> contractNumbers, int seq) {
             if (numbers.isEmpty() || n < 1) {
                 continue;
             }
+            boolean remainder = m.group(5) != null;
+            if (remainder && "FEE".equals(m.group(3))) {
+                continue;
+            }
             int seq = "FEE".equals(m.group(3)) ? Installment.FIRST_FEE_SEQ + n - 1 : n;
             if ("FEE".equals(m.group(3)) ? seq > Installment.LAST_FEE_SEQ : seq >= Installment.FIRST_FEE_SEQ) {
                 continue;
+            }
+            if (remainder) {
+                // P8 (15 BR-38): "DOT2CL" is the remainder of installment 2, numbered 40 after it.
+                seq += Installment.REMAINDER_SEQ_OFFSET;
             }
             found.add(new TransferReference(numbers, seq));
         }

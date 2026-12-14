@@ -91,12 +91,22 @@ class AfterSalesCardsAdapter implements AfterSalesCards {
                     rides, redelivery == null ? null : redelivery.feeGross(), VND, failure.redeliveryShipmentId(),
                     latest(failure.closedAt(), failure.redeliveredAt(), failure.decidedAt(), failure.goodsBackAt(),
                             failure.openedAt()),
-                    !failure.status().isClosed() && failure.awaitingReceipt(), dueAt(order, failure));
+                    !failure.status().isClosed() && failure.awaitingReceipt(), dueAt(order, failure),
+                    order.shipments().stream().filter(s -> s.id().equals(failure.failedShipmentId())).findFirst()
+                            .map(s -> s.carriage() == null ? null : s.carriage().shipmentCode()).orElse(null),
+                    batches.batch(order, failure.deliveryBatchId()).map(DeliveryBatch::seq).orElse(null),
+                    failure.decisionInForce().map(d -> d.kind().name()).orElse(null), failure.replyDueOn());
         }));
     }
 
     /** Audit D3: the end of the answer period, as the case view computes it ({@code DeliveryFailureService.view}). */
     private Instant dueAt(Order order, DeliveryFailureCase failure) {
+        if (!failure.legacy()) {
+            // P7a (GT-4): the end of the day the answer period ends, while the case waits for Sales.
+            return failure.status() == DeliveryFailureCase.Status.OPEN && failure.replyDueOn() != null
+                    ? failure.replyDueOn().plusDays(1).atStartOfDay(com.stockflow.common.domain.BusinessCalendar.ZONE)
+                    .toInstant() : null;
+        }
         if (replyDays == null || failure.replyPeriodFrom() == null
                 || !DeliveryFailureService.awaitingDecision(order, failure)) {
             return null;
@@ -107,6 +117,28 @@ class AfterSalesCardsAdapter implements AfterSalesCards {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void replyDays(FailedDeliveryReplyDays replyDays) {
         this.replyDays = replyDays;
+    }
+
+    @Override
+    public Optional<ShortfallCardView> shortfall(UUID cardId) {
+        if (cardId == null || shortfalls == null) {
+            return Optional.empty();
+        }
+        // The customer's view: who chose or carried it out is staff detail (16 BR-07).
+        return shortfalls.find(cardId).map(v -> new ShortfallCardView(v.cardId(), v.code(), v.orderId(),
+                v.orderNumber(), v.customerId(), v.shipmentId(), v.shipmentCode(), v.deliveryBatchId(),
+                v.deliveryBatchSeq(), v.deliveredOn(), v.status(), v.missingCartons(), v.thresholdPercent(),
+                v.thresholdCartons(), v.aboveThreshold(), v.legacyContract(), v.lines(), v.options(), v.choice(),
+                v.choiceSource(), v.chosenAt(), null, v.chooseDueOn(), v.executedAt(), null, v.makeUpShipmentId(),
+                v.reductionId(), v.reductionReversedAt(), v.version(), v.updatedAt(), v.makeUpShipmentCode(),
+                v.makeUpTravelsWithBatchSeq(), v.makeUpReleasedAt(), v.makeUpSwitchedToSeparate()));
+    }
+
+    private ShortfallCardService shortfalls;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void shortfalls(ShortfallCardService shortfalls) {
+        this.shortfalls = shortfalls;
     }
 
     private Optional<Order> order(UUID orderId) {

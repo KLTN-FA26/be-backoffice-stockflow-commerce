@@ -136,7 +136,9 @@ public class DocumentPackService {
 
     /**
      * The statuses a pack is printed in, and the facts it needs: ASSIGNED (or LOADING of before). A vehicle that left
-     * (DISPATCHED) prints a copy and needs only something on its manifest; PLANNED and CANCELLED have no pack (BR-37).
+     * (DISPATCHED) prints a copy and needs only something on its manifest; PLANNED and CANCELLED have no pack (BR-37),
+     * nor a trip back at its warehouse (COMPLETED, BR-55: the print records the status it was made in, and
+     * {@code ck_dispatch_load_document_print_status} keeps to those that print).
      */
     private PlanVehicles.PlanOfLoad requirePrintable(DispatchLoadJpaEntity header, DispatchLoad load) {
         LoadStatus status = load.status();

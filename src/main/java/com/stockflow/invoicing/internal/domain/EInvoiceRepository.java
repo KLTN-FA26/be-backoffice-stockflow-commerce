@@ -406,4 +406,30 @@ public interface EInvoiceRepository {
 
     /** The return's pieces were placed (or announced as unplaceable): no longer pending. */
     void settlePendingReturn(UUID returnRequestId, UUID shipmentId, Instant now);
+
+    // ---- P6: a delivery's cartons received corrected ---------------------------------------------------------------
+
+    /**
+     * Marks an invoice at the provider whose delivery's cartons received were corrected (P6; 21 §4.4): followed when
+     * the provider answers ({@code einvoice_delivery_correction_wait}). Outside the invoice's version.
+     *
+     * @return false when it was marked already
+     */
+    boolean markDeliveryCorrected(UUID invoiceId, Instant at);
+
+    /** Whether the invoice was marked by {@link #markDeliveryCorrected} and not followed yet. */
+    boolean awaitsDeliveryCorrection(UUID invoiceId);
+
+    /**
+     * Takes the mark of {@link #markDeliveryCorrected} away: the correction is followed.
+     *
+     * @return false when it was not marked
+     */
+    boolean clearDeliveryCorrected(UUID invoiceId);
+
+    /**
+     * The lines of every adjustment of {@code invoiceId} for a corrected delivery ({@code DELIVERY_CORRECTED}) that is
+     * issued, in order: with the original's own lines, what the invoices say was delivered.
+     */
+    List<EInvoiceLine> issuedDeliveryCorrectionLinesOf(UUID invoiceId);
 }

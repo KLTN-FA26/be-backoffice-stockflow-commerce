@@ -81,14 +81,30 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
                                           + "longer holds the batch's handover back (it is still owed, reminded and "
                                           + "overdue as before). Null when no grant is live, when it is tied to no "
                                           + "batch, and on the customer's own views", nullable = true)
-                                  UUID handoverGrantId) {
+                                  UUID handoverGrantId,
+                                  @Schema(description = "P8 (15 BR-38): ORIGINAL - split by the cartons received of its "
+                                          + "batch's delivery with exceptions, due from that delivery; REMAINDER - the "
+                                          + "\"phần còn lại\", not due (no dueDate) until the make-up delivery or the "
+                                          + "reduction settles the batch; null - not split", nullable = true,
+                                          allowableValues = {"ORIGINAL", "REMAINDER"})
+                                  String splitRole,
+                                  @Schema(description = "REMAINDER: the original it was split from; null otherwise",
+                                          nullable = true)
+                                  UUID parentInstallmentId,
+                                  @Schema(description = "REMAINDER: the original's place in the plan (\"Đợt 2 - phần "
+                                          + "còn lại\"); null otherwise", nullable = true)
+                                  Integer parentSeq,
+                                  @Schema(description = "P8 (15 BR-34, TT-6): HOLD_FOR_CUSTOMER - due from Sales' "
+                                          + "decision to keep the goods of a failed delivery for the customer; null "
+                                          + "otherwise", nullable = true, allowableValues = {"HOLD_FOR_CUSTOMER"})
+                                  String dueBasis) {
 
     public InstallmentResponse withReceivedUnderReview(BigDecimal received) {
         return new InstallmentResponse(installmentId, contractId, contractNumber, orderId, orderNumber, customerId,
                 customerName, customerCode, seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount,
                 outstanding, currency, dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt,
                 transferReference, receipts, daysOverdue, deliveryBatchId, deliveryBatchDeliveredAt,
-                deliveryBatchClosed, received, handoverGrantId);
+                deliveryBatchClosed, received, handoverGrantId, splitRole, parentInstallmentId, parentSeq, dueBasis);
     }
 
     /** With the live grant of its batch, from {@code liveGrantByBatch} (batch id to grant id) read once per answer. */
@@ -98,7 +114,7 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
                 customerName, customerCode, seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount,
                 outstanding, currency, dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt,
                 transferReference, receipts, daysOverdue, deliveryBatchId, deliveryBatchDeliveredAt,
-                deliveryBatchClosed, receivedUnderReview, grant);
+                deliveryBatchClosed, receivedUnderReview, grant, splitRole, parentInstallmentId, parentSeq, dueBasis);
     }
 
     /** Without the delivery batch's id and delivery: a reader that does not show them. */
@@ -112,7 +128,7 @@ public record InstallmentResponse(UUID installmentId, UUID contractId,
         this(installmentId, contractId, contractNumber, orderId, orderNumber, customerId, customerName, customerCode,
                 seq, name, milestone, deliveryBatchSeq, amount, paidAmount, reducedAmount, outstanding, currency,
                 dueDays, reachedAt, dueDate, status, overdue, paidAt, cancelledAt, transferReference, receipts,
-                daysOverdue, null, null, null, BigDecimal.ZERO, null);
+                daysOverdue, null, null, null, BigDecimal.ZERO, null, null, null, null, null);
     }
 
     /** A receipt with a line paying it. */

@@ -91,6 +91,7 @@ class ReturnReceiptRepositoryAdapter implements ReturnReceiptRepository, ReturnR
                         carton.stockPackageId(), carton.lpn(), carton.sku(), carton.lotNumber(), carton.quantity(),
                         carton.condition(), carton.scannedBy(), carton.countedQuantity(), carton.countedBy());
                 added.quarantineIn(carton.quarantineLocationId());
+                added.cameBackAs(carton.source());
                 entity.addCarton(added);
                 counted = true;
             } else {
@@ -238,7 +239,7 @@ class ReturnReceiptRepositoryAdapter implements ReturnReceiptRepository, ReturnR
                 .sorted(java.util.Comparator.comparing(ReturnReceiptCartonJpaEntity::getId))
                 .map(c -> new ReturnReceipt.Carton(c.getId(), c.getStockPackageId(), c.getLpn(), c.getSku(),
                         c.getLotNumber(), c.getQuantity(), c.getConditionNote(), c.getScannedBy(), c.getScannedAt(),
-                        c.getCountedQty(), c.getCountedBy(), c.getQuarantineLocationId()))
+                        c.getCountedQty(), c.getCountedBy(), c.getQuarantineLocationId(), c.getSource()))
                 .toList();
         List<ReturnReceipt.LooseLine> loose = e.getLooseLines().stream()
                 .sorted(java.util.Comparator.comparing(ReturnReceiptLooseLineJpaEntity::getId))

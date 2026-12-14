@@ -61,6 +61,14 @@ public class RedeliveryFeeService implements RedeliveryFees {
         this.installments = installments;
     }
 
+    /** GT-44: where what was paid on a fee cancelled with its decision becomes payable to the customer. */
+    private com.stockflow.payment.internal.domain.CustomerMoneyBook money;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void money(com.stockflow.payment.internal.domain.CustomerMoneyBook money) {
+        this.money = money;
+    }
+
     /**
      * @throws IllegalArgumentException a fee not above zero, or a fee or VAT not a whole, non-negative amount: the
      *                                  caller fixed them at the decision, a wrong one is a defect, not a refusal
@@ -112,6 +120,31 @@ public class RedeliveryFeeService implements RedeliveryFees {
         log.info("Order {}: redelivery fee item {} cancelled, {} paid on it owed back", fee.orderNumber(), fee.seq(),
                 fee.paidAmount().toPlainString());
         return fee.paidAmount();
+    }
+
+    /**
+     * GT-44: under the order's installments' lock, as {@link #charge}. The item is cancelled as {@link #cancel} does;
+     * what was paid on it is a {@code FEE_CANCELLED} payable of the order - the customer's to have refunded or keep as a
+     * credit - instead of the D58 case's owed-back figure.
+     */
+    @Override
+    public BigDecimal cancelWithdrawn(UUID orderId, UUID caseId, UUID feeInstallmentId, java.time.Instant at) {
+        Objects.requireNonNull(caseId, "caseId");
+        Installment fee = installments.lockOfOrder(Objects.requireNonNull(orderId, "orderId")).stream()
+                .filter(i -> i.id().equals(feeInstallmentId)).findFirst()
+                .orElseThrow(() -> new IllegalStateException("Order %s has no fee item %s".formatted(orderId,
+                        feeInstallmentId)));
+        if (!fee.cancelFailedTripFee(at)) {
+            return BigDecimal.ZERO;
+        }
+        Installment saved = installments.save(fee);
+        BigDecimal paid = saved.paidAmount();
+        if (paid.signum() > 0) {
+            money.insert(com.stockflow.payment.internal.domain.CustomerPayable.ofCancelledFee(saved, caseId, at));
+        }
+        log.info("Order {}: redelivery fee item {} cancelled with its decision's withdrawal (case {}), {} paid on it "
+                + "payable to the customer", fee.orderNumber(), fee.seq(), caseId, paid.toPlainString());
+        return paid;
     }
 
     private static boolean whole(BigDecimal amount) {

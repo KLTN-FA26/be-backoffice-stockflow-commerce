@@ -124,7 +124,9 @@ SELECT pg_temp.expect_ok('T2 on its way', $q$
 SELECT pg_temp.expect_fail_by('T3 the same milestone twice for one load', 'uk_tracking_milestone', $q$
     INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, recorded_at, recorded_by)
     VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, 'PICKED_UP', NOW(), NOW(), md5('demo:user:editor')::uuid) $q$);
-SELECT pg_temp.expect_fail_by('T4 RETURNED: only a webhook could report it', 'ck_tracking_milestone_kind', $q$
+-- Since V20270330000100 RETURNED is the driver's "Về kho" (BR-55), tapped on a trip that is out: never typed with a
+-- carrier's time on a trip that is not (99_journey_milestones attacks the rest).
+SELECT pg_temp.expect_fail_by('T4 RETURNED of a trip not out, with a carrier''s time', 'tg_tracking_milestone_journey', $q$
     INSERT INTO fulfillment.tracking_milestone (id, load_id, milestone, carrier_reported_at, recorded_at, recorded_by)
     VALUES (gen_random_uuid(), md5('qa99m:load')::uuid, 'RETURNED', NOW(), NOW(), md5('demo:user:editor')::uuid) $q$);
 SELECT pg_temp.expect_fail_by('T5 RETURNING likewise', 'ck_tracking_milestone_kind', $q$
@@ -174,13 +176,13 @@ SELECT pg_temp.expect_true('G3 none of its columns exists', NOT EXISTS (
          ('ordering', 'delivery_failure_case', 'redelivery_fee_suggested'))));
 SELECT pg_temp.expect_true('G4 the carrier catalogue is gone too (V20270317000100: a booking names no carrier)', NOT EXISTS (
     SELECT 1 FROM information_schema.tables WHERE table_schema = 'fulfillment' AND table_name = 'carrier'));
-SELECT pg_temp.expect_true('G5 the milestone has recorded_by and keeps only the two kinds', EXISTS (
-    SELECT 1 FROM information_schema.columns
-     WHERE table_schema = 'fulfillment' AND table_name = 'tracking_milestone' AND column_name = 'recorded_by')
+-- V20270330000100 (XR-4): the driver's DEPARTED / ARRIVED / RETURNED joined the two kinds typed by hand before, which
+-- stay for the trips of then.
+SELECT pg_temp.expect_true('G5 the milestone has recorded_by; the two kinds of before stay beside the driver''s three',
+    EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'fulfillment' AND table_name = 'tracking_milestone' AND column_name = 'recorded_by')
     AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_tracking_milestone_kind')
-        LIKE '%PICKED_UP%IN_TRANSIT%'
-    AND (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_tracking_milestone_kind')
-        NOT LIKE '%RETURN%');
+        LIKE '%DEPARTED%ARRIVED%RETURNED%PICKED_UP%IN_TRANSIT%');
 SELECT pg_temp.expect_true('G6 the notifications of the removed features and the sweeper''s lock are gone', NOT EXISTS (
     SELECT 1 FROM notification.user_notification WHERE category IN ('CARRIER_BOOKING', 'FREIGHT_OVERRUN'))
     AND NOT EXISTS (SELECT 1 FROM platform.shedlock WHERE name = 'fulfillment.settleCarrierBookings'));

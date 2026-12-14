@@ -109,7 +109,8 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
 
     private static final Logger log = LoggerFactory.getLogger(LoadPlanService.class);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
-    private static final Set<LoadStatus> LOADING = Set.of(LoadStatus.LOADING, LoadStatus.DISPATCHED);
+    private static final Set<LoadStatus> LOADING = Set.of(LoadStatus.LOADING, LoadStatus.DISPATCHED,
+            LoadStatus.COMPLETED);
     /** BR-14: reopening or cancelling the plan calls off its trips not loaded yet - assigned ones included (XR-2). */
     private static final Set<LoadStatus> CANCELLABLE = Set.of(LoadStatus.PLANNED, LoadStatus.ASSIGNED,
             LoadStatus.VEHICLE_BOOKED);
@@ -1245,7 +1246,7 @@ class LoadPlanService implements LoadPlans, LoadPlanReleases {
         LoadPlan plan = store.load(header);
         List<DispatchLoadJpaEntity> vehicleLoads = loadsOf(plan);
         Instant now = clock.instant();
-        boolean vehicleLeft = vehicleLoads.stream().anyMatch(l -> l.getStatus() == LoadStatus.DISPATCHED);
+        boolean vehicleLeft = vehicleLoads.stream().anyMatch(l -> l.getStatus().hasLeft());
         if (!plan.cancelControlled(code, note, vehicleLeft, actor.userId(), now)) {
             return detail(header, plan);
         }
