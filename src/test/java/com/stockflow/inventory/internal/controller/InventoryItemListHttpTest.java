@@ -68,21 +68,30 @@ class InventoryItemListHttpTest {
     @BeforeEach
     void setUp() {
         mvc = new SecuredMvc(mockMvc, decoder);
-        manager = staff("WAREHOUSE_MANAGER", WAREHOUSE_HCM);
-        UUID clerk = staff("WAREHOUSE_STAFF", WAREHOUSE_HCM);
-        ProductionReceivables.Receivable goods = receivables.sent(WAREHOUSE_HCM, 2, 1000);
-        sku = goods.sku();
-        receivables.onTheDock(goods, RECEIVING, 2, clerk);
+        // The grants first: a fixture below that throws must not leave the restore with nothing to write back.
         originalPermissions = identity.roleMatrix(REWRITTEN_ROLE).groups().stream()
                 .flatMap(group -> group.resources().stream())
                 .flatMap(resource -> resource.actions().stream()
                         .filter(RoleMatrixView.ActionChip::granted)
                         .map(action -> resource.code() + ":" + action.action().name()))
                 .toList();
+        manager = staff("WAREHOUSE_MANAGER", WAREHOUSE_HCM);
+        UUID clerk = staff("WAREHOUSE_STAFF", WAREHOUSE_HCM);
+        ProductionReceivables.Receivable goods = receivables.sent(WAREHOUSE_HCM, 2, 1000);
+        sku = goods.sku();
+        receivables.onTheDock(goods, RECEIVING, 2, clerk);
     }
 
+    /**
+     * Skipped when {@link #setUp} failed before reading the grants: a null list is an empty one to
+     * {@code updateRolePermissions}, which would strip every declared grant of the role for every later test of the
+     * shared context (the 403s of a whole build once a fixture broke).
+     */
     @AfterEach
     void restorePermissions() {
+        if (originalPermissions == null) {
+            return;
+        }
         identity.updateRolePermissions(new UpdateRolePermissionsCommand(
                 REWRITTEN_ROLE, identity.roleMatrix(REWRITTEN_ROLE).version(), originalPermissions));
     }

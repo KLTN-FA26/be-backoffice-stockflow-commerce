@@ -54,6 +54,13 @@ class InventoryItemSecurityIntegrationTest {
     @BeforeEach
     void setUp() {
         mvc = new SecuredMvc(mockMvc, decoder);
+        // The grants first: a fixture below that throws must not leave the restore with nothing to write back.
+        originalPermissions = identity.roleMatrix(REWRITTEN_ROLE).groups().stream()
+                .flatMap(group -> group.resources().stream())
+                .flatMap(resource -> resource.actions().stream()
+                        .filter(RoleMatrixView.ActionChip::granted)
+                        .map(action -> resource.code() + ":" + action.action().name()))
+                .toList();
         String sku = "SEC-IT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         itemId = tx.execute(s -> {
             UUID product = Identifiers.newId();
@@ -62,16 +69,18 @@ class InventoryItemSecurityIntegrationTest {
             StockedSkus.customerSkuOn(jdbc, product, sku, "Security fixture");
             return jdbc.queryForObject("select id from inventory.inventory_items where sku=?", UUID.class, sku);
         });
-        originalPermissions = identity.roleMatrix(REWRITTEN_ROLE).groups().stream()
-                .flatMap(group -> group.resources().stream())
-                .flatMap(resource -> resource.actions().stream()
-                        .filter(RoleMatrixView.ActionChip::granted)
-                        .map(action -> resource.code() + ":" + action.action().name()))
-                .toList();
     }
 
+    /**
+     * Skipped when {@link #setUp} failed before reading the grants: a null list is an empty one to
+     * {@code updateRolePermissions}, which would strip every declared grant of the role for every later test of the
+     * shared context (the 403s of a whole build once a fixture broke).
+     */
     @AfterEach
     void restorePermissions() {
+        if (originalPermissions == null) {
+            return;
+        }
         identity.updateRolePermissions(new UpdateRolePermissionsCommand(
                 REWRITTEN_ROLE, identity.roleMatrix(REWRITTEN_ROLE).version(), originalPermissions));
     }
