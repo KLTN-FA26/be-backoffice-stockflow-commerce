@@ -31,6 +31,34 @@ public interface DesignSnapshotJpaRepository extends BaseJpaRepository<DesignSna
             + "and s.confirmedBy is not null and s.artifactId is not null")
     List<SnapshotOf> snapshotsOf(@Param("draftIds") Collection<UUID> draftIds);
 
+    /** {@link SnapshotOf} with what the snapshot froze of the print, and its print file's rule fingerprint. */
+    interface ConfirmedPrintOf extends SnapshotOf {
+        String getPrintMethodCode();
+
+        String getPrintLayout();
+
+        int getColourCount();
+
+        int getPlateCount();
+
+        String getOverLimitReason();
+
+        String getPrintRule();
+
+        String getRuleFingerprint();
+    }
+
+    /**
+     * {@link #snapshotsOf} with the print each froze (owner item 8), in the same one statement: the fingerprint is the
+     * snapshot's print file's ({@code artifact_id}), the rule approval checked it against.
+     */
+    @Query("select s.draftId as draftId, s.id as id, s.printMethodCode as printMethodCode, "
+            + "s.printLayout as printLayout, s.colourCount as colourCount, s.plateCount as plateCount, "
+            + "s.overLimitReason as overLimitReason, s.printRule as printRule, a.printRuleFingerprint as ruleFingerprint "
+            + "from DesignSnapshotJpaEntity s left join DesignArtifactJpaEntity a on a.id = s.artifactId "
+            + "where s.draftId in :draftIds and s.confirmedBy is not null and s.artifactId is not null")
+    List<ConfirmedPrintOf> confirmedPrintsOf(@Param("draftIds") Collection<UUID> draftIds);
+
     /**
      * Every snapshot of {@code draftIds}' designs, approved or not: each may have been issued a customer SKU, and a
      * question about the SKUs a design ever had (a quote naming it, DESIGN_ON_LIVE_QUOTE) must see all of them.

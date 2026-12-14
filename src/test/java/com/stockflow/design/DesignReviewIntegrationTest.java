@@ -344,6 +344,24 @@ class DesignReviewIntegrationTest {
         assertThat(snapshot.get("document").get("surfaces").get("BODY").get("elements").get(0).get("assetId").asText())
                 .isEqualTo(logo);
         assertThat(snapshot.get("assets").findValuesAsText("assetId")).containsExactly(logo);
+        // Owner item 8: the print as approved, from the snapshot - on the snapshot and on the design, in a list too.
+        var frozen = jdbc.queryForMap("SELECT s.colour_count, s.plate_count, a.print_rule_fingerprint "
+                + "FROM design.design_snapshot s JOIN design.design_artifact a ON a.id = s.artifact_id "
+                + "WHERE s.draft_id = ?::uuid", design);
+        assertThat(frozen.get("print_rule_fingerprint")).asString().hasSize(64);
+        for (JsonNode print : List.of(snapshot.get("print"),
+                data(mvc.perform(get("/api/v1/designs/" + design))).get("print").get("confirmed"),
+                data(mvc.perform(get("/api/v1/designs"))).get("items").findParents("id").stream()
+                        .filter(d -> design.equals(d.get("id").asText())).findFirst().orElseThrow()
+                        .get("print").get("confirmed"))) {
+            assertThat(print.get("methodCode").asText()).isEqualTo("SCREEN");
+            assertThat(print.get("methodName").asText()).isNotBlank().isNotEqualTo("SCREEN");
+            assertThat(print.get("layout").asText()).isEqualTo("ONE_SIDE");
+            assertThat(print.get("colourCount").asInt()).isEqualTo(((Number) frozen.get("colour_count")).intValue());
+            assertThat(print.get("plateCount").asInt()).isEqualTo(((Number) frozen.get("plate_count")).intValue());
+            assertThat(print.get("overLimitReason")).isNull();
+            assertThat(print.get("ruleFingerprint").asText()).isEqualTo(frozen.get("print_rule_fingerprint"));
+        }
         String customerSku = snapshot.get("customerSku").asText();
         // The code the coordinator typed (12 §4.5, chốt lại 2026-12-05).
         assertThat(customerSku).isEqualTo(customerSku(design)).startsWith(sku + "-");

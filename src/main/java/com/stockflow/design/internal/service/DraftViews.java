@@ -24,6 +24,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
 
@@ -109,7 +110,8 @@ class DraftViews {
         // The variant's storefront page, where the studio links back to (kltn-docs 13 chốt lại 2026-12-02).
         Map<String, String> variantSlugs = skus.isEmpty() ? Map.of() : products.variantSlugsOf(skus);
         Map<UUID, String> previews = previewLinks(drafts);
-        Map<UUID, String> customerSkuOf = customerSkusOf(drafts);
+        Map<UUID, DesignSnapshotJpaRepository.ConfirmedPrintOf> confirmedOf = confirmedPrintsOf(drafts);
+        Map<UUID, String> customerSkuOf = customerSkusOf(confirmedOf);
         Set<UUID> customerIds = drafts.stream().map(DesignDraftJpaEntity::getCustomerId).filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         Map<UUID, String> customerNames = customers.fullNames(customerIds);
@@ -126,7 +128,7 @@ class DraftViews {
             DesignWorkflowService.PrintView print = d.getPrintMethodCode() == null ? null : printView(d,
                     rules.computeIfAbsent(java.util.Arrays.asList(d.getTemplateId(), d.getPrintMethodCode(),
                             d.getPrintLayout()), key -> printRules.effective(d.getTemplateId(),
-                            d.getPrintMethodCode(), d.getPrintLayout())).orElse(null));
+                            d.getPrintMethodCode(), d.getPrintLayout())).orElse(null), confirmedOf.get(d.getId()));
             DesignProjectJpaEntity project = d.getProjectId() == null ? null : projectsById.get(d.getProjectId());
             return view(d, product.map(ProductSummary::name).orElse(null), saved.get(d.getId()),
                     d.getCurrentArtifactId() == null ? null : previews.get(d.getCurrentArtifactId()),
@@ -138,7 +140,8 @@ class DraftViews {
         }).toList();
     }
 
-    private DesignWorkflowService.PrintView printView(DesignDraftJpaEntity d, PrintRules.Rule rule) {
+    private DesignWorkflowService.PrintView printView(DesignDraftJpaEntity d, PrintRules.Rule rule,
+                                                      DesignSnapshotJpaRepository.ConfirmedPrintOf confirmed) {
         List<Map<String, Object>> flags = null;
         if (d.getReviewFlags() != null) {
             try {
@@ -151,7 +154,11 @@ class DraftViews {
         }
         return new DesignWorkflowService.PrintView(d.getPrintMethodCode(),
                 rule == null ? null : rule.option().methodName(), d.getPrintLayout(), d.getCountedColours(), flags,
-                rule == null ? null : rule.maxColours(), rule == null ? null : rule.option().overLimitPolicy());
+                rule == null ? null : rule.maxColours(), rule == null ? null : rule.option().overLimitPolicy(),
+                confirmed == null ? null : ConfirmedPrints.of(confirmed.getPrintMethodCode(),
+                        confirmed.getPrintLayout(), confirmed.getColourCount(), confirmed.getPlateCount(),
+                        confirmed.getOverLimitReason(), confirmed.getPrintRule(), confirmed.getRuleFingerprint(),
+                        json));
     }
 
     /**
@@ -220,15 +227,24 @@ class DraftViews {
      * The customer's own SKU of each approved design, by design. It is issued with the design's snapshot at approval,
      * so only an approved design has one; read in the transaction of an approval, it is the SKU that approval issued.
      */
-    private Map<UUID, String> customerSkusOf(List<DesignDraftJpaEntity> drafts) {
+    /**
+     * The approved snapshot of each approved design of the page, with the print it froze (owner item 8), in one
+     * statement: it serves the customer SKUs and the confirmed print alike.
+     */
+    private Map<UUID, DesignSnapshotJpaRepository.ConfirmedPrintOf> confirmedPrintsOf(
+            List<DesignDraftJpaEntity> drafts) {
         List<UUID> approved = drafts.stream().filter(d -> d.getStatus() == DesignStatus.APPROVED)
                 .map(DesignDraftJpaEntity::getId).toList();
         if (approved.isEmpty()) {
             return Map.of();
         }
-        Map<UUID, UUID> snapshotOf = snapshots.snapshotsOf(approved).stream()
-                .collect(Collectors.toMap(DesignSnapshotJpaRepository.SnapshotOf::getDraftId,
-                        DesignSnapshotJpaRepository.SnapshotOf::getId));
+        return snapshots.confirmedPrintsOf(approved).stream().collect(Collectors.toMap(
+                DesignSnapshotJpaRepository.ConfirmedPrintOf::getDraftId, Function.identity(), (a, b) -> a));
+    }
+
+    private Map<UUID, String> customerSkusOf(Map<UUID, DesignSnapshotJpaRepository.ConfirmedPrintOf> confirmed) {
+        Map<UUID, UUID> snapshotOf = new HashMap<>();
+        confirmed.forEach((design, snapshot) -> snapshotOf.put(design, snapshot.getId()));
         if (snapshotOf.isEmpty()) {
             return Map.of();
         }

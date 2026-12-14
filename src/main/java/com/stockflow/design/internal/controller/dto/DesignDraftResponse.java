@@ -44,9 +44,20 @@ public record DesignDraftResponse(UUID id, UUID customerId, UUID productId, UUID
      * How the design prints: {@code countedColours} and {@code reviewFlags} ({@code [{rule, surfaceCode, elementId,
      * estimated, limit}]}) as counted at submission, absent before; {@code maxColours} and {@code overLimitPolicy}
      * ({@code REVIEW}, {@code BLOCK}) of the method as it is now, absent when it is no longer offered.
+     * {@code confirmed}: once APPROVED, what the snapshot froze (owner item 8); absent before.
      */
     public record Print(String methodCode, String methodName, String layout, Integer countedColours,
-                        List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy) {
+                        List<Map<String, Object>> reviewFlags, Integer maxColours, String overLimitPolicy,
+                        ConfirmedPrint confirmed) {
+    }
+
+    /**
+     * What an approved design is printed with, as its snapshot froze it: the method and its name at approval, the
+     * layout, the colours and plates the coordinator confirmed, why it was approved over the limit (absent within it)
+     * and the fingerprint of the rule its print file was drawn under (absent when the file recorded none).
+     */
+    public record ConfirmedPrint(String methodCode, String methodName, String layout, int colourCount,
+                                 int plateCount, String overLimitReason, String ruleFingerprint) {
     }
 
     /**

@@ -44,7 +44,12 @@ class DesignWorkflowWebMapper {
 
     private static DesignDraftResponse.Print print(DesignWorkflowService.PrintView p) {
         return p == null ? null : new DesignDraftResponse.Print(p.methodCode(), p.methodName(), p.layout(),
-                p.countedColours(), p.reviewFlags(), p.maxColours(), p.overLimitPolicy());
+                p.countedColours(), p.reviewFlags(), p.maxColours(), p.overLimitPolicy(), confirmed(p.confirmed()));
+    }
+
+    private static DesignDraftResponse.ConfirmedPrint confirmed(DesignWorkflowService.ConfirmedPrintView c) {
+        return c == null ? null : new DesignDraftResponse.ConfirmedPrint(c.methodCode(), c.methodName(), c.layout(),
+                c.colourCount(), c.plateCount(), c.overLimitReason(), c.ruleFingerprint());
     }
 
     private static DesignDraftResponse.LastReturn lastReturn(DesignWorkflowService.ReturnView r) {
@@ -64,7 +69,7 @@ class DesignWorkflowWebMapper {
                 .toList(), s.customerSku(), s.sourceFiles().stream()
                 .map(f -> new DesignSnapshotResponse.SourceFile(f.sourceFileId(), f.assetId(), f.format(),
                         f.originalName(), f.contentType(), f.sizeBytes(), f.checksum()))
-                .toList());
+                .toList(), confirmed(s.print()));
     }
 
     DesignDecisionResponse toResponse(DesignWorkflowService.DecisionView d) {
