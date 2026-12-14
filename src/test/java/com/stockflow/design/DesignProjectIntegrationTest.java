@@ -100,6 +100,7 @@ class DesignProjectIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired RecordedEvents.Recorder recorded;
     @Autowired DesignProjectService projectService;
+    @Autowired org.springframework.context.ApplicationContext context;
     @MockitoBean UploadInspection inspection;
     @MockitoBean CurrentUserProvider users;
 
@@ -1055,6 +1056,37 @@ class DesignProjectIntegrationTest {
                         .value("NOT_FOUND"));
         assertThat(statusOf(fresh)).isEqualTo("DRAFT");
         assertThat(statusOf(stale)).isEqualTo("DRAFT");
+    }
+
+    /**
+     * Owner item 4: an open quote request opens its design only to the sales staff who may act for the customer -
+     * its owner or cover, a Sales Manager, anyone while the customer has no working owner (BR-S12) - and another
+     * salesperson's customer is answered as if the design did not exist.
+     */
+    @Test
+    void aQuoteRequestOpensItsDesignOnlyToTheSalesWhoMayActForTheCustomer() throws Exception {
+        String cup = draft(project, middle());
+        batch(cup).andExpect(status().isCreated());
+        as(manager, REVIEWER);
+        decide(cup, true, null).andExpect(status().isOk());
+        as(owner, Set.of());
+        mvc.perform(post("/api/v1/design-projects/" + project + "/quote-requests")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"lines\":[{\"designId\":\"" + cup
+                        + "\",\"cartons\":5}]}")).andExpect(status().isCreated());
+        var owners = new com.stockflow.support.SalesOwners(context);
+        UUID theirs = owners.salesperson();
+        UUID other = owners.salesperson();
+
+        // No working owner yet: anyone may answer it.
+        as(other, SALES);
+        mvc.perform(get("/api/v1/designs/" + cup)).andExpect(status().isOk());
+        owners.own(customerId, theirs);
+        as(theirs, SALES);
+        mvc.perform(get("/api/v1/designs/" + cup)).andExpect(status().isOk());
+        as(other, SALES);
+        mvc.perform(get("/api/v1/designs/" + cup)).andExpect(status().isNotFound());
+        as(SalesForwarding.manager(jdbc), SALES);
+        mvc.perform(get("/api/v1/designs/" + cup)).andExpect(status().isOk());
     }
 
     @Test

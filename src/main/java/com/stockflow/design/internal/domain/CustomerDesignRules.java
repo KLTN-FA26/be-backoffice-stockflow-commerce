@@ -29,14 +29,15 @@ public final class CustomerDesignRules {
     /**
      * Who reads a design (BR-03, B38, plan D7): its owner, while it is not archived; someone who may review designs,
      * while a customer's design waits for review or once it is approved; someone who reads quote requests, while a
-     * customer's design waits for review or is approved and its project's open quote request names it - the sales
-     * staff answering it (kltn-docs 16 §4.2); and someone who may read the Sales review, for a customer they act for
-     * ({@link DesignReadRights#salesReach}), while the design waits for Sales or for the coordinator, or once it was
+     * customer's design waits for review or is approved and its project's open quote request names it, for a customer
+     * they act for ({@link DesignReadRights#reach}) - the sales staff answering it
+     * (kltn-docs 16 §4.2); and someone who may read the Sales review, for a customer they act for
+     * ({@link DesignReadRights#reach}), while the design waits for Sales or for the coordinator, or once it was
      * approved through the Sales step - the designs their round screen shows (design-3d-print plan §11).
      * A returned design is a draft again, its owner's alone, even with its request still open (B40). Anyone else is
      * answered as if it did not exist.
      *
-     * @param customerId       the design's customer, whom a Sales reader must act for
+     * @param customerId       the design's customer, whom a Sales or quote-request reader must act for
      * @param customerDesign   whether the design was started by a customer on a template
      * @param rights           what the reader holds beyond ownership
      * @param quoteRequestOpen whether the design is on its project's open quote request; asked only when that decides
@@ -61,23 +62,16 @@ public final class CustomerDesignRules {
                     || status == DesignStatus.APPROVED)
                 && rights.salesFor(customerId)
                 && (status != DesignStatus.APPROVED || forwardedBySales.getAsBoolean());
+        // Owner item 4: a design read by id through an open request is scoped by the Sales reach, as the Sales review is,
+        // so another salesperson's customer is answered as if it did not exist.
         boolean quotes = !owns && !reviews && !sells && rights.quotes() && customerDesign
                 && (status == DesignStatus.SALES_REVIEW || status == DesignStatus.PENDING_REVIEW
                     || status == DesignStatus.APPROVED)
+                && rights.quotesFor(customerId)
                 && quoteRequestOpen.getAsBoolean();
         if (!owns && !reviews && !sells && !quotes) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
-    }
-
-    /**
-     * {@link #requireReader(UUID, UUID, UUID, DesignStatus, boolean, DesignReadRights, BooleanSupplier,
-     * BooleanSupplier)} for a reader whose Sales right does not matter: with no customer named, no Sales reach covers
-     * the design.
-     */
-    public static void requireReader(UUID actor, UUID owner, DesignStatus status, boolean customerDesign,
-                                     DesignReadRights rights, BooleanSupplier quoteRequestOpen) {
-        requireReader(actor, owner, null, status, customerDesign, rights, quoteRequestOpen, () -> false);
     }
 
     /** Only a draft is renamed, laid out or deleted (§4.1, BR-07, BR-08, BR-16). */
