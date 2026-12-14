@@ -28,8 +28,8 @@ public record ShortfallCardResponse(
         @Schema(nullable = true, allowableValues = {"MAKE_UP_WITH_NEXT_BATCH", "MAKE_UP_SEPARATE", "REDUCE"})
         String choice,
         @Schema(nullable = true, allowableValues = {"UNDER_THRESHOLD", "EXPIRED", "SALES", "CUSTOMER"},
-                description = "Who chose: the threshold, the day passing (REDUCE pre-selected), or Sales; CUSTOMER "
-                        + "only on cards chosen before 14/12/2026 (GT-43)") String choiceSource,
+                description = "Who chose: the threshold, the day passing (REDUCE pre-selected), or Sales; the "
+                        + "customer's own choice only on cards chosen before 14/12/2026 (GT-43)") String choiceSource,
         @Schema(nullable = true) Instant chosenAt, @Schema(nullable = true) String chosenByName, LocalDate chooseDueOn,
         @Schema(nullable = true) Instant executedAt, @Schema(nullable = true) String executedByName,
         @Schema(nullable = true) UUID makeUpShipmentId, @Schema(nullable = true) String makeUpShipmentCode,

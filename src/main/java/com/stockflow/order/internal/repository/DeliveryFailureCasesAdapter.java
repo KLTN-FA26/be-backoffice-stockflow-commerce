@@ -539,8 +539,8 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
             UUID warehouseId) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
-                        SELECT x.order_id, x.id FROM (
-                            SELECT c.order_id, c.id, c.released_at
+                        SELECT x.order_id, x.id, x.released_at, x.make_up FROM (
+                            SELECT c.order_id, c.id, c.released_at, FALSE AS make_up
                               FROM ordering.delivery_failure_case c
                               JOIN ordering.customer_order o ON o.id = c.order_id
                              WHERE c.status = 'REDELIVERY' AND c.released_at IS NOT NULL
@@ -548,7 +548,7 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                AND (CAST(:warehouse AS UUID) IS NULL OR c.warehouse_id = CAST(:warehouse AS UUID))
                             -- P7c: a make-up delivery released and not handed over is picked the same way.
                             UNION ALL
-                            SELECT k.order_id, k.id, k.make_up_released_at
+                            SELECT k.order_id, k.id, k.make_up_released_at, TRUE
                               FROM ordering.delivery_shortfall_card k
                               JOIN ordering.customer_order o ON o.id = k.order_id
                              WHERE k.make_up_released_at IS NOT NULL AND k.make_up_shipment_id IS NULL
@@ -558,8 +558,9 @@ class DeliveryFailureCasesAdapter implements DeliveryFailureCases {
                                     OR k.make_up_warehouse_id = CAST(:warehouse AS UUID))) x
                          ORDER BY x.released_at, x.id""")
                 .setParameter("warehouse", warehouseId).getResultList();
-        return rows.stream().map(r -> new com.stockflow.order.api.ReleasedRedeliveryOfOrder((UUID) r[0], (UUID) r[1]))
-                .toList();
+        // GT-30: a failure case's release time tells a pick of this trip from one of an earlier trip; a make-up's none.
+        return rows.stream().map(r -> new com.stockflow.order.api.ReleasedRedeliveryOfOrder((UUID) r[0], (UUID) r[1],
+                Boolean.TRUE.equals(r[3]) ? null : instant(r[2]))).toList();
     }
 
     @Override

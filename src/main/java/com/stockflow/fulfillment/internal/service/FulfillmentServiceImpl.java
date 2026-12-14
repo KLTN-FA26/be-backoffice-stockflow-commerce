@@ -292,10 +292,25 @@ class FulfillmentServiceImpl implements FulfillmentService {
                 && order.lifecycle().holdReason() == com.stockflow.order.api.HoldReason.INVENTORY;
     }
 
-    /** The delivery failure cases {@code picks} were opened for: their redeliveries have a task already. */
-    private static Set<UUID> redeliveryCasesOf(List<PickJpaEntity> picks) {
-        return picks.stream().map(PickJpaEntity::getRedeliveryKey).filter(java.util.Objects::nonNull)
-                .collect(java.util.stream.Collectors.toSet());
+    /**
+     * The delivery failure cases (and make-up cards) {@code picks} were opened for: their redeliveries have a task
+     * already. GT-30: a case whose redelivery failed again is released again, and only a pick opened since that release
+     * picks it - one opened before picked the earlier trip.
+     */
+    private Set<UUID> redeliveryCasesOf(List<PickJpaEntity> picks) {
+        Set<UUID> picked = new java.util.HashSet<>();
+        picks.stream().filter(pick -> pick.getRedeliveryKey() != null)
+                .collect(java.util.stream.Collectors.groupingBy(PickJpaEntity::getRedeliveryKey))
+                .forEach((key, ofKey) -> {
+                    java.time.Instant releasedAt = ofKey.stream().anyMatch(pick -> pick.getRedeliveryCaseId() != null)
+                            ? orders.redelivery(key).map(com.stockflow.order.api.RedeliveryToPick::releasedAt)
+                            .orElse(null) : null;
+                    if (ofKey.stream().anyMatch(pick -> com.stockflow.order.api.RedeliveryToPick.pickedForRelease(
+                            pick.getCreatedAt(), releasedAt))) {
+                        picked.add(key);
+                    }
+                });
+        return picked;
     }
 
     @Override

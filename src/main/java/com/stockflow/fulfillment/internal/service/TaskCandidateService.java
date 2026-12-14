@@ -66,15 +66,20 @@ class TaskCandidateService implements TaskCandidates {
                 redeliveries.stream().map(ReleasedRedeliveryOfOrder::orderId)).distinct().toList());
         Set<UUID> pickedBatches = existing.stream().map(PickJpaEntity::getDeliveryBatchId)
                 .filter(java.util.Objects::nonNull).collect(Collectors.toSet());
-        Set<UUID> pickedCases = existing.stream().map(PickJpaEntity::getRedeliveryKey)
-                .filter(java.util.Objects::nonNull).collect(Collectors.toSet());
+        java.util.Map<UUID, List<java.time.Instant>> picksOfCase = existing.stream()
+                .filter(pick -> pick.getRedeliveryKey() != null)
+                .collect(Collectors.groupingBy(PickJpaEntity::getRedeliveryKey,
+                        Collectors.mapping(PickJpaEntity::getCreatedAt, Collectors.toList())));
         Set<UUID> awaiting = new java.util.HashSet<>();
         released.stream().filter(batch -> !pickedBatches.contains(batch.batchId()))
                 .map(ReleasedBatchOfOrder::orderId).forEach(awaiting::add);
         // WF-05 D58 (17 §4.15 step 65): goods that came back, released to be delivered again on a trip of their own,
         // write no batch release row - their batch was picked on the first delivery - yet createTask opens a pick for
         // them (redeliveryToPick: a case released and named by no pick). Offered by that same rule.
-        redeliveries.stream().filter(redelivery -> !pickedCases.contains(redelivery.caseId()))
+        // GT-30: a pick opened before the case's latest release picked an earlier trip of it.
+        redeliveries.stream().filter(redelivery -> picksOfCase.getOrDefault(redelivery.caseId(), List.of()).stream()
+                        .noneMatch(openedAt -> com.stockflow.order.api.RedeliveryToPick.pickedForRelease(openedAt,
+                                redelivery.releasedAt())))
                 .map(ReleasedRedeliveryOfOrder::orderId).forEach(awaiting::add);
         return awaiting;
     }

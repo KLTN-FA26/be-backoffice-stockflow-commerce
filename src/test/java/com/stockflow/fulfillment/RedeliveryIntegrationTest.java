@@ -442,11 +442,12 @@ class RedeliveryIntegrationTest {
         assertThat(again.path("decisions")).hasSize(2);
         assertThat(feeItems(orderId)).as("a fee of its own, due at once").hasSize(2);
 
-        // Sales withdraw that decision before its release: OPEN again, the fee decided stays (P8 lowers it).
+        // Sales withdraw that decision before its release: OPEN again, its unpaid fee cancelled with it (GT-44, owner
+        // 14/12/2026); the missed ride's fee, withdrawn by the system, stays due.
         withdraw(orderId, caseId, lastDecision(caseId), "Customer asks to wait").andExpect(status().isOk());
         assertThat(caseRow(caseId)).containsEntry("status", "OPEN").containsEntry("redelivery_withdrawn_reason", "SALES")
                 .containsEntry("reply_due_on", replyDueOn);
-        assertThat(feeItems(orderId)).extracting(fee -> fee.get("status")).containsExactly("DUE", "DUE");
+        assertThat(feeItems(orderId)).extracting(fee -> fee.get("status")).containsExactly("DUE", "CANCELLED");
         // ck_delivery_failure_case_gt: a GT case never restarts its answer period.
         refusedBySql("UPDATE ordering.delivery_failure_case SET last_missed_ride_at = NOW() WHERE id = ?", caseId);
     }
@@ -641,7 +642,7 @@ class RedeliveryIntegrationTest {
     @Test
     @DisplayName("17 §5.7: a decision to deliver again is withdrawn before its release - with a reason, the decision in "
             + "force named, at the case's version - the case OPEN again, the order not put on hold (P7c: it stays "
-            + "PARTIALLY_FULFILLED, the case holds the rest back), the fee decided kept; the rest is not closed around it; decided again (a seller's fault, free); once "
+            + "PARTIALLY_FULFILLED, the case holds the rest back), its unpaid fee cancelled (GT-44); the rest is not closed around it; decided again (a seller's fault, free); once "
             + "released it is no longer withdrawn (DELIVERY_FAILURE_ALREADY_RELEASED)")
     void aDecisionIsWithdrawnBeforeItsRelease() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
@@ -667,8 +668,8 @@ class RedeliveryIntegrationTest {
         JsonNode withdrawn = open.path("decisions").get(0);
         assertThat(withdrawn.hasNonNull("withdrawnAt")).isTrue();
         assertThat(withdrawn.path("withdrawnReason").asText()).isEqualTo("Customer asks to wait");
-        assertThat(feeItems(orderId)).as("a fee decided stays decided (P8 lowers it)").singleElement()
-                .satisfies(fee -> assertThat(fee).containsEntry("status", "DUE"));
+        assertThat(feeItems(orderId)).as("GT-44: withdrawn by Sales, its unpaid fee is no longer owed").singleElement()
+                .satisfies(fee -> assertThat(fee).containsEntry("status", "CANCELLED"));
         sales(body(post(ORDERS + "/" + orderId + "/remainder-closure"), "{\"reasonCode\":\"CUSTOMER_REQUEST\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("ORDER_DELIVERY_FAILURE_USE_DECISION"));

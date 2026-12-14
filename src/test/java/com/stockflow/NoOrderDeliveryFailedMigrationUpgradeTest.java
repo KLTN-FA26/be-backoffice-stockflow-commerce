@@ -82,8 +82,9 @@ class NoOrderDeliveryFailedMigrationUpgradeTest {
         // Ten units on a line of each order with shipments: one shipment carries all ten, failed and pending; the other
         // order's failed shipment carries ten as well, but its units were received back for Sales (owed again).
         for (String order : new String[] {IN_SHIPMENTS, OWES_UNITS}) {
-            String line = order.substring(0, 30) + "11";
-            String shipment = order.substring(0, 30) + "22";
+            // Same 36-character shape as the order id: its last group's 9th-10th digits replaced, so each id is distinct.
+            String line = order.substring(0, 32) + "11" + order.substring(34);
+            String shipment = order.substring(0, 32) + "22" + order.substring(34);
             RawSql.update(db, "INSERT INTO ordering.order_line (id, order_id, sku, quantity, unit_price, currency) "
                     + "VALUES (?::uuid, ?::uuid, 'UPG-P9', 10, 100, 'VND')", line, order);
             RawSql.update(db, "INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at, "

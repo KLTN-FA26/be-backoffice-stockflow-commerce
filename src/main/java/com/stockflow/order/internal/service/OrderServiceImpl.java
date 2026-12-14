@@ -1160,7 +1160,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                     .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null);
         }
         return new com.stockflow.order.api.RedeliveryToPick(failure.id(), failure.deliveryBatchId(), holdIds,
-                failure.units(), travelsWith, seq);
+                failure.units(), travelsWith, seq, false, failure.releasedAt());
     }
 
     private static java.time.LocalDate businessDay(Instant at) {
