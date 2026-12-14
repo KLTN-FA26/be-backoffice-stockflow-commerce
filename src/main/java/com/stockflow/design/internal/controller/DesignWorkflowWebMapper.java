@@ -39,7 +39,7 @@ class DesignWorkflowWebMapper {
                 d.sku(), d.templateCode(), d.reviewRequestedAt(), d.reviewedAt(), d.updatedAt(),
                 d.currentArtifactId(), d.projectId(), d.previewUrl(), d.variantName(), d.productName(),
                 d.customerSku(), d.customerName(), d.unitsPerCarton(), d.projectName(), d.projectStatus(),
-                d.reviewedByName(), d.printColor(), d.variantSlug(), print(d.print()), lastReturn(d.lastReturn()));
+                d.reviewedByName(), d.variantSlug(), print(d.print()), lastReturn(d.lastReturn()));
     }
 
     private static DesignDraftResponse.Print print(DesignWorkflowService.PrintView p) {

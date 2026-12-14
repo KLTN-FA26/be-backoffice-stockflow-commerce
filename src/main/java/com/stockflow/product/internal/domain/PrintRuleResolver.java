@@ -30,7 +30,6 @@ import java.util.stream.Collectors;
  *   <li>every ACTIVE method in every layout;</li>
  *   <li>each value: the exception's, else the cell's, else the method's (the colour limit) or 0 (a margin);</li>
  *   <li>the exception decides whether the option is allowed; without one, the cell's existence does;</li>
- *   <li>a {@code BLACK_ONLY} template allows one colour and no white whatever the method (plan §10 V12);</li>
  *   <li>the merged geometry must be the template's shape's - a frame for a cup on one or two sides, a seam for a cup all
  *       round, neither for a bag; else the option is dropped and reported {@link Incomplete};</li>
  *   <li>the frames must fit the template's own band ({@link Problem#BAND}), which the database cannot check: it
@@ -221,17 +220,8 @@ public final class PrintRuleResolver {
         boolean whiteInk = spec.whiteInk();
         boolean whiteCounts = spec.whiteCounts();
         boolean whiteUnderbase = spec.whiteUnderbase();
-        String whiteSource = PrintRuleSource.METHOD.name();
-        if (template.blackOnly()) {
-            maxColours = 1;
-            whiteInk = false;
-            whiteCounts = false;
-            whiteUnderbase = false;
-            sources.put("maxColours", PrintRuleSource.TEMPLATE.name());
-            whiteSource = PrintRuleSource.TEMPLATE.name();
-        }
         for (String field : List.of("whiteInk", "whiteCounts", "whiteUnderbase")) {
-            sources.put(field, whiteSource);
+            sources.put(field, PrintRuleSource.METHOD.name());
         }
         for (String field : List.of("inkMode", "toneMode", "minLineMm", "minTextPt", "minReverseLineMm",
                 "minReverseTextPt", "specialInks", "overLimitPolicy", "taperedCupArtwork")) {

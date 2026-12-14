@@ -36,9 +36,6 @@ public class CustomizationTemplateJpaEntity extends BaseEntity {
     @Column(name = "min_dpi", nullable = false)
     private int minDpi;
 
-    @Column(name = "print_color", nullable = false, length = 16)
-    private String printColor;
-
     @JdbcTypeCode(SqlTypes.ARRAY)
     @Column(name = "allowed_file_formats", nullable = false, columnDefinition = "text[]")
     private String[] allowedFileFormats;
@@ -101,7 +98,6 @@ public class CustomizationTemplateJpaEntity extends BaseEntity {
     public String getCode() { return code; }
     public String getName() { return name; }
     public int getMinDpi() { return minDpi; }
-    public String getPrintColor() { return printColor; }
     public String[] getAllowedFileFormats() { return allowedFileFormats; }
     public int getMaxFileSizeMb() { return maxFileSizeMb; }
     public String[] getAllowedFontCodes() { return allowedFontCodes; }
@@ -120,11 +116,10 @@ public class CustomizationTemplateJpaEntity extends BaseEntity {
     public void movePrintVersion(long next) { printVersion = next; }
 
     /** Everything a Sales Manager edits at once; the model as its stored JSON object. */
-    public void describe(String name, int minDpi, String printColor, String[] allowedFileFormats, int maxFileSizeMb,
+    public void describe(String name, int minDpi, String[] allowedFileFormats, int maxFileSizeMb,
                          String[] allowedFontCodes, Map<String, Object> modelParams) {
         this.name = name;
         this.minDpi = minDpi;
-        this.printColor = printColor;
         this.allowedFileFormats = allowedFileFormats;
         this.maxFileSizeMb = maxFileSizeMb;
         this.allowedFontCodes = allowedFontCodes;

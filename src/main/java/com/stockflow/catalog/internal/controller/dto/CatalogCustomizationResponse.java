@@ -26,7 +26,7 @@ public record CatalogCustomizationResponse(
      * parametric {@code model}. {@code printOptions}: each print method and layout the customer may choose, with
      * its effective rule and {@code fingerprint} (empty: the variant offers none - the customer chats with Sales).
      */
-    public record Template(UUID templateId, String code, String name, String sku, int minDpi, String printColor,
+    public record Template(UUID templateId, String code, String name, String sku, int minDpi,
                            List<String> allowedFileFormats, int maxFileSizeMb,
                            List<String> allowedFontCodes, Model model, List<Area> printAreas, boolean hasCartonSpec,
                            Model3d model3d, List<PrintOption> printOptions) {

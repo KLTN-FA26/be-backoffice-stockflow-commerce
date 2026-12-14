@@ -38,7 +38,6 @@ final class TemplateShapes {
         shape.put("name", config.name());
         shape.put("sku", config.sku());
         shape.put("minDpi", config.minDpi());
-        shape.put("printColor", config.printColor());
         shape.put("allowedFileFormats", config.allowedFileFormats());
         shape.put("maxFileSizeMb", config.maxFileSizeMb());
         if (config.allowedFontCodes() != null) {

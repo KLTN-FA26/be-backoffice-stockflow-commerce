@@ -14,8 +14,6 @@ import com.stockflow.design.internal.repository.DesignProjectJpaRepository;
 import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
-import com.stockflow.product.api.PrintConfig;
-import com.stockflow.product.api.PrintConfigs;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.ProductSummary;
 import java.time.Instant;
@@ -61,7 +59,6 @@ class DraftViews {
     private final com.stockflow.inventory.api.UomConversionService units;
     private final DesignProjectJpaRepository projects;
     private final IdentityService identities;
-    private final PrintConfigs printConfigs;
     private final PrintRules printRules;
     private final com.stockflow.design.internal.repository.DesignDecisionJpaRepository decisions;
     private final com.stockflow.design.internal.repository.DesignDecisionIssueJpaRepository issues;
@@ -71,11 +68,10 @@ class DraftViews {
     DraftViews(ProductService products, DesignDocumentJpaRepository documents, DesignArtifactJpaRepository artifacts,
                FileTransfers files, DesignSnapshotJpaRepository snapshots, CustomerSkus customerSkus,
                CustomerService customers, com.stockflow.inventory.api.UomConversionService units,
-               DesignProjectJpaRepository projects, IdentityService identities, PrintConfigs printConfigs,
+               DesignProjectJpaRepository projects, IdentityService identities,
                PrintRules printRules, com.stockflow.design.internal.repository.DesignDecisionJpaRepository decisions,
                com.stockflow.design.internal.repository.DesignDecisionIssueJpaRepository issues,
                com.fasterxml.jackson.databind.ObjectMapper json) {
-        this.printConfigs = printConfigs;
         this.printRules = printRules;
         this.decisions = decisions;
         this.issues = issues;
@@ -122,15 +118,6 @@ class DraftViews {
         Set<UUID> reviewers = drafts.stream().map(DesignDraftJpaEntity::getReviewedBy).filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         Map<UUID, String> reviewerNames = reviewers.isEmpty() ? Map.of() : identities.displayNames(reviewers);
-        // kltn-docs 12 §4.4 (2026-12-02): the reviewer sees whether the template prints black only; one read per
-        // distinct template, as the products are read.
-        Map<UUID, Optional<String>> printColors = new HashMap<>();
-        for (DesignDraftJpaEntity draft : drafts) {
-            if (draft.getTemplateId() != null) {
-                printColors.computeIfAbsent(draft.getTemplateId(),
-                        id -> printConfigs.byId(id).map(PrintConfig::printColor));
-            }
-        }
         Map<UUID, DesignWorkflowService.ReturnView> returnsOf = lastReturns(drafts);
         // The method's limit and policy as they are now, one read per distinct template, method and layout.
         Map<List<Object>, Optional<PrintRules.Rule>> rules = new HashMap<>();
@@ -147,7 +134,6 @@ class DraftViews {
                     d.getCustomerId() == null ? null : customerNames.get(d.getCustomerId()),
                     d.getSku() == null ? null : perCarton.get(d.getSku()), project,
                     d.getReviewedBy() == null ? null : reviewerNames.get(d.getReviewedBy()),
-                    d.getTemplateId() == null ? null : printColors.get(d.getTemplateId()).orElse(null),
                     d.getSku() == null ? null : variantSlugs.get(d.getSku()), print, returnsOf.get(d.getId()));
         }).toList();
     }
@@ -289,7 +275,7 @@ class DraftViews {
                                                         Instant layoutSaved, String previewUrl, String variantName,
                                                         String customerSku, String customerName,
                                                         Integer unitsPerCarton, DesignProjectJpaEntity project,
-                                                        String reviewedByName, String printColor, String variantSlug,
+                                                        String reviewedByName, String variantSlug,
                                                         DesignWorkflowService.PrintView print,
                                                         DesignWorkflowService.ReturnView lastReturn) {
         Instant rowChanged = d.getLastModifiedAt() != null ? d.getLastModifiedAt() : d.getCreatedAt();
@@ -301,6 +287,6 @@ class DraftViews {
                 d.getReviewRequestedAt(), d.getReviewedAt(), updatedAt, d.getProjectId(), previewUrl, variantName,
                 productName, customerSku, customerName, unitsPerCarton,
                 project == null ? null : project.getName(), project == null ? null : project.getStatus().name(),
-                reviewedByName, printColor, variantSlug, print, lastReturn);
+                reviewedByName, variantSlug, print, lastReturn);
     }
 }

@@ -120,25 +120,23 @@ class PrintConfigRulesTest {
 
     @Test
     void limitsAreCheckedAndFormatsDeduplicated() {
-        var limits = PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "FULL_COLOR",
+        var limits = PrintConfigRules.requireValid(new PrintConfigRules.Limits(300,
                 List.of("image/png", "image/jpeg", "image/png"), 20, List.of("roboto-slab", "roboto-slab")));
 
         assertThat(limits.allowedFileFormats()).containsExactly("image/png", "image/jpeg");
         assertThat(limits.allowedFontCodes()).containsExactly("roboto-slab");
 
-        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "FULL_COLOR",
+        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300,
                 List.of("PNG"), 20, null)), "image/png");
-        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "FULL_COLOR",
+        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300,
                 List.of("image/svg+xml"), 20, null)), "image/png");
-        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "SEPIA",
-                List.of("image/png"), 20, null)), "print colour");
-        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "FULL_COLOR",
+        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300,
                 List.of("image/png"), 51, null)), "largest upload");
-        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(10, "FULL_COLOR",
+        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(10,
                 List.of("image/png"), 20, null)), "resolution");
-        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "FULL_COLOR",
+        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300,
                 List.of("image/png"), 20, List.of())), "font");
-        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "FULL_COLOR",
+        refused(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300,
                 java.util.Arrays.asList("image/png", null), 20, null)), "empty");
     }
 
@@ -163,9 +161,9 @@ class PrintConfigRulesTest {
         refusedAt(() -> PrintConfigRules.areas(BAG_M, List.of(SIDES.get(0), SIDES.get(1), SIDES.get(2),
                 new PrintConfigRules.AreaSpec("RIGHT", " "))), "printAreas[3].name");
         refusedAt(() -> PrintConfigRules.areas(BAG_M, List.of(SIDES.get(0), SIDES.get(0))), "printAreas[1].code");
-        refusedAt(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "FULL_COLOR",
+        refusedAt(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300,
                 List.of("image/png", "image/svg+xml"), 20, null)), "allowedFileFormats[1]");
-        refusedAt(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(10, "FULL_COLOR",
+        refusedAt(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(10,
                 List.of("image/png"), 20, null)), "minDpi");
 
         assertThatThrownBy(() -> PrintConfigRules.areas(BAG_M, SIDES.subList(0, 3)))
@@ -176,27 +174,21 @@ class PrintConfigRulesTest {
                 });
     }
 
-    /** kltn-docs 01 §4.10 (2026-12-02): print colour is full colour or black only; a cup may be PP. */
+    /** kltn-docs 01 §4.10: a cup may be PP. */
     @Test
-    void aTemplatePrintsInFullColourOrBlackOnlyAndACupMayBePp() {
-        assertThat(PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "BLACK_ONLY", List.of("image/png"),
-                20, null)).printColor()).isEqualTo("BLACK_ONLY");
-        refusedAt(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "CMYK", List.of("image/png"),
-                20, null)), "printColor");
-        refusedAt(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, null, List.of("image/png"),
-                20, null)), "printColor");
+    void aCupMayBePp() {
         assertThat(PrintConfigRules.areas(new CupModel(90, 60, 110, 3, 6, 8, "pp"), WALL)).hasSize(1);
     }
 
     /** FE request BE-18: only the studio's own fonts; none named is every font. */
     @Test
     void aTemplateNamesOnlyTheStudiosFonts() {
-        assertThat(PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "FULL_COLOR",
+        assertThat(PrintConfigRules.requireValid(new PrintConfigRules.Limits(300,
                 List.of("image/png"), 20, List.of("be-vietnam-pro", "pacifico"))).allowedFontCodes())
                 .containsExactly("be-vietnam-pro", "pacifico");
-        assertThat(PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "FULL_COLOR",
+        assertThat(PrintConfigRules.requireValid(new PrintConfigRules.Limits(300,
                 List.of("image/png"), 20, null)).allowedFontCodes()).isNull();
-        assertThatThrownBy(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300, "FULL_COLOR",
+        assertThatThrownBy(() -> PrintConfigRules.requireValid(new PrintConfigRules.Limits(300,
                 List.of("image/png"), 20, List.of("montserrat", "Montserrat"))))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(ex -> {

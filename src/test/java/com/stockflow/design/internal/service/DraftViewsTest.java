@@ -49,7 +49,7 @@ class DraftViewsTest {
     private final IdentityService identities = mock(IdentityService.class);
     private final DraftViews views = new DraftViews(products, documents, mock(DesignArtifactJpaRepository.class),
             mock(FileTransfers.class), snapshots, customerSkus, customers, units, projects, identities,
-            mock(com.stockflow.product.api.PrintConfigs.class), mock(PrintRules.class),
+            mock(PrintRules.class),
             mock(com.stockflow.design.internal.repository.DesignDecisionJpaRepository.class),
             mock(com.stockflow.design.internal.repository.DesignDecisionIssueJpaRepository.class),
             new com.fasterxml.jackson.databind.ObjectMapper());

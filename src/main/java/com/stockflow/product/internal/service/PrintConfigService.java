@@ -423,7 +423,7 @@ public class PrintConfigService implements PrintConfigs {
             throw PrintConfigRules.invalid("model", "NotNull", "A template needs the product model");
         }
         PrintConfigRules.Limits limits = PrintConfigRules.requireValid(draft.limits());
-        template.describe(draft.name().trim(), limits.minDpi(), limits.printColor(),
+        template.describe(draft.name().trim(), limits.minDpi(),
                 limits.allowedFileFormats().toArray(String[]::new), limits.maxFileSizeMb(),
                 limits.allowedFontCodes() == null ? null : limits.allowedFontCodes().toArray(String[]::new),
                 PrintConfigPersistenceMapper.modelParams(draft.model()));

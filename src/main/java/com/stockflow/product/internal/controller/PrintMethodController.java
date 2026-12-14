@@ -181,7 +181,7 @@ class PrintMethodController {
 
     @GetMapping("/effective")
     @Operation(summary = "Look a variant up: the effective options of each of its templates",
-            description = "By variantId or sku. Each option carries sources (METHOD, MATRIX, EXCEPTION, TEMPLATE per "
+            description = "By variantId or sku. Each option carries sources (METHOD, MATRIX, EXCEPTION per "
                     + "field) and its fingerprint; incomplete lists the cells offered but impossible, with why. 404 "
                     + "VARIANT_NOT_FOUND.")
     @RequiresPermission(resource = ProductResources.PRINT_METHODS, action = Action.READ)

@@ -25,15 +25,13 @@ class DesignSnapshotPrintTest {
     }
 
     @Test
-    void onABlackOnlyTemplateOneColourIsTheLimitAndNoReasonApprovesMoreEvenUnderReview() {
-        assertThat(DesignSnapshotPrint.confirmedOn(true, "SCREEN", "ONE_SIDE", 1, null, null, 0, null, 3, "REVIEW", "{}")
-                .colourCount()).isEqualTo(1);
-        assertThatThrownBy(() -> DesignSnapshotPrint.confirmedOn(true, "SCREEN", "ONE_SIDE", 1, 2, null, 0,
-                "Khách muốn thêm màu", 3, "REVIEW", "{}"))
+    void aOneColourRuleApprovesOverItOnlyWithAReasonUnderReview() {
+        // Task 5.1: one colour is the rule's limit like any other; the method's policy decides, no template forces BLOCK.
+        assertThat(DesignSnapshotPrint.confirmed("SCREEN", "ONE_SIDE", 1, 2, null, 0, "Khách muốn thêm màu", 1,
+                "REVIEW", "{}").colourCount()).isEqualTo(2);
+        assertThatThrownBy(() -> DesignSnapshotPrint.confirmed("SCREEN", "ONE_SIDE", 1, 2, null, 0, null, 1,
+                "BLOCK", "{}"))
                 .extracting(e -> ((BusinessException) e).errorCode()).isEqualTo(ErrorCode.DESIGN_COLOUR_COUNT_EXCEEDED);
-        // Not black-only: the method's limit and policy as they are.
-        assertThat(DesignSnapshotPrint.confirmedOn(false, "SCREEN", "ONE_SIDE", 1, 2, null, 0, null, 3, "BLOCK", "{}")
-                .colourCount()).isEqualTo(2);
     }
 
     @Test

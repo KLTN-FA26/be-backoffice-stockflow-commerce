@@ -21,8 +21,6 @@ public record CustomizationTemplateResponse(
         String code,
         String name,
         int minDpi,
-        @Schema(description = "FULL_COLOR or BLACK_ONLY")
-        String printColor,
         List<String> allowedFileFormats,
         int maxFileSizeMb,
         List<String> allowedFontCodes,
