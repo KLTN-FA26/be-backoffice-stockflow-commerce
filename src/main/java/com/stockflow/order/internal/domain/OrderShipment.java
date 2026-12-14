@@ -351,10 +351,13 @@ public final class OrderShipment {
     }
 
     /**
-     * Reduces {@code cartons} missing cartons per line off the order (17 §4.16 step 74), or gives them back when
-     * {@code cartons} are negative - a reversal (TT-9). Never more than a line has open, never below none.
+     * Reduces {@code cartons} missing cartons per line off the order (17 §4.16 step 74). Never more than a line has
+     * open; final - a reduction is not given back (GT-43, 14/12/2026).
      */
     void reduceShortfall(Map<UUID, Integer> cartons, Instant at) {
+        if (cartons.values().stream().anyMatch(c -> c < 0)) {
+            throw new IllegalArgumentException("A reduction is carried out once; it is not taken back");
+        }
         this.reducedCartons = settle(reducedCartons, cartons, "reduced");
         followSettled(at);
     }
@@ -388,7 +391,7 @@ public final class OrderShipment {
         this.shortfallSettledAt = Objects.requireNonNull(at, "at");
     }
 
-    /** The moment the shortfall closed, kept while it stays closed; gone when a reversal opens it again. */
+    /** The moment the shortfall closed, kept while it stays closed; gone while one is open. */
     private void followSettled(Instant at) {
         if (shortfallOpen()) {
             this.shortfallSettledAt = null;
@@ -508,8 +511,8 @@ public final class OrderShipment {
                     + "one carton received (09 BR-46)").formatted(id));
         }
         Map<UUID, Integer> received = Map.copyOf(receivedCartons);
-        // P7c (TT-9): the cartons reduced or made up stay so; a correction may not say more were received than that
-        // leaves of a line - a reduction is reversed first, a make-up is final.
+        // P7c, GT-43: the cartons reduced or made up stay so - both are final; a correction may not say more were
+        // received than that leaves of a line.
         for (Map.Entry<UUID, Integer> got : received.entrySet()) {
             int settled = reducedCartons.getOrDefault(got.getKey(), 0) + madeUpCartons.getOrDefault(got.getKey(), 0);
             if (settled > 0 && got.getValue() + settled > carriedCartons(got.getKey())) {
@@ -538,7 +541,7 @@ public final class OrderShipment {
         return true;
     }
 
-    /** P7c: a shipment whose shortfall was reduced or made up keeps its result (TT-9: reverse the reduction first). */
+    /** P7c: a shipment whose shortfall was reduced or made up keeps its result (GT-43: both are final). */
     private void requireNothingSettled() {
         if (!reducedCartons.isEmpty() || !madeUpCartons.isEmpty()) {
             throw settledInPlace();
@@ -547,8 +550,8 @@ public final class OrderShipment {
 
     private BusinessException settledInPlace() {
         return new BusinessException(ErrorCode.SHORTFALL_REDUCTION_IN_PLACE, ("Shipment %s has missing cartons reduced "
-                + "off the order or made up; reverse the reduction before correcting its delivery - a make-up "
-                + "carried out stays").formatted(id));
+                + "off the order or made up; a reduction or a make-up carried out is final (GT-43), so its delivery "
+                + "is no longer corrected that way").formatted(id));
     }
 
     private void clearReceived() {

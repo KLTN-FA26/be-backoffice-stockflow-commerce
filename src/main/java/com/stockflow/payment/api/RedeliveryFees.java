@@ -27,6 +27,18 @@ public interface RedeliveryFees {
     java.math.BigDecimal cancel(UUID orderId, UUID feeInstallmentId, java.time.Instant at);
 
     /**
+     * GT-44 (owner 14/12/2026): Sales withdrew, before its release, the decision of failure case {@code caseId} that
+     * charged fee item {@code feeInstallmentId} - the item is cancelled, paid or not, and never invoiced. What was paid on
+     * it becomes a sum payable to the customer (a {@code FEE_CANCELLED} payable: refunded, or kept as a credit, as the
+     * customer chooses - 15 §4.5 steps 15-16b), not the D58 case's "owed back" figure. Already cancelled: nothing more.
+     * In the caller's transaction, after the order's lock; the decision's withdrawal is written before this call (the
+     * payable names a withdrawn decision, {@code payment.check_customer_payable}).
+     *
+     * @return what had been paid on the item, now payable to the customer; zero when nothing was
+     */
+    BigDecimal cancelWithdrawn(UUID orderId, UUID caseId, UUID feeInstallmentId, Instant at);
+
+    /**
      * Opens a FAILED_TRIP_FEE item of the order's contract, due with three days to pay, for {@code net + taxAmount}; returns its id.
      * The case must name the item and that amount in the same transaction
      * ({@code payment.check_delivery_failure_fee_item}, checked at commit). Round 5 R5-2/R5-3 (owner): a fee charged

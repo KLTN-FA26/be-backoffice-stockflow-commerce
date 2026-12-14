@@ -27,13 +27,15 @@ public record ShortfallCardResponse(
         boolean aboveThreshold, boolean legacyContract, List<Line> lines, List<Option> options,
         @Schema(nullable = true, allowableValues = {"MAKE_UP_WITH_NEXT_BATCH", "MAKE_UP_SEPARATE", "REDUCE"})
         String choice,
-        @Schema(nullable = true, allowableValues = {"UNDER_THRESHOLD", "EXPIRED", "SALES"},
-                description = "Who chose: the customer, the threshold, the day passing, or Sales") String choiceSource,
+        @Schema(nullable = true, allowableValues = {"UNDER_THRESHOLD", "EXPIRED", "SALES", "CUSTOMER"},
+                description = "Who chose: the threshold, the day passing (REDUCE pre-selected), or Sales; CUSTOMER "
+                        + "only on cards chosen before 14/12/2026 (GT-43)") String choiceSource,
         @Schema(nullable = true) Instant chosenAt, @Schema(nullable = true) String chosenByName, LocalDate chooseDueOn,
         @Schema(nullable = true) Instant executedAt, @Schema(nullable = true) String executedByName,
         @Schema(nullable = true) UUID makeUpShipmentId, @Schema(nullable = true) String makeUpShipmentCode,
         @Schema(nullable = true) UUID reductionId,
-        @Schema(description = "When the reduction was reversed (TT-9)", nullable = true) Instant reductionReversedAt,
+        @Schema(description = "When the reduction was reversed - only a reduction reversed before 14/12/2026; a "
+                + "reduction is final since (GT-43)", nullable = true) Instant reductionReversedAt,
         long version,
         @Schema(description = "P7c: the batch a make-up is released with (MAKE_UP_WITH_NEXT_BATCH - the one chosen, or "
                 + "the next still unreleased when it was released meanwhile)", nullable = true)
@@ -49,8 +51,10 @@ public record ShortfallCardResponse(
                        @Schema(description = "WET, TORN, CRUSHED, WRONG_ITEM, MISSING") List<String> reasons) {
     }
 
-    /** A direction offered. */
+    /** A direction open to Sales: available only on a SENT card (GT-43). */
     public record Option(String choice, boolean available, @Schema(nullable = true) Integer targetBatchSeq,
-                         @Schema(nullable = true) String note) {
+                         @Schema(nullable = true) String note,
+                         @Schema(nullable = true, description = "MAKE_UP_WITH_NEXT_BATCH: the batch to send as "
+                                 + "targetBatchId") java.util.UUID targetBatchId) {
     }
 }

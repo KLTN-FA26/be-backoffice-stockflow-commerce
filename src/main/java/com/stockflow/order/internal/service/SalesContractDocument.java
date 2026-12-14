@@ -377,9 +377,10 @@ class SalesContractDocument {
         }
         clauses.point("delivery.record");
         clauses.point("delivery.check");
-        // P7b (14 BR-28, BR-50; 17 §4.16): the tolerance is used only to reduce a small shortfall at delivery, and the
-        // customer chooses above it within the contract's days. Printed on every contract of the rule - a tolerance of 0
-        // too (every shortfall is then the customer's choice); a contract of before the rule never shows it (GT-27).
+        // P7b (14 BR-28, BR-50; 17 §4.16): the tolerance is used only to reduce a small shortfall at delivery, and above
+        // it the direction is chosen within the contract's days - the customer's word, which Sales record and carry out
+        // (GT-43, 14/12/2026; the printed wording is unchanged). Printed on every contract of the rule - a tolerance of 0
+        // too; a contract of before the rule never shows it (GT-27).
         if (shortfallRule(c)) {
             int threshold = c.quantityTolerancePercent() != null ? c.quantityTolerancePercent()
                     : terms.quantityTolerancePercent();

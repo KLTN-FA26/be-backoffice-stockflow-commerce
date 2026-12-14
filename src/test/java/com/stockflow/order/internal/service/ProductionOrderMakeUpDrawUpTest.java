@@ -60,7 +60,7 @@ class ProductionOrderMakeUpDrawUpTest {
         ShortfallCard card = ShortfallCard.drawUp(UUID.randomUUID(), "SO-1-GT1", ORDER, UUID.randomUUID(),
                 UUID.randomUUID(), LocalDate.of(2026, 12, 14), 2, List.of(new ShortfallCard.Line(UUID.randomUUID(),
                         "SKU-1", 2, 1, 1, List.of("WRONG_ITEM"))), 0, 7, AT);
-        card.choose(ShortfallCard.Choice.MAKE_UP_SEPARATE, USER, null, "{}", AT);
+        card.chooseForSales(ShortfallCard.Choice.MAKE_UP_SEPARATE, USER, null, "{}", AT);
         card.executeMakeUp(UUID.randomUUID(), null, USER, false, AT);
         return card;
     }

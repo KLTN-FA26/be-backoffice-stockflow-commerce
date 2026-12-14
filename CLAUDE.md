@@ -528,7 +528,11 @@ redelivery's fee is due at the decision (its FAILED_TRIP_FEE item named by the d
 `TripFee`. A redelivery is carried out by the D58 machinery below (release alone or with the batch, pick, check,
 handover) but the case stays REDELIVERY until the new shipment's result: delivered (with or without exceptions) →
 REDELIVERED; failed → the same case OPEN again about that shipment (`failed_shipment_id`, GT-30). A decision is
-withdrawn only before its release (`.../decisions/{id}/withdrawal`). Every GT case not closed holds later batches
+withdrawn only before its release (`.../decisions/{id}/withdrawal`); since GT-44 (owner 14/12/2026) that cancels the fee
+item it charged in the same transaction (`RedeliveryFees.cancelWithdrawn`): unpaid, no longer owed; paid, what was paid
+is a `customer_payable` of source FEE_CANCELLED (`fee_installment_id`, V20270402000800) - refund or credit as any
+payable - and the fee is never invoiced (`DeliveryFailureDecision.feeCancelled`, `tg_einvoice_redelivery_fee_once`
+refuses a CANCELLED item). A decision the system withdraws (missed ride, `withdrawn_by` NULL) keeps its fee. Every GT case not closed holds later batches
 back (`OrderReleaseService.caseAwaitsSales`) and the ordinary closure of the rest. Events for P8:
 `DeliveryFailureDecided`, `HoldForCustomerDecided`, `FailedDeliveryTerminated`. The rows written before are `legacy`:
 read only, their fee refunds still work; the D58 `/redelivery`, `/redelivery-withdrawal` and `/cancellation`
@@ -538,17 +542,23 @@ endpoints are gone. What follows describes the D58 path those rows took.
 `ShortfallCardListener` (after commit, on `ShipmentDeliveredWithExceptions` and `DeliveryOutcomeCorrected`) calls
 `ShortfallCardService.redraw`: one card per shipment's shortfall (`delivery_shortfall_card` + lines; one live -
 SENT / ANSWERED - per shipment), the threshold the contract's `quantity_tolerance_percent` of the shipment's cartons,
-rounded down: at or under it ANSWERED with REDUCE (UNDER_THRESHOLD), above it SENT to the customer until
+rounded down: at or under it ANSWERED with REDUCE (UNDER_THRESHOLD), above it SENT - waiting for Sales - until
 `delivered_on + shortfall_choice_days`; a changed shortfall SUPERSEDES the live card, none left EXPIRES it. A contract
 from before the rule (`shortfall_choice_days` NULL, GT-27) has no threshold and is never reduced by itself - Sales are
-reminded (`ShortfallCardJob`, daily, which also pre-selects REDUCE on the overdue cards of the others - ANSWERED, choice source EXPIRED; Sales still execute it). The customer chooses on
-`POST /orders/me/{id}/shortfall-cards/{cardId}/choice` (with the next batch while one is unreleased, separately, or
-REDUCE); Sales carry it out (`.../execution`): REDUCE writes `order_reduction` + lines (cartons at the line's price with
-VAT) and publishes `OrderReduced` for payment (P8) - the order and batch lines are NOT decremented (batch lines are
-frozen after sending; the shipment still carries the units). A correction that would give back reduced cartons is
-refused in its own transaction (`SHORTFALL_REDUCTION_IN_PLACE`, `requireNoReductionUndone`) until Sales reverse the
-reduction (`POST /orders/{id}/reductions/{rid}/reversal`, `OrderReductionReversed`). The chat card is
-`DELIVERY_SHORTFALL` (`AfterSalesCards.shortfall`, the customer's view).
+reminded (`ShortfallCardJob`, daily, which also pre-selects REDUCE on the overdue cards of the others - ANSWERED, choice
+source EXPIRED; Sales still execute it). **GT-43 (owner 14/12/2026): only Sales choose, in the same step as they carry
+it out, and the choice is final.** `POST /orders/{id}/shortfall-cards/{cardId}/execution` `{version, choice?,
+targetBatchId?}` (`ShortfallCardService.execute`): on a SENT card `choice` is required - MAKE_UP_WITH_NEXT_BATCH (with
+`targetBatchId`, the next unreleased batch the option names), MAKE_UP_SEPARATE or REDUCE - recorded as SALES (who, when,
+a snapshot) and saved ANSWERED first (the DB never takes SENT → EXECUTED, and `check_order_reduction` wants the card
+ANSWERED), then carried out; an ANSWERED card is carried out as chosen. The customer only reads the card (`/me` reads,
+chat card `DELIVERY_SHORTFALL`, `AfterSalesCards.shortfall`); their `/choice` endpoint is gone (cards they chose before
+keep choice source CUSTOMER). REDUCE writes `order_reduction` + lines (cartons at the line's price with VAT) and
+publishes `OrderReduced` for payment (P8) - the order and batch lines are NOT decremented (batch lines are frozen after
+sending; the shipment still carries the units). A reduction is never reversed: the TT-9 reversal, its endpoint and
+`OrderReductionReversed` are gone, and `check_order_reduction` refuses a new reversal (V20270402000700; `reverted_*` are
+read only for older rows). A correction that would give back reduced or made-up cartons is refused in its own
+transaction (`SHORTFALL_REDUCTION_IN_PLACE`, `requireNoReductionUndone`, `OrderShipment.requireNothingSettled`).
 
 **P7c: what a card carried out does to the order (V20270401000800 / 0900; 17 §4.6 step 20, BR-40).** The delivery
 with exceptions records per line how its missing cartons were settled: `order_shipment_line.reduced_cartons` (a
@@ -558,8 +568,8 @@ shipment, owed again). `OrderShipment.openShortfall` / `pending` / `deliveredSet
 `stateOf`) only once every carton is received, reduced or delivered by its make-up shipment. Stated again in the
 database: the columns equal what the cards say (`tg_order_shipment_line_settled`, `tg_order_reduction_settled`,
 `tg_delivery_shortfall_card_settled`, deferred) and `tg_order_delivered_settled` (deferred) refuses DELIVERED
-otherwise. A reversal (`Order.revertReduction`) owes them again (DELIVERED → SHIPPED); a correction never undoes a
-settled carton (`OrderShipment.requireNothingSettled`). A redrawn card counts only what is still open. **A make-up**
+otherwise. Nothing gives a settled carton back (GT-43): no reversal, and a correction never undoes one
+(`OrderShipment.requireNothingSettled`). A redrawn card counts only what is still open. **A make-up**
 reuses the D58 redelivery machinery keyed by the card instead of a case: holds of its own
 (`delivery_shortfall_card_hold`, `ShippingWarehouseService.holdMakeUps`, topped up first by `topUpWaiting`, carried
 through allocation and reallocation), a release alone (`OrderReleases.ReleasePlan.MAKE_UP`, as soon as it is held,
@@ -591,8 +601,45 @@ DELIVERY_FAILED (its receipt not confirmed) has its units owed again and closed 
 the receipt closes lifts the DELIVERY_FAILED hold (`followFailureHoldAfterReceipt`). A redelivery split over two
 vehicles (BR-56): the case names the first part; a further part leaves it as it is (`carriedOnAnotherVehicle`).
 A GT redelivery released holds later batches until its result, not only its handover - BR-42 / §5.5: the batch's flag
-stands until every case of it is closed (`DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT`). The GT redelivery fee reaches no
-e-invoice yet (Part 8).
+stands until every case of it is closed (`DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT`). P8: a GT fee is invoiced once **by
+decision** (below).
+
+**P8: the money of deliveries with exceptions, reductions and failed deliveries (V20270402000100-900; 15 §4.1 step 2a,
+§4.2 step 6c, §4.5, §4.6 steps 19a-19d, §5.2, §5.6, BR-34 ... BR-39).** *Split* (BR-38): once a batch's first delivery
+is over with exceptions (`InstallmentOrders.batchReceipts`: its shipments - not a make-up one - all DELIVERED /
+DELIVERED_WITH_EXCEPTIONS), `InstallmentService.deliveredWithExceptions` splits each AFTER_DELIVERY installment tied to
+it: the ORIGINAL row keeps `floor(owed x received value / carried value)` (never below what was paid: paid above the
+share, it keeps what was paid and the REMAINDER is only the unpaid) and is due from the delivery; the REMAINDER is a new
+row (`split_role`, `parent_installment_id`, seq = 40 + the original's, no plan row, reference `DOT<n>CL`) due when the
+batch is delivered in full (make-up delivered, or reduced; `follow`). The amount of an installment moves only within a
+pair (`tg_installment_split`: original + remainder = the plan row); `follow` never redates an original nor one due by
+`due_basis = HOLD_FOR_CUSTOMER` (TT-6: due from Sales' decision to keep the goods). A correction re-splits while the
+remainder is not due (TT-20), makes it due at once when nothing is missing (TT-9), takes the original's milestone back
+on a failure. *Reduction* (BR-37): `ShortfallCardService.reduce` calls `payment :: api` `OrderReductions.settle` in its
+transaction - `ReductionPlan`: the reduced batches' remainders first (else their installments), then the unpaid ones from
+the last; each cut an `installment_reduction` row with `reduction_id` (settlement_id NULL); the excess a
+`customer_payable` (REDUCTION). Final (GT-43): there is no revert, and `ORDER_REDUCTION_MONEY_SETTLED` is gone (the
+DB still lets a row reverted before stay so). *Payables* (`customer_payable`): one per settlement that makes
+money refundable (`OrderSettlementService.save` → `CustomerPayableService.openForSettlement`; V20270402000300 backfilled
+the old ones), a reduction's excess, a termination's closure re-labelled FAILURE_TERMINATION (`FailedDeliveryTerminated`
+listener), what was paid on a GT fee cancelled with its decision (FEE_CANCELLED, GT-44). The customer's choice (Sales, or the portal; none = refund): CREDIT makes a `customer_credit` of what is
+still to refund (TT-19); a change of mind turns its rest back into a refund. The order's figures: phải hoàn = payables in
+force, đã hoàn = live refund records, đã chuyển thành khoản trừ = credits less what was turned back, còn phải hoàn the
+rest (`payment.order_refund_remaining`, `assert_order_refund` holds refunds + credits to the payables).
+`RefundProgress.refundable` is payable less credited, so `outstanding` is "còn phải hoàn". *Offset receipts*
+(`payment_receipt.kind` OFFSET, `customer_credit_id`, no reference): one installment - or, since TT-22 (14/12/2026,
+V20270402000900), one fee item (CANCELLATION_FEE, FAILED_TRIP_FEE, ADDRESS_CHANGE_FEE; a cancelled order's fee item too,
+as a bank receipt) - of another order of the credit's customer, at most what is left of the credit and what the item
+owes; a void restores the credit; not in the bank ledger nor in the finance overview's money in (TT-16, TT-17). A
+receipt of an order that kept money as a credit, or that a reduction or a cancelled GT fee (GT-44) worked out on
+afterwards, is not voided (TT-18). *GT redelivery fees*: due at the decision (P7a) and invoiced once each
+by decision (`einvoice_line.delivery_failure_decision_id`, `tg_einvoice_redelivery_fee_once`): on the shipment that
+delivered again for it, else - its trip will not arrive (the system withdrew it, the case moved on, it came back) - on
+the next goods invoice or the rest's (`DeliveredShipmentsService`); a fee cancelled with Sales' withdrawal never
+(GT-44). D58 cases keep one fee per case. *P9*: no new REFUNDED / PARTIALLY_REFUNDED
+(`DeliveryFailureService.LEGACY_REFUND_BRANCH` false); a carrier-ended order closes from RETURNED / PARTIALLY_FULFILLED
+once nothing is left to refund (`Order.closeWithoutRefund`, `check_order_closed_without_refund`), and DELIVERED →
+COMPLETED waits for it too (TT-14). The customer-return (RMA) path and the order's DELIVERY_FAILED status are unchanged.
 
 A shipment the carrier brings back moves the order's status at once, but **its units and its money move only when the
 warehouse confirms the return receipt** - the carrier's report is a word, the receipt is the goods seen (L-I8). At the
@@ -656,6 +703,7 @@ Sales deliver again (POST .../{caseId}/redelivery, PR 2): mode OWN_TRIP | WITH_N
 lost parcel (DELIVERY_FAILED, reason LOST) → Sales: POST /orders/{id}/shipments/{shipmentId}/lost-closure with the
     carrier's confirmation (sales-lost-shipment-closures:APPROVE) → closed and settled the same way, at that moment.
 refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.followRefunds; nightly too) → CLOSED.
+    (P9: no longer - the order stays RETURNED / PARTIALLY_FULFILLED and closes once nothing is left to refund.)
 ```
 
 - **Owed again** (`OrderShipment.owedAgain`: units_closed_at set, closed_goods_value NULL) is the one marker of units

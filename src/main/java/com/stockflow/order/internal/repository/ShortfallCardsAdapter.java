@@ -235,19 +235,6 @@ class ShortfallCardsAdapter implements ShortfallCards {
     }
 
     @Override
-    public void revertReduction(UUID reductionId, UUID by, Instant at, String reason) {
-        int updated = entityManager.createNativeQuery("""
-                        UPDATE ordering.order_reduction SET reverted_at = :at, reverted_by = :by, revert_reason = :reason,
-                               last_modified_at = NOW(), version = version + 1
-                         WHERE id = :id AND reverted_at IS NULL""")
-                .setParameter("at", Timestamp.from(at)).setParameter("by", by).setParameter("reason", reason)
-                .setParameter("id", reductionId).executeUpdate();
-        if (updated != 1) {
-            throw new OptimisticLockingFailureException("Reduction %s was reverted already".formatted(reductionId));
-        }
-    }
-
-    @Override
     public List<ShortfallCard> makeUpsOf(UUID orderId) {
         return query("WHERE c.order_id = :value AND c.status = 'EXECUTED' "
                 + "AND c.choice IN ('MAKE_UP_WITH_NEXT_BATCH', 'MAKE_UP_SEPARATE') ORDER BY c.executed_at, c.id",

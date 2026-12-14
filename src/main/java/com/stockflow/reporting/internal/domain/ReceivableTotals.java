@@ -20,7 +20,17 @@ import java.util.TreeMap;
 public record ReceivableTotals(String currency, int customers, BigDecimal receivable, BigDecimal notYetDue,
                                BigDecimal overdue1To30, BigDecimal overdue31To60, BigDecimal overdue61To90,
                                BigDecimal overdueOver90, BigDecimal overdue, BigDecimal committedNotReached,
-                               BigDecimal exposure, BigDecimal signingOverdue, BigDecimal signingUnpaid) {
+                               BigDecimal exposure, BigDecimal signingOverdue, BigDecimal signingUnpaid,
+                               BigDecimal creditRemaining) {
+
+    /** Without the customers' credits left (P8, TT-12). */
+    public ReceivableTotals(String currency, int customers, BigDecimal receivable, BigDecimal notYetDue,
+                            BigDecimal overdue1To30, BigDecimal overdue31To60, BigDecimal overdue61To90,
+                            BigDecimal overdueOver90, BigDecimal overdue, BigDecimal committedNotReached,
+                            BigDecimal exposure, BigDecimal signingOverdue, BigDecimal signingUnpaid) {
+        this(currency, customers, receivable, notYetDue, overdue1To30, overdue31To60, overdue61To90, overdueOver90,
+                overdue, committedNotReached, exposure, signingOverdue, signingUnpaid, BigDecimal.ZERO);
+    }
 
     public BigDecimal totalOwed() { return receivable.add(signingUnpaid); }
 
@@ -28,7 +38,7 @@ public record ReceivableTotals(String currency, int customers, BigDecimal receiv
 
     private static ReceivableTotals zero(String currency) {
         BigDecimal z = BigDecimal.ZERO;
-        return new ReceivableTotals(currency, 0, z, z, z, z, z, z, z, z, z, z, z);
+        return new ReceivableTotals(currency, 0, z, z, z, z, z, z, z, z, z, z, z, z);
     }
 
     private ReceivableTotals plus(ReceivableLine line) {
@@ -37,7 +47,8 @@ public record ReceivableTotals(String currency, int customers, BigDecimal receiv
                 overdue31To60.add(line.overdue31To60()), overdue61To90.add(line.overdue61To90()),
                 overdueOver90.add(line.overdueOver90()), overdue.add(line.overdue()),
                 committedNotReached.add(line.committedNotReached()), exposure.add(line.exposure()),
-                signingOverdue.add(line.signingOverdue()), signingUnpaid.add(line.signingUnpaid()));
+                signingOverdue.add(line.signingOverdue()), signingUnpaid.add(line.signingUnpaid()),
+                creditRemaining.add(line.creditRemaining()));
     }
 
     /** The sums of {@code lines} per currency, by currency code; none for no line. */

@@ -30,7 +30,7 @@ class ShortfallCardMakeUpTest {
         ShortfallCard card = ShortfallCard.drawUp(UUID.randomUUID(), "SO-1-GT1", UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), DELIVERED, 100, List.of(new ShortfallCard.Line(UUID.randomUUID(), "SKU-1", 20, 15, 5,
                         List.of("MISSING"))), 2, 7, AT);
-        card.choose(choice, USER, NEXT_BATCH, "{}", AT);
+        card.chooseForSales(choice, USER, NEXT_BATCH, "{}", AT);
         return card;
     }
 

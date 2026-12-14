@@ -373,7 +373,7 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
             }
             shipment.receivedCartons().forEach((lineId, cartons) ->
                     shipments.recordReceivedCartons(shipment.id(), lineId, cartons));
-            // P7c: how its missing cartons were settled - every line, so a reversal writes its zero back.
+            // P7c: how its missing cartons were settled - every line, so a line with none writes its zero.
             if (shipment.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
                 for (UUID lineId : shipment.quantities().keySet()) {
                     shipments.recordSettledCartons(shipment.id(), lineId,

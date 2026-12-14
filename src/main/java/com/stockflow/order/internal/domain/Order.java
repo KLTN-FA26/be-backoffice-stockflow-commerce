@@ -1771,24 +1771,6 @@ public final class Order extends AggregateRoot {
     }
 
     /**
-     * TT-9: a reduction reversed - its cartons are owed again on the delivery with exceptions (a correction is about to
-     * say they were received after all). A delivered order goes back to SHIPPED; never once the order completed, as a
-     * correction is not made then either.
-     *
-     * @throws BusinessException {@code DELIVERY_CORRECTION_ORDER_COMPLETED}
-     */
-    public boolean revertReduction(UUID shipmentId, Map<UUID, Integer> cartons, Instant at, UUID by) {
-        requireDeliveriesCorrectable();
-        OrderShipment shipment = requireShipment(shipmentId);
-        OrderStatus before = status;
-        Map<UUID, Integer> back = new LinkedHashMap<>();
-        cartons.forEach((line, count) -> back.put(line, -count));
-        shipment.reduceShortfall(back, at);
-        followShipments(ShipmentChange.OUTCOME, at, by);
-        return status != before;
-    }
-
-    /**
      * Owner decision 12/12/2026: the rest of the order is closed (or the failed delivery terminated) while a make-up of
      * {@code cartons} per line was not handed over - it is cancelled, and its cartons, owed again, are reduced off the
      * order instead (the caller writes the reduction and publishes OrderReduced). Called before the closure, so the
@@ -3036,13 +3018,17 @@ public final class Order extends AggregateRoot {
      * RETURNED / PARTIALLY_FULFILLED → CLOSED while a shipment is still to be decided or on its way back, for an order a
      * customer's return made RETURNED, or once a settlement of it made money refundable.</p>
      *
-     * @param madeRefundable whether a settlement of the order made money refundable (payment's
-     *                       {@code RefundProgress.refundable} above zero): such an order is the refund branch's
+     * <p>P9 (kltn-docs 15 §5.2, 17 §4.6 step 22; TT-8, TT-14): the refund branch takes no new order - a refund is
+     * information on the order's payment, not its status - so an order whose settlements made money refundable closes
+     * from here too, once nothing is left to refund (refunded, or kept by the customer as a credit).</p>
+     *
+     * @param refundOwed whether money is still to refund to the customer (payment's
+     *                   {@code RefundProgress.outstanding} above zero): the order waits for it
      * @return whether this changed the order
      */
-    public boolean closeWithoutRefund(Instant now, java.time.Duration after, boolean owing, boolean madeRefundable,
+    public boolean closeWithoutRefund(Instant now, java.time.Duration after, boolean owing, boolean refundOwed,
                                       boolean held, Instant windowsCloseAt) {
-        if (madeRefundable || !endedByCarrier()) {
+        if (refundOwed || !endedByCarrier()) {
             return false;
         }
         return closeSince(deliveriesEndedAt().orElse(null), now, after, owing, false, held, windowsCloseAt);

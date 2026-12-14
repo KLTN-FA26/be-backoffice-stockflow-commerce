@@ -159,24 +159,34 @@ public class CustomerLedgerQuery {
      * approved in November lowered what October's reconciliation - signed by both parties - closed at.
      */
     public List<Reduction> reductions(UUID customerId) {
+        // P8 (15 BR-37): a reduction ("bớt") in force takes off as a settlement does, kind REDUCTION.
         return jdbc.query("""
-                SELECT CAST(GREATEST(s.settled_at, i.reached_at) AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date) AS day,
-                       s.kind, s.order_number, s.contract_number, s.shipment_id, i.seq, r.amount
-                  FROM payment.installment_reduction r
-                  JOIN payment.order_settlement s ON s.id = r.settlement_id
-                  JOIN payment.installment i ON i.id = r.installment_id
-                 WHERE i.customer_id = ? AND %s
-                 ORDER BY GREATEST(s.settled_at, i.reached_at), s.settled_at, i.seq""".formatted(CHARGED),
+                SELECT day, kind, order_number, contract_number, shipment_id, seq, amount FROM (
+                    SELECT CAST(GREATEST(s.settled_at, i.reached_at) AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date) AS day,
+                           s.kind, s.order_number, s.contract_number, s.shipment_id, i.seq, r.amount,
+                           GREATEST(s.settled_at, i.reached_at) AS sort_at, s.settled_at AS taken_at
+                      FROM payment.installment_reduction r
+                      JOIN payment.order_settlement s ON s.id = r.settlement_id
+                      JOIN payment.installment i ON i.id = r.installment_id
+                     WHERE i.customer_id = ? AND %1$s
+                    UNION ALL
+                    SELECT CAST(GREATEST(r.created_at, i.reached_at) AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date) AS day,
+                           'REDUCTION', i.order_number, i.contract_number, CAST(NULL AS UUID), i.seq, r.amount,
+                           GREATEST(r.created_at, i.reached_at), r.created_at
+                      FROM payment.installment_reduction r
+                      JOIN payment.installment i ON i.id = r.installment_id
+                     WHERE r.reduction_id IS NOT NULL AND r.reverted_at IS NULL AND i.customer_id = ? AND %1$s) x
+                 ORDER BY sort_at, taken_at, seq""".formatted(CHARGED),
                 (rs, n) -> new Reduction(rs.getObject("day", LocalDate.class), rs.getString("kind"),
                         rs.getString("order_number"), rs.getString("contract_number"),
                         rs.getObject("shipment_id", UUID.class), rs.getInt("seq"), rs.getBigDecimal("amount")),
-                customerId);
+                customerId, customerId);
     }
 
     /** The lines of the receipts in force, oldest first. */
     public List<Receipt> receipts(UUID customerId) {
         return jdbc.query("""
-                SELECT r.received_on, r.reference, i.contract_number, i.seq,
+                SELECT r.received_on, COALESCE(r.reference, '') AS reference, i.contract_number, i.seq,
                        i.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE', 'ADDRESS_CHANGE_FEE') AS fee_item,
                        l.amount,
                        %s > 0 AS carries_goods
@@ -227,6 +237,10 @@ public class CustomerLedgerQuery {
                           JOIN payment.order_settlement s ON s.id = r.settlement_id
                           JOIN payment.installment i ON i.id = r.installment_id
                          WHERE i.contract_id = ? AND s.settled_at <= ?)
+                     + (SELECT COALESCE(SUM(r.amount), 0) FROM payment.installment_reduction r
+                          JOIN payment.installment i ON i.id = r.installment_id
+                         WHERE r.reduction_id IS NOT NULL AND i.contract_id = ? AND r.created_at <= ?
+                           AND (r.reverted_at IS NULL OR r.reverted_at > ?))
                      - (SELECT COALESCE(SUM(s.carried_to_fee_amount), 0) FROM payment.order_settlement s
                          WHERE s.contract_id = ? AND s.settled_at <= ?) AS reduced,
                        (SELECT COALESCE(SUM(l.amount), 0) FROM payment.payment_receipt_line l
@@ -247,8 +261,8 @@ public class CustomerLedgerQuery {
                                AND f.milestone IN ('CANCELLATION_FEE', 'FAILED_TRIP_FEE', 'ADDRESS_CHANGE_FEE')) fee)
                            AS paid""",
                 (rs, n) -> new StandingAt(rs.getBigDecimal("contract_value"), rs.getBigDecimal("reduced"),
-                        rs.getBigDecimal("paid")), contractId, contractId, moment, contractId, moment, contractId,
-                moment, moment, moment, contractId);
+                        rs.getBigDecimal("paid")), contractId, contractId, moment, contractId, moment, moment,
+                contractId, moment, contractId, moment, moment, moment, contractId);
     }
 
     /** The refunds in force, oldest first. */

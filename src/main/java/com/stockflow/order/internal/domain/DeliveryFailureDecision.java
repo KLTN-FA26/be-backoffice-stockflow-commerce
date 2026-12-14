@@ -134,6 +134,14 @@ public record DeliveryFailureDecision(UUID id, int seq, Kind kind, FaultGroup fa
         return feeNet.signum() > 0;
     }
 
+    /**
+     * GT-44 (owner 14/12/2026): its fee item was cancelled when Sales withdrew it - never invoiced, what was paid payable
+     * to the customer. A decision the system withdrew (its ride left without it: {@code withdrawnBy} null) keeps its fee.
+     */
+    public boolean feeCancelled() {
+        return charged() && withdrawnAt != null && withdrawnBy != null;
+    }
+
     /** The fee with its VAT: what its item owes. */
     public BigDecimal feeGross() {
         return feeNet.add(feeTax);

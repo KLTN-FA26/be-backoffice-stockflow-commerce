@@ -1,30 +1,27 @@
 package com.stockflow.payment.internal.service;
 
-import com.stockflow.common.logging.LogSafe;
 import com.stockflow.contracts.ShipmentDeliveredWithExceptions;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.stereotype.Component;
 
 /**
- * A shipment delivered with exceptions (kltn-docs 09 §4.3 step 4, 15 BR-34, BR-38; delivery round P5) makes nothing due
- * here, on purpose. Its after-delivery installment is split by value - the part of the cartons received due on the
- * delivery day, the rest a child installment "phần còn lại" due with the make-up delivery or reduced by the reduction -
- * and that split is P8's, on the same merge. Until then no amount is guessed: the order is not delivered in full while
- * its shortfall waits ({@code OrderShipment.pending}), so {@code OrderDelivered} never comes for it and the installment
- * stays NOT_DUE. Heard and logged, so the gap shows.
+ * A shipment delivered with exceptions (kltn-docs 09 §4.3 step 4, 15 §4.1 step 2a, BR-34, BR-38; TT-10): the
+ * after-delivery installments tied to its batch are split by value once the batch's first delivery is over - the share
+ * of the cartons received due from the delivery day, the rest a remainder ("phần còn lại") due when the make-up
+ * delivery (or the reduction) settles the batch ({@link InstallmentService#deliveredWithExceptions}). Worked out from
+ * the order's facts, never the event alone: heard twice, or after a later event, it changes nothing more.
  */
 @Component("paymentShipmentDeliveredWithExceptionsListener")
 class ShipmentDeliveredWithExceptionsListener {
 
-    private static final Logger log = LoggerFactory.getLogger(ShipmentDeliveredWithExceptionsListener.class);
+    private final InstallmentService installments;
+
+    ShipmentDeliveredWithExceptionsListener(InstallmentService installments) {
+        this.installments = installments;
+    }
 
     @ApplicationModuleListener
     public void on(ShipmentDeliveredWithExceptions event) {
-        log.info("Shipment {} of order {} delivered with exceptions ({} received, {} refused, {} missing): no "
-                        + "installment comes due until the split of P8", LogSafe.text(event.shipmentCode()),
-                LogSafe.text(event.orderNumber()), event.receivedCartons(), event.refusedCartons(),
-                event.missingCartons());
+        installments.deliveredWithExceptions(event.orderId(), false);
     }
 }

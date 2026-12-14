@@ -1314,7 +1314,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         this.failureCases = lifecycle;
     }
 
-    /** P7b: the shortfall cards, for TT-9's check of a correction; set by Spring, absent in plain unit tests. */
+    /** P7b: the shortfall cards, for the check of a correction (GT-43); set by Spring, absent in plain unit tests. */
     private ShortfallCardService shortfallCards;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -1524,7 +1524,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
                                    java.util.Map<UUID, Integer> receivedBefore, UUID correctionId, UUID by, Instant at) {
         com.stockflow.order.internal.domain.OrderShipment shipment = shipmentOf(order, shipmentId);
         if (shortfallCards != null) {
-            // P7b (TT-9): cartons reduced off the order are not given back by a correction - reverse the reduction first.
+            // P7b, GT-43: cartons reduced off the order are not given back by a correction - a reduction is final.
             shortfallCards.requireNoReductionUndone(shipmentId, order.receivedCartonsOf(shipmentId));
         }
         if (failureCases != null && before == OrderShipmentStatus.DELIVERY_FAILED
