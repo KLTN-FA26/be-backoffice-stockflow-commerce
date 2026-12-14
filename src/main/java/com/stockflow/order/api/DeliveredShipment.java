@@ -111,13 +111,29 @@ public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerI
      * @param contractTaxRate the rate fixed on the case: a different {@code taxRate} is flagged, never recomputed (D34)
      * @param tripCode        the carrier's code of the shipment that made the trip, which the line names; null when it
      *                        has none
+     * @param decisionId      P8: the decision of a GT case (P7a) whose fee this is - each decision to deliver again has
+     *                        its own fee item; null for a case decided before (D58), one fee per case
      */
     public record RedeliveryFee(UUID caseId, BigDecimal amount, BigDecimal taxRate, BigDecimal contractTaxRate,
-                                String tripCode) {
+                                String tripCode, UUID decisionId) {
 
         /** Without the trip's code. */
         public RedeliveryFee(UUID caseId, BigDecimal amount, BigDecimal taxRate, BigDecimal contractTaxRate) {
-            this(caseId, amount, taxRate, contractTaxRate, null);
+            this(caseId, amount, taxRate, contractTaxRate, null, null);
+        }
+
+        /** A fee of a case decided before P7a (D58): one per case, no decision. */
+        public RedeliveryFee(UUID caseId, BigDecimal amount, BigDecimal taxRate, BigDecimal contractTaxRate,
+                             String tripCode) {
+            this(caseId, amount, taxRate, contractTaxRate, tripCode, null);
+        }
+
+        /**
+         * What makes the line once (P8; 15 BR-35, 21 BR-16, GT-30): a GT case's every decision to deliver again carries a
+         * fee of its own - its decision is the key; a case decided before P7a had one fee - its case is.
+         */
+        public UUID key() {
+            return decisionId != null ? decisionId : caseId;
         }
     }
 

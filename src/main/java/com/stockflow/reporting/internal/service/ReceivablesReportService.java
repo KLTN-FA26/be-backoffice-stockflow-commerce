@@ -149,7 +149,7 @@ public class ReceivablesReportService {
             rows.add(new ReceivableLine(null, null, label("total", "Total"), total.currency(), total.receivable(),
                     total.notYetDue(), total.overdue1To30(), total.overdue31To60(), total.overdue61To90(),
                     total.overdueOver90(), total.committedNotReached(), total.signingOverdue(), null, null, null,
-                    0));
+                    0, total.signingUnpaid(), total.creditRemaining()));
         }
         List<String> parts = new ArrayList<>();
         if (customerId != null) {
@@ -193,7 +193,10 @@ public class ReceivablesReportService {
                 new Column<>(label("column.oldest-due-date", "Oldest due date"), Kind.DATE,
                         ReceivableLine::oldestDueDate),
                 new Column<>(label("column.open-items", "Open items"), Kind.INTEGER,
-                        line -> line.customerId() == null ? null : line.openItems()));
+                        line -> line.customerId() == null ? null : line.openItems()),
+                // P8 (15 §4.7, TT-12): beside the debt, never taken off it.
+                new Column<>(label("column.credit-remaining", "Customer credits left"), Kind.MONEY,
+                        ReceivableLine::creditRemaining));
         byte[] file = XlsxTable.write(label("sheet", "Receivables"), titles, columns, rows);
         return new ExportFile(ExportLabels.filename("receivables", now), file);
     }
@@ -225,7 +228,8 @@ public class ReceivablesReportService {
                 customer == null ? null : customer.fullName(), row.currency(), row.receivable(), row.notYetDue(),
                 row.overdue1To30(), row.overdue31To60(), row.overdue61To90(), row.overdueOver90(),
                 row.committedNotReached(), row.signingOverdue(), terms == null ? null : terms.creditLimit(),
-                terms == null ? null : terms.creditTermDays(), row.oldestDueDate(), row.openItems(), row.signingUnpaid());
+                terms == null ? null : terms.creditTermDays(), row.oldestDueDate(), row.openItems(), row.signingUnpaid(),
+                row.creditRemaining());
     }
 
     /**

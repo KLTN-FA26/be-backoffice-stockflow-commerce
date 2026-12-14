@@ -63,7 +63,7 @@ class RefundController {
 
     /** An order's refund as the accountant reads it: each record with who made and voided it, and whose it is. */
     private OrderRefundResponse staffView(RefundService.OrderRefundDetail detail) {
-        return PaymentWebMapper.toResponse(detail, false, PaymentWebMapper.namesOf(identities, detail.records()),
+        return PaymentWebMapper.toResponse(detail, false, PaymentWebMapper.namesOf(identities, detail),
                 PaymentWebMapper.labelsOf(customers, detail.records()));
     }
 

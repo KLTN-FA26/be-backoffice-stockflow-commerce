@@ -484,6 +484,8 @@ public class DeliveryFailureService {
             cases.save(failure);
             caseChanged(failure, order);
         }
+        // P7c (fixing P7a): the case opened at the failure held the order; with nothing left for Sales, the hold goes.
+        orderService.followFailureHoldAfterReceipt(order.id().value(), event.receivedBy(), goodsBackAt);
         // WF-05 (team decision 2026-12-03): nobody delivers these goods again - what came back to the dispatch area
         // goes into quarantine (LOST / DAMAGED came back into quarantine already: nothing waits at dispatch).
         shippingWarehouses.quarantineReturnedAtDispatch(order.id().value(), List.of(failure), event.receivedBy());
@@ -631,6 +633,23 @@ public class DeliveryFailureService {
     private com.stockflow.payment.api.RedeliveryFees redeliveryFees;
     private com.stockflow.order.internal.repository.OrderAddressChangeJpaRepository addressChanges;
 
+    private com.stockflow.order.internal.domain.SalesContractRepository contracts;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void contracts(com.stockflow.order.internal.domain.SalesContractRepository contracts) {
+        this.contracts = contracts;
+    }
+
+    /**
+     * P7b (14 BR-50): whether the order's contract lets a redelivery fee be charged - its fee clause, or for a contract
+     * from before the term, whether it states the reply days (as {@code ordering.contract_charges_failed_delivery}).
+     */
+    private boolean chargesFailedDelivery(UUID orderId) {
+        Boolean clause = contracts == null ? null : contracts.findLiveByOrderId(orderId)
+                .map(com.stockflow.order.internal.domain.SalesContract::failedDeliveryFeeClause).orElse(null);
+        return clause != null ? clause : replyDays.of(orderId).printed();
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     void gtCollaborators(com.stockflow.payment.api.RedeliveryFees redeliveryFees,
                          com.stockflow.order.internal.repository.OrderAddressChangeJpaRepository addressChanges) {
@@ -693,7 +712,7 @@ public class DeliveryFailureService {
             throw fieldError("redeliveryFee", "Only a redelivery carries a redelivery fee");
         }
         if (fee.signum() > 0 && (command.faultGroup() != DeliveryFailureDecision.FaultGroup.CUSTOMER
-                || !replyDays.of(orderId).printed())) {
+                || !chargesFailedDelivery(orderId))) {
             throw new BusinessException(ErrorCode.DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT, ("Order %s: a redelivery fee is "
                     + "charged only for the customer's fault, under a contract printing the failed-delivery clause")
                     .formatted(order.orderNumber()));
@@ -820,7 +839,11 @@ public class DeliveryFailureService {
     /**
      * Sales withdraw the decision in force on a GT case (17 §5.7; contract {@code .../decisions/{id}/withdrawal}): a
      * redelivery only before its release ({@code DELIVERY_FAILURE_ALREADY_RELEASED}), a hold at any time; the case is
-     * OPEN again and the order back on its DELIVERY_FAILED hold. A fee charged stays charged (P8 lowers it).
+     * OPEN again and the order back on its DELIVERY_FAILED hold. GT-44 (owner 14/12/2026): the redelivery fee the
+     * decision charged is cancelled in the same transaction ({@code RedeliveryFees.cancelWithdrawn}) - unpaid, it is no
+     * longer owed; paid, what was paid is payable to the customer (refund or credit, as they choose) - and it is never
+     * invoiced ({@code DeliveredShipmentsService}, {@code tg_einvoice_redelivery_fee_once}). Before its release the fee
+     * is on no invoice: it is invoiced only with the trip that delivers again, or once that trip will not arrive.
      */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "delivery-failure-case", resourceId = "#caseId",
             details = "{withdrawn: #decisionId}")
@@ -833,8 +856,12 @@ public class DeliveryFailureService {
         }
         boolean wasRedelivery = failure.status() == DeliveryFailureCase.Status.REDELIVERY;
         Instant now = now();
-        failure.withdrawDecision(decisionId, reason, by, now);
+        DeliveryFailureDecision withdrawn = failure.withdrawDecision(decisionId, reason, by, now);
         cases.save(failure);
+        if (withdrawn.charged() && withdrawn.feeInstallmentId() != null) {
+            // GT-44: after the decision's withdrawal is written - the payable of what was paid names it.
+            redeliveryFees.cancelWithdrawn(orderId, caseId, withdrawn.feeInstallmentId(), now);
+        }
         caseChanged(failure, order);
         if (wasRedelivery) {
             // As D58's withdrawal: an OPEN case wants only its own cartons; the order is held for Sales again.
@@ -1218,7 +1245,14 @@ public class DeliveryFailureService {
     // ------------------------------------------------------------------ after a cancellation
 
     /**
-     * An order the carrier's returns or losses ended ({@code Order.endedByCarrier}) moves on once everything its
+     * P9: whether a failed delivery's order still enters the refund branch. False since P8: kept as the one switch, so
+     * the rule the branch followed - and its tests - stay readable beside the one that replaced it.
+     */
+    static final boolean LEGACY_REFUND_BRANCH = false;
+
+    /**
+     * <b>P9: no longer moves</b> ({@link #LEGACY_REFUND_BRANCH}; TT-8, TT-14) - what follows is the rule before 11/12/2026.
+     * An order the carrier's returns or losses ended ({@code Order.endedByCarrier}) moved on once everything its
      * settlements made refundable is refunded (15 §4.5 step 17): REFUNDED when money went back and it was everything
      * the customer paid, nothing kept and nothing still owed; PARTIALLY_REFUNDED when money went back and a fee was
      * kept or is owed. From here the nightly settlement closes it after {@code close-after-days}, once it no longer owes
@@ -1287,6 +1321,15 @@ public class DeliveryFailureService {
             return false;
         }
         if (!progress.settled()) {
+            return false;
+        }
+        if (!LEGACY_REFUND_BRANCH) {
+            // P9 (kltn-docs 15 §4.5 step 17, BR-39; 17 §4.6 step 22; TT-8, TT-14): REFUNDED / PARTIALLY_REFUNDED are no
+            // longer written - the refund is information on the order's payment. The order stays RETURNED or
+            // PARTIALLY_FULFILLED and the nightly settlement closes it from there once nothing is left to refund
+            // (OrderSettlementService.close, Order.closeWithoutRefund).
+            log.debug("Order {}: refunded or kept as a credit; it stays {} and closes from there", order.orderNumber(),
+                    order.status());
             return false;
         }
         // In full when it was everything the customer paid, with nothing still owed on the installments: a fee kept
@@ -1583,7 +1626,8 @@ public class DeliveryFailureService {
             boolean overdue = failure.overdue(com.stockflow.common.domain.BusinessCalendar.date(clock.instant()));
             boolean terminated = failure.closedReason() == DeliveryFailureCase.ClosedReason.TERMINATED;
             return new CaseView(failure, order.orderNumber().value(), order.customerId(), order.status(), held, ready,
-                    awaiting, days.days(), gtDue, overdue, days.printed(), next,
+                    // P7b (14 BR-50): the dialog's "may a fee be charged" is the rule decide() applies.
+                    awaiting, days.days(), gtDue, overdue, chargesFailedDelivery(order.id().value()), next,
                     rides == null ? null : batches.batch(order, rides)
                             .map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null),
                     options, awaiting && noticeAllowed(failure, days),

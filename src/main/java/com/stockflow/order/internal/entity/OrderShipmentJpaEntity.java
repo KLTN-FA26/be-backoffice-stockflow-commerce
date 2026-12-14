@@ -102,6 +102,10 @@ public class OrderShipmentJpaEntity extends BaseEntity {
     @Column(name = "redelivered_at")
     private Instant redeliveredAt;
 
+    /** P7c: when the last missing carton of a delivery with exceptions was reduced or made up; null otherwise. */
+    @Column(name = "shortfall_settled_at")
+    private Instant shortfallSettledAt;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "failure_reason", length = 24)
     private DeliveryFailureReason failureReason;
@@ -182,6 +186,12 @@ public class OrderShipmentJpaEntity extends BaseEntity {
     }
 
     public Instant getRedeliveredAt() { return redeliveredAt; }
+
+    public void applyShortfallSettled(Instant settled) {
+        this.shortfallSettledAt = settled;
+    }
+
+    public Instant getShortfallSettledAt() { return shortfallSettledAt; }
 
     /** P5: the delivery day and, delivered with exceptions, the cartons received. */
     public void applyReceived(java.time.LocalDate deliveredOn, Integer receivedPackageCount) {

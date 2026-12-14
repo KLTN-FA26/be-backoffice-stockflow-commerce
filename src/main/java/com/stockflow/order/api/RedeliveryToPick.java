@@ -1,5 +1,6 @@
 package com.stockflow.order.api;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -16,13 +17,40 @@ import java.util.UUID;
  * @param travelsWithBatchId  WF-05 redelivery spec R2b: the order's next batch the goods ride with, released with them
  *                            and loaded on the same vehicle; null for a trip of its own
  * @param travelsWithBatchSeq that batch's seq; null with it
+ * @param makeUp              P7c: {@code caseId} is a "Giao thiếu N thùng" card's id, not a failure case's - the make-up
+ *                            delivery of the missing cartons of its batch (17 §4.16 step 74), picked, checked and handed
+ *                            over the same way; the pick names it in {@code make_up_card_id}
+ * @param releasedAt          when this redelivery was released; null when not known (a make-up). GT-30: a case whose
+ *                            redelivery failed again is released again - a pick of it opened before this moment picked
+ *                            an earlier trip, not this one
  */
 public record RedeliveryToPick(UUID caseId, UUID deliveryBatchId, Set<UUID> holdIds, Map<UUID, Integer> units,
-                               UUID travelsWithBatchId, Integer travelsWithBatchSeq) {
+                               UUID travelsWithBatchId, Integer travelsWithBatchSeq, boolean makeUp,
+                               Instant releasedAt) {
 
     public RedeliveryToPick {
         holdIds = holdIds == null ? Set.of() : Set.copyOf(holdIds);
         units = units == null ? Map.of() : Map.copyOf(units);
+    }
+
+    /** With no release time: every pick naming it counts. */
+    public RedeliveryToPick(UUID caseId, UUID deliveryBatchId, Set<UUID> holdIds, Map<UUID, Integer> units,
+                            UUID travelsWithBatchId, Integer travelsWithBatchSeq, boolean makeUp) {
+        this(caseId, deliveryBatchId, holdIds, units, travelsWithBatchId, travelsWithBatchSeq, makeUp, null);
+    }
+
+    /**
+     * Whether a pick opened at {@code pickOpenedAt} picks this release of it (GT-30): opened at or after it, or no
+     * time to tell by.
+     */
+    public static boolean pickedForRelease(Instant pickOpenedAt, Instant releasedAt) {
+        return releasedAt == null || pickOpenedAt == null || !pickOpenedAt.isBefore(releasedAt);
+    }
+
+    /** Goods of a failure case delivered again (not a make-up). */
+    public RedeliveryToPick(UUID caseId, UUID deliveryBatchId, Set<UUID> holdIds, Map<UUID, Integer> units,
+                            UUID travelsWithBatchId, Integer travelsWithBatchSeq) {
+        this(caseId, deliveryBatchId, holdIds, units, travelsWithBatchId, travelsWithBatchSeq, false);
     }
 
     /** A redelivery on a trip of its own. */

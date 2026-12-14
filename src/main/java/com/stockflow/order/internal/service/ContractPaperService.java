@@ -83,6 +83,14 @@ public class ContractPaperService {
     /** Review money m2: every waiver of the order's shipping fee - its shipments' and its closures' of the rest. */
     private final com.stockflow.order.api.ShippingFeeWaivers waivers;
 
+    /** P9: whether an order the carrier's returns or a termination ended still has money to refund. */
+    private com.stockflow.payment.api.PaymentService payments;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void payments(com.stockflow.payment.api.PaymentService payments) {
+        this.payments = payments;
+    }
+
     ContractPaperService(SalesContracts contracts, DeliveryBatchService batches, OrderRepository orders,
                          ReturnRequestRepository returns, ContractLedger ledger, SalesDocumentFacts shared,
                          ContractAppendixDocument appendix, ContractLiquidationDocument liquidation,
@@ -181,7 +189,11 @@ public class ContractPaperService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "No order " + contract.orderId()));
         boolean ended = SalesContractStatus.COMPLETED.name().equals(contract.status())
                 || SalesContractStatus.LIQUIDATED.name().equals(contract.status());
-        if (!ended && !ended(order.status())) {
+        // P9 (TT-8, TT-14): an order ended undelivered no longer goes REFUNDED - it is over once nothing is left to
+        // refund, from RETURNED / PARTIALLY_FULFILLED.
+        boolean refundedFromWhereItIs = order.endedByCarrier() && payments != null
+                && payments.refundProgress(order.id().value()).outstanding().signum() == 0;
+        if (!ended && !ended(order.status()) && !refundedFromWhereItIs) {
             throw new BusinessException(ErrorCode.SALES_CONTRACT_STATUS_INVALID, ("Contract %s is still being "
                     + "performed (order %s is %s): it is liquidated once the order is completed, cancelled, refunded "
                     + "or closed").formatted(contract.contractNumber(), order.orderNumber().value(), order.status()),

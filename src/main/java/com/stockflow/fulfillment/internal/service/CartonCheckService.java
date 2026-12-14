@@ -1020,7 +1020,7 @@ class CartonCheckService implements CartonChecks {
      * order's; null for a task of an order without a schedule.
      */
     private Map<UUID, Integer> batchUnits(Context ctx) {
-        UUID redeliveryCase = ctx.pick().getRedeliveryCaseId();
+        UUID redeliveryCase = ctx.pick().getRedeliveryKey();
         if (redeliveryCase != null) {
             // WF-05 fix plan, section 2: a redelivery's task expects the units that came back, not the whole batch
             // again (a line it does not carry is expected at 0, as a batch's task expects of the other batches' lines).

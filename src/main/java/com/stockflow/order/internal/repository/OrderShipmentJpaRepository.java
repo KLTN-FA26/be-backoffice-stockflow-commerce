@@ -44,18 +44,40 @@ interface OrderShipmentJpaRepository extends JpaRepository<OrderShipmentJpaEntit
             + "WHERE shipment_id = :shipmentId AND received_cartons IS NOT NULL", nativeQuery = true)
     int clearReceivedCartons(@Param("shipmentId") UUID shipmentId);
 
-    /** P6: the cartons received per line of the order's shipments delivered with exceptions. */
-    @Query(value = "SELECT l.shipment_id AS shipmentId, l.order_line_id AS orderLineId, l.received_cartons AS cartons "
+    /**
+     * P6, P7c: the cartons received, reduced and made up per line of the orders' shipments delivered with exceptions -
+     * every line of them, one statement for all the orders.
+     */
+    @Query(value = "SELECT s.order_id AS orderId, l.shipment_id AS shipmentId, l.order_line_id AS orderLineId, "
+            + "l.received_cartons AS cartons, l.reduced_cartons AS reduced, l.made_up_cartons AS madeUp "
             + "FROM ordering.order_shipment_line l JOIN ordering.order_shipment s ON s.id = l.shipment_id "
-            + "WHERE s.order_id = :orderId AND l.received_cartons IS NOT NULL", nativeQuery = true)
-    List<ReceivedCartons> findReceivedCartonsOfOrder(@Param("orderId") UUID orderId);
+            + "WHERE s.order_id IN (:orderIds) AND s.status = 'DELIVERED_WITH_EXCEPTIONS'", nativeQuery = true)
+    List<ReceivedCartons> findShortfallFactsOfOrders(@Param("orderIds") Collection<UUID> orderIds);
 
-    /** One line's cartons received. */
+    /** One line's cartons received (null when not recorded), reduced and made up. */
     interface ReceivedCartons {
+        UUID getOrderId();
+
         UUID getShipmentId();
 
         UUID getOrderLineId();
 
         Integer getCartons();
+
+        Integer getReduced();
+
+        Integer getMadeUp();
     }
+
+    /**
+     * P7c: the missing cartons of a line of a delivery with exceptions reduced and made up, as the order says. A native
+     * write, as {@link #recordReceivedCartons}; {@code tg_order_shipment_line_settled} checks them against the cards at
+     * commit.
+     */
+    @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true)
+    @Query(value = "UPDATE ordering.order_shipment_line SET reduced_cartons = :reduced, made_up_cartons = :madeUp "
+            + "WHERE shipment_id = :shipmentId AND order_line_id = :lineId "
+            + "AND (reduced_cartons <> :reduced OR made_up_cartons <> :madeUp)", nativeQuery = true)
+    int recordSettledCartons(@Param("shipmentId") UUID shipmentId, @Param("lineId") UUID lineId,
+                             @Param("reduced") int reduced, @Param("madeUp") int madeUp);
 }

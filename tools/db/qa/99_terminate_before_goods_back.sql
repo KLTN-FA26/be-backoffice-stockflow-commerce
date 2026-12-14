@@ -1,5 +1,5 @@
 -- =============================================================================
--- Adversarial checks: P7a fix - a termination before the goods are back (V20270401000250; kltn-docs 17
+-- Adversarial checks: P7c, fixing P7a - a termination before the goods are back (V20270401001000; kltn-docs 17
 -- §4.15 step 64, row "Chấm dứt"). A shipment the driver recorded DELIVERY_FAILED may have its units owed again (closed
 -- for nothing, path fixed) so the closure of the rest closes them; only on that path, never for LOST / DAMAGED (the
 -- carrier's, settled), never on a shipment still out. Needs the demo seed (two DELIVERED shipments). Rolled back at the
