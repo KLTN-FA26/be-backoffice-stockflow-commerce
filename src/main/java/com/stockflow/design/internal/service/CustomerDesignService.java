@@ -204,8 +204,7 @@ public class CustomerDesignService {
     public DocumentView document(UUID id, UUID actor, DesignReadRights rights) {
         DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
-                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id),
-                () -> drafts.forwardedBySales(id));
+                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id));
         DesignDocumentJpaEntity layout = documents.findById(id)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "This design has no layout"));
         return new DocumentView(id, draft.getVersion(), layout.getDocument(), layout.getChecksum(),
@@ -318,8 +317,7 @@ public class CustomerDesignService {
     public String template(UUID id, UUID actor, DesignReadRights rights) {
         DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
-                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id),
-                () -> drafts.forwardedBySales(id));
+                draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id));
         if (draft.getTemplateId() == null) {
             throw new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND, "This design was not started on a template");
         }

@@ -21,10 +21,9 @@ public record DesignDraft(UUID id, UUID ownerUserId, UUID customerId, DesignStat
     }
 
     /** Its files are read by whoever reads the design ({@link CustomerDesignRules#requireReader}). */
-    public void requireAccess(UUID userId, DesignReadRights rights, BooleanSupplier quoteRequestOpen,
-                              BooleanSupplier forwardedBySales) {
+    public void requireAccess(UUID userId, DesignReadRights rights, BooleanSupplier quoteRequestOpen) {
         CustomerDesignRules.requireReader(userId, ownerUserId, customerId, status, customerDesign(), rights,
-                quoteRequestOpen, forwardedBySales);
+                quoteRequestOpen);
     }
 
     /**

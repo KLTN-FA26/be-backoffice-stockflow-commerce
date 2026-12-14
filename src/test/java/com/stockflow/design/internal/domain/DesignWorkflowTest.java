@@ -24,12 +24,10 @@ class DesignWorkflowTest {
             DesignReadRights.Reach.only(Set.of(CUSTOMER)));
     private static final BooleanSupplier OPEN = () -> true;
     private static final BooleanSupplier NONE_OPEN = () -> false;
-    private static final BooleanSupplier NOT_FORWARDED = () -> false;
 
     private static void read(UUID actor, UUID owner, DesignStatus status, boolean customerDesign,
                              DesignReadRights rights, BooleanSupplier quoteRequestOpen) {
-        CustomerDesignRules.requireReader(actor, owner, CUSTOMER, status, customerDesign, rights, quoteRequestOpen,
-                NOT_FORWARDED);
+        CustomerDesignRules.requireReader(actor, owner, CUSTOMER, status, customerDesign, rights, quoteRequestOpen);
     }
 
     @Test
@@ -102,55 +100,51 @@ class DesignWorkflowTest {
             throw new AssertionError("asked");
         };
         assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, another, DesignStatus.APPROVED, true,
-                SALES, never, NOT_FORWARDED)).extracting(ex -> ((BusinessException) ex).errorCode())
+                SALES, never)).extracting(ex -> ((BusinessException) ex).errorCode())
                 .isEqualTo(ErrorCode.NOT_FOUND);
         // A Sales Manager's reach (every customer) reads it.
         DesignReadRights everyCustomer = new DesignReadRights(false, true, false,
                 DesignReadRights.Reach.everyCustomer());
         assertThatCode(() -> CustomerDesignRules.requireReader(sales, owner, another, DesignStatus.APPROVED, true,
-                everyCustomer, OPEN, NOT_FORWARDED)).doesNotThrowAnyException();
+                everyCustomer, OPEN)).doesNotThrowAnyException();
         // A customer with no working owner: anyone may answer it (BR-S12), though it is nobody's in the Sales queue.
         DesignReadRights unowned = new DesignReadRights(false, true, true, DesignReadRights.Reach.of(
                 customer -> false, another::equals));
         assertThatCode(() -> CustomerDesignRules.requireReader(sales, owner, another, DesignStatus.APPROVED, true,
-                unowned, OPEN, NOT_FORWARDED)).doesNotThrowAnyException();
+                unowned, OPEN)).doesNotThrowAnyException();
         assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, another, DesignStatus.SALES_REVIEW,
-                true, unowned, NONE_OPEN, NOT_FORWARDED)).isInstanceOf(BusinessException.class);
+                true, unowned, NONE_OPEN)).isInstanceOf(BusinessException.class);
         // No reach worked out (no Sales right at all): nothing beyond ownership.
         assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, CUSTOMER, DesignStatus.APPROVED, true,
-                new DesignReadRights(false, true, false, null), OPEN, NOT_FORWARDED))
+                new DesignReadRights(false, true, false, null), OPEN))
                 .isInstanceOf(BusinessException.class);
     }
 
     @Test
-    void salesReadWithinTheirReachOnlyAndAnApprovedDesignOnlyIfTheyForwardedIt() {
+    void salesReadWithinTheirReachOnlyAndAnApprovedDesignWhateverWayItCame() {
         UUID owner = UUID.randomUUID();
         UUID sales = UUID.randomUUID();
         UUID theirs = UUID.randomUUID();
         UUID another = UUID.randomUUID();
         DesignReadRights inReach = new DesignReadRights(false, false, true,
                 DesignReadRights.Reach.only(Set.of(theirs)));
-        BooleanSupplier forwarded = () -> true;
-        BooleanSupplier notForwarded = () -> false;
-        for (DesignStatus status : new DesignStatus[] {DesignStatus.SALES_REVIEW, DesignStatus.PENDING_REVIEW}) {
+        for (DesignStatus status : new DesignStatus[] {DesignStatus.SALES_REVIEW, DesignStatus.PENDING_REVIEW,
+                DesignStatus.APPROVED}) {
             assertThatCode(() -> CustomerDesignRules.requireReader(sales, owner, theirs, status, true, inReach,
-                    NONE_OPEN, notForwarded)).doesNotThrowAnyException();
+                    NONE_OPEN)).doesNotThrowAnyException();
             // F1: another salesperson's customer is answered as if the design did not exist.
             assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, another, status, true, inReach,
-                    NONE_OPEN, forwarded)).extracting(ex -> ((BusinessException) ex).errorCode())
+                    NONE_OPEN)).extracting(ex -> ((BusinessException) ex).errorCode())
                     .isEqualTo(ErrorCode.NOT_FOUND);
         }
-        // F5: approved, read only when it went through the Sales step.
-        assertThatCode(() -> CustomerDesignRules.requireReader(sales, owner, theirs, DesignStatus.APPROVED, true,
-                inReach, NONE_OPEN, forwarded)).doesNotThrowAnyException();
-        assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, theirs, DesignStatus.APPROVED, true,
-                inReach, NONE_OPEN, notForwarded)).isInstanceOf(BusinessException.class);
+        // Owner item 7: an approved design is read within the reach whether or not Sales forwarded it (one approved
+        // before the Sales step, or through a round another salesperson handled) - Sales quote on it.
         // Never a draft, an archived design or a staff design.
         for (DesignStatus status : new DesignStatus[] {DesignStatus.DRAFT, DesignStatus.ARCHIVED}) {
             assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, theirs, status, true, inReach,
-                    NONE_OPEN, forwarded)).isInstanceOf(BusinessException.class);
+                    NONE_OPEN)).isInstanceOf(BusinessException.class);
         }
         assertThatThrownBy(() -> CustomerDesignRules.requireReader(sales, owner, theirs, DesignStatus.SALES_REVIEW,
-                false, inReach, NONE_OPEN, forwarded)).isInstanceOf(BusinessException.class);
+                false, inReach, NONE_OPEN)).isInstanceOf(BusinessException.class);
     }
 }

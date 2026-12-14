@@ -34,8 +34,6 @@ class DesignArtifactRepositoryAdapter implements DesignArtifactRepository {
     public boolean hasSnapshot(UUID designId) { return snapshots.existsByDraftId(designId); }
     @Override
     public boolean quoteRequestOpen(UUID designId) { return drafts.hasOpenQuoteRequest(designId); }
-    @Override
-    public boolean forwardedBySales(UUID designId) { return drafts.forwardedBySales(designId); }
 
 
     @Override
