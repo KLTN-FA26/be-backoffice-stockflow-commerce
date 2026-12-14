@@ -222,7 +222,8 @@ public class EInvoiceAgreementPaperService {
     private static String key(EInvoiceLine line) {
         // A redelivery fee is one per delivery failure case: its case tells two of them apart.
         return line.kind() == EInvoiceLine.Kind.GOODS ? "G:" + line.orderLineId() : "F:" + line.feeKind()
-                + (line.deliveryFailureCaseId() == null ? "" : ":" + line.deliveryFailureCaseId());
+                + (line.deliveryFailureCaseId() == null ? "" : ":" + line.deliveryFailureCaseId())
+                + (line.deliveryFailureDecisionId() == null ? "" : ":" + line.deliveryFailureDecisionId());
     }
 
     private static String quantity(ResourceBundle t, long quantity, String unit) {

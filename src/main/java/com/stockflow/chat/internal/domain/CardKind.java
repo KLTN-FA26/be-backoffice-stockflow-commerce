@@ -39,8 +39,9 @@ public enum CardKind {
     /** A delivery that failed and what Sales decided: deliver again or cancel the rest (D11.3). */
     DELIVERY_FAILURE,
     /**
-     * P7b (17 §4.16): a delivery that left cartons missing - "Giao thiếu N thùng" - and the customer's choice: deliver
-     * them again with the next batch or separately, or reduce them off the order. Chosen on the order's page.
+     * P7b (17 §4.16): a delivery that left cartons missing - "Giao thiếu N thùng" - and how it is put right: delivered
+     * again with the next batch or separately, or reduced off the order. Information for the customer: Sales choose and
+     * carry it out (GT-43, 14/12/2026).
      */
     DELIVERY_SHORTFALL
 }

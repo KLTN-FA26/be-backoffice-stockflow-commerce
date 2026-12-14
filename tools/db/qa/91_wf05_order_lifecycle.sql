@@ -149,13 +149,18 @@ SELECT pg_temp.expect_fail('COMPLETED is an origin only of a completed order',
            :'delivered_order2'));
 
 -- ---------------------------------------------------------------- edges (BE-40, X-8, BE-46)
+-- P9 (V20270402001000, GT-34): a delivery corrected to a failure while a claim was open sends the order back to SHIPPED,
+-- no longer to DELIVERY_FAILED.
 SELECT pg_temp.expect_true('the return path leads back to the delivery path',
     (SELECT count(*) FROM ordering.order_status_transition
       WHERE (from_status, to_status) IN (('RETURN_REQUESTED', 'COMPLETED'), ('RETURN_REQUESTED', 'REFUNDED'),
                                          ('RETURN_REQUESTED', 'PARTIALLY_REFUNDED'),
-                                         ('RETURN_REQUESTED', 'DELIVERY_FAILED'),
+                                         ('RETURN_REQUESTED', 'SHIPPED'),
                                          ('RETURN_REQUESTED', 'PARTIALLY_FULFILLED'), ('RETURNED', 'DELIVERED'),
-                                         ('RETURNED', 'COMPLETED'), ('RETURNED', 'DELIVERY_FAILED'),
+                                         ('RETURNED', 'COMPLETED'), ('RETURNED', 'SHIPPED'),
                                          ('RETURNED', 'PARTIALLY_FULFILLED'))) = 9);
+SELECT pg_temp.expect_true('and never into DELIVERY_FAILED (P9)',
+    NOT EXISTS (SELECT 1 FROM ordering.order_status_transition
+                 WHERE from_status IN ('RETURN_REQUESTED', 'RETURNED') AND to_status = 'DELIVERY_FAILED'));
 
 ROLLBACK;

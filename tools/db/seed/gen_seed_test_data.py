@@ -1492,9 +1492,9 @@ def deliver(sh, when, by, failure=None):
     upd("ordering.order_shipment", sh["order_shipment"], status=status, outcome_at=when, outcome_by=by,
         failure_reason=failure, failure_note="Khách vắng nhà" if failure else None)
     sh["status"] = status
-    if failure:
-        o.move("DELIVERY_FAILED", when, by, "Giao không thành công", delivery_failure_reason=failure)
-    else:
+    # P9 (17 §5.1, GT-34, V20270402001000): a failed delivery leaves the order where its shipments put it (SHIPPED);
+    # no order goes DELIVERY_FAILED any more.
+    if not failure:
         o.delivered_at = when
         o.move("DELIVERED", when, by, "Khách đã nhận hàng", delivered_at=when)
 
@@ -1892,6 +1892,11 @@ def refund_cancelled(o, settled, refunded, reference, liquidated):
         source_id=o.id, currency="VND", collected_amount=collected, closed_amount=0, reduced_amount=0,
         surplus_amount=collected, fee_amount=0, fee_covered_amount=0, refundable_amount=collected, fee_owed_amount=0,
         settled_by=U["ketoan"], settled_at=settled)
+    # P8 (15 BR-36, §4.5): a settlement that makes money refundable opens the customer's payable in the same step
+    # (OrderSettlementService.save); assert_order_refund holds the refunds to it. No choice recorded = a refund (TT-11).
+    ins("payment.customer_payable", settled, id=uid("payable:" + o.key), order_id=o.id, customer_id=o.c["id"],
+        order_number=o.number, currency="VND", source_kind="SETTLEMENT", settlement_id=uid("settlement:" + o.key),
+        amount=collected)
     ins("payment.refund_record", refunded, id=uid("refund:" + o.key), order_id=o.id, customer_id=o.c["id"],
         order_number=o.number, amount=collected, currency="VND", refunded_on=refunded.date(), reference=reference,
         note="Hoàn tiền cọc do hủy đơn", status="RECORDED", recorded_by=U["ketoan"], recorded_at=refunded)

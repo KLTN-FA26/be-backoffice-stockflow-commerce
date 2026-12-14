@@ -120,6 +120,13 @@ class CustomerOrdersMappingTest {
                 .isEqualTo(DeliveryState.PARTIALLY_DELIVERED);
         assertThat(CustomerOrdersService.deliveryState(OrderStatus.DELIVERY_FAILED, lifecycle(null, List.of(failed))))
                 .isEqualTo(DeliveryState.DELIVERY_FAILED);
+        // P9 (GT-34): a failed delivery leaves the order SHIPPED; with nothing else on its way it reads as the failure.
+        assertThat(CustomerOrdersService.deliveryState(OrderStatus.SHIPPED, lifecycle(null, List.of(failed))))
+                .isEqualTo(DeliveryState.DELIVERY_FAILED);
+        assertThat(CustomerOrdersService.deliveryState(OrderStatus.SHIPPED, lifecycle(null, List.of(failed, inTransit))))
+                .isEqualTo(DeliveryState.IN_TRANSIT);
+        assertThat(CustomerOrdersService.deliveryState(OrderStatus.SHIPPED, lifecycle(null, List.of(delivered, failed))))
+                .isEqualTo(DeliveryState.PARTIALLY_DELIVERED);
         assertThat(CustomerOrdersService.deliveryState(OrderStatus.PARTIALLY_FULFILLED, lifecycle(null, List.of(inTransit))))
                 .isEqualTo(DeliveryState.IN_TRANSIT);
         assertThat(CustomerOrdersService.deliveryState(OrderStatus.ON_HOLD, lifecycle(null, List.of(delivered))))

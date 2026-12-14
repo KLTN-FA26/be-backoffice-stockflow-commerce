@@ -199,9 +199,10 @@ class OrderLifecycleIntegrationTest {
                 .as("G4-Q5: an order with shipments is delivered per shipment").isEqualTo(ErrorCode.ORDER_DELIVERY_VIA_SHIPMENT);
 
         orders.recordShipmentDelivered(order.orderId(), s1, staff);
-        // WF-05 redelivery (team decision 2026-12-02): ON_HOLD from the failure; delivered after all lifts it.
+        // P7c (owner 12/12/2026, 17 BR-42, GT-9): no hold at a failed delivery - the order follows its shipments; P9
+        // (GT-34): a failed delivery is no order status, the order stays SHIPPED.
         assertThat(orders.recordShipmentDeliveryFailed(order.orderId(), s2, DeliveryFailureReason.CUSTOMER_ABSENT, null,
-                staff).status()).isEqualTo(OrderStatus.ON_HOLD);
+                staff).status()).isEqualTo(OrderStatus.SHIPPED);
         OrderSummary delivered = orders.recordShipmentDelivered(order.orderId(), s2, staff);
         assertThat(delivered.status()).isEqualTo(OrderStatus.DELIVERED);
         assertThat(delivered.lifecycle().lines()).singleElement().satisfies(line -> {
@@ -234,22 +235,22 @@ class OrderLifecycleIntegrationTest {
         assertThat(statusOf(order)).isEqualTo(OrderStatus.CLOSED);
 
         List<OrderStatusChange> history = orders.history(order.orderId());
-        // WF-05 redelivery (team decision 2026-12-02): the failed delivery holds the order at once (DELIVERY_FAILED >
-        // ON_HOLD); the carrier delivering after all lifts that hold (> PARTIALLY_FULFILLED) before DELIVERED.
+        // P7c (owner 12/12/2026, BR-42): the failed delivery holds nothing; P9 (GT-34): nor is it a step of the order -
+        // SHIPPED, then DELIVERED once the carrier delivered after all.
         assertThat(history).extracting(OrderStatusChange::to).containsExactly(OrderStatus.DRAFT,
                 OrderStatus.PENDING_CONTRACT, OrderStatus.PENDING_PAYMENT, OrderStatus.CONFIRMED, OrderStatus.READY_TO_FULFILL, OrderStatus.PICKING, OrderStatus.ON_HOLD,
-                OrderStatus.PICKING, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.SHIPPED,
-                OrderStatus.DELIVERY_FAILED, OrderStatus.ON_HOLD, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.DELIVERED,
+                OrderStatus.PICKING, OrderStatus.PARTIALLY_FULFILLED, OrderStatus.SHIPPED, OrderStatus.DELIVERED,
                 OrderStatus.COMPLETED, OrderStatus.CLOSED);
         // The first two entries are the contract's: the order drafted, then waiting for its contract.
         assertThat(history.get(6).reason()).isEqualTo("ADDRESS: sai phường");
         assertThat(history.get(6).actorId()).isEqualTo(staff);
         assertThat(history.get(7).reason()).isEqualTo("HOLD_RESOLVED_ADDRESS: khách đã xác nhận");
-        assertThat(history.get(10).reason()).isEqualTo("CUSTOMER_ABSENT");
-        assertThat(history.get(15).actorId()).as("closed by the system").isNull();
+        assertThat(history.get(12).actorId()).as("closed by the system").isNull();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_hold WHERE order_id = ? AND reason = 'ADDRESS' "
                 + "AND note = 'sai phường' AND raised_by = ? AND resolved_at IS NOT NULL", Long.class, order.orderId(), staff))
                 .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.order_hold WHERE order_id = ? AND reason = "
+                + "'DELIVERY_FAILED'", Long.class, order.orderId())).as("no DELIVERY_FAILED hold (P7c)").isZero();
     }
 
     @Test
@@ -403,15 +404,18 @@ class OrderLifecycleIntegrationTest {
     }
 
     @Test
-    @DisplayName("whole order without shipments: shipped, failed, delivered over the old endpoint path")
+    @DisplayName("whole order without shipments: shipped, failed - still SHIPPED (P9, GT-34) - delivered over the old "
+            + "endpoint path")
     void wholeOrderWithoutShipments() {
         OrderSummary order = picking(2);
         orders.markPacked(order.orderId(), staff);
         orders.markShipped(order.orderId(), null, staff);
         assertThat(code(catchThrowable(() -> orders.putOnHold(order.orderId(), HoldReason.ADDRESS, null, staff))))
                 .as("after handover a hold is no help: the carrier has it").isEqualTo(ErrorCode.ORDER_INVALID_TRANSITION);
-        assertThat(orders.recordDeliveryFailure(order.orderId(), DeliveryFailureReason.WRONG_ADDRESS, null, staff)
-                .lifecycle().deliveryFailureReason()).isEqualTo(DeliveryFailureReason.WRONG_ADDRESS);
+        OrderSummary failed = orders.recordDeliveryFailure(order.orderId(), DeliveryFailureReason.WRONG_ADDRESS, null,
+                staff);
+        assertThat(failed.status()).isEqualTo(OrderStatus.SHIPPED);
+        assertThat(failed.lifecycle().deliveryFailureReason()).isNull();
         assertThat(orders.recordDelivery(order.orderId(), staff).status()).isEqualTo(OrderStatus.DELIVERED);
         assertThat(orders.recordDelivery(order.orderId(), staff).status()).as("idempotent").isEqualTo(OrderStatus.DELIVERED);
     }
@@ -575,7 +579,9 @@ class OrderLifecycleIntegrationTest {
         assertThat(jdbc.queryForList("SELECT from_status || '>' || to_status FROM ordering.order_status_transition",
                 String.class)).containsExactlyInAnyOrderElementsOf(OrderStatus.edges())
                 .as("TT-4, V20261201000100: a voided refund reopens a refunded order")
-                .contains("REFUNDED>RETURNED", "PARTIALLY_REFUNDED>RETURNED");
+                .contains("REFUNDED>RETURNED", "PARTIALLY_REFUNDED>RETURNED")
+                .as("P9, V20270402001000: nothing moves into DELIVERY_FAILED")
+                .noneMatch(edge -> edge.endsWith(">DELIVERY_FAILED"));
     }
 
     @Test
@@ -621,7 +627,8 @@ class OrderLifecycleIntegrationTest {
     @Test
     @DisplayName("a closure of one order leaves it SHIPPED; its last shipment then fails and comes back: its unit "
             + "waits for its return receipt (Q-7) - nothing closed on the report - and the order is PARTIALLY_FULFILLED "
-            + "(DELIVERY_FAILED -> PARTIALLY_FULFILLED, checked by tg_order_status_transition); the rest is not closed by "
+            + "(SHIPPED -> PARTIALLY_FULFILLED - P9: the failure left it SHIPPED - checked by tg_order_status_transition); "
+            + "the rest is not closed by "
             + "hand while the failure's case is open (P7a)")
     void secondClosureIsNotLost() {
         OrderSummary order = picking(4);

@@ -1,8 +1,9 @@
 -- =============================================================================
--- Adversarial checks: P7b shortfall cards and reductions (V20270401000400, V20270401000500; kltn-docs 17 §4.16, §5.8;
--- GT-18 ... GT-28; TT-9). A card is about a delivery with exceptions, one live per shipment; the threshold is the
--- contract's tolerance rounded down; the choice is made once; a reduction carries out a REDUCE card and is reverted
--- once. Needs the demo seed (its trip H, delivered with exceptions). Rolled back at the end.
+-- Adversarial checks: P7b shortfall cards and reductions (V20270401000400, V20270401000500, V20270402000700; kltn-docs
+-- 17 §4.16, §5.8; GT-18 ... GT-28, GT-43). A card is about a delivery with exceptions, one live per shipment; the
+-- threshold is the contract's tolerance rounded down; the choice is made once (by Sales since GT-43); a reduction
+-- carries out a REDUCE card and is final - never reverted (GT-43). Needs the demo seed (its trip H, delivered with
+-- exceptions). Rolled back at the end.
 -- =============================================================================
 BEGIN;
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
@@ -90,9 +91,9 @@ SELECT pg_temp.expect_fail('what a card is about does not change',
 SELECT pg_temp.expect_fail('a customer''s choice keeps who chose and what they saw',
     format($$UPDATE ordering.delivery_shortfall_card SET status = 'ANSWERED', choice = 'REDUCE',
               choice_source = 'CUSTOMER', chosen_at = now() WHERE id = %L$$, (SELECT card_id FROM fx)));
-SELECT pg_temp.expect_ok('the customer chooses REDUCE',
+SELECT pg_temp.expect_ok('Sales choose REDUCE (GT-43)',
     format($$UPDATE ordering.delivery_shortfall_card SET status = 'ANSWERED', choice = 'REDUCE',
-              choice_source = 'CUSTOMER', chosen_at = now(), chosen_by = %L, choice_snapshot = '{"choice":"REDUCE"}'
+              choice_source = 'SALES', chosen_at = now(), chosen_by = %L, choice_snapshot = '{"choice":"REDUCE"}'
               WHERE id = %L$$, (SELECT user_id FROM fx), (SELECT card_id FROM fx)));
 SELECT pg_temp.expect_fail('the choice is made once',
     format($$UPDATE ordering.delivery_shortfall_card SET choice = 'MAKE_UP_SEPARATE' WHERE id = %L$$,
@@ -105,16 +106,19 @@ SELECT pg_temp.expect_fail('a reduction carries out a REDUCE card of its own ord
               VALUES (gen_random_uuid(), (SELECT id FROM ordering.customer_order WHERE id <> %L LIMIT 1),
               'SHORTFALL_CARD', %L, %L, now())$$,
            (SELECT order_id FROM fx), (SELECT card_id FROM fx), (SELECT user_id FROM fx)));
-SELECT pg_temp.expect_ok('the reduction, its line, the card EXECUTED',
+-- P7c (V20270401000800): the cartons reduced are settled on the shipment's line in the same transaction.
+SELECT pg_temp.expect_ok('the reduction, its line, the card EXECUTED, the cartons settled on the shipment',
     format($$INSERT INTO ordering.order_reduction (id, order_id, source, source_id, executed_by, executed_at)
               VALUES (%L, %L, 'SHORTFALL_CARD', %L, %L, now());
              INSERT INTO ordering.order_reduction_line (reduction_id, order_line_id, delivery_batch_id, cartons,
-              unit_price_gross, amount) VALUES (%L, %L, %L, 3, 120000.5000, 360002);
+              unit_price_gross, amount) VALUES (%L, %L, %L, 2, 120000.5000, 240001);
              UPDATE ordering.delivery_shortfall_card SET status = 'EXECUTED', executed_at = now(), executed_by = %L,
-              reduction_id = %L WHERE id = %L$$,
+              reduction_id = %L WHERE id = %L;
+             UPDATE ordering.order_shipment_line SET reduced_cartons = 2 WHERE shipment_id = %L AND order_line_id = %L$$,
            (SELECT reduction_id FROM fx), (SELECT order_id FROM fx), (SELECT card_id FROM fx), (SELECT user_id FROM fx),
            (SELECT reduction_id FROM fx), (SELECT order_line_id FROM fx), (SELECT delivery_batch_id FROM fx),
-           (SELECT user_id FROM fx), (SELECT reduction_id FROM fx), (SELECT card_id FROM fx)));
+           (SELECT user_id FROM fx), (SELECT reduction_id FROM fx), (SELECT card_id FROM fx),
+           (SELECT shipment_id FROM fx), (SELECT order_line_id FROM fx)));
 SELECT pg_temp.expect_fail('an amount is cartons times the price, to the dong',
     format($$INSERT INTO ordering.order_reduction_line (reduction_id, order_line_id, cartons, unit_price_gross, amount)
               VALUES (%L, (SELECT id FROM ordering.order_line WHERE id <> %L LIMIT 1), 2, 100, 201)$$,
@@ -122,13 +126,13 @@ SELECT pg_temp.expect_fail('an amount is cartons times the price, to the dong',
 SELECT pg_temp.expect_fail('an executed card does not change',
     format($$UPDATE ordering.delivery_shortfall_card SET status = 'EXPIRED', closed_at = now() WHERE id = %L$$,
            (SELECT card_id FROM fx)));
-SELECT pg_temp.expect_fail('a reversal says why',
-    format($$UPDATE ordering.order_reduction SET reverted_at = now(), reverted_by = %L WHERE id = %L$$,
-           (SELECT user_id FROM fx), (SELECT reduction_id FROM fx)));
-SELECT pg_temp.expect_ok('the reduction is reverted (TT-9)',
+SELECT pg_temp.expect_fail('a reduction is final: never reverted (GT-43)',
     format($$UPDATE ordering.order_reduction SET reverted_at = now(), reverted_by = %L,
-              revert_reason = 'cartons found' WHERE id = %L$$, (SELECT user_id FROM fx), (SELECT reduction_id FROM fx)));
-SELECT pg_temp.expect_fail('a reversal is made once',
+              revert_reason = 'cartons found' WHERE id = %L;
+             UPDATE ordering.order_shipment_line SET reduced_cartons = 0 WHERE shipment_id = %L AND order_line_id = %L$$,
+           (SELECT user_id FROM fx), (SELECT reduction_id FROM fx), (SELECT shipment_id FROM fx),
+           (SELECT order_line_id FROM fx)));
+SELECT pg_temp.expect_fail('a reduction is written once',
     format($$UPDATE ordering.order_reduction SET revert_reason = 'other' WHERE id = %L$$,
            (SELECT reduction_id FROM fx)));
 SELECT pg_temp.expect_fail('a reduction is kept',

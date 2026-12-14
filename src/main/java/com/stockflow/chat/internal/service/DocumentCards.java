@@ -684,8 +684,8 @@ public class DocumentCards {
 
     /**
      * P7b (17 §4.16): a "Giao thiếu N thùng" card drawn up or moved - its card in the customer's conversation, the
-     * customer's view of it (no LPN, incident, internal note or staff): open while the customer chooses or Sales carry
-     * it out, acted once carried out, cancelled when superseded or expired.
+     * customer's view of it (no LPN, incident, internal note or staff), information only - Sales choose and carry it out
+     * (GT-43): open while it waits for Sales, acted once carried out, cancelled when superseded or expired.
      */
     public void shortfallChanged(UUID cardId) {
         afterSales.shortfall(cardId).ifPresent(card -> {

@@ -23,10 +23,14 @@ import java.util.UUID;
  * @param deliveryFailureCaseId the delivery failure case a {@code REDELIVERY_FEE} line is the fee of (WF-05 redelivery
  *                       spec PR 2, 21 BR-16): what makes that line once on the order's invoices in force - its case,
  *                       never its amount; null on every other line
+ * @param deliveryFailureDecisionId P8 (15 BR-35, 21 BR-16, GT-30): the decision of a GT case whose fee item this
+ *                       redelivery fee line is - a case decided again has a fee per decision, each invoiced once; null
+ *                       for a case decided before P7a (one fee per case) and on every other line
  */
 public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID orderLineId, String sku,
                            String itemName, String unit, int quantity, Integer unitsPerCarton, BigDecimal unitPrice,
-                           BigDecimal taxRate, BigDecimal amount, BigDecimal taxAmount, UUID deliveryFailureCaseId) {
+                           BigDecimal taxRate, BigDecimal amount, BigDecimal taxAmount, UUID deliveryFailureCaseId,
+                           UUID deliveryFailureDecisionId) {
 
     /**
      * Goods delivered, a fee of the order, or - on an adjustment only - a note: a line of no value saying what an
@@ -72,7 +76,8 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
             throw new IllegalArgumentException("An address-change surcharge is for no SKU");
         }
         if ((feeKind == FeeKind.REDELIVERY_FEE) != (deliveryFailureCaseId != null)
-                || feeKind == FeeKind.REDELIVERY_FEE && sku != null) {
+                || feeKind == FeeKind.REDELIVERY_FEE && sku != null
+                || deliveryFailureDecisionId != null && feeKind != FeeKind.REDELIVERY_FEE) {
             throw new IllegalArgumentException("A redelivery fee line, and only it, names its delivery failure case, "
                     + "and no SKU");
         }
@@ -102,12 +107,20 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
         taxAmount = expectedTax;
     }
 
+    /** A line of a case decided before P7a, or any other line: no decision named. */
+    public EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID orderLineId, String sku,
+                        String itemName, String unit, int quantity, Integer unitsPerCarton, BigDecimal unitPrice,
+                        BigDecimal taxRate, BigDecimal amount, BigDecimal taxAmount, UUID deliveryFailureCaseId) {
+        this(id, lineNo, kind, feeKind, orderLineId, sku, itemName, unit, quantity, unitsPerCarton, unitPrice, taxRate,
+                amount, taxAmount, deliveryFailureCaseId, null);
+    }
+
     /** Any line but a redelivery fee's: it names no delivery failure case. */
     public EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID orderLineId, String sku,
                         String itemName, String unit, int quantity, Integer unitsPerCarton, BigDecimal unitPrice,
                         BigDecimal taxRate, BigDecimal amount, BigDecimal taxAmount) {
         this(id, lineNo, kind, feeKind, orderLineId, sku, itemName, unit, quantity, unitsPerCarton, unitPrice, taxRate,
-                amount, taxAmount, null);
+                amount, taxAmount, null, null);
     }
 
     /** Goods of one order line: {@code quantity} of {@code unit} at {@code unitPrice} each. */
@@ -133,9 +146,20 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
      */
     public static EInvoiceLine redeliveryFee(UUID id, int lineNo, UUID caseId, String itemName, String unit,
                                              BigDecimal amount, BigDecimal taxRate) {
+        return redeliveryFee(id, lineNo, caseId, null, itemName, unit, amount, taxRate);
+    }
+
+    /** P8: the redelivery fee of decision {@code decisionId} of GT case {@code caseId} (null: a D58 case's one fee). */
+    public static EInvoiceLine redeliveryFee(UUID id, int lineNo, UUID caseId, UUID decisionId, String itemName,
+                                             String unit, BigDecimal amount, BigDecimal taxRate) {
         BigDecimal price = amount.setScale(0, RoundingMode.UNNECESSARY);
         return new EInvoiceLine(id, lineNo, Kind.FEE, FeeKind.REDELIVERY_FEE, null, null, itemName, unit, 1, null,
-                price, taxRate, price, vat(price, taxRate), Objects.requireNonNull(caseId, "caseId"));
+                price, taxRate, price, vat(price, taxRate), Objects.requireNonNull(caseId, "caseId"), decisionId);
+    }
+
+    /** What makes a redelivery fee line once: its decision (GT), else its case (D58); null on any other line. */
+    public UUID redeliveryKey() {
+        return deliveryFailureDecisionId != null ? deliveryFailureDecisionId : deliveryFailureCaseId;
     }
 
     /** A line of no value that says what an adjustment corrects when no money changes. */
@@ -154,7 +178,7 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
         BigDecimal price = unitPrice.setScale(0, RoundingMode.UNNECESSARY);
         BigDecimal amount = price.multiply(BigDecimal.valueOf(quantity));
         return new EInvoiceLine(id, lineNo, kind, feeKind, orderLineId, sku, name, unit, quantity, unitsPerCarton,
-                price, taxRate, amount, vat(amount, taxRate), deliveryFailureCaseId);
+                price, taxRate, amount, vat(amount, taxRate), deliveryFailureCaseId, deliveryFailureDecisionId);
     }
 
     /** The pieces this line counts: its cartons times the pieces in one, or its quantity when counted in pieces. */
@@ -165,7 +189,7 @@ public record EInvoiceLine(UUID id, int lineNo, Kind kind, FeeKind feeKind, UUID
     /** The same line under another name: the one thing the accountant corrects on a draft's line. */
     public EInvoiceLine renamed(String name) {
         return new EInvoiceLine(id, lineNo, kind, feeKind, orderLineId, sku, name, unit, quantity, unitsPerCarton,
-                unitPrice, taxRate, amount, taxAmount, deliveryFailureCaseId);
+                unitPrice, taxRate, amount, taxAmount, deliveryFailureCaseId, deliveryFailureDecisionId);
     }
 
     /** {@code amount} at {@code ratePercent}, rounded half up to the dong (away from zero below it, as the database rounds). */

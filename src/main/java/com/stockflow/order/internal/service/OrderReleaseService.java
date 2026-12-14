@@ -120,6 +120,7 @@ class OrderReleaseService implements OrderReleases {
         // Review M2 / S5 / S6 / m3 (owner decision 3): every release - a redelivery alone, one with the next batch, or a
         // batch - passes the same two guards first.
         requireNoRedeliveryInFlight(order, cases);
+        requireNoMakeUpInFlight(order);
         // Redelivery spec G1: goods reported back for a reason Sales decide will wait for that decision once received.
         // Since the team decision of 2026-12-02 the DELIVERY_FAILED hold stands from the carrier's report too; this
         // guard still comes first so the refusal names the decision Sales owe, before and after the receipt, rather than
@@ -143,6 +144,13 @@ class OrderReleaseService implements OrderReleases {
             UUID partner = awaiting.getFirst().redelivery().travelsWithBatchId();
             return releaseWithNextBatch(order, awaiting.stream().filter(c -> c.ridesWith(partner)).toList(), partner,
                     warehouseId, warehouseCode, deliveryBatchId, releasedBy);
+        }
+        // P7c (17 §4.16 step 74): a make-up delivery held in full goes on its own, before the next batch - unless the
+        // release names another batch. One not held yet never holds the next batch back (BR-40: a card blocks nothing).
+        java.util.Optional<com.stockflow.order.internal.domain.ShortfallCard> makeUp = makeUpReadyAlone(order);
+        if (makeUp.isPresent() && (deliveryBatchId == null
+                || deliveryBatchId.equals(makeUp.get().deliveryBatchId()))) {
+            return releaseMakeUp(order, makeUp.get(), warehouseId, warehouseCode, releasedBy);
         }
         if (order.hasPrintLines()) {
             // QD-16: a legacy line of a blank and a design snapshot only; the customer's own SKU is stock.
@@ -285,13 +293,18 @@ class OrderReleaseService implements OrderReleases {
      * trip of their own (the next batch, and a second trip of its own, wait for its handover: the fee charged is for a
      * separate trip, ux_delivery_failure_case_own_trip_in_flight says it again), or riding with a batch (the batch after
      * waits for both to leave on one vehicle). A case decided before PR 2 (no mode) keeps the rule it had (review m1).
+     * Since P7a a GT case stays REDELIVERY, released, until the new shipment's result (GT-30), so this holds the next
+     * batch until that result - as 17 BR-42 / §5.5 say: the batch's "Giao thất bại - chờ xử lý" flag stands until every
+     * failure case of it is closed (redelivered or terminated), later batches wait meanwhile, and only the batch a case
+     * decided to ride with is released with it (P7c checked against the docs; kept).
      */
     private static void requireNoRedeliveryInFlight(Order order, List<DeliveryFailureCase> cases) {
         cases.stream().filter(DeliveryFailureCase::released).filter(c -> c.redelivery() != null).findFirst()
                 .ifPresent(inFlight -> {
                     throw new BusinessException(ErrorCode.DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT, ("Order %s: the goods "
                             + "of return receipt %s are being delivered again%s; nothing more of the order is released "
-                            + "until they are handed over").formatted(order.orderNumber(), inFlight.receiptNumber(),
+                            + "until their delivery result closes the case (BR-42)").formatted(order.orderNumber(),
+                            inFlight.receiptNumber(),
                             inFlight.ownTrip() ? " on a trip of their own" : " with the next batch"));
                 });
     }
@@ -333,6 +346,92 @@ class OrderReleaseService implements OrderReleases {
         allocation.allocate(order, warehouseCode, shippingWarehouses.heldFor(order, batch));
         batchRecords.recordRelease(order.id().value(), new com.stockflow.order.internal.domain.DeliveryBatchRecords
                 .Release(batch.id(), batch.seq(), warehouseId, now, releasedBy));
+        // P7c (17 §4.16 step 74, GT-12): the make-ups riding with this batch go in the same release when their stock is
+        // held in full; one that is not goes on its own as soon as it is (the batch is never held back for it).
+        for (com.stockflow.order.internal.domain.ShortfallCard card : ridersHeld(order, batch.id())) {
+            applyMakeUpRelease(order, card, warehouseId, warehouseCode, releasedBy, now);
+        }
+    }
+
+    // ---- P7c: make-up deliveries ---------------------------------------------------------------------------------
+
+    /** The order's make-ups carried out and not released, oldest first. */
+    private List<com.stockflow.order.internal.domain.ShortfallCard> makeUpsAwaiting(Order order) {
+        return shortfallCards == null ? List.of() : shortfallCards.makeUpsOf(order.id().value()).stream()
+                .filter(com.stockflow.order.internal.domain.ShortfallCard::makeUpAwaitingRelease).toList();
+    }
+
+    /**
+     * The make-up released now on its own, if any: one on its own, or riding with a batch released meanwhile without
+     * it - its stock held in full, the order PARTIALLY_FULFILLED (it owes the cartons), and no batch on its way out (a
+     * trip of its own never shares the load of a batch leaving, as a failure case's own trip - D58 review M1).
+     */
+    private java.util.Optional<com.stockflow.order.internal.domain.ShortfallCard> makeUpReadyAlone(Order order) {
+        List<com.stockflow.order.internal.domain.ShortfallCard> awaiting = makeUpsAwaiting(order);
+        if (awaiting.isEmpty() || order.status() != com.stockflow.order.api.OrderStatus.PARTIALLY_FULFILLED
+                || batches.onItsWayOut(order).isPresent()) {
+            return java.util.Optional.empty();
+        }
+        java.util.Set<UUID> released = new java.util.HashSet<>();
+        batchRecords.releasesOf(order.id().value()).forEach(r -> released.add(r.batchId()));
+        return awaiting.stream()
+                .filter(c -> c.makeUpTravelsWithBatchId() == null || released.contains(c.makeUpTravelsWithBatchId()))
+                .filter(c -> shippingWarehouses.makeUpShortOf(order, c).isEmpty()).findFirst();
+    }
+
+    /** The make-ups riding with {@code batchId} whose stock is held in full. */
+    private List<com.stockflow.order.internal.domain.ShortfallCard> ridersHeld(Order order, UUID batchId) {
+        return makeUpsAwaiting(order).stream().filter(c -> c.makeUpRidesWith(batchId))
+                .filter(c -> shippingWarehouses.makeUpShortOf(order, c).isEmpty()).toList();
+    }
+
+    /**
+     * A make-up delivery on its own (17 §4.16 step 74, GT-20): released as soon as its stock is held, from the warehouse
+     * the old batch shipped from. The order stays PARTIALLY_FULFILLED; fulfillment opens a pick of the old batch for it
+     * ({@code redeliveryToPick}), the cartons are checked, planned and handed over as any.
+     */
+    private OrderSummary releaseMakeUp(Order order, com.stockflow.order.internal.domain.ShortfallCard card,
+                                       UUID warehouseId, String warehouseCode, UUID releasedBy) {
+        applyMakeUpRelease(order, card, warehouseId, warehouseCode, releasedBy, clock.instant());
+        repository.save(order);
+        events.publishEventsOf(order);
+        log.info("Released the make-up delivery of shortfall card {} of order {} from {}", card.code(),
+                order.orderNumber(), warehouseCode);
+        return orders.findById(order.id().value()).orElseThrow();
+    }
+
+    /** A make-up's release on the locked order, not saved: its holds allocated, the card released. */
+    private void applyMakeUpRelease(Order order, com.stockflow.order.internal.domain.ShortfallCard card,
+                                    UUID warehouseId, String warehouseCode, UUID releasedBy, java.time.Instant now) {
+        if (!card.makeUpWarehouseId().equals(warehouseId)) {
+            throw new BusinessException(ErrorCode.CONFLICT, ("The make-up of shortfall card %s ships from the warehouse "
+                    + "its batch left from; order %s releases it there").formatted(card.code(), order.orderNumber()));
+        }
+        allocation.allocate(order, warehouseCode, shippingWarehouses.heldForMakeUp(order, card));
+        card.releaseMakeUp(releasedBy, now);
+        shortfallCards.save(card);
+    }
+
+    /**
+     * P7c: a make-up released and not handed over goes first - nothing more of the order is released meanwhile, as for
+     * goods delivered again (review M2).
+     */
+    private void requireNoMakeUpInFlight(Order order) {
+        if (shortfallCards == null) {
+            return;
+        }
+        shortfallCards.makeUpsOf(order.id().value()).stream()
+                .filter(com.stockflow.order.internal.domain.ShortfallCard::makeUpReleased).findFirst()
+                .ifPresent(card -> {
+                    throw new BusinessException(ErrorCode.SHORTFALL_MAKE_UP_IN_FLIGHT, ("Order %s: the make-up "
+                            + "delivery of shortfall card %s is released and not handed over yet; nothing more of the "
+                            + "order is released until it is").formatted(order.orderNumber(), card.code()));
+                });
+    }
+
+    private boolean makeUpInFlight(Order order) {
+        return shortfallCards != null && shortfallCards.makeUpsOf(order.id().value()).stream()
+                .anyMatch(com.stockflow.order.internal.domain.ShortfallCard::makeUpReleased);
     }
 
     /** A redelivery's release on the locked order, not saved: see {@link #releaseRedelivery}. */
@@ -465,7 +564,8 @@ class OrderReleaseService implements OrderReleases {
             return refused.apply(plan.blockedBy());
         }
         boolean redelivery = OrderReleases.ReleasePlan.REDELIVERY.equals(plan.kind())
-                || OrderReleases.ReleasePlan.REDELIVERY_WITH_NEXT_BATCH.equals(plan.kind());
+                || OrderReleases.ReleasePlan.REDELIVERY_WITH_NEXT_BATCH.equals(plan.kind())
+                || OrderReleases.ReleasePlan.MAKE_UP.equals(plan.kind());
         if (!redelivery && order.hasPrintLines()) {
             return refused.apply(ErrorCode.ORDER_PRINT_GOODS_NOT_RECEIVED.name());
         }
@@ -476,7 +576,8 @@ class OrderReleaseService implements OrderReleases {
         if (!statusAllows(order, plan)) {
             return refused.apply(ErrorCode.ORDER_INVALID_TRANSITION.name());
         }
-        if (OrderReleases.ReleasePlan.REDELIVERY.equals(plan.kind()) || !order.paidByContract()) {
+        if (OrderReleases.ReleasePlan.REDELIVERY.equals(plan.kind()) || OrderReleases.ReleasePlan.MAKE_UP.equals(plan.kind())
+                || !order.paidByContract()) {
             // A redelivery holds its returned goods as it is released; an order placed before contracts reserved its
             // stock when it was placed.
             return new ReleaseReadiness(true, null, plan.kind(), plan.deliveryBatchId(), plan.batchSeq(), null, null,
@@ -532,6 +633,7 @@ class OrderReleaseService implements OrderReleases {
         List<DeliveryFailureCase> cases = deliveryFailures.ofOrder(order.id().value());
         String blocked = cases.stream().anyMatch(c -> c.released() && c.redelivery() != null)
                 ? ErrorCode.DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT.name()
+                : makeUpInFlight(order) ? ErrorCode.SHORTFALL_MAKE_UP_IN_FLIGHT.name()
                 : order.returnAwaitingDecision() || caseAwaitsSales(order, cases)
                         ? ErrorCode.DELIVERY_FAILURE_DECISION_PENDING.name() : null;
         List<DeliveryFailureCase> awaiting = awaitingRelease(cases);
@@ -558,7 +660,16 @@ class OrderReleaseService implements OrderReleases {
             return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.REDELIVERY_WITH_NEXT_BATCH, partnerId, seq,
                     riders.stream().map(DeliveryFailureCase::id).toList(),
                     riders.stream().map(DeliveryFailureCase::receiptNumber).toList(), blocked,
-                    awaiting.getFirst().warehouseId());
+                    awaiting.getFirst().warehouseId())
+                    .withMakeUps(ridersHeld(order, partnerId).stream()
+                            .map(com.stockflow.order.internal.domain.ShortfallCard::id).toList());
+        }
+        java.util.Optional<com.stockflow.order.internal.domain.ShortfallCard> makeUp = makeUpReadyAlone(order);
+        if (makeUp.isPresent()) {
+            var own = batches.batch(order, makeUp.get().deliveryBatchId());
+            return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.MAKE_UP, makeUp.get().deliveryBatchId(),
+                    own.map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null), List.of(), List.of(),
+                    blocked, makeUp.get().makeUpWarehouseId(), List.of(makeUp.get().id()));
         }
         if (order.paidByContract() && batches.scheduled(order)) {
             var next = batches.nextUnreleased(order);
@@ -569,10 +680,19 @@ class OrderReleaseService implements OrderReleases {
             return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.BATCH,
                     next.map(com.stockflow.order.internal.domain.DeliveryBatch::id).orElse(null),
                     next.map(com.stockflow.order.internal.domain.DeliveryBatch::seq).orElse(null), List.of(), List.of(),
-                    blocked, order.shippingWarehouseId());
+                    blocked, order.shippingWarehouseId(), next.map(batch -> ridersHeld(order, batch.id()).stream()
+                            .map(com.stockflow.order.internal.domain.ShortfallCard::id).toList()).orElse(List.of()));
         }
         return new OrderReleases.ReleasePlan(OrderReleases.ReleasePlan.ORDER, null, null, List.of(), List.of(), blocked,
                 order.shippingWarehouseId());
+    }
+
+    private com.stockflow.order.internal.domain.ShortfallCards shortfallCards;
+
+    /** Injected by setter (P7c): the constructor is the one the module's tests build. */
+    @org.springframework.beans.factory.annotation.Autowired
+    void shortfallCards(com.stockflow.order.internal.domain.ShortfallCards shortfallCards) {
+        this.shortfallCards = shortfallCards;
     }
 
     /** Injected by setter: the constructor is the one the module's tests build. */

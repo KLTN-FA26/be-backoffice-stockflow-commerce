@@ -225,14 +225,31 @@ class DeliveredShipmentsService implements DeliveredShipments {
                                                                 Map<String, BigDecimal> rates) {
         List<DeliveredShipment.RedeliveryFee> fees = new ArrayList<>(
                 deliveryFailures.findByRedeliveryShipment(shipment.id()).stream()
-                        .filter(c -> c.redelivery() != null && c.failedTripFee() != null && c.redelivery().charges()
-                                && c.redeliveryFeeCancelledAt() == null)
+                        .filter(c -> c.legacy() && c.redelivery() != null && c.failedTripFee() != null
+                                && c.redelivery().charges() && c.redeliveryFeeCancelledAt() == null)
                         .map(c -> new DeliveredShipment.RedeliveryFee(c.id(), c.redelivery().feeNet(),
                                 rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
                                 c.redelivery().feeTaxRate(), codeOf(shipment)))
                         .toList());
+        // P8 (15 BR-35, 21 BR-16, GT-30): each decision of a GT case that delivered again on this shipment, with its fee.
+        for (var failure : deliveryFailures.ofOrder(order.id().value())) {
+            if (failure.legacy()) {
+                continue;
+            }
+            failure.decisions().stream()
+                    .filter(d -> d.charged() && !d.feeCancelled() && shipment.id().equals(d.redeliveryShipmentId()))
+                    .forEach(d -> fees.add(decisionFee(failure.id(), d, rates, codeOf(shipment))));
+        }
         fees.addAll(undeliveredRedeliveryFees(order, rates));
         return fees;
+    }
+
+    /** P8: the fee of a GT decision, at the day's STANDARD rate beside the rate fixed at the decision. */
+    private DeliveredShipment.RedeliveryFee decisionFee(UUID caseId,
+                                                        com.stockflow.order.internal.domain.DeliveryFailureDecision d,
+                                                        Map<String, BigDecimal> rates, String tripCode) {
+        return new DeliveredShipment.RedeliveryFee(caseId, d.feeNet(),
+                rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, d.feeTaxRate()), d.feeTaxRate(), tripCode, d.id());
     }
 
     private static String codeOf(OrderShipment shipment) {
@@ -383,9 +400,35 @@ class DeliveredShipmentsService implements DeliveredShipments {
                                                                            Map<String, BigDecimal> rates) {
         Map<UUID, OrderShipment> shipments = new java.util.HashMap<>();
         order.shipments().forEach(s -> shipments.put(s.id(), s));
-        return deliveryFailures.ofOrder(order.id().value()).stream()
-                .filter(c -> c.redelivery() != null && c.redelivery().charges() && c.failedTripFee() != null
-                        && c.redeliveryFeeCancelledAt() == null)
+        List<DeliveredShipment.RedeliveryFee> gt = new ArrayList<>();
+        for (var failure : deliveryFailures.ofOrder(order.id().value())) {
+            if (failure.legacy()) {
+                continue;
+            }
+            var decisions = failure.decisions();
+            for (var d : decisions) {
+                if (!d.charged() || d.feeCancelled()) {
+                    // GT-44: a fee cancelled with its decision's withdrawal by Sales is never invoiced.
+                    continue;
+                }
+                // P8 (21 BR-16): its trip will not arrive - withdrawn by the system when its ride left without it, the
+                // case decided again or closed without it, or it came back / was lost - so the order's next goods
+                // invoice carries it (or the rest).
+                OrderShipment trip = d.redeliveryShipmentId() == null ? null : shipments.get(d.redeliveryShipmentId());
+                boolean superseded = !d.equals(decisions.getLast()) || failure.status().isClosed();
+                boolean noTrip = trip == null && (!d.inForce() || superseded);
+                boolean tripEnded = trip != null && trip.status() != OrderShipmentStatus.DELIVERED
+                        && trip.status() != OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS
+                        && (trip.status() == OrderShipmentStatus.DELIVERY_FAILED || trip.isReturned()
+                        || trip.unitsClosedAt() != null);
+                if (noTrip || tripEnded) {
+                    gt.add(decisionFee(failure.id(), d, rates, codeOf(trip)));
+                }
+            }
+        }
+        List<DeliveredShipment.RedeliveryFee> legacy = deliveryFailures.ofOrder(order.id().value()).stream()
+                .filter(c -> c.legacy() && c.redelivery() != null && c.redelivery().charges()
+                        && c.failedTripFee() != null && c.redeliveryFeeCancelledAt() == null)
                 .filter(c -> {
                     OrderShipment trip = shipments.get(c.redeliveryShipmentId());
                     return trip != null && trip.status() != OrderShipmentStatus.DELIVERED
@@ -395,6 +438,9 @@ class DeliveredShipmentsService implements DeliveredShipments {
                         rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
                         c.redelivery().feeTaxRate(), codeOf(shipments.get(c.redeliveryShipmentId()))))
                 .toList();
+        List<DeliveredShipment.RedeliveryFee> all = new ArrayList<>(legacy);
+        all.addAll(gt);
+        return all;
     }
 
     /**

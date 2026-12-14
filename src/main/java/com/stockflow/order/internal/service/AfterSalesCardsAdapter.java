@@ -130,7 +130,8 @@ class AfterSalesCardsAdapter implements AfterSalesCards {
                 v.deliveryBatchSeq(), v.deliveredOn(), v.status(), v.missingCartons(), v.thresholdPercent(),
                 v.thresholdCartons(), v.aboveThreshold(), v.legacyContract(), v.lines(), v.options(), v.choice(),
                 v.choiceSource(), v.chosenAt(), null, v.chooseDueOn(), v.executedAt(), null, v.makeUpShipmentId(),
-                v.reductionId(), v.reductionReversedAt(), v.version(), v.updatedAt()));
+                v.reductionId(), v.reductionReversedAt(), v.version(), v.updatedAt(), v.makeUpShipmentCode(),
+                v.makeUpTravelsWithBatchSeq(), v.makeUpReleasedAt(), v.makeUpSwitchedToSeparate()));
     }
 
     private ShortfallCardService shortfalls;

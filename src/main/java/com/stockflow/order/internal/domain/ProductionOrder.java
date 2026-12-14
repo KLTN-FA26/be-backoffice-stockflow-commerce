@@ -170,6 +170,8 @@ public final class ProductionOrder {
     private String closingReason;
     private List<Line> lines;
     private final Replacement replacement;
+    /** P7c: the shortfall card a {@link ProductionOrderKind#MAKE_UP} makes the missing cartons of; null otherwise. */
+    private UUID makeUpCardId;
     private final long version;
     private final List<Change> changes = new ArrayList<>();
 
@@ -776,7 +778,31 @@ public final class ProductionOrder {
     public long version() { return version; }
 
     public ProductionOrderKind kind() {
-        return replacement == null ? ProductionOrderKind.STANDARD : ProductionOrderKind.REPLACEMENT;
+        return makeUpCardId != null ? ProductionOrderKind.MAKE_UP
+                : replacement == null ? ProductionOrderKind.STANDARD : ProductionOrderKind.REPLACEMENT;
+    }
+
+    /** Rehydration of the card a {@link ProductionOrderKind#MAKE_UP} is for. */
+    public ProductionOrder restoreMakeUpCard(UUID cardId) {
+        this.makeUpCardId = cardId;
+        return this;
+    }
+
+    /** P7c: the shortfall card it makes the missing cartons of; empty unless {@link ProductionOrderKind#MAKE_UP}. */
+    public Optional<UUID> makeUpCardId() { return Optional.ofNullable(makeUpCardId); }
+
+    /**
+     * P7c (owner 12/12/2026; 17 §4.13 step 54a): a DRAFT {@link ProductionOrderKind#MAKE_UP} for the cartons a shortfall
+     * card's make-up delivery lacks at its warehouse - of the card's (old) batch, never more than the caller found
+     * lacking ({@link #maxCartons} then caps it the same way), no print sample by default: the SKU was produced.
+     */
+    public static ProductionOrder drawUpMakeUp(String code, UUID salesOrderId, UUID deliveryBatchId, UUID customerId,
+                                               UUID producerId, UUID receivingWarehouseId, LocalDate needByDate,
+                                               List<Line> lines, UUID cardId, UUID by, Instant at) {
+        ProductionOrder order = drawUp(code, salesOrderId, deliveryBatchId, customerId, producerId,
+                receivingWarehouseId, needByDate, false, lines, by, at);
+        order.makeUpCardId = Objects.requireNonNull(cardId, "cardId");
+        return order;
     }
 
     /** What a replacement makes up; empty for a {@link ProductionOrderKind#STANDARD} one. */

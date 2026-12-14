@@ -68,6 +68,10 @@ class NoRoleNameAccessTest {
             new Allowed("assistant/internal/controller/dto/NextStepsResponse.java",
                     "\"PRODUCTION\", \"CARRIER\", \"SALES_MANAGER\"})",
                     "the rest of the same who-acts-next label list as the line above"),
+            new Allowed("order/internal/controller/dto/ShortfallCardResponse.java",
+                    "allowableValues = {\"UNDER_THRESHOLD\", \"EXPIRED\", \"SALES\", \"CUSTOMER\"}",
+                    "the shortfall card's choice source (who recorded the choice, GT-43), shown on the card: it is "
+                            + "read from the card's row, grants nothing and is never compared with the user's roles"),
             new Allowed("fulfillment/internal/service/DispatchService.java", "case CUSTOMER -> \"chờ khách xác nhận\";",
                     "HoldReason.CUSTOMER (waiting for the customer to confirm a change) worded in the handover refusal; no role is read"),
             new Allowed("assistant/internal/service/OrderNextSteps.java", "case \"CUSTOMER\" -> WaitingOn.CUSTOMER;",

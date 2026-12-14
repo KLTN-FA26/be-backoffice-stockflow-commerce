@@ -292,7 +292,7 @@ public class EInvoiceDrafts {
         // arrived - no delivery's invoice will carry it - goes on this invoice once the deliveries are over, once, by
         // its case.
         List<DeliveredShipment.RedeliveryFee> redeliveries = !deliveriesOver ? List.of()
-                : FeeAllocation.redeliveriesToCarry(order.redeliveryFees(), DeliveredShipment.RedeliveryFee::caseId,
+                : FeeAllocation.redeliveriesToCarry(order.redeliveryFees(), DeliveredShipment.RedeliveryFee::key,
                         invoiced);
         return new FeeRest(shipping, plates, overCarried, addressChanges, redeliveries);
     }
@@ -515,7 +515,7 @@ public class EInvoiceDrafts {
     private static java.util.Set<UUID> redeliveryCasesOn(EInvoice invoice) {
         java.util.Set<UUID> cases = new java.util.HashSet<>();
         invoice.lines().stream().filter(line -> line.feeKind() == EInvoiceLine.FeeKind.REDELIVERY_FEE)
-                .forEach(line -> cases.add(line.deliveryFailureCaseId()));
+                .forEach(line -> cases.add(line.redeliveryKey()));
         return cases;
     }
 
@@ -527,7 +527,7 @@ public class EInvoiceDrafts {
             return false;
         }
         java.util.Set<UUID> owedCases = new java.util.HashSet<>();
-        rest.redeliveries().forEach(fee -> owedCases.add(fee.caseId()));
+        rest.redeliveries().forEach(fee -> owedCases.add(fee.key()));
         if (!redeliveryCasesOn(draft).equals(owedCases)) {
             return false;
         }
@@ -1691,7 +1691,7 @@ public class EInvoiceDrafts {
                 // Review money M3 (21 BR-16, D34): the line carries the rate of the invoice's day; a draft whose day's
                 // rate moved is out of date, and a rate other than the case's is flagged.
                 for (DeliveredShipment.RedeliveryFee fee : delivered.redeliveryFees()) {
-                    if (fee.caseId().equals(line.deliveryFailureCaseId())) {
+                    if (fee.key().equals(line.redeliveryKey())) {
                         outOfDate |= fee.taxRate().compareTo(line.taxRate()) != 0;
                         differs |= differs(line.taxRate(), fee.contractTaxRate());
                     }
@@ -1751,7 +1751,7 @@ public class EInvoiceDrafts {
             if (line.feeKind() == EInvoiceLine.FeeKind.REDELIVERY_FEE) {
                 // Review money M3: as on a delivery's invoice - the day's rate, flagged against the case's.
                 for (DeliveredShipment.RedeliveryFee fee : fees.redeliveryFees()) {
-                    if (fee.caseId().equals(line.deliveryFailureCaseId())) {
+                    if (fee.key().equals(line.redeliveryKey())) {
                         outOfDate |= fee.taxRate().compareTo(line.taxRate()) != 0;
                         differs |= differs(line.taxRate(), fee.contractTaxRate());
                     }
@@ -1831,7 +1831,7 @@ public class EInvoiceDrafts {
         // It names the trip it is the price of, which is not always the shipment this invoice is for.
         String name = fee.tripCode() == null ? t.getString("einvoice.line.redeliveryFee.plain")
                 : t.getString("einvoice.line.redeliveryFee").formatted(fee.tripCode());
-        return EInvoiceLine.redeliveryFee(Identifiers.newId(), lineNo, fee.caseId(), name,
+        return EInvoiceLine.redeliveryFee(Identifiers.newId(), lineNo, fee.caseId(), fee.decisionId(), name,
                 t.getString("einvoice.unit.fee"), fee.amount(), rate);
     }
 
@@ -2096,7 +2096,7 @@ public class EInvoiceDrafts {
         // shipment's own original - not the next batch's riding on the same vehicle - and (owner 2026-12-01) of a
         // redelivery that never arrived, on the next goods invoice drawn after it; once in force, by its case.
         for (DeliveredShipment.RedeliveryFee fee : FeeAllocation.redeliveriesToCarry(delivered.redeliveryFees(),
-                DeliveredShipment.RedeliveryFee::caseId, invoiced)) {
+                DeliveredShipment.RedeliveryFee::key, invoiced)) {
             lines.add(redeliveryLine(fee, lines.size() + 1, t));
             differs |= differs(fee.taxRate(), fee.contractTaxRate());
         }

@@ -17,11 +17,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * P7a fix (kltn-docs 17 §4.15 step 64, row "Chấm dứt": "Ghi được từ khi ca mở, kể cả khi hàng chưa về"): a
+ * P7c, fixing P7a (kltn-docs 17 §4.15 step 64, row "Chấm dứt": "Ghi được từ khi ca mở, kể cả khi hàng chưa về"): a
  * termination before the goods are back takes in the units of a shipment the driver recorded DELIVERY_FAILED - still
  * riding back, its receipt not confirmed - so the closure of the rest closes them too; a LOST shipment is not taken in
  * (the carrier's, closed on its own). {@code ck_order_shipment_units_closed} / {@code check_order_shipment_units_closed}
- * (V20270401000250) say it again.
+ * (V20270401001000) say it again.
  */
 class OrderTerminationBeforeGoodsBackTest {
 

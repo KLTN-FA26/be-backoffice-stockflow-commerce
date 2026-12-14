@@ -66,7 +66,11 @@ class ReceivablesAdapter implements Receivables {
                        COALESCE(SUM(owed) FILTER (WHERE signing AND age > 0), 0) AS signing_overdue,
                        COALESCE(SUM(owed) FILTER (WHERE signing), 0) AS signing_unpaid,
                        MIN(due_date) FILTER (WHERE receivable) AS oldest_due_date,
-                       COUNT(*) FILTER (WHERE receivable) AS open_items
+                       COUNT(*) FILTER (WHERE receivable) AS open_items,
+                       (SELECT COALESCE(SUM(c.amount - c.used_amount - c.refunded_amount), 0)
+                          FROM payment.customer_credit c
+                         WHERE c.customer_id = owing.customer_id AND c.currency = owing.currency
+                           AND c.status = 'OPEN') AS credit_remaining
                   FROM (SELECT customer_id, currency, due_date,
                                amount - paid_amount - reduced_amount AS owed,
                                milestone = 'ON_SIGNING' AS signing,
@@ -85,6 +89,7 @@ class ReceivablesAdapter implements Receivables {
                 rs.getBigDecimal("not_yet_due"), rs.getBigDecimal("overdue_1_30"), rs.getBigDecimal("overdue_31_60"),
                 rs.getBigDecimal("overdue_61_90"), rs.getBigDecimal("overdue_over_90"),
                 rs.getBigDecimal("committed_not_reached"), rs.getBigDecimal("signing_overdue"),
-                rs.getObject("oldest_due_date", LocalDate.class), rs.getInt("open_items"), rs.getBigDecimal("signing_unpaid")));
+                rs.getObject("oldest_due_date", LocalDate.class), rs.getInt("open_items"), rs.getBigDecimal("signing_unpaid"),
+                rs.getBigDecimal("credit_remaining")));
     }
 }
