@@ -560,8 +560,13 @@ class CustomerOrdersService implements CustomerOrders {
                 .anyMatch(s -> s.status() == OrderShipmentStatus.HANDED_OVER);
         boolean anyFailed = shipments.stream()
                 .anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERY_FAILED);
+        // P9 (17 §5.1, §5.2, GT-9, GT-34): a failed delivery leaves the order SHIPPED - nothing of it on its way any more
+        // and a shipment failed or brought back, it reads as the failure it is, as a legacy DELIVERY_FAILED order does.
+        boolean anyBack = shipments.stream().anyMatch(s -> s.status() == OrderShipmentStatus.DELIVERY_FAILED
+                || s.status() == OrderShipmentStatus.RETURNED);
         return switch (status) {
-            case SHIPPED -> anyDelivered ? DeliveryState.PARTIALLY_DELIVERED : DeliveryState.IN_TRANSIT;
+            case SHIPPED -> anyDelivered ? DeliveryState.PARTIALLY_DELIVERED
+                    : anyBack && !anyInTransit ? DeliveryState.DELIVERY_FAILED : DeliveryState.IN_TRANSIT;
             case DELIVERY_FAILED -> anyDelivered ? DeliveryState.PARTIALLY_DELIVERED : DeliveryState.DELIVERY_FAILED;
             case PARTIALLY_FULFILLED, PACKED, ON_HOLD -> status == OrderStatus.PARTIALLY_FULFILLED && partlyReturned
                     ? DeliveryState.PARTIALLY_RETURNED
@@ -633,8 +638,8 @@ class CustomerOrdersService implements CustomerOrders {
      * customer typed, so only the cancellation's reason <i>code</i> is taken, from the order itself.
      * An order with no history reads as one entry, the status it is in. A step into a return reads with the order's
      * {@code partlyReturned} (BE-35), so the timeline does not call returned what the header calls partly returned; so
-     * does the step into PARTIALLY_FULFILLED a carrier's return made (from SHIPPED or DELIVERY_FAILED) - not one made
-     * while the order was still being prepared.
+     * does the step into PARTIALLY_FULFILLED a carrier's return made (from SHIPPED, or a legacy DELIVERY_FAILED) - not
+     * one made while the order was still being prepared.
      */
     static List<TimelineEntry> timeline(OrderSummary summary, List<OrderStatusChange> history,
                                         boolean partlyReturned) {

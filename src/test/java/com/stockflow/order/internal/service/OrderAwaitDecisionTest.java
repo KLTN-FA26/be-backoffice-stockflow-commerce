@@ -143,8 +143,9 @@ class OrderAwaitDecisionTest {
     }
 
     @Test
-    @DisplayName("nothing delivered: reported back, the order stays DELIVERY_FAILED (not RETURNED) while the goods "
-            + "are on their way; at the receipt PARTIALLY_FULFILLED, the units owed again, and no hold (P7c)")
+    @DisplayName("nothing delivered: reported back, the order stays SHIPPED (not RETURNED; P9, GT-34 - DELIVERY_FAILED "
+            + "before) while the goods are on their way; at the receipt PARTIALLY_FULFILLED, the units owed again, and "
+            + "no hold (P7c)")
     void fromReturned() {
         Order whole = OrderFixtures.released();
         whole.startPicking(STAFF, NOW);
@@ -154,7 +155,7 @@ class OrderAwaitDecisionTest {
                 new ShipmentHandover.Line(whole.lines().get(1).id(), 5)), NOW, STAFF));
         whole.recordShipmentDeliveryFailed(S2, DeliveryFailureReason.REFUSED, null, day(1), STAFF);
         whole.recordShipmentReturned(S2, day(2), STAFF);
-        assertThat(whole.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        assertThat(whole.status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(whole.awaitsDecisionFromReport(S2)).isTrue();
         assertThat(whole.returnAwaitingDecision()).as("G1: no later batch released from the report on").isTrue();
         whole.pullTransitions();
@@ -175,7 +176,7 @@ class OrderAwaitDecisionTest {
             + "waits: the receipt only books the goods in")
     void terminatedBeforeTheReceipt() {
         Order order = partlyReturned(DeliveryFailureReason.REFUSED);
-        assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        assertThat(order.status()).as("P9 (GT-34): a failure leaves the order SHIPPED").isEqualTo(OrderStatus.SHIPPED);
 
         assertThat(order.releaseReturnsOnTheirWay(day(3), STAFF)).containsExactly(S2);
 

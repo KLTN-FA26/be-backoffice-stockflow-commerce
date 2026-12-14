@@ -136,8 +136,8 @@ class FailureCaseIntegrationTest {
     @DisplayName("GT-2, GT-4, GT-6, GT-7: the driver records the failure - the case is OPEN at once, legacy false, its "
             + "answer period from today by the contract's days; before the goods are back a redelivery is "
             + "DELIVERY_FAILURE_GOODS_NOT_RECEIVED, the seller's fault has nothing to choose, notice is too early; "
-            + "the customer's fault may hold the goods (AWAITING_CUSTOMER, the order still DELIVERY_FAILED - P7c: never "
-            + "put on hold), and that hold is withdrawn at any time")
+            + "the customer's fault may hold the goods (AWAITING_CUSTOMER, the order still SHIPPED - P7c: never put on "
+            + "hold; P9, GT-34: no DELIVERY_FAILED), and that hold is withdrawn at any time")
     void aCaseOpensAtTheDriversFailure() throws Exception {
         Out out = arrived(1);
         UUID orderId = orderOf(out.shipment());
@@ -167,7 +167,8 @@ class FailureCaseIntegrationTest {
         assertThat(opened.path("decisions")).isEmpty();
         // P7c (owner 12/12/2026, 17 BR-42, GT-9): no hold at the failure - the order follows its one shipment, the
         // case alone waits for Sales.
-        assertThat(orderStatus(orderId)).as("not held: it follows its shipment").isEqualTo("DELIVERY_FAILED");
+        assertThat(orderStatus(orderId)).as("not held: it follows its shipment - SHIPPED (P9, GT-34)")
+                .isEqualTo("SHIPPED");
         assertThat(openHolds(orderId)).isEmpty();
         UUID caseId = UUID.fromString(opened.path("caseId").asText());
 
@@ -212,7 +213,7 @@ class FailureCaseIntegrationTest {
         assertThat(hold.path("seq").asInt()).isEqualTo(1);
         assertThat(hold.path("basisNote").asText()).isEqualTo("Căn cứ biên bản giao hàng");
         assertThat(held.path("orderStatus").asText()).as("holding the goods is not a way out: the order still waits")
-                .isEqualTo("DELIVERY_FAILED");
+                .isEqualTo("SHIPPED");
         assertThat(recorded.matching(HoldForCustomerDecided.class, e -> e.caseId().equals(caseId))).singleElement()
                 .satisfies(e -> assertThat(e.dueFrom()).isEqualTo(today));
         assertThat(recorded.matching(DeliveryFailureDecided.class, e -> e.caseId().equals(caseId))).singleElement()
@@ -367,8 +368,8 @@ class FailureCaseIntegrationTest {
         JsonNode open = onlyCase(orderId);
         assertThat(open.path("goodsBack").asBoolean()).as("the second trip's goods are on their way back").isFalse();
         assertThat(open.path("decisions")).hasSize(1);
-        assertThat(orderStatus(orderId)).as("P7c: not held - the redelivery failed, nothing else out")
-                .isEqualTo("DELIVERY_FAILED");
+        assertThat(orderStatus(orderId)).as("P7c: not held - the redelivery failed, nothing else out; P9: SHIPPED")
+                .isEqualTo("SHIPPED");
         assertThat(openHolds(orderId)).isEmpty();
 
         receivedBack(again.shipment());

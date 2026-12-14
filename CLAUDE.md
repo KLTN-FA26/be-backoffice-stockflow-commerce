@@ -584,7 +584,7 @@ case; one delivered with exceptions draws a new card.
 
 **No hold at a failed delivery (owner 12/12/2026, BR-42, GT-9; V20270401001100).** A failed delivery, its return
 receipt and a withdrawn redelivery never put the order ON_HOLD any more: the order follows its shipments
-(DELIVERY_FAILED, SHIPPED, PARTIALLY_FULFILLED) and the failure case alone holds later batches back
+(SHIPPED, PARTIALLY_FULFILLED - DELIVERY_FAILED until P9, below) and the failure case alone holds later batches back
 (`caseAwaitsSales`). An old DELIVERY_FAILED hold is lifted by the migration, or at its next shipment change. Where the
 text below says "the order ON_HOLD (DELIVERY_FAILED)" or "held again", that is the rule before 12/12/2026.
 **Owner decisions 12/12/2026 on make-ups and reductions.** "With the next batch" with no batch left unreleased is
@@ -639,7 +639,18 @@ the next goods invoice or the rest's (`DeliveredShipmentsService`); a fee cancel
 (GT-44). D58 cases keep one fee per case. *P9*: no new REFUNDED / PARTIALLY_REFUNDED
 (`DeliveryFailureService.LEGACY_REFUND_BRANCH` false); a carrier-ended order closes from RETURNED / PARTIALLY_FULFILLED
 once nothing is left to refund (`Order.closeWithoutRefund`, `check_order_closed_without_refund`), and DELIVERED →
-COMPLETED waits for it too (TT-14). The customer-return (RMA) path and the order's DELIVERY_FAILED status are unchanged.
+COMPLETED waits for it too (TT-14). The customer-return (RMA) path is unchanged: `ReturnRequestService.followReturns`
+still moves a RETURNED order to REFUNDED / PARTIALLY_REFUNDED once its returns are RESOLVED and refunded (open question
+against TT-8). *P9, no order status DELIVERY_FAILED* (17 §5.1, GT-9, GT-34; V20270402001000): a failed delivery -
+recorded by the driver, on their behalf, or by a correction - leaves the order where its shipments put it
+(`Order.shipmentsStatus`): SHIPPED, or PARTIALLY_FULFILLED if it was; a DELIVERED order corrected to a failure goes back
+to SHIPPED; a termination with nothing delivered goes RETURNED (SHIPPED → RETURNED, D58 point D); a claim ending without
+money goes back to SHIPPED (BE-46). No edge leads into DELIVERY_FAILED (enum and `order_status_transition`); its edges out
+stay. The migration moved the orders still DELIVERY_FAILED to SHIPPED (PARTIALLY_FULFILLED when they owe units), its
+reason cleared. The whole-order path (no shipments, historical) keeps the order SHIPPED on a failure
+(`Order.markDeliveryFailed` writes nothing) and SHIPPED → RETURNED on its goods back. The customer's `deliveryState`
+reads a SHIPPED order with nothing on its way and a shipment failed or back as DELIVERY_FAILED. Where the text below says
+"the order stays DELIVERY_FAILED", read SHIPPED / PARTIALLY_FULFILLED.
 
 A shipment the carrier brings back moves the order's status at once, but **its units and its money move only when the
 warehouse confirms the return receipt** - the carrier's report is a word, the receipt is the goods seen (L-I8). At the
@@ -650,7 +661,7 @@ receipt the shipment's failure reason chooses one of two paths (redelivery spec 
 ```
 carrier reports it back (needs fulfillment-delivery-outcomes:APPROVE) → shipment RETURNED. Nothing closed, nothing
     settled. LOST / DAMAGED: order RETURNED (nothing delivered) or PARTIALLY_FULFILLED. Any other reason, or none
-    (17 §4.15 step 62): the order stays DELIVERY_FAILED, a delivery_failure_case opens OPEN with no receipt
+    (17 §4.15 step 62): the order stays SHIPPED (P9; DELIVERY_FAILED before), a delivery_failure_case opens OPEN with no receipt
     (OrderServiceImpl.recordShipmentReturned → DeliveryFailureCase.openAtReport; Sales are told), and no later batch
     is released (G1, DELIVERY_FAILURE_DECISION_PENDING). Sales may already terminate (below).
 return receipt confirmed → ReturnedGoodsReceived → ReturnRequestService.goodsReceived (no return request named)

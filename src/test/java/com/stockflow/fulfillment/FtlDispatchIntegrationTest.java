@@ -1307,7 +1307,8 @@ class FtlDispatchIntegrationTest {
                 + "\"failureReason\":\"CUSTOMER_ABSENT\",\"reason\":\"the customer says nothing arrived\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.shipment.status").value("DELIVERY_FAILED"));
         // P7c (owner 12/12/2026, 17 BR-42, GT-9): no hold at a failed delivery - the order follows its one shipment.
-        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // P9 (17 §5.1, GT-34): a delivery corrected to a failure takes the order back to SHIPPED, never DELIVERY_FAILED.
+        assertThat(orders.findById(order.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(jdbc.queryForObject("SELECT from_status || '>' || to_status || ':' || reason FROM "
                 + "fulfillment.delivery_outcome_correction WHERE shipment_id = ?", String.class, shipment))
                 .isEqualTo("DELIVERED>DELIVERY_FAILED:the customer says nothing arrived");
@@ -3617,7 +3618,8 @@ class FtlDispatchIntegrationTest {
 
     @Test
     @DisplayName("RTM-RETURNED-PARTIAL: two batches of 2 cartons (48,000,000, paid on signing); batch 1 delivered, "
-            + "batch 2 fails (DAMAGED) - DELIVERY_FAILED while its case is OPEN, no hold (P7c), nothing settled - and "
+            + "batch 2 fails (DAMAGED) - still SHIPPED while its case is OPEN (P9, GT-34), no hold (P7c), nothing "
+            + "settled - and "
             + "comes back: its 4 pieces "
             + "closed, 24,000,000 refundable (not 48,000,000), the order PARTIALLY_FULFILLED with no hold, never "
             + "DELIVERED; the case is closed at the receipt; the refund recorded leaves it PARTIALLY_FULFILLED with "
@@ -3647,9 +3649,10 @@ class FtlDispatchIntegrationTest {
         UUID[] next = handedOver(second);
         failed(next[0], "DAMAGED");
         // P7a: the case opened at the failure is OPEN until the goods are seen. P7c (owner 12/12/2026, BR-42): no hold
-        // is put on at the failure - the order follows its shipments, batch 2 failed and nothing else out.
+        // is put on at the failure - the order follows its shipments, batch 2 failed and nothing else out. P9 (GT-34):
+        // a failure is no order status - SHIPPED.
         assertThat(caseRow(caseOf(next[0]))).containsEntry("status", "OPEN");
-        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(openHolds(orderId)).isEmpty();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ?", Long.class,
                 orderId)).as("nothing settled before the goods are seen (Q-7)").isZero();
@@ -3891,13 +3894,14 @@ class FtlDispatchIntegrationTest {
                 "1 ON_SIGNING PAID 7200000/7200000/0", "2 AFTER_DELIVERY NOT_DUE 16800000/0/0");
         OrderSummary waitingOrder = orders.findById(orderId).orElseThrow();
         // P7c (owner 12/12/2026, 17 BR-42, GT-9): no hold at the failure nor at the receipt - the order follows its
-        // shipments: DELIVERY_FAILED from the failure (never RETURNED while the goods were on their way back, step
-        // 62), PARTIALLY_FULFILLED at the receipt, its units owed again; the case alone waits for Sales.
+        // shipments: SHIPPED from the failure (P9, GT-34 - DELIVERY_FAILED before; never RETURNED while the goods were
+        // on their way back, step 62), PARTIALLY_FULFILLED at the receipt, its units owed again; the case alone waits
+        // for Sales.
         assertThat(waitingOrder.status()).isEqualTo(OrderStatus.PARTIALLY_FULFILLED);
         assertThat(waitingOrder.lifecycle().holdReason()).isNull();
         assertThat(openHolds(orderId)).isEmpty();
         assertThat(statusHistory(orderId)).as("never RETURNED while the goods were on their way back (step 62)")
-                .endsWith("DELIVERY_FAILED>PARTIALLY_FULFILLED");
+                .endsWith("SHIPPED>PARTIALLY_FULFILLED");
 
         JsonNode waiting = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
         assertThat(waiting.path("status").asText()).isEqualTo("OPEN");
@@ -4260,8 +4264,9 @@ class FtlDispatchIntegrationTest {
         assertThat(jdbc.queryForMap("SELECT status, receipt_id, goods_back_at FROM ordering.delivery_failure_case "
                 + "WHERE id = ?", caseId)).containsEntry("status", "OPEN").containsEntry("receipt_id", null)
                 .containsEntry("goods_back_at", null);
-        // P7c (owner 12/12/2026, BR-42): no hold at the failure - the order follows its one shipment.
-        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        // P7c (owner 12/12/2026, BR-42): no hold at the failure - the order follows its one shipment; P9 (GT-34): it
+        // stays SHIPPED.
+        assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.SHIPPED);
         assertThat(openHolds(orderId)).isEmpty();
         JsonNode onItsWay = data(sales(get(failures(orderId))).andExpect(status().isOk())).get(0);
         assertThat(onItsWay.path("awaitingReceipt").asBoolean()).isTrue();
