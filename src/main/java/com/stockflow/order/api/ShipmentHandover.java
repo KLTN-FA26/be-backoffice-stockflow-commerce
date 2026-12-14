@@ -21,7 +21,9 @@ import java.util.UUID;
  *                      left behind. Empty when there are none
  * @param redeliveryCaseId the delivery failure case whose goods this shipment delivers again (WF-05 fix plan, section
  *                      2): its pick was a redelivery's. The order closes that case with the handover and records the
- *                      batch delivered again; null for any other shipment
+ *                      batch delivered again; null for any other shipment. P7c: or the "Giao thiếu N thùng"
+ *                      card whose make-up delivery its pick picked ({@code pick.make_up_card_id}) - the order names
+ *                      the shipment on the card and counts its units for the card's batch
  */
 public record ShipmentHandover(UUID shipmentId, List<Line> lines, Instant handedOverAt, UUID handedOverBy,
                                Carriage carriage, List<Line> leavingWith, UUID redeliveryCaseId) {

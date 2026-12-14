@@ -31,8 +31,9 @@ class BankLedgerReadsAdapter implements BankLedgerReads {
                     + "regexp_replace(b.account_number, '\\s', '', 'g') = CAST(:account AS text))";
 
     /** The manual receipts' one predicate: the count, the sum and the list are all this. */
+    // P8 (TT-16): an offset receipt is no money of the bank account - not in the ledger.
     private static final String MANUAL = """
-            r.status = 'RECORDED' AND r.currency = 'VND'
+            r.status = 'RECORDED' AND r.currency = 'VND' AND r.kind = 'BANK'
                AND r.received_on BETWEEN CAST(:from AS date) AND CAST(:to AS date)
                AND NOT EXISTS (SELECT 1 FROM payment.bank_transaction b WHERE b.receipt_id = r.id)""";
 

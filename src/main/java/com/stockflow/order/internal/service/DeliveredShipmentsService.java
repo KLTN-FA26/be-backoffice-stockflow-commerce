@@ -87,13 +87,15 @@ class DeliveredShipmentsService implements DeliveredShipments {
         Order order = found.get();
         Optional<OrderShipment> delivered = order.shipments().stream()
                 .filter(shipment -> shipment.id().equals(shipmentId)
-                        && shipment.status() == OrderShipmentStatus.DELIVERED)
+                        && (shipment.status() == OrderShipmentStatus.DELIVERED
+                            || shipment.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS))
                 .findFirst();
         if (delivered.isEmpty()) {
             return Optional.empty();
         }
         OrderShipment shipment = delivered.get();
         Instant deliveredAt = shipment.outcomeAt();
+        Map<UUID, Integer> carried = deliveredUnits(order, shipment);
 
         Set<String> skus = new LinkedHashSet<>();
         order.lines().forEach(line -> skus.add(line.sku().code()));
@@ -103,7 +105,7 @@ class DeliveredShipmentsService implements DeliveredShipments {
 
         List<DeliveredShipment.Line> lines = new ArrayList<>();
         for (OrderLine line : order.lines()) {
-            int units = shipment.quantities().getOrDefault(line.id(), 0);
+            int units = carried.getOrDefault(line.id(), 0);
             if (units <= 0) {
                 continue;
             }
@@ -122,7 +124,7 @@ class DeliveredShipmentsService implements DeliveredShipments {
             BigDecimal amount = fee.amount().amount();
             if (fee.kind() == FeeKind.CARTON_SURCHARGE) {
                 // Pricing plan section 4: a carton surcharge goes with the cartons - this delivery's share only.
-                amount = cartonSurchargeCarried(order, shipment, fee.sku().code());
+                amount = cartonSurchargeCarried(order, carried, fee.sku().code());
                 if (amount.signum() <= 0) {
                     continue;
                 }
@@ -140,7 +142,7 @@ class DeliveredShipmentsService implements DeliveredShipments {
         return Optional.of(new DeliveredShipment(orderId, order.orderNumber().value(), order.customerId(),
                 contractNumber, shipmentId, shipment.carriage() == null ? null : shipment.carriage().shipmentCode(),
                 shipment.deliveryBatchId(), deliveredAt, currency(order), lines, fees, orderUnits(order),
-                units(shipment), orderGoodsValue(order), shippingFeeWaiver(order),
+                units(carried), orderGoodsValue(order), shippingFeeWaiver(order),
                 addressChangeFees(order, rates), redeliveryFees(order, shipment, rates), shippingBasis(order)));
     }
 
@@ -180,13 +182,32 @@ class DeliveredShipmentsService implements DeliveredShipments {
                 .orElse(null);
     }
 
-    static BigDecimal cartonSurchargeCarried(Order order, OrderShipment shipment, String sku) {
+    /**
+     * What the shipment delivered, in units per order line (P6; 21 §4.1): every unit it carried when it was delivered
+     * whole, the cartons received times their count when it was delivered with exceptions - a carton refused or missing
+     * is not invoiced.
+     */
+    static Map<UUID, Integer> deliveredUnits(Order order, OrderShipment shipment) {
+        if (shipment.status() != OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS) {
+            return shipment.quantities();
+        }
+        Map<UUID, Integer> units = new java.util.LinkedHashMap<>();
+        for (OrderLine line : order.lines()) {
+            Integer cartons = shipment.receivedCartons().get(line.id());
+            if (cartons != null && cartons > 0) {
+                units.put(line.id(), cartons * (line.unitsPerCarton() == null ? 1 : line.unitsPerCarton()));
+            }
+        }
+        return units;
+    }
+
+    static BigDecimal cartonSurchargeCarried(Order order, Map<UUID, Integer> units, String sku) {
         BigDecimal carried = BigDecimal.ZERO;
         for (OrderLine line : order.lines()) {
             if (line.cartonSurcharge() == null || !line.sku().code().equals(sku) || line.unitsPerCarton() == null) {
                 continue;
             }
-            int cartons = shipment.quantities().getOrDefault(line.id(), 0) / line.unitsPerCarton();
+            int cartons = units.getOrDefault(line.id(), 0) / line.unitsPerCarton();
             carried = carried.add(line.cartonSurcharge().perCarton().multiply(BigDecimal.valueOf(cartons)));
         }
         return carried;
@@ -204,14 +225,31 @@ class DeliveredShipmentsService implements DeliveredShipments {
                                                                 Map<String, BigDecimal> rates) {
         List<DeliveredShipment.RedeliveryFee> fees = new ArrayList<>(
                 deliveryFailures.findByRedeliveryShipment(shipment.id()).stream()
-                        .filter(c -> c.redelivery() != null && c.failedTripFee() != null && c.redelivery().charges()
-                                && c.redeliveryFeeCancelledAt() == null)
+                        .filter(c -> c.legacy() && c.redelivery() != null && c.failedTripFee() != null
+                                && c.redelivery().charges() && c.redeliveryFeeCancelledAt() == null)
                         .map(c -> new DeliveredShipment.RedeliveryFee(c.id(), c.redelivery().feeNet(),
                                 rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
                                 c.redelivery().feeTaxRate(), codeOf(shipment)))
                         .toList());
+        // P8 (15 BR-35, 21 BR-16, GT-30): each decision of a GT case that delivered again on this shipment, with its fee.
+        for (var failure : deliveryFailures.ofOrder(order.id().value())) {
+            if (failure.legacy()) {
+                continue;
+            }
+            failure.decisions().stream()
+                    .filter(d -> d.charged() && !d.feeCancelled() && shipment.id().equals(d.redeliveryShipmentId()))
+                    .forEach(d -> fees.add(decisionFee(failure.id(), d, rates, codeOf(shipment))));
+        }
         fees.addAll(undeliveredRedeliveryFees(order, rates));
         return fees;
+    }
+
+    /** P8: the fee of a GT decision, at the day's STANDARD rate beside the rate fixed at the decision. */
+    private DeliveredShipment.RedeliveryFee decisionFee(UUID caseId,
+                                                        com.stockflow.order.internal.domain.DeliveryFailureDecision d,
+                                                        Map<String, BigDecimal> rates, String tripCode) {
+        return new DeliveredShipment.RedeliveryFee(caseId, d.feeNet(),
+                rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, d.feeTaxRate()), d.feeTaxRate(), tripCode, d.id());
     }
 
     private static String codeOf(OrderShipment shipment) {
@@ -362,9 +400,35 @@ class DeliveredShipmentsService implements DeliveredShipments {
                                                                            Map<String, BigDecimal> rates) {
         Map<UUID, OrderShipment> shipments = new java.util.HashMap<>();
         order.shipments().forEach(s -> shipments.put(s.id(), s));
-        return deliveryFailures.ofOrder(order.id().value()).stream()
-                .filter(c -> c.redelivery() != null && c.redelivery().charges() && c.failedTripFee() != null
-                        && c.redeliveryFeeCancelledAt() == null)
+        List<DeliveredShipment.RedeliveryFee> gt = new ArrayList<>();
+        for (var failure : deliveryFailures.ofOrder(order.id().value())) {
+            if (failure.legacy()) {
+                continue;
+            }
+            var decisions = failure.decisions();
+            for (var d : decisions) {
+                if (!d.charged() || d.feeCancelled()) {
+                    // GT-44: a fee cancelled with its decision's withdrawal by Sales is never invoiced.
+                    continue;
+                }
+                // P8 (21 BR-16): its trip will not arrive - withdrawn by the system when its ride left without it, the
+                // case decided again or closed without it, or it came back / was lost - so the order's next goods
+                // invoice carries it (or the rest).
+                OrderShipment trip = d.redeliveryShipmentId() == null ? null : shipments.get(d.redeliveryShipmentId());
+                boolean superseded = !d.equals(decisions.getLast()) || failure.status().isClosed();
+                boolean noTrip = trip == null && (!d.inForce() || superseded);
+                boolean tripEnded = trip != null && trip.status() != OrderShipmentStatus.DELIVERED
+                        && trip.status() != OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS
+                        && (trip.status() == OrderShipmentStatus.DELIVERY_FAILED || trip.isReturned()
+                        || trip.unitsClosedAt() != null);
+                if (noTrip || tripEnded) {
+                    gt.add(decisionFee(failure.id(), d, rates, codeOf(trip)));
+                }
+            }
+        }
+        List<DeliveredShipment.RedeliveryFee> legacy = deliveryFailures.ofOrder(order.id().value()).stream()
+                .filter(c -> c.legacy() && c.redelivery() != null && c.redelivery().charges()
+                        && c.failedTripFee() != null && c.redeliveryFeeCancelledAt() == null)
                 .filter(c -> {
                     OrderShipment trip = shipments.get(c.redeliveryShipmentId());
                     return trip != null && trip.status() != OrderShipmentStatus.DELIVERED
@@ -374,6 +438,9 @@ class DeliveredShipmentsService implements DeliveredShipments {
                         rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, c.redelivery().feeTaxRate()),
                         c.redelivery().feeTaxRate(), codeOf(shipments.get(c.redeliveryShipmentId()))))
                 .toList();
+        List<DeliveredShipment.RedeliveryFee> all = new ArrayList<>(legacy);
+        all.addAll(gt);
+        return all;
     }
 
     /**
@@ -393,8 +460,8 @@ class DeliveredShipmentsService implements DeliveredShipments {
         return order.lines().isEmpty() ? "VND" : order.lines().getFirst().unitPrice().currency().getCurrencyCode();
     }
 
-    private static long units(OrderShipment shipment) {
-        return shipment.quantities().values().stream().mapToLong(Integer::longValue).sum();
+    private static long units(Map<UUID, Integer> carried) {
+        return carried.values().stream().mapToLong(Integer::longValue).sum();
     }
 
     /**

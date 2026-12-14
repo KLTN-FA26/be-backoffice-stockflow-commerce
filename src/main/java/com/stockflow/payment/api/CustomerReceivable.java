@@ -33,7 +33,24 @@ import java.util.UUID;
 public record CustomerReceivable(UUID customerId, String currency, BigDecimal receivable, BigDecimal notYetDue,
                                  BigDecimal overdue1To30, BigDecimal overdue31To60, BigDecimal overdue61To90,
                                  BigDecimal overdueOver90, BigDecimal committedNotReached, BigDecimal signingOverdue,
-                                 LocalDate oldestDueDate, int openItems, BigDecimal signingUnpaid) {
+                                 LocalDate oldestDueDate, int openItems, BigDecimal signingUnpaid,
+                                 BigDecimal creditRemaining) {
+
+    public CustomerReceivable {
+        creditRemaining = creditRemaining == null ? BigDecimal.ZERO : creditRemaining;
+    }
+
+    /**
+     * Without the customer's credits left (P8, 15 §4.7, TT-12: "khoản trừ còn lại" - shown beside the debt, never taken
+     * off it).
+     */
+    public CustomerReceivable(UUID customerId, String currency, BigDecimal receivable, BigDecimal notYetDue,
+            BigDecimal overdue1To30, BigDecimal overdue31To60, BigDecimal overdue61To90, BigDecimal overdueOver90,
+            BigDecimal committedNotReached, BigDecimal signingOverdue, LocalDate oldestDueDate, int openItems,
+            BigDecimal signingUnpaid) {
+        this(customerId, currency, receivable, notYetDue, overdue1To30, overdue31To60, overdue61To90, overdueOver90,
+                committedNotReached, signingOverdue, oldestDueDate, openItems, signingUnpaid, BigDecimal.ZERO);
+    }
 
     public CustomerReceivable(UUID customerId, String currency, BigDecimal receivable, BigDecimal notYetDue,
             BigDecimal overdue1To30, BigDecimal overdue31To60, BigDecimal overdue61To90, BigDecimal overdueOver90,

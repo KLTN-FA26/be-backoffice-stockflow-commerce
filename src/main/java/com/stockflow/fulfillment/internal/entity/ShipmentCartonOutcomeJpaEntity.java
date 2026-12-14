@@ -46,6 +46,24 @@ public class ShipmentCartonOutcomeJpaEntity extends BaseEntity {
         this.recordedAt = recordedAt;
     }
 
+    /** P6: a carton's outcome written by the warehouse manager's correction {@code correctionId}. */
+    @SuppressWarnings("java:S107")
+    public static ShipmentCartonOutcomeJpaEntity ofCorrection(UUID id, UUID shipmentId, UUID packageId,
+                                                              UUID correctionId, String outcome, String refusalReason,
+                                                              String note, UUID recordedBy, Instant recordedAt) {
+        ShipmentCartonOutcomeJpaEntity row = new ShipmentCartonOutcomeJpaEntity(id, shipmentId, packageId, null,
+                outcome, refusalReason, note, recordedBy, recordedAt);
+        row.correctionId = correctionId;
+        return row;
+    }
+
+    /** P6: no longer in force - a correction wrote the carton's set again ({@code tg_shipment_carton_outcome_check}: once). */
+    public void supersede(Instant at) {
+        if (supersededAt == null) {
+            supersededAt = at;
+        }
+    }
+
     public UUID getShipmentId() { return shipmentId; }
     public UUID getPackageId() { return packageId; }
     public UUID getDeliveryRecordId() { return deliveryRecordId; }

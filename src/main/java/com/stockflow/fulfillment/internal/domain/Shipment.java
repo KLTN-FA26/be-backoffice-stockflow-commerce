@@ -272,6 +272,57 @@ public final class Shipment {
     }
 
     /**
+     * The warehouse manager corrects a delivery result (09 §4.3 step 10, §5.1; P6; {@link OutcomeCorrection} checked
+     * it): to DELIVERED, DELIVERED_WITH_EXCEPTIONS or DELIVERY_FAILED from another of the three, or the cartons of a
+     * delivery with exceptions (the status stays). A delivery corrected to another delivery is the same delivery: its
+     * time and day stay. A failure corrected to a delivery is dated {@code at}, the delivery it stands for; a delivery
+     * corrected to a failure is dated {@code at}, the correction. The driver's record is not touched (BR-50): the
+     * correction is a row of its own.
+     *
+     * @return whether the status changed (false for a delivery with exceptions whose cartons alone change)
+     * @throws BusinessException {@code DELIVERY_CORRECTION_NOT_ALLOWED} for a shipment with no result, or RETURNED
+     */
+    public boolean correctResult(ShipmentStatus target, DeliveryFailureReason reason, String note, UUID by,
+                                 Instant at) {
+        recorder(by);
+        if (!status.correctableTo(target)) {
+            throw new BusinessException(ErrorCode.DELIVERY_CORRECTION_NOT_ALLOWED, ("Shipment %s is %s: only a delivery "
+                    + "result is corrected, to another").formatted(code, status));
+        }
+        if (status == target) {
+            return false;
+        }
+        switch (target) {
+            case DELIVERY_FAILED -> {
+                Objects.requireNonNull(reason, "reason");
+                if (reason == DeliveryFailureReason.OTHER && (note == null || note.isBlank())) {
+                    throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                            "A failure for another reason says what it was");
+                }
+                failureReason = reason;
+                failureNote = note;
+                deliveredOn = null;
+                outcomeAt = Objects.requireNonNull(at, "at");
+            }
+            case DELIVERED, DELIVERED_WITH_EXCEPTIONS -> {
+                if (status == ShipmentStatus.DELIVERY_FAILED) {
+                    outcomeAt = Objects.requireNonNull(at, "at");
+                    deliveredOn = com.stockflow.common.domain.BusinessCalendar.date(at);
+                    failureReason = null;
+                    failureNote = null;
+                } else if (deliveredOn == null && outcomeAt != null) {
+                    deliveredOn = com.stockflow.common.domain.BusinessCalendar.date(outcomeAt);
+                }
+            }
+            default -> throw new IllegalStateException(target.name());
+        }
+        status = target;
+        outcomeBy = by;
+        recorded.add(new Step(status, outcomeAt, by, note));
+        return true;
+    }
+
+    /**
      * The warehouse manager learnt the real reason the delivery failed (09 edge "hoàn hàng khi còn Handed Over ... Quản
      * lý kho sửa lý do thất bại nếu biết lý do thật"; E21: a return the carrier reported first is recorded OTHER): the
      * reason and note of a failed or returned shipment change, its status and timeline do not. OTHER needs a note.

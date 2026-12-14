@@ -18,18 +18,29 @@ import java.util.UUID;
  * @param remaining  what is still to refund
  */
 public record RefundStanding(UUID orderId, BigDecimal refundable, BigDecimal refunded, BigDecimal remaining,
-                             Status status) {
+                             Status status, BigDecimal credited) {
 
     /**
      * 15 §5.3: nothing to refund; waiting ("Chờ hoàn"); refunded in part ("Hoàn một phần"); refunded in full ("Đã
-     * hoàn").
+     * hoàn") - a part kept by the customer as a credit counts as settled (P8, §5.2).
      */
     public enum Status { NONE, PENDING, PARTIALLY_REFUNDED, REFUNDED }
 
     public RefundStanding {
         Objects.requireNonNull(orderId, "orderId");
+        credited = credited == null ? BigDecimal.ZERO : credited;
     }
 
+    /** Without anything kept as a credit. */
+    public RefundStanding(UUID orderId, BigDecimal refundable, BigDecimal refunded, BigDecimal remaining,
+                          Status status) {
+        this(orderId, refundable, refunded, remaining, status, BigDecimal.ZERO);
+    }
+
+    /**
+     * From the settlements alone, as before P8 (what an order had before its payables were written; kept for the
+     * readers that have the settlements at hand and no credit can be on): what they made refundable.
+     */
     public static RefundStanding of(UUID orderId, List<OrderSettlement> settlements, List<RefundRecord> records) {
         BigDecimal refundable = settlements.stream().map(OrderSettlement::refundable)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -40,11 +51,25 @@ public record RefundStanding(UUID orderId, BigDecimal refundable, BigDecimal ref
 
     /** From the totals: what was made refundable and what the live records refunded. */
     public static RefundStanding of(UUID orderId, BigDecimal refundable, BigDecimal refunded) {
-        BigDecimal remaining = refundable.subtract(refunded).max(BigDecimal.ZERO);
+        return of(orderId, refundable, refunded, BigDecimal.ZERO);
+    }
+
+    /**
+     * P8 (15 §5.2, BR-39): "phải hoàn" ({@code refundable}: the payables in force), "đã hoàn", "đã chuyển thành khoản
+     * trừ" ({@code credited}) and "còn phải hoàn" = phải hoàn - đã hoàn - đã chuyển thành khoản trừ, never below zero.
+     */
+    public static RefundStanding of(UUID orderId, BigDecimal refundable, BigDecimal refunded, BigDecimal credited) {
+        BigDecimal kept = credited == null ? BigDecimal.ZERO : credited;
+        BigDecimal remaining = refundable.subtract(refunded).subtract(kept).max(BigDecimal.ZERO);
         Status status = refundable.signum() == 0 ? Status.NONE
-                : refunded.signum() == 0 ? Status.PENDING
+                : refunded.signum() == 0 && kept.signum() == 0 ? Status.PENDING
                 : remaining.signum() > 0 ? Status.PARTIALLY_REFUNDED
                 : Status.REFUNDED;
-        return new RefundStanding(orderId, refundable, refunded, remaining, status);
+        return new RefundStanding(orderId, refundable, refunded, remaining, status, kept);
+    }
+
+    /** {@link #of(UUID, BigDecimal, BigDecimal, BigDecimal)} of the order's figures. */
+    public static RefundStanding of(UUID orderId, CustomerMoneyBook.RefundFigures figures) {
+        return of(orderId, figures.payable(), figures.refunded(), figures.credited());
     }
 }

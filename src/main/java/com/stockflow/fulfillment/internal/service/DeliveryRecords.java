@@ -142,7 +142,15 @@ public class DeliveryRecords {
                              String onBehalfNote, LocalDate deliveredOn, String failureReason, String failureNote,
                              String reservation, List<FileView> podFiles, List<FileView> evidenceFiles,
                              List<CartonView> cartons, int receivedCartons, int refusedCartons,
-                             int missingCartons) { }
+                             int missingCartons, CurrentView current) { }
+
+    /**
+     * The result in force after the warehouse manager's corrections (contract P6 {@code deliveryRecord.current}): the
+     * shipment's status and its carton rows not superseded - a carton refused again for the same criterion shows the
+     * photos taken before.
+     */
+    public record CurrentView(String status, List<CartonView> cartons, int receivedCartons, int refusedCartons,
+                              int missingCartons) { }
 
     /** One stop's record in short, for the driver's trip and the customer (counts of the current carton outcomes). */
     public record StopRecord(String result, LocalDate deliveredOn, int receivedCartons, int refusedCartons,
@@ -151,7 +159,8 @@ public class DeliveryRecords {
     /** A transport incident as the load's page lists it. */
     public record IncidentView(UUID incidentId, String type, String cause, UUID shipmentId, String shipmentCode,
                                List<IncidentPackage> packages, List<FileView> photos, Instant recordedAt,
-                               String recordedByName, boolean enteredByManager, Instant cancelledAt) { }
+                               String recordedByName, boolean enteredByManager, Instant cancelledAt,
+                               String cancelReason) { }
 
     /** A carton of an incident. */
     public record IncidentPackage(UUID packageId, String labelCode, String lpn) { }
@@ -403,7 +412,7 @@ public class DeliveryRecords {
     }
 
     /** The cartons by order line: what each carton carries (its contents' line), counted by outcome. */
-    private List<ShipmentExceptions.Line> linesOf(List<DeliveryRecording.Carton> cartons,
+    List<ShipmentExceptions.Line> linesOf(List<DeliveryRecording.Carton> cartons,
                                                  List<PackageJpaEntity> onVehicle) {
         List<UUID> ids = onVehicle.stream().map(PackageJpaEntity::getId).toList();
         Map<UUID, UUID> lineOf = new HashMap<>();
@@ -531,23 +540,60 @@ public class DeliveryRecords {
         return cartonLines(own);
     }
 
-    /** The shipment's delivery record as the back office reads it; null while it has none. */
+    /**
+     * The shipment's delivery record as the back office reads it - what the driver (or the warehouse manager on their
+     * behalf) recorded, never changed (BR-50) - with the result in force after the corrections beside it (P6); null
+     * while it has none.
+     */
     public RecordView view(UUID shipmentId) {
         DeliveryRecordJpaEntity record = records.findByShipmentId(shipmentId).orElse(null);
         if (record == null) {
             return null;
         }
-        List<ShipmentCartonOutcomeJpaEntity> current = cartonOutcomes.findByShipmentIdInAndSupersededAtIsNull(
-                List.of(shipmentId));
-        Map<UUID, List<FileView>> photosOf = current.isEmpty() ? Map.of()
-                : photos.findByCartonOutcomeIdInOrderByUploadedAtAscIdAsc(current.stream()
+        List<ShipmentCartonOutcomeJpaEntity> all = cartonOutcomes.findByShipmentIdOrderByRecordedAtAscIdAsc(shipmentId);
+        Map<UUID, List<FileView>> photosOf = all.isEmpty() ? Map.of()
+                : photos.findByCartonOutcomeIdInOrderByUploadedAtAscIdAsc(all.stream()
                         .map(ShipmentCartonOutcomeJpaEntity::getId).toList()).stream()
                 .collect(Collectors.groupingBy(DeliveryPhotoJpaEntity::getCartonOutcomeId, LinkedHashMap::new,
                         Collectors.mapping(DeliveryRecords::fileOf, Collectors.toList())));
-        Map<UUID, CartonLine> lines = cartonLines(packages.findAllById(current.stream()
-                .map(ShipmentCartonOutcomeJpaEntity::getPackageId).toList())).stream()
+        // A carton's photos: its row's own, else those of its latest earlier row refused for the same criterion.
+        Map<UUID, List<FileView>> shown = new HashMap<>();
+        Map<UUID, ShipmentCartonOutcomeJpaEntity> previous = new HashMap<>();
+        for (ShipmentCartonOutcomeJpaEntity row : all) {
+            List<FileView> own = photosOf.getOrDefault(row.getId(), List.of());
+            ShipmentCartonOutcomeJpaEntity before = previous.get(row.getPackageId());
+            shown.put(row.getId(), !own.isEmpty() || before == null
+                    || !Objects.equals(before.getRefusalReason(), row.getRefusalReason())
+                    ? own : shown.getOrDefault(before.getId(), List.of()));
+            previous.put(row.getPackageId(), row);
+        }
+        Map<UUID, CartonLine> lines = cartonLines(packages.findAllById(all.stream()
+                .map(ShipmentCartonOutcomeJpaEntity::getPackageId).distinct().toList())).stream()
                 .collect(Collectors.toMap(CartonLine::packageId, l -> l, (a, b) -> a));
-        List<CartonView> cartons = current.stream()
+        List<ShipmentCartonOutcomeJpaEntity> recorded = all.stream()
+                .filter(c -> record.getId().equals(c.getDeliveryRecordId())).toList();
+        List<ShipmentCartonOutcomeJpaEntity> current = all.stream().filter(c -> c.getSupersededAt() == null).toList();
+        List<FileView> pods = proofs.findByShipmentIdOrderByUploadedAtAscIdAsc(shipmentId).stream()
+                .filter(f -> record.getId().equals(f.getDeliveryRecordId()))
+                .map(f -> new FileView(f.getId(), f.getFileName(), f.getContentType())).toList();
+        List<FileView> evidence = photos.findByDeliveryRecordIdOrderByUploadedAtAscIdAsc(record.getId()).stream()
+                .map(DeliveryRecords::fileOf).toList();
+        String name = record.getRecordedBy() == null ? null
+                : identities.displayNames(Set.of(record.getRecordedBy())).get(record.getRecordedBy());
+        StopRecord counts = summarize(record, recorded);
+        StopRecord now = summarize(record, current);
+        String status = shipments.findById(shipmentId).map(s -> s.getStatus().name()).orElse(null);
+        return new RecordView(record.getResult(), record.getRecordedAt(), name, record.isEnteredOnBehalf(),
+                record.getOnBehalfNote(), record.getDeliveredOn(), record.getFailureReason(), record.getFailureNote(),
+                record.getReceiptReservation(), pods, evidence, cartonViews(recorded, lines, shown),
+                counts.receivedCartons(), counts.refusedCartons(), counts.missingCartons(),
+                new CurrentView(status, cartonViews(current, lines, shown), now.receivedCartons(),
+                        now.refusedCartons(), now.missingCartons()));
+    }
+
+    private static List<CartonView> cartonViews(List<ShipmentCartonOutcomeJpaEntity> rows, Map<UUID, CartonLine> lines,
+                                                Map<UUID, List<FileView>> photosOf) {
+        return rows.stream()
                 .sorted(Comparator.comparing((ShipmentCartonOutcomeJpaEntity c) -> {
                     CartonLine l = lines.get(c.getPackageId());
                     return l == null || l.labelCode() == null ? "" : l.labelCode();
@@ -558,18 +604,6 @@ public class DeliveryRecords {
                             l == null ? null : l.sku(), l == null ? null : l.productName(), c.getOutcome(),
                             c.getRefusalReason(), c.getNote(), photosOf.getOrDefault(c.getId(), List.of()));
                 }).toList();
-        List<FileView> pods = proofs.findByShipmentIdOrderByUploadedAtAscIdAsc(shipmentId).stream()
-                .filter(f -> record.getId().equals(f.getDeliveryRecordId()))
-                .map(f -> new FileView(f.getId(), f.getFileName(), f.getContentType())).toList();
-        List<FileView> evidence = photos.findByDeliveryRecordIdOrderByUploadedAtAscIdAsc(record.getId()).stream()
-                .map(DeliveryRecords::fileOf).toList();
-        String name = record.getRecordedBy() == null ? null
-                : identities.displayNames(Set.of(record.getRecordedBy())).get(record.getRecordedBy());
-        StopRecord counts = summarize(record, current);
-        return new RecordView(record.getResult(), record.getRecordedAt(), name, record.isEnteredOnBehalf(),
-                record.getOnBehalfNote(), record.getDeliveredOn(), record.getFailureReason(), record.getFailureNote(),
-                record.getReceiptReservation(), pods, evidence, cartons, counts.receivedCartons(),
-                counts.refusedCartons(), counts.missingCartons());
     }
 
     /** The records of these shipments in short (result, day, current carton counts), by shipment. */
@@ -611,7 +645,7 @@ public class DeliveryRecords {
                                 Comparator.nullsLast(Comparator.<String>naturalOrder())))
                         .map(p -> new IncidentPackage(p.getId(), p.getLabelCode(), p.getLpn())).toList(),
                 photosOf.getOrDefault(i.getId(), List.of()), i.getRecordedAt(), names.get(i.getRecordedBy()),
-                i.isEnteredByManager(), i.getCancelledAt())).toList();
+                i.isEnteredByManager(), i.getCancelledAt(), i.getCancelReason())).toList();
     }
 
     /**
@@ -687,7 +721,7 @@ public class DeliveryRecords {
                 }).toList();
     }
 
-    private Set<UUID> standingIncidentCartons(UUID loadId) {
+    Set<UUID> standingIncidentCartons(UUID loadId) {
         return incidents.findByLoadIdOrderByRecordedAtAscIdAsc(loadId).stream()
                 .filter(i -> i.getCancelledAt() == null).flatMap(i -> i.getPackageIds().stream())
                 .collect(Collectors.toSet());
@@ -723,7 +757,7 @@ public class DeliveryRecords {
         return new FileView(p.getId(), p.getFileName(), p.getContentType());
     }
 
-    private static DeliveryPhotoJpaEntity photo(DeliveryPhotoJpaEntity.Kind kind, UUID ownerId, StoredFile f, UUID by,
+    static DeliveryPhotoJpaEntity photo(DeliveryPhotoJpaEntity.Kind kind, UUID ownerId, StoredFile f, UUID by,
                                                 Instant at) {
         return new DeliveryPhotoJpaEntity(Identifiers.newId(), kind, ownerId, f.key(), f.originalName(),
                 f.contentType(), f.sizeBytes(), by, at);
@@ -751,7 +785,7 @@ public class DeliveryRecords {
      *
      * @throws BusinessException {@code DELIVERY_FILES_INVALID}; {@code CONFLICT} while one is being attached
      */
-    private PreparedFiles prepare(List<UUID> uploads, Map<UUID, UploadKind> kinds, UUID by) {
+    PreparedFiles prepare(List<UUID> uploads, Map<UUID, UploadKind> kinds, UUID by) {
         for (UUID upload : uploads) {
             String declared = staged.purposeOf(FileCategory.DOCUMENT, by, upload).orElse(null);
             if (declared != null && !declared.equals(kinds.get(upload).purpose())) {
@@ -785,7 +819,7 @@ public class DeliveryRecords {
         }
     }
 
-    private static BusinessException filesInvalid(String why) {
+    static BusinessException filesInvalid(String why) {
         return new BusinessException(ErrorCode.DELIVERY_FILES_INVALID, "Files of the delivery: " + why,
                 List.of(FieldError.of("uploadIds", why)), Map.<String, Object>of("field", "uploadIds"));
     }

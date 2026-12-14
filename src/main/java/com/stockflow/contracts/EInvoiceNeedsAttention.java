@@ -93,6 +93,28 @@ public record EInvoiceNeedsAttention(UUID einvoiceId, String code, UUID orderId,
         REJECTED, STUCK_SUBMITTING, UNKNOWN_TO_PROVIDER, DELIVERY_FAILED_AFTER_SUBMISSION, SIGNATURE_INVALID,
         DELIVERY_FAILED_REVERSAL_DRAWN_UP, DELIVERY_FAILED_AWAITING_PROVIDER,
         DUPLICATE_RISK, PROVIDER_RESULT_OVERDUE, REDUCE_ON_PROVIDER_PORTAL, DELIVERY_FAILED_NOT_REVERSED,
-        SERIES_MISMATCH, ISSUED_LATE, REPLACEMENT_NOT_REDUCIBLE, AUTO_ISSUE_HELD
+        SERIES_MISMATCH, ISSUED_LATE, REPLACEMENT_NOT_REDUCIBLE, AUTO_ISSUE_HELD,
+        /**
+         * P6 (21 §4.1): the draft of a shipment delivered with exceptions, drawn up by the cartons received - for the
+         * accountant to check and issue.
+         */
+        EXCEPTIONS_DRAWN_UP,
+        /**
+         * P6 (21 §4.4, BR-19, TT-9): a delivery's cartons received were corrected and the system drew up what follows -
+         * the draft again by the new count, or an adjustment of the difference (DELIVERY_CORRECTED, up or down) of the
+         * issued original. {@code einvoiceId} is the draft drawn.
+         */
+        DELIVERY_CORRECTED_DRAWN_UP,
+        /**
+         * P6: a delivery's cartons received were corrected while its invoice was at the provider: followed when the
+         * provider answers (issued: the difference adjusted; refused: drawn up again).
+         */
+        DELIVERY_CORRECTED_AWAITING_PROVIDER,
+        /**
+         * P6: a delivery's cartons received were corrected, and the system drew nothing up: the invoice is being
+         * corrected otherwise (an adjustment not issued, a replacement), is a replacement, or the difference is not whole
+         * cartons of a line - the accountant's to adjust by hand.
+         */
+        DELIVERY_CORRECTED_NOT_ADJUSTED
     }
 }

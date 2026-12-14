@@ -8,6 +8,9 @@ package com.stockflow.order.api;
  *   HANDED_OVER ─▶ DELIVERED
  *        └──────▶ DELIVERY_FAILED ─▶ DELIVERED (delivered on a retry) / RETURNED (back at the warehouse)
  * </pre>
+ *
+ * <p>The warehouse manager's correction (P6, 09 §5.1) moves a result to any other between DELIVERED,
+ * DELIVERED_WITH_EXCEPTIONS and DELIVERY_FAILED ({@link #correctableTo}) - not a step of the lifecycle above.</p>
  */
 public enum OrderShipmentStatus {
     HANDED_OVER,
@@ -27,5 +30,16 @@ public enum OrderShipmentStatus {
             case DELIVERY_FAILED -> target == DELIVERED || target == RETURNED;
             case DELIVERED, DELIVERED_WITH_EXCEPTIONS, RETURNED -> false;
         };
+    }
+
+    /**
+     * Whether the warehouse manager's correction takes a shipment with this result to {@code target} (09 §5.1, P6):
+     * every direction between DELIVERED, DELIVERED_WITH_EXCEPTIONS and DELIVERY_FAILED, and a delivery with exceptions
+     * to itself (its cartons corrected).
+     */
+    public boolean correctableTo(OrderShipmentStatus target) {
+        boolean result = this == DELIVERED || this == DELIVERED_WITH_EXCEPTIONS || this == DELIVERY_FAILED;
+        boolean toResult = target == DELIVERED || target == DELIVERED_WITH_EXCEPTIONS || target == DELIVERY_FAILED;
+        return result && toResult && (this != target || target == DELIVERED_WITH_EXCEPTIONS);
     }
 }

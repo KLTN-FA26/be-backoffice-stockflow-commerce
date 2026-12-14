@@ -27,7 +27,23 @@ public record ReceivableLine(UUID customerId, String customerCode, String custom
                              BigDecimal receivable, BigDecimal notYetDue, BigDecimal overdue1To30,
                              BigDecimal overdue31To60, BigDecimal overdue61To90, BigDecimal overdueOver90,
                              BigDecimal committedNotReached, BigDecimal signingOverdue, BigDecimal creditLimit,
-                             Integer creditTermDays, LocalDate oldestDueDate, int openItems, BigDecimal signingUnpaid) {
+                             Integer creditTermDays, LocalDate oldestDueDate, int openItems, BigDecimal signingUnpaid,
+                             BigDecimal creditRemaining) {
+
+    public ReceivableLine {
+        creditRemaining = creditRemaining == null ? BigDecimal.ZERO : creditRemaining;
+    }
+
+    /** Without the customer's credits left (P8, TT-12). */
+    public ReceivableLine(UUID customerId, String customerCode, String customerName, String currency,
+            BigDecimal receivable, BigDecimal notYetDue, BigDecimal overdue1To30, BigDecimal overdue31To60,
+            BigDecimal overdue61To90, BigDecimal overdueOver90, BigDecimal committedNotReached,
+            BigDecimal signingOverdue, BigDecimal creditLimit, Integer creditTermDays, LocalDate oldestDueDate,
+            int openItems, BigDecimal signingUnpaid) {
+        this(customerId, customerCode, customerName, currency, receivable, notYetDue, overdue1To30, overdue31To60,
+                overdue61To90, overdueOver90, committedNotReached, signingOverdue, creditLimit, creditTermDays,
+                oldestDueDate, openItems, signingUnpaid, BigDecimal.ZERO);
+    }
 
     public ReceivableLine(UUID customerId, String customerCode, String customerName, String currency,
             BigDecimal receivable, BigDecimal notYetDue, BigDecimal overdue1To30, BigDecimal overdue31To60,

@@ -39,9 +39,21 @@ class OrderReservationService implements OrderReservations {
             orders.save(order);
             // 4B-8: a reallocated hold still stands for its delivery batch.
             batchRecords.carry(reservationId, replacements);
+            if (shortfallCards != null) {
+                // P7c: and for its make-up delivery.
+                shortfallCards.carry(reservationId, replacements);
+            }
             log.info("Order {}: hold {} reallocated to {} hold(s)", order.orderNumber(), reservationId,
                     replacements.size());
         }
+    }
+
+    private com.stockflow.order.internal.domain.ShortfallCards shortfallCards;
+
+    /** Injected by setter: the constructor is the one the module's tests build (P7c). */
+    @org.springframework.beans.factory.annotation.Autowired
+    void shortfallCards(com.stockflow.order.internal.domain.ShortfallCards shortfallCards) {
+        this.shortfallCards = shortfallCards;
     }
 
     @Override

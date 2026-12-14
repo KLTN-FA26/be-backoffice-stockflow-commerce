@@ -41,6 +41,24 @@ public class ShippedCartonQueries {
                 (String) r[4], (String) r[5]));
     }
 
+    /**
+     * The LPNs of the cartons the customer refused on this shipment's delivery, upper-cased: its current carton outcomes
+     * ({@code superseded_at IS NULL} - a correction replaces the driver's set, P6) that say REFUSED. Empty for a
+     * shipment delivered whole or not delivered: only a delivery with exceptions has carton outcomes.
+     */
+    @SuppressWarnings("unchecked")
+    public java.util.Set<String> refusedLpnsOf(UUID shipmentId) {
+        return ((List<Object>) entityManager.createNativeQuery("""
+                        SELECT upper(coalesce(p.lpn, l.lpn))
+                          FROM fulfillment.shipment_carton_outcome o
+                          JOIN fulfillment.package p ON p.id = o.package_id
+                          LEFT JOIN fulfillment.pick_line l ON l.id = p.pick_line_id
+                         WHERE o.shipment_id = :shipment AND o.superseded_at IS NULL AND o.outcome = 'REFUSED'
+                           AND coalesce(p.lpn, l.lpn) IS NOT NULL""")
+                .setParameter("shipment", shipmentId).getResultList()).stream().map(lpn -> (String) lpn)
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
     /** The order's DELIVERED shipments. */
     @SuppressWarnings("unchecked")
     public List<UUID> deliveredShipmentsOf(UUID orderId) {

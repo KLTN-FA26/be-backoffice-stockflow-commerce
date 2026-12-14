@@ -807,8 +807,13 @@ public enum ErrorCode {
      * WF-05 redelivery spec A9: goods delivered again on a trip of their own are released and not handed over yet; the
      * next batch waits for that handover, so the two are not loaded together and the fee for a separate trip stays true.
      */
-    DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT("Goods of this order are being delivered again on a trip of their own; the "
-            + "next batch is released once they are handed over", 409),
+    /**
+     * P7a/P7c (17 BR-42, §5.5): the "Giao thất bại - chờ xử lý" flag stands until every failure case of the batch is
+     * closed - redelivered (the new shipment's result) or terminated - so a redelivery released holds the next batch
+     * until its result, not only its handover (the batch it rides with is released with it).
+     */
+    DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT("Goods of this order are being delivered again and their delivery result is "
+            + "not known; the next batch is released once the delivery failure case closes", 409),
     /**
      * WF-05 redelivery spec A6 (owner-confirmed 2026-12-01): a redelivery fee above 0 is charged only under the
      * contract's failed-delivery clause; a contract sent before the clause existed takes a fee of 0 (anything more is
@@ -828,6 +833,49 @@ public enum ErrorCode {
      * delivered again - and priced for it - only once they are back: the return receipt shows what came back and in
      * what state, and the redelivery is released from stock. Termination needs no receipt.
      */
+    /**
+     * P7a (17 §4.15 step 64, GT-3, GT-6, GT-7): the direction Sales chose is not open to the fault they found, the state
+     * of the goods or the batches left; {@code details.allowed} names what is.
+     */
+    DELIVERY_FAILURE_DECISION_NOT_ALLOWED("This decision is not open to this delivery failure case now", 409),
+    /** P7a (GT-7, 17 §4.15 step 66): a termination by notice before the customer's answer period ended. */
+    DELIVERY_FAILURE_NOTICE_TOO_EARLY("The customer's answer period has not ended; terminate by notice after it, or "
+            + "as agreed with the customer", 409),
+    /** P7a: a decision is withdrawn only before the warehouse released it. */
+    DELIVERY_FAILURE_ALREADY_RELEASED("This decision was released to the warehouse already and is no longer withdrawn",
+            409),
+    /** P7b (17 §5.8): the shortfall card is not in a state, or offers no direction, for this. */
+    SHORTFALL_CARD_NOT_ACTIONABLE("This shortfall card cannot be carried out now, or that direction is not open", 409),
+    /**
+     * P7b, GT-43: a correction would give back cartons whose shortfall was already reduced off the order or made up;
+     * both are final, so the correction is refused.
+     */
+    SHORTFALL_REDUCTION_IN_PLACE("Cartons of this shortfall were reduced off the order or made up; that is final, so "
+            + "the delivery is not corrected this way", 409),
+    /** P8 (15 §4.5, BR-36): no such sum payable to the customer on this order. */
+    CUSTOMER_PAYABLE_NOT_FOUND("No such sum payable to the customer on this order", 404),
+    /** P8 (TT-11, TT-19): the sum was kept as a credit, its reduction reversed, or nothing of the order is to refund. */
+    CUSTOMER_PAYABLE_CHOICE_NOT_ALLOWED("The customer's choice cannot be recorded on this sum now", 409),
+    /** P8 (15 §5.6): no such customer credit (or another customer's). */
+    CUSTOMER_CREDIT_NOT_FOUND("No such customer credit", 404),
+    /** P8 (15 §5.6): the credit is used up or was turned back into a refund. */
+    CUSTOMER_CREDIT_NOT_OPEN("This customer credit is not open", 409),
+    /** P8 (15 §4.2 step 6c, BR-36): an offset receipt never pays an installment of the credit's own order. */
+    OFFSET_RECEIPT_SELF("A credit is not offset against an installment of the order it came from", 409),
+    /** P8 (15 §4.2 step 6c): more than is left of the credit. */
+    OFFSET_RECEIPT_EXCEEDS_CREDIT("The amount is more than is left of the credit", 409),
+    /**
+     * P7c (17 §4.16 step 74): the make-up delivery of a shortfall card was released and is not handed over yet; nothing
+     * more of the order is released until it is (as goods delivered again, DELIVERY_FAILURE_REDELIVERY_IN_FLIGHT).
+     */
+    /**
+     * Owner decision 12/12/2026: the make-up delivery of a shortfall card was handed over and its result is not known;
+     * the rest of the order is closed (or the failed delivery terminated) once it is.
+     */
+    SHORTFALL_MAKE_UP_ON_ITS_WAY("A make-up delivery of this order is on its way; the rest of the order is closed once "
+            + "its delivery result is known", 409),
+    SHORTFALL_MAKE_UP_IN_FLIGHT("A make-up delivery of this order is released and not handed over yet; nothing more of "
+            + "the order is released until it is", 409),
     DELIVERY_FAILURE_GOODS_NOT_RECEIVED("The goods of this delivery failure case are still on their way back; they are "
             + "delivered again once their return receipt is confirmed", 409),
     /**
@@ -1365,6 +1413,17 @@ public enum ErrorCode {
     DELIVERY_FILES_INVALID("The photos or files of the delivery are missing, too many or not valid", 400),
     /** 09 §4.3 step 5 (GT-1, GT-2): LOST, DAMAGED and LATE are no longer reasons a delivery fails with. */
     DELIVERY_REASON_RETIRED("This failure reason is no longer used: record the cartons and a transport incident", 400),
+    /** 09 §4.3 step 10, E17 (q2 of P6): a delivery result is corrected until its order completes - not after. */
+    DELIVERY_CORRECTION_ORDER_COMPLETED("The order is completed or closed: its delivery results are no longer corrected", 409),
+    /**
+     * 09 §4.3 step 10 (q2 of P6): a carton received back on a confirmed return receipt is in the warehouse and is never
+     * corrected to RECEIVED; {@code details.packageIds}.
+     */
+    DELIVERY_CORRECTION_RETURNED_CARTON("Some cartons came back on a return receipt: they cannot be corrected to received", 409),
+    /** 09 §4.3 step 10: the corrected result and its cartons are the ones in force. */
+    DELIVERY_CORRECTION_NOTHING_CHANGED("The corrected result is the same as the one in force", 400),
+    /** 09 §5.1: only a shipment with a delivery result (not RETURNED) is corrected. */
+    DELIVERY_CORRECTION_NOT_ALLOWED("This shipment's delivery result cannot be corrected", 409),
     /** WF4-DRIVER (owner decision 12/11; 09 §4.2 step 8): documents are printed and the vehicle leaves only once the load carries the driver's name. */
     LOAD_DRIVER_MISSING("Record the driver's name before the handover", 409),
     /** 09 §4.2 step 8 (decision 04/12/2026): the paper names the vehicle, so its plate is on the load before it is printed. */

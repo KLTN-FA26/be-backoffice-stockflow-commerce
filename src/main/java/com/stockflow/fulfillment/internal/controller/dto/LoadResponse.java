@@ -93,7 +93,8 @@ public record LoadResponse(UUID loadId, String code, UUID warehouseId, String wa
     /** A transport incident of the trip (09 BR-53; P5), oldest first; {@code shipmentCode} null when none named. */
     public record Incident(UUID incidentId, String type, String cause, UUID shipmentId, String shipmentCode,
                            List<IncidentPackage> packages, List<File> photos, Instant recordedAt,
-                           String recordedByName, boolean enteredByManager, Instant cancelledAt) { }
+                           String recordedByName, boolean enteredByManager, Instant cancelledAt,
+                           String cancelReason) { }
 
     /** A carton of an incident. */
     public record IncidentPackage(UUID packageId, String labelCode, String lpn) { }

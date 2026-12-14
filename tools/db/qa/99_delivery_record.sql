@@ -307,7 +307,9 @@ SELECT pg_temp.expect_fail_by('O7 an incident deleted', 'never deleted', $q$
     DELETE FROM fulfillment.transport_incident WHERE id = md5('qa99d:i:2:2')::uuid $q$);
 SELECT pg_temp.expect_fail_by('O8 an incident rewritten', 'changes only once', $q$
     UPDATE fulfillment.transport_incident SET type = 'OTHER' WHERE id = md5('qa99d:i:2:2')::uuid $q$);
-SELECT pg_temp.expect_ok('O9 an incident cancelled with a reason, once', $q$
+-- P6 (tg_transport_incident_coverage, BR-53): the missing carton 4:2 stays in a standing incident - another covers it.
+SELECT pg_temp.expect_ok('O9 an incident cancelled with a reason, once',
+    replace(pg_temp.incident(4, 2), 'qa99d:i:4:2', 'qa99d:i:4:2b') || $q$;
     UPDATE fulfillment.transport_incident SET cancelled_at = NOW(), cancelled_by = md5('demo:user:editor')::uuid,
            cancel_reason = 'ghi nhầm' WHERE id = md5('qa99d:i:4:2')::uuid $q$);
 

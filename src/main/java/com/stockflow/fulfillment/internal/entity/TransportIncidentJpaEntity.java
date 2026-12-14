@@ -67,6 +67,13 @@ public class TransportIncidentJpaEntity extends BaseEntity {
         this.enteredByManager = enteredByManager;
     }
 
+    /** P6: cancelled by the warehouse manager with a reason, once ({@code tg_transport_incident_check}). */
+    public void cancel(String reason, UUID by, Instant at) {
+        this.cancelledAt = at;
+        this.cancelledBy = by;
+        this.cancelReason = reason;
+    }
+
     public UUID getLoadId() { return loadId; }
     public UUID getVehicleId() { return vehicleId; }
     public UUID getDriverUserId() { return driverUserId; }

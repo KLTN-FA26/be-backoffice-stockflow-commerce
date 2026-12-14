@@ -9,7 +9,7 @@ import com.stockflow.common.security.Action;
 import com.stockflow.common.security.AuthenticatedUser;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.RequiresPermission;
-import com.stockflow.fulfillment.internal.controller.dto.DeliveryOutcomeCorrectionRequest;
+import com.stockflow.fulfillment.internal.controller.dto.OutcomeCorrectionRequest;
 import com.stockflow.fulfillment.internal.controller.dto.FailureReasonCorrectionRequest;
 import com.stockflow.fulfillment.internal.controller.dto.DeliveryRecordRequest;
 import com.stockflow.fulfillment.internal.controller.dto.OnBehalfDeliveryRequest;
@@ -22,7 +22,7 @@ import com.stockflow.fulfillment.internal.controller.dto.ShipmentCancellationReq
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentResponse;
 import com.stockflow.fulfillment.internal.controller.dto.ShipmentRowResponse;
 import com.stockflow.fulfillment.internal.service.DeliveryNoteService;
-import com.stockflow.fulfillment.internal.service.DeliveryOutcomeEvidence;
+import com.stockflow.fulfillment.internal.service.OutcomeCorrections;
 import com.stockflow.fulfillment.internal.service.ShipmentCancellations;
 import com.stockflow.fulfillment.internal.service.Shipments;
 import io.swagger.v3.oas.annotations.Operation;
@@ -67,13 +67,13 @@ class ShipmentController {
     private final DispatchWebMapper mapper;
     private final DeliveryNoteService deliveryNotes;
     private final ShipmentCancellations cancellations;
-    private final DeliveryOutcomeEvidence evidence;
     private final DeliveryRecords deliveries;
+    private final OutcomeCorrections corrections;
 
     ShipmentController(Shipments shipments, DispatchWebMapper mapper, DeliveryNoteService deliveryNotes,
-                       ShipmentCancellations cancellations, DeliveryOutcomeEvidence evidence,
-                       DeliveryRecords deliveries) {
-        this.evidence = evidence;
+                       ShipmentCancellations cancellations, DeliveryRecords deliveries,
+                       OutcomeCorrections corrections) {
+        this.corrections = corrections;
         this.deliveries = deliveries;
         this.shipments = shipments;
         this.mapper = mapper;
@@ -124,8 +124,8 @@ class ShipmentController {
             + "onBehalfNote (required) and the shipment's version; the trip's DEPARTED and the shipment's ARRIVED are "
             + "entered on behalf with it when missing. The order follows (a delivery makes the batch's installments "
             + "after delivery due; one with exceptions does not, P6/P8). fulfillment-delivery-outcomes:UPDATE and "
-            + ":APPROVE (403 without). {\"outcome\":\"RETURNED\"} alone still records a failed shipment back at the "
-            + "warehouse (until the return receipt does it, P7). 400 VALIDATION_FAILED, DELIVERY_CARTONS_INCOMPLETE, "
+            + ":APPROVE (403 without). A failed shipment becomes RETURNED only when its return receipt is confirmed "
+            + "(P7, POST /goods-receipts/returns); {\"outcome\":\"RETURNED\"} is gone. 400 VALIDATION_FAILED, DELIVERY_CARTONS_INCOMPLETE, "
             + "DELIVERY_EXCEPTION_SHAPE, DELIVERY_INCIDENT_REQUIRED, DELIVERY_FILES_INVALID, DELIVERY_REASON_RETIRED; "
             + "409 OPTIMISTIC_LOCK, SHIPMENT_ALREADY_SETTLED, SHIPMENT_NOT_ON_TRIP, TRACKING_MILESTONE_LOAD_NOT_DISPATCHED,"
             + " SHIPMENT_STATE_CONFLICT")
@@ -135,10 +135,6 @@ class ShipmentController {
     public ApiResponse<ShipmentResponse> recordOutcome(@PathVariable UUID shipmentId,
             @Valid @RequestBody OnBehalfDeliveryRequest request, @AuthenticatedUser CurrentUser actor) {
         // 09 BR-02, WF-05 Q-7: every outcome takes APPROVE as well - required by the services, for every caller.
-        if (request.returned()) {
-            return ApiResponse.ok(mapper.toResponse(evidence.recordOutcome(shipmentId, new Shipments.Outcome(
-                    "RETURNED", null, null, null), List.of(), actor)));
-        }
         DeliveryRecordRequest delivery = request.delivery();
         if (delivery.result() == null || delivery.result().isBlank() || delivery.version() == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A delivery entered on behalf has its result and "
@@ -194,20 +190,24 @@ class ShipmentController {
     }
 
     @PostMapping("/{shipmentId}/delivery-outcome-correction")
-    @Operation(summary = "Correct an outcome the carrier reported wrongly: DELIVERED <-> DELIVERY_FAILED, with a reason, "
-            + "while the order is not completed; the shipment takes no carrier report for its outcome afterwards (E17). "
-            + "409 ORDER_DELIVERY_NOT_CORRECTABLE for a completed order or a delivery that billed the customer; "
-            + "409 ORDER_DELIVERY_HAS_RETURN, to DELIVERY_FAILED, while a return request against the shipment is open "
-            + "or resolved. Correcting to DELIVERED takes the same optional deliveredAt as recording one. Both directions "
-            + "require evidenceUploadIds: 1-5 PDFs or images uploaded through POST .../delivery-outcome-correction/"
-            + "uploads (decision 2026-12-04; 400 VALIDATION_FAILED without them)")
+    @Operation(summary = "The warehouse manager corrects a delivery result (09 §4.3 step 10, §5.1; E17; P6): outcome "
+            + "DELIVERED | DELIVERED_WITH_EXCEPTIONS | DELIVERY_FAILED - every direction, and DELIVERED_WITH_EXCEPTIONS "
+            + "to itself with other cartons - with the shipment's version, a reason and 1-5 evidenceUploadIds (uploads "
+            + "of kind POD when the new result has cartons received, FAILURE_EVIDENCE when it failed, through POST "
+            + ".../delivery-outcome/uploads); cartons (every carton on the vehicle) with DELIVERED_WITH_EXCEPTIONS and "
+            + "with DELIVERY_FAILED / REFUSED, a carton refused before for the same criterion keeping its photos; "
+            + "incidents covering missing or damaged cartons not in a standing one. The driver's record is not "
+            + "changed; the corrections are listed on the shipment. 409 DELIVERY_CORRECTION_ORDER_COMPLETED, "
+            + "DELIVERY_CORRECTION_NOT_ALLOWED (no result yet, RETURNED), DELIVERY_CORRECTION_RETURNED_CARTON "
+            + "(details.packageIds), OPTIMISTIC_LOCK, ORDER_DELIVERY_HAS_RETURN; 400 DELIVERY_CORRECTION_NOTHING_CHANGED, "
+            + "DELIVERY_CARTONS_INCOMPLETE, DELIVERY_EXCEPTION_SHAPE, DELIVERY_INCIDENT_REQUIRED, DELIVERY_FILES_INVALID, "
+            + "DELIVERY_REASON_RETIRED, VALIDATION_FAILED")
     @RequiresPermission(resource = FulfillmentResources.DELIVERY_CORRECTIONS, action = Action.UPDATE)
-    @Auditable(action = AuditAction.TRANSITION, resourceType = "shipment", resourceId = "#shipmentId")
+    @Auditable(action = AuditAction.TRANSITION, resourceType = "shipment", resourceId = "#shipmentId",
+            details = "{outcome: #request.outcome()}")
     public ApiResponse<ShipmentResponse> correctOutcome(@PathVariable UUID shipmentId,
-            @Valid @RequestBody DeliveryOutcomeCorrectionRequest request, @AuthenticatedUser CurrentUser actor) {
-        return ApiResponse.ok(mapper.toResponse(evidence.correctOutcome(shipmentId, new Shipments.Correction(
-                request.outcome(), request.failureReason(), request.note(), request.reason(), request.deliveredAt()),
-                request.evidenceUploadIds(), actor)));
+            @Valid @RequestBody OutcomeCorrectionRequest request, @AuthenticatedUser CurrentUser actor) {
+        return ApiResponse.ok(mapper.toResponse(corrections.correct(shipmentId, request.toCorrection(), actor)));
     }
 
     @PostMapping("/{shipmentId}/failure-reason-correction")

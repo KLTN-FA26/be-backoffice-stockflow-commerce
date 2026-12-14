@@ -2,7 +2,8 @@
 -- Adversarial checks: WF-05 audit round 2, settlement (V20261223000100).
 --   * an order the carrier's returns or losses ended with nothing made refundable closes from RETURNED /
 --     PARTIALLY_FULFILLED (BE-45, audit r2 contract M-6) - never one a customer's return made RETURNED, never while a
---     shipment is on its way back or still to be decided, never once a settlement made money refundable;
+--     shipment is on its way back or still to be decided, never while money is still to refund (P9: since
+--     V20270402000500 a settlement that made money refundable no longer sends it to the refund branch);
 --   * a completion hold keeps a RETURNED order from PARTIALLY_REFUNDED too (Q-17, audit r2 lifecycle L-1).
 -- Needs the demo seed (an order with shipments). Rolled back at the end.
 -- =============================================================================
@@ -97,11 +98,32 @@ INSERT INTO payment.order_settlement (id, order_id, contract_id, customer_id, or
                                       settled_at)
 VALUES ('00000000-0000-4000-8000-0000000094b1', :'ord', '00000000-0000-4000-8000-0000000094b2', :'ord_customer',
         :'ord_number', 'HD-QA-94', 'ORDER_CANCELLED', :'ord', :'ord_currency', 1000, 1000, 1000, now());
+-- P8 (V20270402000300): the settlement's payable, as the application writes it.
+INSERT INTO payment.customer_payable (id, order_id, customer_id, order_number, currency, source_kind, settlement_id,
+                                      amount)
+VALUES ('00000000-0000-4000-8000-0000000094b3', :'ord', :'ord_customer', :'ord_number', :'ord_currency', 'SETTLEMENT',
+        '00000000-0000-4000-8000-0000000094b1', 1000);
 SET LOCAL session_replication_role = origin;
-SELECT pg_temp.expect_fail('not closed without a refund once a settlement made money refundable',
+-- P9 (V20270402000500; TT-8, TT-14): no refund branch any more - the order closes from RETURNED once nothing is left
+-- to refund, never while something is.
+SELECT pg_temp.expect_fail('not closed while money is still to refund to the customer (TT-14)',
     format('UPDATE ordering.customer_order SET status = ''CLOSED'', closed_at = now() WHERE id = %L', :'ord'));
 
 SET LOCAL session_replication_role = replica;
+INSERT INTO payment.refund_record (id, order_id, customer_id, order_number, amount, currency, refunded_on, reference,
+                                   status, recorded_by, recorded_at)
+VALUES ('00000000-0000-4000-8000-0000000094b4', :'ord', :'ord_customer', :'ord_number', 1000, :'ord_currency',
+        current_date, 'FT-QA94-OUT', 'RECORDED', (SELECT id FROM identity.app_user ORDER BY id LIMIT 1), now());
+SET LOCAL session_replication_role = origin;
+SELECT pg_temp.expect_ok('refunded: nothing left to refund, it closes from RETURNED (P9)',
+    format('UPDATE ordering.customer_order SET status = ''CLOSED'', closed_at = now() WHERE id = %L', :'ord'));
+SELECT pg_temp.expect_ok('back to RETURNED for the next case',
+    format('SET LOCAL session_replication_role = replica; UPDATE ordering.customer_order SET status = ''RETURNED'', '
+           'closed_at = NULL WHERE id = %L; SET LOCAL session_replication_role = origin', :'ord'));
+
+SET LOCAL session_replication_role = replica;
+DELETE FROM payment.refund_record WHERE id = '00000000-0000-4000-8000-0000000094b4';
+DELETE FROM payment.customer_payable WHERE id = '00000000-0000-4000-8000-0000000094b3';
 DELETE FROM payment.order_settlement WHERE id = '00000000-0000-4000-8000-0000000094b1';
 SET LOCAL session_replication_role = origin;
 SELECT pg_temp.expect_ok('ended by the carrier, nothing refundable, not held: it closes from RETURNED',

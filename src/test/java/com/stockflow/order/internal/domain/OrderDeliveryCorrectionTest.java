@@ -61,7 +61,7 @@ class OrderDeliveryCorrectionTest {
     }
 
     @Test
-    @DisplayName("a delivery becomes a failure and the order follows; corrected back, delivered")
+    @DisplayName("a delivery becomes a failure and the order goes back to SHIPPED (P9, GT-34); corrected back, delivered")
     void deliveryCorrected() {
         Order order = packed();
         order.recordHandover(everything(order), BigDecimal.ZERO);
@@ -70,7 +70,9 @@ class OrderDeliveryCorrectionTest {
 
         assertThat(order.correctShipmentToFailed(S1, DeliveryFailureReason.CUSTOMER_ABSENT, null, NOW, STAFF))
                 .isTrue();
-        assertThat(order.status()).isEqualTo(OrderStatus.DELIVERY_FAILED);
+        assertThat(order.status()).as("no longer delivered in full; a failure is no order status").isEqualTo(
+                OrderStatus.SHIPPED);
+        assertThat(order.deliveryFailureReason()).isNull();
         assertThat(order.deliveredAt()).as("no longer delivered: the time shows nowhere").isNull();
         assertThat(order.correctShipmentToFailed(S1, DeliveryFailureReason.CUSTOMER_ABSENT, null, NOW, STAFF))
                 .as("corrected again: nothing changes").isFalse();

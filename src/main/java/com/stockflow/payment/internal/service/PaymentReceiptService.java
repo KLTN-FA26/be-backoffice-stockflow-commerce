@@ -82,6 +82,14 @@ public class PaymentReceiptService {
                                        List<PaymentReceipt.Payment> lines, UUID recordedBy) {
     }
 
+    /**
+     * P8 (15 §4.2 step 6c, BR-36; TT-22): what the accountant records as an offset - one installment or fee item of
+     * another order of the customer, paid out of credit {@code customerCreditId}.
+     */
+    public record RecordOffsetCommand(UUID customerId, UUID customerCreditId, String note,
+                                      PaymentReceipt.Payment line, UUID recordedBy) {
+    }
+
     /** What the accountant voids, why, and whether a confirmed order it leaves short may be put on hold. */
     public record VoidReceiptCommand(UUID receiptId, String reason, boolean holdOrders, UUID voidedBy) {
     }
@@ -105,6 +113,14 @@ public class PaymentReceiptService {
 
     private final InstallmentBook book;
     private final SettlementBook settlements;
+
+    /** P8: the credits offset receipts use, and the payables and credits a void must not undo (TT-18). */
+    private com.stockflow.payment.internal.domain.CustomerMoneyBook money;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void money(com.stockflow.payment.internal.domain.CustomerMoneyBook money) {
+        this.money = money;
+    }
     private final InstallmentSearch search;
     private final InstallmentOrders orders;
     private final CustomerService customers;
@@ -200,6 +216,95 @@ public class PaymentReceiptService {
     }
 
     /**
+     * An offset receipt (15 §4.2 step 6c, BR-36; TT-15, TT-22): one installment - or, since TT-22 (owner 14/12/2026), one
+     * fee item (cancellation fee, redelivery fee, address change surcharge), as a bank receipt may pay - of another order
+     * of the same customer than the credit came from, paid out of an OPEN credit of that customer, at most what is left
+     * of the credit and what the installment still owes; received today, no statement reference. A cancelled order's
+     * fee item is payable, its other installments are not - as for a bank receipt. Recorded as every receipt (the
+     * installment PARTIALLY_PAID or PAID, {@code PaymentReceiptRecorded}); the credit has used it.
+     *
+     * <p>Locks: the installment's order and the credit's source order (in id order), the installment, the credit.</p>
+     *
+     * @throws BusinessException {@code CUSTOMER_NOT_FOUND}; {@code CUSTOMER_CREDIT_NOT_FOUND};
+     *         {@code INSTALLMENT_NOT_FOUND}; {@code INSTALLMENT_CUSTOMER_MISMATCH} (the credit or the installment is
+     *         another customer's); {@code OFFSET_RECEIPT_SELF}; {@code CUSTOMER_CREDIT_NOT_OPEN};
+     *         {@code OFFSET_RECEIPT_EXCEEDS_CREDIT}; {@code INSTALLMENT_NOT_PAYABLE};
+     *         {@code PAYMENT_RECEIPT_EXCEEDS_OUTSTANDING}; {@code VALIDATION_FAILED} (the shape)
+     */
+    @Auditable(action = AuditAction.CREATE, resourceType = "payment-receipt", resourceId = "#result?.receipt()?.id()",
+            details = "{kind: 'OFFSET', credit: #command.customerCreditId()}")
+    public ReceiptDetail recordOffset(RecordOffsetCommand command) {
+        if (command.customerId() == null || customers.findById(command.customerId()).isEmpty()) {
+            throw new BusinessException(ErrorCode.CUSTOMER_NOT_FOUND, "No customer " + command.customerId())
+                    .localized("refusal.payment.customerNotFound");
+        }
+        if (command.line() == null || command.line().installmentId() == null) {
+            throw offsetShape();
+        }
+        var unlockedCredit = money.findCredit(command.customerCreditId())
+                .orElseThrow(() -> CustomerPayableService.creditNotFound(command.customerCreditId()));
+        Installment target = book.find(command.line().installmentId()).orElseThrow(() -> new BusinessException(
+                ErrorCode.INSTALLMENT_NOT_FOUND, "No installment " + command.line().installmentId())
+                .localized("refusal.payment.installmentNotFound"));
+        Instant now = clock.instant();
+        LocalDate today = LocalDate.ofInstant(now, InstallmentService.BUSINESS_ZONE);
+        Map<UUID, InstallmentOrder> payable = new HashMap<>();
+        java.util.stream.Stream.of(target.orderId(), unlockedCredit.sourceOrderId()).distinct().sorted()
+                .forEach(orderId -> orders.lockForPayment(orderId).ifPresent(order -> payable.put(orderId, order)));
+        Installment installment = book.lock(List.of(target.id())).getFirst();
+        var credit = money.lockCredit(command.customerCreditId()).orElseThrow();
+        if (!credit.customerId().equals(command.customerId())
+                || !installment.customerId().equals(command.customerId())) {
+            throw new BusinessException(ErrorCode.INSTALLMENT_CUSTOMER_MISMATCH, ("Credit %s and installment %d of "
+                    + "contract %s are not both the customer's").formatted(credit.code(), installment.seq(),
+                    installment.contractNumber()))
+                    .localized("refusal.payment.otherCustomer", installment.seq(), installment.contractNumber());
+        }
+        if (installment.orderId().equals(credit.sourceOrderId())) {
+            throw new BusinessException(ErrorCode.OFFSET_RECEIPT_SELF, "Credit %s came from order %s".formatted(
+                    credit.code(), credit.sourceOrderNumber()))
+                    .localized("refusal.offset.self", credit.code(), credit.sourceOrderNumber());
+        }
+        if (!installment.currency().equals(credit.currency())) {
+            throw offsetShape();
+        }
+        InstallmentOrder order = payable.get(installment.orderId());
+        // TT-22: as a bank receipt - a cancelled order's fee item is what it still owes (15 §4.6 step 18), so it is paid.
+        if (order != null && "CANCELLED".equals(order.status()) && !installment.isFeeItem()) {
+            throw new BusinessException(ErrorCode.INSTALLMENT_NOT_PAYABLE, ("Installment %d of contract %s is of "
+                    + "order %s, which is cancelled").formatted(installment.seq(), installment.contractNumber(),
+                    order.orderNumber())).localized("refusal.payment.orderCancelled", installment.seq(),
+                    installment.contractNumber(), order.orderNumber());
+        }
+        PaymentReceipt receipt = PaymentReceipt.recordOffset(command.customerId(), credit.id(), installment.currency(),
+                command.note(), command.line(), command.recordedBy(), now, today);
+        credit.use(receipt.amount());
+        installment.pay(receipt.amount(), now);
+        PaymentReceipt saved = book.record(receipt);
+        book.save(installment);
+        money.update(credit);
+        events.publishEvent(new PaymentReceiptRecorded(saved.id(), saved.customerId(), credit.code(),
+                saved.amount(), saved.currency(), List.of(new PaymentReceiptRecorded.Line(installment.id(),
+                installment.orderId(), installment.milestone().name(), saved.amount(),
+                installment.status() == InstallmentStatus.PAID)), saved.recordedBy(), saved.recordedAt()));
+        log.info("Offset receipt {}: {} {} of credit {} paid installment {} of contract {}", saved.id(),
+                saved.amount(), saved.currency(), credit.code(), installment.seq(), installment.contractNumber());
+        Map<UUID, Installment> paid = Map.of(installment.id(), installment);
+        return new ReceiptDetail(saved, paid, blockedBy(saved, paid, payable));
+    }
+
+    /** The business day an offset receipt is received on: the day it is recorded. */
+    public LocalDate today() {
+        return LocalDate.ofInstant(clock.instant(), InstallmentService.BUSINESS_ZONE);
+    }
+
+    private static BusinessException offsetShape() {
+        return new BusinessException(ErrorCode.VALIDATION_FAILED, "An offset receipt pays one installment or fee item "
+                + "out of a credit in its currency, with no statement reference, dated today")
+                .localized("refusal.offset.shape");
+    }
+
+    /**
      * @throws BusinessException {@code PAYMENT_RECEIPT_NOT_FOUND}; {@code PAYMENT_RECEIPT_ALREADY_VOIDED};
      *         {@code PAYMENT_RECEIPT_VOID_NOT_ALLOWED} (§4.4 step 13); {@code PAYMENT_RECEIPT_VOID_AFTER_HANDOVER}
      *         (WF-05 Q-20); {@code PAYMENT_RECEIPT_VOID_NEEDS_HOLD} (BR-13); {@code VALIDATION_FAILED} without a reason
@@ -247,18 +352,26 @@ public class PaymentReceiptService {
         if (!leftShort.isEmpty() && !command.holdOrders()) {
             throw new BusinessException(ErrorCode.PAYMENT_RECEIPT_VOID_NEEDS_HOLD, ("Voiding receipt %s leaves order(s) "
                     + "%s short of the installment on signing they were confirmed by: confirm putting them on hold")
-                    .formatted(receipt.reference(), String.join(", ", leftShort)))
-                    .localized("refusal.payment.voidNeedsHold", receipt.reference(), String.join(", ", leftShort));
+                    .formatted(receipt.label(), String.join(", ", leftShort)))
+                    .localized("refusal.payment.voidNeedsHold", receipt.label(), String.join(", ", leftShort));
         }
         PaymentReceipt saved = book.saveVoided(receipt);
         receipt.lines().forEach(line -> book.save(installments.get(line.installmentId())));
-        events.publishEvent(new PaymentReceiptVoided(saved.id(), saved.customerId(), saved.reference(), saved.amount(),
+        if (receipt.kind() == PaymentReceipt.Kind.OFFSET && money != null) {
+            // 15 §4.4 step 13a: the credit gets back what this offset used, OPEN again.
+            var credit = money.lockCredit(receipt.customerCreditId()).orElseThrow();
+            credit.restore(receipt.amount());
+            money.update(credit);
+            log.info("Credit {}: {} restored by the void of offset receipt {}", credit.code(), receipt.amount(),
+                    receipt.id());
+        }
+        events.publishEvent(new PaymentReceiptVoided(saved.id(), saved.customerId(), saved.label(), saved.amount(),
                 saved.currency(), saved.lines().stream().map(line -> {
                     Installment installment = installments.get(line.installmentId());
                     return new PaymentReceiptVoided.Line(installment.id(), installment.orderId(),
                             installment.milestone().name(), line.amount());
                 }).toList(), command.holdOrders() && !leftShort.isEmpty(), saved.voidedBy(), saved.voidedAt()));
-        log.info("Receipt {} voided by {}{}", saved.reference(), saved.voidedBy(),
+        log.info("Receipt {} voided by {}{}", saved.label(), saved.voidedBy(),
                 leftShort.isEmpty() ? "" : "; order(s) " + leftShort + " to be put on hold");
         return new ReceiptDetail(saved, receipt.lines().stream().map(line -> installments.get(line.installmentId()))
                 .distinct().collect(Collectors.toMap(Installment::id, Function.identity())),
@@ -298,8 +411,8 @@ public class PaymentReceiptService {
                                                       Map<UUID, InstallmentOrder> ofInstallments) {
         if (receipt.status() == PaymentReceiptStatus.VOIDED) {
             return java.util.Optional.of(new BusinessException(ErrorCode.PAYMENT_RECEIPT_ALREADY_VOIDED,
-                    "Receipt %s was voided on %s".formatted(receipt.reference(), receipt.voidedAt()))
-                    .localized("refusal.payment.alreadyVoided", receipt.reference()));
+                    "Receipt %s was voided on %s".formatted(receipt.label(), receipt.voidedAt()))
+                    .localized("refusal.payment.alreadyVoided", receipt.label()));
         }
         // 4B-9 (section 4.4 step 13): a cancellation, or a closure that left money to refund, worked the refund out
         // from what had been paid by then. A receipt recorded after the last such settlement was counted by none.
@@ -319,13 +432,31 @@ public class PaymentReceiptService {
                 .filter(s -> s.kind() == OrderSettlement.Kind.ORDER_CANCELLED)
                 .filter(s -> !receipt.recordedAt().isAfter(s.settledAt()))
                 .findAny().ifPresent(s -> cancelledOnPaid.add(orderId)));
+        // P8 (15 §4.4 step 13, TT-18): a reduction that made money payable after the receipt was recorded worked it out
+        // from what had been paid by then, and money of the order kept as a credit has left it - a void would leave
+        // either wrong. GT-44: so does a redelivery fee cancelled with its decision afterwards - what was paid on it is
+        // payable to the customer.
+        if (money != null) {
+            ofInstallments.keySet().forEach(orderId -> {
+                boolean reducedOnPaid = money.payablesOf(orderId).stream()
+                        .anyMatch(p -> (p.sourceKind() == com.stockflow.payment.internal.domain.CustomerPayable
+                                .SourceKind.REDUCTION || p.sourceKind() == com.stockflow.payment.internal.domain
+                                .CustomerPayable.SourceKind.FEE_CANCELLED) && p.inForce() && p.createdAt() != null
+                                && !receipt.recordedAt().isAfter(p.createdAt()));
+                boolean credited = money.creditsOfOrder(orderId).stream()
+                        .anyMatch(c -> c.credited().signum() > 0);
+                if (reducedOnPaid || credited) {
+                    settledOnPaid.add(orderId);
+                }
+            });
+        }
         Map<UUID, HandedOverGoods> handedOver = new HashMap<>();
         for (PaymentReceipt.Line line : receipt.lines()) {
             Installment installment = installments.get(line.installmentId());
             InstallmentOrder order = installment == null ? null : ofInstallments.get(installment.orderId());
             if (installment == null || order == null) {
                 throw new IllegalStateException("Receipt %s pays installment %s, which has no order"
-                        .formatted(receipt.reference(), line.installmentId()));
+                        .formatted(receipt.label(), line.installmentId()));
             }
             boolean countedAsCollected = (!installment.isFeeItem()
                     && (installment.status() == InstallmentStatus.CANCELLED || SETTLED.contains(order.status())
@@ -336,8 +467,8 @@ public class PaymentReceiptService {
             if (countedAsCollected) {
                 return java.util.Optional.of(new BusinessException(ErrorCode.PAYMENT_RECEIPT_VOID_NOT_ALLOWED,
                         ("Receipt %s paid order %s, which is %s: its money is settled with the order").formatted(
-                                receipt.reference(), order.orderNumber(), order.status()))
-                        .localized("refusal.payment.voidSettled", receipt.reference(), order.orderNumber()));
+                                receipt.label(), order.orderNumber(), order.status()))
+                        .localized("refusal.payment.voidSettled", receipt.label(), order.orderNumber()));
             }
             HandedOverGoods left = handedOver.computeIfAbsent(installment.orderId(), orders::handedOverGoods);
             if (closedBatchSettled(installment, left, settledOf.getOrDefault(installment.orderId(), List.of()),
@@ -348,16 +479,16 @@ public class PaymentReceiptService {
                 // recorded wrongly after its goods left is (Q-20).
                 return java.util.Optional.of(new BusinessException(ErrorCode.PAYMENT_RECEIPT_VOID_NOT_ALLOWED,
                         ("Receipt %s paid installment %d of contract %s before delivery of a batch the rest's closure "
-                                + "closed: its money is settled with the order").formatted(receipt.reference(),
+                                + "closed: its money is settled with the order").formatted(receipt.label(),
                                 installment.seq(), installment.contractNumber()))
-                        .localized("refusal.payment.voidClosedBatch", receipt.reference(),
+                        .localized("refusal.payment.voidClosedBatch", receipt.label(),
                                 String.valueOf(installment.seq()), installment.contractNumber(),
                                 order.orderNumber()));
             }
             if (letGoodsGo(installment, left)) {
                 return java.util.Optional.of(new BusinessException(ErrorCode.PAYMENT_RECEIPT_VOID_AFTER_HANDOVER,
                         ("Receipt %s paid installment %d (%s) of contract %s, and the goods it let go were handed over "
-                                + "to a carrier").formatted(receipt.reference(), installment.seq(),
+                                + "to a carrier").formatted(receipt.label(), installment.seq(),
                                 installment.milestone(), installment.contractNumber()), List.of(),
                         Map.of("installmentId", installment.id(), "orderNumber", order.orderNumber())));
             }
