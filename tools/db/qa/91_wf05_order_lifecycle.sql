@@ -57,7 +57,7 @@ SELECT pg_temp.expect_fail('a delivered shipment never has its units closed',
     format('UPDATE ordering.order_shipment SET units_closed_at = now() WHERE id = %L', :'delivered_shipment'));
 
 -- The same shipment as if it had failed: only a LOST one is closed while DELIVERY_FAILED.
-UPDATE ordering.order_shipment SET status = 'DELIVERY_FAILED', failure_reason = 'REFUSED'
+UPDATE ordering.order_shipment SET status = 'DELIVERY_FAILED', failure_reason = 'REFUSED', delivered_on = NULL
  WHERE id = :'delivered_shipment';
 SELECT pg_temp.expect_fail('a shipment failed as REFUSED is not closed as lost',
     format('UPDATE ordering.order_shipment SET units_closed_at = now() WHERE id = %L', :'delivered_shipment'));
@@ -97,7 +97,7 @@ SELECT pg_temp.expect_fail('LIQUIDATED carries its moment',
 
 -- The same order as if every shipment had come back: nothing delivered.
 -- Received back for a reason Sales decide (V20270202000100): units owed again, path fixed with them.
-UPDATE ordering.order_shipment SET status = 'RETURNED', failure_reason = 'REFUSED',
+UPDATE ordering.order_shipment SET status = 'RETURNED', failure_reason = 'REFUSED', delivered_on = NULL,
        units_closed_at = coalesce(outcome_at, now()), path_fixed_at = coalesce(outcome_at, now())
  WHERE order_id = :'delivered_order' AND status = 'DELIVERED';
 SELECT pg_temp.expect_fail('a contract whose order delivered nothing is not completed',
