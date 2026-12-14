@@ -82,7 +82,9 @@ public class ProducerPrintCapability {
 
     /**
      * The refusal of {@code unmade}, which is not empty: its first line by SKU named, with its method and how many other
-     * lines the producer cannot make either.
+     * lines the producer cannot make either. {@code details.lines} lists every one with its own method (owner item 9):
+     * two lines of one refusal may be printed by different methods, so neither the message nor the details speak of
+     * one method for all ({@code printMethod} stays the first line's, as before).
      */
     public BusinessException refusal(Producer producer, List<Unmade> unmade) {
         Unmade first = unmade.get(0);
@@ -92,7 +94,8 @@ public class ProducerPrintCapability {
         return new BusinessException(ErrorCode.PRODUCER_PRINT_METHOD_NOT_DECLARED, ("Producer %s does not declare the "
                 + "print method %s of SKU %s (lines it cannot make: %s)").formatted(producer.code(), first.methodCode(),
                 first.sku(), skus), List.of(), Map.of("sku", first.sku(), "printMethod", first.methodCode(),
-                "producer", producer.code(), "skus", List.copyOf(skus)),
+                "producer", producer.code(), "skus", List.copyOf(skus), "lines", unmade.stream()
+                        .map(line -> Map.of("sku", line.sku(), "printMethod", line.methodCode())).toList()),
                 "refusal.productionOrder.printMethodNotDeclared", first.sku(), methodName, producer.code(),
                 skus.size() - 1);
     }
