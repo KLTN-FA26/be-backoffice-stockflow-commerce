@@ -99,6 +99,8 @@ public class DesignReviewRoundDesignJpaEntity implements Persistable<DesignRevie
     public static final String FORWARDED = "FORWARDED";
     /** The outcome, and the Sales outcome, of a design returned to its customer. */
     public static final String RETURNED = "RETURNED";
+    /** The outcome of a design its customer withdrew while it waited for Sales; it carries no Sales outcome. */
+    public static final String WITHDRAWN = "WITHDRAWN";
 
     /**
      * {@code APPROVED} or {@code RETURNED} by the coordinator ({@code ck_design_review_round_design_outcome}), on a
@@ -133,13 +135,30 @@ public class DesignReviewRoundDesignJpaEntity implements Persistable<DesignRevie
         decidedAt = at;
     }
 
+    /**
+     * The customer withdrew the design before Sales decided it (owner item 5): the row closes, withdrawn, with no Sales
+     * outcome - nobody returned it ({@code ck_design_review_round_design_withdrawn}) - and the round no longer waits
+     * for it.
+     */
+    public void withdraw(Instant at) {
+        requireWithSales();
+        outcome = WITHDRAWN;
+        decidedAt = at;
+    }
+
+    /** Whether the customer withdrew the design on this row. */
+    public boolean withdrawn() {
+        return WITHDRAWN.equals(outcome);
+    }
+
     /** Whether the design was returned on this row, by Sales or by the coordinator. */
     public boolean returned() {
         return RETURNED.equals(outcome);
     }
 
     /**
-     * Where the design stands in this round, from this row alone: {@code APPROVED} or {@code RETURNED} once decided,
+     * Where the design stands in this round, from this row alone: {@code APPROVED}, {@code RETURNED} or
+     * {@code WITHDRAWN} once closed,
      * else {@code PENDING_REVIEW} once Sales forwarded it, else {@code SALES_REVIEW}.
      */
     public String roundState() {

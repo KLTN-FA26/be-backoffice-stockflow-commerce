@@ -53,11 +53,14 @@ class CustomerDesignController {
     private final CustomerDesignWebMapper mapper;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
     private final DesignReaders readers;
+    private final com.stockflow.design.internal.service.DesignWithdrawalService withdrawals;
 
     CustomerDesignController(CustomerDesignService service, DesignSubmissionService submissions,
                              DesignWorkflowWebMapper drafts, CustomerDesignWebMapper mapper,
-                             com.fasterxml.jackson.databind.ObjectMapper json, DesignReaders readers) {
+                             com.fasterxml.jackson.databind.ObjectMapper json, DesignReaders readers,
+                             com.stockflow.design.internal.service.DesignWithdrawalService withdrawals) {
         this.readers = readers;
+        this.withdrawals = withdrawals;
         this.service = service;
         this.submissions = submissions;
         this.drafts = drafts;
@@ -107,6 +110,16 @@ class CustomerDesignController {
     public ApiResponse<DesignDraftResponse> archive(@PathVariable UUID id, @Valid @RequestBody VersionRequest request,
                                                     @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(drafts.toResponse(service.archive(id, actor(user), request.version())));
+    }
+
+    @PostMapping("/{id}/withdrawal")
+    @Operation(summary = "Withdraw a design that still waits for Sales: it is a draft again and its row of the review "
+            + "round closes WITHDRAWN (owner item 5). Owner only (404 otherwise); 409 DESIGN_NOT_IN_SALES_REVIEW once "
+            + "Sales forwarded or returned it, or when it does not wait for them; 409 CONFLICT at another version")
+    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
+    public ApiResponse<DesignDraftResponse> withdraw(@PathVariable UUID id, @Valid @RequestBody VersionRequest request,
+                                                     @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(drafts.toResponse(withdrawals.withdraw(id, actor(user), request.version())));
     }
 
     /** The layout is private to its owner and changes on every save: never cached. */

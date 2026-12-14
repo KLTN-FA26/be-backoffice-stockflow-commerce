@@ -62,6 +62,14 @@ class DesignReviewRounds {
     }
 
     /**
+     * The customer withdrew {@code designId} before Sales decided it: its row is closed, withdrawn, and the round
+     * closes if it was the last one waiting, as after any other outcome (owner item 5).
+     */
+    void withdrawn(UUID designId, UUID actor, Instant at) {
+        record(designId, actor, at, member -> member.withdraw(at));
+    }
+
+    /**
      * The open row of {@code designId}, if any, under its round's lock: {@code step} applied to it, the round touched,
      * and closed once every design in it has an outcome ({@code BATCH_CLOSED} in the project's history).
      */
