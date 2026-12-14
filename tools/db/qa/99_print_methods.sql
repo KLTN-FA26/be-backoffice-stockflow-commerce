@@ -348,19 +348,19 @@ SELECT EXISTS (SELECT 1 FROM identity.role_permission rp
                  JOIN identity.permission p ON p.id = rp.permission_id
                 WHERE r.code = role_code AND p.code = permission_code)
 $$;
-SELECT pg_temp.expect_true('PE1 the Sales Manager and the System Admin hold all four',
+SELECT pg_temp.expect_true('PE1 the Sales Manager, the coordinator (V20270416000100) and the System Admin hold all four',
     pg_temp.holds('SALES_MANAGER', 'product-print-methods:UPDATE')
     AND pg_temp.holds('SALES_MANAGER', 'product-print-methods:CREATE')
     AND pg_temp.holds('SALES_MANAGER', 'product-print-methods:READ')
     AND pg_temp.holds('SALES_MANAGER', 'product-print-methods:VIEW_PAGE')
+    AND pg_temp.holds('PRODUCTION_COORDINATOR', 'product-print-methods:UPDATE')
+    AND pg_temp.holds('PRODUCTION_COORDINATOR', 'product-print-methods:CREATE')
+    AND pg_temp.holds('PRODUCTION_COORDINATOR', 'product-print-methods:READ')
+    AND pg_temp.holds('PRODUCTION_COORDINATOR', 'product-print-methods:VIEW_PAGE')
     AND pg_temp.holds('SYSTEM_ADMIN', 'product-print-methods:UPDATE')
     AND pg_temp.holds('SYSTEM_ADMIN', 'product-print-methods:CREATE'));
-SELECT pg_temp.expect_true('PE2 the coordinator and Sales Staff only read and open the page',
-    pg_temp.holds('PRODUCTION_COORDINATOR', 'product-print-methods:READ')
-    AND pg_temp.holds('PRODUCTION_COORDINATOR', 'product-print-methods:VIEW_PAGE')
-    AND NOT pg_temp.holds('PRODUCTION_COORDINATOR', 'product-print-methods:CREATE')
-    AND NOT pg_temp.holds('PRODUCTION_COORDINATOR', 'product-print-methods:UPDATE')
-    AND pg_temp.holds('SALES_STAFF', 'product-print-methods:READ')
+SELECT pg_temp.expect_true('PE2 Sales Staff only read and open the page',
+    pg_temp.holds('SALES_STAFF', 'product-print-methods:READ')
     AND pg_temp.holds('SALES_STAFF', 'product-print-methods:VIEW_PAGE')
     AND NOT pg_temp.holds('SALES_STAFF', 'product-print-methods:CREATE')
     AND NOT pg_temp.holds('SALES_STAFF', 'product-print-methods:UPDATE'));

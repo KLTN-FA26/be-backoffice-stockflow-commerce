@@ -56,7 +56,7 @@ class ProductionOrderFileController {
     @RateLimit(limit = 60, perSeconds = 60, key = RateLimit.Key.IP, bucket = "production-order-files")
     @Operation(summary = "A print file of the production order, by the signed link its producer was e-mailed, after "
             + "checking it against the approved design: 302 to a presigned URL. 403 PRODUCTION_ORDER_LINK_INVALID, "
-            + "410 PRODUCTION_ORDER_LINK_EXPIRED, 409 PRINT_FILE_MISMATCH")
+            + "410 PRODUCTION_ORDER_LINK_EXPIRED, 409 PRINT_FILE_MISMATCH, 409 PRINT_FILE_MISSING")
     public ResponseEntity<Void> printFile(@PathVariable UUID id, @PathVariable UUID designSnapshotId,
                                           @RequestParam long expires, @RequestParam String signature) {
         return redirect(dispatch.openPrintFile(id, designSnapshotId, expires, signature));
@@ -67,7 +67,7 @@ class ProductionOrderFileController {
     @Operation(summary = "One of the customer's original images of a design of the production order, by the signed "
             + "link its producer was e-mailed, after checking it against the approved design: 302 to a presigned URL. "
             + "403 PRODUCTION_ORDER_LINK_INVALID, 410 PRODUCTION_ORDER_LINK_EXPIRED, 409 PRINT_FILE_MISMATCH, "
-            + "404 NOT_FOUND")
+            + "409 PRINT_FILE_MISSING, 404 NOT_FOUND")
     public ResponseEntity<Void> original(@PathVariable UUID id, @PathVariable UUID designSnapshotId,
                                          @PathVariable UUID assetId, @RequestParam long expires,
                                          @RequestParam String signature) {
@@ -79,7 +79,7 @@ class ProductionOrderFileController {
     @Operation(summary = "Another file of the approved bundle of a design of the production order - its production "
             + "instruction, technical spec or preview (task 3.3) - by the signed link its producer was e-mailed, after "
             + "checking it against the approved design: 302 to a presigned URL. 403 PRODUCTION_ORDER_LINK_INVALID, "
-            + "410 PRODUCTION_ORDER_LINK_EXPIRED, 409 PRINT_FILE_MISMATCH, 404 NOT_FOUND")
+            + "410 PRODUCTION_ORDER_LINK_EXPIRED, 409 PRINT_FILE_MISMATCH, 409 PRINT_FILE_MISSING, 404 NOT_FOUND")
     public ResponseEntity<Void> document(@PathVariable UUID id, @PathVariable UUID designSnapshotId,
                                          @PathVariable DesignArtifactRole role, @RequestParam long expires,
                                          @RequestParam String signature) {
@@ -91,7 +91,7 @@ class ProductionOrderFileController {
     @Operation(summary = "A source file (AI, PDF, EPS, SVG, CDR) frozen with a design of the production order (task "
             + "3.3), by the signed link its producer was e-mailed, after checking it against the approved design: 302 to "
             + "a presigned URL. 403 PRODUCTION_ORDER_LINK_INVALID, 410 PRODUCTION_ORDER_LINK_EXPIRED, 409 "
-            + "PRINT_FILE_MISMATCH, 404 NOT_FOUND")
+            + "PRINT_FILE_MISMATCH, 409 PRINT_FILE_MISSING, 404 NOT_FOUND")
     public ResponseEntity<Void> sourceFile(@PathVariable UUID id, @PathVariable UUID designSnapshotId,
                                            @PathVariable UUID sourceFileId, @RequestParam long expires,
                                            @RequestParam String signature) {
