@@ -214,7 +214,11 @@ WITH reviewed(col, why) AS (
     ('product.print_rule_changes.print_product_type_id', 'the history keeps the print product type a removed cell named (design-3d-print data design c7)'),
     ('product.print_rule_changes.variant_id', 'the history keeps the variant a removed exception or manual type named, even once the variant is gone (design-3d-print data design c7)'),
     ('design.design_decision_issue.element_id', 'an element of the layout document the decision was taken on, inside its JSON; names no row'),
-    ('design.design_decision_issue.surface_code', 'a surface of the template the decision was taken on, inside its frozen model; names no row')
+    ('design.design_decision_issue.surface_code', 'a surface of the template the decision was taken on, inside its frozen model; names no row'),
+    ('ordering.margin_policy_change.print_product_type_id', 'the margin history outlives the print product type layer it names: back to the default deletes the layer row, logged first (ADR-0021, quote rework data design c.6)'),
+    ('ordering.margin_policy_change.cost_sheet_id', 'the margin history keeps the cost sheet a SKU band was set on, as a log does (ADR-0021, data design c.6)'),
+    ('ordering.margin_policy_change.quote_price_review_id', 'the price review a SKU band came from, kept as the log of it (ADR-0021, data design c.6)'),
+    ('ordering.sku_cost_sheet_change.cost_sheet_id', 'the cost sheet history names the sheet as a log, like plate_fee_default_change (ADR-0021, data design c.7)')
 ), reviewed_pattern(pat, why) AS (
     VALUES
     ('%reason_code', 'enumeration code, checked by a CHECK'),    ('%province_code', 'address code'),    ('%ward_code', 'address code'),    ('%postal_code', 'address code'),    ('%country_code', 'address code'),    ('%tax_code', 'tax identifier of a party'),    ('lot_number', 'copy of the lot, which the row reaches by a keyed lot id or the lot table itself'),    ('%waybill_no', 'the carrier''s waybill number, free text'),    ('tracking_number', 'the carrier''s tracking number'),    ('scanned_code', 'what a scanner read, kept verbatim'),    ('scanned_location_code', 'what a scanner read, kept verbatim'),    ('label_code', 'the carton''s own label'),    ('vehicle_code', 'snapshot of the vehicle type''s code')
