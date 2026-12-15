@@ -424,7 +424,7 @@ public enum ErrorCode {
      */
     COST_SHEET_BREAKS_INVALID("The carton breaks of the cost sheet are not valid", 400),
     /** ADR-0021 (BR-Q03): a cost sheet's last day is on or after its first. */
-    COST_SHEET_VALIDITY_INVALID("The cost sheet ends before it starts", 400),
+    COST_SHEET_VALIDITY_INVALID("The validity period of the cost sheet is not valid", 400),
     /** ADR-0021: a cost sheet is entered only for a customer's SKU that is ACTIVE. {@code details.sku}. */
     COST_SHEET_SKU_INACTIVE("The SKU is not active; no cost sheet can be entered for it", 409),
     COST_SHEET_NOT_FOUND("Cost sheet not found", 404),

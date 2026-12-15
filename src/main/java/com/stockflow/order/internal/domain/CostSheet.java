@@ -108,8 +108,9 @@ public final class CostSheet extends AggregateRoot {
      *
      * @throws BusinessException {@code COST_SHEET_BREAKS_INVALID}: no break, more than {@value #MAX_BREAKS}, two at
      *         the same carton count (each break is checked by {@link CostBreak}); {@code COST_SHEET_VALIDITY_INVALID}:
-     *         it ends before it starts, or starts after the Vietnam day it is entered on (a sheet in force is read as
-     *         ACTIVE and not past its last day, so one starting later would price quotes before it starts)
+     *         it ends before it starts, starts after the Vietnam day it is entered on (a sheet in force is read as
+     *         ACTIVE and not past its last day, so one starting later would price quotes before it starts), or ends
+     *         before that day (it would supersede the sheet in force and leave the SKU with no cost)
      */
     public static CostSheet enter(UUID id, Entry entry) {
         Objects.requireNonNull(entry, "entry");
@@ -214,9 +215,16 @@ public final class CostSheet extends AggregateRoot {
             throw PricingRefusals.refused(ErrorCode.COST_SHEET_VALIDITY_INVALID, "validUntil",
                     "A cost sheet ends on or after the day it starts");
         }
-        if (validFrom.isAfter(BusinessCalendar.date(enteredAt))) {
+        LocalDate enteredOn = BusinessCalendar.date(enteredAt);
+        if (validFrom.isAfter(enteredOn)) {
             throw PricingRefusals.refused(ErrorCode.COST_SHEET_VALIDITY_INVALID, "validFrom",
                     "A cost sheet starts on or before the day it is entered");
+        }
+        // A sheet takes over from the one in force the moment it is saved: one already ended would leave the SKU with
+        // no cost (COST_EXPIRED) and every quote line of it without a band (SOAT-CODE-1 F2).
+        if (validUntil.isBefore(enteredOn)) {
+            throw PricingRefusals.refused(ErrorCode.COST_SHEET_VALIDITY_INVALID, "validUntil",
+                    "A cost sheet ends on or after the day it is entered");
         }
     }
 

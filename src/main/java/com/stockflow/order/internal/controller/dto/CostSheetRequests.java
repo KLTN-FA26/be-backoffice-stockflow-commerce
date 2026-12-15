@@ -38,7 +38,8 @@ public final class CostSheetRequests {
             @Schema(description = "Last Vietnam day; the first plus the policy's validity days when absent",
                     nullable = true) LocalDate validUntil,
             @Schema(description = "1 to 10 breaks, each at a different carton count")
-            @NotNull(message = "breaks is required") List<@Valid Break> breaks,
+            @NotNull(message = "breaks is required")
+            List<@NotNull(message = "breaks has an empty entry") @Valid Break> breaks,
             @Schema(description = "The sheet copied into the form, if any", nullable = true) UUID sourceSheetId,
             @Schema(description = "A note kept with the sheet", nullable = true) @Size(max = 500) String note) {
     }

@@ -1,7 +1,8 @@
 -- =============================================================================
 -- Adversarial checks of the cost sheet rules B2.1 / B2.1b added (ADR-0021; V20270420000600__ordering_cost_sheet_rules)
--- and of the demo seed's cost sheets (V20270420000500__demo_cost_sheets_base):
---   - a sheet starts on or before the Vietnam day it is entered (its last day may have passed);
+-- and SOAT-CODE-1 F2 (V20270420000900__ordering_cost_sheet_ends_after_entry), and of the demo seed's cost sheets
+-- (V20270420000500__demo_cost_sheets_base):
+--   - a sheet starts on or before the Vietnam day it is entered and ends on or after it (it may have expired since);
 --   - only an ACTIVE customer SKU gets a sheet;
 --   - "keep as the previous sheet" names the band of the sheet the band's own sheet replaced, nothing else;
 --   - every ACTIVE demo SKU has exactly one sheet in force today, with a break from 1 carton.
@@ -101,7 +102,16 @@ SELECT pg_temp.expect_ok('C5b a sheet starting on its Vietnam entry day, the UTC
     pg_temp.sheet(md5('qa-csr:utc')::uuid, do_id, DATE '2026-12-02', DATE '2026-12-31',
                   TIMESTAMPTZ '2026-12-02 00:30+07')) FROM qa_ref;
 DELETE FROM ordering.sku_cost_sheet WHERE id = md5('qa-csr:utc')::uuid;
-SELECT pg_temp.expect_ok('C6 a sheet starting on its entry day, which already ended (an expired copy)',
+SELECT pg_temp.expect_fail('C6a a sheet entered today that ended yesterday', 'ck_sku_cost_sheet_window',
+    pg_temp.sheet(md5('qa-csr:ended')::uuid, do_id, today - 30, today - 1, NOW())) FROM qa_ref;
+SELECT pg_temp.expect_fail('C6b a sheet ending the Vietnam day before its entry, the UTC day of it',
+    'ck_sku_cost_sheet_window',
+    pg_temp.sheet(md5('qa-csr:ended-utc')::uuid, do_id, DATE '2026-11-20', DATE '2026-12-01',
+                  TIMESTAMPTZ '2026-12-02 00:30+07')) FROM qa_ref;
+SELECT pg_temp.expect_ok('C6c a sheet ending on its entry day',
+    pg_temp.sheet(md5('qa-csr:one-day')::uuid, do_id, today, today, NOW())) FROM qa_ref;
+DELETE FROM ordering.sku_cost_sheet WHERE id = md5('qa-csr:one-day')::uuid;
+SELECT pg_temp.expect_ok('C6 a sheet entered 40 days ago that has expired since',
     pg_temp.sheet(md5('qa-csr:a')::uuid, do_id, today - 40, today - 1, NOW() - INTERVAL '40 days')) FROM qa_ref;
 
 -- ---- an ACTIVE SKU only ----------------------------------------------------------------------------------------------

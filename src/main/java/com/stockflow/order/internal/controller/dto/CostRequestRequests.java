@@ -23,7 +23,7 @@ public final class CostRequestRequests {
             @Schema(description = "The customer SKU") @NotBlank(message = "sku is required") String sku,
             @Schema(description = "Carton counts to price, each 1 or more")
             @NotEmpty(message = "cartons is required") @Size(max = 20, message = "at most 20 carton counts")
-            List<Integer> cartons,
+            List<@NotNull(message = "cartons has an empty entry") Integer> cartons,
             @Schema(description = "The draft quote it is asked from", nullable = true) UUID quoteId) {
     }
 

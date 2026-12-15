@@ -70,6 +70,7 @@ class CostSheetIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired ApplicationEvents events;
+    @Autowired com.stockflow.order.internal.service.CostSheetService costSheets;
 
     private SecuredMvc http;
     private UUID accountant;
@@ -239,6 +240,71 @@ class CostSheetIntegrationTest {
         long typed = statements(Map.of("customerId", customer.toString(), "layer", "SKU", "size", "25"));
         assertThat(typed).as("a filter by layer adds a fixed number, still not per row")
                 .isEqualTo(statements(Map.of("customerId", customer.toString(), "layer", "SKU", "size", "5")));
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-1 F2: a sheet that has already ended is refused and the sheet in force stays; an empty "
+            + "break is a 400, not a 500")
+    void endedSheetAndEmptyBreak() throws Exception {
+        UUID inForce = CostSheetRows.cover(jdbc, tx, entityManager, sku);
+        // Backdated with the default length (30 days): it would have ended a month ago.
+        as(Role.ACCOUNTANT, accountant, post(SHEETS), entry(sku, today.minusDays(60), null, List.of(brk(1, 10)), null))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("COST_SHEET_VALIDITY_INVALID"));
+        as(Role.ACCOUNTANT, accountant, post(SHEETS),
+                entry(sku, today.minusDays(60), today.minusDays(1), List.of(brk(1, 10)), null))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("COST_SHEET_VALIDITY_INVALID"));
+        as(Role.ACCOUNTANT, accountant, post(SHEETS), entry(sku, null, null, java.util.Collections.singletonList(null),
+                null)).andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        assertThat(jdbc.queryForList("SELECT id FROM ordering.sku_cost_sheet WHERE sku = ? AND status = 'ACTIVE'",
+                UUID.class, sku)).containsExactly(inForce);
+
+        JsonNode oneDay = data(as(Role.ACCOUNTANT, accountant, post(SHEETS),
+                entry(sku, today.minusDays(10), today, List.of(brk(1, 10)), null)).andExpect(status().isOk()));
+        assertThat(oneDay.at("/state").asText()).as("a sheet ending today is in force today").isEqualTo("VALID");
+    }
+
+    @Test
+    @DisplayName("Two people enter a sheet for one SKU at the same moment: both saved in turn, one in force, the other "
+            + "superseded by it, nothing lost")
+    void twoEntriesAtOnce() throws Exception {
+        UUID second = staffOf("ACCOUNTANT");
+        CostSheetRows.cover(jdbc, tx, entityManager, sku);
+        java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(2);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            List<java.util.concurrent.Future<UUID>> runs = new ArrayList<>();
+            for (UUID who : List.of(accountant, second)) {
+                runs.add(pool.submit(() -> {
+                    start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    return costSheets.enter(new com.stockflow.order.internal.service.CostSheetService
+                            .EnterCostSheetCommand(sku, today, today.plusDays(20),
+                            List.of(new com.stockflow.order.internal.domain.CostBreak(1, BigDecimal.valueOf(800))),
+                            null, null), who).id();
+                }));
+            }
+            List<UUID> saved = new ArrayList<>();
+            for (java.util.concurrent.Future<UUID> run : runs) {
+                saved.add(run.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, status, superseded_by_id FROM "
+                    + "ordering.sku_cost_sheet WHERE id IN (?, ?)", saved.get(0), saved.get(1));
+            assertThat(rows).hasSize(2);
+            Map<String, Object> active = rows.stream().filter(r -> "ACTIVE".equals(r.get("status"))).findFirst()
+                    .orElseThrow();
+            Map<String, Object> superseded = rows.stream().filter(r -> "SUPERSEDED".equals(r.get("status")))
+                    .findFirst().orElseThrow();
+            assertThat(superseded.get("superseded_by_id")).as("the later one replaced the earlier")
+                    .isEqualTo(active.get("id"));
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sku_cost_sheet WHERE sku = ? AND status = "
+                    + "'ACTIVE'", Long.class, sku)).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sku_cost_sheet WHERE sku = ? AND status = "
+                    + "'SUPERSEDED' AND superseded_by_id IS NOT NULL", Long.class, sku))
+                    .as("the covering sheet and the earlier entry").isEqualTo(2);
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------------

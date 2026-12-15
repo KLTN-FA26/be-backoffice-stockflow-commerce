@@ -83,7 +83,8 @@ class CostSheetTest {
     }
 
     @Test
-    @DisplayName("It ends on or after it starts, and starts on or before the Vietnam day it is entered")
+    @DisplayName("It ends on or after it starts, and starts on or before the Vietnam day it is entered and ends on or "
+            + "after it")
     void validity() {
         refused(() -> sheet(TODAY, TODAY.minusDays(1), NOW, brk(1, 1000)), ErrorCode.COST_SHEET_VALIDITY_INVALID,
                 "validUntil");
@@ -94,8 +95,13 @@ class CostSheetTest {
         Instant justAfterMidnight = Instant.parse("2026-12-15T17:30:00Z");
         assertThat(sheet(TODAY.plusDays(1), TODAY.plusDays(9), justAfterMidnight, brk(1, 1000)).validFrom())
                 .isEqualTo(TODAY.plusDays(1));
-        assertThat(sheet(TODAY.minusDays(40), TODAY.minusDays(1), NOW, brk(1, 1000)).isValidOn(TODAY))
-                .as("a sheet whose last day passed is saved, and does not price").isFalse();
+        // SOAT-CODE-1 F2: a sheet already ended would supersede the one in force and leave the SKU without a cost.
+        refused(() -> sheet(TODAY.minusDays(40), TODAY.minusDays(1), NOW, brk(1, 1000)),
+                ErrorCode.COST_SHEET_VALIDITY_INVALID, "validUntil");
+        refused(() -> sheet(TODAY.minusDays(1), TODAY, justAfterMidnight, brk(1, 1000)),
+                ErrorCode.COST_SHEET_VALIDITY_INVALID, "validUntil");
+        assertThat(sheet(TODAY.minusDays(40), TODAY.minusDays(1), NOW.minusSeconds(40L * 86_400), brk(1, 1000))
+                .isValidOn(TODAY)).as("a sheet entered back then that has ended since does not price").isFalse();
         refused(() -> sheet(null, TODAY, NOW, brk(1, 1000)), ErrorCode.COST_SHEET_VALIDITY_INVALID, "validFrom");
         assertThat(CostSheet.defaultValidUntil(TODAY, 30)).isEqualTo(TODAY.plusDays(30));
     }

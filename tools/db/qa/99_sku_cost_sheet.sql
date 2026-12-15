@@ -64,23 +64,25 @@ SELECT (SELECT id FROM identity.app_user ORDER BY username = 'demo.ketoan' DESC,
 SELECT pg_temp.expect_true('S0 a user and the three demo SKUs exist',
     (SELECT user_id IS NOT NULL AND do_id IS NOT NULL AND xanh_id IS NOT NULL AND other_id IS NOT NULL FROM qa_ref));
 
--- A sheet of SKU `sku_id` with the given id, origin, source, entry, dates and breaks [(min_cartons, unit_cost)].
+-- A sheet of SKU `sku_id` with the given id, origin, source, entry, dates and breaks [(min_cartons, unit_cost)],
+-- entered now unless `at` says when (a sheet ends on or after its entry day, V20270420000900).
 -- A copy names the plate set the two SKUs share (V20270420000800): qa-cs:plates, written with S24; plates names
 -- another set, or none.
 CREATE FUNCTION pg_temp.sheet(sheet_id UUID, sku_id UUID, origin TEXT, source UUID, entered BOOLEAN,
                               valid_from DATE, valid_until DATE, breaks INTEGER[][],
-                              plates UUID DEFAULT md5('qa-cs:plates')::uuid) RETURNS TEXT
+                              plates UUID DEFAULT md5('qa-cs:plates')::uuid, at TIMESTAMPTZ DEFAULT NULL) RETURNS TEXT
     LANGUAGE sql AS $$
     SELECT format($f$
         INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until,
                                             origin, source_sheet_id, entered_by, entered_at, copied_for_plate_set_id)
-        SELECT %L, s.id, s.sku, s.customer_id, 'ACTIVE', %L, %L, %L, %L, %s, NOW(), %s
+        SELECT %L, s.id, s.sku, s.customer_id, 'ACTIVE', %L, %L, %L, %L, %s, %s, %s
           FROM product.customer_skus s WHERE s.id = %L;
         INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
         SELECT %L, b[1], b[2] FROM (SELECT %L::integer[][] AS a) x,
                LATERAL (SELECT ARRAY[x.a[i][1], x.a[i][2]] AS b FROM generate_subscripts(x.a, 1) AS i) y $f$,
         sheet_id, valid_from, valid_until, origin, source,
         CASE WHEN entered THEN quote_literal((SELECT user_id FROM qa_ref)) ELSE 'NULL' END,
+        CASE WHEN at IS NULL THEN 'NOW()' ELSE quote_literal(at) END,
         CASE WHEN origin = 'COPIED_FROM_PARENT' AND plates IS NOT NULL THEN quote_literal(plates) ELSE 'NULL' END,
         sku_id, sheet_id, breaks)
 $$;
@@ -174,13 +176,13 @@ SELECT pg_temp.expect_fail('S22 the source of a sheet changed', 'immutable once 
 -- XANH has a typed sheet; a copy needs it gone, so the copies below supersede x1 in the same statement.
 
 CREATE FUNCTION pg_temp.copy(copy_id TEXT, source UUID, entered BOOLEAN, valid_until DATE, extra TEXT DEFAULT '',
-                             plates UUID DEFAULT md5('qa-cs:plates')::uuid)
+                             plates UUID DEFAULT md5('qa-cs:plates')::uuid, at TIMESTAMPTZ DEFAULT NULL)
     RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$ UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(),
                          superseded_by_id = md5(%L)::uuid WHERE id = md5('qa-cs:x1')::uuid; $f$, copy_id)
         || pg_temp.sheet(md5(copy_id)::uuid, (SELECT xanh_id FROM qa_ref), 'COPIED_FROM_PARENT', source, entered,
-                         LEAST((SELECT today FROM qa_ref), valid_until), valid_until, ARRAY[[10, 900], [1, 1000]],
-                         plates)
+                         LEAST(coalesce((at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, (SELECT today FROM qa_ref)),
+                               valid_until), valid_until, ARRAY[[10, 900], [1, 1000]], plates, at)
         || extra
 $$;
 
@@ -208,12 +210,27 @@ SELECT pg_temp.expect_fail('S26 a copy ending another day', 'tg_sku_cost_sheet_o
     pg_temp.copy('qa-cs:c-day', md5('qa-cs:a2')::uuid, FALSE, today + 29)) FROM qa_ref;
 SELECT pg_temp.expect_fail('S27 a copy of the parent''s superseded sheet', 'tg_sku_cost_sheet_origin',
     pg_temp.copy('qa-cs:c-old', md5('qa-cs:a1')::uuid, FALSE, today + 30)) FROM qa_ref;
-SELECT pg_temp.expect_fail('S28 a copy of the parent''s expired sheet', 'tg_sku_cost_sheet_origin',
+-- The parent's sheet below was extended 40 days ago and has expired since (V20270420000900: a sheet ends on or after
+-- the day it is entered). A copy made today ends when it does, so the window refuses it first (S28a); one dated back
+-- to when the parent's sheet was in force passes the window and the origin trigger refuses it (S28).
+SELECT pg_temp.expect_fail('S28a a copy of the parent''s expired sheet, made today', 'ck_sku_cost_sheet_window',
     $q$ UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(),
                superseded_by_id = md5('qa-cs:a3')::uuid WHERE id = md5('qa-cs:a2')::uuid; $q$
     || pg_temp.sheet(md5('qa-cs:a3')::uuid, do_id, 'EXTENDED', md5('qa-cs:a2')::uuid, TRUE, today - 40, today - 1,
-                     ARRAY[[1, 1000], [10, 900]]) || '; '
+                     ARRAY[[1, 1000], [10, 900]], NULL, NOW() - INTERVAL '40 days') || '; '
     || pg_temp.copy('qa-cs:c-expired', md5('qa-cs:a3')::uuid, FALSE, today - 1)) FROM qa_ref;
+SELECT pg_temp.expect_fail('S28 a copy of the parent''s expired sheet, dated back', 'tg_sku_cost_sheet_origin',
+    $q$ UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(),
+               superseded_by_id = md5('qa-cs:a3')::uuid WHERE id = md5('qa-cs:a2')::uuid; $q$
+    || pg_temp.sheet(md5('qa-cs:a3')::uuid, do_id, 'EXTENDED', md5('qa-cs:a2')::uuid, TRUE, today - 40, today - 1,
+                     ARRAY[[1, 1000], [10, 900]], NULL, NOW() - INTERVAL '40 days') || '; '
+    || pg_temp.copy('qa-cs:c-expired', md5('qa-cs:a3')::uuid, FALSE, today - 1, '', md5('qa-cs:plates')::uuid,
+                    NOW() - INTERVAL '20 days')) FROM qa_ref;
+SELECT pg_temp.expect_fail('S28b an extension entered today that ended yesterday', 'ck_sku_cost_sheet_window',
+    $q$ UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(),
+               superseded_by_id = md5('qa-cs:a3')::uuid WHERE id = md5('qa-cs:a2')::uuid; $q$
+    || pg_temp.sheet(md5('qa-cs:a3')::uuid, do_id, 'EXTENDED', md5('qa-cs:a2')::uuid, TRUE, today - 40, today - 1,
+                     ARRAY[[1, 1000], [10, 900]])) FROM qa_ref;
 SELECT pg_temp.expect_fail('S29 a copy that comes with a band of its own', 'tg_sku_cost_sheet_origin',
     pg_temp.copy('qa-cs:c-band', md5('qa-cs:a2')::uuid, FALSE, today + 30, format($f$;
         INSERT INTO ordering.sku_margin_override (id, cost_sheet_id, min_markup_percent, target_markup_percent,

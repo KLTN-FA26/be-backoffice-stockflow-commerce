@@ -41,7 +41,9 @@ public final class CostSheetRows {
 
     /**
      * A sheet of {@code sku} with these breaks ({@code {minCartons, unitCost}} each) and validity, entered now by
-     * {@code enteredBy}; the SKU's sheet in force, if any, superseded by it. Its id.
+     * {@code enteredBy}; the SKU's sheet in force, if any, superseded by it. Its id. A sheet whose last day is already
+     * past is entered at the start of its first day (Vietnam time), as it would have been then: a sheet ends on or
+     * after the day it is entered ({@code ck_sku_cost_sheet_window}).
      */
     public static UUID sheet(JdbcTemplate jdbc, TransactionTemplate tx, String sku, UUID enteredBy, LocalDate validFrom,
                              LocalDate validUntil, long[][] breaks) {
@@ -54,8 +56,11 @@ public final class CostSheetRows {
             jdbc.update("""
                     INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from,
                         valid_until, origin, entered_by, entered_at, version, created_at)
-                    SELECT ?, c.id, c.sku, c.customer_id, 'ACTIVE', ?, ?, 'ENTERED', ?, NOW(), 0, NOW()
-                      FROM product.customer_skus c WHERE c.sku = ?""", id, validFrom, validUntil, enteredBy, sku);
+                    SELECT ?, c.id, c.sku, c.customer_id, 'ACTIVE', ?, ?, 'ENTERED', ?, at.entered, 0, at.entered
+                      FROM product.customer_skus c
+                     CROSS JOIN (SELECT CASE WHEN ?::date >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN NOW()
+                                             ELSE ?::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' END AS entered) at
+                     WHERE c.sku = ?""", id, validFrom, validUntil, enteredBy, validUntil, validFrom, sku);
             for (long[] b : breaks) {
                 jdbc.update("INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost) "
                         + "VALUES (?, ?, ?)", id, (int) b[0], b[1]);
