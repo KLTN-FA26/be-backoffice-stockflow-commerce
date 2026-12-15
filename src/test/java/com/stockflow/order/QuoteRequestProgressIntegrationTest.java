@@ -166,7 +166,8 @@ class QuoteRequestProgressIntegrationTest {
         assertThat(preparing.path("state").asText()).isEqualTo("CURRENT");
         assertThat(preparing.path("phase").asText()).isEqualTo("PRICING");
         assertThat(preparing.path("holder").path("role").asText()).isEqualTo("SALES");
-        assertThat(preparing.path("overdue").asBoolean()).isTrue();
+        assertThat(preparing.path("overdue").asBoolean()).as("the customer is not shown the company late (LUONG 5)")
+                .isFalse();
         assertNoInternals(mine, ownerName);
 
         // 4. Priced: Sales draft it.
