@@ -220,7 +220,8 @@ WITH reviewed(col, why) AS (
     ('ordering.margin_policy_change.quote_price_review_id', 'the price review a SKU band came from, kept as the log of it (ADR-0021, data design c.6)'),
     ('ordering.sku_cost_sheet_change.cost_sheet_id', 'the cost sheet history names the sheet as a log, like plate_fee_default_change (ADR-0021, data design c.7)'),
     ('ordering.plate_set_change.plate_set_id', 'the plate set history names the set as a log, append-only like sku_cost_sheet_change (B2.0, data design c.12)'),
-    ('ordering.plate_set_change.production_order_id', 'a plate set history line naming the production order the set was made or moved with, a log like the set it names (B2.0, data design c.12)')
+    ('ordering.plate_set_change.production_order_id', 'a plate set history line naming the production order the set was made or moved with, a log like the set it names (B2.0, data design c.12)'),
+    ('ordering.quote_price_review_line.sku', 'what the Sales Manager was shown when the quote was sent for review, a snapshot of the line (a plate fee line names its plate set label), append-only (B2.3, data design c.10)')
 ), reviewed_pattern(pat, why) AS (
     VALUES
     ('%reason_code', 'enumeration code, checked by a CHECK'),    ('%province_code', 'address code'),    ('%ward_code', 'address code'),    ('%postal_code', 'address code'),    ('%country_code', 'address code'),    ('%tax_code', 'tax identifier of a party'),    ('lot_number', 'copy of the lot, which the row reaches by a keyed lot id or the lot table itself'),    ('%waybill_no', 'the carrier''s waybill number, free text'),    ('tracking_number', 'the carrier''s tracking number'),    ('scanned_code', 'what a scanner read, kept verbatim'),    ('scanned_location_code', 'what a scanner read, kept verbatim'),    ('label_code', 'the carton''s own label'),    ('vehicle_code', 'snapshot of the vehicle type''s code')

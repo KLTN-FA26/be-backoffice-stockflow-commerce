@@ -193,9 +193,10 @@ SELECT pg_temp.expect_ok('M29 "keep as the previous sheet": the new sheet''s ban
 
 -- A band from a price review (KE-HOACH 3.10 c).
 SELECT pg_temp.expect_ok('M30 a price review waiting, submitted by the accountant user', $q$
-    INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, threshold_percent, lines,
-                                            submitted_at, submitted_by, created_at)
-    SELECT md5('qa-mp:review')::uuid, quote_id, 1, 'PENDING', 10, '[]', NOW(), user_id, NOW() FROM qa_ref $q$);
+    INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, submitted_at, submitted_by, due_at,
+                                            below_cost, created_at)
+    SELECT md5('qa-mp:review')::uuid, quote_id, 1, 'PENDING', NOW(), user_id, NOW() + interval '8 hours', FALSE, NOW()
+      FROM qa_ref $q$);
 SELECT pg_temp.expect_fail('M31 a band from a review not approved', 'tg_sku_margin_override_from_review', $q$
     UPDATE ordering.sku_margin_override SET from_price_review_id = md5('qa-mp:review')::uuid
      WHERE id = md5('qa-mp:do')::uuid $q$);

@@ -1,8 +1,7 @@
 -- =============================================================================
 -- Adversarial checks of the pricing settings (pricing plan 2026-12-03 sections 1 and 3, Q6; migrations
 -- ordering_price_approval_setting, ordering_plate_fee_default, identity_pricing_settings_permissions):
---   - the price-approval threshold is one row (id 1), seeded at 10 %, in [0, 100); its log rows name who changed it,
---     record a real move inside the same range, carry no blank note, and are append-only;
+--   - the price-approval threshold is gone with B2.3 (a price is measured against its margin band, ADR-0021);
 --   - a default plate fee is whole VND 0 or more, for 1..12 colours or any, with its own VAT rate in [0, 100) or none,
 --     one row per (product or every product, colours or any) - nulls included - and goes when its product goes;
 --   - its log rows have the shape of their action (CREATE: no before; DELETE: no after; UPDATE: something moved),
@@ -54,47 +53,11 @@ SELECT (SELECT id FROM identity.app_user ORDER BY id LIMIT 1) AS user_id,
 SELECT pg_temp.expect_true('P0 a user and a product exist',
     (SELECT user_id IS NOT NULL AND product_id IS NOT NULL FROM qa_ref));
 
--- ---- the threshold (Q6) -----------------------------------------------------------------------------------------------
+-- ---- the threshold (Q6) is gone (B2.3, V20270420001100) ------------------------------------------------------------
 
-SELECT pg_temp.expect_true('T1 one threshold row, id 1, seeded at 10 %',
-    (SELECT count(*) = 1 AND bool_and(id = 1) AND bool_and(threshold_percent = 10)
-       FROM ordering.price_approval_setting));
-SELECT pg_temp.expect_fail_by('T2 a second threshold row', 'ck_price_approval_setting_single', $q$
-    INSERT INTO ordering.price_approval_setting (id, threshold_percent) VALUES (2, 10) $q$);
-SELECT pg_temp.expect_fail_by('T3 a second row with id 1', 'pk_price_approval_setting', $q$
-    INSERT INTO ordering.price_approval_setting (id, threshold_percent) VALUES (1, 10) $q$);
-SELECT pg_temp.expect_fail_by('T4 a threshold of 100 %', 'ck_price_approval_setting_threshold', $q$
-    UPDATE ordering.price_approval_setting SET threshold_percent = 100 WHERE id = 1 $q$);
-SELECT pg_temp.expect_fail_by('T5 a negative threshold', 'ck_price_approval_setting_threshold', $q$
-    UPDATE ordering.price_approval_setting SET threshold_percent = -0.01 WHERE id = 1 $q$);
-SELECT pg_temp.expect_fail_by('T6 updated by nobody who exists', 'fk_price_approval_setting_updated_by', $q$
-    UPDATE ordering.price_approval_setting SET updated_by = gen_random_uuid() WHERE id = 1 $q$);
-SELECT pg_temp.expect_ok('T7 0 and 99.99 are allowed', $q$
-    UPDATE ordering.price_approval_setting SET threshold_percent = 0 WHERE id = 1;
-    UPDATE ordering.price_approval_setting SET threshold_percent = 99.99 WHERE id = 1 $q$);
-
-SELECT pg_temp.expect_fail_by('T8 a log row that moves nothing', 'ck_price_approval_setting_change_changed', $q$
-    INSERT INTO ordering.price_approval_setting_change (id, changed_at, changed_by, threshold_before, threshold_after)
-    SELECT gen_random_uuid(), NOW(), user_id, 10, 10 FROM qa_ref $q$);
-SELECT pg_temp.expect_fail_by('T9 a log row out of range', 'ck_price_approval_setting_change_range', $q$
-    INSERT INTO ordering.price_approval_setting_change (id, changed_at, changed_by, threshold_before, threshold_after)
-    SELECT gen_random_uuid(), NOW(), user_id, 10, 100 FROM qa_ref $q$);
-SELECT pg_temp.expect_fail_by('T10 a log row with a blank note', 'ck_price_approval_setting_change_note', $q$
-    INSERT INTO ordering.price_approval_setting_change (id, changed_at, changed_by, threshold_before, threshold_after,
-                                                        note)
-    SELECT gen_random_uuid(), NOW(), user_id, 10, 12, '   ' FROM qa_ref $q$);
-SELECT pg_temp.expect_fail_by('T11 a log row by nobody', 'changed_by', $q$
-    INSERT INTO ordering.price_approval_setting_change (id, changed_at, changed_by, threshold_before, threshold_after)
-    VALUES (gen_random_uuid(), NOW(), NULL, 10, 12) $q$);
-SELECT pg_temp.expect_ok('T12 a real change is logged', $q$
-    INSERT INTO ordering.price_approval_setting_change (id, changed_at, changed_by, threshold_before, threshold_after,
-                                                        note)
-    SELECT md5('qa:pricing:threshold-change')::uuid, NOW(), user_id, 10, 12.5, 'margins' FROM qa_ref $q$);
-SELECT pg_temp.expect_fail_by('T13 a log row updated', 'append-only', $q$
-    UPDATE ordering.price_approval_setting_change SET threshold_after = 13
-     WHERE id = md5('qa:pricing:threshold-change')::uuid $q$);
-SELECT pg_temp.expect_fail_by('T14 a log row deleted', 'append-only', $q$
-    DELETE FROM ordering.price_approval_setting_change WHERE id = md5('qa:pricing:threshold-change')::uuid $q$);
+SELECT pg_temp.expect_true('T1 the price-approval threshold and its log are dropped',
+    to_regclass('ordering.price_approval_setting') IS NULL
+    AND to_regclass('ordering.price_approval_setting_change') IS NULL);
 
 -- ---- default plate fees (section 3) -----------------------------------------------------------------------------------
 
