@@ -63,6 +63,7 @@ public class SkuCostSheetJpaEntity extends BaseEntity {
     @Column(name = "valid_until", nullable = false, updatable = false) private LocalDate validUntil;
     @Column(name = "origin", nullable = false, updatable = false, length = 24) private String origin;
     @Column(name = "source_sheet_id", updatable = false) private UUID sourceSheetId;
+    @Column(name = "copied_for_plate_set_id", updatable = false) private UUID copiedForPlateSetId;
     @Column(name = "entered_by", updatable = false) private UUID enteredBy;
     @Column(name = "entered_at", nullable = false, updatable = false) private Instant enteredAt;
     @Column(name = "superseded_at") private Instant supersededAt;
@@ -78,7 +79,8 @@ public class SkuCostSheetJpaEntity extends BaseEntity {
 
     public SkuCostSheetJpaEntity(UUID id, UUID customerSkuId, String sku, UUID customerId, String status,
                                  LocalDate validFrom, LocalDate validUntil, String origin, UUID sourceSheetId,
-                                 UUID enteredBy, Instant enteredAt, String note, List<Break> breaks) {
+                                 UUID copiedForPlateSetId, UUID enteredBy, Instant enteredAt, String note,
+                                 List<Break> breaks) {
         super(id);
         this.customerSkuId = customerSkuId;
         this.sku = sku;
@@ -88,6 +90,7 @@ public class SkuCostSheetJpaEntity extends BaseEntity {
         this.validUntil = validUntil;
         this.origin = origin;
         this.sourceSheetId = sourceSheetId;
+        this.copiedForPlateSetId = copiedForPlateSetId;
         this.enteredBy = enteredBy;
         this.enteredAt = enteredAt;
         this.note = note;
@@ -109,6 +112,7 @@ public class SkuCostSheetJpaEntity extends BaseEntity {
     public LocalDate getValidUntil() { return validUntil; }
     public String getOrigin() { return origin; }
     public UUID getSourceSheetId() { return sourceSheetId; }
+    public UUID getCopiedForPlateSetId() { return copiedForPlateSetId; }
     public UUID getEnteredBy() { return enteredBy; }
     public Instant getEnteredAt() { return enteredAt; }
     public Instant getSupersededAt() { return supersededAt; }

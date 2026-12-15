@@ -52,6 +52,18 @@ public interface SkuCostSheetJpaRepository extends BaseJpaRepository<SkuCostShee
             + "order by s.enteredAt desc, s.id desc")
     List<SkuCostSheetJpaEntity> findAllOfSkuWithBreaks(@Param("sku") String sku);
 
+    /**
+     * The SKU of a sheet, read as a value: what a write needs to take {@code cost-sheet:<sku>} before it reads the row
+     * itself {@code FOR UPDATE} (a row already in the persistence context would not be refreshed by the lock).
+     */
+    @Query("select s.sku from SkuCostSheetJpaEntity s where s.id = :id")
+    Optional<String> findSkuOf(@Param("id") UUID id);
+
+    /** Every sheet of {@code skus} with its breaks, newest first. */
+    @Query("select distinct s from SkuCostSheetJpaEntity s left join fetch s.breaks where s.sku in :skus "
+            + "order by s.enteredAt desc, s.id desc")
+    List<SkuCostSheetJpaEntity> findAllOfSkusWithBreaks(@Param("skus") Collection<String> skus);
+
     /** The SKUs and ids of the sheets in force: the candidates a filter by print product type or layer narrows. */
     @Query("select s.id, s.sku from SkuCostSheetJpaEntity s where s.status = 'ACTIVE'")
     List<Object[]> findActiveIdsAndSkus();

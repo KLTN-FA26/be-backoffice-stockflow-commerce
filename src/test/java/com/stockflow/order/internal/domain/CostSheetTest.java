@@ -154,4 +154,71 @@ class CostSheetTest {
                 .isInstanceOf(BusinessException.class)
                 .extracting(ex -> ((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.COST_SHEET_SUPERSEDED);
     }
+
+    @Test
+    @DisplayName("Extended: same SKU, breaks and costs, a new validity from today, EXTENDED from this sheet, by whoever "
+            + "clicked; an expired sheet may be, a superseded one may not")
+    void extend() {
+        CostSheet expired = sheet(TODAY.minusDays(40), TODAY.minusDays(1), NOW.minusSeconds(40L * 86_400),
+                brk(1, 1000), brk(50, 900));
+        UUID clicker = UUID.randomUUID();
+
+        CostSheet extended = expired.extend(UUID.randomUUID(), TODAY, TODAY.plusDays(30), clicker, NOW);
+
+        assertThat(extended.status()).isEqualTo(CostSheet.Status.ACTIVE);
+        assertThat(extended.origin()).isEqualTo(CostSheet.Origin.EXTENDED);
+        assertThat(extended.sourceSheetId()).isEqualTo(expired.id());
+        assertThat(extended.copiedForPlateSetId()).isNull();
+        assertThat(extended.customerSkuId()).isEqualTo(SKU_ID);
+        assertThat(extended.sku()).isEqualTo("LY-1");
+        assertThat(extended.enteredBy()).isEqualTo(clicker);
+        assertThat(extended.enteredAt()).isEqualTo(NOW);
+        assertThat(extended.validFrom()).isEqualTo(TODAY);
+        assertThat(extended.validUntil()).isEqualTo(TODAY.plusDays(30));
+        assertThat(extended.breaks()).containsExactly(brk(1, 1000), brk(50, 900));
+        assertThat(extended.isValidOn(TODAY)).isTrue();
+
+        CostSheet active = sheet(brk(1, 1000));
+        active.supersede(sheet(brk(1, 1100)), NOW);
+        assertThatThrownBy(() -> active.extend(UUID.randomUUID(), TODAY, TODAY.plusDays(30), clicker, NOW))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.COST_SHEET_SUPERSEDED);
+    }
+
+    @Test
+    @DisplayName("Copied for a revision: the new SKU, the same breaks, costs and last day, from the copy's day, nobody's "
+            + "entry, naming the plate set; never from a sheet past its last day or replaced")
+    void copiedFor() {
+        CostSheet parent = sheet(TODAY.minusDays(10), TODAY.plusDays(12), NOW.minusSeconds(10L * 86_400),
+                brk(1, 1500), brk(100, 1300));
+        UUID revision = UUID.randomUUID();
+        UUID set = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+
+        CostSheet copy = parent.copiedFor(UUID.randomUUID(), revision, "LY-2", owner, set, NOW);
+
+        assertThat(copy.origin()).isEqualTo(CostSheet.Origin.COPIED_FROM_PARENT);
+        assertThat(copy.sourceSheetId()).isEqualTo(parent.id());
+        assertThat(copy.copiedForPlateSetId()).isEqualTo(set);
+        assertThat(copy.customerSkuId()).isEqualTo(revision);
+        assertThat(copy.sku()).isEqualTo("LY-2");
+        assertThat(copy.customerId()).isEqualTo(owner);
+        assertThat(copy.enteredBy()).isNull();
+        assertThat(copy.validFrom()).isEqualTo(TODAY);
+        assertThat(copy.validUntil()).isEqualTo(TODAY.plusDays(12));
+        assertThat(copy.breaks()).containsExactly(brk(1, 1500), brk(100, 1300));
+        assertThat(copy.isValidOn(TODAY)).isTrue();
+
+        Instant afterItsLastDay = NOW.plusSeconds(13L * 86_400);
+        assertThatThrownBy(() -> parent.copiedFor(UUID.randomUUID(), revision, "LY-2", owner, set, afterItsLastDay))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).errorCode())
+                .isEqualTo(ErrorCode.COST_SHEET_VALIDITY_INVALID);
+        assertThatThrownBy(() -> parent.copiedFor(UUID.randomUUID(), SKU_ID, "LY-1", CUSTOMER, set, NOW))
+                .isInstanceOf(IllegalArgumentException.class);
+        parent.supersede(sheet(brk(1, 1600)), NOW);
+        assertThatThrownBy(() -> parent.copiedFor(UUID.randomUUID(), revision, "LY-2", owner, set, NOW))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.COST_SHEET_SUPERSEDED);
+    }
 }

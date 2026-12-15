@@ -14,12 +14,15 @@ import com.stockflow.order.internal.controller.dto.CostSheetRequests;
 import com.stockflow.order.internal.domain.CostBreak;
 import com.stockflow.order.internal.domain.MarginLayer;
 import com.stockflow.order.internal.service.CostSheetService;
+import com.stockflow.order.internal.service.CostSheetShortcuts;
 import com.stockflow.order.internal.service.CostSheetService.CostSheetFilter;
 import com.stockflow.order.internal.service.CostSheetService.EnterCostSheetCommand;
 import com.stockflow.order.internal.service.CostSheetService.SheetView;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -51,9 +54,16 @@ class CostSheetController {
             .withDefaultUpdated();
 
     private final CostSheetService costSheets;
+    private final CostSheetShortcuts shortcuts;
 
-    CostSheetController(CostSheetService costSheets) {
+    CostSheetController(CostSheetService costSheets, CostSheetShortcuts shortcuts) {
         this.costSheets = costSheets;
+        this.shortcuts = shortcuts;
+    }
+
+    /** "Gia hạn giá vốn": the version of the sheet the Accountant extends. */
+    @Schema(name = "CostSheetExtensionRequest")
+    record ExtensionRequest(@NotNull(message = "version is required") Long version) {
     }
 
     @GetMapping("/api/v1/cost-sheets")
@@ -77,6 +87,48 @@ class CostSheetController {
         CostSheetFilter filter = new CostSheetFilter(customerId, sku, printProductTypeId, state,
                 expiringWithinDays == null ? null : Math.max(0, expiringWithinDays), hasOwnBand, layer);
         return ApiResponse.ok(Pages.toResponse(costSheets.list(filter, Pages.of(page, size, SORT.parse(sort)))));
+    }
+
+    @GetMapping("/api/v1/cost-sheets/expiring")
+    @Operation(summary = "The sheets in force ending within withinDays days (default: the policy's notice days), the "
+            + "SKUs in use first - the Accountant's reminder list (T1)")
+    @RequiresPermission(resource = OrderResources.COST_SHEETS, action = Action.READ)
+    public ApiResponse<List<CostSheetShortcuts.ExpiringView>> expiring(
+            @RequestParam(required = false) Integer withinDays, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(shortcuts.expiring(withinDays));
+    }
+
+    @PostMapping("/api/v1/cost-sheets/{id}/extension")
+    @Operation(summary = "\"Gia hạn giá vốn\" (T1b): a new sheet of the same SKU with the same breaks and costs, valid "
+            + "from today for the policy's default days, origin EXTENDED; the old one is superseded and its SKU band "
+            + "goes with it. 404 COST_SHEET_NOT_FOUND; 409 COST_SHEET_SUPERSEDED, OPTIMISTIC_LOCK, "
+            + "COST_SHEET_SKU_INACTIVE")
+    @RequiresPermission(resource = OrderResources.COST_SHEETS, action = Action.CREATE)
+    public ApiResponse<SheetView> extend(@PathVariable UUID id, @Valid @RequestBody ExtensionRequest request,
+                                         @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(costSheets.extend(id, request.version(), user.userId()));
+    }
+
+    @GetMapping("/api/v1/customer-skus/{sku}/cost-copy-candidates")
+    @Operation(summary = "\"Chép từ mã khác\" (T3): the sheets of the SKUs drawn on the same variant and of the SKU "
+            + "it revises, to fill the form with - nothing is saved. 404 CUSTOMER_SKU_NOT_FOUND")
+    @RequiresPermission(resource = OrderResources.COST_SHEETS, action = Action.READ)
+    public ApiResponse<List<CostSheetShortcuts.CopyCandidate>> copyCandidates(@PathVariable String sku,
+                                                                               @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(shortcuts.copyCandidates(sku));
+    }
+
+    @GetMapping("/api/v1/cost-requests/by-quote-request/{quoteRequestId}")
+    @Operation(summary = "Every SKU a quote request waits a cost for (T3b), each with its pricing request, its newest "
+            + "sheet and that of the SKU it revises; each SKU is saved by its own POST /cost-sheets. 404 NOT_FOUND")
+    @RequiresPermission(resource = OrderResources.COST_SHEETS, action = Action.READ)
+    public ApiResponse<List<CostSheetShortcuts.QuoteRequestEntry>> byQuoteRequest(@PathVariable UUID quoteRequestId,
+                                                                                  @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(shortcuts.byQuoteRequest(quoteRequestId));
     }
 
     @GetMapping("/api/v1/cost-sheets/{id}")

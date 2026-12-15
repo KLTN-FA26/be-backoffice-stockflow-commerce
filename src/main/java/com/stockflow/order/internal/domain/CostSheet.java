@@ -73,6 +73,7 @@ public final class CostSheet extends AggregateRoot {
     private final LocalDate validUntil;
     private final Origin origin;
     private final UUID sourceSheetId;
+    private final UUID copiedForPlateSetId;
     private final UUID enteredBy;
     private final Instant enteredAt;
     private Instant supersededAt;
@@ -83,8 +84,9 @@ public final class CostSheet extends AggregateRoot {
 
     /** Rehydration of a stored sheet: every rule was checked when it was saved, the database holds it to them. */
     public CostSheet(UUID id, UUID customerSkuId, String sku, UUID customerId, Status status, LocalDate validFrom,
-                     LocalDate validUntil, Origin origin, UUID sourceSheetId, UUID enteredBy, Instant enteredAt,
-                     Instant supersededAt, UUID supersededById, String note, List<CostBreak> breaks, long version) {
+                     LocalDate validUntil, Origin origin, UUID sourceSheetId, UUID copiedForPlateSetId,
+                     UUID enteredBy, Instant enteredAt, Instant supersededAt, UUID supersededById, String note,
+                     List<CostBreak> breaks, long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.customerSkuId = Objects.requireNonNull(customerSkuId, "customerSkuId");
         this.sku = Objects.requireNonNull(sku, "sku");
@@ -94,6 +96,7 @@ public final class CostSheet extends AggregateRoot {
         this.validUntil = Objects.requireNonNull(validUntil, "validUntil");
         this.origin = Objects.requireNonNull(origin, "origin");
         this.sourceSheetId = sourceSheetId;
+        this.copiedForPlateSetId = copiedForPlateSetId;
         this.enteredBy = enteredBy;
         this.enteredAt = Objects.requireNonNull(enteredAt, "enteredAt");
         this.supersededAt = supersededAt;
@@ -119,8 +122,56 @@ public final class CostSheet extends AggregateRoot {
         requireValidity(entry.validFrom(), entry.validUntil(), entry.enteredAt());
         String note = PricingRefusals.text(ErrorCode.VALIDATION_FAILED, "note", entry.note());
         return new CostSheet(id, entry.customerSkuId(), entry.sku(), entry.customerId(), Status.ACTIVE,
-                entry.validFrom(), entry.validUntil(), Origin.ENTERED, entry.sourceSheetId(), entry.enteredBy(),
+                entry.validFrom(), entry.validUntil(), Origin.ENTERED, entry.sourceSheetId(), null, entry.enteredBy(),
                 entry.enteredAt(), null, null, note, entry.breaks(), 0);
+    }
+
+    /**
+     * "Extend the cost" (KE-HOACH 3.2c T1b; BR-Q36): a new sheet of this sheet's SKU with exactly its breaks and costs,
+     * in force from {@code validFrom} (the day it is made) to {@code validUntil}, origin EXTENDED, its source this
+     * sheet, entered by whoever clicked. An expired sheet may be extended; one already replaced may not - the newer
+     * sheet is the one to extend. Stated again by {@code tg_sku_cost_sheet_origin} (same breaks, same SKU) and
+     * {@code ck_sku_cost_sheet_window}.
+     *
+     * @throws BusinessException {@code COST_SHEET_SUPERSEDED} when this sheet was replaced;
+     *         {@code COST_SHEET_VALIDITY_INVALID} as {@link #enter}
+     */
+    public CostSheet extend(UUID newId, LocalDate validFrom, LocalDate validUntil, UUID by, Instant at) {
+        Objects.requireNonNull(by, "by");
+        requireInForce();
+        requireValidity(validFrom, validUntil, at);
+        return new CostSheet(newId, customerSkuId, sku, customerId, Status.ACTIVE, validFrom, validUntil,
+                Origin.EXTENDED, id, null, by, at, null, null, null, breaks, 0);
+    }
+
+    /**
+     * A revision reusing the older SKU's plates (KE-HOACH 3.2c T2; BR-Q37): this sheet, the parent SKU's sheet in
+     * force, copied for {@code revision} - its breaks and costs, its last day, from the day of the copy; origin
+     * COPIED_FROM_PARENT, nobody's entry, naming the plate set the two SKUs share. Only a sheet that prices quotes on
+     * the copy's day is copied ({@code tg_sku_cost_sheet_origin} reads the same); the SKU band is never copied.
+     *
+     * @param revision the new SKU: its id, code and owner
+     * @throws BusinessException {@code COST_SHEET_SUPERSEDED} for a sheet replaced; {@code COST_SHEET_VALIDITY_INVALID}
+     *         for a sheet past its last day on the copy's day
+     */
+    public CostSheet copiedFor(UUID newId, UUID revisionSkuId, String revisionSku, UUID revisionCustomerId,
+                               UUID plateSetId, Instant at) {
+        Objects.requireNonNull(plateSetId, "plateSetId");
+        requireInForce();
+        LocalDate day = BusinessCalendar.date(Objects.requireNonNull(at, "at"));
+        if (revisionSkuId.equals(customerSkuId)) {
+            throw new IllegalArgumentException("a sheet is copied to another SKU");
+        }
+        requireValidity(day, validUntil, at);
+        return new CostSheet(newId, revisionSkuId, revisionSku, revisionCustomerId, Status.ACTIVE, day, validUntil,
+                Origin.COPIED_FROM_PARENT, id, plateSetId, null, at, null, null, null, breaks, 0);
+    }
+
+    private void requireInForce() {
+        if (status != Status.ACTIVE) {
+            throw new BusinessException(ErrorCode.COST_SHEET_SUPERSEDED, "Cost sheet " + id + " was already replaced",
+                    List.of(), Map.<String, Object>of("activeSheetId", String.valueOf(supersededById)));
+        }
     }
 
     /**
@@ -243,6 +294,8 @@ public final class CostSheet extends AggregateRoot {
     public LocalDate validUntil() { return validUntil; }
     public Origin origin() { return origin; }
     public UUID sourceSheetId() { return sourceSheetId; }
+    /** COPIED_FROM_PARENT only: the plate set the SKU shares with its parent SKU. */
+    public UUID copiedForPlateSetId() { return copiedForPlateSetId; }
     public UUID enteredBy() { return enteredBy; }
     public Instant enteredAt() { return enteredAt; }
     public Instant supersededAt() { return supersededAt; }

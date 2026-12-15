@@ -24,7 +24,8 @@ public final class CostSheetPersistenceMapper {
                 .map(b -> new CostBreak(b.getMinCartons(), b.getUnitCost())).toList();
         return new CostSheet(row.getId(), row.getCustomerSkuId(), row.getSku(), row.getCustomerId(),
                 CostSheet.Status.valueOf(row.getStatus()), row.getValidFrom(), row.getValidUntil(),
-                CostSheet.Origin.valueOf(row.getOrigin()), row.getSourceSheetId(), row.getEnteredBy(),
+                CostSheet.Origin.valueOf(row.getOrigin()), row.getSourceSheetId(), row.getCopiedForPlateSetId(),
+                row.getEnteredBy(),
                 row.getEnteredAt(), row.getSupersededAt(), row.getSupersededById(), row.getNote(), breaks,
                 row.getVersion());
     }
@@ -35,7 +36,8 @@ public final class CostSheetPersistenceMapper {
                 .map(b -> new SkuCostSheetJpaEntity.Break(b.minCartons(), b.unitCost())).toList();
         return new SkuCostSheetJpaEntity(sheet.id(), sheet.customerSkuId(), sheet.sku(), sheet.customerId(),
                 sheet.status().name(), sheet.validFrom(), sheet.validUntil(), sheet.origin().name(),
-                sheet.sourceSheetId(), sheet.enteredBy(), sheet.enteredAt(), sheet.note(), breaks);
+                sheet.sourceSheetId(), sheet.copiedForPlateSetId(), sheet.enteredBy(), sheet.enteredAt(), sheet.note(),
+                breaks);
     }
 
     public static SkuMarginBand toDomain(SkuMarginOverrideJpaEntity row) {
