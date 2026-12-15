@@ -257,7 +257,7 @@ public final class OrderResources {
      * Pricing requests, the Accountant's queue (ADR-0021, BR-Q20): READ for Sales (their own customers, checked by the
      * service as for quotes), the Sales Manager, the Accountant and the administrator; CREATE ("ask for a cost") and
      * UPDATE (cancel) for Sales, the Sales Manager and the administrator. Seeded by V20270420000400; declared by
-     * {@code CostRequestsResourceDeclaration}.
+     * {@code CostRequestController}.
      */
     public static final String COST_REQUESTS = "sales-cost-requests";
 
