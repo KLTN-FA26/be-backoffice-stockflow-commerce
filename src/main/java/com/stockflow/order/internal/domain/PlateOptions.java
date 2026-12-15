@@ -16,11 +16,15 @@ import java.util.Map;
  *       set is kept, not retired and not expired; {@link PlateChoice#PARTIAL} for a revision whose parent SKU's kept
  *       set is in use and not expired - a set not made yet is chosen anew instead (SOAT-THIET-KE: the new SKU never
  *       holds two sets not made).</li>
+ *   <li>A parent set that is itself PARTIAL prints with its base's plates: while that base is retired it prints
+ *       nothing, so neither is offered (owner decision D3: the parent's own way out is a remake of the base or a full
+ *       set of its own).</li>
  * </ul>
  *
  * @param refused each choice not offered, with its reason code ({@code PER_RUN_METHOD}, {@code KEPT_METHOD},
  *                {@code NOT_A_REVISION}, {@code PARENT_HAS_NO_SET}, {@code PARENT_SET_PER_RUN},
- *                {@code PARENT_SET_RETIRED}, {@code PARENT_SET_EXPIRED}, {@code PARENT_SET_NOT_MADE})
+ *                {@code PARENT_SET_RETIRED}, {@code PARENT_SET_BASE_RETIRED}, {@code PARENT_SET_EXPIRED},
+ *                {@code PARENT_SET_NOT_MADE})
  */
 public record PlateOptions(List<PlateChoice> allowed, Map<PlateChoice, String> refused) {
 
@@ -29,8 +33,15 @@ public record PlateOptions(List<PlateChoice> allowed, Map<PlateChoice, String> r
         refused = Collections.unmodifiableMap(new LinkedHashMap<>(refused));
     }
 
-    /** The parent SKU's set as the decision reads it: the set, and whether it expired today. */
-    public record ParentSet(PlateSet set, boolean expired) {
+    /**
+     * The parent SKU's set as the decision reads it: the set, whether it expired today, and - for a PARTIAL set -
+     * whether the base it prints with is retired.
+     */
+    public record ParentSet(PlateSet set, boolean expired, boolean baseRetired) {
+
+        public ParentSet(PlateSet set, boolean expired) {
+            this(set, expired, false);
+        }
     }
 
     /**
@@ -81,6 +92,9 @@ public record PlateOptions(List<PlateChoice> allowed, Map<PlateChoice, String> r
         }
         if (parent.set().status() == PlateSetStatus.RETIRED) {
             return "PARENT_SET_RETIRED";
+        }
+        if (parent.baseRetired()) {
+            return "PARENT_SET_BASE_RETIRED";
         }
         if (parent.expired()) {
             return "PARENT_SET_EXPIRED";

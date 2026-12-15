@@ -43,6 +43,10 @@ public interface CustomerSkuJpaRepository extends BaseJpaRepository<CustomerSkuJ
     @Query("select c.sku from CustomerSkuJpaEntity c where upper(c.sku) in :skus and c.customerId <> :customerId")
     List<String> ownedByOthers(@Param("skus") Collection<String> skus, @Param("customerId") UUID customerId);
 
+    /** The codes of a customer's own SKUs, whatever their status, in code order. */
+    @Query("select c.sku from CustomerSkuJpaEntity c where c.customerId = :customerId order by c.sku")
+    List<String> codesOf(@Param("customerId") UUID customerId);
+
     /** A customer's own SKUs by product, then code; of one product when {@code productId} is set. */
     @Query("select c from CustomerSkuJpaEntity c where c.customerId = :customerId "
             + "and (:productId is null or c.productId = :productId) order by c.productId, c.sku, c.id")

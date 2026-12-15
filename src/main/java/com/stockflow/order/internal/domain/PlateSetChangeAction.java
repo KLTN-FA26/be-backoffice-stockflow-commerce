@@ -10,5 +10,7 @@ public enum PlateSetChangeAction {
     RETIRED,
     SKU_ADDED,
     FEE_RECORDED,
-    FEE_RELEASED
+    FEE_RELEASED,
+    /** A PARTIAL set prints with its base's remake from now on (owner decision D3, V20270420002600). */
+    BASE_ADOPTED
 }
