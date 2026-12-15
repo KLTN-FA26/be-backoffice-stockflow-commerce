@@ -80,6 +80,9 @@ class FulfillmentModuleTest {
     // answers for the print methods itself).
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.design.api.DesignPrints designPrintsMock;
+    // B2.2: order marks a pricing request of a revised SKU through the snapshot it revises; design is not booted here.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.design.api.DesignRevisions designRevisionsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.CustomerInstallments customerInstallmentsMock;
     /** Order's progress by batch reads the installments before delivery (quote rework B4.2). */
