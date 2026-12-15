@@ -44,7 +44,8 @@ CREATE FUNCTION pg_temp.method_insert(code TEXT, name TEXT, ink_mode TEXT, max_c
     RETURNS TEXT LANGUAGE sql AS $$
 SELECT format('INSERT INTO product.print_methods (id, code, name, ink_mode, max_colours, white_ink, white_counts,
     white_underbase, tone_mode, min_line_mm, min_text_pt, min_reverse_line_mm, min_reverse_text_pt, over_limit_policy,
-    tapered_cup_artwork) VALUES (gen_random_uuid(), %L, %L, %L, %s, %L, %L, %L, %L, 0.2, 6, 0.3, 8, %L, %L)',
+    tapered_cup_artwork, plate_reuse) VALUES (gen_random_uuid(), %L, %L, %L, %s, %L, %L, %L, %L, 0.2, 6, 0.3, 8, %L, %L,
+    ''REUSABLE'')',
     code, name, ink_mode, max_colours, white_ink, white_counts, white_underbase, tone_mode, policy, tapered)
 $$;
 

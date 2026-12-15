@@ -18,13 +18,15 @@ import java.math.BigDecimal;
  *                          flagged on a line below it, never priced and never refused (owner rule: quotes do not price
  *                          by print method); not a print rule, so not in the fingerprint
  * @param leadTimeDays      working days printing by the method takes, 1-365; null = not declared. Shown only
+ * @param plateLife         how the method's plates live (kept or made per run, and the limits of a kept set); read by
+ *                          the plate sets, not a print rule, so not in the fingerprint
  */
 public record PrintMethodSpec(String name, PrintInkMode inkMode, int maxColours, boolean whiteInk,
                               boolean whiteCounts, boolean whiteUnderbase, PrintToneMode toneMode,
                               BigDecimal minLineMm, BigDecimal minTextPt, BigDecimal minReverseLineMm,
                               BigDecimal minReverseTextPt, boolean specialInks, OverLimitPolicy overLimitPolicy,
                               TaperedCupArtwork taperedCupArtwork, String customerNote, int sortOrder,
-                              Integer minOrderQuantity, Integer leadTimeDays) {
+                              Integer minOrderQuantity, Integer leadTimeDays, PlateLife plateLife) {
 
     /** {@code ck_print_methods_lead_time_days}: a working-day figure beyond a year is a typing mistake. */
     public static final int MAX_LEAD_TIME_DAYS = 365;
@@ -73,6 +75,21 @@ public record PrintMethodSpec(String name, PrintInkMode inkMode, int maxColours,
         if (leadTimeDays != null && (leadTimeDays < 1 || leadTimeDays > MAX_LEAD_TIME_DAYS)) {
             throw PrintRules.invalid("leadTimeDays", "Range", "The lead time is 1 to 365 working days");
         }
+        if (plateLife == null) {
+            throw PrintRules.invalid("plateReuse", "NotNull", "Choose whether the method's plates are kept");
+        }
+    }
+
+    /** A method whose plates are kept until marked worn. */
+    @SuppressWarnings("java:S107") // one argument per column of the method's specification
+    public PrintMethodSpec(String name, PrintInkMode inkMode, int maxColours, boolean whiteInk, boolean whiteCounts,
+                           boolean whiteUnderbase, PrintToneMode toneMode, BigDecimal minLineMm, BigDecimal minTextPt,
+                           BigDecimal minReverseLineMm, BigDecimal minReverseTextPt, boolean specialInks,
+                           OverLimitPolicy overLimitPolicy, TaperedCupArtwork taperedCupArtwork, String customerNote,
+                           int sortOrder, Integer minOrderQuantity, Integer leadTimeDays) {
+        this(name, inkMode, maxColours, whiteInk, whiteCounts, whiteUnderbase, toneMode, minLineMm, minTextPt,
+                minReverseLineMm, minReverseTextPt, specialInks, overLimitPolicy, taperedCupArtwork, customerNote,
+                sortOrder, minOrderQuantity, leadTimeDays, PlateLife.KEPT_UNTIL_WORN);
     }
 
     /** A method that declares neither a minimum order quantity nor a lead time. */
