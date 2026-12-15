@@ -456,6 +456,8 @@ public enum ErrorCode {
     PLATE_SET_STATE_INVALID("The plate set does not allow this in its current state", 409),
     /** ADR-0021 (3.11.3): a plate cost negative, not whole or 0 where it must be above 0, or a reason missing. */
     PLATE_SET_INVALID("The plate set details are not valid", 400),
+    /** ADR-0021 (3.11.8): no plate set with this id. */
+    PLATE_SET_NOT_FOUND("Plate set not found", 404),
     /**
      * ADR-0021 (BR-Q20): the pricing request is no longer open - priced or cancelled already. Sales see it, so the
      * message names no cost. {@code details.status}.

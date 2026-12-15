@@ -1,0 +1,167 @@
+package com.stockflow.order.internal.domain;
+
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The plate set's lifecycle (KE-HOACH 3.11.3; LUONG-NGHIEP-VU 4.2): born NOT_MADE (or IN_USE when made for every run),
+ * made at a producer, moved, extended, its cost corrected only before it is made, retired for good; EXPIRED worked out
+ * from the day, the pieces printed and the method's limits.
+ */
+class PlateSetTest {
+
+    private static final UUID BY = UUID.randomUUID();
+    private static final UUID PRODUCER_A = UUID.randomUUID();
+    private static final UUID PRODUCER_B = UUID.randomUUID();
+    private static final Instant NOW = Instant.parse("2026-12-15T03:00:00Z");
+    private static final LocalDate TODAY = LocalDate.of(2026, 12, 15);
+    private static final PlateLimits FLEXO = new PlateLimits(false, 18, 500_000L);
+    private static final PlateLimits SCREEN = new PlateLimits(true, null, null);
+
+    private static PlateSet kept() {
+        return PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("1500000"), PlateSetCause.NEW_DESIGN,
+                false, UUID.randomUUID(), null, BY, NOW);
+    }
+
+    private static PlateSet perRun() {
+        return PlateSet.born(UUID.randomUUID(), "SCREEN", true, 2, new BigDecimal("400000"), PlateSetCause.PER_RUN,
+                false, UUID.randomUUID(), null, BY, NOW);
+    }
+
+    private static ErrorCode refusal(Runnable move) {
+        try {
+            move.run();
+        } catch (BusinessException ex) {
+            return ex.errorCode();
+        }
+        throw new AssertionError("accepted");
+    }
+
+    @Test
+    @DisplayName("a kept set is born NOT_MADE, kept by nobody; a set made for every run IN_USE")
+    void birth() {
+        assertThat(kept().status()).isEqualTo(PlateSetStatus.NOT_MADE);
+        assertThat(kept().holderProducerId()).isNull();
+        assertThat(perRun().status()).isEqualTo(PlateSetStatus.IN_USE);
+        assertThat(perRun().holderProducerId()).isNull();
+    }
+
+    @Test
+    @DisplayName("a remake at another producer or after the workshop's damage is always borne by the company")
+    void companyBorneRemakes() {
+        PlateSet base = kept();
+        PlateSet remake = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"),
+                PlateSetCause.REMAKE_PRODUCER, false, null, base.id(), BY, NOW);
+        assertThat(remake.companyBorne()).isTrue();
+        PlateSet expiredRemake = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"),
+                PlateSetCause.REMAKE_EXPIRED, false, null, base.id(), BY, NOW);
+        assertThat(expiredRemake.companyBorne()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a cost not whole or not above 0 is refused")
+    void cost() {
+        assertThat(refusal(() -> PlateSet.requireCost(BigDecimal.ZERO))).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+        assertThat(refusal(() -> PlateSet.requireCost(new BigDecimal("10.5")))).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+        assertThat(refusal(() -> PlateSet.requireCost(null))).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+        assertThat(PlateSet.requireCost(new BigDecimal("10.00"))).isEqualByComparingTo("10");
+    }
+
+    @Test
+    @DisplayName("made once, at a producer that keeps it; moved only to another producer")
+    void madeAndMoved() {
+        PlateSet made = kept().made(PRODUCER_A, TODAY);
+        assertThat(made.status()).isEqualTo(PlateSetStatus.IN_USE);
+        assertThat(made.holderProducerId()).isEqualTo(PRODUCER_A);
+        assertThat(refusal(() -> made.made(PRODUCER_B, TODAY))).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
+        assertThat(refusal(() -> made.transferredTo(PRODUCER_A))).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
+        assertThat(made.transferredTo(PRODUCER_B).holderProducerId()).isEqualTo(PRODUCER_B);
+        assertThat(refusal(() -> kept().transferredTo(PRODUCER_B))).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
+        assertThat(refusal(() -> perRun().transferredTo(PRODUCER_B))).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
+    }
+
+    @Test
+    @DisplayName("the cost is corrected only before the plates are made, or for a set made for every run")
+    void costCorrected() {
+        assertThat(kept().costCorrected(new BigDecimal("1600000")).cost()).isEqualByComparingTo("1600000");
+        assertThat(perRun().costCorrected(new BigDecimal("450000")).cost()).isEqualByComparingTo("450000");
+        PlateSet made = kept().made(PRODUCER_A, TODAY);
+        assertThat(refusal(() -> made.costCorrected(new BigDecimal("1600000"))))
+                .isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
+        assertThat(refusal(() -> kept().costCorrected(new BigDecimal("1500000")))).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+    }
+
+    @Test
+    @DisplayName("a kept set expires 18 months after its last production, or past its life in pieces")
+    void expiry() {
+        PlateSet made = kept().made(PRODUCER_A, LocalDate.of(2025, 1, 10));
+        PlateUsage lastUsed = new PlateUsage(LocalDate.of(2025, 6, 1), 100_000);
+        assertThat(made.keepUntil(FLEXO, lastUsed)).isEqualTo(LocalDate.of(2026, 12, 1));
+        assertThat(made.expired(FLEXO, lastUsed, TODAY)).isTrue();
+        assertThat(made.expired(FLEXO, new PlateUsage(LocalDate.of(2025, 7, 1), 100_000), TODAY)).isFalse();
+        assertThat(made.expired(FLEXO, new PlateUsage(LocalDate.of(2026, 11, 1), 500_000), TODAY)).isTrue();
+        // Not made yet, or made for every run: never expired.
+        assertThat(kept().expired(FLEXO, PlateUsage.NONE, TODAY)).isFalse();
+        assertThat(perRun().expired(SCREEN, PlateUsage.NONE, TODAY)).isFalse();
+        assertThat(made.usable(FLEXO, lastUsed, TODAY)).isFalse();
+    }
+
+    @Test
+    @DisplayName("an extension keeps an expired set usable: by a later day, or by more pieces")
+    void extension() {
+        PlateSet made = kept().made(PRODUCER_A, LocalDate.of(2025, 1, 10));
+        PlateUsage worn = new PlateUsage(LocalDate.of(2026, 11, 1), 500_000);
+        PlateSet more = made.extended(null, 50_000L, TODAY);
+        assertThat(more.expired(FLEXO, worn, TODAY)).isFalse();
+        assertThat(more.extended(null, 10_000L, TODAY).extendedUnits()).isEqualTo(60_000L);
+
+        PlateUsage idle = new PlateUsage(LocalDate.of(2025, 6, 1), 0);
+        PlateSet later = made.extended(TODAY.plusMonths(3), null, TODAY);
+        assertThat(later.keepUntil(FLEXO, idle)).isEqualTo(TODAY.plusMonths(3));
+        assertThat(later.expired(FLEXO, idle, TODAY)).isFalse();
+
+        assertThat(refusal(() -> made.extended(null, null, TODAY))).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+        assertThat(refusal(() -> made.extended(TODAY, null, TODAY))).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+        assertThat(refusal(() -> made.extended(null, 0L, TODAY))).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+        assertThat(refusal(() -> kept().extended(null, 10L, TODAY))).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
+        assertThat(refusal(() -> perRun().extended(null, 10L, TODAY))).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
+    }
+
+    @Test
+    @DisplayName("retired for good; the coordinator's own reasons need the reason")
+    void retirement() {
+        PlateSet made = kept().made(PRODUCER_A, TODAY);
+        assertThat(refusal(() -> made.retired(PlateRetiredKind.WORN, " ", BY, NOW)))
+                .isEqualTo(ErrorCode.PLATE_SET_INVALID);
+        PlateSet retired = made.retired(PlateRetiredKind.WORN, "mòn", BY, NOW);
+        assertThat(retired.status()).isEqualTo(PlateSetStatus.RETIRED);
+        assertThat(retired.live()).isFalse();
+        assertThat(refusal(() -> retired.retired(PlateRetiredKind.OTHER, "x", BY, NOW)))
+                .isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
+        assertThat(kept().retired(PlateRetiredKind.SKU_RETIRED, null, null, NOW).retiredKind())
+                .isEqualTo(PlateRetiredKind.SKU_RETIRED);
+        assertThat(refusal(() -> made.retired(PlateRetiredKind.OTHER, "x".repeat(501), BY, NOW)))
+                .isEqualTo(ErrorCode.PLATE_SET_INVALID);
+    }
+
+    @Test
+    @DisplayName("a row that breaks a CHECK fails on load")
+    void invariants() {
+        assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "SCREEN", true, 2, BigDecimal.ONE,
+                PlateSetCause.PER_RUN, false, null, null, null, PlateSetStatus.IN_USE, PRODUCER_A, TODAY, null, null,
+                null, null, null, null, null, BY, NOW, 0)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "FLEXO", false, 2, BigDecimal.ONE,
+                PlateSetCause.PARTIAL, false, null, null, null, PlateSetStatus.NOT_MADE, null, null, null, null,
+                null, null, null, null, null, BY, NOW, 0)).isInstanceOf(IllegalStateException.class);
+    }
+}

@@ -1,0 +1,292 @@
+package com.stockflow.order.internal.domain;
+
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.api.FieldError;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * A set of printing plates of one or more customer SKUs (KE-HOACH 3.11.3; LUONG-NGHIEP-VU 4.2; THIET-KE c.12), kept by
+ * the Production Coordinator: what making it cost (for a PER_RUN method, what every run's plates cost), why it was
+ * made and, once the first production order printing with it went into production, the producer keeping it.
+ *
+ * <pre>
+ *   NOT_MADE ──made──▶ IN_USE ──retired──▶ RETIRED
+ *      └─────────────retired────────────────▲
+ * </pre>
+ *
+ * <p>EXPIRED is not a state: {@link #expired} works it out from the day, the pieces printed ({@link PlateUsage}) and
+ * the method's limits as they are now ({@link PlateLimits}), plus what the coordinator extended. A stored state would
+ * lag behind the clock until a job ran; nothing in the database depends on the clock.</p>
+ *
+ * <p>Immutable: every move returns the set as it is afterwards, and the service writes it with its history row.
+ * Stated again in the database ({@code V20270420000800}): the CHECKs of {@code ordering.plate_set},
+ * {@code tg_plate_set_insert}, {@code tg_plate_set_transition}, {@code tg_plate_set_change_recorded}.</p>
+ *
+ * @param perRun        plates made for every run: IN_USE from birth, kept by nobody, never expiring
+ * @param cost          whole dong; above 0, except a backfilled kept set with no fee on record
+ * @param companyBorne  never charged to a customer (a workshop's or a change of producer's remake)
+ * @param feeOrderId    the order carrying this making's plate fee (B2.5); null while none does
+ * @param basedOnSetId  the parent's set a PARTIAL set completes, or the set a remake replaces
+ * @param extendedUnits pieces added to the method's life by "Vẫn dùng được"
+ * @param enteredBy     who drew it up; null only for a backfilled set
+ */
+@SuppressWarnings("java:S107") // one component per column of ordering.plate_set
+public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCount, BigDecimal cost,
+                       PlateSetCause cause, boolean companyBorne, UUID feeOrderId, UUID originSnapshotId,
+                       UUID basedOnSetId, PlateSetStatus status, UUID holderProducerId, LocalDate madeOn,
+                       LocalDate extendedUntil, Long extendedUnits, PlateRetiredKind retiredKind,
+                       String retiredReason, UUID retiredBy, Instant retiredAt, String note, UUID enteredBy,
+                       Instant enteredAt, long version) {
+
+    /** {@code ck_plate_set_plate_count}. */
+    public static final int MAX_PLATES = 99;
+
+    /** The longest reason or note ({@code varchar(500)}). */
+    public static final int MAX_TEXT = 500;
+
+    /** {@code numeric(19,0)}: the largest cost the column holds. */
+    private static final BigDecimal MAX_COST = new BigDecimal("9999999999999999999");
+
+    public PlateSet {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(methodCode, "methodCode");
+        Objects.requireNonNull(cause, "cause");
+        Objects.requireNonNull(status, "status");
+        Objects.requireNonNull(cost, "cost");
+        // The CHECKs of ordering.plate_set, so a row that breaks one fails on load rather than in a decision.
+        if (perRun && (holderProducerId != null || madeOn != null || status == PlateSetStatus.NOT_MADE
+                || extendedUntil != null || extendedUnits != null || cause.remake())) {
+            throw new IllegalStateException("Plate set " + id + ": a set made for every run is in use, kept by nobody");
+        }
+        if (!perRun && (holderProducerId == null) != (madeOn == null)) {
+            throw new IllegalStateException("Plate set " + id + ": a kept set has a keeper exactly once it is made");
+        }
+        if ((status == PlateSetStatus.RETIRED) != (retiredKind != null)) {
+            throw new IllegalStateException("Plate set " + id + ": a retired set says why, and only a retired set");
+        }
+        if ((basedOnSetId != null) != (cause == PlateSetCause.PARTIAL || cause.remake())) {
+            throw new IllegalStateException("Plate set " + id + ": a part made again or a remake names its set");
+        }
+    }
+
+    /**
+     * A new set, born of a design's approval or of a remake: NOT_MADE, or IN_USE when made for every run.
+     *
+     * @throws BusinessException {@code PLATE_SET_INVALID} (field {@code cost}) for a cost not whole or not above 0, or
+     *         {@code plateCount} outside 0-99
+     */
+    @SuppressWarnings("java:S107") // one argument per fact of a new set
+    public static PlateSet born(UUID id, String methodCode, boolean perRun, int plateCount, BigDecimal cost,
+                                PlateSetCause cause, boolean companyBorne, UUID originSnapshotId, UUID basedOnSetId,
+                                UUID by, Instant at) {
+        if (cause == PlateSetCause.BACKFILL) {
+            throw new IllegalArgumentException("Only V20270420000800 backfills a set");
+        }
+        if (perRun != (cause == PlateSetCause.PER_RUN)) {
+            throw new IllegalArgumentException("A set made for every run is born of a PER_RUN method, and only it");
+        }
+        if (plateCount < 0 || plateCount > MAX_PLATES) {
+            throw invalid("plateCount", "Range", "A plate set has 0 to 99 plates");
+        }
+        return new PlateSet(id, methodCode, perRun, plateCount, requireCost(cost), cause,
+                companyBorne || cause.alwaysCompanyBorne(), null, originSnapshotId, basedOnSetId,
+                perRun ? PlateSetStatus.IN_USE : PlateSetStatus.NOT_MADE, null, null, null, null, null, null, null,
+                null, null, Objects.requireNonNull(by, "by"), at, 0);
+    }
+
+    /**
+     * Made: the first production order printing with it went into production at {@code producerId} on {@code day}
+     * (a Vietnam day). That producer keeps it.
+     *
+     * @throws BusinessException {@code PLATE_SET_STATE_INVALID} unless NOT_MADE
+     */
+    public PlateSet made(UUID producerId, LocalDate day) {
+        requireStatus(PlateSetStatus.NOT_MADE, "made");
+        return with(PlateSetStatus.IN_USE, Objects.requireNonNull(producerId, "producerId"),
+                Objects.requireNonNull(day, "day"), cost, extendedUntil, extendedUnits, null, null, null, null);
+    }
+
+    /**
+     * "Chuyển khuôn sang": another producer keeps the set from now on (free).
+     *
+     * @throws BusinessException {@code PLATE_SET_STATE_INVALID} unless a kept set IN_USE kept by another producer
+     */
+    public PlateSet transferredTo(UUID producerId) {
+        requireKeptInUse("transferred");
+        if (Objects.equals(producerId, holderProducerId)) {
+            throw state("transferred to the producer keeping it already");
+        }
+        return with(status, Objects.requireNonNull(producerId, "producerId"), madeOn, cost, extendedUntil,
+                extendedUnits, null, null, null, null);
+    }
+
+    /**
+     * Retired, for good. A reason the coordinator chooses needs the reason and who.
+     *
+     * @throws BusinessException {@code PLATE_SET_STATE_INVALID} when retired already; {@code PLATE_SET_INVALID}
+     *         (field {@code reason}) for a coordinator's kind with no reason
+     */
+    public PlateSet retired(PlateRetiredKind kind, String reason, UUID by, Instant at) {
+        if (status == PlateSetStatus.RETIRED) {
+            throw state("retired again");
+        }
+        Objects.requireNonNull(kind, "kind");
+        String why = reason == null || reason.isBlank() ? null : reason.strip();
+        if (kind.byPerson() && (why == null || by == null)) {
+            throw invalid("reason", "NotBlank", "Say why the plate set is retired");
+        }
+        if (why != null && why.length() > MAX_TEXT) {
+            throw invalid("reason", "Size", "The reason is at most 500 characters");
+        }
+        return with(PlateSetStatus.RETIRED, holderProducerId, madeOn, cost, extendedUntil, extendedUnits, kind,
+                why, by, Objects.requireNonNull(at, "at"));
+    }
+
+    /**
+     * "Vẫn dùng được": the coordinator says the set is still good - kept at least until {@code until}, and/or good for
+     * {@code units} more pieces than the method's life. Allowed on any kept set in use, expired or not, so a reminder
+     * of an approaching keep-until day can be answered before it passes.
+     *
+     * @throws BusinessException {@code PLATE_SET_STATE_INVALID} unless a kept set IN_USE; {@code PLATE_SET_INVALID}
+     *         when neither is given, {@code until} is not after {@code today}, or {@code units} is below 1
+     */
+    public PlateSet extended(LocalDate until, Long units, LocalDate today) {
+        requireKeptInUse("extended");
+        if (until == null && units == null) {
+            throw invalid("until", "NotNull", "Give the day the plates are kept until, or the pieces they still print");
+        }
+        if (until != null && !until.isAfter(today)) {
+            throw invalid("until", "Future", "The plates are kept until a day after today");
+        }
+        if (units != null && units < 1) {
+            throw invalid("units", "Min", "The plates print at least 1 more piece");
+        }
+        LocalDate keptUntil = until == null ? extendedUntil : until;
+        Long moreUnits = extendedUnits;
+        if (units != null) {
+            moreUnits = Math.addExact(extendedUnits == null ? 0L : extendedUnits.longValue(), units.longValue());
+        }
+        return with(status, holderProducerId, madeOn, cost, keptUntil, moreUnits, null, null, null, null);
+    }
+
+    /**
+     * The cost corrected: only before the plates are made, or for a set made for every run (the next runs' cost).
+     *
+     * @throws BusinessException {@code PLATE_SET_STATE_INVALID} otherwise; {@code PLATE_SET_INVALID} (field
+     *         {@code cost}) for a cost not whole, not above 0, or unchanged
+     */
+    public PlateSet costCorrected(BigDecimal newCost) {
+        if (!(status == PlateSetStatus.NOT_MADE || (perRun && status == PlateSetStatus.IN_USE))) {
+            throw state("given another cost once made");
+        }
+        BigDecimal checked = requireCost(newCost);
+        if (checked.compareTo(cost) == 0) {
+            throw invalid("cost", "Changed", "The cost is already " + cost.toPlainString());
+        }
+        return with(status, holderProducerId, madeOn, checked, extendedUntil, extendedUnits, null, null, null, null);
+    }
+
+    /**
+     * The last day the set is kept, from the later of its last production (or the day it was made) plus the method's
+     * idle months, and the day the coordinator extended it to. Null when nothing limits it by days: a set made for
+     * every run, one not made yet, or a method without an idle limit.
+     */
+    public LocalDate keepUntil(PlateLimits limits, PlateUsage usage) {
+        if (perRun || limits.idleMonths() == null || status == PlateSetStatus.NOT_MADE) {
+            return null;
+        }
+        LocalDate from = usage.lastUsedOn() != null ? usage.lastUsedOn() : madeOn;
+        if (from == null) {
+            return extendedUntil;
+        }
+        LocalDate byIdle = from.plusMonths(limits.idleMonths());
+        return extendedUntil != null && extendedUntil.isAfter(byIdle) ? extendedUntil : byIdle;
+    }
+
+    /** Whether the set printed as many pieces as its method's life plus what was extended. */
+    public boolean wornByUse(PlateLimits limits, PlateUsage usage) {
+        if (perRun || limits.lifeUnits() == null) {
+            return false;
+        }
+        long life = limits.lifeUnits() + (extendedUnits == null ? 0 : extendedUnits);
+        return usage.unitsPrinted() >= life;
+    }
+
+    /** EXPIRED, worked out now: a kept set in use past its keep-until day, or printed past its life. */
+    public boolean expired(PlateLimits limits, PlateUsage usage, LocalDate today) {
+        if (perRun || status != PlateSetStatus.IN_USE) {
+            return false;
+        }
+        LocalDate keep = keepUntil(limits, usage);
+        return (keep != null && keep.isBefore(today)) || wornByUse(limits, usage);
+    }
+
+    /** Whether a production order may print with it as it is: not retired, not expired. */
+    public boolean usable(PlateLimits limits, PlateUsage usage, LocalDate today) {
+        return status != PlateSetStatus.RETIRED && !expired(limits, usage, today);
+    }
+
+    public boolean live() {
+        return status != PlateSetStatus.RETIRED;
+    }
+
+    private void requireStatus(PlateSetStatus wanted, String move) {
+        if (status != wanted) {
+            throw state(move + " while " + status);
+        }
+    }
+
+    private void requireKeptInUse(String move) {
+        if (perRun || status != PlateSetStatus.IN_USE) {
+            throw state(move + " unless it is a kept set in use");
+        }
+    }
+
+    private BusinessException state(String what) {
+        return new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID,
+                "Plate set " + id + " (" + status + (perRun ? ", made for every run" : "") + ") cannot be " + what,
+                List.of(), Map.of("status", status.name(), "plateSetId", id));
+    }
+
+    private static BusinessException invalid(String field, String code, String reason) {
+        return new BusinessException(ErrorCode.PLATE_SET_INVALID, reason, List.of(new FieldError(field, reason, code)));
+    }
+
+    /** A cost whole and above 0, as a plate set someone made states ({@code ck_plate_set_cost}). */
+    public static BigDecimal requireCost(BigDecimal cost) {
+        if (cost == null) {
+            throw invalid("cost", "NotNull", "The plate cost is required");
+        }
+        if (cost.signum() <= 0) {
+            throw invalid("cost", "Positive", "The plate cost is above 0");
+        }
+        BigDecimal whole;
+        try {
+            whole = cost.setScale(0, java.math.RoundingMode.UNNECESSARY);
+        } catch (ArithmeticException notWhole) {
+            throw invalid("cost", "Whole", "The plate cost is whole dong");
+        }
+        if (whole.compareTo(MAX_COST) > 0) {
+            throw invalid("cost", "Max", "The plate cost is too large");
+        }
+        return whole;
+    }
+
+    @SuppressWarnings("java:S107")
+    private PlateSet with(PlateSetStatus newStatus, UUID holder, LocalDate made, BigDecimal newCost,
+                          LocalDate keptUntil, Long moreUnits, PlateRetiredKind kind, String reason, UUID by,
+                          Instant at) {
+        return new PlateSet(id, methodCode, perRun, plateCount, newCost, cause, companyBorne, feeOrderId,
+                originSnapshotId, basedOnSetId, newStatus, holder, made, keptUntil, moreUnits,
+                kind == null ? retiredKind : kind, kind == null ? retiredReason : reason,
+                kind == null ? retiredBy : by, kind == null ? retiredAt : at, note, enteredBy, enteredAt, version);
+    }
+}
