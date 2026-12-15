@@ -21,6 +21,7 @@ import com.stockflow.order.internal.domain.SkuMarginBand;
 import com.stockflow.order.internal.entity.MarginPolicyChangeJpaEntity;
 import com.stockflow.order.internal.entity.SkuCostSheetChangeJpaEntity;
 import com.stockflow.order.internal.entity.SkuCostSheetJpaEntity;
+import com.stockflow.order.internal.entity.SkuMarginOverrideJpaEntity;
 import com.stockflow.order.internal.repository.CostSheetPersistenceMapper;
 import com.stockflow.order.internal.repository.CostSheetSpecs;
 import com.stockflow.order.internal.repository.MarginPolicyChangeJpaRepository;
@@ -36,6 +37,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -126,6 +128,9 @@ public class CostSheetService {
                             List<HistoryEntry> history) {
     }
 
+    /** The advisory lock every write of a SKU's sheets is made under (KE-HOACH 5.2); CostRequestService's too. */
+    static final String LOCK = CostRequestService.LOCK;
+
     private final SkuCostSheetJpaRepository sheets;
     private final SkuCostSheetChangeJpaRepository sheetChanges;
     private final SkuMarginOverrideJpaRepository bands;
@@ -189,24 +194,119 @@ public class CostSheetService {
                 sku.ownerCustomerId(), validFrom, validUntil, command.breaks(), command.sourceSheetId(),
                 command.note(), actor, now));
 
-        sheets.lockKey("cost-sheet:" + sku.sku());
-        SkuCostSheetJpaEntity previous = sheets.findActiveForUpdate(sku.sku()).orElse(null);
+        sheets.lockKey(LOCK + sku.sku());
+        return views(List.of(save(sheet, actor, null, now)), false).get(0);
+    }
+
+    /**
+     * "Gia hạn giá vốn" (KE-HOACH 3.2c T1b; BR-Q36): a new sheet of the same SKU with exactly the breaks and costs of
+     * sheet {@code id}, in force from today to today plus {@code cost_validity_days}, origin EXTENDED, its source the
+     * old sheet, entered by whoever clicked; the old sheet is superseded. A sheet already expired may be extended. The
+     * SKU band of the old sheet goes with it - the same figures, so the band set on them still holds - as a band that
+     * keeps the old one ({@code kept_from_override_id}), logged in the band history as moved by whoever clicked. The
+     * SKU's open pricing request is fulfilled by it as by any save.
+     *
+     * <p>Locks: {@code cost-sheet:<sku>}, then the old sheet {@code FOR UPDATE} - the order of {@link #enter}, so an
+     * extension and an entry of the same SKU queue and the later one supersedes the earlier one's sheet, or finds the
+     * sheet it extends replaced.</p>
+     *
+     * @throws BusinessException {@code COST_SHEET_NOT_FOUND}; {@code COST_SHEET_SUPERSEDED} when a newer sheet
+     *         replaced it (its id in {@code details.activeSheetId}); {@code OPTIMISTIC_LOCK} for a version that is not
+     *         the sheet's; {@code COST_SHEET_SKU_INACTIVE} for a SKU no longer ACTIVE
+     */
+    @Transactional
+    @Auditable(action = AuditAction.CREATE, resourceType = "cost-sheet", resourceId = "#result?.id()")
+    public SheetView extend(UUID id, long version, UUID actor) {
+        Objects.requireNonNull(actor, "actor");
+        String code = sheets.findSkuOf(id).orElseThrow(() -> new BusinessException(ErrorCode.COST_SHEET_NOT_FOUND,
+                "Cost sheet " + id + " not found"));
+        // The lock before the first read of the row: a row read earlier would stay in the persistence context, and a
+        // FOR UPDATE that returns a managed instance does not refresh it.
+        sheets.lockKey(LOCK + code);
+        SkuCostSheetJpaEntity row = sheets.findByIdForUpdate(id).orElseThrow(() -> new BusinessException(
+                ErrorCode.COST_SHEET_NOT_FOUND, "Cost sheet " + id + " not found"));
+        CostSheet old = sheets.findWithBreaks(List.of(id)).stream().findFirst()
+                .map(CostSheetPersistenceMapper::toDomain).orElseThrow();
+        if (old.status() == CostSheet.Status.ACTIVE && row.getVersion() != version) {
+            throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "Cost sheet " + id + " changed since it was read");
+        }
+        CustomerSku sku = customerSkus.find(code).orElseThrow(() -> new BusinessException(
+                ErrorCode.CUSTOMER_SKU_NOT_FOUND, "Customer SKU " + code + " not found"));
+        if (!"ACTIVE".equals(sku.status())) {
+            throw new BusinessException(ErrorCode.COST_SHEET_SKU_INACTIVE,
+                    "Customer SKU " + sku.sku() + " is " + sku.status());
+        }
+        Instant now = clock.instant();
+        LocalDate today = BusinessCalendar.date(now);
+        CostSheet extended = old.extend(Identifiers.newId(), today,
+                CostSheet.defaultValidUntil(today, reader.company().costValidityDays()), actor, now);
+        return views(List.of(save(extended, actor, null, now)), false).get(0);
+    }
+
+    /**
+     * Saves a sheet a revision's approval copied from its parent SKU's (KE-HOACH 3.2c T2; {@link ParentCostSheetCopier}),
+     * in the approval's transaction, which already holds {@code cost-sheet:<sku>} of both SKUs. Nobody typed it: its
+     * history row names nobody and {@code CostSheetPublished} names the parent SKU, so the Accountant is told.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public CostSheet saveCopy(CostSheet copy, String parentSku) {
+        if (copy.origin() != CostSheet.Origin.COPIED_FROM_PARENT) {
+            throw new IllegalArgumentException("only a copy from the parent SKU is saved here");
+        }
+        return save(copy, null, Objects.requireNonNull(parentSku, "parentSku"), clock.instant());
+    }
+
+    /**
+     * {@code sheet} saved as the SKU's sheet in force, under {@code cost-sheet:<sku>} its caller holds: the sheet in
+     * force before it superseded, the history written (by {@code actor}, null for a copy), an extension's band carried,
+     * the open pricing request fulfilled, {@code CostSheetPublished} published.
+     */
+    private CostSheet save(CostSheet sheet, UUID actor, String sourceSku, Instant now) {
+        SkuCostSheetJpaEntity previous = sheets.findActiveForUpdate(sheet.sku()).orElse(null);
         sheets.saveAndFlush(CostSheetPersistenceMapper.toNewRow(sheet));
         sheetChanges.save(new SkuCostSheetChangeJpaEntity(Identifiers.newId(), sheet.id(), sheet.sku(),
-                CostSheet.Origin.ENTERED.name(), actor, now, sheet.note()));
+                sheet.origin().name(), actor, now, sheet.note()));
         boolean previousOverride = false;
         if (previous != null) {
             CostSheet replaced = CostSheetPersistenceMapper.toDomain(previous);
             replaced.supersede(sheet, now);
             previous.supersede(sheet.id(), now);
+            sheets.saveAndFlush(previous);
             sheetChanges.save(new SkuCostSheetChangeJpaEntity(Identifiers.newId(), previous.getId(),
                     previous.getSku(), "SUPERSEDED", actor, now, null));
-            previousOverride = !bands.findBySheetsWithBreaks(List.of(previous.getId())).isEmpty();
+            List<SkuMarginOverrideJpaEntity> band = bands.findBySheetsWithBreaks(List.of(previous.getId()));
+            if (!band.isEmpty() && sheet.origin() == CostSheet.Origin.EXTENDED
+                    && previous.getId().equals(sheet.sourceSheetId())) {
+                carryBand(CostSheetPersistenceMapper.toDomain(band.get(0)), replaced, sheet, actor, now);
+            } else {
+                previousOverride = !band.isEmpty();
+            }
         }
         List<UUID> fulfilled = costRequests.fulfilWith(sheet, now);
         events.publishEvent(new CostSheetPublished(sheet.id(), sheet.sku(), sheet.customerId(), sheet.validUntil(),
-                sheet.origin().name(), null, fulfilled, previousOverride, actor, now));
-        return views(List.of(sheet), false).get(0);
+                sheet.origin().name(), sourceSku, fulfilled, previousOverride, actor, now));
+        return sheet;
+    }
+
+    /**
+     * The old sheet's SKU band onto its extension (KE-HOACH 3.2c T1b): the same pair, pairs per break and reason, set
+     * by whoever set it, as a band keeping the old one; one band history row per pair, by whoever extended.
+     */
+    private void carryBand(SkuMarginBand old, CostSheet oldSheet, CostSheet extension, UUID actor, Instant now) {
+        SkuMarginBand carried = old.keptOn(Identifiers.newId(), extension, oldSheet, old.reason(), old.setBy(), now);
+        SkuMarginOverrideJpaEntity row = new SkuMarginOverrideJpaEntity(carried.id(), extension.id());
+        CostSheetPersistenceMapper.apply(carried, row);
+        bands.saveAndFlush(row);
+        policyChanges.save(new MarginPolicyChangeJpaEntity(Identifiers.newId(),
+                bandLog(extension.id(), null, carried.pair(), carried.reason()), actor, now));
+        carried.breakPairs().forEach((minCartons, pair) -> policyChanges.save(new MarginPolicyChangeJpaEntity(
+                Identifiers.newId(), bandLog(extension.id(), minCartons, pair, carried.reason()), actor, now)));
+    }
+
+    private static MarginPolicyChangeJpaEntity.Values bandLog(UUID sheetId, Integer minCartons, MarginPair pair,
+                                                              String note) {
+        return new MarginPolicyChangeJpaEntity.Values(MarginLayer.SKU.name(), null, sheetId, minCartons, "MARKUP",
+                null, null, pair.minPercent(), pair.targetPercent(), null, null, note, null);
     }
 
     /**
