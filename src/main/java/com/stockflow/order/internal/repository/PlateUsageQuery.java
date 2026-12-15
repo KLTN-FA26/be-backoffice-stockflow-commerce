@@ -60,7 +60,11 @@ public class PlateUsageQuery {
     public record Page(List<UUID> ids, long total) {
     }
 
-    /** The usage of every set: a set nothing printed with reads {@link PlateUsage#NONE}. */
+    /**
+     * The usage of every set: a set nothing printed with reads {@link PlateUsage#NONE}. A PARTIAL set's run counts for
+     * its base only from the day the base was made: a PARTIAL set that adopted a remade base (owner decision D3) printed
+     * its earlier runs with the plates retired, not with the remake.
+     */
     private static final String USAGE = """
             SELECT s.id,
                    max((o.production_started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS last_used,
@@ -70,6 +74,7 @@ public class PlateUsageQuery {
               JOIN ordering.production_order_line l ON l.plate_set_id = t.id
               JOIN ordering.production_order o ON o.id = l.production_order_id
              WHERE o.production_started_at IS NOT NULL AND o.status <> 'CANCELLED'
+               AND (t.id = s.id OR (o.production_started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= s.made_on)
             """;
 
     private final JdbcTemplate jdbc;
@@ -82,11 +87,6 @@ public class PlateUsageQuery {
     public void addSku(UUID setId, UUID customerSkuId, String sku) {
         jdbc.update("INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku) VALUES (?, ?, ?)",
                 setId, customerSkuId, sku);
-    }
-
-    /** Every SKU some set prints. */
-    public List<String> allSkus() {
-        return jdbc.queryForList("SELECT DISTINCT sku FROM ordering.plate_set_sku ORDER BY sku", String.class);
     }
 
     /**
@@ -134,6 +134,40 @@ public class PlateUsageQuery {
             return found;
         }
         jdbc.query("SELECT id, based_on_set_id FROM ordering.plate_set WHERE id = ANY (?) AND cause = 'PARTIAL'",
+                rs -> {
+                    found.put(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class));
+                }, (Object) setIds.toArray(UUID[]::new));
+        return found;
+    }
+
+    /**
+     * The live (not RETIRED) PARTIAL sets built on each of {@code baseIds}, by base, in id order: what adopts a base
+     * made again, or a full set (owner decision D3), and what the screen shows waiting on a retired set.
+     */
+    public Map<UUID, List<UUID>> livePartialsOn(Collection<UUID> baseIds) {
+        Map<UUID, List<UUID>> found = new HashMap<>();
+        if (baseIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query("""
+                SELECT based_on_set_id, id FROM ordering.plate_set
+                 WHERE based_on_set_id = ANY (?) AND cause = 'PARTIAL' AND status <> 'RETIRED' ORDER BY id""",
+                rs -> {
+                    found.computeIfAbsent(rs.getObject(1, UUID.class), k -> new ArrayList<>())
+                            .add(rs.getObject(2, UUID.class));
+                }, (Object) baseIds.toArray(UUID[]::new));
+        return found;
+    }
+
+    /** The remake of each of {@code setIds} that was made again ({@link #remade}), by the set it makes again. */
+    public Map<UUID, UUID> remakesOf(Collection<UUID> setIds) {
+        Map<UUID, UUID> found = new HashMap<>();
+        if (setIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query("""
+                SELECT based_on_set_id, id FROM ordering.plate_set
+                 WHERE based_on_set_id = ANY (?) AND cause IN ('REMAKE_EXPIRED', 'REMAKE_WORN', 'REMAKE_WORKSHOP')""",
                 rs -> {
                     found.put(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class));
                 }, (Object) setIds.toArray(UUID[]::new));
@@ -207,7 +241,10 @@ public class PlateUsageQuery {
         return found;
     }
 
-    /** The production orders with a line of the set or of a PARTIAL set built on it, newest first. */
+    /**
+     * The production orders with a line of the set or of a PARTIAL set built on it, newest first - for a PARTIAL set's
+     * line, one not yet in production or started from the day the set was made ({@link #USAGE}).
+     */
     public List<UseRow> usesOf(UUID setId) {
         return jdbc.query("""
                 SELECT o.id, o.code, o.status, o.production_started_at, l.sku, l.plate_set_id,
@@ -215,14 +252,17 @@ public class PlateUsageQuery {
                   FROM ordering.production_order_line l
                   JOIN ordering.production_order o ON o.id = l.production_order_id
                   JOIN ordering.plate_set t ON t.id = l.plate_set_id
-                 WHERE t.id = ? OR (t.based_on_set_id = ? AND t.cause = 'PARTIAL')
+                  JOIN ordering.plate_set s ON s.id = ?
+                 WHERE t.id = s.id OR (t.based_on_set_id = s.id AND t.cause = 'PARTIAL'
+                       AND (o.production_started_at IS NULL
+                            OR (o.production_started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= s.made_on))
                  ORDER BY coalesce(o.production_started_at, o.created_at) DESC, o.id DESC
                 """, (rs, i) -> {
             Timestamp started = rs.getTimestamp(4);
             return new UseRow(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
                     started == null ? null : started.toInstant(), rs.getString(5), rs.getObject(6, UUID.class),
                     rs.getLong(7));
-        }, setId, setId);
+        }, setId);
     }
 
     /**

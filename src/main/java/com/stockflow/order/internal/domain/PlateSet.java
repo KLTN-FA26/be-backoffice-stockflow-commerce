@@ -178,6 +178,28 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
     }
 
     /**
+     * Prints with {@code remade} from now on: the base this PARTIAL set completes was retired and {@code remade} makes
+     * it again (owner decision D3). Its own plates, status and keeper do not change. Stated again by
+     * {@code tg_plate_set_base_adopted}.
+     *
+     * @throws IllegalStateException unless this is a live PARTIAL set and {@code remade} is a remake (not new plates at
+     *         another producer, which leave the base live) of this set's base
+     */
+    public PlateSet baseAdopted(PlateSet remade) {
+        if (cause != PlateSetCause.PARTIAL || status == PlateSetStatus.RETIRED) {
+            throw new IllegalStateException("Plate set " + id + " is not a live PARTIAL set");
+        }
+        if (!remade.cause().remake() || remade.cause() == PlateSetCause.REMAKE_PRODUCER
+                || !Objects.equals(remade.basedOnSetId(), basedOnSetId)) {
+            throw new IllegalStateException("Plate set " + remade.id() + " does not make base " + basedOnSetId
+                    + " again");
+        }
+        return new PlateSet(id, methodCode, perRun, plateCount, cost, cause, companyBorne, feeOrderId,
+                originSnapshotId, remade.id(), status, holderProducerId, madeOn, extendedUntil, extendedUnits,
+                retiredKind, retiredReason, retiredBy, retiredAt, note, enteredBy, enteredAt, version);
+    }
+
+    /**
      * The cost corrected: only before the plates are made, or for a set made for every run (the next runs' cost).
      *
      * @throws BusinessException {@code PLATE_SET_STATE_INVALID} otherwise; {@code PLATE_SET_INVALID} (field

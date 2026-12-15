@@ -70,6 +70,17 @@ class PlateSetController {
                          @Size(max = 500, message = "note is at most 500 characters") String note) {
     }
 
+    /** "Làm đủ bộ": a full set of its own for a revision whose PARTIAL set's base is retired (owner decision D3). */
+    @Schema(name = "PlateSetFullSetRequest")
+    record FullSetRequest(@NotNull(message = "version is required") Long version,
+                          @NotNull(message = "cause is required")
+                          @Schema(description = "REMAKE_WORN (the customer pays) or REMAKE_WORKSHOP (the company bears "
+                                  + "it), as the base's retirement allows: base.fullSetCauses of the PARTIAL set")
+                          PlateSetCause cause,
+                          @NotNull(message = "cost is required") BigDecimal cost,
+                          @Size(max = 500, message = "note is at most 500 characters") String note) {
+    }
+
     /** "Đánh dấu hỏng / mòn / khác". */
     @Schema(name = "PlateSetRetirementRequest")
     record RetirementRequest(@NotNull(message = "version is required") Long version,
@@ -140,13 +151,27 @@ class PlateSetController {
 
     @PostMapping(BASE + "/{id}/remake")
     @Operation(summary = "New plates for an expired, worn or workshop-damaged set: answers the new set (NOT_MADE). An "
-            + "expired set is retired REPLACED. 409 PLATE_SET_STATE_INVALID, OPTIMISTIC_LOCK; 400 PLATE_SET_INVALID")
+            + "expired set is retired REPLACED. Every live PARTIAL set built on the old set takes the new one as its "
+            + "base. 409 PLATE_SET_STATE_INVALID, OPTIMISTIC_LOCK; 400 PLATE_SET_INVALID")
     @RequiresPermission(resource = OrderResources.PLATE_SETS, action = Action.UPDATE)
     public ApiResponse<PlateSetView> remake(@PathVariable UUID id, @Valid @RequestBody RemakeRequest request,
                                             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(plateSets.remake(id, request.version(), request.cause(), request.cost(),
                 request.companyBorne(), request.note(), user.userId()));
+    }
+
+    @PostMapping(BASE + "/{id}/full-set")
+    @Operation(summary = "A full set of plates for the revision SKU of a PARTIAL set whose base is retired and not made "
+            + "again: answers the new set (NOT_MADE); the PARTIAL set is retired REPLACED and production orders not yet "
+            + "in production print with the new set. Who pays follows why the base was retired. 409 "
+            + "PLATE_SET_STATE_INVALID (details.reason), OPTIMISTIC_LOCK; 400 PLATE_SET_INVALID")
+    @RequiresPermission(resource = OrderResources.PLATE_SETS, action = Action.UPDATE)
+    public ApiResponse<PlateSetView> fullSet(@PathVariable UUID id, @Valid @RequestBody FullSetRequest request,
+                                             @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(plateSets.fullSet(id, request.version(), request.cause(), request.cost(),
+                request.note(), user.userId()));
     }
 
     @PostMapping(BASE + "/{id}/retirement")

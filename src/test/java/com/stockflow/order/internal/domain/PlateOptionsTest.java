@@ -77,4 +77,19 @@ class PlateOptionsTest {
         assertThat(PlateOptions.of(false, true, new PlateOptions.ParentSet(perRun, false)).refused())
                 .containsEntry(PlateChoice.REUSE_PARENT, "PARENT_SET_PER_RUN");
     }
+
+    @Test
+    @DisplayName("D3: a parent printing with a PARTIAL set whose base is retired prints nothing: neither reused nor built "
+            + "on")
+    void parentPartialOnARetiredBase() {
+        PlateSet partial = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 1, new BigDecimal("600000"),
+                PlateSetCause.PARTIAL, false, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), NOW)
+                .made(UUID.randomUUID(), LocalDate.of(2026, 12, 1));
+        PlateOptions options = PlateOptions.of(false, true, new PlateOptions.ParentSet(partial, false, true));
+        assertThat(options.allowed()).containsExactly(PlateChoice.NEW);
+        assertThat(options.refused()).containsEntry(PlateChoice.REUSE_PARENT, "PARENT_SET_BASE_RETIRED")
+                .containsEntry(PlateChoice.PARTIAL, "PARENT_SET_BASE_RETIRED");
+        assertThat(PlateOptions.of(false, true, new PlateOptions.ParentSet(partial, false)).allowed())
+                .as("its base live").containsExactly(PlateChoice.NEW, PlateChoice.REUSE_PARENT, PlateChoice.PARTIAL);
+    }
 }
