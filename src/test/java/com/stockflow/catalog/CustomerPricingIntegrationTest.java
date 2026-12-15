@@ -290,62 +290,19 @@ class CustomerPricingIntegrationTest {
                 WHERE p.customer_id = ?""", Long.class, buyer.customerId())).isEqualTo(1);
     }
 
-    @Test
-    void aQuoteStartsFromTheCustomersPriceAndKeepsIt() throws Exception {
-        Buyer buyer = buyer("ACTIVE");
-        String sku = ownSku(buyer);
-        createPrice(buyer.customerId(), sku, tiers(Map.of(2, 11_000L, 5, 10_000L))).andExpect(status().isCreated());
-
-        CurrentUser salesUser = salesUser();
-        Quotes.QuoteView quote = quotes.create(salesUser, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), buyer.customerId(),
-                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
-                        List.of(new Quotes.Line(sku, 5, null)))));
-        assertThat(quote.lines().getFirst().moq()).as("2 cartons").isEqualTo(2);
-        assertThat(quote.lines().getFirst().tiers()).extracting(t -> t.minQuantity()).containsExactly(2, 5);
-        assertThat(quote.lines().getFirst().proposedUnitPrice()).isEqualByComparingTo("10000");
-
-        prices.replace(buyer.customerId(), sku, List.of(tier(1, 5_000L)), null, 0);
-        Quotes.QuoteView reread = quotes.get(salesUser, quote.id());
-        assertThat(reread.lines().getFirst().tiers()).extracting(t -> t.unitPrice().longValue())
-                .containsExactly(11_000L, 10_000L);
-
-        // Tiers Sales types in win over the customer's price.
-        Quotes.QuoteView typed = quotes.create(salesUser, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), buyer.customerId(),
-                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
-                        List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, new BigDecimal("12000"))))))));
-        assertThat(typed.lines().getFirst().tiers()).extracting(t -> t.unitPrice().longValue()).containsExactly(12_000L);
-    }
-
-    @Test
-    void aQuoteLineWithoutTiersForASkuWithNeitherAPriceOfTheCustomersOwnNorAStandardPriceAsksSalesToEnterThem()
-            throws Exception {
-        Buyer buyer = buyer("ACTIVE");
-        String sku = ownSku(buyer);
-        com.stockflow.support.CustomerSkuRows.withoutStandardPrice(jdbc, tx, sku);
-        Quotes.Create create = com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), buyer.customerId(),
-                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
-                        List.of(new Quotes.Line(sku, 5, null))));
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> quotes.create(salesUser(), create))
-                .isInstanceOfSatisfying(BusinessException.class, e -> {
-                    assertThat(e.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
-                    assertThat(e.errorCode().httpStatus()).isEqualTo(400);
-                    assertThat(e.getMessage()).contains("enter the line's price tiers");
-                });
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote WHERE customer_id=?", Long.class,
-                buyer.customerId())).isZero();
-    }
-
     /**
-     * kltn-docs 14 BR-10 as changed on 2026-11-26 (replacing the decision of 2026-10-12 and D-1's alert): Sales
-     * negotiates any valid price, but one more than 10% below the customer's own price waits for the Sales Manager, who
-     * alone approves it - over HTTP, with security on. Server-side validation, the quote's price snapshot, audit and the
-     * customer's own acceptance all stay.
+     * B2.3 (BR-Q11, replacing 14 BR-10's "10% below the customer's own price"): Sales negotiate any valid price, but one
+     * below the SKU's floor waits for the Sales Manager, who alone approves it - over HTTP, with security on.
+     * Server-side validation, the quote's price snapshot, audit and the customer's own acceptance all stay; the quote
+     * keeps its price when the customer's price changes. Where a quote line's price starts from, and a SKU with no cost,
+     * are QuotePriceApprovalIntegrationTest's (the two tests of the customer's price as a starting point went with it).
      */
     @Test
     void aNegotiatedPriceFarBelowWaitsForTheSalesManagerAndOnlyTheCustomerAccepts() throws Exception {
         Buyer buyer = buyer("ACTIVE");
         String sku = ownSku(buyer);
         createPrice(buyer.customerId(), sku, tiers(Map.of(1, 10_000L))).andExpect(status().isCreated());
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 750);   // floor 825 a piece
         CurrentUser salesUser = salesUser();
 
         // Invalid prices are refused on the server, whoever negotiated them.
@@ -355,18 +312,17 @@ class CustomerPricingIntegrationTest {
                             e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED));
         }
 
-        // 20% below the customer's price: Sales sends it, and it waits for the Sales Manager - still a draft.
+        // Below the floor: Sales sends it, and it waits for the Sales Manager - still a draft.
         // What a send needs of its shipping (VC-2, VC-7, VC-9, VC-14): an address, a warehouse, surcharges, a budget.
-        Quotes.QuoteView created = sendable().prepare(salesUser, quotes.create(salesUser, quote(buyer, sku, "8000")));
-        assertThat(created.lines().getFirst().tiers()).extracting(t -> t.unitPrice().longValue()).containsExactly(8_000L);
+        Quotes.QuoteView created = sendable().prepare(salesUser, quotes.create(salesUser, quote(buyer, sku, "800")));
+        assertThat(created.lines().getFirst().tiers()).extracting(t -> t.unitPrice().longValue()).containsExactly(800L);
         mvc.perform(post("/api/v1/quotes/" + created.id() + "/sending").header("Authorization", "Bearer " + warehouse)
                         .contentType("application/json").content("{\"version\":" + created.version() + "}"))
                 .andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/quotes/" + created.id() + "/sending").header("Authorization", "Bearer " + sales)
                         .contentType("application/json").content("{\"version\":" + created.version() + "}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DRAFT"))
-                .andExpect(jsonPath("$.data.priceReviewPending").value(true))
-                .andExpect(jsonPath("$.data.priceReview.lines[0].tiers[0].source").value("CUSTOMER_PRICE"));
+                .andExpect(jsonPath("$.data.priceReviewPending").value(true));
         mvc.perform(get("/api/v1/quotes/" + created.id()).header("Authorization", "Bearer " + buyer.token()))
                 .andExpect(status().isNotFound());
         long waiting = quotes.get(salesUser, created.id()).version();
@@ -374,7 +330,8 @@ class CustomerPricingIntegrationTest {
                         .contentType("application/json").content("{\"version\":" + waiting + "}"))
                 .andExpect(status().isForbidden());
         mvc.perform(post("/api/v1/quotes/" + created.id() + "/price-approval").header("Authorization", "Bearer " + admin)
-                        .contentType("application/json").content("{\"version\":" + waiting + "}"))
+                        .contentType("application/json").content("{\"version\":" + waiting
+                                + ",\"note\":\"Khach lon\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SENT"))
                 .andExpect(jsonPath("$.data.priceReview.outcome").value("APPROVED"));
         assertThat(jdbc.queryForObject("""
@@ -395,12 +352,12 @@ class CustomerPricingIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SENT"))
                 .andExpect(jsonPath("$.data.lines[0].measure").value("CARTON"))
                 .andExpect(jsonPath("$.data.lines[0].unitsPerCarton").value(10))
-                .andExpect(jsonPath("$.data.lines[0].tiers[0].unitPrice").value(8_000));
+                .andExpect(jsonPath("$.data.lines[0].tiers[0].unitPrice").value(800));
 
         // The quote keeps its negotiated price when the customer's price changes (14 BR-06).
         prices.replace(buyer.customerId(), sku, List.of(tier(1, 9_000L)), null, 0);
         assertThat(quotes.get(salesUser, created.id()).lines().getFirst().tiers())
-                .extracting(t -> t.unitPrice().longValue()).containsExactly(8_000L);
+                .extracting(t -> t.unitPrice().longValue()).containsExactly(800L);
     }
 
     private Quotes.Create quote(Buyer buyer, String sku, String unitPrice) {
@@ -528,6 +485,6 @@ class CustomerPricingIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
     }
 }

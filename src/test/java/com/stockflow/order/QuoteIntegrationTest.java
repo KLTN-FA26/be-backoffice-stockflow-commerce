@@ -1,6 +1,5 @@
 package com.stockflow.order;
 
-import com.stockflow.catalog.internal.service.CustomerPriceService;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.error.NotFoundException;
@@ -88,7 +87,6 @@ class QuoteIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
     @Autowired RecordedEvents.Recorder recorded;
-    @Autowired CustomerPriceService prices;
     @Autowired com.stockflow.order.internal.service.OrderReleases releases;
     @Autowired com.stockflow.order.internal.service.SalesContracts contracts;
     @Autowired org.springframework.context.ApplicationContext context;
@@ -297,19 +295,8 @@ class QuoteIntegrationTest {
     @Test
     @DisplayName("below the list's first tier: Sales quotes the actual quantity at the agreed price, the customer accepts the latest revision, one order, no production before payment")
     void belowTheListTierSalesQuotesTheActualQuantity() throws Exception {
-        // The customer's own price starts at 10 cartons, and there is no standard price behind the SKU (13 BR-04). The
-        // customer wants 4.
-        CustomerSkuRows.withoutStandardPrice(jdbc, tx, sku);
-        prices.create(customerId, sku, List.of(new CustomerPriceService.TierInput(10, new BigDecimal("2000"))), null);
-
-        // A quote line left to the own price is refused rather than priced at the 10-carton tier.
-        assertThatThrownBy(() -> quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
-                        List.of(new Quotes.Line(sku, 4, null))))))
-                .isInstanceOfSatisfying(BusinessException.class, e -> {
-                    assertThat(e.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
-                    assertThat(e.getMessage()).contains("enter the negotiated price");
-                });
+        // B2.3: the SKU costs 2,100 a piece, so its floor is 2,310 (10 % on cost) - the 2,300 agreed is under it.
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 2_100);
 
         // Sales enters the actual cartons and the agreed price.
         Quotes.QuoteView draft = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
@@ -322,12 +309,11 @@ class QuoteIntegrationTest {
             assertThat(line.proposedLineTotal()).as("4 cartons x 10 x 2,300").isEqualByComparingTo("92000");
         });
         assertThat(draft.proposedTotal()).isEqualByComparingTo("92000");
-        // 4 cartons is below where the customer's own price starts, and no standard price stands behind the SKU: the
-        // break has no reference, so the Sales Manager approves it before the customer sees it (14 BR-10).
+        // Under the SKU's floor: the Sales Manager approves it before the customer sees it (BR-Q11).
         Quotes.QuoteView waiting = sendable().send(sales, draft.id(), draft.version());
         assertThat(waiting.priceReviewPending()).isTrue();
         CurrentUser manager = staff(Role.SALES_MANAGER);
-        Quotes.QuoteView first = quotes.approvePrice(manager, waiting.id(), waiting.version(), null);
+        Quotes.QuoteView first = quotes.approvePrice(manager, waiting.id(), waiting.version(), null, false, null);
 
         // Only this customer answers.
         assertThatThrownBy(() -> quotes.accept(sales, first.id(), new Quotes.Acceptance(first.version(), Map.of())))
@@ -389,7 +375,7 @@ class QuoteIntegrationTest {
         assertThat(quotes.get(sales, first.id()).status()).as("Sales still see their draft")
                 .isEqualTo(QuoteStatus.DRAFT);
         Quotes.QuoteView secondWaiting = sendable().send(sales, first.id(), edited.version());
-        Quotes.QuoteView second = quotes.approvePrice(manager, first.id(), secondWaiting.version(), null);
+        Quotes.QuoteView second = quotes.approvePrice(manager, first.id(), secondWaiting.version(), null, false, null);
         assertThat(second.revision()).isEqualTo(2);
         assertThatThrownBy(() -> quotes.accept(portal, first.id(), new Quotes.Acceptance(firstVersion, Map.of())))
                 .as("the revision-1 version").extracting(QuoteIntegrationTest::code)
@@ -434,6 +420,7 @@ class QuoteIntegrationTest {
             + "acceptance is not recomputed")
     void eachSkuPicksItsBreakByItsOwnCartons() {
         String second = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 20).sku();
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, second);
         List<Quotes.Tier> tiers = List.of(new Quotes.Tier(2, new BigDecimal("3000")),
                 new Quotes.Tier(5, new BigDecimal("2500")));
         assertThatThrownBy(() -> quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
@@ -971,6 +958,6 @@ class QuoteIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
     }
 }

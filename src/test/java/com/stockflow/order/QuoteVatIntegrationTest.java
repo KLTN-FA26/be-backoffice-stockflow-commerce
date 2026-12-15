@@ -267,25 +267,17 @@ class QuoteVatIntegrationTest {
     }
 
     @Test
-    @DisplayName("14 BR-10 (2026-11-26, replacing D-1's alert after the send): a quote more than 10% below the customer's "
-            + "own price waits for the sales managers, who are told; 5% below is sent")
+    @DisplayName("BR-Q11 (B2.3, replacing 14 BR-10's 10 % under the customer's price): a quote under the SKU's floor "
+            + "waits for the sales managers, who are told; one within the Sales discretion is sent")
     void aDeepDiscountWaitsForTheManagers() {
         UUID manager = new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager).staff("SALES_MANAGER");
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10).sku();
-        tx.executeWithoutResult(s -> {
-            UUID price = Identifiers.newId();
-            jdbc.update("""
-                    INSERT INTO catalog.customer_price (id, customer_id, sku, currency, version, created_at)
-                    VALUES (?, ?, ?, 'VND', 0, NOW())""", price, customerId, sku);
-            jdbc.update("""
-                    INSERT INTO catalog.customer_price_tier (id, customer_price_id, min_quantity, unit_price, version,
-                        created_at)
-                    VALUES (?, ?, 1, 4000, 0, NOW())""", Identifiers.newId(), price);
-        });
+        // Cost 2,800 a piece: floor 3,080, suggested 3,640 - 3,800 is at or above it, 3,000 under the floor.
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 2_800);
         Quotes.QuoteView near = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 3,
                         List.of(new Quotes.Tier(1, new BigDecimal("3800"))))), null, List.of())));
-        assertThat(sendable().send(sales, near.id(), near.version()).status()).as("5% below is within the threshold")
+        assertThat(sendable().send(sales, near.id(), near.version()).status()).as("above the floor is Sales' own")
                 .isEqualTo(QuoteStatus.SENT);
         Quotes.QuoteView deep = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(sku, List.of())));
@@ -316,6 +308,6 @@ class QuoteVatIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
     }
 }

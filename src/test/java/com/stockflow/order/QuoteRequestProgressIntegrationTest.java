@@ -199,7 +199,7 @@ class QuoteRequestProgressIntegrationTest {
                 List.of(new Quotes.Tier(1, new BigDecimal("500000"))))));
         Quotes.QuoteView edited = quotes.edit(sales, quoteId, draft.version(), new Quotes.Draft(
                 Instant.now().plus(Duration.ofDays(7)), null, priced));
-        Quotes.QuoteView sent = new SendableQuotes(quotes, budgets, customers).send(sales, quoteId, edited.version());
+        Quotes.QuoteView sent = new SendableQuotes(quotes, budgets, customers, jdbc, tx, entityManager).send(sales, quoteId, edited.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         staff = staff(request);
         assertThat(step(staff, "DRAFTING").path("state").asText()).isEqualTo("DONE");

@@ -2,18 +2,14 @@ package com.stockflow.order;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.stockflow.catalog.internal.service.CustomerPriceService;
-import com.stockflow.catalog.internal.service.StandardPriceService;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
-import com.stockflow.order.internal.domain.PriceApprovalThreshold;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredIntegrationTest;
 import com.stockflow.support.SecuredMvc;
 import com.stockflow.support.StaffFixtures;
 import jakarta.persistence.EntityManager;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -42,15 +38,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The pricing settings over HTTP with security on (pricing plan 2026-12-03 sections 1 and 3, Q6): the price-approval
- * threshold the Sales Manager changes on screen, logged, and read by the quote's price check; the reference and floor
- * price check of lines being typed; the default plate fees and their log. The threshold row is shared by the whole
- * database, so every test puts it back.
+ * The pricing settings over HTTP with security on (pricing plan 2026-12-03 section 3; B2.3): the floor and suggested
+ * price check of the breaks being typed, and the default plate fees and their log. The price-approval threshold and its
+ * tests went with B2.3: a price is measured against its margin band (ADR-0021), pinned here and in
+ * {@code QuotePriceApprovalIntegrationTest}.
  */
 @SecuredIntegrationTest
 class PricingSettingIntegrationTest {
 
-    private static final String THRESHOLD = "/api/v1/pricing-settings/price-approval";
     private static final String PLATE_FEES = "/api/v1/pricing-settings/plate-fees";
     private static final String PRICE_CHECK = "/api/v1/quotes/price-check";
     private static final int PER_CARTON = 10;
@@ -61,9 +56,6 @@ class PricingSettingIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
-    @Autowired PriceApprovalThreshold threshold;
-    @Autowired StandardPriceService standardPrices;
-    @Autowired CustomerPriceService customerPrices;
 
     private SecuredMvc http;
     private StaffFixtures staff;
@@ -78,129 +70,64 @@ class PricingSettingIntegrationTest {
         sales = staff.staff("SALES_STAFF");
     }
 
-    @AfterEach
-    void thresholdBack() {
-        // In a transaction: the pool does not auto-commit (CLAUDE.md §5), so a bare update would be rolled back.
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.price_approval_setting SET threshold_percent = 10,"
-                + " updated_by = NULL WHERE id = 1"));
-    }
-
-    // ---- the threshold (Q6) -------------------------------------------------------------------------------------------
+    // ---- the floor and suggested price check (B2.3) ---------------------------------------------------------------------
 
     @Test
-    @DisplayName("Q6: Sales read the threshold and its log but may not change it; a warehouse role reads nothing")
-    void salesReadTheThreshold() throws Exception {
-        long version = thresholdVersion();
-        as(Role.SALES_STAFF, sales, get(THRESHOLD), null).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.thresholdPercent").value(10.0))
-                .andExpect(jsonPath("$.data.version").value(version));
-        as(Role.SALES_STAFF, sales, get(THRESHOLD + "/changes"), null).andExpect(status().isOk());
-        as(Role.SALES_STAFF, sales, put(THRESHOLD), threshold(version, "12", null)).andExpect(status().isForbidden());
-        as(Role.WAREHOUSE_STAFF, staff.staff("WAREHOUSE_STAFF"), get(THRESHOLD), null)
-                .andExpect(status().isForbidden());
-        assertThat(thresholdVersion()).isEqualTo(version);
-    }
-
-    @Test
-    @DisplayName("Q6: the Sales Manager changes it; one log row - who, when, from, to, why; the price check reads it")
-    void managerChangesTheThreshold() throws Exception {
-        long version = thresholdVersion();
-        long logged = count("ordering.price_approval_setting_change");
-
-        JsonNode saved = data(as(Role.SALES_MANAGER, manager, put(THRESHOLD),
-                threshold(version, "12.5", "Margins are thinner this quarter")).andExpect(status().isOk()));
-        assertThat(saved.at("/thresholdPercent").decimalValue()).isEqualByComparingTo("12.5");
-        assertThat(saved.at("/version").asLong()).isEqualTo(version + 1);
-        assertThat(saved.at("/updatedByName").asText()).isNotBlank();
-        assertThat(threshold.percent()).isEqualByComparingTo("12.5");
-
-        assertThat(count("ordering.price_approval_setting_change")).isEqualTo(logged + 1);
-        JsonNode newest = data(as(Role.SALES_STAFF, sales, get(THRESHOLD + "/changes").param("size", "1"), null)
-                .andExpect(status().isOk())).at("/items/0");
-        assertThat(newest.at("/changedById").asText()).isEqualTo(manager.toString());
-        assertThat(newest.at("/changedByName").asText()).isNotBlank();
-        assertThat(newest.at("/changedAt").asText()).isNotBlank();
-        assertThat(newest.at("/thresholdBefore").decimalValue()).isEqualByComparingTo("10");
-        assertThat(newest.at("/thresholdAfter").decimalValue()).isEqualByComparingTo("12.5");
-        assertThat(newest.at("/note").asText()).isEqualTo("Margins are thinner this quarter");
-
-        // The same value again: 200, nothing written.
-        as(Role.SALES_MANAGER, manager, put(THRESHOLD), threshold(version + 1, "12.50", "again"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.version").value(version + 1));
-        assertThat(count("ordering.price_approval_setting_change")).isEqualTo(logged + 1);
-    }
-
-    @Test
-    @DisplayName("Q6: a stale version is 409 OPTIMISTIC_LOCK; 100, -1, 3 decimals or no version are 400")
-    void thresholdRefusals() throws Exception {
-        long version = thresholdVersion();
-        as(Role.SALES_MANAGER, manager, put(THRESHOLD), threshold(version, "11", null)).andExpect(status().isOk());
-        as(Role.SALES_MANAGER, manager, put(THRESHOLD), threshold(version, "13", null))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
-        for (Map<String, Object> bad : List.of(threshold(version + 1, "100", null), threshold(version + 1, "-1", null),
-                threshold(version + 1, "10.125", null), threshold(null, "12", null))) {
-            as(Role.SALES_MANAGER, manager, put(THRESHOLD), bad).andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
-        }
-        assertThat(threshold.percent()).isEqualByComparingTo("11");
-    }
-
-    // ---- the reference and floor price check (section 1) -------------------------------------------------------------
-
-    @Test
-    @DisplayName("Section 1: reference, floor and verdict per line, per piece and per carton, at the threshold in force")
+    @DisplayName("B2.3: floor, suggested price and verdict per break, per carton; never a cost, margin or BELOW_COST")
     void priceCheck() throws Exception {
         Customer customer = customer();
-        standardPrice(customer.variant(), 1000);
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, customer.sku(), 1000);
 
-        JsonNode within = data(as(Role.SALES_STAFF, sales, post(PRICE_CHECK),
-                check(customer.id(), customer.sku(), 3, "9000")).andExpect(status().isOk()));
-        assertThat(within.at("/thresholdPercent").decimalValue()).isEqualByComparingTo("10");
-        assertThat(within.at("/needsApproval").asBoolean()).isFalse();
-        JsonNode line = within.at("/lines/0");
-        assertThat(line.at("/referenceSource").asText()).isEqualTo("STANDARD_PRICE");
-        assertThat(line.at("/unitsPerCarton").asInt()).isEqualTo(PER_CARTON);
-        assertThat(line.at("/referenceUnitPrice").decimalValue()).isEqualByComparingTo("1000");
-        assertThat(line.at("/referenceCartonPrice").decimalValue()).isEqualByComparingTo("10000");
-        assertThat(line.at("/floorUnitPrice").decimalValue()).isEqualByComparingTo("900");
-        assertThat(line.at("/floorCartonPrice").decimalValue()).isEqualByComparingTo("9000");
-        assertThat(line.at("/verdict").asText()).isEqualTo("WITHIN");
+        String raw = as(Role.SALES_STAFF, sales, post(PRICE_CHECK), check(customer.id(), customer.sku(), 3, null))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        JsonNode unpriced = mapper.readTree(raw).at("/data");
+        JsonNode tier = unpriced.at("/tiers/0");
+        assertThat(tier.at("/lineNo").asInt()).isEqualTo(1);
+        assertThat(tier.at("/cartons").asInt()).isEqualTo(3);
+        assertThat(tier.at("/verdict").asText()).isEqualTo("NOT_PRICED");
+        assertThat(tier.at("/costValidUntil").asText()).isNotBlank();
+        assertThat(unpriced.at("/ready").asBoolean()).isTrue();
+        BigDecimal floor = tier.at("/floorCartonPrice").decimalValue();
+        BigDecimal suggested = tier.at("/suggestedCartonPrice").decimalValue();
+        assertThat(floor).as("above the cost of a carton").isGreaterThan(BigDecimal.valueOf(1000L * PER_CARTON));
+        assertThat(suggested).isGreaterThan(floor);
 
-        JsonNode below = data(as(Role.SALES_STAFF, sales, post(PRICE_CHECK),
-                check(customer.id(), customer.sku(), 3, "8990")).andExpect(status().isOk()));
-        assertThat(below.at("/needsApproval").asBoolean()).isTrue();
-        assertThat(below.at("/lines/0/verdict").asText()).isEqualTo("BELOW_FLOOR");
-        assertThat(below.at("/lines/0/discountPercent").decimalValue()).isEqualByComparingTo("10.10");
+        assertThat(verdict(customer, suggested.toPlainString())).isEqualTo("AT_OR_ABOVE_SUGGESTED");
+        assertThat(verdict(customer, floor.toPlainString())).isEqualTo("DISCRETION");
+        assertThat(verdict(customer, floor.subtract(BigDecimal.TEN).toPlainString())).isEqualTo("BELOW_FLOOR");
+        String belowCost = as(Role.SALES_STAFF, sales, post(PRICE_CHECK), check(customer.id(), customer.sku(), 3,
+                "5000")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(mapper.readTree(belowCost).at("/data/tiers/0/verdict").asText()).as("below cost reads BELOW_FLOOR")
+                .isEqualTo("BELOW_FLOOR");
+        assertThat(mapper.readTree(belowCost).at("/data/needsApproval").asBoolean()).isTrue();
+        for (String body : List.of(raw, belowCost)) {
+            assertThat(body).doesNotContain("unitCost", "BELOW_COST", "Percent", "margin", "reference");
+        }
 
-        // The Sales Manager raises the threshold: the same price is within the new floor.
-        as(Role.SALES_MANAGER, manager, put(THRESHOLD), threshold(thresholdVersion(), "15", null))
-                .andExpect(status().isOk());
-        JsonNode wider = data(as(Role.SALES_STAFF, sales, post(PRICE_CHECK),
-                check(customer.id(), customer.sku(), 3, "8990")).andExpect(status().isOk()));
-        assertThat(wider.at("/lines/0/floorCartonPrice").decimalValue()).isEqualByComparingTo("8500");
-        assertThat(wider.at("/lines/0/verdict").asText()).isEqualTo("WITHIN");
-
-        // The customer's own price comes first.
-        customerPrices.create(customer.id(), customer.sku(),
-                List.of(new CustomerPriceService.TierInput(1, BigDecimal.valueOf(2000))), null);
-        JsonNode own = data(as(Role.SALES_STAFF, sales, post(PRICE_CHECK),
-                check(customer.id(), customer.sku(), 3, null)).andExpect(status().isOk()));
-        assertThat(own.at("/lines/0/referenceSource").asText()).isEqualTo("CUSTOMER_PRICE");
-        assertThat(own.at("/lines/0/referenceCartonPrice").decimalValue()).isEqualByComparingTo("20000");
-        assertThat(own.at("/lines/0/verdict").asText()).isEqualTo("NOT_PRICED");
+        // Several breaks of one line, each read at its own cartons.
+        Map<String, Object> line = new LinkedHashMap<>();
+        line.put("sku", customer.sku());
+        line.put("cartons", 3);
+        line.put("tiers", List.of(Map.of("cartons", 3, "cartonPrice", suggested),
+                Map.of("cartons", 10, "cartonPrice", floor.subtract(BigDecimal.TEN))));
+        JsonNode tiers = data(as(Role.SALES_STAFF, sales, post(PRICE_CHECK),
+                Map.of("customerId", customer.id(), "lines", List.of(line))).andExpect(status().isOk()));
+        assertThat(tiers.at("/tiers/0/verdict").asText()).isEqualTo("AT_OR_ABOVE_SUGGESTED");
+        assertThat(tiers.at("/tiers/1/cartons").asInt()).isEqualTo(10);
+        assertThat(tiers.at("/tiers/1/verdict").asText()).isEqualTo("BELOW_FLOOR");
     }
 
     @Test
-    @DisplayName("Section 1: no reference needs approval; a customer may not ask (403); an unknown customer is 404")
+    @DisplayName("B2.3: no cost is NO_COST and not ready; a customer may not ask (403); an unknown customer is 404")
     void priceCheckRefusals() throws Exception {
         Customer customer = customer();
-        CustomerSkuRows.withoutStandardPrice(jdbc, tx, customer.sku());
 
         JsonNode none = data(as(Role.SALES_STAFF, sales, post(PRICE_CHECK),
                 check(customer.id(), customer.sku(), 3, "9000")).andExpect(status().isOk()));
-        assertThat(none.at("/needsApproval").asBoolean()).isTrue();
-        assertThat(none.at("/lines/0/verdict").asText()).isEqualTo("NO_REFERENCE");
-        assertThat(none.at("/lines/0/floorCartonPrice").isNull() || none.at("/lines/0/floorCartonPrice").isMissingNode()).isTrue();
+        assertThat(none.at("/ready").asBoolean()).isFalse();
+        assertThat(none.at("/tiers/0/verdict").asText()).isEqualTo("NO_COST");
+        assertThat(none.at("/tiers/0/floorCartonPrice").isNull()
+                || none.at("/tiers/0/floorCartonPrice").isMissingNode()).isTrue();
 
         http.asCustomer(customer.user(), post(PRICE_CHECK).contentType(MediaType.APPLICATION_JSON)
                 .content(mapper.writeValueAsString(check(customer.id(), customer.sku(), 3, "9000"))))
@@ -209,6 +136,11 @@ class PricingSettingIntegrationTest {
                 .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("CUSTOMER_NOT_FOUND"));
         as(Role.SALES_STAFF, sales, post(PRICE_CHECK), check(customer.id(), customer.sku(), 0, "9000"))
                 .andExpect(status().isBadRequest());
+    }
+
+    private String verdict(Customer customer, String cartonPrice) throws Exception {
+        return data(as(Role.SALES_STAFF, sales, post(PRICE_CHECK), check(customer.id(), customer.sku(), 3,
+                cartonPrice)).andExpect(status().isOk())).at("/tiers/0/verdict").asText();
     }
 
     // ---- the default plate fees (section 3) ---------------------------------------------------------------------------
@@ -296,26 +228,8 @@ class PricingSettingIntegrationTest {
         return new Customer(customerId, portalUser, issued.sku(), variant, issued.productId());
     }
 
-    private void standardPrice(String variant, int unitPrice) {
-        long version = standardPrices.get(variant).version();
-        standardPrices.replace(variant, List.of(new StandardPriceService.TierInput(1, BigDecimal.valueOf(unitPrice))),
-                null, version);
-    }
-
-    private long thresholdVersion() {
-        return jdbc.queryForObject("SELECT version FROM ordering.price_approval_setting WHERE id = 1", Long.class);
-    }
-
     private long count(String table) {
         return jdbc.queryForObject("SELECT count(*) FROM " + table, Long.class);
-    }
-
-    private static Map<String, Object> threshold(Long version, String percent, String note) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("version", version);
-        body.put("thresholdPercent", new BigDecimal(percent));
-        body.put("note", note);
-        return body;
     }
 
     private static Map<String, Object> check(UUID customerId, String sku, int cartons, String cartonPrice) {

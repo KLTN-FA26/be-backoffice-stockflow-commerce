@@ -130,6 +130,10 @@ class QuoteSupplementIntegrationTest {
         cup = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, "STANDARD", false).sku();
         mug = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, "STANDARD", false).sku();
         bowl = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, "STANDARD", false).sku();
+        // B2.3: a cost to price each from, below every price these tests type.
+        for (String each : List.of(cup, mug, bowl)) {
+            com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, each);
+        }
         today = LocalDate.now(VIETNAM);
     }
 
@@ -588,7 +592,7 @@ class QuoteSupplementIntegrationTest {
     }
 
     private SendableQuotes sendable() {
-        return new SendableQuotes(quotes, freightBudgets, customers);
+        return new SendableQuotes(quotes, freightBudgets, customers, jdbc, tx, entityManager);
     }
 
     /** A standard quote of {@code cartons} per SKU, each with its plate fee, sent, accepted as offered and converted. */

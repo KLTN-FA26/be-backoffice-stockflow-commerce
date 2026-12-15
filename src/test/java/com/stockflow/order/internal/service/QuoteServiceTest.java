@@ -1,7 +1,6 @@
 package com.stockflow.order.internal.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.stockflow.catalog.api.PriceSchedule;
 import com.stockflow.common.domain.Money;
 import com.stockflow.common.domain.Sku;
 import com.stockflow.common.error.BusinessException;
@@ -67,7 +66,7 @@ class QuoteServiceTest {
     private final UomConversionService units = mock(UomConversionService.class);
     private final QuotedOrders quotedOrders = mock(QuotedOrders.class);
     private final OrderService orders = mock(OrderService.class);
-    private final com.stockflow.catalog.api.CatalogService catalog = mock(com.stockflow.catalog.api.CatalogService.class);
+    private final MarginPolicyReader marginPolicies = mock(MarginPolicyReader.class);
     private final org.springframework.context.ApplicationEventPublisher events =
             mock(org.springframework.context.ApplicationEventPublisher.class);
     private final CustomerSkus customerSkus = mock(CustomerSkus.class);
@@ -89,9 +88,9 @@ class QuoteServiceTest {
     private final com.stockflow.design.api.CustomerDesigns customerDesigns =
             mock(com.stockflow.design.api.CustomerDesigns.class);
     private final QuoteService service = new QuoteService(quotes, search, customers, units, quotedOrders,
-            orders, new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC), catalog, events, products, customerSkus,
+            orders, new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC), events, products, customerSkus,
             taxRates, production, skuDesigns, identities,
-            new LineNames(products, customerSkus), priceReviews, () -> BigDecimal.TEN, ownership, shippingSnapshots,
+            new LineNames(products, customerSkus), priceReviews, marginPolicies, ownership, shippingSnapshots,
             QuoteFreightFixtures.activeWarehouses(), customerDesigns);
 
     private final UUID customer = UUID.randomUUID();
@@ -122,7 +121,7 @@ class QuoteServiceTest {
                 customer, QuoteStatus.SENT, 1, NOW.plusSeconds(3600), NOW, null, NOW, "sales", 7)));
         when(search.history(any())).thenReturn(List.of());
         ownedByTheCustomer(SKU);
-        standardPriceOfOne(customerSkus, catalog);
+        costOfOne(marginPolicies);
         // 4B-3: the products are STANDARD (10%) unless a test says otherwise; every SKU was produced before. HĐ-7: the
         // rates of the quote's own day, whatever day that is here.
         when(taxRates.onDay(any())).thenReturn(Map.of("STANDARD", new BigDecimal("10.00"), "REDUCED", new BigDecimal("5.00"),
@@ -155,22 +154,30 @@ class QuoteServiceTest {
     private final Map<String, UUID> owned = new java.util.HashMap<>();
 
     /**
-     * 14 BR-10: every SKU here is drawn on a variant whose standard price is 1 VND a piece from 1 carton, so a quote
-     * priced as these tests price it is sent rather than held for the Sales Manager - QuotePriceReviewTest holds them.
+     * B2.3: every SKU here costs 1 VND a piece from 1 carton under the company pair 10 % / 30 % (floor and suggested
+     * price 2 VND), so a quote priced as these tests price it is sent rather than held for the Sales Manager.
      */
-    static void standardPriceOfOne(com.stockflow.product.api.CustomerSkus customerSkus,
-                                   com.stockflow.catalog.api.CatalogService catalog) {
-        org.mockito.Mockito.lenient().when(customerSkus.sourceSkusOf(org.mockito.ArgumentMatchers.anyCollection()))
+    static void costOfOne(MarginPolicyReader marginPolicies) {
+        com.stockflow.order.internal.domain.PricingPolicy company = new com.stockflow.order.internal.domain.PricingPolicy(
+                com.stockflow.order.internal.domain.MarginPair.of("10", "30"), 1, 30, 7, java.time.LocalTime.of(8, 0),
+                16, 8);
+        org.mockito.Mockito.lenient().when(marginPolicies.company()).thenReturn(company);
+        org.mockito.Mockito.lenient().when(marginPolicies.bandsOf(org.mockito.ArgumentMatchers.anyCollection(), any()))
                 .thenAnswer(call -> {
-                    Map<String, String> found = new java.util.HashMap<>();
+                    java.time.LocalDate day = call.getArgument(1);
+                    Map<String, com.stockflow.order.internal.domain.CostSheet> sheets = new java.util.HashMap<>();
                     for (Object code : (java.util.Collection<?>) call.getArgument(0)) {
-                        found.put((String) code, "BASE-VARIANT");
+                        sheets.put((String) code, com.stockflow.order.internal.domain.CostSheet.enter(
+                                UUID.nameUUIDFromBytes(("sheet:" + code).getBytes()),
+                                new com.stockflow.order.internal.domain.CostSheet.Entry(UUID.randomUUID(), (String) code,
+                                        UUID.randomUUID(), day.minusDays(1), day.plusDays(90), List.of(
+                                        new com.stockflow.order.internal.domain.CostBreak(1, BigDecimal.ONE)), null,
+                                        null, UUID.randomUUID(), NOW.minusSeconds(86_400))));
                     }
-                    return found;
+                    return new com.stockflow.order.internal.domain.CostBands(
+                            new com.stockflow.order.internal.domain.MarginPolicy(company, Map.of(), Map.of()), sheets,
+                            Map.of(), day);
                 });
-        org.mockito.Mockito.lenient().when(catalog.standardPrice("BASE-VARIANT")).thenReturn(Optional.of(
-                new com.stockflow.catalog.api.PriceSchedule("BASE-VARIANT", 1, List.of(
-                        new com.stockflow.catalog.api.PriceSchedule.Tier(1, com.stockflow.common.domain.Money.vnd(1))))));
     }
 
     private void ownedByTheCustomer(String sku) {
@@ -266,23 +273,21 @@ class QuoteServiceTest {
     }
 
     @Test
-    void aLineStartsFromTheCustomersOwnPrice() {
+    @org.junit.jupiter.api.DisplayName("B2.3: a line without tiers starts from its suggested price, at its cartons; with "
+            + "no cost it stays for Sales to price")
+    void aLineStartsFromItsSuggestedPrice() {
         when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
         when(quotes.nextNumber(any())).thenReturn("QT-9");
-        // Neither a price of the customer's own nor a standard price behind the SKU (13 BR-04): Sales enters the tiers.
-        when(catalog.standardPrice("BASE-VARIANT")).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> service.create(sales, create(SKU, 20, null))).as("nothing to start from")
-                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        verify(catalog, org.mockito.Mockito.atLeastOnce()).customerPrice(customer, SKU);
-
-        when(catalog.customerPrice(customer, SKU)).thenReturn(Optional.of(new PriceSchedule(SKU,
-                10, List.of(new PriceSchedule.Tier(10, Money.vnd(2100)),
-                        new PriceSchedule.Tier(30, Money.vnd(1900))))));
-        assertThatThrownBy(() -> service.create(sales, create(SKU, 5, null))).as("below its first tier, in cartons")
-                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
         Quotes.QuoteView view = service.create(sales, create(SKU, 30, null));
-        assertThat(view.lines().getFirst().tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(10, 30);
-        assertThat(view.lines().getFirst().proposedUnitPrice()).isEqualByComparingTo("1900");
+        assertThat(view.lines().getFirst().tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(30);
+        assertThat(view.lines().getFirst().proposedUnitPrice()).isEqualByComparingTo("2");
+
+        com.stockflow.order.internal.domain.CostBands none = new com.stockflow.order.internal.domain.CostBands(
+                new com.stockflow.order.internal.domain.MarginPolicy(marginPolicies.company(), Map.of(), Map.of()),
+                Map.of(), Map.of(), java.time.LocalDate.of(2026, 10, 14));
+        org.mockito.Mockito.doReturn(none).when(marginPolicies).bandsOf(anyCollection(), any());
+        Quotes.QuoteView unpriced = service.create(sales, create(SKU, 30, null));
+        assertThat(unpriced.lines().getFirst().tiers()).as("no cost: nothing to start from").isEmpty();
     }
 
     // ------------------------------------------------------------------ strict mode (14 BR-25, §4.4 step 18; BR-S12)
@@ -360,7 +365,7 @@ class QuoteServiceTest {
         when(quotes.findByIdForUpdate(waiting.id())).thenReturn(Optional.of(waiting));
         UUID asker = UUID.randomUUID();
         when(priceReviews.pending(waiting.id())).thenReturn(Optional.of(new QuotePriceReviews.Review(UUID.randomUUID(),
-                waiting.id(), 1, null, BigDecimal.TEN, "[]", NOW, asker, null, null, null)));
+                waiting.id(), 1, null, NOW, asker, NOW.plusSeconds(3600), false, null, null, null, false)));
 
         service.rejectPrice(sales, waiting.id(), 7, "too low");
 

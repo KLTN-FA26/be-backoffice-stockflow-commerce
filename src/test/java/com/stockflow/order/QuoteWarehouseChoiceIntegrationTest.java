@@ -153,7 +153,7 @@ class QuoteWarehouseChoiceIntegrationTest {
                 UUID.randomUUID(), customerId, draft(sku, cartons, List.of())));
         Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(sku, cartons, List.of(
                 new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000")))));
-        Quotes.QuoteView sent = new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers)
+        Quotes.QuoteView sent = new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager)
                 .send(sales, drafted.id(), priced.version());
         assertThat(sent.originWarehouseId()).isEqualTo(DemoData.WAREHOUSE_HCM);
         Quotes.QuoteView seen = quotes.get(portal, sent.id());

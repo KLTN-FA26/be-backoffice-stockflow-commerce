@@ -102,6 +102,8 @@ class Wf02ChatToConfirmedIntegrationTest {
     @Autowired OrderService orders;
     @Autowired PaymentReceiptService receipts;
     @Autowired JdbcTemplate jdbc;
+    @Autowired org.springframework.transaction.support.TransactionTemplate tx;
+    @Autowired jakarta.persistence.EntityManager entityManager;
     @Autowired ObjectMapper json;
     @MockitoBean JavaMailSenderImpl mail;
 
@@ -150,7 +152,7 @@ class Wf02ChatToConfirmedIntegrationTest {
             assertThat(line.path("cartons").asInt()).isEqualTo(60);
         });
 
-        // 2. Sales draw up the quote from the card: the customer's own tiers, the plate fee left for them to price.
+        // 2. Sales draw up the quote from the card: the suggested price, the plate fee left for them to price.
         assertThat(asStaff(() -> cardActions.staffAct(sales, conversation, requestCard, action("CREATE_QUOTE", null,
                 null))).card().state().name()).isEqualTo("ACTED");
         UUID quoteId = UUID.fromString(payload(requestCard).path("quoteId").asText());
@@ -161,9 +163,10 @@ class Wf02ChatToConfirmedIntegrationTest {
             assertThat(line.sku()).isEqualTo(SKU);
             assertThat(line.cartons()).as("the cartons asked, a suggestion").isEqualTo(60);
             assertThat(line.unitsPerCarton()).isEqualTo(1000);
-            assertThat(line.moq()).as("the first tier is the MOQ").isEqualTo(20);
-            assertThat(line.tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(20, 50, 100);
-            assertThat(line.proposedUnitPrice()).as("60 cartons: the 50-carton tier").isEqualByComparingTo("1150");
+            // B2.3: one break at the cartons asked, at the SKU's suggested price (its demo cost marked up by 30 %).
+            assertThat(line.moq()).as("the one break is the MOQ").isEqualTo(60);
+            assertThat(line.tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(60);
+            assertThat(line.proposedUnitPrice()).as("the suggested price").isPositive();
         });
         assertThat(drafted.fees()).singleElement().satisfies(fee -> {
             assertThat(fee.kind()).isEqualTo(FeeKind.PLATE_FEE);
@@ -171,9 +174,11 @@ class Wf02ChatToConfirmedIntegrationTest {
             assertThat(fee.amount()).as("priced by Sales").isNull();
         });
 
-        // 3. Sales type the plate fee, set the cartons and send: the quote's card appears where the request was.
+        // 3. Sales type the plate fee, set the cartons and the price agreed (1,050 a cup, above the suggested price)
+        // and send: the quote's card appears where the request was.
         Quotes.QuoteView priced = quotes.edit(sales, quoteId, drafted.version(), new Quotes.Draft(drafted.validUntil(),
-                null, List.of(new Quotes.Line(SKU, 100, List.of())), drafted.requestedDeliveryDate(),
+                null, List.of(new Quotes.Line(SKU, 100, List.of(new Quotes.Tier(100, new BigDecimal("1050"))))),
+                drafted.requestedDeliveryDate(),
                 List.of(new Quotes.Fee(FeeKind.PLATE_FEE, SKU, new BigDecimal("1500000")))));
         // VC-16: Sales set the 100 cartons the customer wants on the offer - the customer accepts them as offered.
         assertThat(priced.proposedTotal()).as("105,000,000 + 1,500,000 + VAT")
@@ -318,6 +323,6 @@ class Wf02ChatToConfirmedIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers);
+        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
     }
 }
