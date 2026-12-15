@@ -116,7 +116,8 @@ class OrderFlowSalesNotificationListenerTest {
     }
 
     @Test
-    @DisplayName("delivered: once per shipment; the whole order at once has its own key")
+    @DisplayName("delivered: once per shipment, worded as one delivery of the order - an order of several batches is "
+            + "not delivered by its first (SOAT-CODE-4 #9); the whole order at once has its own key")
     void delivered() {
         when(audiences.ofOrder(orderId)).thenReturn(Optional.of(new SalesAudience(List.of(owner), false)));
         UUID shipmentId = UUID.randomUUID();
@@ -126,7 +127,8 @@ class OrderFlowSalesNotificationListenerTest {
 
         ArgumentCaptor<InboxMessage> message = ArgumentCaptor.forClass(InboxMessage.class);
         verify(inbox).post(any(), message.capture());
-        assertThat(message.getValue().title()).isEqualTo("Đơn SO-0001 đã giao");
+        assertThat(message.getValue().title()).isEqualTo("Đơn SO-0001: một chuyến đã giao");
+        assertThat(message.getValue().body()).isEqualTo("Một chuyến hàng của đơn SO-0001 đã giao tới khách.");
         assertThat(message.getValue().dedupeKey()).isEqualTo("sales-order-delivered:" + orderId + ":" + shipmentId);
         assertThat(OrderFlowSalesNotificationListener.delivered(new OrderDelivered(orderId, "SO-0001",
                 UUID.randomUUID(), null, BigDecimal.TEN, null, "VND", null, at)).dedupeKey())
