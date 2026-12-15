@@ -8,10 +8,10 @@
  * assistant never shows anyone what that screen would not. It reads; it never writes.</p>
  *
  * <p><b>May depend on:</b> inventory, order (orders, production orders and an order's stock coverage), procurement,
- * reporting, fulfillment, catalog, customer (to find a customer by name for its prices, orders and invoices), payment
+ * reporting, fulfillment, catalog, customer (to find a customer by name for the standard price behind its SKUs, its orders and invoices), payment
  * (an order's instalments), invoicing (the e-invoice list) and warehouse (a task's warehouse code), through their
  * {@code api}; chat (a staff conversation's recent messages and documents, for the reply draft and the summary) and
- * product (the variant a customer's SKU was drawn on, whose standard price the quote price review shows, and the customers' SKUs drawn on a catalogue variant, whose stock is the variant's goods). Plus
+ * product (the variant a customer's SKU was drawn on, whose standard price getCustomerPrice reads, and the customers' SKUs drawn on a catalogue variant, whose stock is the variant's goods). Plus
  * {@code common} and {@code contracts}, which are available to every module. Nothing depends on it:
  * it is a leaf, so switching it off, or its model provider failing, touches no other flow, and no dependency it takes
  * can close a cycle.</p>

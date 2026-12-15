@@ -109,6 +109,7 @@ class Wf02SalesFlowIntegrationTest {
     private long thirtyCups;
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.api.QuotePriceBands priceBands;
     @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired SalesContracts contracts;
@@ -549,7 +550,7 @@ class Wf02SalesFlowIntegrationTest {
 
     @Test
     @DisplayName("TC-F04-01: an order is made only from an accepted quote, and keeps its prices, fees and rates whatever "
-            + "the customer's price list says afterwards")
+            + "the SKU's cost says afterwards")
     void anOrderOnlyFromAnAcceptedQuoteAtItsLockedPrices() {
         Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(List.of(new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000"))))));
@@ -567,17 +568,9 @@ class Wf02SalesFlowIntegrationTest {
                 Map.of(seen.lines().getFirst().id(), 4)));
         UUID orderId = quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null, null))
                 .convertedOrder().orderId();
-        // The customer's own price list is written afterwards, far cheaper: the order does not move (14 BR-06).
-        tx.executeWithoutResult(s -> {
-            UUID price = Identifiers.newId();
-            jdbc.update("""
-                    INSERT INTO catalog.customer_price (id, customer_id, sku, currency, version, created_at)
-                    VALUES (?, ?, ?, 'VND', 0, NOW())""", price, customerId, sku);
-            jdbc.update("""
-                    INSERT INTO catalog.customer_price_tier (id, customer_price_id, min_quantity, unit_price, version,
-                        created_at)
-                    VALUES (?, ?, 1, 100, 0, NOW())""", Identifiers.newId(), price);
-        });
+        // The SKU's cost is entered again afterwards, far cheaper: the order does not move (14 BR-06). There is no
+        // customer price list to change any more (B2.4).
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 100);
         Map<String, Object> line = jdbc.queryForMap("SELECT unit_price, cartons, units_per_carton, tax_rate FROM "
                 + "ordering.order_line WHERE order_id = ?", orderId);
         assertThat((BigDecimal) line.get("unit_price")).as("the accepted tier's price").isEqualByComparingTo("2800");
@@ -591,6 +584,35 @@ class Wf02SalesFlowIntegrationTest {
         assertThat(quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null, null))
                 .convertedOrder().orderId()).as("converted again: the same order").isEqualTo(orderId);
         assertThat(ordersOf(customerId)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("D1: a sent quote's band is the one frozen on its break at the proposed cartons; a cost entered "
+            + "afterwards moves today's band, never the sent one; a draft has none frozen")
+    void aSentQuoteKeepsTheBandItWasSentWith() {
+        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
+                UUID.randomUUID(), customerId, draft(List.of(new Quotes.Fee(FeeKind.PLATE_FEE, sku,
+                        new BigDecimal("500000"))))));
+        assertThat(priceBands.sentBandsOf(drafted.id())).as("a draft never sent has no band frozen").isEmpty();
+        Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
+        // Making it sendable edits the draft, which writes its lines anew: the line is the sent quote's.
+        UUID line = sent.lines().getFirst().id();
+        Map<String, Object> frozen = jdbc.queryForMap("""
+                SELECT floor_unit_price, suggested_unit_price FROM ordering.quote_price_tier
+                 WHERE quote_line_id = ? AND min_quantity = 4""", line);
+
+        com.stockflow.order.api.QuotePriceBands.Band asSent = priceBands.sentBandsOf(sent.id()).get(line);
+        assertThat(asSent.floorUnitPrice()).as("the break at the 4 cartons proposed")
+                .isEqualByComparingTo((BigDecimal) frozen.get("floor_unit_price"));
+        assertThat(asSent.suggestedUnitPrice()).isEqualByComparingTo((BigDecimal) frozen.get("suggested_unit_price"));
+        assertThat(asSent.costValidUntil()).isNotNull();
+
+        // The cost is entered again, far lower: today's band falls, the sent one stays.
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 100);
+        com.stockflow.order.api.QuotePriceBands.Asked asked = new com.stockflow.order.api.QuotePriceBands.Asked(sku, 4);
+        assertThat(priceBands.bandsOf(List.of(asked)).get(asked).floorUnitPrice())
+                .isLessThan(asSent.floorUnitPrice());
+        assertThat(priceBands.sentBandsOf(sent.id()).get(line)).isEqualTo(asSent);
     }
 
     @Test

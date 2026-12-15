@@ -18,7 +18,7 @@ import java.util.UUID;
  * A product's storefront listing: its SEO content, publication and the pages a signed-in customer reads.
  *
  * <p>Nothing here carries a price or a stock figure (kltn-docs 13 BR-04, BR-11): a variant (quy cách) is only looked at
- * and designed on, and the internal price of a customer's own SKU is staff-only ({@link CustomerPriceService}). A
+ * and designed on, and a variant's standard price is staff-only ({@link StandardPriceService}). A
  * customer's stock indicator is {@link StorefrontAvailabilityService}'s, for its own SKUs alone.</p>
  */
 @Service

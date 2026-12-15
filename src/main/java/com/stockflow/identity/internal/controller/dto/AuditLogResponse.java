@@ -19,7 +19,7 @@ public record AuditLogResponse(
         UUID actorId,
         @Schema(description = "The user's name at the time of the action, or 'system'") String actorName,
         @Schema(example = "UPDATE") String action,
-        @Schema(example = "customer-price") String resourceType,
+        @Schema(example = "standard-price") String resourceType,
         String resourceId,
         @Schema(example = "SUCCESS", allowableValues = {"SUCCESS", "FAILURE"}) String outcome,
         @Schema(description = "Every entry of one request shares it, as do its log lines") String correlationId,

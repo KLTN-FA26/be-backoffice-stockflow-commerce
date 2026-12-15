@@ -2,7 +2,6 @@ package com.stockflow.catalog;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.jose.jwk.RSAKey;
-import com.stockflow.catalog.internal.service.CustomerPriceService;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
@@ -45,33 +44,25 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * SCRUM-428 end to end with security ON on real PostgreSQL, since 4B-2 (kltn-docs 13 BR-02, BR-05, BR-06, BR-10): a
- * customer's own price is set for one of its own SKUs, by tiers of cartons and a price per piece, by the Sales Manager;
- * Sales reads it and a quote starts from it; the customer never sees it, and checkout never charges it.
+ * Pricing with security ON on real PostgreSQL, since B2.4 (owner decision 15/12/2026; ADR-0021): there is no price per
+ * customer and none per customer group - the customer-prices screen, its routes and its permission are gone - and a
+ * quote is measured against the SKU's floor, worked out from its cost and the margin bands. Sales negotiate, a price
+ * below the floor waits for the Sales Manager, and only the customer accepts.
  *
- * <p>Since 5-3 (13 BR-04, D14) the storefront shows no price and there is no group price; since 2026-11-26 a quote
- * starts from the customer's own price, else the variant's standard price, and one priced too far below waits for the
- * Sales Manager (14 BR-10). Checkout - until 5-2 removes it - charges a stock variant (the demo cup's published blank LY-GIAY-DEMO-12OZ)
- * only a price of the customer's own kept from before 4B-2.</p>
+ * <p>Since 5-3 (13 BR-04, D14) the storefront shows no price and there is no group price; since 5-2 a customer cannot
+ * check out at all.</p>
  */
 @IntegrationTest
 @AutoConfigureMockMvc
@@ -105,7 +96,6 @@ class CustomerPricingIntegrationTest {
     @Autowired PasswordEncoder passwordEncoder;
     @Autowired TransactionTemplate tx;
     @Autowired CustomerService customers;
-    @Autowired CustomerPriceService prices;
     @Autowired Quotes quotes;
     @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
@@ -125,113 +115,29 @@ class CustomerPricingIntegrationTest {
         warehouse = token(account("WAREHOUSE_STAFF"));
     }
 
+    /** B2.4: the customer's own price list is gone - its routes, whoever asks, its permission and its tables. */
     @Test
-    void aCustomersPricesAreListedChangedLastFirst() throws Exception {
-        Buyer buyer = buyer("ACTIVE");
-        String older = ownSku(buyer);
-        String newer = ownSku(buyer);
-        createPrice(buyer.customerId(), older, tiers(Map.of(1, 11_000L))).andExpect(status().isCreated());
-        createPrice(buyer.customerId(), newer, tiers(Map.of(1, 12_000L))).andExpect(status().isCreated());
-        String list = "/api/v1/catalog/customer-prices";
-        String firstRead = mvc.perform(get(list).param("customerId", buyer.customerId().toString())
-                        .header("Authorization", "Bearer " + sales))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        org.assertj.core.api.Assertions.assertThat(mapper.readTree(firstRead).findValuesAsText("sku"))
-                .as(jdbc.queryForList("select sku, created_at, last_modified_at from catalog.customer_price"
-                        + " where customer_id = ?", buyer.customerId()).toString())
-                .containsExactly(newer, older);
-        // Changing the older one's tiers puts it first (a list is read as "what changed last", SORT-COL-0303), not by SKU.
-        mvc.perform(put(path(buyer.customerId(), older)).header("Authorization", "Bearer " + admin)
-                        .contentType("application/json").content(withVersion(tiers(Map.of(1, 9_000L)), 0)))
-                .andExpect(status().isOk());
-        mvc.perform(get(list).param("customerId", buyer.customerId().toString())
-                        .header("Authorization", "Bearer " + sales))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].sku").value(older))
-                .andExpect(jsonPath("$.data[1].sku").value(newer));
-    }
-
-    @Test
-    void onlyTheSalesManagerSetsAPriceOnTheCustomersOwnSkuAndInputIsChecked() throws Exception {
-        Buyer buyer = buyer("ACTIVE");
-        String sku = ownSku(buyer);
-        String tiers = tiers(Map.of(1, 11_000L, 2, 10_000L));
-        mvc.perform(post(path(buyer.customerId(), sku)).contentType("application/json").content(tiers))
-                .andExpect(status().isUnauthorized());
-        for (String caller : List.of(sales, warehouse, buyer.token())) {
-            mvc.perform(post(path(buyer.customerId(), sku)).header("Authorization", "Bearer " + caller)
-                    .contentType("application/json").content(tiers)).andExpect(status().isForbidden());
-        }
-        mvc.perform(get(path(buyer.customerId(), sku)).header("Authorization", "Bearer " + warehouse))
-                .andExpect(status().isForbidden());
-        // 13 BR-10: never the customer's to read.
-        mvc.perform(get(path(buyer.customerId(), sku)).header("Authorization", "Bearer " + buyer.token()))
-                .andExpect(status().isForbidden());
-
-        createPrice(buyer.customerId(), sku, tiers).andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.measure").value("CARTON"))
-                .andExpect(jsonPath("$.data.moq").value(1)).andExpect(jsonPath("$.data.version").value(0));
-        mvc.perform(get(path(buyer.customerId(), sku)).header("Authorization", "Bearer " + sales))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.tiers[1].unitPrice").value(10_000))
-                .andExpect(jsonPath("$.data.customerName").value("Cong ty Mua Ly"))
-                .andExpect(jsonPath("$.data.customerCode").isNotEmpty());
-        // The list carries whose prices they are, so the screen needs no customer lookup.
-        mvc.perform(get("/api/v1/catalog/customer-prices").param("customerId", buyer.customerId().toString())
-                        .header("Authorization", "Bearer " + sales))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].sku").value(sku))
-                .andExpect(jsonPath("$.data[0].customerName").value("Cong ty Mua Ly"))
-                .andExpect(jsonPath("$.data[0].customerCode").isNotEmpty());
-        createPrice(buyer.customerId(), sku, tiers).andExpect(status().isConflict());
-
-        for (String invalid : List.of(
-                "{\"tiers\":[]}",
-                "{\"tiers\":[{\"minQuantity\":2,\"unitPrice\":5},{\"minQuantity\":2,\"unitPrice\":4}]}",
-                "{\"tiers\":[{\"minQuantity\":1,\"unitPrice\":10.5}]}",
-                "{\"tiers\":[{\"minQuantity\":1,\"unitPrice\":0}]}",
-                "{\"tiers\":[{\"minQuantity\":0,\"unitPrice\":10}]}")) {
-            Buyer fresh = buyer("ACTIVE");
-            createPrice(fresh.customerId(), ownSku(fresh), invalid).andExpect(status().isBadRequest());
-        }
-        mvc.perform(post("/api/v1/catalog/customer-prices/" + buyer.customerId() + "/NO-SUCH-SKU")
-                        .header("Authorization", "Bearer " + admin).contentType("application/json").content(tiers))
-                .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("VARIANT_NOT_FOUND"));
-        mvc.perform(post(path(UUID.randomUUID(), sku)).header("Authorization", "Bearer " + admin)
-                        .contentType("application/json").content(tiers))
-                .andExpect(status().isNotFound()).andExpect(jsonPath("$.errorCode").value("CUSTOMER_NOT_FOUND"));
-        // Not on a stock variant (13 BR-05: the customer's own SKUs), and another customer's SKU is not there at all.
-        createPrice(buyer.customerId(), BLANK, tiers).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("CUSTOMER_SKU_REQUIRED"));
-        Buyer other = buyer("ACTIVE");
-        createPrice(other.customerId(), sku, tiers).andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.errorCode").value("VARIANT_NOT_FOUND"));
-
-        mvc.perform(put(path(buyer.customerId(), sku)).header("Authorization", "Bearer " + admin)
-                        .contentType("application/json").content(withVersion(tiers(Map.of(1, 9_000L)), 7)))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("OPTIMISTIC_LOCK"));
-        assertThat(jdbc.queryForObject("""
-                SELECT count(*) FROM platform.audit_log WHERE resource_type='customer-price' AND resource_id=?
-                  AND action='CREATE' AND outcome='SUCCESS'""", Long.class, buyer.customerId().toString())).isEqualTo(1);
-    }
-
-    /**
-     * 13 BR-04, BR-10: the portal's price route and Sales' "what the customer pays now" are gone; the internal price is
-     * read as it is. Every storefront screen is {@code StorefrontWithoutPricesIntegrationTest}'s.
-     */
-    @Test
-    void thePortalPriceRouteAndTheSalesScheduleAreGone() throws Exception {
+    void theCustomerPriceListIsGone() throws Exception {
         Buyer own = buyer("ACTIVE");
         String sku = ownSku(own);
-        createPrice(own.customerId(), sku, tiers(Map.of(2, 11_000L, 10, 10_000L))).andExpect(status().isCreated());
-
-        // The portal's price endpoint is gone, whoever asks.
+        String path = "/api/v1/catalog/customer-prices/" + own.customerId() + "/" + sku;
+        for (String token : List.of(admin, sales, own.token())) {
+            mvc.perform(post(path).header("Authorization", "Bearer " + token).contentType("application/json")
+                    .content("{\"tiers\":[{\"minQuantity\":1,\"unitPrice\":11000}]}"))
+                    .andExpect(status().isNotFound());
+            mvc.perform(get(path).header("Authorization", "Bearer " + token)).andExpect(status().isNotFound());
+            mvc.perform(get("/api/v1/catalog/customer-prices").param("customerId", own.customerId().toString())
+                    .header("Authorization", "Bearer " + token)).andExpect(status().isNotFound());
+        }
+        // The portal's price endpoint went with 5-3, whoever asks.
         for (String asked : List.of(sku, BLANK)) {
             mvc.perform(get("/api/v1/catalog/products/prices").param("sku", asked)
                     .header("Authorization", "Bearer " + own.token())).andExpect(status().isNotFound());
         }
-        // Sales' "what the customer pays now" was the storefront's resolution: gone with it; the price is read as it is.
-        mvc.perform(get(path(own.customerId(), sku) + "/schedule").header("Authorization", "Bearer " + sales))
-                .andExpect(status().isNotFound());
-        mvc.perform(get(path(own.customerId(), sku)).header("Authorization", "Bearer " + sales))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.moq").value(2));
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM identity.permission WHERE resource = 'catalog-customer-prices'", Long.class))
+                .isZero();
+        assertThat(jdbc.queryForObject("SELECT to_regclass('catalog.customer_price') IS NULL", Boolean.class)).isTrue();
     }
 
     /** 13 BR-04, D14: no group price - a customer's group prices nothing, and its routes are gone. */
@@ -260,7 +166,6 @@ class CustomerPricingIntegrationTest {
     void aCustomerCannotCheckOutAtAll() throws Exception {
         Buyer buyer = buyer("ACTIVE");
         String sku = ownSku(buyer);
-        createPrice(buyer.customerId(), sku, tiers(Map.of(1, 9_000L))).andExpect(status().isCreated());
 
         // The customer does not place orders (kltn-docs 14 BR-01, BR-02; team plan 5-2): its own SKU is quoted, a stock
         // variant is drawn up by Sales, and the checkout that priced them is gone, at any price.
@@ -268,40 +173,17 @@ class CustomerPricingIntegrationTest {
         order(buyer, List.of(line(BLANK, 1, 9_000L))).andExpect(status().isForbidden());
     }
 
-    @Test
-    void concurrentEditorsAreSerialised() throws Exception {
-        Buyer buyer = buyer("ACTIVE");
-        String sku = ownSku(buyer);
-        List<Object> creates = race(List.of(
-                () -> prices.create(buyer.customerId(), sku, List.of(tier(1, 11_000L)), null),
-                () -> prices.create(buyer.customerId(), sku, List.of(tier(1, 10_000L)), null)));
-        assertThat(creates.stream().filter(CustomerPriceService.PriceView.class::isInstance)).hasSize(1);
-        assertThat(creates.stream().filter(BusinessException.class::isInstance)
-                .map(e -> ((BusinessException) e).errorCode())).containsExactly(ErrorCode.CONFLICT);
-
-        List<Object> edits = race(List.of(
-                () -> prices.replace(buyer.customerId(), sku, List.of(tier(1, 9_000L)), null, 0),
-                () -> prices.replace(buyer.customerId(), sku, List.of(tier(1, 8_000L)), null, 0)));
-        assertThat(edits.stream().filter(CustomerPriceService.PriceView.class::isInstance)).hasSize(1);
-        assertThat(edits.stream().filter(BusinessException.class::isInstance)
-                .map(e -> ((BusinessException) e).errorCode())).containsExactly(ErrorCode.OPTIMISTIC_LOCK);
-        assertThat(jdbc.queryForObject("""
-                SELECT count(*) FROM catalog.customer_price_tier t JOIN catalog.customer_price p ON p.id = t.customer_price_id
-                WHERE p.customer_id = ?""", Long.class, buyer.customerId())).isEqualTo(1);
-    }
-
     /**
      * B2.3 (BR-Q11, replacing 14 BR-10's "10% below the customer's own price"): Sales negotiate any valid price, but one
      * below the SKU's floor waits for the Sales Manager, who alone approves it - over HTTP, with security on.
      * Server-side validation, the quote's price snapshot, audit and the customer's own acceptance all stay; the quote
-     * keeps its price when the customer's price changes. Where a quote line's price starts from, and a SKU with no cost,
-     * are QuotePriceApprovalIntegrationTest's (the two tests of the customer's price as a starting point went with it).
+     * keeps its price when the SKU's cost changes. Where a quote line's price starts from, and a SKU with no cost, are
+     * QuotePriceApprovalIntegrationTest's.
      */
     @Test
     void aNegotiatedPriceFarBelowWaitsForTheSalesManagerAndOnlyTheCustomerAccepts() throws Exception {
         Buyer buyer = buyer("ACTIVE");
         String sku = ownSku(buyer);
-        createPrice(buyer.customerId(), sku, tiers(Map.of(1, 10_000L))).andExpect(status().isCreated());
         com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 750);   // floor 825 a piece
         CurrentUser salesUser = salesUser();
 
@@ -354,8 +236,8 @@ class CustomerPricingIntegrationTest {
                 .andExpect(jsonPath("$.data.lines[0].unitsPerCarton").value(10))
                 .andExpect(jsonPath("$.data.lines[0].tiers[0].unitPrice").value(800));
 
-        // The quote keeps its negotiated price when the customer's price changes (14 BR-06).
-        prices.replace(buyer.customerId(), sku, List.of(tier(1, 9_000L)), null, 0);
+        // The quote keeps its negotiated price when the SKU's cost changes (14 BR-06): a new sheet above the price.
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 2_000);
         assertThat(quotes.get(salesUser, created.id()).lines().getFirst().tiers())
                 .extracting(t -> t.unitPrice().longValue()).containsExactly(800L);
     }
@@ -421,15 +303,6 @@ class CustomerPricingIntegrationTest {
         return identities.login(new LoginCommand(username, PASSWORD, null, "scrum428")).accessToken();
     }
 
-    private static String path(UUID customerId, String sku) {
-        return "/api/v1/catalog/customer-prices/" + customerId + "/" + sku;
-    }
-
-    private ResultActions createPrice(UUID customerId, String sku, String body) throws Exception {
-        return mvc.perform(post(path(customerId, sku)).header("Authorization", "Bearer " + admin)
-                .contentType("application/json").content(body));
-    }
-
     private ResultActions order(Buyer buyer, List<Map<String, Object>> lines) throws Exception {
         return mvc.perform(post("/api/v1/orders").header("Authorization", "Bearer " + buyer.token())
                 .contentType("application/json").content(mapper.writeValueAsString(Map.of(
@@ -438,46 +311,6 @@ class CustomerPricingIntegrationTest {
 
     private static Map<String, Object> line(String sku, int quantity, long unitPrice) {
         return Map.of("sku", sku, "quantity", quantity, "unitPrice", unitPrice);
-    }
-
-    private String tiers(Map<Integer, Long> tiers) throws Exception {
-        List<Map<String, Object>> rows = new ArrayList<>();
-        tiers.forEach((min, price) -> rows.add(Map.of("minQuantity", min, "unitPrice", price)));
-        return mapper.writeValueAsString(Map.of("tiers", rows));
-    }
-
-    private String withVersion(String body, long version) throws Exception {
-        var node = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(body);
-        node.put("version", version);
-        return mapper.writeValueAsString(node);
-    }
-
-    private static CustomerPriceService.TierInput tier(int min, long price) {
-        return new CustomerPriceService.TierInput(min, BigDecimal.valueOf(price));
-    }
-
-    private static List<Object> race(List<Callable<Object>> attempts) throws Exception {
-        var pool = Executors.newFixedThreadPool(attempts.size());
-        try {
-            CountDownLatch start = new CountDownLatch(1);
-            List<Future<Object>> futures = new ArrayList<>();
-            for (Callable<Object> attempt : attempts) {
-                futures.add(pool.submit(() -> {
-                    start.await();
-                    try {
-                        return attempt.call();
-                    } catch (BusinessException refused) {
-                        return refused;
-                    }
-                }));
-            }
-            start.countDown();
-            List<Object> outcomes = new ArrayList<>();
-            for (Future<Object> future : futures) outcomes.add(future.get(30, TimeUnit.SECONDS));
-            return outcomes;
-        } finally {
-            pool.shutdownNow();
-        }
     }
 
     /**

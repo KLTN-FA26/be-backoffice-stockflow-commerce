@@ -56,8 +56,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>Rows are inserted the way the flows leave them; how they got there is the owning modules' tests' business. Every
  * fixture is this test's own - two fresh warehouses, customers and receipt numbers carrying a tag - so another test's
- * rows never change what is counted here. A price is the customer's own, on a SKU the customer owns (kltn-docs 13
- * BR-04, {@code tg_customer_price_own_sku}); a goods receipt is against a real production order
+ * rows never change what is counted here. A price is the standard price of the variant a SKU the customer owns was
+ * drawn on (kltn-docs 13 BR-04; since B2.4 there is no customer-specific price); a goods receipt is against a real production order
  * ({@link ProductionReceivables}), which is why the class runs as a {@link SecuredProductionReceiptTest}.</p>
  */
 @SecuredProductionReceiptTest
@@ -105,10 +105,10 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
     // ------------------------------------------------------------------------------------------------- prices
 
     @Test
-    @DisplayName("Sales gets the customer's own tiers on its own SKU, counted in cartons, and the tier a quantity falls "
-            + "in; a fragment of the name offers the customers it matches, by name only")
+    @DisplayName("Sales gets the standard price behind the customer's own SKU, counted in cartons, and the tier a "
+            + "quantity falls in; a fragment of the name offers the customers it matches, by name only")
     void pricesAsSalesQuotesThem() throws Exception {
-        assertThat(granted("SALES_STAFF", "catalog-customer-prices:READ")).as("the seeded grant this case relies on")
+        assertThat(granted("SALES_STAFF", "catalog-standard-prices:READ")).as("the seeded grant this case relies on")
                 .isTrue();
         Customers customers = customers();
         String sku = ownPrice(customers.abc());
@@ -116,7 +116,7 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
         script(toolUse(call("toolu_exact", "getCustomerPrice", price(customers.abcName(),
                                 sku.toLowerCase(Locale.ROOT), 120)),
                         call("toolu_fragment", "getCustomerPrice", price("In Ly " + tag, sku, 0))),
-                answer("Giá riêng của KH#1: từ 100 thùng 1.400 ₫/cái."), answer("KH#1 không có giá nào khác."));
+                answer("Giá tham khảo cho KH#1: từ 100 thùng 1.400 ₫/cái."), answer("KH#1 không có giá nào khác."));
         String conversation = start(Role.SALES_STAFF, seller);
 
         String shown = http.asRole(Role.SALES_STAFF, seller, ask(conversation, "Khách " + customers.abcName()
@@ -129,7 +129,7 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
         assertThat(exact).as("the model provider is sent the alias, never the name").doesNotContain(
                 customers.abcName());
         assertThat(JsonPath.<String>read(shown, "$.data.answer")).as("the panel shows the name")
-                .isEqualTo("Giá riêng của " + customers.abcName() + ": từ 100 thùng 1.400 ₫/cái.");
+                .isEqualTo("Giá tham khảo cho " + customers.abcName() + ": từ 100 thùng 1.400 ₫/cái.");
         String reopened = http.asRole(Role.SALES_STAFF, seller, get(BASE + "/" + conversation + "/messages"))
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         assertThat(reopened).as("and so does the conversation reopened").contains(customers.abcName())
@@ -146,11 +146,15 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
                 .getResponse().getContentAsString(StandardCharsets.UTF_8))
                 .contains("Khách " + customers.abcName() + " còn giá nào khác không?").doesNotContain("KH#1");
         assertThat(JsonPath.<String>read(exact, "$.sku")).as("normalised as the screen does").isEqualTo(sku);
-        assertThat(JsonPath.<String>read(exact, "$.measure")).as("the customer's own SKU is priced by the carton")
+        assertThat(JsonPath.<String>read(exact, "$.measure")).as("a standard price counts cartons")
                 .isEqualTo("CARTON");
         assertThat(JsonPath.<Integer>read(exact, "$.unitsPerCarton")).isEqualTo(PER_CARTON);
         assertThat(JsonPath.<String>read(exact, "$.customerStatus")).isEqualTo("ACTIVE");
         assertThat(JsonPath.<Integer>read(exact, "$.moq")).isEqualTo(50);
+        assertThat(JsonPath.<String>read(exact, "$.standardPriceOf")).as("the variant the SKU was drawn on")
+                .isEqualTo(variantOf(sku));
+        assertThat(exact).as("B2.4: no customer price, never a cost").doesNotContain("CUSTOMER_PRICE", "priceKind",
+                "unitCost");
         assertThat(JsonPath.<List<Integer>>read(exact, "$.tiers[*].minQuantity")).containsExactly(50, 100);
         assertThat(JsonPath.<Integer>read(exact, "$.tierForQuantity.minQuantity")).isEqualTo(100);
         assertThat(JsonPath.<Number>read(exact, "$.tierForQuantity.unitPrice").doubleValue()).isEqualTo(1_400d);
@@ -170,9 +174,9 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
 
     @Test
     @DisplayName("the Sales Manager gets a price by the tax code typed with a blank, and a quantity under the first "
-            + "tier is below the customer's minimum, with no tier; another customer has no price, and none behind it")
+            + "tier is below the price's minimum, with no tier; another customer's SKU has no price, and none behind it")
     void pricesByTaxCodeAndBelowTheMinimum() throws Exception {
-        assertThat(granted("SALES_MANAGER", "catalog-customer-prices:READ")).isTrue();
+        assertThat(granted("SALES_MANAGER", "catalog-standard-prices:READ")).isTrue();
         Customers customers = customers();
         String sku = ownPrice(customers.abc());
         UUID manager = staff("SALES_MANAGER");
@@ -194,7 +198,7 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
         String other = result(conversation, "toolu_other");
         assertThat(named(conversation, JsonPath.read(other, "$.customerName"))).isEqualTo(customers.branchName());
         assertThat(JsonPath.<List<Object>>read(other, "$.tiers")).isEmpty();
-        assertThat(JsonPath.<String>read(other, "$.note")).contains("no price of its own");
+        assertThat(JsonPath.<String>read(other, "$.note")).contains("not one of this customer's own SKUs");
     }
 
     // ------------------------------------------------------------------------------------------------- customers
@@ -371,10 +375,10 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
     @DisplayName("a role without a screen's permission is DENIED, told which permission, and sees no row")
     void deniedWithoutTheScreensPermission() throws Exception {
         assertThat(granted("ACCOUNTANT", "fulfillment-pick-lists:READ")).isFalse();
-        assertThat(granted("ACCOUNTANT", "catalog-customer-prices:READ")).isFalse();
+        assertThat(granted("ACCOUNTANT", "catalog-standard-prices:READ")).isFalse();
         // The Accountant reads goods receipts since V20261222000100 (it signs the return receipt's voucher); Sales do not.
         assertThat(granted("SALES_STAFF", "procurement-goods-receipts:READ")).isFalse();
-        assertThat(granted("WAREHOUSE_MANAGER", "catalog-customer-prices:READ")).isFalse();
+        assertThat(granted("WAREHOUSE_MANAGER", "catalog-standard-prices:READ")).isFalse();
         Customers customers = customers();
         String sku = ownPrice(customers.abc());
         UUID accountant = staff("ACCOUNTANT");
@@ -388,7 +392,7 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
         assertThat(outcome(asked, "toolu_tasks")).isEqualTo("DENIED");
         assertThat(result(asked, "toolu_tasks")).startsWith("NOT_PERMITTED").contains("fulfillment-pick-lists:READ");
         assertThat(outcome(asked, "toolu_price")).isEqualTo("DENIED");
-        assertThat(result(asked, "toolu_price")).contains("catalog-customer-prices:READ")
+        assertThat(result(asked, "toolu_price")).contains("catalog-standard-prices:READ")
                 .doesNotContain("1400", customers.abcName());
 
         UUID seller = staff("SALES_STAFF");
@@ -408,7 +412,7 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
                 .andExpect(status().isOk());
 
         assertThat(outcome(managed, "toolu_manager_price")).isEqualTo("DENIED");
-        assertThat(result(managed, "toolu_manager_price")).contains("catalog-customer-prices:READ")
+        assertThat(result(managed, "toolu_manager_price")).contains("catalog-standard-prices:READ")
                 .doesNotContain(customers.abcName());
     }
 
@@ -454,26 +458,36 @@ class AssistantCustomerAndQueueToolsIntegrationTest {
     }
 
     /**
-     * A SKU of the customer's own, in cartons of {@value #PER_CARTON} (as a confirmed design leaves it), and the
-     * customer's price for it: from 50 cartons 1 500 ₫ a piece, from 100 cartons 1 400 ₫. There is no other price
-     * behind it (kltn-docs 13 BR-04).
+     * A SKU of the customer's own, in cartons of {@value #PER_CARTON} (as a confirmed design leaves it), and the standard
+     * price of the variant it was drawn on: from 50 cartons 1 500 ₫ a piece, from 100 cartons 1 400 ₫ (in place of the
+     * fixture's price of one). There is no customer-specific price (B2.4).
      *
      * @return the SKU
      */
     private String ownPrice(UUID customer) {
-        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, PER_CARTON).sku();
+        CustomerSkuRows.Issued issued = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, PER_CARTON);
         UUID price = Identifiers.newId();
         tx.executeWithoutResult(s -> {
+            String variant = jdbc.queryForObject("SELECT sku FROM product.variants WHERE id = ?", String.class,
+                    issued.sourceVariantId());
+            jdbc.update("DELETE FROM catalog.standard_price WHERE sku = ?", variant);
             jdbc.update("""
-                    INSERT INTO catalog.customer_price (id, customer_id, sku, currency, version, created_at)
-                    VALUES (?, ?, ?, 'VND', 0, NOW())""", price, customer, sku);
+                    INSERT INTO catalog.standard_price (id, sku, currency, version, created_at)
+                    VALUES (?, ?, 'VND', 0, NOW())""", price, variant);
             jdbc.update("""
-                    INSERT INTO catalog.customer_price_tier (id, customer_price_id, min_quantity, unit_price, version,
+                    INSERT INTO catalog.standard_price_tier (id, standard_price_id, min_quantity, unit_price, version,
                                                              created_at)
                     VALUES (?, ?, 50, 1500, 0, NOW()), (?, ?, 100, 1400, 0, NOW())""",
                     Identifiers.newId(), price, Identifiers.newId(), price);
         });
-        return sku;
+        return issued.sku();
+    }
+
+    /** The catalogue variant {@code sku} was drawn on. */
+    private String variantOf(String sku) {
+        return jdbc.queryForObject("""
+                SELECT v.sku FROM product.customer_skus c JOIN product.variants v ON v.id = c.variant_id
+                 WHERE c.sku = ?""", String.class, sku);
     }
 
     /** A released order being picked in {@code warehouse}, its task assigned to {@code assignee}; its number. */

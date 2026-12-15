@@ -26,9 +26,8 @@ import java.util.List;
 
 /**
  * Back office: the standard price of each variant of the catalogue, by carton break (kltn-docs 13 BR-04 as changed on
- * 2026-11-26). The Sales Manager edits; Sales reads - a quote line of a SKU drawn on the variant starts from it when the
- * customer has no price of its own, and a quote priced more than the threshold below it waits for the Sales Manager
- * (14 BR-10). Only staff hold this resource, and there is no portal path to it: a customer sees a price only on a quote,
+ * 2026-11-26). The Sales Manager edits; Sales reads it as a reference only (P3): since B2.3 a quote is priced from the
+ * SKU's cost and the margin bands, and since B2.4 there is no price per customer. Only staff hold this resource, and there is no portal path to it: a customer sees a price only on a quote,
  * order or contract.
  */
 @RestController
