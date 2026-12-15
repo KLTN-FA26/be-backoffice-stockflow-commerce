@@ -7,6 +7,7 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.design.api.DesignPrint;
 import com.stockflow.design.api.DesignPrints;
 import com.stockflow.order.internal.domain.CostSheet;
+import com.stockflow.order.internal.domain.PlateSetStatus;
 import com.stockflow.order.internal.domain.PrintComparison;
 import com.stockflow.order.internal.entity.CostRequestJpaEntity;
 import com.stockflow.order.internal.entity.SkuCostSheetJpaEntity;
@@ -30,8 +31,9 @@ import java.util.UUID;
  * "Compared with the previous version" (ADR-0021; KE-HOACH 3.11.4b; BR-Q31; THIET-KE k.2): a SKU whose design revises
  * an approved one, side by side with the SKU of that one - method, layout, colours, plates, inks and what differs. The
  * Accountant and the Sales Manager also see the previous SKU's last cost sheet, the figure they price the revision
- * from; Sales see the same block without any cost ({@link SalesComparison} has no field that could carry one). Nothing
- * here decides whether a plate is reused or what a print costs: people do (BR-Q01).
+ * from; Sales see the same block without any cost ({@link SalesComparison} has no field that could carry one). Both
+ * see the plate sets the previous SKU printed with (status, keeper, last use), staff with their cost. Nothing here
+ * decides whether a plate is reused or what a print costs: people do (BR-Q01).
  *
  * <p>A SKU that revises nothing has no previous side ({@code parent} null, no differences): the screen shows no block.
  * Reads only, a fixed number of statements.</p>
@@ -58,14 +60,32 @@ public class SkuComparisonService {
                                     List<CostBreakView> breaks) {
     }
 
-    /** The staff's block, with the previous SKU's last cost sheet ({@code sales-cost-sheets:READ}). */
+    /**
+     * A plate set the previous SKU printed with (THIET-KE k.6: status, keeper, last use, units printed, and the cost
+     * for those who may see it), so whoever prices the revision sees whether its plates are still there to reuse.
+     */
+    public record PlateSetSide(UUID id, PlateSetStatus status, boolean expired, String plateReuse, int plateCount,
+                               String holderName, LocalDate lastUsedOn, long unitsPrinted, LocalDate keepUntil,
+                               BigDecimal cost) {
+    }
+
+    /** {@link PlateSetSide} without the cost, for Sales. */
+    public record SalesPlateSetSide(UUID id, PlateSetStatus status, boolean expired, String plateReuse, int plateCount,
+                                    String holderName, LocalDate lastUsedOn, long unitsPrinted, LocalDate keepUntil) {
+    }
+
+    /** The staff's block, with the previous SKU's last cost sheet and plate sets ({@code sales-cost-sheets:READ}). */
     public record CostComparison(SkuSide current, SkuSide parent, LastCostSheetView parentLastCostSheet,
-                                 List<PrintComparison.Difference> differences) {
+                                 List<PlateSetSide> parentPlateSets, List<PrintComparison.Difference> differences) {
     }
 
     /** Sales' block: the same sides and differences, and no cost (BR-Q31; quote rework: Sales never see a cost). */
-    public record SalesComparison(SkuSide current, SkuSide parent, List<PrintComparison.Difference> differences) {
+    public record SalesComparison(SkuSide current, SkuSide parent, List<SalesPlateSetSide> parentPlateSets,
+                                  List<PrintComparison.Difference> differences) {
     }
+
+    /** At most this many of the previous SKU's plate sets are shown, newest first. */
+    private static final int PLATE_SETS_SHOWN = 20;
 
     private final CustomerSkus customerSkus;
     private final SkuRevisions revisions;
@@ -73,16 +93,18 @@ public class SkuComparisonService {
     private final SkuCostSheetJpaRepository sheets;
     private final CostRequestJpaRepository requests;
     private final CustomerOwnership ownership;
+    private final PlateSetService plateSets;
 
     SkuComparisonService(CustomerSkus customerSkus, SkuRevisions revisions, DesignPrints prints,
                          SkuCostSheetJpaRepository sheets, CostRequestJpaRepository requests,
-                         CustomerOwnership ownership) {
+                         CustomerOwnership ownership, PlateSetService plateSets) {
         this.customerSkus = customerSkus;
         this.revisions = revisions;
         this.prints = prints;
         this.sheets = sheets;
         this.requests = requests;
         this.ownership = ownership;
+        this.plateSets = plateSets;
     }
 
     /** The block of a pricing request's SKU. 404 for no such request. */
@@ -117,7 +139,11 @@ public class SkuComparisonService {
         CustomerSku current = sku(sku);
         ownership.requireMayActFor(user, current.ownerCustomerId());
         Sides sides = sides(current);
-        return new SalesComparison(sides.current, sides.parent, sides.differences);
+        List<SalesPlateSetSide> plates = parentPlateSets(sides).stream()
+                .map(p -> new SalesPlateSetSide(p.id(), p.status(), p.expired(), p.plateReuse(), p.plateCount(),
+                        p.holderName(), p.lastUsedOn(), p.unitsPrinted(), p.keepUntil()))
+                .toList();
+        return new SalesComparison(sides.current, sides.parent, plates, sides.differences);
     }
 
     private CostComparison withCost(CustomerSku current) {
@@ -131,7 +157,22 @@ public class SkuComparisonService {
                         sheet.breaks().stream().map(b -> new CostBreakView(b.minCartons(), b.unitCost())).toList());
             }
         }
-        return new CostComparison(sides.current, sides.parent, last, sides.differences);
+        return new CostComparison(sides.current, sides.parent, last, parentPlateSets(sides), sides.differences);
+    }
+
+    /** The previous SKU's plate sets, newest first; none when the SKU revises nothing. */
+    private List<PlateSetSide> parentPlateSets(Sides sides) {
+        if (sides.parent == null) {
+            return List.of();
+        }
+        String parentSku = sides.parent.sku();
+        // The list filters by part of a code: keep only the sets that name the previous SKU itself.
+        return plateSets.list(new PlateSetService.Filter(null, null, null, parentSku, null), 0, PLATE_SETS_SHOWN)
+                .items().stream()
+                .filter(set -> set.skus().stream().anyMatch(s -> parentSku.equals(s.sku())))
+                .map(set -> new PlateSetSide(set.id(), set.status(), set.expired(), set.plateReuse(), set.plateCount(),
+                        set.holderName(), set.lastUsedOn(), set.unitsPrinted(), set.keepUntil(), set.cost()))
+                .toList();
     }
 
     private record Sides(SkuSide current, SkuSide parent, List<PrintComparison.Difference> differences) {

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.security.Role;
 import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
+import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.RevisionSkus;
 import com.stockflow.support.SecuredIntegrationTest;
@@ -59,6 +60,7 @@ class SkuComparisonIntegrationTest {
     private UUID customer;
     private CustomerSkuRows.Issued parent;
     private CustomerSkuRows.Issued revision;
+    private UUID parentPlates;
 
     @BeforeEach
     void setUp() {
@@ -70,6 +72,7 @@ class SkuComparisonIntegrationTest {
         customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         parent = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
         revision = RevisionSkus.revise(jdbc, tx, entityManager, customer, parent, 3);
+        parentPlates = tx.execute(s -> PlateSetRows.notMade(jdbc, parent.sku()));
     }
 
     @Test
@@ -91,6 +94,11 @@ class SkuComparisonIntegrationTest {
         assertThat(ofSku.at("/current/print/inks/0/ref").asText()).isEqualTo("PANTONE 186 C");
         assertThat(ofSku.at("/parentLastCostSheet/id").asText()).isEqualTo(newest.toString());
         assertThat(ofSku.at("/parentLastCostSheet/breaks/0/unitCost").decimalValue()).isEqualByComparingTo("1200");
+        JsonNode kept = plateSet(ofSku, parentPlates);
+        assertThat(kept.at("/status").asText()).isEqualTo("NOT_MADE");
+        assertThat(kept.at("/plateReuse").asText()).isEqualTo("REUSABLE");
+        assertThat(kept.at("/plateCount").asInt()).isEqualTo(4);
+        assertThat(kept.at("/cost").decimalValue()).isEqualByComparingTo("1500000");
 
         JsonNode asked = data(http.asRole(Role.SALES_STAFF, sales, post("/api/v1/cost-requests")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -116,6 +124,7 @@ class SkuComparisonIntegrationTest {
         assertThat(absent(plain.path("parent"))).isTrue();
         assertThat(absent(plain.path("parentLastCostSheet"))).isTrue();
         assertThat(plain.path("differences")).isEmpty();
+        assertThat(plain.path("parentPlateSets")).as("no previous SKU, no plates to show").isEmpty();
 
         JsonNode forSales = data(salesView(parent.sku()).andExpect(status().isOk()));
         assertThat(absent(forSales.path("parent"))).isTrue();
@@ -139,6 +148,7 @@ class SkuComparisonIntegrationTest {
         JsonNode view = mapper.readTree(body).path("data");
         assertThat(view.at("/parent/sku").asText()).isEqualTo(parent.sku());
         assertThat(view.at("/differences").toString()).isEqualTo("[\"PLATE_COUNT\",\"INKS\"]");
+        assertThat(plateSet(view, parentPlates).at("/status").asText()).isEqualTo("NOT_MADE");
         assertThat(fieldNames(view)).noneMatch(name -> name.toLowerCase(Locale.ROOT).contains("cost")
                 || name.toLowerCase(Locale.ROOT).contains("price") || name.toLowerCase(Locale.ROOT).contains("sheet"));
     }
@@ -165,6 +175,16 @@ class SkuComparisonIntegrationTest {
                 .andExpect(jsonPath("$.errorCode").value("CUSTOMER_OWNED_BY_OTHER_SALES"));
         http.asRole(Role.SALES_STAFF, other, get("/api/v1/quotes/lines/print-comparison").param("sku", revision.sku()))
                 .andExpect(status().isOk());
+    }
+
+    /** The previous SKU's plate set {@code id} in a comparison block. */
+    private static JsonNode plateSet(JsonNode block, UUID id) {
+        for (JsonNode set : block.path("parentPlateSets")) {
+            if (id.toString().equals(set.path("id").asText())) {
+                return set;
+            }
+        }
+        throw new AssertionError("no plate set " + id + " in " + block.path("parentPlateSets"));
     }
 
     private ResultActions salesView(String sku) throws Exception {
