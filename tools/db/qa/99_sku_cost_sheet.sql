@@ -65,20 +65,24 @@ SELECT pg_temp.expect_true('S0 a user and the three demo SKUs exist',
     (SELECT user_id IS NOT NULL AND do_id IS NOT NULL AND xanh_id IS NOT NULL AND other_id IS NOT NULL FROM qa_ref));
 
 -- A sheet of SKU `sku_id` with the given id, origin, source, entry, dates and breaks [(min_cartons, unit_cost)].
+-- A copy names the plate set the two SKUs share (V20270420000800): qa-cs:plates, written with S24; plates names
+-- another set, or none.
 CREATE FUNCTION pg_temp.sheet(sheet_id UUID, sku_id UUID, origin TEXT, source UUID, entered BOOLEAN,
-                              valid_from DATE, valid_until DATE, breaks INTEGER[][]) RETURNS TEXT
+                              valid_from DATE, valid_until DATE, breaks INTEGER[][],
+                              plates UUID DEFAULT md5('qa-cs:plates')::uuid) RETURNS TEXT
     LANGUAGE sql AS $$
     SELECT format($f$
         INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until,
-                                            origin, source_sheet_id, entered_by, entered_at)
-        SELECT %L, s.id, s.sku, s.customer_id, 'ACTIVE', %L, %L, %L, %L, %s, NOW()
+                                            origin, source_sheet_id, entered_by, entered_at, copied_for_plate_set_id)
+        SELECT %L, s.id, s.sku, s.customer_id, 'ACTIVE', %L, %L, %L, %L, %s, NOW(), %s
           FROM product.customer_skus s WHERE s.id = %L;
         INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
         SELECT %L, b[1], b[2] FROM (SELECT %L::integer[][] AS a) x,
                LATERAL (SELECT ARRAY[x.a[i][1], x.a[i][2]] AS b FROM generate_subscripts(x.a, 1) AS i) y $f$,
         sheet_id, valid_from, valid_until, origin, source,
-        CASE WHEN entered THEN quote_literal((SELECT user_id FROM qa_ref)) ELSE 'NULL' END, sku_id,
-        sheet_id, breaks)
+        CASE WHEN entered THEN quote_literal((SELECT user_id FROM qa_ref)) ELSE 'NULL' END,
+        CASE WHEN origin = 'COPIED_FROM_PARENT' AND plates IS NOT NULL THEN quote_literal(plates) ELSE 'NULL' END,
+        sku_id, sheet_id, breaks)
 $$;
 
 -- ---- one in force, never changed ------------------------------------------------------------------------------------
@@ -169,14 +173,27 @@ SELECT pg_temp.expect_fail('S22 the source of a sheet changed', 'immutable once 
 -- ---- copy for a revision that reuses the plates (T2) ---------------------------------------------------------------
 -- XANH has a typed sheet; a copy needs it gone, so the copies below supersede x1 in the same statement.
 
-CREATE FUNCTION pg_temp.copy(copy_id TEXT, source UUID, entered BOOLEAN, valid_until DATE, extra TEXT DEFAULT '')
+CREATE FUNCTION pg_temp.copy(copy_id TEXT, source UUID, entered BOOLEAN, valid_until DATE, extra TEXT DEFAULT '',
+                             plates UUID DEFAULT md5('qa-cs:plates')::uuid)
     RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$ UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(),
                          superseded_by_id = md5(%L)::uuid WHERE id = md5('qa-cs:x1')::uuid; $f$, copy_id)
         || pg_temp.sheet(md5(copy_id)::uuid, (SELECT xanh_id FROM qa_ref), 'COPIED_FROM_PARENT', source, entered,
-                         LEAST((SELECT today FROM qa_ref), valid_until), valid_until, ARRAY[[10, 900], [1, 1000]])
+                         LEAST((SELECT today FROM qa_ref), valid_until), valid_until, ARRAY[[10, 900], [1, 1000]],
+                         plates)
         || extra
 $$;
+
+-- The set XANH would reuse from DO: kept plates, not made yet (a SKU may have one besides its set made for every run).
+SELECT pg_temp.expect_ok('S22b DO and XANH share a set of kept plates', $q$
+    INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                    origin_snapshot_id, status, entered_by, entered_at)
+    SELECT md5('qa-cs:plates')::uuid, 'FLEXO', 'REUSABLE', 2, 1500000, 'NEW_DESIGN', FALSE, c.design_snapshot_id,
+           'NOT_MADE', (SELECT user_id FROM qa_ref), NOW()
+      FROM product.customer_skus c WHERE c.sku = 'LY-GIAY-DEMO-12OZ-DO';
+    INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+    SELECT md5('qa-cs:plates')::uuid, c.id, c.sku FROM product.customer_skus c
+     WHERE c.sku IN ('LY-GIAY-DEMO-12OZ-DO', 'LY-GIAY-DEMO-12OZ-XANH') $q$);
 
 SELECT pg_temp.expect_fail('S23 a copy of DO''s sheet while XANH revises nothing', 'tg_sku_cost_sheet_origin',
     pg_temp.copy('qa-cs:c-noparent', md5('qa-cs:a2')::uuid, FALSE, today + 30)) FROM qa_ref;
@@ -203,6 +220,19 @@ SELECT pg_temp.expect_fail('S29 a copy that comes with a band of its own', 'tg_s
                                                  reason, set_by, set_at)
         VALUES (gen_random_uuid(), md5('qa-cs:c-band')::uuid, 5, 15, 'copied band', %L, NOW()) $f$, user_id)))
   FROM qa_ref;
+SELECT pg_temp.expect_fail('S29b a copy that names no plate set', 'ck_sku_cost_sheet_copied_for_plate_set',
+    pg_temp.copy('qa-cs:c-noset', md5('qa-cs:a2')::uuid, FALSE, today + 30, '', NULL)) FROM qa_ref;
+SELECT pg_temp.expect_fail('S29c a copy for a set XANH does not print with (DO''s own)', 'tg_sku_cost_sheet_origin',
+    pg_temp.copy('qa-cs:c-dosset', md5('qa-cs:a2')::uuid, FALSE, today + 30, '',
+                 (SELECT p.plate_set_id FROM ordering.plate_set_sku p
+                   WHERE p.sku = 'LY-GIAY-DEMO-12OZ-DO' AND p.plate_set_id <> md5('qa-cs:plates')::uuid LIMIT 1)))
+  FROM qa_ref;
+SELECT pg_temp.expect_fail('S29d a typed sheet that names a plate set', 'ck_sku_cost_sheet_copied_for_plate_set', $q$
+    INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until,
+                                        origin, entered_by, entered_at, copied_for_plate_set_id)
+    SELECT gen_random_uuid(), s.id, s.sku, s.customer_id, 'ACTIVE', r.today, r.today + 30, 'ENTERED', r.user_id, NOW(),
+           md5('qa-cs:plates')::uuid
+      FROM product.customer_skus s, qa_ref r WHERE s.id = r.xanh_id $q$);
 SELECT pg_temp.expect_ok('S30 XANH''s copy of DO''s sheet in force: same breaks and last day, nobody''s entry',
     pg_temp.copy('qa-cs:c-ok', md5('qa-cs:a2')::uuid, FALSE, today + 30)) FROM qa_ref;
 

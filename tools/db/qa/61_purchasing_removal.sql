@@ -8,6 +8,30 @@
 -- what the migration relaxed (the area, the bin) still works.
 -- =============================================================================
 \set ON_ERROR_STOP on
+-- A production order line names the plate set it prints with (V20270420000800): the SKU's live set - every demo SKU
+-- has one - or, for a SKU this script makes up, a set made for every run written for it here, as an approval would.
+CREATE FUNCTION pg_temp.qa_plate_set(sku_code TEXT) RETURNS UUID LANGUAGE plpgsql AS $qa_plate_set$
+DECLARE
+    found UUID;
+BEGIN
+    SELECT p.plate_set_id INTO found
+      FROM ordering.plate_set_sku p JOIN ordering.plate_set s ON s.id = p.plate_set_id
+     WHERE p.sku = sku_code AND s.status <> 'RETIRED'
+     ORDER BY s.entered_at, s.id LIMIT 1;
+    IF found IS NULL THEN
+        found := md5('qa:plate-set:' || sku_code)::uuid;
+        INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                        origin_snapshot_id, status, entered_by, entered_at)
+        SELECT found, 'SCREEN', 'PER_RUN', 2, 400000, 'PER_RUN', FALSE, c.design_snapshot_id, 'IN_USE',
+               (SELECT u.id FROM identity.app_user u ORDER BY u.created_at, u.id LIMIT 1), NOW()
+          FROM product.customer_skus c WHERE c.sku = sku_code;
+        INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+        SELECT found, c.id, c.sku FROM product.customer_skus c WHERE c.sku = sku_code;
+    END IF;
+    RETURN found;
+END
+$qa_plate_set$;
+
 BEGIN;
 
 -- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
@@ -164,9 +188,9 @@ VALUES (md5('qa61:prod')::uuid, 'PRD-20261109-6101', md5('qa61:so')::uuid, md5('
         md5('qa61:cust')::uuid, md5('qa61:producer')::uuid, md5('demo:wh:HCM')::uuid, CURRENT_DATE + 30, 'SENT', FALSE,
         FALSE, md5('demo:user:editor')::uuid, md5('demo:user:editor')::uuid, NOW());
 INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                            design_snapshot_id, print_file_checksum)
+                                            design_snapshot_id, print_file_checksum, plate_set_id)
 VALUES (md5('qa61:prod:line')::uuid, md5('qa61:prod')::uuid, md5('qa61:ol')::uuid, 'LY-GIAY-DEMO-12OZ-XANH', 5, 10,
-        md5('qa61:snap')::uuid, repeat('d', 64));
+        md5('qa61:snap')::uuid, repeat('d', 64), pg_temp.qa_plate_set('LY-GIAY-DEMO-12OZ-XANH'));
 -- An item nothing but a production order line names.
 INSERT INTO product.products (id, code, name, status, kind, tax_class, version, created_at)
 VALUES (md5('qa61:product')::uuid, 'QA61', 'QA 61', 'DRAFT', 'CUSTOMIZABLE', 'STANDARD', 0, NOW());
@@ -194,9 +218,9 @@ SELECT pg_temp.expect_ok('F3b an unused DRAFT variant may still be renamed: it h
     UPDATE product.variants SET sku = 'QA-61-FREE' WHERE id = md5('qa61:variant')::uuid $q$);
 SET LOCAL session_replication_role = replica;
 INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                            design_snapshot_id, print_file_checksum)
+                                            design_snapshot_id, print_file_checksum, plate_set_id)
 VALUES (md5('qa61:prod:line2')::uuid, md5('qa61:prod')::uuid, md5('qa61:ol2')::uuid, 'QA-61-ONLY', 1, 10,
-        md5('qa61:snap')::uuid, repeat('d', 64));
+        md5('qa61:snap')::uuid, repeat('d', 64), pg_temp.qa_plate_set('LY-GIAY-DEMO-12OZ-XANH'));
 SET LOCAL session_replication_role = origin;
 SELECT pg_temp.expect_true('F4 item_in_use counts a production order line', $c$
     inventory.item_in_use((SELECT id FROM inventory.inventory_items WHERE sku = 'QA-61-ONLY'), 'QA-61-ONLY') $c$);

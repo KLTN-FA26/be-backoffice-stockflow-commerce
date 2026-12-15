@@ -4,6 +4,30 @@
 -- sends and receives, V20261213000100; the HCM warehouse and its RECEIVING area HCM-RCV01). Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
+-- A production order line names the plate set it prints with (V20270420000800): the SKU's live set - every demo SKU
+-- has one - or, for a SKU this script makes up, a set made for every run written for it here, as an approval would.
+CREATE FUNCTION pg_temp.qa_plate_set(sku_code TEXT) RETURNS UUID LANGUAGE plpgsql AS $qa_plate_set$
+DECLARE
+    found UUID;
+BEGIN
+    SELECT p.plate_set_id INTO found
+      FROM ordering.plate_set_sku p JOIN ordering.plate_set s ON s.id = p.plate_set_id
+     WHERE p.sku = sku_code AND s.status <> 'RETIRED'
+     ORDER BY s.entered_at, s.id LIMIT 1;
+    IF found IS NULL THEN
+        found := md5('qa:plate-set:' || sku_code)::uuid;
+        INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                        origin_snapshot_id, status, entered_by, entered_at)
+        SELECT found, 'SCREEN', 'PER_RUN', 2, 400000, 'PER_RUN', FALSE, c.design_snapshot_id, 'IN_USE',
+               (SELECT u.id FROM identity.app_user u ORDER BY u.created_at, u.id LIMIT 1), NOW()
+          FROM product.customer_skus c WHERE c.sku = sku_code;
+        INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+        SELECT found, c.id, c.sku FROM product.customer_skus c WHERE c.sku = sku_code;
+    END IF;
+    RETURN found;
+END
+$qa_plate_set$;
+
 BEGIN;
 
 -- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
@@ -166,9 +190,9 @@ CREATE FUNCTION pg_temp.sent(po_id UUID, po_code TEXT, sample BOOLEAN, cartons I
            o.shipping_warehouse_id, CURRENT_DATE + 30, 'DRAFT', sample, sample,  NULL, md5('demo:user:editor')::uuid
       FROM ordering.customer_order o WHERE o.id = md5('qa22:order')::uuid;
     INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                                design_snapshot_id, print_file_checksum)
+                                                design_snapshot_id, print_file_checksum, plate_set_id)
     VALUES (md5(po_code || ':line')::uuid, po_id, md5('qa22:line')::uuid, 'QA-PRR-OWN', cartons, 50,
-            md5('qa22:snap')::uuid, repeat('d', 64));
+            md5('qa22:snap')::uuid, repeat('d', 64), pg_temp.qa_plate_set('QA-PRR-OWN'));
     UPDATE ordering.production_order SET status = 'SENT', sent_by = md5('demo:user:editor')::uuid, sent_at = NOW()
      WHERE id = po_id;
 $$;
@@ -212,9 +236,9 @@ SELECT pg_temp.expect_fail('PR1 a receipt against a production order still a dra
            receiving_warehouse_id, need_by_date, 'DRAFT', FALSE, FALSE, drawn_up_by
       FROM ordering.production_order WHERE id = md5('qa22:po1')::uuid;
     INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                                design_snapshot_id, print_file_checksum)
+                                                design_snapshot_id, print_file_checksum, plate_set_id)
     VALUES (gen_random_uuid(), md5('qa22:po0')::uuid, md5('qa22:line')::uuid, 'QA-PRR-OWN', 2, 50,
-            md5('qa22:snap')::uuid, repeat('d', 64));
+            md5('qa22:snap')::uuid, repeat('d', 64), pg_temp.qa_plate_set('QA-PRR-OWN'));
     SELECT pg_temp.receipt(md5('qa22:gr0')::uuid, 'GR-QA22-0', md5('qa22:po0')::uuid, 'HCM', TRUE) $q$);
 SELECT pg_temp.expect_fail('PR2 a receipt against a SENT production order whose print sample is not approved (BR-15)', $q$
     SELECT pg_temp.receipt(md5('qa22:gr0')::uuid, 'GR-QA22-0', md5('qa22:po2')::uuid, 'HCM', TRUE) $q$);

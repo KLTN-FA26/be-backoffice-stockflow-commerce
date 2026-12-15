@@ -1,0 +1,322 @@
+-- =============================================================================
+-- Adversarial checks of the plate sets (quote rework 2026-12-15, B2.0; V20270420000700, V20270420000800):
+--   - every demo SKU has a set, and every production order line names a set of its own SKU (SOAT-THIET-KE #3: the
+--     rule is Java's, checked here on the demo seed);
+--   - a set is born NOT_MADE (IN_USE only made for every run, or backfilled), with a SKU, no fee order, no extension,
+--     somebody's entry, a cost above 0, the cause, origin and base its kind asks;
+--   - its SKUs are codes of one customer's SKUs; a retired set takes none; the SKUs and the history are append-only;
+--   - per SKU one live set per keeper, one NOT_MADE, one live PER_RUN;
+--   - the status moves only forward; what a set is never changes; the cost only while NOT_MADE or PER_RUN; the keeper
+--     only when made or moved in use; an extension only on a kept set in use; each such change with its history row;
+--   - a production order line prints with a live set of its SKU, chosen until the order goes into production, which
+--     waits for every set to be made;
+--   - the methods' plate reuse and limits; the single setting.
+-- Each rule is attacked by the statement that breaks only it (expect_fail names the constraint or trigger, matched in
+-- the message or the error's constraint name). Uses the demo customer's two SKUs (DO, XANH), another customer's SKU
+-- and the two demo producers. Rolled back.
+-- =============================================================================
+\set ON_ERROR_STOP on
+BEGIN;
+
+CREATE FUNCTION pg_temp.expect_fail(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    refused_by TEXT;
+BEGIN
+    BEGIN
+        EXECUTE stmt;
+        SET CONSTRAINTS ALL IMMEDIATE;
+        SET CONSTRAINTS ALL DEFERRED;
+    EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS refused_by = CONSTRAINT_NAME;
+        IF position(rule IN SQLERRM) = 0 AND refused_by IS DISTINCT FROM rule THEN
+            RAISE EXCEPTION 'FAIL  %: refused, but not by %: % [%]', label, rule, SQLERRM, refused_by;
+        END IF;
+        RAISE NOTICE 'ok    %  [%]', label, rule;
+        RETURN;
+    END;
+    RAISE EXCEPTION 'FAIL  %: the database accepted it', label;
+END $$;
+
+CREATE FUNCTION pg_temp.expect_ok(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    EXECUTE stmt;
+    SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
+    RAISE NOTICE 'ok    %', label;
+EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'FAIL  %: %', label, SQLERRM;
+END $$;
+
+CREATE FUNCTION pg_temp.expect_true(label TEXT, condition BOOLEAN) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF condition IS NOT TRUE THEN
+        RAISE EXCEPTION 'FAIL  %', label;
+    END IF;
+    RAISE NOTICE 'ok    %', label;
+END $$;
+
+CREATE TEMP TABLE qa_ref ON COMMIT DROP AS
+SELECT (SELECT id FROM identity.app_user ORDER BY created_at, id LIMIT 1) AS user_id,
+       (SELECT id FROM product.customer_skus WHERE sku = 'LY-GIAY-DEMO-12OZ-DO') AS do_id,
+       (SELECT design_snapshot_id FROM product.customer_skus WHERE sku = 'LY-GIAY-DEMO-12OZ-DO') AS do_snap,
+       (SELECT id FROM product.customer_skus WHERE sku = 'LY-GIAY-DEMO-12OZ-XANH') AS xanh_id,
+       (SELECT id FROM product.customer_skus
+         WHERE customer_id <> (SELECT customer_id FROM product.customer_skus WHERE sku = 'LY-GIAY-DEMO-12OZ-DO')
+         ORDER BY sku LIMIT 1) AS other_id,
+       (SELECT id FROM ordering.producer ORDER BY code LIMIT 1) AS producer_a,
+       (SELECT id FROM ordering.producer ORDER BY code DESC LIMIT 1) AS producer_b;
+
+-- A kept set of DO, not made: what each case below starts from (the set ids are md5 of a label).
+CREATE FUNCTION pg_temp.kept(label TEXT, sku_label TEXT DEFAULT 'LY-GIAY-DEMO-12OZ-DO', extra_cols TEXT DEFAULT '',
+                             extra_values TEXT DEFAULT '') RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$
+        INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                        origin_snapshot_id, status, entered_by, entered_at%s)
+        SELECT md5(%L)::uuid, 'FLEXO', 'REUSABLE', 2, 1500000, 'NEW_DESIGN', FALSE, c.design_snapshot_id, 'NOT_MADE',
+               (SELECT user_id FROM qa_ref), NOW()%s
+          FROM product.customer_skus c WHERE c.sku = %L;
+        INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+        SELECT md5(%L)::uuid, c.id, c.sku FROM product.customer_skus c WHERE c.sku = %L $f$,
+        extra_cols, label, extra_values, sku_label, label, sku_label)
+$$;
+
+-- ---- the demo seed ----------------------------------------------------------------------------------------------------
+
+SELECT pg_temp.expect_true('P0 every demo SKU has a plate set (an OBSOLETE one a retired set)',
+    NOT EXISTS (SELECT 1 FROM product.customer_skus c
+                 WHERE NOT EXISTS (SELECT 1 FROM ordering.plate_set_sku p JOIN ordering.plate_set s
+                                     ON s.id = p.plate_set_id
+                                    WHERE p.customer_sku_id = c.id
+                                      AND (s.status <> 'RETIRED' OR c.status = 'OBSOLETE'))));
+SELECT pg_temp.expect_true('P0b every production order line names a set of its own SKU',
+    NOT EXISTS (SELECT 1 FROM ordering.production_order_line l
+                 WHERE NOT EXISTS (SELECT 1 FROM ordering.plate_set_sku p
+                                    WHERE p.plate_set_id = l.plate_set_id AND p.sku = l.sku)));
+SELECT pg_temp.expect_true('P0c every set has its CREATED history row',
+    NOT EXISTS (SELECT 1 FROM ordering.plate_set s
+                 WHERE NOT EXISTS (SELECT 1 FROM ordering.plate_set_change c
+                                    WHERE c.plate_set_id = s.id AND c.action = 'CREATED')));
+SELECT pg_temp.expect_true('P0d the references this script needs', (SELECT do_id IS NOT NULL AND xanh_id IS NOT NULL
+    AND other_id IS NOT NULL AND producer_a IS NOT NULL AND producer_a <> producer_b FROM qa_ref));
+
+-- ---- a set is born ----------------------------------------------------------------------------------------------------
+
+SELECT pg_temp.expect_ok('P1 a kept set of DO, not made', pg_temp.kept('qa-ps:a'));
+SELECT pg_temp.expect_fail('P2 a kept set born in use', 'tg_plate_set_insert',
+    replace(pg_temp.kept('qa-ps:b'), '''NOT_MADE''', '''IN_USE'''));
+SELECT pg_temp.expect_fail('P3 a set born with a fee order', 'tg_plate_set_insert',
+    pg_temp.kept('qa-ps:c', 'LY-GIAY-DEMO-12OZ-XANH', ', fee_order_id',
+                 ', (SELECT id FROM ordering.customer_order ORDER BY id LIMIT 1)'));
+SELECT pg_temp.expect_fail('P4 a set born extended', 'tg_plate_set_insert',
+    pg_temp.kept('qa-ps:d', 'LY-GIAY-DEMO-12OZ-XANH', ', extended_units', ', 1000'));
+SELECT pg_temp.expect_fail('P5 a PER_RUN cause for kept plates', 'ck_plate_set_cause',
+    replace(pg_temp.kept('qa-ps:e', 'LY-GIAY-DEMO-12OZ-XANH'), '''NEW_DESIGN''', '''PER_RUN'''));
+SELECT pg_temp.expect_fail('P6 a set someone made at no cost', 'ck_plate_set_cost',
+    replace(pg_temp.kept('qa-ps:f', 'LY-GIAY-DEMO-12OZ-XANH'), '1500000', '0'));
+SELECT pg_temp.expect_fail('P7 new plates at another producer the company does not bear', 'ck_plate_set_company_borne',
+    pg_temp.kept('qa-ps:g', 'LY-GIAY-DEMO-12OZ-XANH') || $q$;
+    INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                    based_on_set_id, status, entered_by, entered_at)
+    SELECT md5('qa-ps:g2')::uuid, 'FLEXO', 'REUSABLE', 2, 900000, 'REMAKE_PRODUCER', FALSE, md5('qa-ps:g')::uuid,
+           'NOT_MADE', user_id, NOW() FROM qa_ref $q$);
+SELECT pg_temp.expect_fail('P8 a design''s set with no snapshot', 'ck_plate_set_origin',
+    replace(pg_temp.kept('qa-ps:h', 'LY-GIAY-DEMO-12OZ-XANH'), 'c.design_snapshot_id', 'NULL'));
+SELECT pg_temp.expect_fail('P9 part of the plates made again on no set', 'ck_plate_set_based_on',
+    replace(pg_temp.kept('qa-ps:i', 'LY-GIAY-DEMO-12OZ-XANH'), '''NEW_DESIGN''', '''PARTIAL'''));
+SELECT pg_temp.expect_fail('P10 a set made for every run, kept by a producer', 'ck_plate_set_holder', $q$
+    INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                    origin_snapshot_id, status, holder_producer_id, made_on, entered_by, entered_at)
+    SELECT md5('qa-ps:j')::uuid, 'SCREEN', 'PER_RUN', 2, 400000, 'PER_RUN', FALSE, do_snap, 'IN_USE', producer_a,
+           CURRENT_DATE, user_id, NOW() FROM qa_ref $q$);
+SELECT pg_temp.expect_fail('P11 a set nobody entered', 'ck_plate_set_entered_by',
+    replace(pg_temp.kept('qa-ps:k', 'LY-GIAY-DEMO-12OZ-XANH'), '(SELECT user_id FROM qa_ref)', 'NULL'));
+SELECT pg_temp.expect_fail('P12 a set born with no SKU', 'tg_plate_set_has_sku', $q$
+    INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                    origin_snapshot_id, status, entered_by, entered_at)
+    SELECT md5('qa-ps:l')::uuid, 'FLEXO', 'REUSABLE', 2, 1500000, 'NEW_DESIGN', FALSE, do_snap, 'NOT_MADE', user_id,
+           NOW() FROM qa_ref $q$);
+SELECT pg_temp.expect_fail('P13 a second kept set of DO not made', 'tg_plate_set_sku_unique_live',
+    pg_temp.kept('qa-ps:m'));
+SELECT pg_temp.expect_fail('P14 a second live set of DO made for every run', 'tg_plate_set_sku_unique_live', $q$
+    INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                    origin_snapshot_id, status, entered_by, entered_at)
+    SELECT md5('qa-ps:n')::uuid, 'SCREEN', 'PER_RUN', 2, 400000, 'PER_RUN', FALSE, do_snap, 'IN_USE', user_id, NOW()
+      FROM qa_ref;
+    INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+    SELECT md5('qa-ps:n')::uuid, do_id, 'LY-GIAY-DEMO-12OZ-DO' FROM qa_ref $q$);
+SELECT pg_temp.expect_fail('P15 a method that does not exist', 'fk_plate_set_method',
+    replace(pg_temp.kept('qa-ps:o', 'LY-GIAY-DEMO-12OZ-XANH'), '''FLEXO''', '''NO-SUCH-METHOD'''));
+
+-- ---- its SKUs ---------------------------------------------------------------------------------------------------------
+
+SELECT pg_temp.expect_ok('P16 XANH reuses DO''s set (one customer)', $q$
+    INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+    SELECT md5('qa-ps:a')::uuid, xanh_id, 'LY-GIAY-DEMO-12OZ-XANH' FROM qa_ref $q$);
+SELECT pg_temp.expect_fail('P17 another customer''s SKU on DO''s set', 'tg_plate_set_sku', $q$
+    INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+    SELECT md5('qa-ps:a')::uuid, c.id, c.sku FROM product.customer_skus c, qa_ref r WHERE c.id = r.other_id $q$);
+SELECT pg_temp.expect_fail('P18 a code that is not the customer SKU''s', 'tg_plate_set_sku', $q$
+    INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+    SELECT md5('qa-ps:a')::uuid, do_id, 'LY-GIAY-DEMO-12OZ-XANH' FROM qa_ref $q$);
+SELECT pg_temp.expect_fail('P19 a SKU taken off a set', 'append-only', $q$
+    DELETE FROM ordering.plate_set_sku WHERE plate_set_id = md5('qa-ps:a')::uuid
+       AND sku = 'LY-GIAY-DEMO-12OZ-XANH' $q$);
+
+-- ---- moves and history ------------------------------------------------------------------------------------------------
+
+SELECT pg_temp.expect_fail('P20 made without its MADE row', 'tg_plate_set_change_recorded', $q$
+    UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = (SELECT producer_a FROM qa_ref),
+           made_on = CURRENT_DATE WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_ok('P21 made, kept by producer A, with its MADE row', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
+    SELECT md5('qa-ps:a:made')::uuid, md5('qa-ps:a')::uuid, 'MADE', producer_a, user_id, NOW() FROM qa_ref;
+    UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = (SELECT producer_a FROM qa_ref),
+           made_on = CURRENT_DATE WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_fail('P22 back to not made', 'tg_plate_set_transition', $q$
+    UPDATE ordering.plate_set SET status = 'NOT_MADE', holder_producer_id = NULL, made_on = NULL
+     WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_fail('P23 the method of a set changed', 'tg_plate_set_transition', $q$
+    UPDATE ordering.plate_set SET method_code = 'DRY_OFFSET' WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_fail('P24 the cost of a kept set in use corrected', 'tg_plate_set_transition', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_before, cost_after, note, changed_by,
+                                           changed_at)
+    SELECT gen_random_uuid(), md5('qa-ps:a')::uuid, 'COST_CORRECTED', 1500000, 1600000, 'typo', user_id, NOW()
+      FROM qa_ref;
+    UPDATE ordering.plate_set SET cost = 1600000 WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_fail('P25 moved to producer B without its TRANSFERRED row', 'tg_plate_set_change_recorded', $q$
+    UPDATE ordering.plate_set SET holder_producer_id = (SELECT producer_b FROM qa_ref)
+     WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_fail('P26 extended without its EXTENDED row', 'tg_plate_set_change_recorded', $q$
+    UPDATE ordering.plate_set SET extended_units = 5000 WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_fail('P27 an extension row with no note', 'ck_plate_set_change_note', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, extended_units_after, changed_by, changed_at)
+    SELECT gen_random_uuid(), md5('qa-ps:a')::uuid, 'EXTENDED', 5000, user_id, NOW() FROM qa_ref $q$);
+SELECT pg_temp.expect_ok('P28 extended by 5000 pieces, with its EXTENDED row', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, extended_units_after, note, changed_by,
+                                           changed_at)
+    SELECT gen_random_uuid(), md5('qa-ps:a')::uuid, 'EXTENDED', 5000, 'still sharp', user_id, NOW() FROM qa_ref;
+    UPDATE ordering.plate_set SET extended_units = 5000 WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_fail('P29 a set made for every run extended', 'tg_plate_set_transition', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, extended_until_after, note, changed_by,
+                                           changed_at)
+    SELECT gen_random_uuid(), p.plate_set_id, 'EXTENDED', CURRENT_DATE + 30, 'x', r.user_id, NOW()
+      FROM ordering.plate_set_sku p JOIN ordering.plate_set s ON s.id = p.plate_set_id, qa_ref r
+     WHERE p.sku = 'LY-GIAY-DEMO-12OZ-XANH' AND s.plate_reuse = 'PER_RUN';
+    UPDATE ordering.plate_set s SET extended_until = CURRENT_DATE + 30
+      FROM ordering.plate_set_sku p WHERE p.plate_set_id = s.id AND p.sku = 'LY-GIAY-DEMO-12OZ-XANH'
+       AND s.plate_reuse = 'PER_RUN' $q$);
+SELECT pg_temp.expect_fail('P30 a second live set of DO kept by producer A', 'tg_plate_set_sku_unique_live',
+    pg_temp.kept('qa-ps:p') || $q$;
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
+    SELECT gen_random_uuid(), md5('qa-ps:p')::uuid, 'MADE', producer_a, user_id, NOW() FROM qa_ref;
+    UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = (SELECT producer_a FROM qa_ref),
+           made_on = CURRENT_DATE WHERE id = md5('qa-ps:p')::uuid $q$);
+SELECT pg_temp.expect_fail('P31 a history row edited', 'append-only', $q$
+    UPDATE ordering.plate_set_change SET note = 'x' WHERE id = md5('qa-ps:a:made')::uuid $q$);
+SELECT pg_temp.expect_fail('P32 a history row deleted', 'append-only', $q$
+    DELETE FROM ordering.plate_set_change WHERE id = md5('qa-ps:a:made')::uuid $q$);
+SELECT pg_temp.expect_fail('P33 retired WORN by nobody, with no reason', 'ck_plate_set_retired', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
+    VALUES (gen_random_uuid(), md5('qa-ps:a')::uuid, 'RETIRED', NOW());
+    UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'WORN', retired_at = NOW()
+     WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_ok('P34 retired WORN by the coordinator, with why and its RETIRED row', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+    SELECT gen_random_uuid(), md5('qa-ps:a')::uuid, 'RETIRED', 'worn out', user_id, NOW() FROM qa_ref;
+    UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'WORN', retired_reason = 'worn out',
+           retired_by = (SELECT user_id FROM qa_ref), retired_at = NOW() WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_fail('P35 a retired set in use again', 'tg_plate_set_transition', $q$
+    UPDATE ordering.plate_set SET status = 'IN_USE', retired_kind = NULL, retired_reason = NULL, retired_by = NULL,
+           retired_at = NULL WHERE id = md5('qa-ps:a')::uuid $q$);
+SELECT pg_temp.expect_fail('P36 a SKU added to a retired set', 'tg_plate_set_sku',
+    pg_temp.kept('qa-ps:r') || $q$;
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
+    VALUES (gen_random_uuid(), md5('qa-ps:r')::uuid, 'RETIRED', NOW());
+    UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'REPLACED', retired_at = NOW()
+     WHERE id = md5('qa-ps:r')::uuid;
+    INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+    SELECT md5('qa-ps:r')::uuid, xanh_id, 'LY-GIAY-DEMO-12OZ-XANH' FROM qa_ref $q$);
+
+-- ---- production order lines -------------------------------------------------------------------------------------------
+
+SELECT pg_temp.expect_true('P37a the demo seed has a line of MOC in production', EXISTS (
+    SELECT 1 FROM ordering.production_order_line x JOIN ordering.production_order o ON o.id = x.production_order_id
+     WHERE o.production_started_at IS NOT NULL AND x.sku = 'LY-GIAY-DEMO-12OZ-MOC'));
+SELECT pg_temp.expect_fail('P37 a line in production given another live set of its SKU',
+    'tg_production_order_line_plate_set', pg_temp.kept('qa-ps:s', 'LY-GIAY-DEMO-12OZ-MOC') || $q$;
+    UPDATE ordering.production_order_line SET plate_set_id = md5('qa-ps:s')::uuid
+     WHERE id = (SELECT x.id FROM ordering.production_order_line x
+                   JOIN ordering.production_order o ON o.id = x.production_order_id
+                  WHERE o.production_started_at IS NOT NULL AND x.sku = 'LY-GIAY-DEMO-12OZ-MOC'
+                  ORDER BY x.id LIMIT 1) $q$);
+
+-- A draft production order of the demo's first, rebuilt by hand with its own triggers off (only its lines are attacked).
+CREATE TEMP TABLE qa_po ON COMMIT DROP AS
+SELECT p.id, l.id AS line_id, l.sku, l.plate_set_id
+  FROM ordering.production_order p
+  JOIN ordering.production_order_line l ON l.production_order_id = p.id
+ WHERE l.sku = 'LY-GIAY-DEMO-12OZ-MOC'
+ ORDER BY p.code LIMIT 1;
+SELECT pg_temp.expect_true('P38 the demo seed prints MOC', EXISTS (SELECT 1 FROM qa_po));
+ALTER TABLE ordering.production_order DISABLE TRIGGER tg_production_order;
+ALTER TABLE ordering.production_order DISABLE TRIGGER tg_production_order_sample;
+ALTER TABLE ordering.production_order_line DISABLE TRIGGER tg_production_order_line;
+UPDATE ordering.production_order SET production_started_at = NULL, status = 'ACCEPTED'
+ WHERE id = (SELECT id FROM qa_po);
+
+SELECT pg_temp.expect_fail('P39 a line printing with a set of another SKU', 'tg_production_order_line_plate_set', $q$
+    UPDATE ordering.production_order_line SET plate_set_id = (
+               SELECT p.plate_set_id FROM ordering.plate_set_sku p WHERE p.sku = 'LY-GIAY-DEMO-12OZ-XANH'
+                ORDER BY p.plate_set_id LIMIT 1)
+     WHERE id = (SELECT line_id FROM qa_po) $q$);
+SELECT pg_temp.expect_fail('P40 a line printing with a retired set of its SKU', 'tg_production_order_line_plate_set',
+    pg_temp.kept('qa-ps:t', 'LY-GIAY-DEMO-12OZ-MOC') || $q$;
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
+    VALUES (gen_random_uuid(), md5('qa-ps:t')::uuid, 'RETIRED', NOW());
+    UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'REPLACED', retired_at = NOW()
+     WHERE id = md5('qa-ps:t')::uuid;
+    UPDATE ordering.production_order_line SET plate_set_id = md5('qa-ps:t')::uuid
+     WHERE id = (SELECT line_id FROM qa_po) $q$);
+SELECT pg_temp.expect_ok('P41 a line not in production given MOC''s new set (kept, not made)',
+    pg_temp.kept('qa-ps:q', 'LY-GIAY-DEMO-12OZ-MOC') || $q$;
+    UPDATE ordering.production_order_line SET plate_set_id = md5('qa-ps:q')::uuid
+     WHERE id = (SELECT line_id FROM qa_po) $q$);
+SELECT pg_temp.expect_fail('P42 into production while the set is not made', 'tg_production_order_plates_made', $q$
+    UPDATE ordering.production_order SET production_started_at = NOW(), status = 'IN_PRODUCTION'
+     WHERE id = (SELECT id FROM qa_po) $q$);
+SELECT pg_temp.expect_ok('P43 into production once the set is made there', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, production_order_id, changed_by,
+                                           changed_at)
+    SELECT gen_random_uuid(), md5('qa-ps:q')::uuid, 'MADE', producer_a, (SELECT id FROM qa_po), user_id, NOW()
+      FROM qa_ref;
+    UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = (SELECT producer_a FROM qa_ref),
+           made_on = CURRENT_DATE WHERE id = md5('qa-ps:q')::uuid;
+    UPDATE ordering.production_order SET production_started_at = NOW(), status = 'IN_PRODUCTION'
+     WHERE id = (SELECT id FROM qa_po) $q$);
+ALTER TABLE ordering.production_order ENABLE TRIGGER tg_production_order;
+ALTER TABLE ordering.production_order ENABLE TRIGGER tg_production_order_sample;
+ALTER TABLE ordering.production_order_line ENABLE TRIGGER tg_production_order_line;
+SELECT pg_temp.expect_true('P44 every line names a set: the column is NOT NULL, with its foreign key',
+    (SELECT is_nullable = 'NO' FROM information_schema.columns
+      WHERE table_schema = 'ordering' AND table_name = 'production_order_line' AND column_name = 'plate_set_id')
+    AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_production_order_line_plate_set'));
+
+-- ---- methods and the setting ------------------------------------------------------------------------------------------
+
+SELECT pg_temp.expect_true('P45 the seeded methods: FLEXO kept 18 months idle, DRY_OFFSET kept until worn, SCREEN and '
+    'OFFSET made for every run',
+    (SELECT string_agg(code || ':' || plate_reuse || ':' || coalesce(plate_idle_months::text, '-'), ',' ORDER BY code)
+       FROM product.print_methods WHERE code IN ('FLEXO', 'DRY_OFFSET', 'SCREEN', 'OFFSET'))
+    = 'DRY_OFFSET:REUSABLE:-,FLEXO:REUSABLE:18,OFFSET:PER_RUN:-,SCREEN:PER_RUN:-');
+SELECT pg_temp.expect_fail('P46 a method made for every run with an idle limit', 'ck_print_methods_plate_limits', $q$
+    UPDATE product.print_methods SET plate_idle_months = 12 WHERE code = 'SCREEN' $q$);
+SELECT pg_temp.expect_fail('P47 an idle limit of 0 months', 'ck_print_methods_plate_limits', $q$
+    UPDATE product.print_methods SET plate_idle_months = 0 WHERE code = 'FLEXO' $q$);
+SELECT pg_temp.expect_fail('P48 a plate reuse of another kind', 'ck_print_methods_plate_reuse', $q$
+    UPDATE product.print_methods SET plate_reuse = 'SOMETIMES' WHERE code = 'DRY_OFFSET' $q$);
+SELECT pg_temp.expect_fail('P49 a notice of 0 days', 'ck_plate_setting_notice', $q$
+    UPDATE ordering.plate_setting SET expiry_notice_days = 0 $q$);
+SELECT pg_temp.expect_fail('P50 a second setting row', 'ck_plate_setting_single', $q$
+    INSERT INTO ordering.plate_setting (id, expiry_notice_days) VALUES (2, 30) $q$);
+
+ROLLBACK;

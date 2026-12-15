@@ -4,6 +4,30 @@
 -- tools/make_qa35.py from QA 21's fixtures. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
+-- A production order line names the plate set it prints with (V20270420000800): the SKU's live set - every demo SKU
+-- has one - or, for a SKU this script makes up, a set made for every run written for it here, as an approval would.
+CREATE FUNCTION pg_temp.qa_plate_set(sku_code TEXT) RETURNS UUID LANGUAGE plpgsql AS $qa_plate_set$
+DECLARE
+    found UUID;
+BEGIN
+    SELECT p.plate_set_id INTO found
+      FROM ordering.plate_set_sku p JOIN ordering.plate_set s ON s.id = p.plate_set_id
+     WHERE p.sku = sku_code AND s.status <> 'RETIRED'
+     ORDER BY s.entered_at, s.id LIMIT 1;
+    IF found IS NULL THEN
+        found := md5('qa:plate-set:' || sku_code)::uuid;
+        INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                        origin_snapshot_id, status, entered_by, entered_at)
+        SELECT found, 'SCREEN', 'PER_RUN', 2, 400000, 'PER_RUN', FALSE, c.design_snapshot_id, 'IN_USE',
+               (SELECT u.id FROM identity.app_user u ORDER BY u.created_at, u.id LIMIT 1), NOW()
+          FROM product.customer_skus c WHERE c.sku = sku_code;
+        INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+        SELECT found, c.id, c.sku FROM product.customer_skus c WHERE c.sku = sku_code;
+    END IF;
+    RETURN found;
+END
+$qa_plate_set$;
+
 BEGIN;
 
 -- Every design is in a design project (kltn-docs 12 BR-23.1, V20270203000100): a design row below is written into
@@ -126,9 +150,9 @@ CREATE FUNCTION pg_temp.draft(po_id UUID, warehouse_prefix TEXT, sample_default 
 $$;
 CREATE FUNCTION pg_temp.line(po_id UUID, cartons INTEGER, line_sku TEXT) RETURNS void LANGUAGE sql AS $$
     INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                                design_snapshot_id, print_file_checksum)
+                                                design_snapshot_id, print_file_checksum, plate_set_id)
     VALUES (gen_random_uuid(), po_id, md5('qa35:line')::uuid, line_sku, cartons, 50, md5('qa35:snap')::uuid,
-            repeat('c', 64))
+            repeat('c', 64), pg_temp.qa_plate_set(line_sku))
 $$;
 
 -- Another order of the same customer, for alerts filed under the wrong one.

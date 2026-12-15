@@ -54,9 +54,9 @@ CREATE FUNCTION pg_temp.draft(po_id UUID, po_code TEXT) RETURNS void LANGUAGE sq
       FROM ordering.production_order p JOIN ordering.customer_order o ON o.id = p.sales_order_id
      WHERE o.order_number LIKE 'SO-%-910010' AND p.status <> 'DRAFT';
     INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                                design_snapshot_id, print_file_checksum)
+                                                design_snapshot_id, print_file_checksum, plate_set_id)
     SELECT gen_random_uuid(), po_id, l.order_line_id, l.sku, 10, l.units_per_carton, l.design_snapshot_id,
-           l.print_file_checksum
+           l.print_file_checksum, l.plate_set_id
       FROM ordering.production_order_line l JOIN ordering.production_order p ON p.id = l.production_order_id
       JOIN ordering.customer_order o ON o.id = p.sales_order_id
      WHERE o.order_number LIKE 'SO-%-910010' AND p.status <> 'DRAFT';

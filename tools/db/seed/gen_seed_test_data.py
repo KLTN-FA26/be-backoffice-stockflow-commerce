@@ -93,6 +93,7 @@ NO_AUDIT = {
     "ordering.order_fee_line", "ordering.order_line", "ordering.order_line_reservation",
     "ordering.order_shipment_line", "ordering.production_order_line", "ordering.production_order_receipt",
     "ordering.production_order_sample_media", "ordering.production_order_sample_round_line",
+    "ordering.plate_set_sku", "ordering.plate_set_change",
     "ordering.production_order_status_history",
     "ordering.quote_fee_line", "ordering.quote_line", "ordering.quote_price_tier", "ordering.quote_status_history",
     "product.product_change_log",
@@ -581,6 +582,16 @@ def customer_sku(cust, blank, suffix, name, when, project=None):
     ins("product.customer_skus", d["at"], id=uid("variant:" + sku), product_id=v["product_id"], variant_id=v["id"],
         customer_id=CUST[cust]["id"], design_snapshot_id=d["snapshot"], sku=sku, name=f"{v['name']} - {name}",
         status="ACTIVE")
+    # The approval writes the SKU's plate set in the same step (B2.0, V20270420000800): the seed prints with SCREEN,
+    # whose plates are made for every run, so a PER_RUN set, in use from the approval and kept by nobody, at the
+    # cost of every run's plates the coordinator typed.
+    plates = uid("plate-set:" + sku)
+    ins("ordering.plate_set", d["at"], id=plates, method_code=PRINT_METHOD, plate_reuse="PER_RUN",
+        plate_count=PRINT_COLOURS, cost=500000, cause="PER_RUN", company_borne=False, origin_snapshot_id=d["snapshot"],
+        status="IN_USE", entered_by=U["dieuphoi"], entered_at=d["at"])
+    ins("ordering.plate_set_sku", plate_set_id=plates, customer_sku_id=uid("variant:" + sku), sku=sku)
+    ins("ordering.plate_set_change", id=uid("plate-set-created:" + sku), plate_set_id=plates, action="CREATED",
+        cost_after=500000, changed_by=U["dieuphoi"], changed_at=d["at"])
     per = CARTON[v["product"]]
     barcode = "89" + f"{int(hashlib.md5(sku.encode()).hexdigest(), 16) % 10 ** 11:011d}"
     weight = round(per * v["kg"] + 0.6, 3)
@@ -592,7 +603,7 @@ def customer_sku(cust, blank, suffix, name, when, project=None):
     unit = VARIANT_CARTON[blank]
     SKU[sku] = dict(sku=sku, cust=cust, blank=blank, unit=unit, per=per, snapshot=d["snapshot"],
                     checksum=d["checksum"], tax=v["tax"], rate=TAX_RATE[v["tax"]], name=name, product=v["product"],
-                    weight=weight, barcode=barcode, variant=v["id"], project=project)
+                    weight=weight, barcode=barcode, variant=v["id"], project=project, plate_set=plates)
     return sku
 
 
@@ -1038,7 +1049,8 @@ class ProductionOrder:
             lid = uid(f"po-line:{key}:{ln['id']}")
             ins("ordering.production_order_line", id=lid, production_order_id=self.id, order_line_id=ln["id"],
                 sku=ln["sku"], cartons=n, units_per_carton=ln["per"], design_snapshot_id=ln["s"]["snapshot"],
-                print_file_checksum=ln["s"]["checksum"], packing_requirements="Đóng thùng carton 5 lớp, dán nhãn LPN")
+                print_file_checksum=ln["s"]["checksum"], packing_requirements="Đóng thùng carton 5 lớp, dán nhãn LPN",
+                plate_set_id=ln["s"]["plate_set"])
             self.lines.append(dict(id=lid, line=ln, cartons=n, received=0))
         self.log(None, "DRAFT", when, U["dieuphoi"], "Lập đơn sản xuất")
         commit()

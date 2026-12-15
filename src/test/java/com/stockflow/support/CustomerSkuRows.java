@@ -154,6 +154,8 @@ public final class CustomerSkuRows {
                         name, status, version, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, 'Ly in logo khach', 'ACTIVE', 0, NOW())""",
                     id, product.productId(), product.variantId(), customerId, snapshot, sku);
+            // Born with its plate set, as the approval writes it (SOAT-THIET-KE #3).
+            PlateSetRows.forSku(jdbc, id);
             // The SKU is packed in its source variant's carton (owner decision Q1), never one of its own.
             UUID carton = CartonRows.ofVariant(jdbc, product.variantId(), unitsPerCarton, "4.2", "60", "40", "35");
             return new Issued(sku, id, product.productId(), snapshot, product.variantId(), carton, unitsPerCarton);

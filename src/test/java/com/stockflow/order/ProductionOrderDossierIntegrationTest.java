@@ -364,6 +364,8 @@ class ProductionOrderDossierIntegrationTest extends ProductionOrderDispatchFixtu
                         name, status, version, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, 'Printed cup', 'ACTIVE', 0, NOW())""",
                     variant, product.productId(), product.variantId(), customerId, snapshot, code);
+            // Born with its plate set, as the approval writes it (SOAT-THIET-KE #3).
+            com.stockflow.support.PlateSetRows.forSku(jdbc, variant);
             UUID item = com.stockflow.support.CartonRows.item(jdbc, code);
             UUID carton = Identifiers.newId();
             jdbc.update("""

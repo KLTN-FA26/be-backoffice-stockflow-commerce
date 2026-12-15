@@ -40,7 +40,8 @@ END $$;
 -- lines. Its draft copies are drawn up for the same batch, received where the order ships.
 CREATE TEMP TABLE base ON COMMIT DROP AS
 SELECT p.id AS po, p.code, p.sales_order_id, p.delivery_batch_id, p.customer_id, p.producer_id,
-       o.shipping_warehouse_id, l.order_line_id, l.sku, l.units_per_carton, l.design_snapshot_id, l.print_file_checksum
+       o.shipping_warehouse_id, l.order_line_id, l.sku, l.units_per_carton, l.design_snapshot_id, l.print_file_checksum,
+       l.plate_set_id
   FROM ordering.production_order p
   JOIN ordering.customer_order o ON o.id = p.sales_order_id
   JOIN LATERAL (SELECT * FROM ordering.production_order_line x WHERE x.production_order_id = p.id
@@ -92,9 +93,9 @@ CREATE FUNCTION pg_temp.draft(po_id UUID, po_code TEXT, po_kind TEXT, replaces U
 $$;
 CREATE FUNCTION pg_temp.line(po_id UUID, cartons INTEGER) RETURNS void LANGUAGE sql AS $$
     INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                                design_snapshot_id, print_file_checksum)
+                                                design_snapshot_id, print_file_checksum, plate_set_id)
     SELECT gen_random_uuid(), po_id, order_line_id, sku, cartons, units_per_carton, design_snapshot_id,
-           print_file_checksum
+           print_file_checksum, plate_set_id
       FROM base
 $$;
 CREATE FUNCTION pg_temp.write_off(po_id UUID, adjustment TEXT) RETURNS void LANGUAGE sql AS $$

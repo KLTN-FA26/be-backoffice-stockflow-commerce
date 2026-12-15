@@ -84,9 +84,9 @@ SET CONSTRAINTS ALL DEFERRED;
 ALTER TABLE ordering.production_order DISABLE TRIGGER tg_production_order;
 ALTER TABLE ordering.production_order_line DISABLE TRIGGER tg_production_order_line;
 INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                            design_snapshot_id, print_file_checksum)
+                                            design_snapshot_id, print_file_checksum, plate_set_id)
 SELECT i.line2, p.id, o.order_line_id, o.sku, o.cartons, o.units_per_carton, o.design_snapshot_id,
-       o.print_file_checksum
+       o.print_file_checksum, o.plate_set_id
   FROM qa_po p, qa_other o, qa_ids i;
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
