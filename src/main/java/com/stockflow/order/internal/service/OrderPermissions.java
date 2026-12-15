@@ -11,6 +11,12 @@ public final class OrderPermissions {
     /** Quotes: drawing one up from a quote request, on the inbox or the chat card, is creating one (AUTH-2). */
     public static final String QUOTES = "sales-quotes";
 
+    /**
+     * Cost sheets (ADR-0021): whoever reads them reads every pricing request, and the print comparison with the old
+     * cost; without it, Sales Staff read the requests of the customers they act for only.
+     */
+    public static final String COST_SHEETS = "sales-cost-sheets";
+
     private OrderPermissions() {
     }
 }

@@ -134,13 +134,15 @@ public class CostSheetService {
     private final CustomerSkus customerSkus;
     private final CustomerService customers;
     private final IdentityService identity;
+    private final CostRequestService costRequests;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
     CostSheetService(SkuCostSheetJpaRepository sheets, SkuCostSheetChangeJpaRepository sheetChanges,
                      SkuMarginOverrideJpaRepository bands, MarginPolicyChangeJpaRepository policyChanges,
                      MarginPolicyReader reader, CustomerSkus customerSkus, CustomerService customers,
-                     IdentityService identity, ApplicationEventPublisher events, Clock clock) {
+                     IdentityService identity, CostRequestService costRequests, ApplicationEventPublisher events,
+                     Clock clock) {
         this.sheets = sheets;
         this.sheetChanges = sheetChanges;
         this.bands = bands;
@@ -149,13 +151,16 @@ public class CostSheetService {
         this.customerSkus = customerSkus;
         this.customers = customers;
         this.identity = identity;
+        this.costRequests = costRequests;
         this.events = events;
         this.clock = clock;
     }
 
     /**
      * A new sheet for a customer SKU, in force from its save; the sheet in force before it is superseded. Without a
-     * first day it starts today; without a last day it ends {@code cost_validity_days} after its first.
+     * first day it starts today; without a last day it ends {@code cost_validity_days} after its first. The SKU's open
+     * pricing request is fulfilled by it in the same transaction when it prices every carton count asked (BR-Q21), and
+     * {@code CostSheetPublished} names it.
      *
      * @throws BusinessException {@code CUSTOMER_SKU_NOT_FOUND}; {@code COST_SHEET_SKU_INACTIVE} for a SKU not ACTIVE;
      *         {@code COST_SHEET_NOT_FOUND} for a source sheet that does not exist; {@code COST_SHEET_BREAKS_INVALID},
@@ -198,8 +203,9 @@ public class CostSheetService {
                     previous.getSku(), "SUPERSEDED", actor, now, null));
             previousOverride = !bands.findBySheetsWithBreaks(List.of(previous.getId())).isEmpty();
         }
+        List<UUID> fulfilled = costRequests.fulfilWith(sheet, now);
         events.publishEvent(new CostSheetPublished(sheet.id(), sheet.sku(), sheet.customerId(), sheet.validUntil(),
-                sheet.origin().name(), null, List.of(), previousOverride, actor, now));
+                sheet.origin().name(), null, fulfilled, previousOverride, actor, now));
         return views(List.of(sheet), false).get(0);
     }
 
