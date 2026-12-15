@@ -40,6 +40,9 @@ class NotificationModuleTest {
     /** Implemented by order (sales-owner plan): who on Sales' side hears about a customer. */
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.SalesAudiences salesAudiencesMock;
+    /** Implemented by order (quote rework B4.3): an order's number for the Sales notices. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.notification.api.SalesOrderDirectory salesOrderDirectoryMock;
     // WF-05 E5: the e-invoice mail reads the invoice through this port, implemented by invoicing (not booted here).
     @MockitoBean com.stockflow.notification.api.EInvoiceDirectory einvoiceDirectory;
 

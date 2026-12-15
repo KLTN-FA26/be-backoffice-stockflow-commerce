@@ -52,6 +52,9 @@ class InvoicingModuleTest {
     com.stockflow.product.api.PrintMethods printMethodsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.CustomerInstallments customerInstallmentsMock;
+    /** Order's progress by batch reads the installments before delivery (quote rework B4.2). */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.InstallmentsBeforeDelivery installmentsBeforeDeliveryMock;
     @MockitoBean com.stockflow.warehouse.api.WarehouseService warehouseServiceMock;
     // order's WarehouseCapacityService (BE1: the capacity board behind the shipping-warehouse options and production
     // order approval) reads the map's room and the cartons standing in each warehouse.
