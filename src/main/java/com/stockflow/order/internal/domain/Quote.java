@@ -1003,6 +1003,52 @@ public final class Quote {
     /** §6: the order lines a supplement removes; empty on a standard quote. */
     public List<QuoteLineRemoval> removals() { return removals; }
 
+    /**
+     * B3.1 (BR-Q23; THIET-KE c.11): the earlier quote or order of the same customer a new draft was drawn up again from
+     * ("Báo giá lại") - exactly one of the two. {@code ck_quote_requote_source} says it again.
+     */
+    public record RequotedFrom(UUID quoteId, UUID orderId) {
+
+        public RequotedFrom {
+            if ((quoteId == null) == (orderId == null)) {
+                throw new IllegalArgumentException("A quote is drawn up again from one quote or one order");
+            }
+        }
+
+        public static RequotedFrom quote(UUID quoteId) {
+            return new RequotedFrom(Objects.requireNonNull(quoteId, "quoteId"), null);
+        }
+
+        public static RequotedFrom order(UUID orderId) {
+            return new RequotedFrom(null, Objects.requireNonNull(orderId, "orderId"));
+        }
+    }
+
+    /** B3.1: null unless the quote was drawn up again from an earlier one. */
+    private RequotedFrom requotedFrom;
+
+    /** B3.1: where the quote was drawn up again from; null for a quote drawn up afresh. */
+    public RequotedFrom requotedFrom() { return requotedFrom; }
+
+    /**
+     * B3.1: names the source a new draft was drawn up again from - and the source a quote read back carries. Set once,
+     * never changed ({@code tg_quote_requote_source_fixed}); a supplement is never one, nor is a quote its own source.
+     */
+    public Quote requotedFrom(RequotedFrom from) {
+        Objects.requireNonNull(from, "from");
+        if (requotedFrom != null && !requotedFrom.equals(from)) {
+            throw new IllegalStateException("Quote " + quoteNumber + " was drawn up again from another source");
+        }
+        if (supplement != null) {
+            throw new IllegalArgumentException("A supplement is not drawn up again from a quote or an order");
+        }
+        if (id.equals(from.quoteId())) {
+            throw new IllegalArgumentException("A quote is not drawn up again from itself");
+        }
+        this.requotedFrom = from;
+        return this;
+    }
+
     /** ACCEPTED → CONVERTED: the one sales order this quote became. */
     public void convert(UUID orderId, Instant now) {
         Objects.requireNonNull(orderId, "orderId");

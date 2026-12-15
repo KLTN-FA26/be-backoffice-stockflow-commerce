@@ -194,6 +194,20 @@ class QuoteService implements Quotes {
     @Override
     @Auditable(action = AuditAction.CREATE, resourceType = "quote", resourceId = "#result?.id()")
     public QuoteView create(CurrentUser user, Create command) {
+        return draftUp(user, command, null);
+    }
+
+    /**
+     * B3.1 (BR-Q23): a new draft drawn up again from an earlier quote or order of the customer ({@link RequoteService}
+     * chooses what goes on it) - the same rules and checks as {@link #create}, the draft naming its source once. A
+     * request id already used answers its quote when it names the same source, else {@code IDEMPOTENCY_KEY_REUSED}.
+     */
+    @Auditable(action = AuditAction.CREATE, resourceType = "quote", resourceId = "#result?.id()")
+    public QuoteView requote(CurrentUser user, Create command, Quote.RequotedFrom from) {
+        return draftUp(user, command, Objects.requireNonNull(from, "from"));
+    }
+
+    private QuoteView draftUp(CurrentUser user, Create command, Quote.RequotedFrom from) {
         ScopeGuards.requireBackOffice(user);
         Objects.requireNonNull(command.requestId(), "requestId");
         UUID customerId = Objects.requireNonNull(command.customerId(), "customerId");
@@ -206,7 +220,8 @@ class QuoteService implements Quotes {
         quotes.lockRequest(command.requestId());
         Optional<Quote> earlier = quotes.findByRequestId(command.requestId());
         if (earlier.isPresent()) {
-            if (!earlier.get().customerId().equals(customerId)) {
+            if (!earlier.get().customerId().equals(customerId)
+                    || !Objects.equals(earlier.get().requotedFrom(), from)) {
                 throw new BusinessException(ErrorCode.IDEMPOTENCY_KEY_REUSED);
             }
             return view(earlier.get());
@@ -220,6 +235,9 @@ class QuoteService implements Quotes {
         requireActiveSkus(null, offer);
         Quote quote = Quote.draft(Identifiers.newId(), quotes.nextNumber(today()), command.requestId(), customerId,
                 command.projectId(), offer, ownership.ownerAtDrawingUp(customerId));
+        if (from != null) {
+            quote.requotedFrom(from);
+        }
         quotes.save(quote);
         transition(quote,1, null, QuoteStatus.DRAFT, null, null, clock.instant(), user.userId());
         log.info("Quote {} drafted for customer {} ({} line(s))", quote.quoteNumber(), customerId, offer.lines().size());
