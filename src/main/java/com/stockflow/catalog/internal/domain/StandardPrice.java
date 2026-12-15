@@ -11,14 +11,13 @@ import java.util.UUID;
 
 /**
  * The standard price of a variant of the catalogue - the plain cup, "quy cách" - by carton break (kltn-docs 13 BR-04 as
- * changed on 2026-11-26): what a quote line starts from when the customer has no price of its own for the SKU, and what
- * the quote's discount is measured against before it is sent (14 BR-10). The Sales Manager keeps it, for a usual print:
- * a design printed in more colours is priced up by Sales, which needs nobody's approval.
+ * changed on 2026-11-26): a reference only (P3) since a quote is priced from the SKU's cost and the margin bands
+ * (ADR-0021) and no customer has a price of its own (B2.4). The Sales Manager keeps it, for a usual print.
  *
- * <p>The breaks follow {@link PriceTiers}, as a customer's own price: from {@code minQuantity} cartons on, each piece is
+ * <p>The breaks follow {@link PriceTiers}: from {@code minQuantity} cartons on, each piece is
  * {@code unitPrice} whole VND, until the next break starts; below the first there is no standard price. Only a
  * catalogue variant has one ({@code fk_standard_price_variant}; a customer's own SKU is no variant since
- * V20270105000100): a customer's own SKU is priced by the customer's own price. The same invariants are CHECKs and a unique key on {@code catalog.standard_price_tier}.</p>
+ * V20270105000100): a customer's own SKU is priced from its cost and the margin bands (B2.4). The same invariants are CHECKs and a unique key on {@code catalog.standard_price_tier}.</p>
  */
 public final class StandardPrice {
 

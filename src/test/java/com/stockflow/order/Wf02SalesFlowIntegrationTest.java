@@ -549,7 +549,7 @@ class Wf02SalesFlowIntegrationTest {
 
     @Test
     @DisplayName("TC-F04-01: an order is made only from an accepted quote, and keeps its prices, fees and rates whatever "
-            + "the customer's price list says afterwards")
+            + "the SKU's cost says afterwards")
     void anOrderOnlyFromAnAcceptedQuoteAtItsLockedPrices() {
         Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
                 draft(List.of(new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000"))))));
@@ -567,17 +567,9 @@ class Wf02SalesFlowIntegrationTest {
                 Map.of(seen.lines().getFirst().id(), 4)));
         UUID orderId = quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null, null))
                 .convertedOrder().orderId();
-        // The customer's own price list is written afterwards, far cheaper: the order does not move (14 BR-06).
-        tx.executeWithoutResult(s -> {
-            UUID price = Identifiers.newId();
-            jdbc.update("""
-                    INSERT INTO catalog.customer_price (id, customer_id, sku, currency, version, created_at)
-                    VALUES (?, ?, ?, 'VND', 0, NOW())""", price, customerId, sku);
-            jdbc.update("""
-                    INSERT INTO catalog.customer_price_tier (id, customer_price_id, min_quantity, unit_price, version,
-                        created_at)
-                    VALUES (?, ?, 1, 100, 0, NOW())""", Identifiers.newId(), price);
-        });
+        // The SKU's cost is entered again afterwards, far cheaper: the order does not move (14 BR-06). There is no
+        // customer price list to change any more (B2.4).
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 100);
         Map<String, Object> line = jdbc.queryForMap("SELECT unit_price, cartons, units_per_carton, tax_rate FROM "
                 + "ordering.order_line WHERE order_id = ?", orderId);
         assertThat((BigDecimal) line.get("unit_price")).as("the accepted tier's price").isEqualByComparingTo("2800");

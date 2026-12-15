@@ -11,9 +11,9 @@ import java.util.Objects;
 import java.util.function.ToIntFunction;
 
 /**
- * The rules every list of price breaks of the catalogue follows - a customer's own price ({@link CustomerPrice}) and a
- * variant's standard price ({@link StandardPrice}) alike: 1 to {@value #MAX} breaks, no two starting at the same number
- * of cartons, kept in the order they start. The same invariants are CHECKs and unique keys on their tier tables.
+ * The rules a list of price breaks of the catalogue follows - a variant's standard price ({@link StandardPrice}), the
+ * one price list left since the customer's own prices went (B2.4): 1 to {@value #MAX} breaks, no two starting at the
+ * same number of cartons, kept in the order they start. The same invariants are CHECKs and unique keys on their tier tables.
  */
 final class PriceTiers {
 
@@ -26,7 +26,7 @@ final class PriceTiers {
     /**
      * The breaks sorted by where they start.
      *
-     * @param what names the price in a refusal ("A customer price", "A standard price")
+     * @param what names the price in a refusal ("A standard price")
      * @throws BusinessException {@code VALIDATION_FAILED}
      */
     static <T> List<T> sorted(List<T> tiers, ToIntFunction<T> start, String what) {

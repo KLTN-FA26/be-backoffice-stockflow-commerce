@@ -1,7 +1,6 @@
 package com.stockflow.catalog;
 
 import com.stockflow.catalog.api.CatalogService;
-import com.stockflow.common.error.BusinessException;
 import com.stockflow.support.PostgresContainer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -12,6 +11,7 @@ import org.springframework.modulith.test.ApplicationModuleTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
@@ -45,9 +45,9 @@ class CatalogModuleTest {
     @Test
     @DisplayName("catalog starts and answers through its api with the other modules absent")
     void bootsInIsolation() {
-        // Reads the customer and pricing tables: a customer nobody knows is refused, not priced at zero.
-        assertThatThrownBy(() -> catalog.customerPrice(java.util.UUID.randomUUID(), "NO-SUCH-SKU"))
-                .isInstanceOf(BusinessException.class);
+        // Reads the pricing tables: a variant with no standard price has none, blank or unknown alike.
+        assertThat(catalog.standardPrice("NO-SUCH-SKU")).isEmpty();
+        assertThat(catalog.standardPrice(" ")).isEmpty();
     }
 
     /** The negative half: a module catalog has no business with is genuinely not in this context. */

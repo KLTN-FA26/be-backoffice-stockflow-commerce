@@ -65,11 +65,9 @@ final class ToolPermissions {
     static final String TASK_OVERSIGHT = "fulfillment-task-oversight";
     /** {@code GoodsReceiptResources.GOODS_RECEIPTS}. */
     static final String GOODS_RECEIPTS = "procurement-goods-receipts";
-    /** {@code CustomerPriceController.RESOURCE}. */
-    static final String CUSTOMER_PRICES = "catalog-customer-prices";
     /**
-     * {@code StandardPriceController.RESOURCE}: read here only to decide whether {@code getCustomerPrice} may answer
-     * with the standard price behind a SKU, as the standard-price screen does.
+     * {@code StandardPriceController.RESOURCE}: {@code getCustomerPrice} answers with the standard price behind a SKU,
+     * as the standard-price screen does (there is no customer-specific price since B2.4).
      */
     static final String STANDARD_PRICES = "catalog-standard-prices";
     /**

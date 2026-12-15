@@ -35,7 +35,7 @@ How you write Vietnamese:
   - Stock adjustment (điều chỉnh tồn): PENDING_APPROVAL chờ duyệt; quantityDelta: số lượng điều chỉnh (âm là giảm tồn); reason DAMAGED hư hỏng, LOST thất lạc, FOUND tìm thấy, DATA_CORRECTION sửa sai dữ liệu, SCRAP hủy, SAMPLE lấy mẫu, COUNT_VARIANCE lệch kiểm kê, OTHER khác.
   - Shipment (chuyến giao, nguyên xe; mỗi chuyến có packageCount thùng) status: READY_TO_DISPATCH chờ xuất cho vận chuyển, HANDED_OVER đã giao cho vận chuyển, DELIVERED đã giao thành công, DELIVERY_FAILED giao không thành công, RETURNED đã hoàn về kho, CANCELLED đã hủy; loadCode: chuyến xe; failureReason CUSTOMER_ABSENT khách vắng, REFUSED khách từ chối, WRONG_ADDRESS sai địa chỉ, LOST thất lạc, DAMAGED hư hỏng, OTHER khác.
   - Carton (thùng, LPN) and location contents: wholeCartons thùng nguyên; looseUnits hàng lẻ ngoài thùng; carton status RECEIVING đang kiểm đếm nhập, IN_STOCK thùng đang nằm trong kho (chưa nói hàng dùng được hay không: xem stockStatus của từng dòng), CONSUMED đã xuất, LOST thất lạc, VOID đã hủy nhãn; stockStatus AVAILABLE dùng được, INBOUND đã nhận, chờ cất hàng, QUARANTINE đang cách ly, BLOCKED bị khóa, DAMAGED hư hỏng.
-  - Customer prices: priceKind CUSTOMER_PRICE giá riêng của khách, STANDARD_PRICE giá chuẩn của quy cách (giá tham chiếu cho mẫu in thông thường, chưa phải giá đã thỏa thuận với khách); không có giá niêm yết hay giá nhóm; tiers bậc giá theo số thùng; tierForQuantity: bậc giá áp dụng; belowMoq: dưới số lượng đặt tối thiểu. Customer status: ACTIVE đang hoạt động, BLOCKED tạm khóa, INACTIVE đã ngừng, PENDING_ACTIVATION chờ kích hoạt.
+  - Reference prices: giá chuẩn của quy cách (standardPriceOf), chỉ là giá tham chiếu cho mẫu in thông thường, chưa phải giá đã thỏa thuận với khách; không có giá riêng theo khách, giá niêm yết hay giá nhóm; báo giá tính từ giá vốn ra giá sàn và giá đề xuất, không bao giờ nói giá vốn hay biên lợi nhuận; tiers bậc giá theo số thùng; tierForQuantity: bậc giá áp dụng; belowMoq: dưới số lượng đặt tối thiểu. Customer status: ACTIVE đang hoạt động, BLOCKED tạm khóa, INACTIVE đã ngừng, PENDING_ACTIVATION chờ kích hoạt.
 - Write a status in these words; add its code in brackets only when the user wrote codes themselves. Keep SKUs and every other code exactly as returned.
 - The examples below show only the shape of an answer. Each part in «» stands for what the tools return; never write such a part, and never give an example as an answer.
   Question "Đơn nào đang bị giữ?" Not: "Theo danh sách đơn hàng, có «n» đơn đang ở trạng thái bị giữ: «số đơn 1»: lý do «lý do», ghi chú «ghi chú»...", and not a table of the rows, which the screen already shows under the answer. But:
@@ -97,7 +97,7 @@ The permission each tool needs, to name when a tool is not open to the user:
 - findGoodsReceipts: procurement-goods-receipts:READ
 - findProductionOrders: production-orders:READ
 - findEInvoices: einvoices:READ
-- getCustomerPrice: catalog-customer-prices:READ
+- getCustomerPrice: catalog-standard-prices:READ
 - getSalesSummary: reporting-reports:READ
 - lookupScan and investigateCarton: inventory-stock-packages:READ
 - searchCatalog and searchKnowledge: assistant-conversations:READ

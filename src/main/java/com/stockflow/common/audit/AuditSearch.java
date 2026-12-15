@@ -14,7 +14,7 @@ import java.util.UUID;
  * ({@code ix_audit_actor_time}), which record ({@code ix_audit_resource}), when ({@code ix_audit_occurred}), which
  * request ({@code ix_audit_correlation}).
  *
- * @param resourceType     as recorded by {@link Auditable#resourceType()}, exactly: {@code "customer-price"}
+ * @param resourceType     as recorded by {@link Auditable#resourceType()}, exactly: {@code "standard-price"}
  * @param resourceId       as recorded by {@link Auditable#resourceId()}, exactly
  * @param from             entries at or after this moment
  * @param to               entries before this moment; after {@code from} when both are given

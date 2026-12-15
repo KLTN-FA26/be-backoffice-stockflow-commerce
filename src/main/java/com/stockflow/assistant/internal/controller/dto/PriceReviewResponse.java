@@ -9,8 +9,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * A quote's prices beside what the customer pays elsewhere and was last sold, and its credit (contract §1.4). The
- * quote's own price check still decides whether it needs approval.
+ * A quote's prices beside the floor and the suggested price its SKUs' costs give today and what the customer was last
+ * sold, and its credit (contract §1.4). Never the cost. The quote's own price check still decides whether it needs
+ * approval.
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public record PriceReviewResponse(
@@ -21,8 +22,8 @@ public record PriceReviewResponse(
         List<Line> lines,
         @Schema(description = "Null when the caller may not read the customer's credit (customer-credit-profiles:READ)")
         Credit credit,
-        @Schema(allowableValues = {"LINES_BELOW_REFERENCE", "LINES_WITHOUT_REFERENCE", "LINES_BELOW_LAST_SOLD",
-                "CREDIT_OVERDUE"})
+        @Schema(allowableValues = {"LINES_BELOW_FLOOR", "LINES_WITHOUT_COST", "LINES_BELOW_REFERENCE",
+                "LINES_WITHOUT_REFERENCE", "LINES_BELOW_LAST_SOLD", "CREDIT_OVERDUE"})
         List<String> flags) {
 
     @JsonInclude(JsonInclude.Include.ALWAYS)
@@ -37,17 +38,21 @@ public record PriceReviewResponse(
             Integer cartons,
             Integer unitsPerCarton,
             @Schema(description = "Null while the line is not priced") BigDecimal quotedUnitPrice,
-            @Schema(description = "The customer's own price at these cartons") BigDecimal customerPrice,
-            @Schema(description = "The standard price of the SKU's variant at these cartons") BigDecimal standardPrice,
+            @Schema(description = "The floor at these cartons, today; null when no cost in force covers them")
+            BigDecimal floorUnitPrice,
+            @Schema(description = "The suggested price at these cartons, today; null with the floor")
+            BigDecimal suggestedUnitPrice,
+            @Schema(description = "The last day the cost behind both is in force; null with the floor")
+            LocalDate costValidUntil,
             @Schema(description = "On the customer's latest order of the SKU with a signed contract")
             BigDecimal lastSoldUnitPrice,
             @Schema(description = "The day that contract was signed") LocalDate lastSoldOn,
             String lastSoldOrderNumber,
             @Schema(description = "(quoted - reference) / reference x 100, two decimals; negative is below")
             BigDecimal deltaVsReference,
-            @Schema(allowableValues = {"CUSTOMER_PRICE", "STANDARD_PRICE", "LAST_SOLD"}) String reference,
-            @Schema(allowableValues = {"BELOW_REFERENCE", "NO_REFERENCE", "BELOW_LAST_SOLD", "NOT_PRICED",
-                    "LAST_SOLD_OTHER_PACK"})
+            @Schema(allowableValues = {"SUGGESTED_PRICE", "LAST_SOLD"}) String reference,
+            @Schema(allowableValues = {"BELOW_FLOOR", "NO_COST", "BELOW_REFERENCE", "NO_REFERENCE", "BELOW_LAST_SOLD",
+                    "NOT_PRICED", "LAST_SOLD_OTHER_PACK"})
             List<String> flags) {
     }
 

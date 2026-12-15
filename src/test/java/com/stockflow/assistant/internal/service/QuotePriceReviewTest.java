@@ -1,8 +1,5 @@
 package com.stockflow.assistant.internal.service;
 
-import com.stockflow.catalog.api.CatalogService;
-import com.stockflow.catalog.api.PriceSchedule;
-import com.stockflow.common.domain.Money;
 import com.stockflow.common.error.NotFoundException;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
@@ -13,9 +10,9 @@ import com.stockflow.customer.api.CustomerLabel;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.order.api.CustomerSalesHistory;
 import com.stockflow.order.api.QuoteCards;
+import com.stockflow.order.api.QuotePriceBands;
 import com.stockflow.payment.api.CreditPosition;
 import com.stockflow.payment.api.PaymentService;
-import com.stockflow.product.api.CustomerSkus;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -39,8 +36,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * The quote price review (contract §1.4): each line against the customer's price, the standard price and the last
- * price sold, at the proposed cartons; the credit only for a manager who may read it.
+ * The quote price review (contract §1.4) since B2.4: each line against the floor and the suggested price its SKU's cost
+ * gives at the proposed cartons, and the last price sold - never a customer's own price, a standard price or a cost;
+ * the credit only for a manager who may read it.
  */
 class QuotePriceReviewTest {
 
@@ -49,87 +47,88 @@ class QuotePriceReviewTest {
 
     private final QuoteCards quotes = mock(QuoteCards.class);
     private final CustomerService customers = mock(CustomerService.class);
-    private final CatalogService catalog = mock(CatalogService.class);
-    private final CustomerSkus customerSkus = mock(CustomerSkus.class);
+    private final QuotePriceBands bands = mock(QuotePriceBands.class);
     private final CustomerSalesHistory history = mock(CustomerSalesHistory.class);
     private final PaymentService payments = mock(PaymentService.class);
-    private final QuotePriceReview review = new QuotePriceReview(quotes, customers, catalog, customerSkus, history,
-            payments);
+    private final QuotePriceReview review = new QuotePriceReview(quotes, customers, bands, history, payments);
 
     @Test
-    @DisplayName("the customer's own price is the reference where it has one, read at the proposed cartons; a price "
-            + "below it and below the last sale is flagged, with the delta negative")
-    void customerPriceFirst() {
+    @DisplayName("the suggested price is the reference, read at the line's proposed cartons; a price below the floor, "
+            + "the suggested price and the last sale is flagged, with the delta negative")
+    void suggestedPriceFirst() {
         quote(line(1, "CUP-A", 12, 50, "2700"));
-        when(catalog.customerPrice(CUSTOMER, "CUP-A")).thenReturn(Optional.of(cartons("CUP-A",
-                tier(1, "3200"), tier(10, "3000"), tier(50, "2800"))));
-        when(customerSkus.sourceSkusOf(any())).thenReturn(Map.of("CUP-A", "VAR-12OZ"));
-        when(catalog.standardPrice("VAR-12OZ")).thenReturn(Optional.of(cartons("VAR-12OZ", tier(1, "3500"))));
+        when(bands.bandsOf(any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
+                new QuotePriceBands.Band(new BigDecimal("2800"), new BigDecimal("3000"), LocalDate.parse("2027-01-31"))));
         when(history.lastSold(any(), any())).thenReturn(Map.of("CUP-A", new CustomerSalesHistory.LastSold("CUP-A",
                 new BigDecimal("2900"), "VND", LocalDate.parse("2026-10-01"), "SO-20261001-000007",
                 UUID.randomUUID(), 10, 40)));
 
         QuotePriceReview.Review found = review.of(QUOTE, manager());
 
+        verify(bands).bandsOf(List.of(new QuotePriceBands.Asked("CUP-A", 12)));
         QuotePriceReview.Line line = found.lines().getFirst();
-        assertThat(line.customerPrice()).as("the break from 10 cartons, not the one from 50").isEqualByComparingTo("3000");
-        assertThat(line.standardPrice()).isEqualByComparingTo("3500");
+        assertThat(line.floorUnitPrice()).isEqualByComparingTo("2800");
+        assertThat(line.suggestedUnitPrice()).isEqualByComparingTo("3000");
+        assertThat(line.costValidUntil()).isEqualTo(LocalDate.parse("2027-01-31"));
         assertThat(line.lastSoldUnitPrice()).isEqualByComparingTo("2900");
-        assertThat(line.reference()).isEqualTo("CUSTOMER_PRICE");
+        assertThat(line.reference()).isEqualTo("SUGGESTED_PRICE");
         assertThat(line.deltaVsReference()).isEqualByComparingTo("-10.00");
-        assertThat(line.flags()).containsExactly(QuotePriceReview.BELOW_REFERENCE, QuotePriceReview.BELOW_LAST_SOLD,
-                QuotePriceReview.LAST_SOLD_OTHER_PACK);
-        assertThat(found.flags()).contains("LINES_BELOW_REFERENCE", "LINES_BELOW_LAST_SOLD");
+        assertThat(line.flags()).containsExactly(QuotePriceReview.BELOW_FLOOR, QuotePriceReview.BELOW_REFERENCE,
+                QuotePriceReview.BELOW_LAST_SOLD, QuotePriceReview.LAST_SOLD_OTHER_PACK);
+        assertThat(found.flags()).contains("LINES_BELOW_FLOOR", "LINES_BELOW_REFERENCE", "LINES_BELOW_LAST_SOLD");
         assertThat(found.customerName()).isEqualTo("Công ty Ly Giấy");
     }
 
     @Test
-    @DisplayName("without a price of its own the standard price is the reference; without either, the last sale; "
-            + "without any, the line has no reference")
+    @DisplayName("without a cost covering the cartons there is no floor (NO_COST) and the last sale is the reference; "
+            + "without either, the line has no reference")
     void referenceFallsBack() {
         quote(line(1, "CUP-A", 5, 50, "3400"), line(2, "CUP-B", 5, 50, "3100"), line(3, "CUP-C", 5, 50, "3000"));
-        when(catalog.customerPrice(any(), any())).thenReturn(Optional.empty());
-        when(customerSkus.sourceSkusOf(any())).thenReturn(Map.of("CUP-A", "VAR-12OZ"));
-        when(catalog.standardPrice("VAR-12OZ")).thenReturn(Optional.of(cartons("VAR-12OZ", tier(1, "3200"))));
+        when(bands.bandsOf(any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 5),
+                new QuotePriceBands.Band(new BigDecimal("2900"), new BigDecimal("3200"), LocalDate.parse("2027-01-31"))));
         when(history.lastSold(any(), any())).thenReturn(Map.of("CUP-B", new CustomerSalesHistory.LastSold("CUP-B",
                 new BigDecimal("3000"), "VND", LocalDate.parse("2026-10-01"), "SO-20261001-000007",
                 UUID.randomUUID(), 5, 50)));
 
-        List<QuotePriceReview.Line> lines = review.of(QUOTE, manager()).lines();
+        QuotePriceReview.Review found = review.of(QUOTE, manager());
+        List<QuotePriceReview.Line> lines = found.lines();
 
-        assertThat(lines.get(0).reference()).isEqualTo("STANDARD_PRICE");
+        assertThat(lines.get(0).reference()).isEqualTo("SUGGESTED_PRICE");
         assertThat(lines.get(0).deltaVsReference()).isEqualByComparingTo("6.25");
         assertThat(lines.get(0).flags()).isEmpty();
         assertThat(lines.get(1).reference()).isEqualTo("LAST_SOLD");
         assertThat(lines.get(1).deltaVsReference()).isEqualByComparingTo("3.33");
+        assertThat(lines.get(1).floorUnitPrice()).isNull();
+        assertThat(lines.get(1).flags()).containsExactly(QuotePriceReview.NO_COST);
         assertThat(lines.get(2).reference()).isNull();
         assertThat(lines.get(2).deltaVsReference()).isNull();
-        assertThat(lines.get(2).flags()).containsExactly(QuotePriceReview.NO_REFERENCE);
+        assertThat(lines.get(2).flags()).containsExactly(QuotePriceReview.NO_COST, QuotePriceReview.NO_REFERENCE);
+        assertThat(found.flags()).contains("LINES_WITHOUT_COST", "LINES_WITHOUT_REFERENCE")
+                .doesNotContain("LINES_BELOW_FLOOR");
     }
 
     @Test
-    @DisplayName("a schedule kept in pieces is read at the line's pieces, not its cartons")
-    void unitSchedule() {
-        QuoteCards.Line line = line(1, "CUP-A", 3, 50, "3000");
-        PriceSchedule pieces = new PriceSchedule("CUP-A", 1, List.of(tier(1, "3500"), tier(100, "3100")),
-                PriceSchedule.Measure.UNIT);
-
-        assertThat(QuotePriceReview.priceAt(pieces, line)).contains(new BigDecimal("3100"));
-        assertThat(QuotePriceReview.priceAt(cartons("CUP-A", tier(5, "2000")), line)).isEmpty();
+    @DisplayName("never a cost: no component of the panel's line names one")
+    void noCost() {
+        assertThat(Arrays.stream(QuotePriceReview.Line.class.getRecordComponents())
+                .map(java.lang.reflect.RecordComponent::getName))
+                .doesNotContain("customerPrice", "standardPrice", "unitCost", "cost");
+        assertThat(Arrays.stream(QuotePriceBands.Band.class.getRecordComponents())
+                .map(java.lang.reflect.RecordComponent::getName))
+                .containsExactly("floorUnitPrice", "suggestedUnitPrice", "costValidUntil");
     }
 
     @Test
     @DisplayName("credit only for a caller who may read the customer's credit, computed as its screen does")
     void creditForWhoMaySeeIt() {
         quote(line(1, "CUP-A", 5, 50, null));
-        when(catalog.customerPrice(any(), any())).thenReturn(Optional.empty());
-        when(customerSkus.sourceSkusOf(any())).thenReturn(Map.of());
+        when(bands.bandsOf(any())).thenReturn(Map.of());
         when(history.lastSold(any(), any())).thenReturn(Map.of());
 
         QuotePriceReview.Review hidden = review.of(QUOTE, manager());
         assertThat(hidden.credit()).isNull();
         verify(payments, never()).creditPosition(any());
-        assertThat(hidden.lines().getFirst().flags()).contains(QuotePriceReview.NOT_PRICED,
+        assertThat(hidden.lines().getFirst().flags()).contains(QuotePriceReview.NOT_PRICED, QuotePriceReview.NO_COST,
                 QuotePriceReview.NO_REFERENCE);
 
         when(customers.creditTerms(CUSTOMER)).thenReturn(new CreditTerms(CUSTOMER, true,
@@ -165,14 +164,6 @@ class QuotePriceReviewTest {
     private static QuoteCards.Line line(int no, String sku, int cartons, int perCarton, String price) {
         return new QuoteCards.Line(UUID.randomUUID(), no, sku, cartons, perCarton, cartons * perCarton,
                 price == null ? null : new BigDecimal(price), null, null);
-    }
-
-    private static PriceSchedule.Tier tier(int from, String price) {
-        return new PriceSchedule.Tier(from, Money.vnd(Long.parseLong(price)));
-    }
-
-    private static PriceSchedule cartons(String sku, PriceSchedule.Tier... tiers) {
-        return new PriceSchedule(sku, tiers[0].minQuantity(), List.of(tiers), PriceSchedule.Measure.CARTON);
     }
 
     private static CurrentUser manager(String... more) {

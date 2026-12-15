@@ -48,7 +48,6 @@ public enum ErrorCode {
     /** SCRUM-461: stock, a production order, an order or a design already points at the product. */
     PRODUCT_IN_USE("The product is referenced by stock, production orders, orders or designs", 409),
     PRICE_NOT_AVAILABLE("No selling price is available for this SKU", 409),
-    CUSTOMER_PRICE_NOT_FOUND("This customer has no own price for the SKU", 404),
     /** 13 BR-04 (2026-11-26): the variant has no standard price. */
     STANDARD_PRICE_NOT_FOUND("This variant has no standard price", 404),
     /** 13 BR-04, BR-05: a standard price is a catalogue variant's; a customer's own SKU has the customer's price. */
@@ -761,7 +760,7 @@ public enum ErrorCode {
      */
     SELLER_PROFILE_UNAVAILABLE("The seller's company details are not configured; quotes, contracts and invoices cannot be drawn up", 503),
     /**
-     * 4B-2 (kltn-docs 14 BR-04, 13 BR-02): a quote line, an order line placed from one, or a customer price names one
+     * 4B-2 (kltn-docs 14 BR-04, 13 BR-02): a quote line or an order line placed from one names one
      * of the customer's own SKUs - not a stock variant or a blank. Another customer's SKU answers VARIANT_NOT_FOUND.
      */
     CUSTOMER_SKU_REQUIRED("Only the customer's own SKUs are quoted and priced for them", 409),
