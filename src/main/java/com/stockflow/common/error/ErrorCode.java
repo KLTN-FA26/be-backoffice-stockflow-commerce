@@ -403,6 +403,69 @@ public enum ErrorCode {
     /** 14 BR-10, as a product approval (01 §2): whoever sent a quote for approval does not approve or reject it. */
     QUOTE_PRICE_REVIEW_SELF("The prices of a quote are approved by someone other than whoever sent it for approval",
             403),
+    /**
+     * Quote rework 2026-12-15 (ADR-0021, BR-Q09): a price break of a line has no price band yet - no cost sheet in force
+     * covers its cartons, or its plate remake has no cost - so the quote is drafted but neither sent nor approved.
+     * {@code details.lines[{lineNo, sku, cartons, reason}]}, reason NO_COST, COST_EXPIRED, BELOW_LOWEST_BREAK or
+     * PLATE_REMAKE_COST_MISSING. Sales see it, so the message never says "cost": the floor would give the cost away.
+     */
+    QUOTE_PRICING_NOT_READY("Some price breaks of this quote have no price band yet; it can be drafted but not sent",
+            409),
+    /**
+     * ADR-0021 (KE-HOACH 3.10 c): "approve and keep as the SKU's own band" is refused while a break is priced below its
+     * cost - a price below cost is approved once, with a reason, never made a standing band. {@code details.lines}.
+     */
+    PRICE_APPROVAL_BAND_NOT_ALLOWED("A price below cost cannot become the SKU's own price band; approve it alone", 409),
+    /** ADR-0021 (BR-Q11): approving a break priced below its cost needs a reason; only the approver sees this. */
+    QUOTE_BELOW_COST_REASON_REQUIRED("Approving a price below cost needs a reason", 400),
+    /**
+     * ADR-0021 (BR-Q02): the cartons breaks of a cost sheet are 1 to 10, each from 1 carton up, strictly increasing,
+     * each with a whole unit cost above 0. {@code details.field}.
+     */
+    COST_SHEET_BREAKS_INVALID("The carton breaks of the cost sheet are not valid", 400),
+    /** ADR-0021 (BR-Q03): a cost sheet's last day is on or after its first. */
+    COST_SHEET_VALIDITY_INVALID("The cost sheet ends before it starts", 400),
+    /** ADR-0021: a cost sheet is entered only for a customer's SKU that is ACTIVE. {@code details.sku}. */
+    COST_SHEET_SKU_INACTIVE("The SKU is not active; no cost sheet can be entered for it", 409),
+    COST_SHEET_NOT_FOUND("Cost sheet not found", 404),
+    /**
+     * ADR-0021 (BR-Q06): a SKU's own band belongs to the cost sheet in force; one replaced since is kept as it was.
+     * {@code details.activeSheetId}.
+     */
+    COST_SHEET_SUPERSEDED("This cost sheet has been replaced; work on the one in force", 409),
+    /**
+     * ADR-0021 (BR-Q05, BR-Q08): a margin pair outside 0 <= minimum <= target <= 1000, a price step not offered, a
+     * validity, notice or due time out of range, or a pair for a carton break the sheet does not have.
+     * {@code details.field}.
+     */
+    MARGIN_POLICY_INVALID("The margin policy is not valid", 400),
+    /** ADR-0021 (BR-Q06): a SKU's own price band is always set with a reason. */
+    MARGIN_OVERRIDE_REASON_REQUIRED("A SKU's own price band needs a reason", 400),
+    /**
+     * ADR-0021 (KE-HOACH 3.11.4): a design is approved with its plate choice - new plates and their cost, or the
+     * plates of the SKU it revises. {@code details.designId}.
+     */
+    PLATE_CHOICE_REQUIRED("Choose the plates for this design before approving it", 400),
+    /**
+     * ADR-0021 (3.11.4): reusing or completing the plates of an older SKU is offered only for a revision whose older
+     * SKU's plate set can still be used, and never for a print method whose plates are made for every run.
+     * {@code details.reason}.
+     */
+    PLATE_CHOICE_NOT_ALLOWED("This plate choice is not available for this design", 409),
+    /** ADR-0021 (3.11.3): the plate set is not in a state that allows this. {@code details.status}. */
+    PLATE_SET_STATE_INVALID("The plate set does not allow this in its current state", 409),
+    /** ADR-0021 (3.11.3): a plate cost negative, not whole or 0 where it must be above 0, or a reason missing. */
+    PLATE_SET_INVALID("The plate set details are not valid", 400),
+    /**
+     * ADR-0021 (BR-Q20): the pricing request is no longer open - priced or cancelled already. Sales see it, so the
+     * message names no cost. {@code details.status}.
+     */
+    COST_REQUEST_NOT_OPEN("This pricing request is no longer open", 409),
+    /**
+     * ADR-0021 (KE-HOACH 4.3): a quote is drawn up again only from an accepted quote or an order of the same customer,
+     * on SKUs still active. {@code details.reason} NOT_ACCEPTED, CANCELLED, OTHER_CUSTOMER or SKU_INACTIVE.
+     */
+    REQUOTE_SOURCE_INVALID("A new quote cannot be drawn up from this one", 409),
     /** 4B-4 (kltn-docs 14 §4.3): the order has no live sales contract, or no contract by that id. */
     SALES_CONTRACT_NOT_FOUND("No sales contract for this order", 404),
     /** 4B-4 (14 BR-12): one live contract per order. */
