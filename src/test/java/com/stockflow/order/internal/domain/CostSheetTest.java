@@ -186,6 +186,26 @@ class CostSheetTest {
     }
 
     @Test
+    @DisplayName("An extension never shortens (SOAT-CODE-5 F1): ending on or before the sheet's own last day is refused "
+            + "COST_SHEET_EXTENSION_NOT_LATER with that day, and the sheet stays in force; a day later is an extension")
+    void extensionNeverShortens() {
+        CostSheet longSheet = sheet(TODAY.minusDays(5), TODAY.plusDays(180), NOW.minusSeconds(5L * 86_400),
+                brk(1, 1000));
+        UUID clicker = UUID.randomUUID();
+        for (LocalDate until : List.of(TODAY.plusDays(30), TODAY.plusDays(180))) {
+            assertThatThrownBy(() -> longSheet.extend(UUID.randomUUID(), TODAY, until, clicker, NOW))
+                    .isInstanceOf(BusinessException.class).satisfies(ex -> {
+                        BusinessException refusal = (BusinessException) ex;
+                        assertThat(refusal.errorCode()).isEqualTo(ErrorCode.COST_SHEET_EXTENSION_NOT_LATER);
+                        assertThat(refusal.details()).containsEntry("validUntil", TODAY.plusDays(180).toString());
+                    });
+        }
+        assertThat(longSheet.status()).isEqualTo(CostSheet.Status.ACTIVE);
+        assertThat(longSheet.extend(UUID.randomUUID(), TODAY, TODAY.plusDays(181), clicker, NOW).validUntil())
+                .isEqualTo(TODAY.plusDays(181));
+    }
+
+    @Test
     @DisplayName("Copied for a revision: the new SKU, the same breaks, costs and last day, from the copy's day, nobody's "
             + "entry, naming the plate set; never from a sheet past its last day or replaced")
     void copiedFor() {

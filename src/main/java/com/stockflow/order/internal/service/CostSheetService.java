@@ -200,8 +200,10 @@ public class CostSheetService {
 
     /**
      * "Gia hạn giá vốn" (KE-HOACH 3.2c T1b; BR-Q36): a new sheet of the same SKU with exactly the breaks and costs of
-     * sheet {@code id}, in force from today to today plus {@code cost_validity_days}, origin EXTENDED, its source the
-     * old sheet, entered by whoever clicked; the old sheet is superseded. A sheet already expired may be extended. The
+     * sheet {@code id}, in force from today to the later of its own last day and today plus {@code cost_validity_days},
+     * origin EXTENDED, its source the old sheet, entered by whoever clicked; the old sheet is superseded. An extension
+     * never shortens (SOAT-CODE-5 F1): when today plus the default is no later than the old last day there is nothing to
+     * extend, and it is refused rather than superseding a sheet with its twin. A sheet already expired may be extended. The
      * SKU band of the old sheet goes with it - the same figures, so the band set on them still holds - as a band that
      * keeps the old one ({@code kept_from_override_id}), logged in the band history as moved by whoever clicked. The
      * SKU's open pricing request is fulfilled by it as by any save.
@@ -212,7 +214,8 @@ public class CostSheetService {
      *
      * @throws BusinessException {@code COST_SHEET_NOT_FOUND}; {@code COST_SHEET_SUPERSEDED} when a newer sheet
      *         replaced it (its id in {@code details.activeSheetId}); {@code OPTIMISTIC_LOCK} for a version that is not
-     *         the sheet's; {@code COST_SHEET_SKU_INACTIVE} for a SKU no longer ACTIVE
+     *         the sheet's; {@code COST_SHEET_SKU_INACTIVE} for a SKU no longer ACTIVE;
+     *         {@code COST_SHEET_EXTENSION_NOT_LATER} when the sheet already runs as long as an extension would
      */
     @Transactional
     @Auditable(action = AuditAction.CREATE, resourceType = "cost-sheet", resourceId = "#result?.id()")
@@ -238,8 +241,10 @@ public class CostSheetService {
         }
         Instant now = clock.instant();
         LocalDate today = BusinessCalendar.date(now);
-        CostSheet extended = old.extend(Identifiers.newId(), today,
-                CostSheet.defaultValidUntil(today, reader.company().costValidityDays()), actor, now);
+        LocalDate proposed = CostSheet.defaultValidUntil(today, reader.company().costValidityDays());
+        // The later of the two: never shorter than the sheet it replaces; the same day is refused by the aggregate.
+        LocalDate validUntil = proposed.isAfter(old.validUntil()) ? proposed : old.validUntil();
+        CostSheet extended = old.extend(Identifiers.newId(), today, validUntil, actor, now);
         return views(List.of(save(extended, actor, null, now)), false).get(0);
     }
 
