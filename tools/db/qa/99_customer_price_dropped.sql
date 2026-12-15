@@ -82,5 +82,11 @@ SELECT pg_temp.expect_true('CP13 a customer''s SKU that only a customer price na
                    AND NOT EXISTS (SELECT 1 FROM inventory.stock_reservation WHERE sku = c.sku)
                    AND NOT EXISTS (SELECT 1 FROM inventory.stock_lot WHERE sku = c.sku)));
 
+SELECT pg_temp.expect_true('CP14 no role describes itself as keeping prices per customer',
+    NOT EXISTS (SELECT 1 FROM identity.app_role WHERE description ILIKE '%prices per customer%'));
+SELECT pg_temp.expect_true('CP15 the Sales Manager keeps the margin bands and approves quote prices',
+    (SELECT description FROM identity.app_role WHERE code = 'SALES_MANAGER')
+        = 'Product data and publication, margin bands and quote price approvals, print setup, told of production orders sent');
+
 ROLLBACK;
 \echo 'PASS 99_customer_price_dropped'

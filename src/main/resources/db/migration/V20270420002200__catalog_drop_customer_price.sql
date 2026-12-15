@@ -13,6 +13,7 @@
 --                                                          fail at its next call (CLAUDE.md §7)
 --   identity.permission catalog-customer-prices:*          deleted with their grants; every role that held one has
 --                                                          app_role.version advanced in the same statement (ADR-0008)
+--   identity.app_role SALES_MANAGER description            no longer says "internal prices per customer"
 --
 -- Every other SQL function of every migration was searched for the two tables: item_in_use (latest body
 -- V20261231000600) and check_customer_price_own_sku (latest body V20270105000100) are the only ones naming them.
@@ -63,3 +64,13 @@ UPDATE identity.app_role r SET version = version + 1
 WHERE r.id IN (SELECT DISTINCT role_id FROM lost);
 
 DELETE FROM identity.permission WHERE resource = 'catalog-customer-prices';
+
+-- 4. The Sales Manager's role description (SOAT-CODE-7 #2) --------------------------------------------------------------
+-- It still named "internal prices per customer", which the roles screen shows; the role now keeps the margin bands
+-- and approves quotes priced below the floor. Only the text V20270316000100 left is replaced, as that file did.
+
+UPDATE identity.app_role
+   SET description = 'Product data and publication, margin bands and quote price approvals, print setup, told of production orders sent',
+       last_modified_at = NOW(), last_modified_by = 'flyway'
+ WHERE code = 'SALES_MANAGER'
+   AND description = 'Product data and publication, internal prices per customer, print setup, told of production orders sent';

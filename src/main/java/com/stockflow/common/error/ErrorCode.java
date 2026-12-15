@@ -50,7 +50,7 @@ public enum ErrorCode {
     PRICE_NOT_AVAILABLE("No selling price is available for this SKU", 409),
     /** 13 BR-04 (2026-11-26): the variant has no standard price. */
     STANDARD_PRICE_NOT_FOUND("This variant has no standard price", 404),
-    /** 13 BR-04, BR-05: a standard price is a catalogue variant's; a customer's own SKU has the customer's price. */
+    /** 13 BR-04: a standard price is a catalogue variant's; a customer's own SKU is priced from its cost (B2.4). */
     STANDARD_PRICE_VARIANT_REQUIRED("A standard price is set for a variant of the catalogue, not a customer's own SKU",
             409),
     /** P7: a customer group (customer.segment) that does not exist. */
