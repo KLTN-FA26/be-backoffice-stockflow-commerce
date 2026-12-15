@@ -4,6 +4,7 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -51,11 +52,19 @@ public final class ProductionOrder {
      * One line: the order line's SKU, in whole cartons of its standard count, and the approved design it is printed to
      * with the checksum of its print files (BR-05).
      */
+    /**
+     * A line of cartons to make.
+     *
+     * @param plateSetId the plate set it prints with ({@code PlateSetService.assign}): chosen at its producer when
+     *                   drawn up, chosen again when the producer changes or new plates are made, fixed once in
+     *                   production
+     */
     public record Line(UUID id, UUID orderLineId, String sku, int cartons, int unitsPerCarton, UUID designSnapshotId,
-                       String printFileChecksum, String packingRequirements, int receivedCartons) {
+                       String printFileChecksum, String packingRequirements, int receivedCartons, UUID plateSetId) {
 
         public Line {
             Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(plateSetId, "plateSetId");
             Objects.requireNonNull(orderLineId, "orderLineId");
             Objects.requireNonNull(sku, "sku");
             Objects.requireNonNull(designSnapshotId, "designSnapshotId");
@@ -74,13 +83,19 @@ public final class ProductionOrder {
 
         Line withCartons(int newCartons, String packing) {
             return new Line(id, orderLineId, sku, newCartons, unitsPerCarton, designSnapshotId, printFileChecksum,
-                    packing, receivedCartons);
+                    packing, receivedCartons, plateSetId);
+        }
+
+        /** The same line printing with set {@code setId}. */
+        Line withPlateSet(UUID setId) {
+            return new Line(id, orderLineId, sku, cartons, unitsPerCarton, designSnapshotId, printFileChecksum,
+                    packingRequirements, receivedCartons, setId);
         }
 
         /** The same line with {@code more} cartons received. */
         Line receiving(int more) {
             return new Line(id, orderLineId, sku, cartons, unitsPerCarton, designSnapshotId, printFileChecksum,
-                    packingRequirements, receivedCartons + more);
+                    packingRequirements, receivedCartons + more, plateSetId);
         }
 
         /** Every carton it orders has been received. */
@@ -93,15 +108,36 @@ public final class ProductionOrder {
     public record Change(ProductionOrderStatus from, ProductionOrderStatus to, String reason, UUID by, Instant at) {
     }
 
-    /** What the coordinator may change while it is a draft (B33: the need-by date too). */
+    /**
+     * What the coordinator may change while it is a draft (B33: the need-by date too).
+     *
+     * @param by who edits it: who enters new plates made at the producer ({@link PlateAction#NEW_AT_PRODUCER})
+     */
     public record Draft(UUID producerId, LocalDate needByDate, String note,
                         boolean sampleApprovalRequired, String sampleWaiverReason,
-                        Map<UUID, LineEdit> lines) {
+                        Map<UUID, LineEdit> lines, UUID by) {
+
+        /** An edit that makes no new plates. */
+        public Draft(UUID producerId, LocalDate needByDate, String note, boolean sampleApprovalRequired,
+                     String sampleWaiverReason, Map<UUID, LineEdit> lines) {
+            this(producerId, needByDate, note, sampleApprovalRequired, sampleWaiverReason, lines, null);
+        }
     }
 
-    /** A line's new cartons and packing requirements, by order line. */
-    public record LineEdit(int cartons, String packingRequirements) {
+    /**
+     * A line's new cartons and packing requirements, by order line, and what to do when its plate set is kept by
+     * another producer (THIET-KE c.12): TRANSFER it (the default) or make new plates at this producer for
+     * {@code plateCost}.
+     */
+    public record LineEdit(int cartons, String packingRequirements, PlateAction plateAction, BigDecimal plateCost) {
+
+        public LineEdit(int cartons, String packingRequirements) {
+            this(cartons, packingRequirements, null, null);
+        }
     }
+
+    /** What a line does with plates kept by another producer. */
+    public enum PlateAction { TRANSFER, NEW_AT_PRODUCER }
 
     /** A posted {@code DAMAGED} write-off of one whole carton of {@code sku}, made up by a replacement (17 BR-31). */
     public record WriteOff(UUID adjustmentId, String sku) {
@@ -386,6 +422,22 @@ public final class ProductionOrder {
         this.sampleApprovalRequired = draft.sampleApprovalRequired();
         this.sampleWaiverReason = draft.sampleApprovalRequired() ? null : waiver;
         this.lines = edited;
+    }
+
+    /**
+     * The plate set each line prints with, by line id (THIET-KE c.12): only while the order is not yet in production;
+     * a line it does not name keeps its set.
+     *
+     * @throws BusinessException {@code PRODUCTION_ORDER_STATUS_INVALID} once in production
+     */
+    public void assignPlates(Map<UUID, UUID> setByLine) {
+        if (productionStartedAt != null || status == ProductionOrderStatus.CANCELLED
+                || status == ProductionOrderStatus.CLOSED) {
+            throw new BusinessException(ErrorCode.PRODUCTION_ORDER_STATUS_INVALID, ("Production order %s prints with "
+                    + "the plates it went into production with").formatted(code));
+        }
+        this.lines = lines.stream().map(line -> setByLine.containsKey(line.id())
+                ? line.withPlateSet(setByLine.get(line.id())) : line).toList();
     }
 
     /**

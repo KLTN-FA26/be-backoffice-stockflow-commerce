@@ -269,15 +269,18 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
 
     /**
      * Lines are written with the draft and rewritten while it is one; afterwards only what was received moves (4A-5),
-     * which the database lets through ({@code check_production_order_line}).
+     * which the database lets through ({@code check_production_order_line}), and the plate set until production starts
+     * ({@code tg_production_order_line_plate_set}).
      */
     private void writeLines(ProductionOrder order, boolean created) {
         if (!created && order.status() != ProductionOrderStatus.DRAFT) {
             for (ProductionOrder.Line line : order.lines()) {
                 entityManager.createNativeQuery("""
-                                UPDATE ordering.production_order_line SET received_cartons = :received
-                                 WHERE id = :id AND received_cartons <> :received""")
+                                UPDATE ordering.production_order_line SET received_cartons = :received,
+                                                                          plate_set_id = :plates
+                                 WHERE id = :id AND (received_cartons <> :received OR plate_set_id <> :plates)""")
                         .setParameter("received", line.receivedCartons())
+                        .setParameter("plates", line.plateSetId())
                         .setParameter("id", line.id())
                         .executeUpdate();
             }
@@ -292,9 +295,9 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
                             INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku,
                                                                         cartons, units_per_carton, design_snapshot_id,
                                                                         print_file_checksum, packing_requirements,
-                                                                        received_cartons)
+                                                                        received_cartons, plate_set_id)
                             VALUES (:id, :order, :line, :sku, :cartons, :per, :snapshot, :checksum, :packing,
-                                    :received)""")
+                                    :received, :plates)""")
                     .setParameter("id", line.id())
                     .setParameter("order", order.id())
                     .setParameter("line", line.orderLineId())
@@ -305,6 +308,7 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
                     .setParameter("checksum", line.printFileChecksum())
                     .setParameter("packing", line.packingRequirements())
                     .setParameter("received", line.receivedCartons())
+                    .setParameter("plates", line.plateSetId())
                     .executeUpdate();
         }
     }
@@ -351,14 +355,15 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
                         SELECT id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                               design_snapshot_id, print_file_checksum, packing_requirements, received_cartons
+                               design_snapshot_id, print_file_checksum, packing_requirements, received_cartons,
+                               plate_set_id
                           FROM ordering.production_order_line WHERE production_order_id IN (:ids) ORDER BY sku, id""")
                 .setParameter("ids", ids)
                 .getResultList();
         return rows.stream().collect(Collectors.groupingBy(row -> (UUID) row[1], Collectors.mapping(
                 row -> new ProductionOrder.Line((UUID) row[0], (UUID) row[2], (String) row[3],
                         ((Number) row[4]).intValue(), ((Number) row[5]).intValue(), (UUID) row[6], (String) row[7],
-                        (String) row[8], ((Number) row[9]).intValue()), Collectors.toList())));
+                        (String) row[8], ((Number) row[9]).intValue(), (UUID) row[10]), Collectors.toList())));
     }
 
     /** The entities as production orders, in their order: their lines and write-offs read once for all of them. */

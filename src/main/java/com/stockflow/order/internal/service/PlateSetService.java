@@ -1,0 +1,872 @@
+package com.stockflow.order.internal.service;
+
+import com.stockflow.common.api.FieldError;
+import com.stockflow.common.api.PageResponse;
+import com.stockflow.common.domain.BusinessCalendar;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.id.Identifiers;
+import com.stockflow.design.spi.PlateSets;
+import com.stockflow.identity.api.IdentityService;
+import com.stockflow.order.internal.domain.PlateChoice;
+import com.stockflow.order.internal.domain.PlateLimits;
+import com.stockflow.order.internal.domain.PlateOptions;
+import com.stockflow.order.internal.domain.PlateRetiredKind;
+import com.stockflow.order.internal.domain.PlateSet;
+import com.stockflow.order.internal.domain.PlateSetCause;
+import com.stockflow.order.internal.domain.PlateSetChangeAction;
+import com.stockflow.order.internal.domain.PlateSetStatus;
+import com.stockflow.order.internal.domain.PlateUsage;
+import com.stockflow.order.internal.domain.Producer;
+import com.stockflow.order.internal.domain.ProducerRepository;
+import com.stockflow.order.internal.entity.PlateSetChangeJpaEntity;
+import com.stockflow.order.internal.entity.PlateSetJpaEntity;
+import com.stockflow.order.internal.entity.PlateSettingJpaEntity;
+import com.stockflow.order.internal.repository.PlateSetChangeJpaRepository;
+import com.stockflow.order.internal.repository.PlateSetJpaRepository;
+import com.stockflow.order.internal.repository.PlateSettingJpaRepository;
+import com.stockflow.order.internal.repository.PlateUsageQuery;
+import com.stockflow.order.internal.repository.ProductionOrderReferences;
+import com.stockflow.product.api.CustomerSku;
+import com.stockflow.product.api.CustomerSkus;
+import com.stockflow.product.api.PrintMethodSummary;
+import com.stockflow.product.api.PrintMethods;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * The plate sets (KE-HOACH 3.11; LUONG-NGHIEP-VU 4; THIET-KE c.12, k.8), kept by the Production Coordinator: born at a
+ * design's approval ({@link #recordAtApproval}, through {@code design :: spi PlateSets}), chosen for each production
+ * order line ({@link #assign}), made when the first production order printing with them goes into production
+ * ({@link #markMade}), and looked after on the "Khuôn" screen - extended, made again, retired, transferred, their cost
+ * corrected.
+ *
+ * <p><b>Locks</b> (KE-HOACH 5.2), on every path that writes a set: the advisory locks {@code plate-set:<sku>} of every
+ * SKU of the sets touched, sorted, then the sets' rows {@code FOR UPDATE} in id order. The deferred
+ * {@code tg_plate_set_sku_unique_live} takes the same advisory lock at commit. A production order path holds its
+ * sales order and production order first; the approval path holds the design's draft row first; the screen's paths
+ * hold nothing else. Nothing here locks an order, a production order or a design.</p>
+ *
+ * <p>EXPIRED is worked out when read, from the method's limits as they are now ({@code product :: api}), what the set
+ * printed ({@link PlateUsageQuery}) and the extension: {@link PlateSet#expired}.</p>
+ */
+@Service
+public class PlateSetService {
+
+    /** What the screen shows of a plate set (THIET-KE k.8). {@code history} and {@code productionOrders}: detail only. */
+    public record PlateSetView(UUID id, List<SkuView> skus, String methodCode, String plateReuse, int plateCount,
+                               BigDecimal cost, PlateSetCause cause, boolean companyBorne, PlateSetStatus status,
+                               boolean expired, UUID holderId, String holderName, LocalDate madeOn,
+                               LocalDate lastUsedOn, long unitsPrinted, LocalDate keepUntil, LocalDate extendedUntil,
+                               Long extendedUnits, RetiredView retired, UUID feeOrderId, UUID basedOnSetId,
+                               UUID originSnapshotId, String note, UUID enteredBy, String enteredByName,
+                               Instant enteredAt, long version, List<HistoryView> history,
+                               List<ProductionOrderUseView> productionOrders) {
+    }
+
+    public record SkuView(UUID customerSkuId, String sku) {
+    }
+
+    public record RetiredView(PlateRetiredKind kind, String reason, UUID by, String byName, Instant at) {
+    }
+
+    public record HistoryView(PlateSetChangeAction action, BigDecimal costBefore, BigDecimal costAfter,
+                              UUID holderBefore, String holderBeforeName, UUID holderAfter, String holderAfterName,
+                              LocalDate extendedUntilBefore, LocalDate extendedUntilAfter, Long extendedUnitsBefore,
+                              Long extendedUnitsAfter, String note, UUID productionOrderId, UUID by, String byName,
+                              Instant at) {
+    }
+
+    /** A production order that printed (or is to print) with the set, or with a PARTIAL set built on it. */
+    public record ProductionOrderUseView(UUID productionOrderId, String code, String status,
+                                         Instant productionStartedAt, String sku, UUID plateSetId,
+                                         long unitsPrinted) {
+    }
+
+    /** The list's filters (THIET-KE k.8); null: none. {@code status}: NOT_MADE, IN_USE, EXPIRED, RETIRED. */
+    public record Filter(UUID holderId, String status, Integer expiringWithinDays, String sku, UUID customerId) {
+    }
+
+    public record SettingView(int expiryNoticeDays, long version) {
+    }
+
+    /**
+     * The set a production order line prints with, chosen at its producer (THIET-KE c.12 "Gán và làm").
+     *
+     * @param holderDiffers the set is kept by another producer (for a PARTIAL set not made: its parent's set is):
+     *                      it is transferred when the order goes into production, unless the coordinator chooses new
+     *                      plates there ({@link #newAtProducer})
+     */
+    public record Assignment(UUID setId, PlateSetStatus status, boolean holderDiffers, UUID holderId) {
+    }
+
+    /**
+     * A set the production order screen shows beside a line.
+     *
+     * @param keeperId the producer keeping the plates: the set's holder, or for a PARTIAL set not made its parent
+     *                 set's; null when nobody keeps them (not made, or made for every run)
+     */
+    public record LinePlate(UUID setId, PlateSetStatus status, boolean expired, UUID holderId, String holderName,
+                            LocalDate keepUntil, UUID keeperId) {
+
+        /** The plates are kept by another producer than {@code producerId}: moved there, or made again there. */
+        public boolean holderDiffers(UUID producerId) {
+            return keeperId != null && !keeperId.equals(producerId);
+        }
+    }
+
+    private static final Set<String> STATUS_FILTERS = Set.of("NOT_MADE", "IN_USE", "EXPIRED", "RETIRED");
+
+    private final PlateSetJpaRepository sets;
+    private final PlateSetChangeJpaRepository changes;
+    private final PlateSettingJpaRepository settings;
+    private final PlateUsageQuery usage;
+    private final PrintMethods printMethods;
+    private final CustomerSkus customerSkus;
+    private final ProducerRepository producers;
+    private final ProductionOrderReferences references;
+    private final IdentityService identity;
+    private final Clock clock;
+
+    @SuppressWarnings("java:S107") // the collaborators of the plate sets
+    PlateSetService(PlateSetJpaRepository sets, PlateSetChangeJpaRepository changes,
+                    PlateSettingJpaRepository settings, PlateUsageQuery usage, PrintMethods printMethods,
+                    CustomerSkus customerSkus, ProducerRepository producers, ProductionOrderReferences references,
+                    IdentityService identity, Clock clock) {
+        this.sets = sets;
+        this.changes = changes;
+        this.settings = settings;
+        this.usage = usage;
+        this.printMethods = printMethods;
+        this.customerSkus = customerSkus;
+        this.producers = producers;
+        this.references = references;
+        this.identity = identity;
+        this.clock = clock;
+    }
+
+    // ---- the design approval ---------------------------------------------------------------------------------------
+
+    /** What the coordinator may choose for a design of {@code methodCode} revising {@code parentSnapshotId}. */
+    @Transactional(readOnly = true)
+    public PlateSets.Options optionsFor(String methodCode, UUID parentSnapshotId) {
+        PlateLimits limits = limitsOf(methodCode);
+        LocalDate today = today();
+        PlateSets.Parent parent = null;
+        PlateOptions.ParentSet parentSet = null;
+        if (parentSnapshotId != null) {
+            CustomerSku parentSku = customerSkus.ofSnapshot(parentSnapshotId).orElse(null);
+            if (parentSku != null) {
+                List<PlateSet> parentSets = loaded(usage.setsOfSkus(List.of(parentSku.sku()))
+                        .getOrDefault(parentSku.sku(), List.of()));
+                Map<UUID, PlateUsage> used = usage.usage(ids(parentSets));
+                PlateSet primary = primaryOf(parentSets, used, today);
+                PlateSets.ParentSet shown = null;
+                if (primary != null) {
+                    PlateLimits primaryLimits = limitsOf(primary.methodCode());
+                    PlateUsage primaryUse = used.get(primary.id());
+                    boolean expired = primary.expired(primaryLimits, primaryUse, today);
+                    parentSet = new PlateOptions.ParentSet(primary, expired);
+                    shown = new PlateSets.ParentSet(primary.id(), primary.status().name(), expired,
+                            producerName(primary.holderProducerId()), primaryUse.lastUsedOn(),
+                            primaryUse.unitsPrinted(), primary.keepUntil(primaryLimits, primaryUse), primary.cost());
+                }
+                parent = new PlateSets.Parent(parentSku.sku(), shown);
+            }
+        }
+        PlateOptions options = PlateOptions.of(limits.perRun(), parentSnapshotId != null, parentSet);
+        return new PlateSets.Options(new PlateSets.Method(methodCode, limits.perRun() ? PrintMethodSummary.PER_RUN
+                : PrintMethodSummary.REUSABLE), parent, options.allowed().stream().map(PlateSetService::spi).toList(),
+                options.refused().entrySet().stream().collect(Collectors.toMap(e -> spi(e.getKey()),
+                        Map.Entry::getValue)));
+    }
+
+    /**
+     * Writes the coordinator's choice for the SKU the approval just issued, in the approval's transaction: the SKU is
+     * born with its set (SOAT-THIET-KE #3).
+     *
+     * @throws BusinessException {@code PLATE_CHOICE_REQUIRED}; {@code PLATE_CHOICE_NOT_ALLOWED} ({@code details.reason});
+     *         {@code PLATE_SET_INVALID}
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID recordAtApproval(PlateSets.RecordPlates command) {
+        if (command.choice() == null) {
+            throw new BusinessException(ErrorCode.PLATE_CHOICE_REQUIRED, "Choose the plates of SKU " + command.sku());
+        }
+        PlateChoice choice = PlateChoice.valueOf(command.choice().name());
+        if (choice == PlateChoice.PARTIAL && command.partialPlates() != null
+                && (command.partialPlates() < 1 || command.partialPlates() > command.plateCount())) {
+            throw invalid("plateCount", "Range", "A partial remake makes 1 to " + command.plateCount() + " plates");
+        }
+        PlateLimits limits = limitsOf(command.methodCode());
+        CustomerSku parentSku = command.parentSnapshotId() == null ? null
+                : customerSkus.ofSnapshot(command.parentSnapshotId()).orElse(null);
+        List<String> skus = new ArrayList<>(List.of(command.sku()));
+        if (parentSku != null) {
+            skus.add(parentSku.sku());
+        }
+        lockSkus(skus);
+        List<PlateSet> parentSets = List.of();
+        Map<UUID, PlateUsage> used = Map.of();
+        if (parentSku != null) {
+            List<UUID> parentIds = usage.setsOfSkus(List.of(parentSku.sku())).getOrDefault(parentSku.sku(), List.of());
+            parentSets = sets.findAllByIdForUpdate(parentIds).stream().map(PlateSetService::toDomain).toList();
+            used = usage.usage(parentIds);
+        }
+        LocalDate today = today();
+        PlateSet primary = primaryOf(parentSets, used, today);
+        PlateOptions.ParentSet parentSet = primary == null ? null : new PlateOptions.ParentSet(primary,
+                primary.expired(limitsOf(primary.methodCode()), used.get(primary.id()), today));
+        PlateOptions options = PlateOptions.of(limits.perRun(), command.parentSnapshotId() != null, parentSet);
+        if (!options.allows(choice)) {
+            String reason = options.refused().get(choice);
+            throw new BusinessException(ErrorCode.PLATE_CHOICE_NOT_ALLOWED, "Plate choice " + choice + " is not "
+                    + "available for SKU " + command.sku() + ": " + reason, List.of(),
+                    Map.of("reason", reason, "choice", choice.name()));
+        }
+        Instant now = clock.instant();
+        if (choice == PlateChoice.REUSE_PARENT) {
+            for (PlateSet set : parentSets) {
+                if (set.live() && !set.perRun() && !set.expired(limitsOf(set.methodCode()), used.get(set.id()), today)) {
+                    usage.addSku(set.id(), command.customerSkuId(), command.sku());
+                    record(set, set, PlateSetChangeAction.SKU_ADDED, "SKU " + command.sku() + " reuses the set",
+                            null, command.by(), now);
+                }
+            }
+            return primary.id();
+        }
+        PlateSetCause cause = switch (choice) {
+            case NEW -> PlateSetCause.NEW_DESIGN;
+            case PARTIAL -> PlateSetCause.PARTIAL;
+            default -> PlateSetCause.PER_RUN;
+        };
+        int plates = choice == PlateChoice.PARTIAL && command.partialPlates() != null ? command.partialPlates()
+                : command.plateCount();
+        PlateSet born = PlateSet.born(Identifiers.newId(), command.methodCode(), limits.perRun(), plates,
+                command.cost(), cause, false, command.snapshotId(),
+                choice == PlateChoice.PARTIAL ? primary.id() : null, command.by(), now);
+        insert(born, List.of(new PlateUsageQuery.SkuRef(command.customerSkuId(), command.sku())), null, now);
+        return born.id();
+    }
+
+    // ---- production orders ---------------------------------------------------------------------------------------
+
+    /**
+     * The set each SKU's line prints with at {@code producerId}, under the locks of the production order path (its
+     * sales order and production order are held already): the set kept there, else the one not made yet, else the one
+     * made for every run, else the one kept elsewhere (to be transferred). An expired set is chosen all the same and
+     * shown: the coordinator extends it or makes it again.
+     *
+     * @throws BusinessException {@code PLATE_SET_STATE_INVALID} ({@code details.sku}) for a SKU with no live set
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Assignment> assign(UUID producerId, Collection<String> skus) {
+        Map<String, Assignment> chosen = new LinkedHashMap<>();
+        if (skus.isEmpty()) {
+            return chosen;
+        }
+        lockSkus(skus);
+        Map<String, List<UUID>> bySku = usage.setsOfSkus(skus);
+        Set<UUID> all = new TreeSet<>();
+        bySku.values().forEach(all::addAll);
+        Map<UUID, PlateSet> locked = sets.findAllByIdForUpdate(all).stream().map(PlateSetService::toDomain)
+                .collect(Collectors.toMap(PlateSet::id, Function.identity()));
+        Map<UUID, PlateUsage> used = usage.usage(locked.keySet());
+        Map<UUID, PlateSet> bases = basesOf(locked.values());
+        for (String sku : new TreeSet<>(skus)) {
+            List<PlateSet> live = bySku.getOrDefault(sku, List.of()).stream().map(locked::get)
+                    .filter(Objects::nonNull).filter(PlateSet::live).toList();
+            PlateSet set = chooseAt(live, producerId, used);
+            if (set == null) {
+                throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "SKU " + sku + " has no plate set to "
+                        + "print with", List.of(), Map.of("sku", sku, "status", "NONE"));
+            }
+            chosen.put(sku, new Assignment(set.id(), set.status(), holderDiffers(set, producerId, bases),
+                    keeperOf(set, bases)));
+        }
+        return chosen;
+    }
+
+    /**
+     * "Làm khuôn mới ở đó": new plates at {@code producerId} for a SKU whose set is kept by another producer, borne by
+     * the company (REMAKE_PRODUCER), NOT_MADE until the order goes into production. Takes the locks of {@link #assign}.
+     *
+     * @throws BusinessException {@code PLATE_SET_STATE_INVALID} unless the SKU's set is kept elsewhere and it has none
+     *         at {@code producerId} nor one not made; {@code PLATE_SET_INVALID} for the cost
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID newAtProducer(String sku, UUID producerId, BigDecimal cost, UUID by) {
+        Assignment current = assign(producerId, List.of(sku)).get(sku);
+        if (!current.holderDiffers() || current.status() != PlateSetStatus.IN_USE) {
+            throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "SKU " + sku + " already has a plate set "
+                    + "at the producer, or one not made yet", List.of(),
+                    Map.of("sku", sku, "status", current.status().name()));
+        }
+        PlateSet base = toDomain(sets.findById(current.setId()).orElseThrow());
+        CustomerSku own = customerSkus.find(sku).orElseThrow();
+        Instant now = clock.instant();
+        PlateSet born = PlateSet.born(Identifiers.newId(), base.methodCode(), false, base.plateCount(), cost,
+                PlateSetCause.REMAKE_PRODUCER, true, null, base.id(), by, now);
+        insert(born, List.of(new PlateUsageQuery.SkuRef(own.id(), sku)), "New plates at another producer than the "
+                + "one keeping set " + base.id(), now);
+        return born.id();
+    }
+
+    /**
+     * Makes the sets of a production order that went into production: each set not made becomes IN_USE, kept by
+     * {@code producerId} from the Vietnam day of {@code startedAt}; a set kept by another producer - or the parent's set
+     * of a PARTIAL one - is transferred to it (THIET-KE c.12; the default "Chuyển khuôn sang"). Called on all three
+     * paths into production (KE-HOACH 3.11.3; SOAT-THIET-KE): the start of mass printing, the customer approving the
+     * print sample, goods received before either. Idempotent: a set made already and kept there is left as it is.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void markMade(UUID productionOrderId, UUID producerId, Instant startedAt, Collection<UUID> lineSetIds,
+                         UUID by) {
+        if (lineSetIds.isEmpty()) {
+            return;
+        }
+        Set<UUID> lineSets = new TreeSet<>(lineSetIds);
+        Map<UUID, PlateSet> firstRead = sets.findAllById(lineSets).stream().map(PlateSetService::toDomain)
+                .collect(Collectors.toMap(PlateSet::id, Function.identity()));
+        Set<UUID> touched = new TreeSet<>(lineSets);
+        firstRead.values().stream().filter(s -> s.cause() == PlateSetCause.PARTIAL).map(PlateSet::basedOnSetId)
+                .forEach(touched::add);
+        Map<UUID, PlateSet> locked = lockSets(touched);
+        LocalDate day = BusinessCalendar.date(startedAt);
+        Instant now = clock.instant();
+        Set<UUID> moved = new HashSet<>();
+        for (UUID id : lineSets) {
+            PlateSet set = locked.get(id);
+            makeOrMove(set, producerId, day, productionOrderId, by, now, moved);
+            if (set.cause() == PlateSetCause.PARTIAL) {
+                PlateSet base = locked.get(set.basedOnSetId());
+                if (base.status() == PlateSetStatus.IN_USE) {
+                    makeOrMove(base, producerId, day, productionOrderId, by, now, moved);
+                }
+            }
+        }
+    }
+
+    /** What each set of {@code setIds} looks like on a production order line, read without a lock. */
+    @Transactional(readOnly = true)
+    public Map<UUID, LinePlate> linePlates(Collection<UUID> setIds) {
+        Map<UUID, LinePlate> found = new HashMap<>();
+        if (setIds.isEmpty()) {
+            return found;
+        }
+        List<PlateSet> loaded = loaded(new ArrayList<>(new LinkedHashSet<>(setIds)));
+        Map<UUID, PlateUsage> used = usage.usage(ids(loaded));
+        Map<UUID, String> names = producerNames(loaded.stream().map(PlateSet::holderProducerId).toList());
+        Map<UUID, PlateSet> bases = basesOf(loaded);
+        LocalDate today = today();
+        for (PlateSet set : loaded) {
+            PlateLimits limits = limitsOf(set.methodCode());
+            PlateUsage use = used.get(set.id());
+            found.put(set.id(), new LinePlate(set.id(), set.status(), set.expired(limits, use, today),
+                    set.holderProducerId(), names.get(set.holderProducerId()), set.keepUntil(limits, use),
+                    keeperOf(set, bases)));
+        }
+        return found;
+    }
+
+    // ---- the screen "Khuôn" ----------------------------------------------------------------------------------------
+
+    @Transactional(readOnly = true)
+    public PageResponse<PlateSetView> list(Filter filter, int page, int size) {
+        if (filter.status() != null && !STATUS_FILTERS.contains(filter.status())) {
+            throw invalid("status", "OneOf", "status is one of " + STATUS_FILTERS);
+        }
+        if (filter.expiringWithinDays() != null && filter.expiringWithinDays() < 0) {
+            throw invalid("expiringWithinDays", "Min", "expiringWithinDays is at least 0");
+        }
+        Collection<String> customerSkuCodes = null;
+        if (filter.customerId() != null) {
+            customerSkuCodes = customerSkus.ownersOf(usage.allSkus()).entrySet().stream()
+                    .filter(e -> filter.customerId().equals(e.getValue())).map(Map.Entry::getKey).toList();
+        }
+        Map<String, PlateLimits> limits = new HashMap<>();
+        sets.methodCodes().forEach(code -> limits.put(code, limitsOf(code)));
+        PlateUsageQuery.Page found = usage.page(new PlateUsageQuery.Filter(filter.holderId(), filter.status(),
+                filter.expiringWithinDays(), filter.sku(), customerSkuCodes), limits, today(), page, size);
+        List<PlateSetView> views = views(loaded(found.ids()), false);
+        return PageResponse.of(views, page, size, found.total());
+    }
+
+    /** @throws BusinessException {@code PLATE_SET_NOT_FOUND} */
+    @Transactional(readOnly = true)
+    public PlateSetView get(UUID id) {
+        PlateSetJpaEntity row = sets.findById(id).orElseThrow(() -> notFound(id));
+        return views(List.of(toDomain(row)), true).getFirst();
+    }
+
+    /**
+     * "Vẫn dùng được" ({@link PlateSet#extended}); a note is required.
+     *
+     * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID};
+     *         {@code PLATE_SET_INVALID}
+     */
+    @Transactional
+    public PlateSetView extend(UUID id, long version, LocalDate until, Long units, String note, UUID by) {
+        String why = requireText(note, "note");
+        PlateSet set = lockOne(id, version);
+        PlateSet next = set.extended(until, units, today());
+        save(next);
+        record(set, next, PlateSetChangeAction.EXTENDED, why, null, by, clock.instant());
+        return get(id);
+    }
+
+    /**
+     * "Nhập chi phí làm lại": new plates for a set expired (it is retired REPLACED), worn or damaged by the workshop
+     * (retired already), for its SKUs still sold. The new set is NOT_MADE; the lines of production orders not yet in
+     * production printing with the old set print with the new one.
+     *
+     * @param companyBorne REMAKE_EXPIRED only: the company bears it (the quote was agreed before it expired)
+     * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID}
+     *         when the set is not in the state the cause names, or no SKU of it is still sold; {@code PLATE_SET_INVALID}
+     */
+    @Transactional
+    public PlateSetView remake(UUID id, long version, PlateSetCause cause, BigDecimal cost, boolean companyBorne,
+                               String note, UUID by) {
+        if (cause != PlateSetCause.REMAKE_EXPIRED && cause != PlateSetCause.REMAKE_WORN
+                && cause != PlateSetCause.REMAKE_WORKSHOP) {
+            throw invalid("cause", "OneOf", "A remake is REMAKE_EXPIRED, REMAKE_WORN or REMAKE_WORKSHOP");
+        }
+        PlateSet.requireCost(cost);
+        PlateSet set = lockOne(id, version);
+        LocalDate today = today();
+        boolean ready = switch (cause) {
+            case REMAKE_EXPIRED -> set.status() == PlateSetStatus.IN_USE && !set.perRun()
+                    && set.expired(limitsOf(set.methodCode()), usage.usage(List.of(id)).get(id), today);
+            case REMAKE_WORN -> set.retiredKind() == PlateRetiredKind.WORN;
+            default -> set.retiredKind() == PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP;
+        };
+        if (!ready || set.perRun()) {
+            throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "Plate set " + id + " is not to be made "
+                    + "again for " + cause, List.of(), Map.of("status", set.status().name(), "cause", cause.name()));
+        }
+        List<PlateUsageQuery.SkuRef> skus = usage.skusOf(List.of(id)).getOrDefault(id, List.of());
+        Map<String, CustomerSku> sold = customerSkus.findAll(skus.stream().map(PlateUsageQuery.SkuRef::sku).toList());
+        List<PlateUsageQuery.SkuRef> active = skus.stream()
+                .filter(s -> sold.containsKey(s.sku()) && "ACTIVE".equals(sold.get(s.sku()).status())).toList();
+        if (active.isEmpty()) {
+            throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "No SKU of plate set " + id + " is still "
+                    + "sold", List.of(), Map.of("status", set.status().name()));
+        }
+        Instant now = clock.instant();
+        String why = note == null || note.isBlank() ? null : requireText(note, "note");
+        if (cause == PlateSetCause.REMAKE_EXPIRED) {
+            PlateSet retired = set.retired(PlateRetiredKind.REPLACED, why, by, now);
+            save(retired);
+            record(set, retired, PlateSetChangeAction.RETIRED, why == null ? "Made again: expired" : why, null, by, now);
+        }
+        PlateSet born = PlateSet.born(Identifiers.newId(), set.methodCode(), false, set.plateCount(), cost, cause,
+                cause == PlateSetCause.REMAKE_EXPIRED && companyBorne, null, set.id(), by, now);
+        insert(born, active, why, now);
+        usage.repoint(set.id(), born.id(), active.stream().map(PlateUsageQuery.SkuRef::sku).toList());
+        return get(born.id());
+    }
+
+    /**
+     * "Đánh dấu hỏng / mòn / khác": retired for good, with the reason.
+     *
+     * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID};
+     *         {@code PLATE_SET_INVALID} (a system kind, or no reason)
+     */
+    @Transactional
+    public PlateSetView retire(UUID id, long version, PlateRetiredKind kind, String reason, UUID by) {
+        if (kind == null || !kind.byPerson()) {
+            throw invalid("kind", "OneOf", "A set is retired WORN, DAMAGED_OR_LOST_BY_WORKSHOP or OTHER");
+        }
+        PlateSet set = lockOne(id, version);
+        Instant now = clock.instant();
+        PlateSet next = set.retired(kind, reason, by, now);
+        save(next);
+        record(set, next, PlateSetChangeAction.RETIRED, next.retiredReason(), null, by, now);
+        return get(id);
+    }
+
+    /**
+     * "Chuyển khuôn sang": another ACTIVE producer keeps the set, which none of its SKUs has a live set at already.
+     *
+     * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PRODUCER_NOT_FOUND};
+     *         {@code PRODUCER_INACTIVE}; {@code PLATE_SET_STATE_INVALID}
+     */
+    @Transactional
+    public PlateSetView transfer(UUID id, long version, UUID producerId, String note, UUID by) {
+        Producer producer = producers.findById(producerId).orElseThrow(() -> new BusinessException(
+                ErrorCode.PRODUCER_NOT_FOUND, "Producer " + producerId + " not found"));
+        if (producer.status() != Producer.Status.ACTIVE) {
+            throw new BusinessException(ErrorCode.PRODUCER_INACTIVE, "Producer " + producerId + " is inactive");
+        }
+        PlateSet set = lockOne(id, version);
+        PlateSet next = set.transferredTo(producerId);
+        List<String> skus = usage.skusOf(List.of(id)).getOrDefault(id, List.of()).stream()
+                .map(PlateUsageQuery.SkuRef::sku).toList();
+        Set<UUID> others = new TreeSet<>();
+        usage.setsOfSkus(skus).values().forEach(others::addAll);
+        others.remove(id);
+        boolean clash = loaded(new ArrayList<>(others)).stream()
+                .anyMatch(o -> o.live() && producerId.equals(o.holderProducerId()));
+        if (clash) {
+            throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "A SKU of plate set " + id + " already has "
+                    + "a set kept by that producer", List.of(), Map.of("status", set.status().name()));
+        }
+        save(next);
+        record(set, next, PlateSetChangeAction.TRANSFERRED, note == null || note.isBlank() ? null
+                : requireText(note, "note"), null, by, clock.instant());
+        return get(id);
+    }
+
+    /**
+     * The cost corrected, with the reason: only while NOT_MADE, or for a set made for every run.
+     *
+     * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID};
+     *         {@code PLATE_SET_INVALID}
+     */
+    @Transactional
+    public PlateSetView correctCost(UUID id, long version, BigDecimal cost, String reason, UUID by) {
+        String why = requireText(reason, "reason");
+        PlateSet set = lockOne(id, version);
+        PlateSet next = set.costCorrected(cost);
+        save(next);
+        record(set, next, PlateSetChangeAction.COST_CORRECTED, why, null, by, clock.instant());
+        return get(id);
+    }
+
+    /**
+     * Retires, as SKU_RETIRED, each live set of {@code sku} that no other SKU still sold prints with (KE-HOACH
+     * 3.11.6): a shared set stays for the others. Idempotent.
+     */
+    @Transactional
+    public void skuRetired(String sku) {
+        List<UUID> ofSku = usage.setsOfSkus(List.of(sku)).getOrDefault(sku, List.of());
+        if (ofSku.isEmpty()) {
+            return;
+        }
+        Map<UUID, PlateSet> locked = lockSets(ofSku);
+        Map<UUID, List<PlateUsageQuery.SkuRef>> skusOf = usage.skusOf(locked.keySet());
+        Set<String> codes = new HashSet<>();
+        skusOf.values().forEach(list -> list.forEach(s -> codes.add(s.sku())));
+        Map<String, CustomerSku> skus = customerSkus.findAll(codes);
+        Instant now = clock.instant();
+        for (PlateSet set : locked.values()) {
+            boolean othersSold = skusOf.getOrDefault(set.id(), List.of()).stream()
+                    .filter(s -> !s.sku().equals(sku))
+                    .anyMatch(s -> skus.containsKey(s.sku()) && "ACTIVE".equals(skus.get(s.sku()).status()));
+            if (set.live() && !othersSold) {
+                PlateSet next = set.retired(PlateRetiredKind.SKU_RETIRED, null, null, now);
+                save(next);
+                record(set, next, PlateSetChangeAction.RETIRED, null, null, null, now);
+            }
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public SettingView setting() {
+        PlateSettingJpaEntity row = settings.findSingle().orElseThrow();
+        return new SettingView(row.getExpiryNoticeDays(), row.getVersion());
+    }
+
+    /** @throws BusinessException {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_INVALID} outside 1-365 days */
+    @Transactional
+    public SettingView updateSetting(long version, int expiryNoticeDays) {
+        if (expiryNoticeDays < 1 || expiryNoticeDays > 365) {
+            throw invalid("expiryNoticeDays", "Range", "A plate set is announced 1 to 365 days ahead");
+        }
+        PlateSettingJpaEntity row = settings.lockSingle().orElseThrow();
+        requireVersion(row.getVersion(), version);
+        row.apply(expiryNoticeDays);
+        settings.flush();
+        return new SettingView(row.getExpiryNoticeDays(), row.getVersion());
+    }
+
+    // ---- internals -------------------------------------------------------------------------------------------------
+
+    private void makeOrMove(PlateSet set, UUID producerId, LocalDate day, UUID productionOrderId, UUID by,
+                            Instant now, Set<UUID> moved) {
+        if (!moved.add(set.id()) || set.perRun() || set.status() == PlateSetStatus.RETIRED) {
+            return;
+        }
+        if (set.status() == PlateSetStatus.NOT_MADE) {
+            PlateSet made = set.made(producerId, day);
+            save(made);
+            record(set, made, PlateSetChangeAction.MADE, null, productionOrderId, by, now);
+        } else if (!producerId.equals(set.holderProducerId())) {
+            PlateSet transferred = set.transferredTo(producerId);
+            save(transferred);
+            record(set, transferred, PlateSetChangeAction.TRANSFERRED, "Moved with the production order",
+                    productionOrderId, by, now);
+        }
+    }
+
+    /** The set a line prints with at {@code producerId}, among the SKU's live sets. */
+    private static PlateSet chooseAt(List<PlateSet> live, UUID producerId, Map<UUID, PlateUsage> used) {
+        return live.stream().filter(s -> !s.perRun() && producerId.equals(s.holderProducerId())).findFirst()
+                .or(() -> live.stream().filter(s -> s.status() == PlateSetStatus.NOT_MADE).findFirst())
+                .or(() -> live.stream().filter(PlateSet::perRun).findFirst())
+                .or(() -> live.stream().filter(s -> s.status() == PlateSetStatus.IN_USE)
+                        .max(Comparator.comparing((PlateSet s) -> lastUse(s, used.get(s.id())),
+                                Comparator.nullsFirst(Comparator.naturalOrder()))))
+                .orElse(null);
+    }
+
+    /**
+     * The parent SKU's set the choices build on: a usable one in use (the latest used), else the one not made, else
+     * an expired one in use, else the live one made for every run, else the latest retired; null when it has none.
+     */
+    private PlateSet primaryOf(List<PlateSet> parentSets, Map<UUID, PlateUsage> used, LocalDate today) {
+        Comparator<PlateSet> latestUse = Comparator.comparing((PlateSet s) -> lastUse(s, used.get(s.id())),
+                Comparator.nullsFirst(Comparator.naturalOrder()));
+        List<PlateSet> kept = parentSets.stream().filter(s -> s.live() && !s.perRun()).toList();
+        return kept.stream().filter(s -> s.status() == PlateSetStatus.IN_USE
+                        && !s.expired(limitsOf(s.methodCode()), used.get(s.id()), today)).max(latestUse)
+                .or(() -> kept.stream().filter(s -> s.status() == PlateSetStatus.NOT_MADE).findFirst())
+                .or(() -> kept.stream().filter(s -> s.status() == PlateSetStatus.IN_USE).max(latestUse))
+                .or(() -> parentSets.stream().filter(s -> s.live() && s.perRun()).findFirst())
+                .or(() -> parentSets.stream().max(Comparator.comparing(PlateSet::retiredAt,
+                        Comparator.nullsFirst(Comparator.naturalOrder()))))
+                .orElse(null);
+    }
+
+    private static LocalDate lastUse(PlateSet set, PlateUsage use) {
+        return use != null && use.lastUsedOn() != null ? use.lastUsedOn() : set.madeOn();
+    }
+
+    private Map<UUID, PlateSet> basesOf(Collection<PlateSet> loaded) {
+        List<UUID> baseIds = loaded.stream().filter(s -> s.cause() == PlateSetCause.PARTIAL)
+                .map(PlateSet::basedOnSetId).distinct().toList();
+        return loaded(baseIds).stream().collect(Collectors.toMap(PlateSet::id, Function.identity()));
+    }
+
+    private static boolean holderDiffers(PlateSet set, UUID producerId, Map<UUID, PlateSet> bases) {
+        UUID keeper = keeperOf(set, bases);
+        return keeper != null && !keeper.equals(producerId);
+    }
+
+    private static UUID keeperOf(PlateSet set, Map<UUID, PlateSet> bases) {
+        if (set.perRun()) {
+            return null;
+        }
+        if (set.status() == PlateSetStatus.NOT_MADE && set.cause() == PlateSetCause.PARTIAL) {
+            PlateSet base = bases.get(set.basedOnSetId());
+            return base == null || base.status() != PlateSetStatus.IN_USE ? null : base.holderProducerId();
+        }
+        return set.holderProducerId();
+    }
+
+    private void insert(PlateSet set, List<PlateUsageQuery.SkuRef> skus, String note, Instant now) {
+        PlateSetJpaEntity row = new PlateSetJpaEntity(set.id(), set.methodCode(), set.perRun() ? "PER_RUN"
+                : "REUSABLE", set.plateCount(), set.cause().name(), set.companyBorne(), set.originSnapshotId(),
+                set.basedOnSetId(), note, set.enteredBy(), set.enteredAt());
+        apply(row, set);
+        sets.saveAndFlush(row);
+        skus.forEach(s -> usage.addSku(set.id(), s.customerSkuId(), s.sku()));
+        changes.save(new PlateSetChangeJpaEntity(Identifiers.newId(), set.id(), PlateSetChangeAction.CREATED.name(),
+                null, set.cost(), null, null, null, null, null, null, note, null, set.enteredBy(), now));
+    }
+
+    private void save(PlateSet set) {
+        PlateSetJpaEntity row = sets.findById(set.id()).orElseThrow();
+        apply(row, set);
+        sets.flush();
+    }
+
+    private static void apply(PlateSetJpaEntity row, PlateSet set) {
+        row.apply(set.status().name(), set.cost(), set.feeOrderId(), set.holderProducerId(), set.madeOn(),
+                set.extendedUntil(), set.extendedUnits(), set.retiredKind() == null ? null : set.retiredKind().name(),
+                set.retiredReason(), set.retiredBy(), set.retiredAt());
+    }
+
+    private void record(PlateSet before, PlateSet after, PlateSetChangeAction action, String note,
+                        UUID productionOrderId, UUID by, Instant at) {
+        boolean cost = action == PlateSetChangeAction.COST_CORRECTED;
+        boolean holder = action == PlateSetChangeAction.MADE || action == PlateSetChangeAction.TRANSFERRED;
+        boolean extension = action == PlateSetChangeAction.EXTENDED;
+        changes.save(new PlateSetChangeJpaEntity(Identifiers.newId(), after.id(), action.name(),
+                cost ? before.cost() : null, cost ? after.cost() : null,
+                holder ? before.holderProducerId() : null, holder ? after.holderProducerId() : null,
+                extension ? before.extendedUntil() : null, extension ? after.extendedUntil() : null,
+                extension ? before.extendedUnits() : null, extension ? after.extendedUnits() : null,
+                note, productionOrderId, by, at));
+        changes.flush();
+    }
+
+    /** Locks one set for a move from the screen: its SKUs' advisory locks, then its row, at the version read. */
+    private PlateSet lockOne(UUID id, long version) {
+        List<String> skus = usage.skusOf(List.of(id)).getOrDefault(id, List.of()).stream()
+                .map(PlateUsageQuery.SkuRef::sku).toList();
+        lockSkus(skus);
+        PlateSetJpaEntity row = sets.findByIdForUpdate(id).orElseThrow(() -> notFound(id));
+        requireVersion(row.getVersion(), version);
+        return toDomain(row);
+    }
+
+    /** Locks sets: every SKU's advisory lock, sorted, then the rows in id order. */
+    private Map<UUID, PlateSet> lockSets(Collection<UUID> ids) {
+        Set<String> skus = new TreeSet<>();
+        usage.skusOf(ids).values().forEach(list -> list.forEach(s -> skus.add(s.sku())));
+        lockSkus(skus);
+        return sets.findAllByIdForUpdate(new TreeSet<>(ids)).stream().map(PlateSetService::toDomain)
+                .collect(Collectors.toMap(PlateSet::id, Function.identity(), (a, b) -> a, LinkedHashMap::new));
+    }
+
+    private void lockSkus(Collection<String> skus) {
+        new TreeSet<>(skus).forEach(sku -> sets.lockKey("plate-set:" + sku));
+    }
+
+    private List<PlateSet> loaded(List<UUID> ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, PlateSet> byId = sets.findAllById(ids).stream().map(PlateSetService::toDomain)
+                .collect(Collectors.toMap(PlateSet::id, Function.identity()));
+        return ids.stream().map(byId::get).filter(Objects::nonNull).toList();
+    }
+
+    private List<PlateSetView> views(List<PlateSet> loaded, boolean detail) {
+        List<UUID> ids = ids(loaded);
+        Map<UUID, List<PlateUsageQuery.SkuRef>> skus = usage.skusOf(ids);
+        Map<UUID, PlateUsage> used = usage.usage(ids);
+        Map<UUID, List<PlateSetChangeJpaEntity>> history = new HashMap<>();
+        Set<UUID> producerIds = new HashSet<>();
+        Set<UUID> people = new HashSet<>();
+        loaded.forEach(s -> {
+            producerIds.add(s.holderProducerId());
+            people.add(s.enteredBy());
+            people.add(s.retiredBy());
+        });
+        if (detail) {
+            for (UUID id : ids) {
+                List<PlateSetChangeJpaEntity> rows = changes.findBySet(id);
+                history.put(id, rows);
+                rows.forEach(c -> {
+                    producerIds.add(c.getHolderBefore());
+                    producerIds.add(c.getHolderAfter());
+                    people.add(c.getChangedBy());
+                });
+            }
+        }
+        Map<UUID, String> producerNames = producerNames(producerIds);
+        people.remove(null);
+        Map<UUID, String> names = people.isEmpty() ? new HashMap<>() : new HashMap<>(identity.displayNames(people));
+        LocalDate today = today();
+        List<PlateSetView> views = new ArrayList<>();
+        for (PlateSet s : loaded) {
+            PlateLimits limits = limitsOf(s.methodCode());
+            PlateUsage use = used.get(s.id());
+            RetiredView retired = s.retiredKind() == null ? null : new RetiredView(s.retiredKind(),
+                    s.retiredReason(), s.retiredBy(), names.get(s.retiredBy()), s.retiredAt());
+            List<HistoryView> lines = detail ? history.get(s.id()).stream().map(c -> new HistoryView(
+                    PlateSetChangeAction.valueOf(c.getAction()), c.getCostBefore(), c.getCostAfter(),
+                    c.getHolderBefore(), producerNames.get(c.getHolderBefore()), c.getHolderAfter(),
+                    producerNames.get(c.getHolderAfter()), c.getExtendedUntilBefore(), c.getExtendedUntilAfter(),
+                    c.getExtendedUnitsBefore(), c.getExtendedUnitsAfter(), c.getNote(), c.getProductionOrderId(),
+                    c.getChangedBy(), names.get(c.getChangedBy()), c.getChangedAt())).toList() : null;
+            List<ProductionOrderUseView> uses = detail ? usage.usesOf(s.id()).stream()
+                    .map(u -> new ProductionOrderUseView(u.productionOrderId(), u.code(), u.status(),
+                            u.productionStartedAt(), u.sku(), u.plateSetId(), u.unitsPrinted())).toList() : null;
+            views.add(new PlateSetView(s.id(), skus.getOrDefault(s.id(), List.of()).stream()
+                    .map(r -> new SkuView(r.customerSkuId(), r.sku())).toList(), s.methodCode(),
+                    s.perRun() ? PrintMethodSummary.PER_RUN : PrintMethodSummary.REUSABLE, s.plateCount(), s.cost(),
+                    s.cause(), s.companyBorne(), s.status(), s.expired(limits, use, today), s.holderProducerId(),
+                    producerNames.get(s.holderProducerId()), s.madeOn(), use.lastUsedOn(), use.unitsPrinted(),
+                    s.keepUntil(limits, use), s.extendedUntil(), s.extendedUnits(), retired, s.feeOrderId(),
+                    s.basedOnSetId(), s.originSnapshotId(), s.note(), s.enteredBy(), names.get(s.enteredBy()),
+                    s.enteredAt(), s.version(), lines, uses));
+        }
+        return views;
+    }
+
+    private Map<UUID, String> producerNames(Collection<UUID> producerIds) {
+        List<UUID> known = producerIds.stream().filter(Objects::nonNull).distinct().toList();
+        // A HashMap, never Map.of(): a set kept by nobody looks its keeper up by a null id.
+        Map<UUID, String> names = new HashMap<>();
+        if (known.isEmpty()) {
+            return names;
+        }
+        references.producers(known).forEach((id, contact) -> names.put(id, contact.name()));
+        return names;
+    }
+
+    private String producerName(UUID producerId) {
+        return producerId == null ? null : producerNames(List.of(producerId)).get(producerId);
+    }
+
+    /** The method's limits as they are now; a method gone from the configuration keeps its plates until worn. */
+    private PlateLimits limitsOf(String methodCode) {
+        return printMethods.methodByCode(methodCode)
+                .map(m -> m.platesPerRun() ? new PlateLimits(true, null, null)
+                        : new PlateLimits(false, m.plateIdleMonths(), m.plateLifeUnits()))
+                .orElse(PlateLimits.UNLIMITED);
+    }
+
+    private LocalDate today() {
+        return BusinessCalendar.date(clock.instant());
+    }
+
+    static PlateSet toDomain(PlateSetJpaEntity row) {
+        return new PlateSet(row.getId(), row.getMethodCode(), "PER_RUN".equals(row.getPlateReuse()),
+                row.getPlateCount(), row.getCost(), PlateSetCause.valueOf(row.getCause()), row.isCompanyBorne(),
+                row.getFeeOrderId(), row.getOriginSnapshotId(), row.getBasedOnSetId(),
+                PlateSetStatus.valueOf(row.getStatus()), row.getHolderProducerId(), row.getMadeOn(),
+                row.getExtendedUntil(), row.getExtendedUnits(),
+                row.getRetiredKind() == null ? null : PlateRetiredKind.valueOf(row.getRetiredKind()),
+                row.getRetiredReason(), row.getRetiredBy(), row.getRetiredAt(), row.getNote(), row.getEnteredBy(),
+                row.getEnteredAt(), row.getVersion());
+    }
+
+    private static List<UUID> ids(Collection<PlateSet> loaded) {
+        return loaded.stream().map(PlateSet::id).toList();
+    }
+
+    private static PlateSets.Choice spi(PlateChoice choice) {
+        return PlateSets.Choice.valueOf(choice.name());
+    }
+
+    private static void requireVersion(long stored, long sent) {
+        if (stored != sent) {
+            throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "The plate set changed meanwhile (version " + stored
+                    + ", not " + sent + ")");
+        }
+    }
+
+    private static String requireText(String text, String field) {
+        if (text == null || text.isBlank()) {
+            throw invalid(field, "NotBlank", "The " + field + " is required");
+        }
+        String stripped = text.strip();
+        if (stripped.length() > PlateSet.MAX_TEXT) {
+            throw invalid(field, "Size", "The " + field + " is at most 500 characters");
+        }
+        return stripped;
+    }
+
+    private static BusinessException invalid(String field, String code, String reason) {
+        return new BusinessException(ErrorCode.PLATE_SET_INVALID, reason, List.of(new FieldError(field, reason, code)));
+    }
+
+    private static BusinessException notFound(UUID id) {
+        return new BusinessException(ErrorCode.PLATE_SET_NOT_FOUND, "Plate set " + id + " not found");
+    }
+}

@@ -238,6 +238,8 @@ class ProductionOrderIntegrationTest {
                         name, status, version, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, 'Printed cup', 'ACTIVE', 0, NOW())""",
                     variant, product.productId(), product.variantId(), customerId, design.snapshotId(), code);
+            // Born with its plate set, as the approval writes it (SOAT-THIET-KE #3).
+            com.stockflow.support.PlateSetRows.forSku(jdbc, variant);
             // The order of the SKU made its inventory item (owner decision Q5); the test stocks or receives it.
             UUID item = com.stockflow.support.CartonRows.item(jdbc, code);
             UUID carton = Identifiers.newId();
@@ -1168,6 +1170,89 @@ class ProductionOrderIntegrationTest {
                 .as("assigned no warehouse: sees nothing").isEmpty();
         assertThat(ids(asSales(() -> productionOrders.list(null, null, producer.id(), null, false, 0, 50, null).items())))
                 .as("a caller scoped to ALL is not limited").containsExactlyInAnyOrder(atA.id(), atB.id());
+    }
+
+    // ---- plate sets (B2.0) --------------------------------------------------------------------------------------------
+
+    private UUID skuId() {
+        return jdbc.queryForObject("SELECT id FROM product.customer_skus WHERE sku = ?", UUID.class, sku.sku());
+    }
+
+    private Map<String, Object> plateSet(UUID id) {
+        return jdbc.queryForMap("SELECT status, holder_producer_id, made_on, cause, company_borne FROM "
+                + "ordering.plate_set WHERE id = ?", id);
+    }
+
+    private List<String> plateChanges(UUID id) {
+        return jdbc.queryForList("SELECT action || ':' || coalesce(production_order_id::text, '-') FROM "
+                + "ordering.plate_set_change WHERE plate_set_id = ? ORDER BY changed_at, id", String.class, id);
+    }
+
+    @Test
+    @DisplayName("B2.0: a line prints with its SKU's plates not made yet; the customer approving the print sample makes "
+            + "them at the producer, which keeps them")
+    void platesMadeWhenTheSampleIsApproved() {
+        UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
+        UUID orderId = confirmedOrder();
+        choose(orderId, a);
+        ProductionOrder draft = drawUp(orderId, 1);
+        assertThat(draft.sampleApprovalRequired()).as("a first print has a sample to approve").isTrue();
+        assertThat(draft.lines()).singleElement().satisfies(l -> assertThat(l.plateSetId()).isEqualTo(kept));
+        var plate = labels.of(List.of(draft), null).plate(kept);
+        assertThat(plate.status()).isEqualTo(com.stockflow.order.internal.domain.PlateSetStatus.NOT_MADE);
+        assertThat(plate.holderDiffers(producer.id())).isFalse();
+
+        ProductionOrder printing = sent(draft);
+        startMassPrinting(printing.id());
+
+        assertThat(reread(printing.id()).status()).isEqualTo(ProductionOrderStatus.IN_PRODUCTION);
+        assertThat(plateSet(kept)).containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer.id())
+                .containsEntry("made_on", java.sql.Date.valueOf(today));
+        assertThat(plateChanges(kept)).containsExactly("CREATED:-", "MADE:" + printing.id());
+    }
+
+    @Test
+    @DisplayName("B2.0: the coordinator starting mass printing makes the plates; another producer prints with them moved "
+            + "there, or with new plates there the company bears")
+    void platesMadeWhenMassPrintingStartsThenMovedOrMadeAgain() {
+        UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
+        UUID orderId = confirmedOrder();
+        choose(orderId, a);
+        ProductionOrder draft = drawUp(orderId, 1);
+        ProductionOrder waived = productionOrders.edit(draft.id(), draft.version(),
+                withSample(draft, false, "Mẫu đã duyệt trên file in"));
+        ProductionOrder printing = sent(waived);
+        startMassPrinting(printing.id());
+        assertThat(row(printing.id())).containsEntry("status", "IN_PRODUCTION");
+        assertThat(plateSet(kept)).containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer.id());
+
+        // Batch 2 at another producer: the plates kept by the first are shown as kept elsewhere.
+        Producer other = producers.register(producerCode(), pdfProducer("Second workshop"));
+        ProductionOrder elsewhere = productionOrders.drawUp(orderId, 2, other.id(), coordinator);
+        assertThat(elsewhere.lines()).singleElement().satisfies(l -> assertThat(l.plateSetId()).isEqualTo(kept));
+        assertThat(labels.of(List.of(elsewhere), null).plate(kept).holderDiffers(other.id())).isTrue();
+
+        // A plate cost without new plates is refused; new plates at that producer are a remake the company bears.
+        ProductionOrder.Line line = elsewhere.lines().get(0);
+        assertThatThrownBy(() -> productionOrders.edit(elsewhere.id(), elsewhere.version(), draftOf(elsewhere,
+                Map.of(line.orderLineId(), new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(),
+                        ProductionOrder.PlateAction.TRANSFER, new BigDecimal("900000"))))))
+                .extracting(ProductionOrderIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        ProductionOrder.Draft remake = new ProductionOrder.Draft(elsewhere.producerId(), elsewhere.needByDate(),
+                elsewhere.note(), false, "Mẫu đã duyệt ở đợt 1", Map.of(line.orderLineId(),
+                new ProductionOrder.LineEdit(line.cartons(), line.packingRequirements(),
+                        ProductionOrder.PlateAction.NEW_AT_PRODUCER, new BigDecimal("900000"))), coordinator);
+        ProductionOrder remade = productionOrders.edit(elsewhere.id(), elsewhere.version(), remake);
+        UUID fresh = remade.lines().get(0).plateSetId();
+        assertThat(fresh).isNotEqualTo(kept);
+        assertThat(plateSet(fresh)).containsEntry("status", "NOT_MADE").containsEntry("cause", "REMAKE_PRODUCER")
+                .containsEntry("company_borne", true);
+
+        ProductionOrder second = productionOrders.send(remade.id(), remade.version(), coordinator);
+        startMassPrinting(second.id());
+        assertThat(plateSet(fresh)).containsEntry("status", "IN_USE").containsEntry("holder_producer_id", other.id());
+        assertThat(plateSet(kept)).as("the first producer keeps its own").containsEntry("holder_producer_id",
+                producer.id());
     }
 
     private static List<UUID> ids(List<ProductionOrder> productionOrders) {

@@ -53,10 +53,12 @@ public class ProductionOrderLabels {
     private final CustomerSkus customerSkus;
     private final DelayAlertService alerts;
     private final PrintMethods printMethods;
+    private final PlateSetService plateSets;
 
     ProductionOrderLabels(ProductionOrderReferences references, CustomerService customers, WarehouseService warehouses,
                           IdentityService identities, SkuDesigns designs, CustomerSkus customerSkus,
-                          DelayAlertService alerts, PrintMethods printMethods) {
+                          DelayAlertService alerts, PrintMethods printMethods, PlateSetService plateSets) {
+        this.plateSets = plateSets;
         this.references = references;
         this.customers = customers;
         this.warehouses = warehouses;
@@ -74,10 +76,16 @@ public class ProductionOrderLabels {
                          Map<String, String> productNames, Map<UUID, BatchWindow> batches,
                          Map<UUID, List<DelayAlert>> flags, Map<UUID, String> productionOrderCodes,
                          Map<UUID, List<ProductionOrder.ReplacementRef>> replacements, Map<UUID, java.time.Instant> accepted,
-                         Map<UUID, Map<String, ProducerPrintTerms>> producerPrintTerms) {
+                         Map<UUID, Map<String, ProducerPrintTerms>> producerPrintTerms,
+                         Map<UUID, PlateSetService.LinePlate> plates) {
 
         public static final Labels NONE = new Labels(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+
+        /** The plate set a line prints with, as the screen shows it; null for an unknown id. */
+        public PlateSetService.LinePlate plate(UUID plateSetId) {
+            return get(plates, plateSetId);
+        }
 
         /**
          * What producer {@code producerId} states for the print method of code {@code methodCode};
@@ -192,7 +200,9 @@ public class ProductionOrderLabels {
                 references.productionOrderCodes(ids(orders, p -> p.replacement()
                         .map(ProductionOrder.Replacement::replacesId).orElse(null))),
                 references.replacementsOf(productionOrderIds), references.acceptedAt(productionOrderIds),
-                printTermsByCode(ids(orders, ProductionOrder::producerId)));
+                printTermsByCode(ids(orders, ProductionOrder::producerId)),
+                plateSets.linePlates(orders.stream().flatMap(p -> p.lines().stream())
+                        .map(ProductionOrder.Line::plateSetId).filter(Objects::nonNull).distinct().toList()));
     }
 
     /**

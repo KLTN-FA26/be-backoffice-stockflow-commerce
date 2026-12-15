@@ -1,0 +1,230 @@
+package com.stockflow.order.internal.repository;
+
+import com.stockflow.order.internal.domain.PlateLimits;
+import com.stockflow.order.internal.domain.PlateUsage;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+import java.sql.Date;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.StringJoiner;
+import java.util.UUID;
+
+/**
+ * What the plate sets read in SQL, inside {@code ordering} (KE-HOACH 3.11.3; THIET-KE c.12): their SKUs, what each
+ * printed (the production orders not cancelled that went into production with a line of the set, or of a PARTIAL set
+ * built on it - that run printed with this set's other plates too), and the page of a filtered list, where EXPIRED is
+ * worked out in the same statement from the methods' limits the caller passes (read from {@code product :: api}: no
+ * cross-schema join). One statement per kind of fact, whatever the number of sets.
+ *
+ * <p>Plain JDBC: a caller that changed entities flushes first.</p>
+ */
+@Repository
+public class PlateUsageQuery {
+
+    /** A SKU printing with a set. */
+    public record SkuRef(UUID customerSkuId, String sku) {
+    }
+
+    /** A production order that printed (or is to print) with a set. */
+    public record UseRow(UUID productionOrderId, String code, String status, Instant productionStartedAt, String sku,
+                         UUID plateSetId, long unitsPrinted) {
+    }
+
+    /**
+     * The list's filters; null: none. {@code status}: NOT_MADE, IN_USE (in use and not expired), EXPIRED or RETIRED.
+     * {@code customerSkus}: the SKUs of the customer asked for, read by the caller from {@code product :: api} (an
+     * empty list matches nothing).
+     */
+    public record Filter(UUID holderId, String status, Integer expiringWithinDays, String sku,
+                         Collection<String> customerSkus) {
+    }
+
+    /** A page of set ids, in the list's order, and how many match. */
+    public record Page(List<UUID> ids, long total) {
+    }
+
+    /** The usage of every set: a set nothing printed with reads {@link PlateUsage#NONE}. */
+    private static final String USAGE = """
+            SELECT s.id,
+                   max((o.production_started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS last_used,
+                   coalesce(sum(l.received_cartons::bigint * l.units_per_carton), 0) AS units
+              FROM ordering.plate_set s
+              JOIN ordering.plate_set t ON t.id = s.id OR (t.based_on_set_id = s.id AND t.cause = 'PARTIAL')
+              JOIN ordering.production_order_line l ON l.plate_set_id = t.id
+              JOIN ordering.production_order o ON o.id = l.production_order_id
+             WHERE o.production_started_at IS NOT NULL AND o.status <> 'CANCELLED'
+            """;
+
+    private final JdbcTemplate jdbc;
+
+    public PlateUsageQuery(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /** Writes that SKU {@code customerSkuId} prints with set {@code setId}; the set's row must be flushed first. */
+    public void addSku(UUID setId, UUID customerSkuId, String sku) {
+        jdbc.update("INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku) VALUES (?, ?, ?)",
+                setId, customerSkuId, sku);
+    }
+
+    /** Every SKU some set prints. */
+    public List<String> allSkus() {
+        return jdbc.queryForList("SELECT DISTINCT sku FROM ordering.plate_set_sku ORDER BY sku", String.class);
+    }
+
+    /**
+     * The lines of production orders not yet in production (nor cancelled or closed) that print {@code skus} with set
+     * {@code from} print with set {@code to} from now on: a remake takes the old set's place (KE-HOACH 3.11.6).
+     */
+    public int repoint(UUID from, UUID to, Collection<String> skus) {
+        return jdbc.update("""
+                UPDATE ordering.production_order_line l SET plate_set_id = ?
+                  FROM ordering.production_order o
+                 WHERE o.id = l.production_order_id AND l.plate_set_id = ? AND l.sku = ANY (?)
+                   AND o.production_started_at IS NULL AND o.status NOT IN ('CANCELLED', 'CLOSED')
+                """, to, from, skus.toArray(String[]::new));
+    }
+
+    /** The SKUs of each set, in SKU order. */
+    public Map<UUID, List<SkuRef>> skusOf(Collection<UUID> setIds) {
+        Map<UUID, List<SkuRef>> found = new HashMap<>();
+        if (setIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query("SELECT plate_set_id, customer_sku_id, sku FROM ordering.plate_set_sku WHERE plate_set_id = ANY (?) "
+                        + "ORDER BY sku", rs -> {
+                    found.computeIfAbsent(rs.getObject(1, UUID.class), k -> new ArrayList<>())
+                            .add(new SkuRef(rs.getObject(2, UUID.class), rs.getString(3)));
+                }, (Object) setIds.toArray(UUID[]::new));
+        return found;
+    }
+
+    /** The sets of each SKU, retired ones included, oldest first. */
+    public Map<String, List<UUID>> setsOfSkus(Collection<String> skus) {
+        Map<String, List<UUID>> found = new LinkedHashMap<>();
+        if (skus.isEmpty()) {
+            return found;
+        }
+        jdbc.query("SELECT p.sku, s.id FROM ordering.plate_set_sku p JOIN ordering.plate_set s ON s.id = p.plate_set_id "
+                        + "WHERE p.sku = ANY (?) ORDER BY s.entered_at, s.id", rs -> {
+                    found.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(rs.getObject(2, UUID.class));
+                }, (Object) skus.toArray(String[]::new));
+        return found;
+    }
+
+    /** What each set printed; every id asked is in the answer. */
+    public Map<UUID, PlateUsage> usage(Collection<UUID> setIds) {
+        Map<UUID, PlateUsage> found = new HashMap<>();
+        setIds.forEach(id -> found.put(id, PlateUsage.NONE));
+        if (setIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query(USAGE + " AND s.id = ANY (?) GROUP BY s.id", rs -> {
+            Date last = rs.getDate(2);
+            found.put(rs.getObject(1, UUID.class), new PlateUsage(last == null ? null : last.toLocalDate(),
+                    rs.getLong(3)));
+        }, (Object) setIds.toArray(UUID[]::new));
+        return found;
+    }
+
+    /** The production orders with a line of the set or of a PARTIAL set built on it, newest first. */
+    public List<UseRow> usesOf(UUID setId) {
+        return jdbc.query("""
+                SELECT o.id, o.code, o.status, o.production_started_at, l.sku, l.plate_set_id,
+                       l.received_cartons::bigint * l.units_per_carton
+                  FROM ordering.production_order_line l
+                  JOIN ordering.production_order o ON o.id = l.production_order_id
+                  JOIN ordering.plate_set t ON t.id = l.plate_set_id
+                 WHERE t.id = ? OR (t.based_on_set_id = ? AND t.cause = 'PARTIAL')
+                 ORDER BY coalesce(o.production_started_at, o.created_at) DESC, o.id DESC
+                """, (rs, i) -> {
+            Timestamp started = rs.getTimestamp(4);
+            return new UseRow(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                    started == null ? null : started.toInstant(), rs.getString(5), rs.getObject(6, UUID.class),
+                    rs.getLong(7));
+        }, setId, setId);
+    }
+
+    /**
+     * The page of sets matching {@code filter}, the row changed last first ({@code SortWhitelist.updatedFirst()}'s
+     * order), with EXPIRED and the keep-until day worked out from {@code limits} (by method code; a method not named
+     * has no limit) as {@code PlateSet.expired} works them out.
+     */
+    public Page page(Filter filter, Map<String, PlateLimits> limits, LocalDate today, int page, int size) {
+        StringJoiner json = new StringJoiner(",", "[", "]");
+        limits.forEach((code, l) -> json.add("{\"code\":\"" + code.replace("\\", "\\\\").replace("\"", "\\\"")
+                + "\",\"idle\":" + l.idleMonths() + ",\"life\":" + l.lifeUnits() + "}"));
+        StringBuilder where = new StringBuilder(" WHERE TRUE");
+        List<Object> args = new ArrayList<>();
+        args.add(json.toString());
+        args.add(Date.valueOf(today));
+        if (filter.holderId() != null) {
+            where.append(" AND x.holder_producer_id = ?");
+            args.add(filter.holderId());
+        }
+        if (filter.status() != null) {
+            switch (filter.status()) {
+                case "EXPIRED" -> where.append(" AND x.expired");
+                case "IN_USE" -> where.append(" AND x.status = 'IN_USE' AND NOT x.expired");
+                default -> {
+                    where.append(" AND x.status = ?");
+                    args.add(filter.status());
+                }
+            }
+        }
+        if (filter.expiringWithinDays() != null) {
+            where.append(" AND x.status = 'IN_USE' AND NOT x.expired AND x.keep_until <= ?");
+            args.add(Date.valueOf(today.plusDays(filter.expiringWithinDays())));
+        }
+        if (filter.sku() != null) {
+            where.append(" AND EXISTS (SELECT 1 FROM ordering.plate_set_sku p WHERE p.plate_set_id = x.id"
+                    + " AND p.sku ILIKE ?)");
+            args.add("%" + filter.sku().strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
+        }
+        if (filter.customerSkus() != null) {
+            where.append(" AND EXISTS (SELECT 1 FROM ordering.plate_set_sku p WHERE p.plate_set_id = x.id"
+                    + " AND p.sku = ANY (?))");
+            args.add(filter.customerSkus().toArray(String[]::new));
+        }
+        String sql = """
+                WITH lim AS (SELECT * FROM jsonb_to_recordset(?::jsonb) AS l(code text, idle int, life bigint)),
+                     use AS (""" + USAGE + """
+                 GROUP BY s.id),
+                     x AS (
+                SELECT s.id, s.status, s.holder_producer_id, s.last_modified_at, s.created_at,
+                       CASE WHEN s.plate_reuse = 'REUSABLE' AND s.status <> 'NOT_MADE' AND lim.idle IS NOT NULL
+                            THEN greatest((coalesce(u.last_used, s.made_on) + make_interval(months => lim.idle))::date,
+                                          s.extended_until) END AS keep_until,
+                       lim.life, coalesce(u.units, 0) AS units, s.extended_units, s.plate_reuse
+                  FROM ordering.plate_set s
+                  LEFT JOIN lim ON lim.code = s.method_code
+                  LEFT JOIN use u ON u.id = s.id),
+                     y AS (SELECT x.*, (x.plate_reuse = 'REUSABLE' AND x.status = 'IN_USE'
+                                        AND ((x.keep_until IS NOT NULL AND x.keep_until < ?)
+                                             OR (x.life IS NOT NULL
+                                                 AND x.units >= x.life + coalesce(x.extended_units, 0)))) AS expired
+                             FROM x)
+                SELECT x.id, count(*) OVER () FROM y x""" + where + """
+                 ORDER BY coalesce(x.last_modified_at, x.created_at) DESC, x.id DESC
+                 LIMIT ? OFFSET ?
+                """;
+        args.add(size);
+        args.add((long) page * size);
+        List<UUID> ids = new ArrayList<>();
+        long[] total = {0};
+        jdbc.query(sql, rs -> {
+            ids.add(rs.getObject(1, UUID.class));
+            total[0] = rs.getLong(2);
+        }, args.toArray());
+        return new Page(ids, total[0]);
+    }
+}

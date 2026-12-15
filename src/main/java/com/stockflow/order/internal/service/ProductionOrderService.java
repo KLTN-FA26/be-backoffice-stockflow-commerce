@@ -54,6 +54,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -140,6 +141,7 @@ public class ProductionOrderService {
     private final SalesFollowUpService followUps;
     private final ProductionNeedBy needBy;
     private final ProducerPrintCapability printCapability;
+    private final PlateSetService plateSets;
 
     ProductionOrderService(ProductionOrderRepository productionOrders, ProductionOrderReceiptRepository receipts,
                            ProductionOrderSearch search, OrderRepository orders, SalesContractRepository contracts,
@@ -150,7 +152,8 @@ public class ProductionOrderService {
                            WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs,
                            com.stockflow.order.internal.domain.ProductionScheduleQuery schedule,
                            SalesFollowUpService followUps, ProductionNeedBy needBy,
-                           ProducerPrintCapability printCapability) {
+                           ProducerPrintCapability printCapability, PlateSetService plateSets) {
+        this.plateSets = plateSets;
         this.needBy = needBy;
         this.printCapability = printCapability;
         this.schedule = schedule;
@@ -229,7 +232,7 @@ public class ProductionOrderService {
                     batchSeq, order.orderNumber(), producer.code(), unmade);
             candidates = kept;
         }
-        List<ProductionOrder.Line> made = linesOf(order, candidates);
+        List<ProductionOrder.Line> made = linesOf(order, candidates, producer.id());
         Set<String> producedBefore = productionOrders.producedBefore(made.stream().map(ProductionOrder.Line::sku)
                 .toList());
         boolean firstTime = made.stream().anyMatch(line -> !producedBefore.contains(line.sku()));
@@ -276,9 +279,13 @@ public class ProductionOrderService {
     /**
      * The candidates' cartons to make, as production order lines (17 §4.3 step 6): each of the customer's own SKU, at
      * the order line's standard count, to the design its SKU was issued for - its print files hashed now, checked
-     * again when it is sent.
+     * again when it is sent - printing with the plate set chosen at {@code producerId} (THIET-KE c.12; a SKU with no
+     * live set is refused, {@code PLATE_SET_STATE_INVALID}). The sales order is held already, so the plate sets'
+     * locks come after it.
      */
-    private List<ProductionOrder.Line> linesOf(Order order, List<Candidate> candidates) {
+    private List<ProductionOrder.Line> linesOf(Order order, List<Candidate> candidates, UUID producerId) {
+        Map<String, PlateSetService.Assignment> plates = plateSets.assign(producerId, candidates.stream()
+                .map(c -> c.sku().sku()).toList());
         List<ProductionOrder.Line> made = new ArrayList<>();
         for (Candidate candidate : candidates) {
             OrderLine line = candidate.line();
@@ -290,7 +297,8 @@ public class ProductionOrderService {
             // it is sent) - so a file gone or changed is told to the coordinator now, not only when sending.
             requirePrintFiles(designs.verifyForFulfillment(sku.designSnapshotId(), checksum), sku.sku());
             made.add(new ProductionOrder.Line(Identifiers.newId(), line.id(), line.sku().code(), candidate.cartons(),
-                    line.unitsPerCarton(), sku.designSnapshotId(), checksum, null, 0));
+                    line.unitsPerCarton(), sku.designSnapshotId(), checksum, null, 0,
+                    plates.get(sku.sku()).setId()));
         }
         return made;
     }
@@ -399,7 +407,7 @@ public class ProductionOrderService {
         ProductionOrder drawn = ProductionOrder.drawUpReplacement(productionOrders.nextCode(LocalDate.ofInstant(now,
                         BUSINESS_ZONE)), order.id().value(), batch.id(), order.customerId(), producer.id(),
                 order.shippingWarehouseId(), needBy.of(batchRecords.windowInForce(order.id().value(), batch).start()),
-                linesOf(order, candidates), replacement, by, now);
+                linesOf(order, candidates, producer.id()), replacement, by, now);
         ProductionOrder saved = productionOrders.save(drawn);
         log.info("Replacement production order {} drawn up for batch {} of order {}: {} write-off(s) of {}",
                 saved.code(), batch.seq(), order.orderNumber(), writeOffs.size(), replaced.code());
@@ -464,8 +472,45 @@ public class ProductionOrderService {
             // Task 3.5: another producer takes the lines as they are; the one it had is checked again when it is sent.
             printCapability.requirePrints(producer, printed(locked.production()));
         }
+        boolean producerChanged = !producer.id().equals(locked.production().producerId());
         locked.production().edit(draft, locked.production().maxCartons(lacking(locked)));
+        locked.production().assignPlates(plates(locked.production(), draft, producerChanged));
         return productionOrders.save(locked.production());
+    }
+
+    /**
+     * The plate set of each line after an edit (THIET-KE c.12): chosen again at the producer when it changed, and new
+     * plates for the lines the coordinator asks them for ({@code NEW_AT_PRODUCER}, with their cost; only when the set
+     * is kept by another producer). Nothing when neither: the lines keep their sets.
+     *
+     * @throws BusinessException {@code VALIDATION_FAILED} for a plate cost without new plates;
+     *         {@code PLATE_SET_STATE_INVALID}; {@code PLATE_SET_INVALID}
+     */
+    private Map<UUID, UUID> plates(ProductionOrder production, ProductionOrder.Draft draft, boolean producerChanged) {
+        Map<UUID, ProductionOrder.LineEdit> edits = draft.lines() == null ? Map.of() : draft.lines();
+        edits.values().forEach(edit -> {
+            if (edit.plateCost() != null && edit.plateAction() != ProductionOrder.PlateAction.NEW_AT_PRODUCER) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A plate cost goes with new plates at the "
+                        + "producer (NEW_AT_PRODUCER)");
+            }
+        });
+        boolean newPlates = edits.values().stream()
+                .anyMatch(edit -> edit.plateAction() == ProductionOrder.PlateAction.NEW_AT_PRODUCER);
+        Map<UUID, UUID> setByLine = new HashMap<>();
+        if (!producerChanged && !newPlates) {
+            return setByLine;
+        }
+        Map<String, PlateSetService.Assignment> chosen = plateSets.assign(production.producerId(),
+                production.lines().stream().map(ProductionOrder.Line::sku).toList());
+        for (ProductionOrder.Line line : production.lines()) {
+            ProductionOrder.LineEdit edit = edits.get(line.orderLineId());
+            UUID set = edit != null && edit.plateAction() == ProductionOrder.PlateAction.NEW_AT_PRODUCER
+                    ? plateSets.newAtProducer(line.sku(), production.producerId(), edit.plateCost(),
+                    Objects.requireNonNull(draft.by(), "by"))
+                    : chosen.get(line.sku()).setId();
+            setByLine.put(line.id(), set);
+        }
+        return setByLine;
     }
 
     /**
@@ -862,7 +907,8 @@ public class ProductionOrderService {
         Instant now = clock.instant();
         ProductionOrder drawn = ProductionOrder.drawUpMakeUp(productionOrders.nextCode(LocalDate.ofInstant(now,
                         BUSINESS_ZONE)), order.id().value(), card.deliveryBatchId(), order.customerId(), producer.get(),
-                order.shippingWarehouseId(), LocalDate.ofInstant(now, BUSINESS_ZONE), linesOf(order, candidates), cardId,
+                order.shippingWarehouseId(), LocalDate.ofInstant(now, BUSINESS_ZONE),
+                linesOf(order, candidates, producer.get()), cardId,
                 by, now);
         orders.save(order);
         ProductionOrder saved = productionOrders.save(drawn);

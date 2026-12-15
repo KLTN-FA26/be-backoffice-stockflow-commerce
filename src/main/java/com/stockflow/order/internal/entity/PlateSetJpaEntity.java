@@ -1,0 +1,103 @@
+package com.stockflow.order.internal.entity;
+
+import com.stockflow.common.persistence.BaseEntity;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Table;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.UUID;
+
+/**
+ * {@code ordering.plate_set} (V20270420000800; KE-HOACH 3.11.3): the table mapping and nothing else. The rules are the
+ * {@code PlateSet} aggregate's; {@link #apply} copies what a move changed - status, keeper, the day it was made, cost,
+ * extension, retirement - and the columns a set never changes are not updatable.
+ */
+@Entity
+@Table(name = "plate_set", schema = "ordering")
+public class PlateSetJpaEntity extends BaseEntity {
+
+    @Column(name = "method_code", nullable = false, updatable = false, length = 32) private String methodCode;
+    @Column(name = "plate_reuse", nullable = false, updatable = false, length = 16) private String plateReuse;
+    @Column(name = "plate_count", nullable = false, updatable = false) private short plateCount;
+    @Column(name = "cost", nullable = false, precision = 19, scale = 0) private BigDecimal cost;
+    @Column(name = "cause", nullable = false, updatable = false, length = 24) private String cause;
+    @Column(name = "company_borne", nullable = false, updatable = false) private boolean companyBorne;
+    @Column(name = "fee_order_id") private UUID feeOrderId;
+    @Column(name = "origin_snapshot_id", updatable = false) private UUID originSnapshotId;
+    @Column(name = "based_on_set_id", updatable = false) private UUID basedOnSetId;
+    @Column(name = "status", nullable = false, length = 16) private String status;
+    @Column(name = "holder_producer_id") private UUID holderProducerId;
+    @Column(name = "made_on") private LocalDate madeOn;
+    @Column(name = "extended_until") private LocalDate extendedUntil;
+    @Column(name = "extended_units") private Long extendedUnits;
+    @Column(name = "retired_kind", length = 32) private String retiredKind;
+    @Column(name = "retired_reason", length = 500) private String retiredReason;
+    @Column(name = "retired_by") private UUID retiredBy;
+    @Column(name = "retired_at") private Instant retiredAt;
+    @Column(name = "note", updatable = false, length = 500) private String note;
+    @Column(name = "entered_by", updatable = false) private UUID enteredBy;
+    @Column(name = "entered_at", nullable = false, updatable = false) private Instant enteredAt;
+
+    protected PlateSetJpaEntity() {
+    }
+
+    @SuppressWarnings("java:S107") // one argument per column written once
+    public PlateSetJpaEntity(UUID id, String methodCode, String plateReuse, int plateCount, String cause,
+                             boolean companyBorne, UUID originSnapshotId, UUID basedOnSetId, String note,
+                             UUID enteredBy, Instant enteredAt) {
+        super(id);
+        this.methodCode = methodCode;
+        this.plateReuse = plateReuse;
+        this.plateCount = (short) plateCount;
+        this.cause = cause;
+        this.companyBorne = companyBorne;
+        this.originSnapshotId = originSnapshotId;
+        this.basedOnSetId = basedOnSetId;
+        this.note = note;
+        this.enteredBy = enteredBy;
+        this.enteredAt = enteredAt;
+    }
+
+    /** What a move of the set changed. */
+    @SuppressWarnings("java:S107") // one argument per column a move changes
+    public void apply(String status, BigDecimal cost, UUID feeOrderId, UUID holderProducerId, LocalDate madeOn,
+                      LocalDate extendedUntil, Long extendedUnits, String retiredKind, String retiredReason,
+                      UUID retiredBy, Instant retiredAt) {
+        this.status = status;
+        this.cost = cost;
+        this.feeOrderId = feeOrderId;
+        this.holderProducerId = holderProducerId;
+        this.madeOn = madeOn;
+        this.extendedUntil = extendedUntil;
+        this.extendedUnits = extendedUnits;
+        this.retiredKind = retiredKind;
+        this.retiredReason = retiredReason;
+        this.retiredBy = retiredBy;
+        this.retiredAt = retiredAt;
+    }
+
+    public String getMethodCode() { return methodCode; }
+    public String getPlateReuse() { return plateReuse; }
+    public int getPlateCount() { return plateCount; }
+    public BigDecimal getCost() { return cost; }
+    public String getCause() { return cause; }
+    public boolean isCompanyBorne() { return companyBorne; }
+    public UUID getFeeOrderId() { return feeOrderId; }
+    public UUID getOriginSnapshotId() { return originSnapshotId; }
+    public UUID getBasedOnSetId() { return basedOnSetId; }
+    public String getStatus() { return status; }
+    public UUID getHolderProducerId() { return holderProducerId; }
+    public LocalDate getMadeOn() { return madeOn; }
+    public LocalDate getExtendedUntil() { return extendedUntil; }
+    public Long getExtendedUnits() { return extendedUnits; }
+    public String getRetiredKind() { return retiredKind; }
+    public String getRetiredReason() { return retiredReason; }
+    public UUID getRetiredBy() { return retiredBy; }
+    public Instant getRetiredAt() { return retiredAt; }
+    public String getNote() { return note; }
+    public UUID getEnteredBy() { return enteredBy; }
+    public Instant getEnteredAt() { return enteredAt; }
+}

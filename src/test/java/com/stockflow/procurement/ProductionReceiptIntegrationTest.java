@@ -257,6 +257,8 @@ class ProductionReceiptIntegrationTest {
                         name, status, version, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, 'Printed cup', 'ACTIVE', 0, NOW())""",
                     id, product.productId(), product.variantId(), customerId, design.snapshotId(), code);
+            // Born with its plate set, as the approval writes it (SOAT-THIET-KE #3).
+            com.stockflow.support.PlateSetRows.forSku(jdbc, id);
             // The order the production order is for named the SKU, which made its item (owner decision Q5).
             UUID item = CartonRows.item(jdbc, code);
             UUID carton = Identifiers.newId();
@@ -803,6 +805,27 @@ class ProductionReceiptIntegrationTest {
         assertThatThrownBy(() -> start(received)).as("BR-01: received in full")
                 .extracting(ProductionReceiptIntegrationTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE);
+    }
+
+    @Test
+    @DisplayName("B2.0: goods received before anyone recorded the start make the production order's plates at its "
+            + "producer, in the receipt's transaction")
+    void goodsBeforeTheStartMakeThePlates() {
+        UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, sku.sku()));
+        UUID orderId = confirmedOrderAtA();
+        ProductionOrder production = sentWithoutSample(orderId, 1);
+        assertThat(production.lines().getFirst().plateSetId()).isEqualTo(kept);
+        ReceiptView receipt = start(production);
+        count(receipt, lineId(production), cartons(5));
+
+        receipts.confirm(receipt.id(), clerk);
+
+        assertThat(reread(production.id()).status()).isEqualTo(ProductionOrderStatus.PARTIALLY_RECEIVED);
+        assertThat(jdbc.queryForMap("SELECT status, holder_producer_id FROM ordering.plate_set WHERE id = ?", kept))
+                .containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer.id());
+        assertThat(jdbc.queryForList("SELECT action || ':' || production_order_id || ':' || changed_by FROM "
+                + "ordering.plate_set_change WHERE plate_set_id = ? AND action = 'MADE'", String.class, kept))
+                .containsExactly("MADE:" + production.id() + ":" + clerk);
     }
 
     @Test
