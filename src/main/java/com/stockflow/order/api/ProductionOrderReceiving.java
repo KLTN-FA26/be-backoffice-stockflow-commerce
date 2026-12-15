@@ -14,9 +14,11 @@ import java.util.UUID;
  * <p><b>Lock order.</b> Every write to a production order locks its sales order ({@code ordering.customer_order})
  * first and the production order after it - drawing one up, editing, submitting, approving, cancelling and closing
  * do, and so does {@link #lock} and every write here, which take both locks themselves even when the caller already
- * holds them. A receipt then follows with its own rows: sales order, production order, goods receipt
+ * holds them. A production order not yet in production then has its plate sets' locks taken ({@code plate-set:<sku>},
+ * sorted, then the sets' rows): goods counted in may take it into production, which makes its plates (SOAT-CODE-2 #3).
+ * A receipt then follows with its own rows: sales order, production order, plate sets, goods receipt
  * ({@code FOR UPDATE}), then inventory's SKU advisory locks. A path taking the production order before its sales order
- * would deadlock against an approval.</p>
+ * would deadlock against an approval; one taking the plate locks after the receipt or the stock, against a remake.</p>
  *
  * <p>The order module keeps which receipts each production order has open ({@link #openReceipt},
  * {@link #dropReceipt}, {@link #recordReceipt}): a production order with a draft receipt is neither cancelled nor

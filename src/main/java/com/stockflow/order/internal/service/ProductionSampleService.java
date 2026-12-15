@@ -165,6 +165,7 @@ public class ProductionSampleService {
     private final OrderEventPublisher events;
     private final CustomerSkus customerSkus;
     private final ProductionOrderReferences references;
+    private final PlateSetService plateSets;
     private final Clock clock;
     private final int reminderAfterDays;
 
@@ -172,7 +173,7 @@ public class ProductionSampleService {
                             OrderRepository orders, SalesContractRepository contracts, FileTransfers transfers,
                             StagedUploads staged, TransactionOperations tx, ProductionOrderDispatch dispatch,
                             OrderEventPublisher events, CustomerSkus customerSkus,
-                            ProductionOrderReferences references, Clock clock,
+                            ProductionOrderReferences references, PlateSetService plateSets, Clock clock,
                             @Value("${stockflow.order.sample-reminder.after-days:2}") int reminderAfterDays) {
         if (reminderAfterDays < 1) {
             throw new IllegalArgumentException("stockflow.order.sample-reminder.after-days must be at least 1");
@@ -188,6 +189,7 @@ public class ProductionSampleService {
         this.dispatch = dispatch;
         this.customerSkus = customerSkus;
         this.references = references;
+        this.plateSets = plateSets;
         this.clock = clock;
         this.reminderAfterDays = reminderAfterDays;
     }
@@ -458,7 +460,8 @@ public class ProductionSampleService {
      * @throws BusinessException {@code SAMPLE_ROUND_NOT_FOUND} for no such round or another customer's;
      *         {@code SAMPLE_ROUND_ANSWERED}; {@code SAMPLE_ROUND_LINE_NOT_FOUND}; {@code SAMPLE_ROUND_LINE_NO_MEDIA};
      *         {@code PRODUCTION_ORDER_STATUS_INVALID} once the production order is no longer pending;
-     *         {@code VALIDATION_FAILED} for no answer, or a reprint request with no note
+     *         {@code VALIDATION_FAILED} for no answer, or a reprint request with no note;
+     *         {@code PLATE_SET_STATE_INVALID} when approving would start printing with retired plates
      */
     @Auditable(action = AuditAction.APPROVE, resourceType = "production-sample-round", resourceId = "#roundId")
     public RoundsView answerSkus(UUID customerId, UUID userId, UUID roundId, Map<UUID, SampleRounds.Answer> answers) {
@@ -477,6 +480,11 @@ public class ProductionSampleService {
         SampleRounds rounds = sampleRounds.of(productionOrderId);
         Instant now = clock.instant();
         SampleRound answered = answering.apply(production, rounds, now);
+        if (answered.result() == SampleRound.Result.APPROVED) {
+            // SOAT-CODE-2 #1, #3, #8: approved, it goes into production - the plate locks before anything is written,
+            // and each line's set settled while it may still change.
+            plateSets.prepareForProduction(production.id(), production.producerId());
+        }
         // The SKUs and the round first: tg_production_order_sample starts mass printing once every SKU is approved.
         sampleRounds.update(answered);
         ProductionOrder saved = production;

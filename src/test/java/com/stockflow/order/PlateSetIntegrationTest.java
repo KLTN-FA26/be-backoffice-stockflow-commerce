@@ -67,11 +67,16 @@ class PlateSetIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired com.stockflow.product.internal.service.CustomerSkuLifecycleService lifecycle;
+    @Autowired com.stockflow.order.internal.service.PlateSetService plateSets;
+    @Autowired com.stockflow.common.web.GlobalExceptionHandler exceptionHandler;
+    @Autowired org.flywaydb.core.Flyway flyway;
+    @Autowired org.springframework.context.ApplicationContext context;
 
     private SecuredMvc http;
     private UUID coordinator;
     private UUID manager;
     private UUID sales;
+    private UUID customer;
     private String sku;
     private UUID set;
 
@@ -82,7 +87,7 @@ class PlateSetIntegrationTest {
         coordinator = staff.staff("PRODUCTION_COORDINATOR");
         manager = staff.staff("SALES_MANAGER");
         sales = staff.staff("SALES_STAFF");
-        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        customer = tx.execute(s -> ReferenceRows.customer(entityManager));
         sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
         set = tx.execute(s -> PlateSetRows.notMade(jdbc, sku));
     }
@@ -212,15 +217,153 @@ class PlateSetIntegrationTest {
     }
 
     @Test
-    @DisplayName("SOAT-THIET-KE #9: a SKU taken off sale for good retires the sets only it printed with, after commit")
+    @DisplayName("SOAT-THIET-KE #9: a SKU taken off sale for good, with no order open, retires the sets only it printed "
+            + "with, after commit")
     void obsoleteSkuRetiresItsSets() {
-        UUID skuId = jdbc.queryForObject("SELECT id FROM product.customer_skus WHERE sku = ?", UUID.class, sku);
-        lifecycle.obsolete(skuId);
+        CustomerSkuRows.Issued ended = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10, "EXEMPT", false);
+        UUID its = tx.execute(s -> PlateSetRows.notMade(jdbc, ended.sku()));
+        lifecycle.obsolete(ended.id());
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(20)).untilAsserted(() ->
-                assertThat(jdbc.queryForMap("SELECT status, retired_kind FROM ordering.plate_set WHERE id = ?", set))
+                assertThat(jdbc.queryForMap("SELECT status, retired_kind FROM ordering.plate_set WHERE id = ?", its))
                         .containsEntry("status", "RETIRED").containsEntry("retired_kind", "SKU_RETIRED"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.plate_set_change WHERE plate_set_id = ? AND "
-                + "action = 'RETIRED'", Long.class, set)).isEqualTo(1);
+                + "action = 'RETIRED'", Long.class, its)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-2 #4: a SKU taken off sale while an order of it is still open keeps its plates; the nightly "
+            + "run retires them once the order is done")
+    void obsoleteSkuKeepsItsSetsForOpenOrders() {
+        UUID skuId = jdbc.queryForObject("SELECT id FROM product.customer_skus WHERE sku = ?", UUID.class, sku);
+        lifecycle.obsolete(skuId);
+        plateSets.skuRetired(sku);   // what the listener runs after the commit; idempotent
+        assertThat(statusOf(set)).as("the CONFIRMED order of the SKU still needs it").isEqualTo("NOT_MADE");
+        assertThat(plateSets.obsoleteSkusWithLiveSets()).contains(sku);
+
+        PlateSetRows.endOrdersOf(jdbc, tx, sku);
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(context.getBean("plateSetSkuRetirementJob"),
+                "retire");
+        assertThat(jdbc.queryForMap("SELECT status, retired_kind FROM ordering.plate_set WHERE id = ?", set))
+                .containsEntry("status", "RETIRED").containsEntry("retired_kind", "SKU_RETIRED");
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-2 #5: a set shared with a SKU that is only BLOCKED stays when the other SKU ends")
+    void aBlockedSkuKeepsTheSetItShares() {
+        CustomerSkuRows.Issued one = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10, "EXEMPT", false);
+        CustomerSkuRows.Issued two = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10, "EXEMPT", false);
+        UUID shared = tx.execute(s -> {
+            UUID id = PlateSetRows.notMade(jdbc, one.sku());
+            PlateSetRows.share(jdbc, id, two.sku());
+            return id;
+        });
+        lifecycle.block(two.id());
+        lifecycle.obsolete(one.id());
+        plateSets.skuRetired(one.sku());
+        assertThat(statusOf(shared)).as("the blocked SKU may be sold again").isEqualTo("NOT_MADE");
+
+        lifecycle.obsolete(two.id());
+        plateSets.skuRetired(two.sku());
+        assertThat(statusOf(shared)).isEqualTo("RETIRED");
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-2 #6, #9: a set retired for another reason is made again, as the coordinator says who pays; "
+            + "a set is made again once")
+    void retiredOtherIsMadeAgainOnce() throws Exception {
+        made("INDN", LocalDate.now().minusMonths(1));
+        String one = SETS + "/" + set;
+        as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/retirement"),
+                Map.of("version", version(), "kind", "OTHER", "reason", "khách đổi xưởng in")).andExpect(status().isOk());
+        JsonNode remade = data(as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/remake"),
+                Map.of("version", version(), "cause", "REMAKE_WORN", "cost", 1300000, "companyBorne", false))
+                .andExpect(status().isOk()));
+        assertThat(remade.at("/basedOnSetId").asText()).isEqualTo(set.toString());
+        assertThat(remade.at("/companyBorne").asBoolean()).isFalse();
+
+        as(Role.PRODUCTION_COORDINATOR, coordinator, post(one + "/remake"),
+                Map.of("version", version(), "cause", "REMAKE_WORKSHOP", "cost", 1300000, "companyBorne", true))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PLATE_SET_STATE_INVALID"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.plate_set WHERE based_on_set_id = ?", Long.class,
+                set)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-2 #11: a page past the end still says how many sets match")
+    void pagePastTheEnd() throws Exception {
+        long total = data(as(Role.PRODUCTION_COORDINATOR, coordinator,
+                get(SETS).param("sku", sku).param("page", "0").param("size", "1"), null).andExpect(status().isOk()))
+                .at("/totalElements").asLong();
+        JsonNode page = data(as(Role.PRODUCTION_COORDINATOR, coordinator,
+                get(SETS).param("sku", sku).param("page", "50").param("size", "1"), null).andExpect(status().isOk()));
+        assertThat(page.at("/items")).isEmpty();
+        assertThat(total).isPositive();
+        assertThat(page.at("/totalElements").asLong()).isEqualTo(total);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-2 #12: a revision reusing its parent's plates joins the parent's set; one remaking part of "
+            + "them is born PARTIAL on it")
+    void revisionPlatesWrittenAtApproval() {
+        CustomerSkuRows.Issued parent = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 10);
+        UUID parentSet = tx.execute(s -> PlateSetRows.notMade(jdbc, parent.sku()));
+        UUID indn = producer("INDN");
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, parentSet, indn, LocalDate.now().minusMonths(1)));
+
+        CustomerSkuRows.Issued reusing = com.stockflow.support.RevisionSkus.revise(jdbc, tx, entityManager, customer,
+                parent, 2);
+        UUID chosen = tx.execute(s -> plateSets.recordAtApproval(new com.stockflow.design.spi.PlateSets.RecordPlates(
+                reusing.id(), reusing.sku(), reusing.snapshotId(), "FLEXO", 2, parent.snapshotId(),
+                com.stockflow.design.spi.PlateSets.Choice.REUSE_PARENT, null, null, coordinator)));
+        assertThat(chosen).isEqualTo(parentSet);
+        assertThat(jdbc.queryForList("SELECT sku FROM ordering.plate_set_sku WHERE plate_set_id = ? ORDER BY sku",
+                String.class, parentSet)).containsExactlyInAnyOrder(parent.sku(), reusing.sku());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.plate_set_change WHERE plate_set_id = ? AND "
+                + "action = 'SKU_ADDED' AND changed_by = ?", Long.class, parentSet, coordinator)).isEqualTo(1);
+
+        CustomerSkuRows.Issued partly = com.stockflow.support.RevisionSkus.revise(jdbc, tx, entityManager, customer,
+                parent, 4);
+        UUID partial = tx.execute(s -> plateSets.recordAtApproval(new com.stockflow.design.spi.PlateSets.RecordPlates(
+                partly.id(), partly.sku(), partly.snapshotId(), "FLEXO", 4, parent.snapshotId(),
+                com.stockflow.design.spi.PlateSets.Choice.PARTIAL, new java.math.BigDecimal("600000"), 1,
+                coordinator)));
+        assertThat(jdbc.queryForMap("SELECT cause, based_on_set_id, plate_count, status, cost, origin_snapshot_id "
+                + "FROM ordering.plate_set WHERE id = ?", partial))
+                .containsEntry("cause", "PARTIAL").containsEntry("based_on_set_id", parentSet)
+                .containsEntry("plate_count", 1).containsEntry("status", "NOT_MADE")
+                .containsEntry("origin_snapshot_id", partly.snapshotId());
+        assertThat(jdbc.queryForList("SELECT sku FROM ordering.plate_set_sku WHERE plate_set_id = ?", String.class,
+                partial)).containsExactly(partly.sku());
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-2 Unconfirmed: a plate set rule the database checks at the commit answers 409 CONFLICT")
+    void aRuleCheckedAtTheCommitIsAConflict() {
+        Throwable atCommit = org.assertj.core.api.Assertions.catchThrowable(() -> tx.executeWithoutResult(s -> {
+            UUID second = UUID.randomUUID();
+            jdbc.update("""
+                    INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause,
+                                                    company_borne, origin_snapshot_id, status, entered_by, entered_at)
+                    SELECT ?, 'FLEXO', 'REUSABLE', 4, 1500000, 'NEW_DESIGN', FALSE, c.design_snapshot_id, 'NOT_MADE',
+                           ?, NOW() FROM product.customer_skus c WHERE c.sku = ?""", second, coordinator, sku);
+            jdbc.update("INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku) SELECT ?, c.id, c.sku "
+                    + "FROM product.customer_skus c WHERE c.sku = ?", second, sku);
+            jdbc.update("INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, changed_by, "
+                    + "changed_at) VALUES (gen_random_uuid(), ?, 'CREATED', 1500000, ?, NOW())", second, coordinator);
+        }));
+        assertThat(atCommit).as("two sets not made of one SKU, refused by the deferred trigger").isNotNull();
+        org.springframework.http.ResponseEntity<?> answer =
+                atCommit instanceof org.springframework.dao.DataIntegrityViolationException integrity
+                        ? exceptionHandler.handleIntegrity(integrity)
+                        : exceptionHandler.handleFailedCommit((Exception) atCommit);
+        assertThat(answer.getStatusCode().value()).isEqualTo(409);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-2 Unconfirmed: Flyway runs each migration in a transaction of its own (no group), so the "
+            + "SET CONSTRAINTS of V20270420000800 ends with it")
+    void migrationsAreNotGrouped() {
+        assertThat(flyway.getConfiguration().isGroup()).isFalse();
     }
 
     @Test
@@ -243,6 +386,10 @@ class PlateSetIntegrationTest {
         // Put back what other tests read.
         as(Role.PRODUCTION_COORDINATOR, coordinator, put("/api/v1/plate-settings"),
                 Map.of("version", version + 1, "expiryNoticeDays", days)).andExpect(status().isOk());
+    }
+
+    private String statusOf(UUID id) {
+        return jdbc.queryForObject("SELECT status FROM ordering.plate_set WHERE id = ?", String.class, id);
     }
 
     private long version() {

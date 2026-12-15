@@ -18,8 +18,11 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>Synchronous, like {@link ProductionOrderProgressListener}: the deferred {@code tg_production_order_plates_made}
  * refuses at commit a production order in production with a set not made, so the sets move with it or the whole
- * transaction rolls back. Lock order: the caller holds the sales order and the production order; the plate sets come
- * after them ({@code plate-set:<sku>}, then the sets' rows), and nothing is locked after.</p>
+ * transaction rolls back. Lock order: the caller holds the sales order and the production order, and took the plate
+ * locks before saving ({@link PlateSetService#prepareForProduction}, or {@link PlateSetService#lockForProduction} when
+ * goods arrive first): taking them again here waits for nothing, so the production order's own rows written by the
+ * save are never held while waiting for a plate lock (SOAT-CODE-2 #3). The lines' sets are read as stored, not from
+ * the event's production order.</p>
  */
 @Component
 class PlateSetProductionListener {
@@ -42,7 +45,6 @@ class PlateSetProductionListener {
         if (production.productionStartedAt() == null) {
             return;
         }
-        plateSets.markMade(production.id(), production.producerId(), production.productionStartedAt(),
-                production.lines().stream().map(ProductionOrder.Line::plateSetId).distinct().toList(), change.by());
+        plateSets.markMade(production.id(), production.producerId(), production.productionStartedAt(), change.by());
     }
 }

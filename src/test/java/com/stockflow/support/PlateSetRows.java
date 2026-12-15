@@ -84,6 +84,69 @@ public final class PlateSetRows {
         return set;
     }
 
+    /**
+     * Set {@code setId} made at {@code producerId} on {@code madeOn}, with its MADE history row, as the first production
+     * order going into production makes it - written as rows, for a test whose production chain is not the point, or
+     * that needs a set made long ago (expired by its idle months). Inside the caller's transaction.
+     */
+    public static void made(JdbcTemplate jdbc, UUID setId, UUID producerId, java.time.LocalDate madeOn) {
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
+                SELECT ?, s.id, 'MADE', ?, s.entered_by, NOW() FROM ordering.plate_set s WHERE s.id = ?""",
+                Identifiers.newId(), producerId, setId);
+        jdbc.update("UPDATE ordering.plate_set SET status = 'IN_USE', holder_producer_id = ?, made_on = ? WHERE id = ?",
+                producerId, madeOn, setId);
+    }
+
+    /**
+     * A second kept FLEXO set of SKU {@code sku}, made at {@code producerId} on {@code madeOn} - what a SKU printed by two
+     * producers has (new plates made at the second). Its cause is a design's, so it needs no base. Inside the caller's
+     * transaction.
+     */
+    public static UUID keptAt(JdbcTemplate jdbc, String sku, UUID producerId, java.time.LocalDate madeOn) {
+        UUID set = Identifiers.newId();
+        jdbc.update("""
+                INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                                origin_snapshot_id, status, entered_by, entered_at)
+                SELECT ?, 'FLEXO', 'REUSABLE', 4, 1500000, 'NEW_DESIGN', FALSE, c.design_snapshot_id, 'NOT_MADE',
+                       (SELECT u.id FROM identity.app_user u WHERE u.status = 'ACTIVE' ORDER BY u.created_at, u.id
+                         LIMIT 1), NOW()
+                  FROM product.customer_skus c WHERE c.sku = ?""", set, sku);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+                SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.sku = ?""", set, sku);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, changed_by, changed_at)
+                SELECT ?, s.id, 'CREATED', s.cost, s.entered_by, s.entered_at FROM ordering.plate_set s WHERE s.id = ?""",
+                Identifiers.newId(), set);
+        made(jdbc, set, producerId, madeOn);
+        return set;
+    }
+
+    /**
+     * SKU {@code sku} prints with set {@code setId} too, as a revision reusing its parent's plates leaves it
+     * ({@code REUSE_PARENT}). Inside the caller's transaction.
+     */
+    public static void share(JdbcTemplate jdbc, UUID setId, String sku) {
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+                SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.sku = ?""", setId, sku);
+    }
+
+    /**
+     * Every customer order of SKU {@code sku} still open is cancelled, as Sales cancel an order before it is produced:
+     * nothing more will be produced for it ({@code ordering.plate_set_still_needed}). Committed.
+     */
+    public static void endOrdersOf(JdbcTemplate jdbc, org.springframework.transaction.support.TransactionTemplate tx,
+                                   String sku) {
+        tx.executeWithoutResult(s -> jdbc.update("""
+                UPDATE ordering.customer_order o SET status = 'CANCELLED', cancellation_reason = 'test',
+                       cancellation_reason_code = 'OTHER'
+                 WHERE o.status NOT IN ('DELIVERED', 'RETURNED', 'REFUNDED', 'PARTIALLY_REFUNDED', 'COMPLETED',
+                                        'CANCELLED', 'CLOSED')
+                   AND EXISTS (SELECT 1 FROM ordering.order_line l WHERE l.order_id = o.id AND l.sku = ?)""", sku));
+    }
+
     /** {@link #notMade} of the SKU named {@code sku}. */
     public static UUID notMade(JdbcTemplate jdbc, String sku) {
         return notMade(jdbc, jdbc.queryForObject("SELECT id FROM product.customer_skus WHERE sku = ?", UUID.class, sku));

@@ -269,48 +269,91 @@ class ProductionOrderRepositoryAdapter implements ProductionOrderRepository, Pro
 
     /**
      * Lines are written with the draft and rewritten while it is one; afterwards only what was received moves (4A-5),
-     * which the database lets through ({@code check_production_order_line}), and the plate set until production starts
-     * ({@code tg_production_order_line_plate_set}).
+     * which the database lets through ({@code check_production_order_line}). A line's plate set is written only when
+     * the order chose it since it was read ({@link ProductionOrder#platesChosen}), until production starts
+     * ({@code tg_production_order_line_plate_set}): every other line keeps the set stored, which a remake or a
+     * retirement may have moved meanwhile under the plate locks (SOAT-CODE-2 #2). A draft's lines are therefore updated
+     * in place, by id, never deleted and inserted again: a line inserted again names its set anew, and a set retired
+     * since would refuse the whole save - a coordinator's edit, Sales moving the batch's window.
      */
     private void writeLines(ProductionOrder order, boolean created) {
-        if (!created && order.status() != ProductionOrderStatus.DRAFT) {
+        if (created) {
+            order.lines().forEach(line -> insertLine(order, line));
+            return;
+        }
+        if (order.status() != ProductionOrderStatus.DRAFT) {
             for (ProductionOrder.Line line : order.lines()) {
                 entityManager.createNativeQuery("""
-                                UPDATE ordering.production_order_line SET received_cartons = :received,
-                                                                          plate_set_id = :plates
-                                 WHERE id = :id AND (received_cartons <> :received OR plate_set_id <> :plates)""")
+                                UPDATE ordering.production_order_line SET received_cartons = :received
+                                 WHERE id = :id AND received_cartons <> :received""")
                         .setParameter("received", line.receivedCartons())
-                        .setParameter("plates", line.plateSetId())
                         .setParameter("id", line.id())
                         .executeUpdate();
             }
+            writeChosenPlates(order);
             return;
         }
-        if (!created) {
-            entityManager.createNativeQuery("DELETE FROM ordering.production_order_line WHERE production_order_id = :id")
-                    .setParameter("id", order.id()).executeUpdate();
-        }
+        @SuppressWarnings("unchecked")
+        List<UUID> stored = entityManager.createNativeQuery(
+                        "SELECT id FROM ordering.production_order_line WHERE production_order_id = :id")
+                .setParameter("id", order.id()).getResultList();
+        Set<UUID> kept = new HashSet<>();
+        order.lines().forEach(line -> kept.add(line.id()));
+        stored.stream().filter(id -> !kept.contains(id)).forEach(id ->
+                entityManager.createNativeQuery("DELETE FROM ordering.production_order_line WHERE id = :id")
+                        .setParameter("id", id).executeUpdate());
         for (ProductionOrder.Line line : order.lines()) {
+            if (!stored.contains(line.id())) {
+                insertLine(order, line);
+                continue;
+            }
             entityManager.createNativeQuery("""
-                            INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku,
-                                                                        cartons, units_per_carton, design_snapshot_id,
-                                                                        print_file_checksum, packing_requirements,
-                                                                        received_cartons, plate_set_id)
-                            VALUES (:id, :order, :line, :sku, :cartons, :per, :snapshot, :checksum, :packing,
-                                    :received, :plates)""")
-                    .setParameter("id", line.id())
-                    .setParameter("order", order.id())
-                    .setParameter("line", line.orderLineId())
-                    .setParameter("sku", line.sku())
+                            UPDATE ordering.production_order_line
+                               SET cartons = :cartons, design_snapshot_id = :snapshot, print_file_checksum = :checksum,
+                                   packing_requirements = :packing, received_cartons = :received
+                             WHERE id = :id""")
                     .setParameter("cartons", line.cartons())
-                    .setParameter("per", line.unitsPerCarton())
                     .setParameter("snapshot", line.designSnapshotId())
                     .setParameter("checksum", line.printFileChecksum())
                     .setParameter("packing", line.packingRequirements())
                     .setParameter("received", line.receivedCartons())
-                    .setParameter("plates", line.plateSetId())
+                    .setParameter("id", line.id())
                     .executeUpdate();
         }
+        writeChosenPlates(order);
+    }
+
+    /** The sets {@link ProductionOrder#assignPlates} chose since the order was read, and only those. */
+    private void writeChosenPlates(ProductionOrder order) {
+        order.lines().stream().filter(line -> order.platesChosen().contains(line.id())).forEach(line ->
+                entityManager.createNativeQuery("""
+                                UPDATE ordering.production_order_line SET plate_set_id = :plates
+                                 WHERE id = :id AND plate_set_id <> :plates""")
+                        .setParameter("plates", line.plateSetId())
+                        .setParameter("id", line.id())
+                        .executeUpdate());
+    }
+
+    private void insertLine(ProductionOrder order, ProductionOrder.Line line) {
+        entityManager.createNativeQuery("""
+                        INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku,
+                                                                    cartons, units_per_carton, design_snapshot_id,
+                                                                    print_file_checksum, packing_requirements,
+                                                                    received_cartons, plate_set_id)
+                        VALUES (:id, :order, :line, :sku, :cartons, :per, :snapshot, :checksum, :packing,
+                                :received, :plates)""")
+                .setParameter("id", line.id())
+                .setParameter("order", order.id())
+                .setParameter("line", line.orderLineId())
+                .setParameter("sku", line.sku())
+                .setParameter("cartons", line.cartons())
+                .setParameter("per", line.unitsPerCarton())
+                .setParameter("snapshot", line.designSnapshotId())
+                .setParameter("checksum", line.printFileChecksum())
+                .setParameter("packing", line.packingRequirements())
+                .setParameter("received", line.receivedCartons())
+                .setParameter("plates", line.plateSetId())
+                .executeUpdate();
     }
 
     @Override

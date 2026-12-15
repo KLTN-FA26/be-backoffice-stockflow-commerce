@@ -345,6 +345,8 @@ class CostRequestIntegrationTest {
                 .anyMatch(e -> issued.sku().equals(e.sku()) && "BLOCKED".equals(e.status())));
         assertThat(statusOf(id)).as("a blocked SKU may be sold again").isEqualTo("OPEN");
 
+        // The earlier sale CustomerSkuRows records is done: no order still needs the plates (SOAT-CODE-2 #4).
+        PlateSetRows.endOrdersOf(jdbc, tx, issued.sku());
         lifecycle.obsolete(issued.id());
         Await.until("request cancelled and plate set retired", ASYNC, () -> "CANCELLED".equals(statusOf(id))
                 && "RETIRED".equals(jdbc.queryForObject("SELECT status FROM ordering.plate_set WHERE id = ?",
