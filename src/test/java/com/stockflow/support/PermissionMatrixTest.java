@@ -748,7 +748,31 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("design-sales-reviews:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("design-sales-reviews:APPROVE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
-                    Role.SYSTEM_ADMIN)));
+                    Role.SYSTEM_ADMIN)),
+            // V20270420000400 (quote rework 2026-12-15, ADR-0021): costs and percents are never Sales Staff's - a floor
+            // and its percent give the cost away - nor the customer's. The Accountant enters costs, the Sales Manager
+            // sets the margins, the coordinator keeps the plate sets; Sales ask for a cost and cancel their asks.
+            Map.entry("sales-cost-sheets:VIEW_PAGE", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-cost-sheets:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-cost-sheets:CREATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-margin-policies:VIEW_PAGE", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-margin-policies:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-margin-policies:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("production-plate-sets:VIEW_PAGE", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("production-plate-sets:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("production-plate-sets:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-cost-requests:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("sales-cost-requests:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-cost-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("reporting-margins:VIEW_PAGE", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("reporting-margins:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)));
 
     /** A valid body for the customer-reachable write handlers, so validation (400) cannot hide a missing owner check. */
     private Map<String, String> attackBodies() {

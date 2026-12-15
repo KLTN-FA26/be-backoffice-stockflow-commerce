@@ -237,6 +237,38 @@ public final class OrderResources {
      */
     public static final String PRICING_SETTINGS = "sales-pricing-settings";
 
+    /**
+     * The cost sheets of customers' SKUs and the price bands worked out from them (ADR-0021, quote rework 2026-12-15):
+     * VIEW_PAGE and READ for the Sales Manager, the Accountant, the Production Coordinator and the administrator;
+     * CREATE - entering, extending, entering several SKUs - for the Accountant and the administrator. Never Sales Staff:
+     * a floor and its percent give the cost away. Seeded by V20270420000400; declared by
+     * {@code CostSheetsResourceDeclaration} until its controller exists.
+     */
+    public static final String COST_SHEETS = "sales-cost-sheets";
+
+    /**
+     * The margin policy (ADR-0021): the company default, the print product types' pairs, a SKU's own band, the policy
+     * settings and their history. VIEW_PAGE and READ as {@link #COST_SHEETS}; UPDATE for the Sales Manager and the
+     * administrator. Seeded by V20270420000400; declared by {@code MarginPoliciesResourceDeclaration}.
+     */
+    public static final String MARGIN_POLICIES = "sales-margin-policies";
+
+    /**
+     * Pricing requests, the Accountant's queue (ADR-0021, BR-Q20): READ for Sales (their own customers, checked by the
+     * service as for quotes), the Sales Manager, the Accountant and the administrator; CREATE ("ask for a cost") and
+     * UPDATE (cancel) for Sales, the Sales Manager and the administrator. Seeded by V20270420000400; declared by
+     * {@code CostRequestsResourceDeclaration}.
+     */
+    public static final String COST_REQUESTS = "sales-cost-requests";
+
+    /**
+     * Plate sets (ADR-0021, KE-HOACH 3.11): VIEW_PAGE and READ for the Sales Manager, the Accountant, the Production
+     * Coordinator and the administrator; UPDATE - extend, enter a remake cost, retire, move, correct a cost - for the
+     * Production Coordinator and the administrator. Seeded by V20270420000400; declared by
+     * {@code PlateSetsResourceDeclaration}.
+     */
+    public static final String PLATE_SETS = "production-plate-sets";
+
     private OrderResources() {
     }
 }
