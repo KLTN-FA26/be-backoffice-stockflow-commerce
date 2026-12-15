@@ -38,8 +38,10 @@ class OrderProgressController {
     @Operation(summary = "The ten steps of each delivery batch of an order - CONTRACT, PAYMENT, PRODUCTION, RECEIVING, "
             + "PICKING, CARTON_CHECK, VEHICLE, DEPARTED, IN_TRANSIT, DELIVERED - each DONE / CURRENT / TODO / SKIPPED "
             + "with when (at), when expected (expectedAt), who holds it while it waits (holder: role and name) and, on "
-            + "the first waiting step, why the batch is stuck (HOLD_<reason>, a delay alert type, DELIVERY_FAILED). "
-            + "Back office only; a warehouse manager reads the orders of their warehouses; others 404")
+            + "the step it stops, why the batch is stuck (HOLD_<reason>, SHIPPING_WAREHOUSE_NOT_CHOSEN, "
+            + "PRODUCTION_CLOSED_SHORT, DELIVERY_FAILED, DELIVERY_SHORTFALL, a delay alert type; one at most). An order "
+            + "without delivery batches has one batch with no id and seq 0. Back office only; a warehouse manager "
+            + "reads the orders of their warehouses; others 404")
     @RequiresPermission(resource = FulfillmentResources.ORDERS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<OrderProgressService.Progress> staff(@PathVariable UUID orderId,
                                                             @AuthenticatedUser CurrentUser user) {
@@ -49,8 +51,10 @@ class OrderProgressController {
     }
 
     @GetMapping("/me/{orderId}/progress")
-    @Operation(summary = "The signed-in customer's own order, by delivery batch: the same ten steps with when and when "
-            + "expected, without holder or reason and without money; someone else's order is 404")
+    @Operation(summary = "The signed-in customer's own order, by delivery batch, in five stages - CONTRACT, PAYMENT, "
+            + "PREPARING, SHIPPING, DELIVERED - each DONE / CURRENT / TODO / SKIPPED with when and when expected and "
+            + "whether it waits for the customer (yourTurn); no holder, reason or money. Someone else's order, or a "
+            + "DRAFT one, is 404")
     @RequiresPermission(resource = FulfillmentResources.ORDERS, action = Action.READ, scope = DataScope.OWN)
     public ApiResponse<OrderProgressService.CustomerProgress> mine(@PathVariable UUID orderId,
                                                                    @AuthenticatedUser CurrentUser user) {

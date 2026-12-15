@@ -45,10 +45,13 @@ class OrderProgressIntegrationTest {
 
     private static final UUID WF5_B = DemoData.demoId("demo:wf05:order:WF5-B");
     private static final UUID WF5_G = DemoData.demoId("demo:wf05:order:WF5-G");
+    private static final UUID WF5_H = DemoData.demoId("demo:wf05:order:WF5-H");
+    private static final UUID WF5_K = DemoData.demoId("demo:wf05:order:WF5-K");
     private static final UUID MOC = DemoData.demoId("demo:wf05:customer:MOC");
     private static final UUID LA = DemoData.demoId("demo:wf05:customer:LA");
     private static final List<String> KEYS = List.of("CONTRACT", "PAYMENT", "PRODUCTION", "RECEIVING", "PICKING",
             "CARTON_CHECK", "VEHICLE", "DEPARTED", "IN_TRANSIT", "DELIVERED");
+    private static final List<String> STAGES = List.of("CONTRACT", "PAYMENT", "PREPARING", "SHIPPING", "DELIVERED");
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -122,16 +125,23 @@ class OrderProgressIntegrationTest {
     }
 
     @Test
-    @DisplayName("the customer reads their own order without holders, reasons or money; another customer's order, "
-            + "and the staff view, are refused")
+    @DisplayName("the customer reads their own order in five stages, without holders, reasons or money; another "
+            + "customer's order, and the staff view, are refused")
     void theCustomerReadsTheirOwn() throws Exception {
         UUID moc = portalAccount(MOC);
         JsonNode mine = data(http.asCustomer(moc, get("/api/v1/fulfillment/orders/me/" + WF5_B + "/progress"))
                 .andExpect(status().isOk()));
         assertThat(mine.path("batches")).hasSize(2);
-        assertThat(mine.path("batches").get(0).path("steps").findValuesAsText("key")).containsExactlyElementsOf(KEYS);
+        JsonNode first = mine.path("batches").get(0);
+        assertThat(first.path("stages").findValuesAsText("key")).containsExactlyElementsOf(STAGES);
+        assertThat(first.path("stages")).allSatisfy(s -> assertThat(s.path("state").asText()).isEqualTo("DONE"));
+        JsonNode second = mine.path("batches").get(1);
+        assertThat(second.path("stages").get(2).path("state").asText()).as("PREPARING").isEqualTo("DONE");
+        assertThat(second.path("stages").get(3).path("state").asText()).as("SHIPPING").isEqualTo("CURRENT");
+        assertThat(second.path("stages").get(3).path("yourTurn").asBoolean()).isFalse();
         String text = mine.toString();
-        assertThat(text).doesNotContain("holder", "stuckReason", "userName", "amount", "price", "cost");
+        assertThat(text).doesNotContain("holder", "stuckReason", "userName", "amount", "price", "cost", "PRODUCER",
+                "WAREHOUSE", "DRIVER", "HOLD_", "Tài xế");
 
         UUID la = portalAccount(LA);
         http.asCustomer(la, get("/api/v1/fulfillment/orders/me/" + WF5_B + "/progress"))
@@ -140,6 +150,30 @@ class OrderProgressIntegrationTest {
                 .andExpect(status().isForbidden());
         http.asCustomer(moc, get("/api/v1/fulfillment/orders/me/" + UUID.randomUUID() + "/progress"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-4 #11: a DRAFT order is not the customer's to read; a staff sign-in has no own orders")
+    void draftsAndStaffOnTheCustomerPath() throws Exception {
+        List<java.util.Map<String, Object>> drafts = jdbc.queryForList("""
+                SELECT o.id, c.user_id FROM ordering.customer_order o JOIN customer.customer c ON c.id = o.customer_id
+                 WHERE o.status = 'DRAFT' AND c.user_id IS NOT NULL ORDER BY o.id LIMIT 1""");
+        assertThat(drafts).as("the demo has a DRAFT order of a customer with a portal account").isNotEmpty();
+        UUID draft = (UUID) drafts.get(0).get("id");
+        UUID owner = (UUID) drafts.get(0).get("user_id");
+        http.asCustomer(owner, get("/api/v1/fulfillment/orders/me/" + draft + "/progress"))
+                .andExpect(status().isNotFound());
+
+        // The staff view of the same draft: one batch for the whole order, the contract Sales'.
+        UUID sales = tx.execute(s -> ReferenceRows.user(entityManager));
+        JsonNode staff = data(http.asRole(Role.SALES_STAFF, sales, get("/api/v1/fulfillment/orders/" + draft
+                + "/progress")).andExpect(status().isOk()));
+        assertThat(staff.path("batches")).isNotEmpty();
+        assertThat(step(staff.path("batches").get(0), "CONTRACT").path("state").asText()).isEqualTo("CURRENT");
+
+        String body = http.asRole(Role.SALES_STAFF, sales, get("/api/v1/fulfillment/orders/me/" + WF5_B
+                + "/progress")).andExpect(status().isNotFound()).andReturn().getResponse().getContentAsString();
+        assertThat(body).contains("CUSTOMER_NOT_FOUND");
     }
 
     @Test
@@ -156,25 +190,47 @@ class OrderProgressIntegrationTest {
     }
 
     @Test
-    @DisplayName("the statements do not grow with the batches: a two-batch order reads as many as a one-batch one")
+    @DisplayName("the statements do not grow with the rows: orders of one or two batches, one or two shipments and "
+            + "vehicles, delivered, with exceptions or on their way, read as many statements")
     void aFixedStatementCount() throws Exception {
         UUID sales = tx.execute(s -> ReferenceRows.user(entityManager));
         String token = http.token(Role.SALES_STAFF, sales);
-        // Warm up both (first-call caches: authorisation, metadata), then count each on this thread.
-        for (UUID order : List.of(WF5_G, WF5_B)) {
+        List<UUID> orders = List.of(WF5_G, WF5_B, WF5_H, WF5_K);
+        // Warm up each (first-call caches: authorisation, metadata), then count each on this thread.
+        for (UUID order : orders) {
             mvc.perform(get("/api/v1/fulfillment/orders/" + order + "/progress").header("Authorization", token))
                     .andExpect(status().isOk());
         }
-        long one = statements(() -> mvc.perform(get("/api/v1/fulfillment/orders/" + WF5_G + "/progress")
-                .header("Authorization", token)).andExpect(status().isOk()));
-        long two = statements(() -> mvc.perform(get("/api/v1/fulfillment/orders/" + WF5_B + "/progress")
-                .header("Authorization", token)).andExpect(status().isOk()));
-        assertThat(jdbc.queryForObject("""
+        java.util.Map<UUID, Long> counted = new java.util.LinkedHashMap<>();
+        for (UUID order : orders) {
+            counted.put(order, statements(() -> mvc.perform(get("/api/v1/fulfillment/orders/" + order + "/progress")
+                    .header("Authorization", token)).andExpect(status().isOk())));
+        }
+        assertThat(rows("""
                 SELECT count(*) FROM ordering.delivery_batch b JOIN ordering.sales_contract c ON c.id = b.contract_id
-                 WHERE c.order_id = ? AND c.status <> 'CANCELLED'""", Long.class, WF5_G)).isOne();
-        assertThat(two).as("WF5-B (2 batches) against WF5-G (1 batch)").isEqualTo(one);
-        // 29 measured on 15/12/2026, the request's own (authentication, user lookup) included.
-        assertThat(two).as("a small fixed number").isLessThanOrEqualTo(35);
+                 WHERE c.order_id = ? AND c.status <> 'CANCELLED'""", WF5_B)).isEqualTo(2);
+        assertThat(rows("SELECT count(*) FROM fulfillment.shipment WHERE order_id = ? AND status <> 'CANCELLED'",
+                WF5_B)).as("WF5-B: a shipment per batch").isEqualTo(2);
+        assertThat(rows("""
+                SELECT count(DISTINCT COALESCE(s.load_id, ds.load_id)) FROM fulfillment.shipment s
+                  LEFT JOIN fulfillment.dispatch_load_shipment ds ON ds.shipment_id = s.id
+                 WHERE s.order_id = ?""", WF5_B)).as("WF5-B: on two vehicles").isEqualTo(2);
+        assertThat(rows("SELECT count(*) FROM fulfillment.shipment WHERE order_id = ? AND status <> 'CANCELLED'",
+                WF5_G)).isEqualTo(1);
+        // One batch, one shipment and vehicle (G) against two of each (B), and a delivered order (K): the same number.
+        assertThat(List.of(counted.get(WF5_B), counted.get(WF5_K))).as("statements per order %s", counted)
+                .containsOnly(counted.get(WF5_G));
+        // An order with a shipment delivered with exceptions (H) reads one statement more, once whatever its lines:
+        // the delivery schedule fetches those shipments' settled lines only when there is one
+        // (OrderShipmentJpaRepository, one statement for every order) - a kind of fact, not a row.
+        assertThat(counted.get(WF5_H)).as("statements per order %s", counted).isEqualTo(counted.get(WF5_G) + 1);
+        // 30 measured on 15/12/2026 (29 before the follow-ups' statement), the request's own (authentication, user
+        // lookup) included; 31 for WF5-H.
+        assertThat(counted.get(WF5_G)).as("a small fixed number").isLessThanOrEqualTo(35);
+    }
+
+    private long rows(String sql, UUID order) {
+        return jdbc.queryForObject(sql, Long.class, order);
     }
 
     /** The SQL statements Hibernate and JdbcTemplate run on this thread during {@code call}. */

@@ -32,9 +32,9 @@ import java.util.UUID;
  * {@link OrderShippingTracking} is for the vehicles.
  *
  * <p>Sales read it with {@code sales-orders:READ}, never a {@code fulfillment-*} permission: they follow, they do not
- * work the warehouse. The staff view names who holds a waiting step and why a batch is stuck; the customer's has
- * neither (no internal role, no person, no hold reason - a credit hold is not the customer's to read here) and no
- * money anywhere. A fixed number of statements whatever the number of batches: each kind of fact is read once for the
+ * work the warehouse. The staff view names who holds a waiting step and why a batch is stuck; the customer's groups
+ * the ten steps into five stages and has neither (no internal role, no person, no hold reason - a credit hold is not
+ * the customer's to read here), only whether a stage waits for them, and no money anywhere. A fixed number of statements whatever the number of batches: each kind of fact is read once for the
  * whole order.</p>
  */
 @Service
@@ -51,15 +51,22 @@ public class OrderProgressService {
      * @param at          DONE: when it was done (null when its own fact is missing); CURRENT: since when it waits, when
      *                    known
      * @param expectedAt  the day it is expected (a due day, a producer's expected completion, the window's end)
-     * @param holder      CURRENT only
-     * @param stuckReason on the first waiting step only: {@code HOLD_<reason>} for the order's hold, else the type of
-     *                    the batch's oldest open delay alert, else {@code DELIVERY_FAILED}
+     * @param holder      CURRENT only: role {@code SALES}, {@code SALES_MANAGER}, {@code ACCOUNTANT}, {@code CUSTOMER},
+     *                    {@code PRODUCTION_COORDINATOR}, {@code PRODUCER}, {@code WAREHOUSE} or {@code DRIVER}, and
+     *                    the person's name when one is named (picker, checker, driver)
+     * @param stuckReason at most one per batch, on the step it stops: {@code HOLD_<reason>} for the order's hold, else
+     *                    the step's own ({@code SHIPPING_WAREHOUSE_NOT_CHOSEN}, {@code PRODUCTION_CLOSED_SHORT},
+     *                    {@code DELIVERY_FAILED}, {@code DELIVERY_SHORTFALL}), else the type of the batch's oldest
+     *                    open delay alert
      */
     public record StepView(String key, String state, Instant at, LocalDate expectedAt, HolderView holder,
                            String stuckReason) {
     }
 
-    /** A delivery batch as the back office reads it. */
+    /**
+     * A delivery batch as the back office reads it. {@code batchId} null and {@code seq} 0: the whole order, which has
+     * no delivery batch (a draft order, or one of before the schedule).
+     */
     public record BatchView(UUID batchId, int seq, LocalDate windowStart, LocalDate windowEnd, String state,
                             boolean late, List<StepView> steps) {
     }
@@ -68,13 +75,19 @@ public class OrderProgressService {
     public record Progress(UUID orderId, String orderNumber, String orderStatus, List<BatchView> batches) {
     }
 
-    /** A step as the customer reads it: no holder, no reason. */
-    public record CustomerStepView(String key, String state, Instant at, LocalDate expectedAt) {
+    /**
+     * A stage as the customer reads it - the ten steps grouped into five (LUONG-NGHIEP-VU §7.2, "bản rút gọn"):
+     * {@code CONTRACT}, {@code PAYMENT}, {@code PREPARING} (production, receiving, picking, carton check, vehicle),
+     * {@code SHIPPING} (leaving, on its way), {@code DELIVERED}. No holder, no reason, no person.
+     *
+     * @param yourTurn the stage waits for the customer: a contract to sign, money to pay, a day to name for goods kept
+     */
+    public record CustomerStageView(String key, String state, Instant at, LocalDate expectedAt, boolean yourTurn) {
     }
 
-    /** A delivery batch as the customer reads it. */
+    /** A delivery batch as the customer reads it; {@code batchId} null and {@code seq} 0 for the whole order. */
     public record CustomerBatchView(UUID batchId, int seq, LocalDate windowStart, LocalDate windowEnd, boolean late,
-                                    List<CustomerStepView> steps) {
+                                    List<CustomerStageView> stages) {
     }
 
     /** The customer's view of their own order's progress. */
@@ -134,24 +147,23 @@ public class OrderProgressService {
                 .orElseThrow(() -> notFound(orderId));
         return new CustomerProgress(order.orderId(), order.orderNumber(), judge(order).stream()
                 .map(j -> new CustomerBatchView(j.batch().batchId(), j.batch().seq(), j.batch().windowStart(),
-                        j.batch().windowEnd(), j.batch().late(), j.steps().stream()
-                        .map(s -> new CustomerStepView(s.key().name(), s.state().name(), s.at(), s.expectedAt()))
-                        .toList()))
+                        j.batch().windowEnd(), j.batch().late(), OrderProgressSteps.forCustomer(j.steps()).stream()
+                        .map(s -> new CustomerStageView(s.stage().name(), s.state().name(), s.at(), s.expectedAt(),
+                                s.yourTurn())).toList()))
                 .toList());
     }
 
     private List<Judged> judge(OrderBatchProgress.Progress order) {
-        if (order.batches().isEmpty()) {
-            return List.of();
-        }
-        Map<UUID, OrderProgressSteps.Pick> picks = new HashMap<>();
-        // The latest pick of a batch is its own: an earlier one was cancelled (left out) or there is one.
-        queries.picks(order.orderId()).forEach(p -> picks.put(p.batchId(), p.pick()));
+        // Every pick and shipment of the order, by batch (a null batch: an order handed over whole); the batch's own
+        // and those carrying its goods again are told apart by their flag.
+        Map<UUID, List<OrderProgressSteps.Pick>> picks = new HashMap<>();
+        queries.picks(order.orderId()).forEach(p -> picks.computeIfAbsent(p.batchId(), id -> new ArrayList<>())
+                .add(p.pick()));
         Map<UUID, List<OrderProgressSteps.Leg>> legs = new HashMap<>();
         queries.legs(order.orderId()).forEach(l -> legs.computeIfAbsent(l.batchId(), id -> new ArrayList<>())
                 .add(l.leg()));
         return order.batches().stream().map(b -> new Judged(b, OrderProgressSteps.of(order, b,
-                picks.get(b.batchId()), legs.getOrDefault(b.batchId(), List.of())))).toList();
+                picks.getOrDefault(b.batchId(), List.of()), legs.getOrDefault(b.batchId(), List.of())))).toList();
     }
 
     private static HolderView holder(OrderProgressSteps.Holder holder, Map<UUID, String> names) {
