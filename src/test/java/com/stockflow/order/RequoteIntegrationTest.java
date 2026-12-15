@@ -14,6 +14,7 @@ import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.order.internal.service.RequoteService;
+import com.stockflow.support.Await;
 import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
@@ -231,6 +232,9 @@ class RequoteIntegrationTest {
         });
         assertThat(openRequests(b.sku())).isEqualTo(1);
         assertThat(sourcesNaming(first.quote().id())).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT kind, requested_by FROM ordering.cost_request_source WHERE quote_id = ?",
+                first.quote().id())).as("THIET-KE c.8: the requote's own source, naming who drew it up")
+                .containsEntry("kind", "REQUOTE").containsEntry("requested_by", sales.userId());
 
         RequoteService.Requoted second = requote(source.id());
         assertThat(second.quote().id()).isNotEqualTo(first.quote().id());
@@ -342,6 +346,74 @@ class RequoteIntegrationTest {
         });
         assertThat(jdbc.queryForObject("SELECT requoted_from_quote_id FROM ordering.quote WHERE id = ?", UUID.class,
                 fromQuote.quote().id())).isEqualTo(quoteO01);
+    }
+
+    @Test
+    @DisplayName("A requote's pricing request follows its draft like any quote source: the draft cancelled, the source "
+            + "is withdrawn and the request left with none is cancelled")
+    void aRequoteSourceIsWithdrawnWithItsDraft() {
+        Quotes.QuoteView source = accepted();
+        UUID accountant = tx.execute(s -> ReferenceRows.user(entityManager));
+        CostSheetRows.sheet(jdbc, tx, b.sku(), accountant, today().minusDays(40), today().minusDays(10),
+                new long[][] {{1, 1_666}});
+        RequoteService.Requoted done = requote(source.id());
+        UUID requestId = done.openedCostRequests().getFirst().id();
+        assertThat(sourcesNaming(done.quote().id())).isEqualTo(1);
+
+        Quotes.QuoteView draft = quotes.get(sales, done.quote().id());
+        quotes.cancel(sales, draft.id(), draft.version(), "Khach khong dat nua");
+
+        Await.until("the requote's source withdrawn", Duration.ofSeconds(20),
+                () -> sourcesNaming(done.quote().id()) == 0);
+        Await.until("the request with no source cancelled", Duration.ofSeconds(20),
+                () -> "CANCELLED".equals(jdbc.queryForObject("SELECT status FROM ordering.cost_request WHERE id = ?",
+                        String.class, requestId)));
+    }
+
+    @Test
+    @DisplayName("B2.5 on a requote: a SKU whose plates must be made again gets the plate fee its draft requires, at "
+            + "the remake's cost; a SKU with usable plates gets none")
+    void aRequoteFollowsThePlateFeeRule() {
+        Quotes.QuoteView source = accepted();
+        UUID worn = jdbc.queryForObject("""
+                SELECT s.id FROM ordering.plate_set s JOIN ordering.plate_set_sku p ON p.plate_set_id = s.id
+                 WHERE p.sku = ? AND s.status <> 'RETIRED'""", UUID.class, a.sku());
+        UUID remake = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+                    VALUES (gen_random_uuid(), ?, 'RETIRED', 'worn out', ?, NOW())""", worn, sales.userId());
+            jdbc.update("UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'WORN', retired_reason = "
+                    + "'worn out', retired_by = ?, retired_at = NOW() WHERE id = ?", sales.userId(), worn);
+            jdbc.update("""
+                    INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause,
+                                                    company_borne, based_on_set_id, status, entered_by, entered_at)
+                    SELECT ?, s.method_code, 'REUSABLE', 4, 900000, 'REMAKE_WORN', FALSE, s.id, 'NOT_MADE', ?, NOW()
+                      FROM ordering.plate_set s WHERE s.id = ?""", remake, sales.userId(), worn);
+            jdbc.update("INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku) SELECT ?, c.id, c.sku "
+                    + "FROM product.customer_skus c WHERE c.sku = ?", remake, a.sku());
+            jdbc.update("""
+                    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, changed_by, changed_at)
+                    VALUES (gen_random_uuid(), ?, 'CREATED', 900000, ?, NOW())""", remake, sales.userId());
+        });
+
+        Quotes.QuoteView draft = requote(source.id()).quote();
+
+        assertThat(draft.fees()).filteredOn(f -> f.kind() == FeeKind.PLATE_FEE).singleElement().satisfies(fee -> {
+            assertThat(fee.sku()).isEqualTo(a.sku());
+            assertThat(fee.amount()).as("prefilled with the remake's cost").isEqualByComparingTo("900000");
+        });
+        assertThat(quotes.get(sales, draft.id()).priceCheck().plateFees()).satisfiesExactlyInAnyOrder(
+                check -> {
+                    assertThat(check.sku()).isEqualTo(a.sku());
+                    assertThat(check.decision()).isEqualTo("REQUIRED");
+                    assertThat(check.reason()).isEqualTo("REMAKE");
+                },
+                check -> {
+                    assertThat(check.sku()).isEqualTo(b.sku());
+                    assertThat(check.decision()).isEqualTo("REFUSED");
+                    assertThat(check.reason()).isEqualTo("USABLE_SET");
+                });
     }
 
     /** The salesperson looking after Trà Sữa Mây in the demo (any one when it has no owner). */

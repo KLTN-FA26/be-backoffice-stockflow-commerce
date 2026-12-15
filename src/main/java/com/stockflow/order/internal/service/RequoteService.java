@@ -211,7 +211,7 @@ public class RequoteService {
         List<OpenedCostRequest> opened = new ArrayList<>();
         // One ask per SKU, in SKU order: the cost-sheet locks taken sorted, as every writer of pricing requests does.
         unpriced.forEach((sku, cartons) -> {
-            CostRequestService.RequestView request = costRequests.ask(user,
+            CostRequestService.RequestView request = costRequests.askForRequote(user,
                     new CostRequestService.AskCommand(sku, List.copyOf(cartons), created.id()));
             opened.add(new OpenedCostRequest(request.id(), request.sku(), request.missingCartons(), request.dueAt(),
                     request.status().name()));

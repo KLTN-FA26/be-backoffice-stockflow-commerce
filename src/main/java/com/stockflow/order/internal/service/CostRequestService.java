@@ -64,6 +64,7 @@ import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -313,6 +314,29 @@ public class CostRequestService {
     @Transactional
     @Auditable(action = AuditAction.CREATE, resourceType = "cost-request", resourceId = "#result?.id()")
     public RequestView ask(CurrentUser user, AskCommand command) {
+        return asked(user, command, (cartons, now) -> CostRequest.Source.salesAsk(Identifiers.newId(),
+                command.quoteId(), cartons, user.userId(), now));
+    }
+
+    /**
+     * A quote drawn up again ({@code RequoteService}, B3.1; THIET-KE c.8) needs a cost of a SKU for some carton counts:
+     * the same as {@link #ask}, in the requote's transaction, but recorded as the requote's own source ({@code REQUOTE},
+     * naming the new draft and the Sales user who drew it up), so the queue says why it is asked. Like every source
+     * naming a quote, {@link #followQuote} withdraws it when the draft stops carrying the count or is cancelled, expired
+     * or converted.
+     *
+     * @throws BusinessException as {@link #ask}; {@code quoteId} is required
+     */
+    @Transactional
+    @Auditable(action = AuditAction.CREATE, resourceType = "cost-request", resourceId = "#result?.id()")
+    public RequestView askForRequote(CurrentUser user, AskCommand command) {
+        UUID quoteId = Objects.requireNonNull(command.quoteId(), "quoteId");
+        return asked(user, command, (cartons, now) -> CostRequest.Source.requote(Identifiers.newId(), quoteId,
+                cartons, user.userId(), now));
+    }
+
+    private RequestView asked(CurrentUser user, AskCommand command,
+                              BiFunction<List<Integer>, Instant, CostRequest.Source> source) {
         String code = command.sku() == null ? "" : command.sku().strip();
         CustomerSku sku = customerSkus.find(code).orElseThrow(() -> new BusinessException(
                 ErrorCode.CUSTOMER_SKU_NOT_FOUND, "Customer SKU " + code + " not found"));
@@ -339,8 +363,7 @@ public class CostRequestService {
         }
         Instant now = clock.instant();
         lockSkus(new TreeSet<>(List.of(sku.sku())));
-        CostRequest.Source ask = CostRequest.Source.salesAsk(Identifiers.newId(), command.quoteId(), cartons,
-                user.userId(), now);
+        CostRequest.Source ask = source.apply(cartons, now);
         Optional<CostRequestJpaEntity> open = requests.findOpenForUpdate(sku.id());
         Loaded loaded;
         if (open.isPresent()) {
