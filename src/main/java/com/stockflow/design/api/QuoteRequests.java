@@ -20,9 +20,20 @@ public interface QuoteRequests {
      * @param designStatus DRAFT (returned, with {@code returnReason}), SALES_REVIEW, PENDING_REVIEW, APPROVED or ARCHIVED
      * @param customerSku  the customer's own SKU, once the design is approved; null before
      * @param returnReason the reviewer's notes of a design returned for changes; null otherwise
+     * @param statusSince  since when the design has been in {@code designStatus} (B4.1, KE-HOACH 8.1): the submission
+     *                     for SALES_REVIEW, Sales' forwarding for PENDING_REVIEW (the submission for a design forwarded
+     *                     before review rounds were kept), the decision for APPROVED and for a returned DRAFT, the
+     *                     latest of its creation, submission and return for any other DRAFT, the deletion for ARCHIVED;
+     *                     what the quote request progress shows as "since" and nothing else decides by
      */
     record ProjectLine(UUID designId, String designName, String designStatus, String customerSku, int cartons,
-                       String returnReason) {
+                       String returnReason, Instant statusSince) {
+
+        /** A line read without the time of its status. */
+        public ProjectLine(UUID designId, String designName, String designStatus, String customerSku, int cartons,
+                           String returnReason) {
+            this(designId, designName, designStatus, customerSku, cartons, returnReason, null);
+        }
 
         /** A line with no return reason, as read before BR-25. */
         public ProjectLine(UUID designId, String designName, String designStatus, String customerSku, int cartons) {
