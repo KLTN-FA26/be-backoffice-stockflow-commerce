@@ -39,7 +39,23 @@ class DesignWorkflowWebMapper {
                 d.sku(), d.templateCode(), d.reviewRequestedAt(), d.reviewedAt(), d.updatedAt(),
                 d.currentArtifactId(), d.projectId(), d.previewUrl(), d.variantName(), d.productName(),
                 d.customerSku(), d.customerName(), d.unitsPerCarton(), d.projectName(), d.projectStatus(),
-                d.reviewedByName(), d.printColor(), d.variantSlug());
+                d.reviewedByName(), d.variantSlug(), print(d.print()), lastReturn(d.lastReturn()));
+    }
+
+    private static DesignDraftResponse.Print print(DesignWorkflowService.PrintView p) {
+        return p == null ? null : new DesignDraftResponse.Print(p.methodCode(), p.methodName(), p.layout(),
+                p.countedColours(), p.reviewFlags(), p.maxColours(), p.overLimitPolicy(), confirmed(p.confirmed()));
+    }
+
+    private static DesignDraftResponse.ConfirmedPrint confirmed(DesignWorkflowService.ConfirmedPrintView c) {
+        return c == null ? null : new DesignDraftResponse.ConfirmedPrint(c.methodCode(), c.methodName(), c.layout(),
+                c.colourCount(), c.plateCount(), c.overLimitReason(), c.ruleFingerprint());
+    }
+
+    private static DesignDraftResponse.LastReturn lastReturn(DesignWorkflowService.ReturnView r) {
+        return r == null ? null : new DesignDraftResponse.LastReturn(r.decision(), r.notes(), r.returnedBy(),
+                r.returnedAt(), r.issues().stream().map(i -> new DesignDraftResponse.Issue(i.rule(), i.surfaceCode(),
+                        i.elementId(), i.note())).toList(), r.suggestedPrintMethodCode(), r.suggestedPrintLayout());
     }
 
     DesignSnapshotResponse toResponse(DesignWorkflowService.SnapshotView s) {
@@ -50,7 +66,10 @@ class DesignWorkflowWebMapper {
                 .toList(), s.document(), s.documentChecksum(), s.assets() == null ? null : s.assets().stream()
                 .map(a -> new DesignSnapshotResponse.Asset(a.assetId(), a.originalName(), a.contentType(),
                         a.sizeBytes(), a.checksum(), a.widthPx(), a.heightPx()))
-                .toList(), s.customerSku());
+                .toList(), s.customerSku(), s.sourceFiles().stream()
+                .map(f -> new DesignSnapshotResponse.SourceFile(f.sourceFileId(), f.assetId(), f.format(),
+                        f.originalName(), f.contentType(), f.sizeBytes(), f.checksum()))
+                .toList(), confirmed(s.print()));
     }
 
     DesignDecisionResponse toResponse(DesignWorkflowService.DecisionView d) {

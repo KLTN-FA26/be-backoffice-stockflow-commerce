@@ -746,8 +746,9 @@ public class DesignProjectQuoteRequestService {
      * Closing a closed request changes nothing, its reason included.
      *
      * @throws BusinessException 400 for a blank reason or one over {@value #MAX_CLOSE_REASON} characters; 404 for no
-     *         such request; 409 {@code CUSTOMER_OWNED_BY_OTHER_SALES} for a customer the actor may not act for, 409
-     *         {@code QUOTE_REQUEST_MERGE_PENDING} for a merge ask still waiting (audit round 2 Q4)
+     *         such request and for one of a customer the actor may not act for (owner decision 2026-12-14: the Sales
+     *         box does not list it); 409 {@code QUOTE_REQUEST_MERGE_PENDING} for a merge ask still waiting (audit
+     *         round 2 Q4)
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "design-project-quote-request", resourceId = "#requestId")
     public ProjectQuoteRequestView closeByStaff(UUID requestId, UUID actor, String reason) {
@@ -768,10 +769,12 @@ public class DesignProjectQuoteRequestService {
         LockedRequest locked = lockProjectRequest(requestId);
         DesignProjectQuoteRequestJpaEntity request = locked.request();
         if (reason != null) {
-            // Audit round 2 Q4: a salesperson closes only a request of a customer they may act for (14 BR-25) ...
-            if (salesOwnership != null) {
-                salesOwnership.requireMayActFor(actor, locked.project().getCustomerId(),
-                        BusinessCalendar.date(clock.instant()));
+            // Audit round 2 Q4: a salesperson closes only a request of a customer they may act for (14 BR-25), and
+            // one of another salesperson's customer is answered as if it did not exist, as the Sales box hides it
+            // (owner decision 2026-12-14) ...
+            if (salesOwnership != null && !salesOwnership.mayActFor(actor, locked.project().getCustomerId(),
+                    BusinessCalendar.date(clock.instant()))) {
+                throw new BusinessException(ErrorCode.NOT_FOUND);
             }
             // ... and never a merge ask still waiting: closed, it would be dropped with no answer, and the quote it
             // asked to change would wait for it for ever. Sales decline it with the reason the customer reads.
@@ -860,8 +863,8 @@ public class DesignProjectQuoteRequestService {
     }
 
     /**
-     * The same, of the customers {@code customerIds} when it is not null (role screens Q-4: those the caller owns or
-     * covers today) and, {@code ready} not null, of requests whose every design is APPROVED (true, the
+     * The same, of the customers {@code customerIds} when it is not null (the Sales box: those the caller may act for,
+     * or only those they own or cover today, role screens Q-4) and, {@code ready} not null, of requests whose every design is APPROVED (true, the
      * {@code approvedCount == lineCount} the list shows) or not (false). An empty {@code customerIds} answers an empty
      * page without a read.
      */
@@ -1047,13 +1050,15 @@ public class DesignProjectQuoteRequestService {
     }
 
     /**
-     * What a project request may name (BR-25): a design waiting for review, one returned for changes - a draft once
+     * What a project request may name (BR-25): a design waiting for review (for Sales or the coordinator, plan §11),
+     * one returned for changes - a draft once
      * reviewed - or an approved one. A draft never submitted is asked with its submission; a deleted one not at all.
      */
     private static void requireAskable(DesignDraftJpaEntity design) {
         DesignStatus status = design.getStatus();
         boolean returned = status == DesignStatus.DRAFT && design.getReviewedAt() != null;
-        if (status != DesignStatus.APPROVED && status != DesignStatus.PENDING_REVIEW && !returned) {
+        if (status != DesignStatus.APPROVED && status != DesignStatus.PENDING_REVIEW
+                && status != DesignStatus.SALES_REVIEW && !returned) {
             throw new BusinessException(ErrorCode.DESIGN_NOT_APPROVED,
                     "This design is " + status + "; a project request takes a design waiting for review, returned or "
                             + "approved", List.of(), Map.of("designIds", List.of(design.getId().toString())),

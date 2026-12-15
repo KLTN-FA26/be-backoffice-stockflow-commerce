@@ -63,9 +63,11 @@ VALUES (md5('qa17:blank')::uuid, md5('qa17:product')::uuid, 'QA-HD-BLANK', 'QA l
 INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
 SELECT md5('qa17:draft')::uuid, c.id, md5('qa17:product')::uuid, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(c.id)
   FROM customer.customer c WHERE c.id = md5('qa17:customer')::uuid;
-INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
+INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest,
+                                    print_method_code, print_layout, colour_count, plate_count, print_rule)
 VALUES (md5('qa17:snap')::uuid, md5('qa17:draft')::uuid, repeat('a', 64), 'https://example.com/a.pdf', NOW(), NOW(),
-        '[]'::jsonb);
+        '[]'::jsonb, 'SCREEN', 'ONE_SIDE', 2, 2,
+        product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE'));
 INSERT INTO product.customer_skus (id, product_id, sku, name, status, version, created_at, customer_id,
                                   design_snapshot_id, variant_id)
 SELECT md5('qa17:own')::uuid, md5('qa17:product')::uuid, 'QA-HD-OWN', 'QA ly in logo', 'ACTIVE', 0, NOW(),

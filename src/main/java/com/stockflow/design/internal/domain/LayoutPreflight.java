@@ -1,45 +1,73 @@
 package com.stockflow.design.internal.domain;
 
 import com.stockflow.product.api.PrintArea;
-import com.stockflow.product.api.PrintColor;
 import com.stockflow.product.api.PrintConfig;
+import com.stockflow.product.api.PrintOption;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * The server's preflight of a design's layout (kltn-docs 12 BR-05; Design Studio plan D6), run when the customer
- * submits it: every finding blocks - there is no warning level (B18) - and each names its rule and, where it has one,
- * the print area and the element, so the studio can select what is at fault.
+ * The server's preflight of a design's layout (kltn-docs 12 BR-05; Design Studio plan D6; design-3d-print plan §4.3,
+ * §4.4, §10.1), run when the customer submits it and when the studio asks for a dry run. Each finding names its rule,
+ * its level and, where it has one, the print area and the element, so the studio can select what is at fault.
  *
+ * <h2>Levels (§4.3, §10.1 V7; decided by the plan on 2026-12-13)</h2>
+ * <p>Every finding used to block - there was no warning level (decision B18). That is reversed: what the machine
+ * counts for sure and the customer can fix blocks ({@link Level#BLOCK}); what it cannot be sure of lets the design go
+ * with a "needs checking" flag for the coordinator ({@link Level#REVIEW}); what only advises is a note
+ * ({@link Level#NOTE}). Only a BLOCK refuses a submission. A rigid rule that blocked for less than certainty would
+ * either stall the customer or teach the coordinator to approve without looking; one that only noted would let a
+ * design the press cannot print reach the coordinator again and again.</p>
+ *
+ * <h2>The rules of the template (every layout)</h2>
  * <ul>
  *   <li>{@code EMPTY_DESIGN} - no surface has a background or a visible element;</li>
  *   <li>{@code ELEMENT_INVALID} - an element the rules below cannot read (a placement, a size, a stroke missing or not
  *       a number);</li>
- *   <li>{@code OUTSIDE_PRINT_AREA} - an image or a drawing reaches past the print area, or covers none of it - unless
- *       it covers the whole area: that is a background, cut to the area; text anchored outside the area (BR-05 keeps
- *       every image, text and logo on the print area; there is no bleed and no safe line any more - kltn-docs 12 BR-05,
- *       owner decision 2026-12-01);</li>
+ *   <li>{@code OUTSIDE_PRINT_AREA} - an image or a drawing reaches past the print area - or, under a print method, past
+ *       its frames and the bleed beyond them - or covers none of it, unless it covers the whole area: that is a
+ *       background, cut to the area; text anchored outside the area or the frames;</li>
  *   <li>{@code DPI_BELOW_MIN} - an image placed so large that it falls under the template's minimum resolution,
  *       counted from the pixel size the server measured, not the one the browser sent;</li>
  *   <li>{@code ASSET_INVALID} - an image that is not one of this design's, or no longer of a type or size the
  *       template takes;</li>
- *   <li>{@code FONT_NOT_ALLOWED} - text in a font the template does not allow;</li>
- *   <li>{@code COLOR_NOT_ALLOWED} - on a black-only template, a colour the design sets that is not black: text or its
- *       outline, a drawing's stroke, a background colour, or any pattern background (two colours). An uploaded image
- *       is not checked - it is never recoloured, and the coordinator judges it (kltn-docs 01 §4.10, 12 §4.3, BR-05;
- *       owner decision 2026-12-02).</li>
+ *   <li>{@code FONT_NOT_ALLOWED} - text in a font the template does not allow.</li>
+ * </ul>
+ *
+ * <h2>The rules of the print method (a layout of schema version 2, against the effective {@link PrintOption})</h2>
+ * <ul>
+ *   <li>the colour count and the inks ({@link PrintColours}): {@code COLOR_COUNT_EXCEEDED}, {@code WHITE_NOT_AVAILABLE},
+ *       {@code UNDERBASE_NOT_AVAILABLE}, {@code INK_NOT_ALLOWED}, {@code SPECIAL_INK};</li>
+ *   <li>{@code TONE_NOT_ALLOWED} - an image declared continuous under a method of solid inks ({@code SOLID},
+ *       {@code TINT}); {@code TRANSPARENCY_NOT_ALLOWED} - an element less than fully opaque under {@code SOLID} (V18):
+ *       both BLOCK, or REVIEW under a method whose over-limit policy is {@code REVIEW};</li>
+ *   <li>{@code COLOR_COUNT_UNCERTAIN} - an image whose server reading contradicts what the studio declared (SUSPECT:
+ *       REVIEW), or cannot be told (UNSURE: REVIEW when the estimate reaches the limit, else a NOTE);
+ *       {@code IMAGES_NOT_ANALYSED} (REVIEW) - images past the number the server reads per submission;</li>
+ *   <li>{@code SURFACE_NOT_IN_LAYOUT} - a bag face the layout does not print carries something;
+ *       {@code ON_SEAM} - an element on the seam of a cup printed all round: BLOCK on a gap or a glue strip, NOTE on an
+ *       overlap; {@code CROSSES_SAFE_AREA} (NOTE) - an element past a safe line ({@link PrintFrames}). A background, and
+ *       an element covering the whole area, are not checked against frames or the seam (V17);</li>
+ *   <li>{@code TOO_THIN} (a stroke or a text outline thinner than {@code minLineMm}) and {@code TEXT_TOO_SMALL} (text
+ *       under {@code minTextPt}): NOTE; a white one on a background is reverse and is held to the reverse minimums
+ *       (V19).</li>
  * </ul>
  *
  * <p>The geometry is the studio's own ({@code geometry/element.ts}, {@code preflight/rules/area.ts}), ported so that an
  * element is checked where the customer saw it. What it cannot check: the extent of text. Text is laid out by the
  * browser with its fonts; without their metrics the server cannot know how far a line reaches, so only the point a text
- * element is anchored at is checked, and its extent is left to the studio's own preflight and the coordinator's eye.
- * Hidden elements are not printed and are not checked.</p>
+ * element is anchored at is checked, and its extent is left to the studio's own preflight and the coordinator's eye
+ * (V13). Hidden elements are not printed and are not checked.</p>
  *
- * <p>Each finding carries, besides its English message, the numbers behind it ({@code values}: the DPI reached and the
- * minimum), so the studio can word it in the customer's language.</p>
+ * <p>Each finding carries, besides its English message, the numbers behind it ({@code values}), so the studio can word
+ * it in the customer's language.</p>
  *
  * <p>Works on the plain values {@code CanonicalJson.parse} returns.</p>
  */
@@ -56,58 +84,240 @@ public final class LayoutPreflight {
     private LayoutPreflight() {
     }
 
+    /** How much a finding weighs (plan §4.3). */
+    public enum Level {
+        /** The design cannot be submitted until the customer fixes it. */
+        BLOCK,
+        /** The design goes, flagged: the coordinator checks exactly this ("Cần soát"). */
+        REVIEW,
+        /** Advice only, shown to the customer and in the dossier. */
+        NOTE
+    }
+
     /** What the server knows of an uploaded image: its stored type and size, and its measured size in pixels. */
     public record Asset(String contentType, long sizeBytes, int widthPx, int heightPx) {
     }
 
     /**
      * One finding. {@code surfaceCode} and {@code elementId} are null for a finding about the whole design;
-     * {@code values} holds the numbers behind it, empty when there are none.
+     * {@code values} holds the numbers behind it, in a stable order, empty when there are none.
      */
-    public record Issue(String rule, String surfaceCode, String elementId, String message, Map<String, Object> values) {
+    public record Issue(String rule, Level level, String surfaceCode, String elementId, String message,
+                        Map<String, Object> values) {
         public Issue {
-            values = Map.copyOf(values);
+            values = Collections.unmodifiableMap(new LinkedHashMap<>(values));
         }
 
+        /** A blocking finding with the numbers behind it. */
+        public Issue(String rule, String surfaceCode, String elementId, String message, Map<String, Object> values) {
+            this(rule, Level.BLOCK, surfaceCode, elementId, message, values);
+        }
+
+        /** A blocking finding. */
         public Issue(String rule, String surfaceCode, String elementId, String message) {
-            this(rule, surfaceCode, elementId, message, Map.of());
+            this(rule, Level.BLOCK, surfaceCode, elementId, message, Map.of());
+        }
+
+        public boolean blocks() {
+            return level == Level.BLOCK;
         }
     }
 
-    /** Every finding of {@code document} drawn on {@code template}, in print-area and z order; empty when it passes. */
+    /** The server's reading of one image of the design: its analysis, and how it compares with the declaration. */
+    public record ImageReading(ImageAnalysis analysis, InkCheck check) {
+    }
+
+    /**
+     * The images the server read for this preflight, by asset id, and how many it did not read because of the bound
+     * on readings per submission.
+     */
+    public record ImageReadings(Map<String, ImageReading> byAsset, int skipped) {
+        public static final ImageReadings NONE = new ImageReadings(Map.of(), 0);
+
+        public ImageReadings {
+            byAsset = Map.copyOf(byAsset);
+        }
+    }
+
+    /**
+     * Every finding, and what was counted under the print method: the colours, the colours allowed and the plates (null
+     * without a method, or for a layout without an ink list).
+     */
+    public record Result(List<Issue> issues, Integer countedColours, Integer colourLimit, Integer plates) {
+        public Result {
+            issues = List.copyOf(issues);
+        }
+
+        /** Whether any finding blocks the submission. */
+        public boolean blocked() {
+            return issues.stream().anyMatch(Issue::blocks);
+        }
+
+        /** The findings a submission keeps as "needs checking" flags. */
+        public List<Issue> reviewFlags() {
+            return issues.stream().filter(issue -> issue.level() == Level.REVIEW).toList();
+        }
+    }
+
+    /** The visible image elements of a layout, as the image analysis reads them. */
+    public record PlacedImage(String surfaceCode, String elementId, String assetId, List<String> inks,
+                              ImageTone tone) {
+    }
+
+    /** Every finding of {@code document} drawn on {@code template}, with no print method: the template's rules only. */
     public static List<Issue> check(Object document, PrintConfig template, Map<String, Asset> assets) {
+        return assess(document, template, assets, null, ImageReadings.NONE).issues();
+    }
+
+    /**
+     * Every finding of {@code document} drawn on {@code template} under the effective {@code rule} (null when the
+     * design has no print method yet: only the template's rules then), in print-area and z order, then the findings of
+     * the whole design.
+     */
+    public static Result assess(Object document, PrintConfig template, Map<String, Asset> assets, PrintOption rule,
+                                ImageReadings readings) {
         Map<?, ?> surfaces = document instanceof Map<?, ?> root && root.get("surfaces") instanceof Map<?, ?> s
                 ? s : Map.of();
+        DesignDocumentRules.PrintBlock block = rule == null ? null : DesignDocumentRules.printBlock(document);
+        List<Issue> designIssues = new ArrayList<>();
+        PrintColours.Count count = null;
+        List<PlacedImage> images = placedImages(document);
+        if (block != null) {
+            boolean continuous = images.stream().anyMatch(image -> image.tone() == ImageTone.CONTINUOUS);
+            count = PrintColours.count(block, rule, template.model(), continuous, designIssues);
+            if (readings.skipped() > 0) {
+                designIssues.add(new Issue("IMAGES_NOT_ANALYSED", Level.REVIEW, null, null, readings.skipped()
+                        + " images were not read by the server: the coordinator checks their colours",
+                        PrintColours.values("analysed", readings.byAsset().size(), "skipped", readings.skipped())));
+            }
+        }
+        Context context = new Context(template, assets, rule, block, count, readings,
+                count == null ? 0 : estimate(count.colours(), images, readings), new HashSet<>());
         List<Issue> issues = new ArrayList<>();
         boolean content = false;
         for (PrintArea area : template.printAreas()) {
             if (!(surfaces.get(area.code()) instanceof Map<?, ?> surface)) {
                 continue;
             }
-            if (surface.get("background") instanceof Map<?, ?> background && !"none".equals(background.get("kind"))) {
-                content = true;
-                if (template.blackOnly() && !blackBackground(background)) {
-                    issues.add(colorIssue(area.code(), null));
-                }
-            }
             PrintSurface flat = PrintSurface.of(template.model(), area);
+            PrintFrames frames = block == null ? null : PrintFrames.of(rule, template.model(), area, flat);
+            boolean painted = false;
+            boolean background = false;
+            if (surface.get("background") instanceof Map<?, ?> fill && !"none".equals(fill.get("kind"))) {
+                painted = true;
+                background = true;
+            }
             List<?> elements = surface.get("elements") instanceof List<?> list ? list : List.of();
+            List<Issue> found = new ArrayList<>();
             for (Object item : elements) {
                 if (!(item instanceof Map<?, ?> element) || Boolean.TRUE.equals(element.get("hidden"))) {
                     continue;
                 }
-                content = true;
-                issues.addAll(elementIssues(area.code(), flat, element, template, assets));
+                painted = true;
+                found.addAll(elementIssues(area.code(), flat, frames, background, element, context));
             }
+            if (painted && frames != null && !frames.printed()) {
+                issues.add(new Issue("SURFACE_NOT_IN_LAYOUT", Level.BLOCK, area.code(), null,
+                        "The print layout does not print this face; move its content to a printed face",
+                        PrintColours.values("printLayout", rule.printLayout())));
+            }
+            issues.addAll(found);
+            content |= painted;
         }
         if (!content) {
             issues.add(0, new Issue("EMPTY_DESIGN", null, null, "The design has nothing to print"));
         }
-        return issues;
+        issues.addAll(designIssues);
+        return count == null ? new Result(issues, null, null, null)
+                : new Result(issues, count.colours(), count.limit(), count.plates());
     }
 
-    private static List<Issue> elementIssues(String code, PrintSurface surface, Map<?, ?> element,
-                                             PrintConfig template, Map<String, Asset> assets) {
+    /**
+     * The plates {@code document} takes under {@code rule} beyond the colours it counts: the white inks and the
+     * underbase a method that does not count white still prints (design-3d-print plan §4.2). What the coordinator's
+     * plate count defaults to above the colours they confirm; 0 for a layout with no ink list or without a rule.
+     */
+    public static int platesBeyondColours(Object document, PrintConfig template, PrintOption rule) {
+        DesignDocumentRules.PrintBlock block = rule == null ? null : DesignDocumentRules.printBlock(document);
+        if (block == null) {
+            return 0;
+        }
+        boolean continuous = placedImages(document).stream().anyMatch(image -> image.tone() == ImageTone.CONTINUOUS);
+        PrintColours.Count count = PrintColours.count(block, rule, template.model(), continuous,
+                new ArrayList<>());
+        return Math.max(count.plates() - count.colours(), 0);
+    }
+
+    /** What every element's rules read besides the element. */
+    private record Context(PrintConfig template, Map<String, Asset> assets, PrintOption rule,
+                           DesignDocumentRules.PrintBlock block, PrintColours.Count count, ImageReadings readings,
+                           int estimated, Set<String> readingsFlagged) {
+
+        /** Whether the method's own findings apply: a method and a layout that lists its inks. */
+        boolean printRules() {
+            return block != null;
+        }
+
+        /** A finding the method's over-limit policy may soften to REVIEW. */
+        Level softened() {
+            return "REVIEW".equals(rule.overLimitPolicy()) ? Level.REVIEW : Level.BLOCK;
+        }
+    }
+
+    /**
+     * The visible image elements of {@code document}, in print-area and z order, each with the inks and tone it
+     * declares: what the server analyses at submission ({@code DesignSubmissionService}) and compares here.
+     */
+    public static List<PlacedImage> placedImages(Object document) {
+        if (!(document instanceof Map<?, ?> root) || !(root.get("surfaces") instanceof Map<?, ?> surfaces)) {
+            return List.of();
+        }
+        List<PlacedImage> images = new ArrayList<>();
+        for (Map.Entry<?, ?> entry : surfaces.entrySet()) {
+            if (!(entry.getValue() instanceof Map<?, ?> surface)
+                    || !(surface.get("elements") instanceof List<?> elements)) {
+                continue;
+            }
+            for (Object item : elements) {
+                if (item instanceof Map<?, ?> element && "image".equals(element.get("type"))
+                        && !Boolean.TRUE.equals(element.get("hidden"))
+                        && element.get("assetId") instanceof String assetId) {
+                    List<String> inks = new ArrayList<>();
+                    if (element.get("inks") instanceof List<?> declared) {
+                        declared.forEach(hex -> {
+                            if (hex instanceof String text) {
+                                inks.add(text);
+                            }
+                        });
+                    }
+                    images.add(new PlacedImage(String.valueOf(entry.getKey()),
+                            element.get("id") instanceof String id ? id : null, assetId, inks,
+                            ImageTone.fromDeclared(element.get("tone") instanceof String tone ? tone : null)));
+                }
+            }
+        }
+        return images;
+    }
+
+    /**
+     * The colours the design may really have (plan §4.3 "tính theo ước lượng"): the count of its inks, plus, for each
+     * image the server could not confirm, the inks it measured beyond those declared. Each image counted once.
+     */
+    private static int estimate(int counted, List<PlacedImage> images, ImageReadings readings) {
+        int estimated = counted;
+        Set<String> seen = new HashSet<>();
+        for (PlacedImage image : images) {
+            ImageReading reading = readings.byAsset().get(image.assetId());
+            if (reading != null && reading.check().verdict() != InkVerdict.CONSISTENT && seen.add(image.assetId())) {
+                estimated += Math.max(0, reading.check().measuredInks() - reading.check().declaredInks());
+            }
+        }
+        return estimated;
+    }
+
+    private static List<Issue> elementIssues(String code, PrintSurface surface, PrintFrames frames,
+                                             boolean background, Map<?, ?> element, Context context) {
+        PrintConfig template = context.template();
         String id = element.get("id") instanceof String text ? text : null;
         String type = element.get("type") instanceof String text ? text : "";
         List<Issue> issues = new ArrayList<>();
@@ -117,7 +327,8 @@ public final class LayoutPreflight {
                 case "image" -> {
                     double widthMm = positive(element.get("widthMm"));
                     double heightMm = positive(element.get("heightMm"));
-                    Asset asset = element.get("assetId") instanceof String assetId ? assets.get(assetId) : null;
+                    Object assetId = element.get("assetId");
+                    Asset asset = assetId instanceof String key ? context.assets().get(key) : null;
                     if (asset == null || !template.allowedFileFormats().contains(asset.contentType())
                             || asset.sizeBytes() > template.maxFileSizeMb() * 1024L * 1024L) {
                         issues.add(new Issue("ASSET_INVALID", code, id,
@@ -134,14 +345,19 @@ public final class LayoutPreflight {
                     Box box = new Box(-widthMm / 2, -heightMm / 2, widthMm, heightMm);
                     Flip flip = new Flip(Boolean.TRUE.equals(element.get("flipX")),
                             Boolean.TRUE.equals(element.get("flipY")));
-                    areaIssue(code, id, surface, placement, box, flip, Boolean.TRUE.equals(element.get("wrap")))
-                            .ifPresent(issues::add);
+                    issues.addAll(areaIssues(code, id, surface, frames, placement, box, flip,
+                            Boolean.TRUE.equals(element.get("wrap"))));
+                    if (context.printRules()) {
+                        toneIssue(code, id, element, context).ifPresent(issues::add);
+                        readingIssue(code, id, assetId, context).ifPresent(issues::add);
+                    }
                 }
                 case "drawing" -> {
-                    areaIssue(code, id, surface, placement, strokeBox(element.get("strokes")),
-                            new Flip(false, false), false).ifPresent(issues::add);
-                    if (template.blackOnly() && !blackStrokes(element.get("strokes"))) {
-                        issues.add(colorIssue(code, id));
+                    issues.addAll(areaIssues(code, id, surface, frames, placement, strokeBox(element.get("strokes")),
+                            new Flip(false, false), false));
+                    if (context.printRules()) {
+                        strokeIssue(code, id, element.get("strokes"), placement, background, context)
+                                .ifPresent(issues::add);
                     }
                 }
                 case "text" -> {
@@ -153,19 +369,140 @@ public final class LayoutPreflight {
                     if (allowed != null && !allowed.isEmpty() && !allowed.contains(fontCode)) {
                         issues.add(new Issue("FONT_NOT_ALLOWED", code, id, "The template does not allow this font"));
                     }
-                    anchorIssue(code, id, surface, placement).ifPresent(issues::add);
-                    boolean outlineBlack = !(element.get("outline") instanceof Map<?, ?> outline)
-                            || isBlack(outline.get("color"));
-                    if (template.blackOnly() && !(isBlack(element.get("color")) && outlineBlack)) {
-                        issues.add(colorIssue(code, id));
+                    issues.addAll(anchorIssues(code, id, surface, frames, placement));
+                    if (context.printRules()) {
+                        issues.addAll(textIssues(code, id, element, placement, background, context));
                     }
                 }
                 default -> throw new IllegalArgumentException("type");
+            }
+            if (context.printRules()) {
+                transparencyIssue(code, id, element, context).ifPresent(issues::add);
             }
         } catch (IllegalArgumentException unreadable) {
             return List.of(new Issue("ELEMENT_INVALID", code, id, "The element cannot be read: " + unreadable.getMessage()));
         }
         return issues;
+    }
+
+    // ---- the print method's rules on one element ----
+
+    /** A continuous image under a method of solid inks (plan §4.2 "Ảnh chụp, ảnh chuyển sắc"). */
+    private static java.util.Optional<Issue> toneIssue(String code, String id, Map<?, ?> element, Context context) {
+        String toneMode = context.rule().toneMode();
+        boolean continuous = ImageTone.fromDeclared(element.get("tone") instanceof String tone ? tone : null)
+                == ImageTone.CONTINUOUS;
+        if (!continuous || "PHOTO".equals(toneMode)) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(new Issue("TONE_NOT_ALLOWED", context.softened(), code, id,
+                "A photo or a gradient cannot be printed by this method's solid inks",
+                PrintColours.values("tone", "continuous", "toneMode", toneMode)));
+    }
+
+    /**
+     * The server's reading of the image against the declaration (plan §4.3, §10.1 V5): a reading that contradicts it
+     * always sends the design to the coordinator; one that cannot tell does so only when the estimate reaches the limit,
+     * else it is a note. Read once per image: the same image placed twice is flagged at its first place.
+     */
+    private static java.util.Optional<Issue> readingIssue(String code, String id, Object assetId, Context context) {
+        ImageReading reading = assetId instanceof String key ? context.readings().byAsset().get(key) : null;
+        if (reading == null || reading.check().verdict() == InkVerdict.CONSISTENT
+                || !context.readingsFlagged().add((String) assetId)) {
+            return java.util.Optional.empty();
+        }
+        InkCheck check = reading.check();
+        int limit = context.count().limit();
+        Level level = check.verdict() == InkVerdict.SUSPECT || context.estimated() >= limit ? Level.REVIEW
+                : Level.NOTE;
+        Map<String, Object> values = PrintColours.values("verdict", check.verdict().name(), "cause",
+                check.cause().name(), "declaredInks", check.declaredInks(), "measuredInks", check.measuredInks(),
+                "measuredTone", reading.analysis().tone().name(), "estimated", context.estimated(), "limit", limit);
+        if (!reading.analysis().analysed()) {
+            values.put("reason", reading.analysis().reason().name());
+        }
+        if (!reading.analysis().dominantColours().isEmpty()) {
+            values.put("measuredColours", reading.analysis().dominantColours());
+        }
+        return java.util.Optional.of(new Issue("COLOR_COUNT_UNCERTAIN", level, code, id,
+                check.verdict() == InkVerdict.SUSPECT
+                        ? "The image measures " + check.measuredInks() + " inks (" + reading.analysis().tone()
+                        + "); " + check.declaredInks() + " were declared"
+                        : "The server cannot tell this image's colours for sure",
+                values));
+    }
+
+    /** An element less than fully opaque under a method of solid inks only (plan §10.1 V18). */
+    private static java.util.Optional<Issue> transparencyIssue(String code, String id, Map<?, ?> element,
+                                                               Context context) {
+        if (!"SOLID".equals(context.rule().toneMode()) || !(element.get("opacity") instanceof Number opacity)
+                || opacity.doubleValue() >= 1) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(new Issue("TRANSPARENCY_NOT_ALLOWED", context.softened(), code, id,
+                "This method prints solid inks only: set the element to 100% opacity",
+                PrintColours.values("opacity", round(opacity.doubleValue()))));
+    }
+
+    /** The thinnest drawn stroke, as placed, against the method's minimum line (white on a background: reverse). */
+    private static java.util.Optional<Issue> strokeIssue(String code, String id, Object strokes, Placement placement,
+                                                         boolean background, Context context) {
+        if (!(strokes instanceof List<?> list)) {
+            return java.util.Optional.empty();
+        }
+        Issue thinnest = null;
+        double thinnestMm = Double.POSITIVE_INFINITY;
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> stroke && !"erase".equals(stroke.get("mode"))
+                    && stroke.get("sizeMm") instanceof Number size) {
+                double placed = size.doubleValue() * placement.scale();
+                Issue issue = lineIssue(code, id, placed, background
+                        && PrintColours.isWhite(context.block(), stroke.get("color")), context);
+                if (issue != null && placed < thinnestMm) {
+                    thinnest = issue;
+                    thinnestMm = placed;
+                }
+            }
+        }
+        return java.util.Optional.ofNullable(thinnest);
+    }
+
+    /** A text's size and its outline's width, as placed, against the method's minimums. */
+    private static List<Issue> textIssues(String code, String id, Map<?, ?> element, Placement placement,
+                                          boolean background, Context context) {
+        List<Issue> issues = new ArrayList<>();
+        boolean reverse = background && PrintColours.isWhite(context.block(), element.get("color"));
+        BigDecimal minimum = reverse ? context.rule().minReverseTextPt() : context.rule().minTextPt();
+        if (minimum != null && element.get("sizePt") instanceof Number size
+                && size.doubleValue() * placement.scale() < minimum.doubleValue()) {
+            issues.add(new Issue("TEXT_TOO_SMALL", Level.NOTE, code, id, "The text is smaller than "
+                    + minimum.toPlainString() + " pt, the smallest this method prints"
+                    + (reverse ? " reversed out of a background" : ""),
+                    PrintColours.values("sizePt", round(size.doubleValue() * placement.scale()), "minPt",
+                            minimum.doubleValue(), "reverse", reverse)));
+        }
+        if (element.get("outline") instanceof Map<?, ?> outline && outline.get("widthMm") instanceof Number width) {
+            Issue thin = lineIssue(code, id, width.doubleValue() * placement.scale(),
+                    background && PrintColours.isWhite(context.block(), outline.get("color")), context);
+            if (thin != null) {
+                issues.add(thin);
+            }
+        }
+        return issues;
+    }
+
+    private static Issue lineIssue(String code, String id, double placedMm, boolean reverse, Context context) {
+        BigDecimal minimum = reverse ? context.rule().minReverseLineMm() : context.rule().minLineMm();
+        if (minimum == null || placedMm >= minimum.doubleValue()) {
+            return null;
+        }
+        return new Issue("TOO_THIN", Level.NOTE, code, id, "A line is thinner than " + minimum.toPlainString()
+                + " mm, the thinnest this method prints" + (reverse ? " reversed out of a background" : ""),
+                PrintColours.values("sizeMm", round(placedMm), "minMm", minimum.doubleValue(), "reverse", reverse));
+    }
+
+    private static double round(double value) {
+        return BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP).doubleValue();
     }
 
     // ---- geometry: the studio's, in the same order of operations ----
@@ -189,71 +526,81 @@ public final class LayoutPreflight {
     }
 
     /**
-     * {@code OUTSIDE_PRINT_AREA} when the element covers none of the print area, or reaches past it without covering all
-     * of it (a background covering the whole area is cut to it).
+     * Where an element sits. {@code OUTSIDE_PRINT_AREA} when it covers none of the print area, or reaches past it
+     * without covering all of it (an element covering the whole area is a background, cut to the area, and nothing more
+     * is asked of it - V17). Under a print method the frames replace the area's edge: past them by more than the bleed
+     * is outside; then the seam, then the safe lines.
      */
-    private static Issue colorIssue(String code, String id) {
-        return new Issue("COLOR_NOT_ALLOWED", code, id, "This template prints black only");
-    }
-
-    /** Black as the studio writes it ({@code #000000}, either case); anything else, a missing colour too, is not. */
-    private static boolean isBlack(Object color) {
-        return color instanceof String hex && PrintColor.BLACK.equalsIgnoreCase(hex);
-    }
-
-    /** A colour background in black; a pattern has two colours and is never black only. */
-    private static boolean blackBackground(Map<?, ?> background) {
-        return "color".equals(background.get("kind")) && isBlack(background.get("color"));
-    }
-
-    /** Every drawn stroke black; an erase stroke prints nothing, whatever colour it carries. */
-    private static boolean blackStrokes(Object strokes) {
-        if (!(strokes instanceof List<?> list)) {
-            return true;
-        }
-        for (Object item : list) {
-            if (item instanceof Map<?, ?> stroke && !"erase".equals(stroke.get("mode"))
-                    && !isBlack(stroke.get("color"))) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static java.util.Optional<Issue> areaIssue(String code, String id, PrintSurface surface,
-                                                       Placement placement, Box box, Flip flip, boolean wrap) {
+    private static List<Issue> areaIssues(String code, String id, PrintSurface surface, PrintFrames frames,
+                                          Placement placement, Box box, Flip flip, boolean wrap) {
         boolean wrapped = wrap && surface.sector();
         List<PrintSurface.Point> outline = pulledIn(outline(surface, placement, box, flip, wrapped));
         // On a sector the inner arc is concave: the middle of a straight edge leaves the area before its corners do.
         List<PrintSurface.Point> points = surface.sector() && !wrapped ? alongEdges(outline) : outline;
         if (!overlapsArea(surface, outline)) {
-            return java.util.Optional.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
+            return List.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
                     "The element lies outside the print area and would be cut off"));
         }
         // A background covers all of the area: what reaches past it is cut to the area, on purpose.
         if (surface.areaSamples().stream().allMatch(p -> inPolygon(p, outline))) {
-            return java.util.Optional.empty();
+            return List.of();
         }
-        if (points.stream().anyMatch(p -> !surface.contains(p))) {
-            return java.util.Optional.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
-                    "The element reaches past the print area and would be cut off"));
+        if (frames == null) {
+            return points.stream().anyMatch(p -> !surface.contains(p))
+                    ? List.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
+                            "The element reaches past the print area and would be cut off"))
+                    : List.of();
         }
-        return java.util.Optional.empty();
+        if (!frames.printed()) {
+            return List.of();
+        }
+        // Sampled along every edge here, also on a rectangle: a frame or a seam may cut an edge between its corners.
+        List<PrintSurface.Uv> uv = alongEdges(outline).stream().map(surface::toSurface).toList();
+        return frameIssues(code, id, frames, uv, "The element");
     }
 
     /**
-     * Where a text element is anchored: on the print area. How far the text then reaches is the studio's to check - it
-     * has the fonts.
+     * Where a text element is anchored: on the print area, and under a print method in a frame and off the seam. How
+     * far the text then reaches is the studio's to check - it has the fonts (V13).
      */
-    private static java.util.Optional<Issue> anchorIssue(String code, String id, PrintSurface surface,
-                                                         Placement placement) {
+    private static List<Issue> anchorIssues(String code, String id, PrintSurface surface, PrintFrames frames,
+                                            Placement placement) {
         PrintSurface.Placed anchor = surface.toFlat(placement.u(), placement.v());
         PrintSurface.Point point = new PrintSurface.Point(anchor.x(), anchor.y());
-        if (!surface.contains(point)) {
-            return java.util.Optional.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
+        if (frames == null) {
+            return surface.contains(point) ? List.of() : List.of(new Issue("OUTSIDE_PRINT_AREA", code, id,
                     "The text is anchored outside the print area"));
         }
-        return java.util.Optional.empty();
+        if (!frames.printed()) {
+            return List.of();
+        }
+        return frameIssues(code, id, frames, List.of(surface.toSurface(point)), "The text's anchor");
+    }
+
+    /** The frame, the seam and the safe lines, on an element's points in surface coordinates. */
+    private static List<Issue> frameIssues(String code, String id, PrintFrames frames, List<PrintSurface.Uv> uv,
+                                           String what) {
+        PrintFrames.Window frame = frames.frameOf(uv);
+        if (frame == null) {
+            return List.of(new Issue("OUTSIDE_PRINT_AREA", Level.BLOCK, code, id, what + " reaches past "
+                    + (frames.framed() ? "the print frame" : "the print area") + " and would be cut off",
+                    PrintColours.values("framed", frames.framed(), "bleedMm", round(frames.bleed()))));
+        }
+        if (frames.onSeam(uv)) {
+            boolean overlap = "OVERLAP".equals(frames.seamMode());
+            return List.of(new Issue("ON_SEAM", overlap ? Level.NOTE : Level.BLOCK, code, id, overlap
+                    ? what + " lies on the seam, where the print overlaps itself and comes out darker"
+                    : what + " lies on the seam, which is not printed", PrintColours.values("seamMode",
+                    frames.seamMode(), "seamGapMm", round(frames.seamGap()))));
+        }
+        List<String> crossed = frames.safeLinesCrossed(frame, uv);
+        if (crossed.isEmpty()) {
+            return List.of();
+        }
+        return List.of(new Issue("CROSSES_SAFE_AREA", Level.NOTE, code, id, what + " is past the safe line ("
+                + String.join(", ", crossed) + "): it may be trimmed or bend out of sight",
+                PrintColours.values("sides", crossed, "safeTopMm", round(frames.safeTop()), "safeBottomMm",
+                        round(frames.safeBottom()), "safeSideMm", round(frames.safeSide()))));
     }
 
     /**
@@ -461,6 +808,7 @@ public final class LayoutPreflight {
         for (Issue issue : issues) {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("rule", issue.rule());
+            map.put("level", issue.level().name());
             if (issue.surfaceCode() != null) {
                 map.put("surfaceCode", issue.surfaceCode());
             }

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.Role;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.Await;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.ReferenceRows;
@@ -272,8 +273,11 @@ class ProjectQuoteRequestDrawIntegrationTest {
         UUID waiting = Identifiers.newId();
         UUID other = project();
         UUID pending = approved(other);
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET status = 'PENDING_REVIEW', "
-                + "review_requested_at = NOW() WHERE id = ?", pending));
+        tx.executeWithoutResult(s -> {
+            ApprovedPrint.forwarded(jdbc, pending);
+            jdbc.update("UPDATE design.design_draft SET status = 'PENDING_REVIEW', "
+                    + "review_requested_at = NOW() WHERE id = ?", pending);
+        });
         projectRequest(other, Map.of(pending, 10), waiting);
         archive(other).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_PROJECT_HAS_PENDING"));

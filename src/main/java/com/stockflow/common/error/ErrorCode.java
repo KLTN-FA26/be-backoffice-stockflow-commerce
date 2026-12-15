@@ -16,6 +16,11 @@ public enum ErrorCode {
     /** A customization template's model, limits or print areas cannot be printed as given (kltn-docs 01 BR-21). */
     PRINT_CONFIG_INVALID("The customization template is not valid", 400),
     /**
+     * A print method, print product type, matrix cell, variant exception or history row breaks a rule of the print
+     * configuration (design-3d-print plan §3); the field errors name the field and the rule.
+     */
+    PRINT_RULE_INVALID("The print rule is not valid", 400),
+    /**
      * Stock that cannot be used as asked: blocked or expired stock to ship, several layers where one is meant, a
      * layer the fixed stock policy refuses to raise. The name is from the configurable policy team plan 5-5 removed
      * (with {@code INVENTORY_POLICY_INVALID} and {@code COUNT_POLICY_CONFLICT}); kept, since clients match on it.
@@ -77,6 +82,14 @@ public enum ErrorCode {
     VARIANT_NOT_FOUND("Variant not found", 404),
     /** A customization template that does not exist, or not on this variant (kltn-docs 01 §4.10). */
     PRINT_CONFIG_NOT_FOUND("Customization template not found", 404),
+    /** A print method that does not exist (design-3d-print plan §3.1). */
+    PRINT_METHOD_NOT_FOUND("Print method not found", 404),
+    /** A print product type that does not exist (design-3d-print plan §3.2). */
+    PRINT_PRODUCT_TYPE_NOT_FOUND("Print product type not found", 404),
+    /** A variant's print exception that does not exist (design-3d-print plan §3.2). */
+    PRINT_VARIANT_RULE_NOT_FOUND("Print exception not found", 404),
+    /** The variant is not put in a print product type by hand: it takes the automatic match. */
+    PRINT_VARIANT_TYPE_NOT_FOUND("The variant has no print product type chosen by hand", 404),
     ATTRIBUTE_NOT_FOUND("Attribute not found", 404),
     ATTRIBUTE_VALUE_NOT_FOUND("Attribute value not found", 404),
     MEDIA_NOT_FOUND("Media not found", 404),
@@ -1531,6 +1544,23 @@ public enum ErrorCode {
     PRODUCT_NOT_CUSTOMIZABLE("This product cannot be customized", 409),
     /** A template code is unique per variant. */
     PRINT_CONFIG_CODE_TAKEN("This variant already has a template with this code", 409),
+    /** A print method's code is unique and never changes ({@code uk_print_methods_code}). */
+    PRINT_METHOD_CODE_TAKEN("Another print method already has this code", 409),
+    /** Two print methods never share a name, in any case: a customer picks by name ({@code uk_print_methods_name}). */
+    PRINT_METHOD_NAME_TAKEN("Another print method already has this name", 409),
+    /** A print product type's code is unique and never changes ({@code uk_print_product_types_code}). */
+    PRINT_PRODUCT_TYPE_CODE_TAKEN("Another print product type already has this code", 409),
+    /** Two print product types never share a name, in any case ({@code uk_print_product_types_name}). */
+    PRINT_PRODUCT_TYPE_NAME_TAKEN("Another print product type already has this name", 409),
+    /**
+     * An ACTIVE print product type already takes this model material for the shape: the automatic match must stay
+     * unambiguous ({@code uk_print_product_type_materials_active}); the field errors name each material.
+     */
+    PRINT_PRODUCT_TYPE_MATERIAL_TAKEN("An active print product type already takes this material", 409),
+    /** A variant is put by hand only in an ACTIVE print product type. */
+    PRINT_PRODUCT_TYPE_INACTIVE("This print product type is inactive", 409),
+    /** An exception is written only for an ACTIVE print method; an INACTIVE one gives no option anyway. */
+    PRINT_METHOD_INACTIVE("This print method is inactive", 409),
     /**
      * A template's measurements are generated from its {@code .glb} by the back office, so they and the file change
      * together: creating or activating a template without a model file, or changing a value the file determines (a
@@ -1613,6 +1643,17 @@ public enum ErrorCode {
     DESIGN_IN_ANOTHER_PROJECT("This design belongs to another project", 409),
     /** A design waiting for review does not move to another project (kltn-docs 12 BR-17, BR-23.4). */
     DESIGN_PENDING_IN_PROJECT("A design waiting for review stays in its project", 409),
+    /**
+     * The colours confirmed at approval are over the print method's limit and its policy is {@code BLOCK}
+     * (design-3d-print plan §4.3): the customer reduces the colours, or the coordinator returns the design.
+     * {@code details} carry {@code colourCount} and {@code maxColours}.
+     */
+    DESIGN_COLOUR_COUNT_EXCEEDED("The design has more colours than its print method allows", 409),
+    /**
+     * Sales forward or return only a design that waits for them (design-3d-print plan §11.2): one already forwarded,
+     * returned or changed meanwhile is answered with this.
+     */
+    DESIGN_NOT_IN_SALES_REVIEW("This design does not wait for Sales", 409),
     /**
      * A design an open quote request of its project names stays in that project until the sales staff answer the
      * request (BR-23.4; FE request 2026-11-25, point A): the request asks over the project's designs.
@@ -1779,6 +1820,14 @@ public enum ErrorCode {
     USER_STATUS_UNCHANGED("The account is already in this status", 409),
     /** User management acts on staff accounts; customer accounts belong to the customer screens. */
     STAFF_ACCOUNT_REQUIRED("Customer accounts are managed from the customer screens", 409),
+    /** A design holds at most 20 source files (task 4.3, {@code DesignSourceFileService.MAX_SOURCE_FILES}). */
+    DESIGN_SOURCE_FILE_LIMIT_REACHED("This design already has the most source files allowed", 409),
+    /**
+     * A production order line's design was approved for a print method its producer does not declare (task 3.5,
+     * design-3d-print plan §3.6, §10.0 QC): refused when the order is given to, or sent to, that producer, and at draw-up
+     * when the producer makes none of the lines the batch lacks. The details name the SKU and the method.
+     */
+    PRODUCER_PRINT_METHOD_NOT_DECLARED("This producer does not print by the method of a line's design", 409),
 
     // ---- 413 / 415: payload problems
     PAYLOAD_TOO_LARGE("The uploaded file is too large", 413),
@@ -1798,7 +1847,9 @@ public enum ErrorCode {
     DESIGN_PREFLIGHT_FAILED("The design did not pass the print checks", 422),
     /**
      * A batch is submitted whole or not at all (kltn-docs 12 BR-19): {@code details.designs} lists each design that
-     * did not pass, with its {@code issues} or the {@code roles} of files to render again.
+     * did not pass, with its {@code issues} or the {@code roles} of files to render again. A design fails on a finding
+     * of level {@code BLOCK}; its {@code issues} list every finding, each {@code {rule, level, surfaceCode?,
+     * elementId?, message, values?}} with {@code level} BLOCK, REVIEW or NOTE (design-3d-print plan §4.3).
      */
     DESIGN_BATCH_PREFLIGHT_FAILED("Some designs did not pass the print checks; none was submitted", 422),
     /**

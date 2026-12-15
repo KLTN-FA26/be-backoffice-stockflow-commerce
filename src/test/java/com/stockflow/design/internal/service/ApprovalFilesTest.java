@@ -1,5 +1,7 @@
 package com.stockflow.design.internal.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.design.internal.domain.DesignSnapshotPrint;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.document.DocumentFonts;
@@ -45,7 +47,7 @@ class ApprovalFilesTest {
 
     private static PrintConfig template(ProductModel model, List<PrintArea> areas) {
         return new PrintConfig(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "CUP-12", "CUP12-BODY",
-                "Ly 12oz", 300, "FULL_COLOR", List.of("image/png"), 20, null, true, model, areas, null, null, 3);
+                "Ly 12oz", 300, List.of("image/png"), 20, null, true, model, areas, null, null, 3);
     }
 
     /** A bag (W 260, g 120, H 320, T 40): its sides 260 x 280 and 120 x 280 mm. */
@@ -79,9 +81,14 @@ class ApprovalFilesTest {
 
     /** {@code pdf} stamped for {@code template}, through files on disk as the approval does. */
     private static byte[] stamped(byte[] pdf, PrintConfig template, String title) throws Exception {
+        return stamped(pdf, template, null, title);
+    }
+
+    private static byte[] stamped(byte[] pdf, PrintConfig template, com.stockflow.product.api.PrintOption rule,
+                                  String title) throws Exception {
         try (PrintFileCopy in = PrintFileCopy.empty(); PrintFileCopy out = PrintFileCopy.empty()) {
             Files.write(in.path(), pdf);
-            new PrintReadyStamp(INTERIM).stamp(in, template, title, out);
+            new PrintReadyStamp(INTERIM).stamp(in, template, rule, title, out);
             return Files.readAllBytes(out.path());
         }
     }
@@ -182,6 +189,32 @@ class ApprovalFilesTest {
         }
     }
 
+    /** Task 4.6, N2: under a method with a bleed the stamp keeps the file's BleedBox, and refuses a file without it. */
+    @Test
+    void underABleedTheStampKeepsTheBleedBoxAndRefusesAFileWithoutOne() throws Exception {
+        var front = PrintFileGeometryTest.rule("ONE_SIDE", "FLAT_DEVELOPED", "3");
+        byte[] original;
+        try (var document = new PDDocument()) {
+            for (double width : new double[] {260, 260, 120, 120}) {
+                var page = new PDPage(new PDRectangle(-3 * PT, -3 * PT, (float) (width + 6) * PT, 286 * PT));
+                page.setTrimBox(new PDRectangle((float) width * PT, 280 * PT));
+                page.setBleedBox(page.getMediaBox());
+                document.addPage(page);
+            }
+            var out = new ByteArrayOutputStream();
+            document.save(out);
+            original = out.toByteArray();
+        }
+        try (PDDocument document = Loader.loadPDF(stamped(original, bag(), front, "x"))) {
+            PDPage page = document.getPage(0);
+            assertThat((double) page.getTrimBox().getWidth()).isCloseTo(260 * PT, within(0.01));
+            assertThat((double) page.getBleedBox().getLowerLeftX()).isCloseTo(-3 * PT, within(0.01));
+            assertThat((double) page.getBleedBox().getWidth()).isCloseTo(266 * PT, within(0.01));
+        }
+        assertThatThrownBy(() -> stamped(bagSides(), bag(), front, "x"))
+                .extracting(ex -> ((BusinessException) ex).errorCode()).isEqualTo(ErrorCode.DESIGN_PRINT_FILE_INVALID);
+    }
+
     @Test
     void aPrintFileThatDoesNotFitIsRefusedRatherThanStamped() throws Exception {
         assertThatThrownBy(() -> stamped(pdf(new double[] {206, 306}), bag(), "x"))
@@ -207,15 +240,23 @@ class ApprovalFilesTest {
     void theProductionInstructionStatesTheJobInVietnamese() throws Exception {
         var carton = new UomConversion(UUID.randomUUID(), "CUP-12", "CARTON", 50, new BigDecimal("4.2"),
                 new BigDecimal("60"), new BigDecimal("40"), new BigDecimal("35"), true, 0);
-        byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM).render(new ProductionInstructionSheet.Facts(
+        String layout = """
+                {"schemaVersion":2,"print":{"methodCode":"SCREEN","layout":"FULL_WRAP","inks":[
+                  {"hex":"#D82C35","name":"Đỏ","ref":"PMS 186 C"},{"hex":"#FFFFFF","name":"Trắng","white":true}]}}""";
+        byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM,
+                new ObjectMapper()).render(new ProductionInstructionSheet.Facts(
                 "CUP12-0312345678-01", "Ly giấy 12oz", "CUP-12", cup(), carton, "a".repeat(64), "b".repeat(64),
-                UUID.randomUUID(), Instant.parse("2026-11-08T03:00:00Z"), 1));
+                UUID.randomUUID(), Instant.parse("2026-11-08T03:00:00Z"), 1,
+                new DesignSnapshotPrint("SCREEN", "FULL_WRAP", 2, 3, null, "{}"), "In lụa", layout));
 
         try (PDDocument document = Loader.loadPDF(sheet)) {
             String text = new PDFTextStripper().getText(document);
             assertThat(text).contains("LỆNH SẢN XUẤT IN", "CUP12-0312345678-01", "Ly giấy 12oz", "CARTON 50",
                     "Thân ly", "PDF/X-4", "IEC61966-2.1", "10:00", "CÔNG TY TNHH SẢN XUẤT BAO BÌ AN PHÁT",
                     "NGƯỜI LẬP", "BỘ PHẬN SẢN XUẤT", "NGƯỜI DUYỆT");
+            // Task 3.3: the method, layout and confirmed colours, and the inks of the layout; the template's colour mode went with print_color.
+            assertThat(text.replaceAll("\\s+", " ")).contains("In lụa - quấn toàn thân - 2 màu đã xác nhận, 3 bản/khung",
+                    "Đỏ #D82C35 PMS 186 C; Trắng #FFFFFF", "Độ phân giải tối thiểu").doesNotContain("Duyệt vượt");
             DocumentSamples.keep("production-instruction-sample", sheet);
         }
     }
@@ -223,14 +264,20 @@ class ApprovalFilesTest {
     /** For a bag, the instruction states its four sides; the flat sheet, bleed and margins are the producer's. */
     @Test
     void theProductionInstructionOfABagStatesItsSidesAndNoFlatSheet() throws Exception {
-        byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM).render(new ProductionInstructionSheet.Facts(
+        byte[] sheet = new ProductionInstructionSheet(new DocumentFonts(), DocumentSamples.seller(), INTERIM,
+                new ObjectMapper()).render(new ProductionInstructionSheet.Facts(
                 "BAG-0312345678-01", "Túi giấy M", "BAG-M", bag(), null, "a".repeat(64), "b".repeat(64),
-                UUID.randomUUID(), Instant.parse("2026-11-18T03:00:00Z"), 4));
+                UUID.randomUUID(), Instant.parse("2026-11-18T03:00:00Z"), 4,
+                new DesignSnapshotPrint("DRY_OFFSET", "TWO_SIDES", 7, 7, "Logo needs seven spot colours", "{}"),
+                "In offset khô", "{\"schemaVersion\":1}"));
 
         try (PDDocument document = Loader.loadPDF(sheet)) {
             String text = new PDFTextStripper().getText(document).replaceAll("\\s+", " ");
             assertThat(text).contains("Mặt trước", "Mặt sau", "Hông trái", "Hông phải");
             assertThat(text).doesNotContain("Tấm trải phẳng", "Lề tràn", "Lề an toàn");
+            // A layout declaring no inks lists none; the reason a design over the limit was approved is printed.
+            assertThat(text).contains("In offset khô - hai mặt - 7 màu đã xác nhận, 7 bản/khung",
+                    "Duyệt vượt giới hạn màu", "Logo needs seven spot colours").doesNotContain("Mực in");
         }
     }
 

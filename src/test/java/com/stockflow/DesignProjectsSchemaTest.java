@@ -64,11 +64,13 @@ class DesignProjectsSchemaTest {
                 RawSql.update(db, "SET session_replication_role = replica");
                 for (UUID id : new UUID[] {round, second}) {
                     RawSql.update(db, "INSERT INTO design.design_review_round (id, project_id, submitted_by, "
-                            + "submitted_at, created_at) VALUES (?, ?, ?, NOW(), NOW())", id, project, user);
+                            + "submitted_at, created_at, image_rights_terms) VALUES (?, ?, ?, NOW(), NOW(), "
+                            + "'IMAGE-RIGHTS/1')", id, project, user);
                 }
+                // Waiting for the coordinator: Sales forwarded it (V20270411000500); the user is not a real account.
+                RawSql.update(db, "INSERT INTO design.design_review_round_design (round_id, draft_id, sales_outcome, "
+                        + "sales_decided_at, sales_decided_by) VALUES (?, ?, 'FORWARDED', NOW(), ?)", round, draft, user);
                 RawSql.update(db, "SET session_replication_role = DEFAULT");
-                RawSql.update(db, "INSERT INTO design.design_review_round_design (round_id, draft_id) VALUES (?, ?)",
-                        round, draft);
                 RawSql.refused(db, "uk_design_review_round_design_waiting", "INSERT INTO "
                         + "design.design_review_round_design (round_id, draft_id) VALUES (?, ?)", second, draft);
 

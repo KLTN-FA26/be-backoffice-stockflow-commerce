@@ -295,7 +295,7 @@ public class DesignAssetService {
     private void readable(UUID designId, UUID userId, DesignReadRights rights) {
         DesignDraftJpaEntity draft = drafts.findById(designId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        CustomerDesignRules.requireReader(userId, draft.getOwnerUserId(), draft.getStatus(),
+        CustomerDesignRules.requireReader(userId, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
                 draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(designId));
     }
 

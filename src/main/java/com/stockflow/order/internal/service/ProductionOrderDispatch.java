@@ -16,13 +16,18 @@ import com.stockflow.common.storage.FileStorage;
 import com.stockflow.common.storage.FileTransfers;
 import com.stockflow.common.storage.FileUpload;
 import com.stockflow.common.storage.PreparedFiles;
+import com.stockflow.common.storage.StorageException;
 import com.stockflow.contracts.ProductionOrderSampleApproved;
 import com.stockflow.contracts.ProductionOrderSent;
 import com.stockflow.contracts.ProductionOrderStopped;
 import com.stockflow.design.api.DesignArtifactRole;
+import com.stockflow.design.api.DesignPrint;
+import com.stockflow.design.api.DesignPrints;
 import com.stockflow.design.api.DesignService;
 import com.stockflow.design.api.FulfillmentArtifact;
 import com.stockflow.design.api.FulfillmentAsset;
+import com.stockflow.design.api.FulfillmentSourceFile;
+import com.stockflow.design.api.ImageRightsCommitment;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.identity.api.StaffUser;
 import com.stockflow.inventory.api.PackagingRequest;
@@ -75,7 +80,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Sending a production order to its producer (4A-3, kltn-docs 17 §4.3 steps 7, 10, 12-13, BR-23; 00 §6).
@@ -87,14 +94,17 @@ import java.util.UUID;
  *       published ({@link #sent}). The send re-checks the version it read, so the slip is of the production order as
  *       sent; when the transaction fails, the stored file goes with it.</li>
  *   <li><b>The producer is told</b> by notification, through the producer's channel: e-mailed with links to the slip,
- *       the print files and the customer's original images, or nothing for a producer the coordinator hands the slip.
+ *       the print files, the customer's original images and the rest of each design's dossier (its technical spec,
+ *       production instruction, preview and source files - each only when the design holds it, task 3.3), or nothing
+ *       for a producer the coordinator hands the slip.
  *       What the message says is read when it is written ({@link #mail}, behind
  *       {@code notification.api.ProductionOrderDirectory}).</li>
  *   <li><b>"Sample approved, print the batch"</b> ({@link #sampleApproved}, called by 4A-4) and <b>"stop"</b>
  *       ({@link #stopped}: a sent production order cancelled or closed) go the same way.</li>
  *   <li><b>The links</b> work for {@code stockflow.order.production-order.file-links-valid-for} and are checked again on
- *       every use ({@link #openSlip}, {@link #openPrintFile}): the signature, the production order still open, the
- *       file's digest still the approved one. Only then is a presigned URL of minutes handed out - never logged.</li>
+ *       every use ({@link #openSlip}, {@link #openPrintFile}, {@link #openDocument}, {@link #openOriginal},
+ *       {@link #openSourceFile}): the signature, the production order still open, the file's digest still the
+ *       approved one. Only then is a presigned URL of minutes handed out - never logged.</li>
  *   <li><b>What "checksum checked on download" checks.</b> The digest the object store keeps for the object (computed
  *       from its bytes when it was stored), against the one recorded when it was sent; the bytes are hashed only when
  *       the store kept no digest. It catches another object put under the key, not a change to the bytes that left the
@@ -137,6 +147,38 @@ public class ProductionOrderDispatch {
                                List<DeliveryAttemptSummary> latest) {
     }
 
+    /** What one file of a dossier is. */
+    public enum DossierFileKind {
+        SLIP, PRINT_READY, TECHNICAL_SPEC, PRODUCTION_INSTRUCTION, CUSTOMER_PREVIEW, ORIGINAL_IMAGE, SOURCE_FILE
+    }
+
+    /** One file of a dossier, with a link of minutes issued after its check; {@code checksum} is its SHA-256. */
+    public record DossierFile(DossierFileKind kind, String name, String contentType, long sizeBytes, String checksum,
+                              String url, Instant expiresAt) {
+    }
+
+    /**
+     * A file the dossier should hold but the object store no longer does (owner item 6): named rather than failing the
+     * dossier. {@code name} is the file's name when it is known without the file (null for a file of the approved
+     * bundle, named by its {@code kind}); {@code reason} is {@link #NOT_IN_STORAGE}, the only one so far.
+     */
+    public record MissingFile(DossierFileKind kind, String name, String reason) {
+
+        /** The store answered that it holds no object under the file's key. */
+        public static final String NOT_IN_STORAGE = "NOT_IN_STORAGE";
+    }
+
+    /**
+     * Everything a producer is handed for one line of a production order (task 3.4): the slip (once sent), the files
+     * of the approved bundle, the customer's original images and the source files - each only when it exists - and
+     * who confirmed holding the rights to its images ({@code imageRights}, null for a design approved before
+     * submissions recorded the commitment). {@code missing} names what the store no longer holds.
+     */
+    public record Dossier(UUID productionOrderId, String productionOrderCode, UUID lineId, String sku,
+                          UUID designSnapshotId, String printFileChecksum, DesignPrint print,
+                          List<DossierFile> files, ImageRightsCommitment imageRights, List<MissingFile> missing) {
+    }
+
     private final ProductionOrderRepository productionOrders;
     private final ProductionOrderSlipRepository slips;
     private final ProducerRepository producers;
@@ -159,6 +201,7 @@ public class ProductionOrderDispatch {
     private final Duration linksValidFor;
     private final TransactionTemplate readOnly;
     private final OrderRepository orders;
+    private final DesignPrints prints;
 
     ProductionOrderDispatch(ProductionOrderRepository productionOrders, ProductionOrderSlipRepository slips,
                             ProducerRepository producers, SalesContractRepository contracts,
@@ -169,7 +212,9 @@ public class ProductionOrderDispatch {
                             FileTransfers files, FileStorage storage, SignedLinks links,
                             ApplicationEventPublisher events, Clock clock, PlatformTransactionManager transactions,
                             @Value("${stockflow.order.production-order.file-links-valid-for:P30D}")
-                            Duration linksValidFor, WarehouseOccupancy occupancy, OrderRepository orders) {
+                            Duration linksValidFor, WarehouseOccupancy occupancy, OrderRepository orders,
+                            DesignPrints prints) {
+        this.prints = prints;
         this.occupancy = occupancy;
         this.orders = orders;
         this.productionOrders = productionOrders;
@@ -213,6 +258,23 @@ public class ProductionOrderDispatch {
         return printFilePath(productionOrderId, designSnapshotId) + "/originals/" + assetId;
     }
 
+    /**
+     * The route serving one more file of the approved bundle of one of a production order's designs (task 3.3): its
+     * technical spec, production instruction or preview. The print file keeps its own route ({@link #printFilePath}).
+     */
+    public static String documentPath(UUID productionOrderId, UUID designSnapshotId, DesignArtifactRole role) {
+        return printFilePath(productionOrderId, designSnapshotId) + "/documents/" + role.name();
+    }
+
+    /** The route serving one of the source files frozen with one of a production order's designs (task 3.3). */
+    public static String sourceFilePath(UUID productionOrderId, UUID designSnapshotId, UUID sourceFileId) {
+        return printFilePath(productionOrderId, designSnapshotId) + "/source-files/" + sourceFileId;
+    }
+
+    /** The files of a bundle with a route of their own beside the print file, in the order a producer reads them. */
+    private static final List<DesignArtifactRole> DOCUMENTS = List.of(DesignArtifactRole.PRODUCTION_INSTRUCTION,
+            DesignArtifactRole.TECHNICAL_SPEC, DesignArtifactRole.CUSTOMER_PREVIEW);
+
     // ---- sending ----------------------------------------------------------------------------------------------------
 
     /**
@@ -254,10 +316,14 @@ public class ProductionOrderDispatch {
         }
         List<ProductionOrderSlipDocument.SlipLine> lines = new ArrayList<>();
         Map<String, String> names = names(production);
+        Map<UUID, DesignPrint> printOf = printsOf(production);
+        Map<UUID, ImageRightsCommitment> rightsOf = prints.imageRightsOf(production.lines().stream()
+                .map(ProductionOrder.Line::designSnapshotId).filter(java.util.Objects::nonNull).distinct().toList());
         for (ProductionOrder.Line line : production.lines()) {
             lines.add(new ProductionOrderSlipDocument.SlipLine(line.sku(), names.get(line.sku()), line.cartons(),
                     line.unitsPerCarton(), line.totalUnits(), size(sizes.get(line.sku())), line.packingRequirements(),
-                    line.designSnapshotId(), line.printFileChecksum()));
+                    line.designSnapshotId(), line.printFileChecksum(), printOf.get(line.designSnapshotId()),
+                    rightsOf.get(line.designSnapshotId())));
         }
         var coordinator = identity.user(production.drawnUpBy());
         return new Slip(new ProductionOrderSlipDocument.Facts(production.code(), at, seller.name(), producer.code(),
@@ -373,6 +439,100 @@ public class ProductionOrderDispatch {
     }
 
     /**
+     * The whole dossier of one line of a production order (task 3.4), for staff who may see its dispatch: a link of
+     * minutes to each file, each issued only after the check its producer's link makes - the slip's digest the one sent,
+     * the bundle adding up to the line's checksum, each file's or image's stored digest the approved one. A manifest of
+     * links rather than one archive: the bytes go from the store to the browser, never through the application, as
+     * every other file here does; an archive streamed by the server would hold a request - and its transaction - for
+     * as long as tens of megabytes take to read and pack.
+     *
+     * <p>Only what exists is listed: no slip before the production order is sent, and only the files the snapshot
+     * froze. A file the store no longer holds is not a server fault (owner item 6): it is left out and named in
+     * {@code missing}, told apart from a store that cannot be reached as the draw-up tells {@code PRINT_FILE_MISSING}
+     * from {@code STORAGE_ERROR} - the store is asked whether the object exists once reading it failed; an unreachable
+     * store still fails the whole dossier, 503. One file no longer matching refuses the whole dossier: half a dossier
+     * would look complete.</p>
+     *
+     * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND} (also outside a warehouse-bound caller's
+     *         warehouses, or a line of another production order); {@code PRINT_FILE_MISMATCH};
+     *         {@code PRODUCTION_ORDER_SLIP_MISMATCH}; {@code STORAGE_ERROR} when the store cannot be reached
+     */
+    @Transactional(readOnly = true)
+    public Dossier dossier(UUID id, UUID lineId) {
+        ProductionOrder production = visible(id);
+        ProductionOrder.Line line = production.lines().stream().filter(candidate -> candidate.id().equals(lineId))
+                .findFirst().orElseThrow(() -> new BusinessException(ErrorCode.PRODUCTION_ORDER_NOT_FOUND,
+                        "Production order %s has no line %s".formatted(production.code(), lineId)));
+        UUID snapshot = line.designSnapshotId();
+        String checksum = line.printFileChecksum();
+        List<DossierFile> files = new ArrayList<>();
+        List<MissingFile> missing = new ArrayList<>();
+        Optional<ProductionOrderSlip> slip = slips.find(id);
+        if (slip.isPresent()) {
+            String slipName = ProductionOrderSlip.fileName(production.code());
+            try {
+                DownloadLink link = intactSlipLink(production);
+                files.add(new DossierFile(DossierFileKind.SLIP, slipName, "application/pdf", slip.get().sizeBytes(),
+                        slip.get().sha256(), link.url(), link.expiresAt()));
+            } catch (StorageException unread) {
+                // Gone, or the store unreachable: only the store's own "no such object" leaves the slip out.
+                if (storage.exists(slip.get().storageKey())) {
+                    throw unread;
+                }
+                missing.add(new MissingFile(DossierFileKind.SLIP, slipName, MissingFile.NOT_IN_STORAGE));
+            }
+        }
+        Set<DesignArtifactRole> held = Set.copyOf(designs.confirmedRoles(snapshot));
+        List<DesignArtifactRole> roles = new ArrayList<>(List.of(DesignArtifactRole.PRINT_READY));
+        roles.addAll(DOCUMENTS);
+        for (DesignArtifactRole role : roles.stream().filter(held::contains).toList()) {
+            DossierFileKind kind = DossierFileKind.valueOf(role.name());
+            stored(kind, null, missing, () -> checked(production, snapshot, () -> designs.fulfillmentDownload(snapshot,
+                    checksum, role))).ifPresent(file -> files.add(new DossierFile(kind, file.originalName(),
+                    file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())));
+        }
+        for (var asset : designs.confirmedAssets(snapshot)) {
+            stored(DossierFileKind.ORIGINAL_IMAGE, asset.originalName(), missing, () -> checked(production, snapshot,
+                    () -> designs.assetDownload(snapshot, checksum, asset.assetId())))
+                    .ifPresent(file -> files.add(new DossierFile(DossierFileKind.ORIGINAL_IMAGE, file.originalName(),
+                            file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())));
+        }
+        for (var original : designs.confirmedSourceFiles(snapshot)) {
+            stored(DossierFileKind.SOURCE_FILE, original.originalName(), missing, () -> checked(production, snapshot,
+                    () -> designs.sourceFileDownload(snapshot, checksum, original.sourceFileId())))
+                    .ifPresent(file -> files.add(new DossierFile(DossierFileKind.SOURCE_FILE, file.originalName(),
+                            file.contentType(), file.sizeBytes(), file.checksum(), file.url(), file.expiresAt())));
+        }
+        if (missing.isEmpty()) {
+            log.info("Production order {}: the dossier of line {} ({} files) handed out", production.code(),
+                    line.sku(), files.size());
+        } else {
+            log.warn("Production order {}: the dossier of line {} handed out with {} files; the store no longer holds "
+                    + "{}", production.code(), line.sku(), files.size(), missing);
+        }
+        return new Dossier(production.id(), production.code(), line.id(), line.sku(), snapshot, checksum,
+                prints.ofSnapshots(List.of(snapshot)).get(snapshot), files,
+                prints.imageRightsOf(List.of(snapshot)).get(snapshot), List.copyOf(missing));
+    }
+
+    /**
+     * One file of the dossier handed out, or empty when the design module answers {@code PRINT_FILE_MISSING} - the
+     * store holds no object for it ({@code DesignService}) - which is then named in {@code missing}.
+     */
+    private static <T> Optional<T> stored(DossierFileKind kind, String name, List<MissingFile> missing,
+                                          Supplier<T> handOut) {
+        try {
+            return Optional.of(handOut.get());
+        } catch (BusinessException refused) {
+            if (refused.errorCode() != ErrorCode.PRINT_FILE_MISSING) {
+                throw refused;
+            }
+            missing.add(new MissingFile(kind, name, MissingFile.NOT_IN_STORAGE));
+            return Optional.empty();
+        }
+    }
+
+    /**
      * The production order as its producer reads it, with links valid for the configured time from {@code issuedAt};
      * empty when there is none. For {@code notification.api.ProductionOrderDirectory}: read when a message is written,
      * so an address or a text is never stored on the way.
@@ -384,11 +544,14 @@ public class ProductionOrderDispatch {
             Optional<WarehouseView> warehouse = warehouses.findWarehouse(production.receivingWarehouseId());
             Map<String, PackagingSpec.CartonSpec> sizes = cartonSizes(production);
             Map<String, String> names = names(production);
+            Map<UUID, DesignPrint> printOf = printsOf(production);
             List<ProductionOrderMail.Line> lines = production.lines().stream().map(line ->
                     new ProductionOrderMail.Line(line.sku(), names.get(line.sku()), line.cartons(),
                             line.unitsPerCarton(), line.totalUnits(), size(sizes.get(line.sku())),
                             line.packingRequirements(), new ProductionOrderMail.File(line.sku() + " print file",
-                            printFilePath(id, line.designSnapshotId())), originals(id, line.designSnapshotId())))
+                            printFilePath(id, line.designSnapshotId())), originals(id, line.designSnapshotId()),
+                            mailPrint(printOf.get(line.designSnapshotId())), documents(id, line.designSnapshotId()),
+                            sourceFiles(id, line.designSnapshotId())))
                     .toList();
             ProductionOrderMail.File slip = slips.find(id).map(found -> new ProductionOrderMail.File(
                     ProductionOrderSlip.fileName(production.code()), slipPath(id))).orElse(null);
@@ -409,6 +572,39 @@ public class ProductionOrderDispatch {
     private List<ProductionOrderMail.File> originals(UUID id, UUID designSnapshotId) {
         return designs.confirmedAssets(designSnapshotId).stream().map(asset -> new ProductionOrderMail.File(
                 asset.originalName(), originalPath(id, designSnapshotId, asset.assetId()))).toList();
+    }
+
+    /**
+     * A link route for each file of the bundle beside the print file that the design's manifest lists (plan §10.1
+     * V10): a demo snapshot, or one of the staff workflow, lists the print file alone and gets none. Named by role; the
+     * message words the role.
+     */
+    private List<ProductionOrderMail.File> documents(UUID id, UUID designSnapshotId) {
+        Set<DesignArtifactRole> held = Set.copyOf(designs.confirmedRoles(designSnapshotId));
+        return DOCUMENTS.stream().filter(held::contains).map(role -> new ProductionOrderMail.File(role.name(),
+                documentPath(id, designSnapshotId, role))).toList();
+    }
+
+    /** A link route for each source file frozen with the design, named as the customer uploaded it. */
+    private List<ProductionOrderMail.File> sourceFiles(UUID id, UUID designSnapshotId) {
+        return designs.confirmedSourceFiles(designSnapshotId).stream().map(file -> new ProductionOrderMail.File(
+                file.originalName(), sourceFilePath(id, designSnapshotId, file.sourceFileId()))).toList();
+    }
+
+    /** The print facts of every line's design, in one batch. */
+    private Map<UUID, DesignPrint> printsOf(ProductionOrder production) {
+        return prints.ofSnapshots(production.lines().stream().map(ProductionOrder.Line::designSnapshotId)
+                .filter(java.util.Objects::nonNull).distinct().toList());
+    }
+
+    /** What the producer's message says of a design's print; null when it could not be read. */
+    private static ProductionOrderMail.Print mailPrint(DesignPrint print) {
+        if (print == null) {
+            return null;
+        }
+        return new ProductionOrderMail.Print(print.methodName(), print.layout(), print.colourCount(),
+                print.plateCount(), print.overLimitReason(), print.inks().stream()
+                .map(DesignPrint.Ink::phrase).toList());
     }
 
     /**
@@ -478,24 +674,31 @@ public class ProductionOrderDispatch {
      */
     @Transactional(readOnly = true)
     public DownloadLink openPrintFile(UUID id, UUID designSnapshotId, long expires, String signature) {
-        ProductionOrder production = linked(printFilePath(id, designSnapshotId), id, expires, signature);
-        ProductionOrder.Line line = production.lines().stream()
-                .filter(candidate -> candidate.designSnapshotId().equals(designSnapshotId)).findFirst()
-                .orElseThrow(() -> invalidLink("not a design of production order " + production.code()));
-        FulfillmentArtifact file;
-        try {
-            file = designs.fulfillmentDownload(designSnapshotId, line.printFileChecksum(),
-                    DesignArtifactRole.PRINT_READY);
-        } catch (BusinessException refused) {
-            if (refused.errorCode() == ErrorCode.CONFLICT) {
-                log.error("Production order {}: the print files of design {} no longer match what was approved",
-                        production.code(), designSnapshotId);
-                throw new BusinessException(ErrorCode.PRINT_FILE_MISMATCH, ("Production order %s: the print files "
-                        + "no longer match what was approved").formatted(production.code()));
-            }
-            throw refused;
-        }
-        log.info("Production order {}: print file of design {} handed out by link", production.code(),
+        return openBundleFile(printFilePath(id, designSnapshotId), id, designSnapshotId, DesignArtifactRole.PRINT_READY,
+                expires, signature);
+    }
+
+    /**
+     * Another file of the approved bundle of one of the production order's designs - its technical spec, production
+     * instruction or preview (task 3.3) - by a link its producer was sent, checked exactly as {@link #openPrintFile}
+     * checks the print file.
+     *
+     * @throws BusinessException {@code PRODUCTION_ORDER_LINK_INVALID}; {@code PRODUCTION_ORDER_LINK_EXPIRED};
+     *         {@code PRINT_FILE_MISMATCH}; {@code NOT_FOUND} when the design holds no such file
+     */
+    @Transactional(readOnly = true)
+    public DownloadLink openDocument(UUID id, UUID designSnapshotId, DesignArtifactRole role, long expires,
+                                     String signature) {
+        return openBundleFile(documentPath(id, designSnapshotId, role), id, designSnapshotId, role, expires, signature);
+    }
+
+    private DownloadLink openBundleFile(String path, UUID id, UUID designSnapshotId, DesignArtifactRole role,
+                                        long expires, String signature) {
+        ProductionOrder production = linked(path, id, expires, signature);
+        ProductionOrder.Line line = lineOf(production, designSnapshotId);
+        FulfillmentArtifact file = checked(production, designSnapshotId, () -> designs.fulfillmentDownload(
+                designSnapshotId, line.printFileChecksum(), role));
+        log.info("Production order {}: {} of design {} handed out by link", production.code(), role,
                 designSnapshotId);
         return new DownloadLink(file.url(), file.expiresAt());
     }
@@ -512,24 +715,59 @@ public class ProductionOrderDispatch {
     @Transactional(readOnly = true)
     public DownloadLink openOriginal(UUID id, UUID designSnapshotId, UUID assetId, long expires, String signature) {
         ProductionOrder production = linked(originalPath(id, designSnapshotId, assetId), id, expires, signature);
-        ProductionOrder.Line line = production.lines().stream()
-                .filter(candidate -> candidate.designSnapshotId().equals(designSnapshotId)).findFirst()
+        ProductionOrder.Line line = lineOf(production, designSnapshotId);
+        FulfillmentAsset file = checked(production, designSnapshotId, () -> designs.assetDownload(designSnapshotId,
+                line.printFileChecksum(), assetId));
+        log.info("Production order {}: original image {} of design {} handed out by link", production.code(), assetId,
+                designSnapshotId);
+        return new DownloadLink(file.url(), file.expiresAt());
+    }
+
+    /**
+     * One of the source files frozen with one of the production order's designs (task 3.3), by a link its producer was
+     * sent: checked as {@link #openOriginal} checks an image - the signature, the production order still open, the
+     * design one of its lines', the bundle still adding up to the line's checksum and the original still the one frozen
+     * at approval; then a presigned URL of minutes.
+     *
+     * @throws BusinessException {@code PRODUCTION_ORDER_LINK_INVALID}; {@code PRODUCTION_ORDER_LINK_EXPIRED};
+     *         {@code PRINT_FILE_MISMATCH}; {@code NOT_FOUND} when the design froze no such file
+     */
+    @Transactional(readOnly = true)
+    public DownloadLink openSourceFile(UUID id, UUID designSnapshotId, UUID sourceFileId, long expires,
+                                       String signature) {
+        ProductionOrder production = linked(sourceFilePath(id, designSnapshotId, sourceFileId), id, expires,
+                signature);
+        ProductionOrder.Line line = lineOf(production, designSnapshotId);
+        FulfillmentSourceFile file = checked(production, designSnapshotId, () -> designs.sourceFileDownload(
+                designSnapshotId, line.printFileChecksum(), sourceFileId));
+        log.info("Production order {}: source file {} of design {} handed out by link", production.code(),
+                sourceFileId, designSnapshotId);
+        return new DownloadLink(file.url(), file.expiresAt());
+    }
+
+    /** The line of {@code production} printed to {@code designSnapshotId}; a link naming another design is invalid. */
+    private static ProductionOrder.Line lineOf(ProductionOrder production, UUID designSnapshotId) {
+        return production.lines().stream()
+                .filter(candidate -> designSnapshotId.equals(candidate.designSnapshotId())).findFirst()
                 .orElseThrow(() -> invalidLink("not a design of production order " + production.code()));
-        FulfillmentAsset file;
+    }
+
+    /**
+     * Asks the design module for one checked file; its {@code CONFLICT} - the file, or the bundle it belongs to, is no
+     * longer what was approved - is the production order's {@code PRINT_FILE_MISMATCH}, logged as an error.
+     */
+    private static <T> T checked(ProductionOrder production, UUID designSnapshotId, Supplier<T> handOut) {
         try {
-            file = designs.assetDownload(designSnapshotId, line.printFileChecksum(), assetId);
+            return handOut.get();
         } catch (BusinessException refused) {
             if (refused.errorCode() == ErrorCode.CONFLICT) {
-                log.error("Production order {}: the original images of design {} no longer match what was approved",
+                log.error("Production order {}: the files of design {} no longer match what was approved",
                         production.code(), designSnapshotId);
                 throw new BusinessException(ErrorCode.PRINT_FILE_MISMATCH, ("Production order %s: the print files "
                         + "no longer match what was approved").formatted(production.code()));
             }
             throw refused;
         }
-        log.info("Production order {}: original image {} of design {} handed out by link", production.code(), assetId,
-                designSnapshotId);
-        return new DownloadLink(file.url(), file.expiresAt());
     }
 
     private ProductionOrder linked(String path, UUID id, long expires, String signature) {

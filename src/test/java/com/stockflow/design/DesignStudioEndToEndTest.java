@@ -20,6 +20,7 @@ import com.stockflow.product.api.PrintConfigs;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.support.SalesForwarding;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -124,6 +125,8 @@ class DesignStudioEndToEndTest {
             PermissionCode.of("design-designs", Action.READ));
 
     @Autowired MockMvc mvc;
+
+    @Autowired com.stockflow.design.internal.service.DesignSalesReviewService salesReviews;
     @Autowired ProductService products;
     @Autowired ProductVariantService variants;
     @Autowired PrintConfigs printConfigs;
@@ -173,15 +176,17 @@ class DesignStudioEndToEndTest {
     /** The layout with the logo at {@code u} across the wall; the files rendered from it. */
     private void layOutAndRender(String logo, double u) throws Exception {
         double v = (surface.vFrom() + surface.vTo()) / 2;
-        String layout = "{\"schemaVersion\":1,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\",\"surfaces\":"
-                + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\",\"type\":\"image\","
+        String layout = "{\"schemaVersion\":2,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\","
+                + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"underbase\":false,\"inks\":[]},\"surfaces\":"
+                + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\",\"type\":\"image\",\"inks\":[],\"tone\":\"flat\","
                 + "\"assetId\":\"" + logo + "\",\"naturalWidthPx\":1200,\"naturalHeightPx\":1200,\"widthMm\":30,"
                 + "\"heightMm\":30,\"placement\":{\"u\":" + u + ",\"v\":" + v + ",\"rotationDeg\":0,\"scale\":1}}]}}}";
         String checksum = data(mvc.perform(put("/api/v1/designs/" + design + "/document")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version() + ",\"document\":"
                         + layout + "}")).andExpect(status().isOk())).get("checksum").asText();
         render("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
-        render("PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()), checksum);
+        render("PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()), checksum);
         render("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
     }
 
@@ -198,7 +203,7 @@ class DesignStudioEndToEndTest {
      */
     private ResultActions submit(Integer cartons) throws Exception {
         return mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"designs\":[{\"id\":\"" + design
+                .contentType(MediaType.APPLICATION_JSON).content("{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"" + design
                         + "\",\"version\":" + version() + "}]" + (cartons == null ? ""
                         : ",\"quoteRequest\":{\"lines\":[{\"designId\":\"" + design + "\",\"cartons\":" + cartons
                         + "}]}") + "}"));
@@ -294,6 +299,8 @@ class DesignStudioEndToEndTest {
                 .andExpect(jsonPath("$.details.designs[0].issues[0].rule").exists());
         layOutAndRender(logo, (surface.uFrom() + surface.uTo()) / 2);
         submit(20).andExpect(status().isCreated()).andExpect(jsonPath("$.data.quoteRequest.id").exists());
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("SALES_REVIEW"));
+        SalesForwarding.forwardRoundOf(salesReviews, jdbc, design);
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
 
         // Returned, submitted again, approved.
@@ -301,6 +308,9 @@ class DesignStudioEndToEndTest {
         decide(false, "Logo nhỏ quá").andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DRAFT"));
         as(owner, Set.of());
         submit(null).andExpect(status().isCreated());
+        // Sent again, it goes through Sales again (design-3d-print plan §11.2 rule 6).
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("SALES_REVIEW"));
+        SalesForwarding.forwardRoundOf(salesReviews, jdbc, design);
         as(manager, REVIEWER);
         decide(true, null).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
 
@@ -330,9 +340,12 @@ class DesignStudioEndToEndTest {
         assertThat(download.headers().firstValue("Access-Control-Allow-Origin")).isPresent();
         try (PDDocument stamped = Loader.loadPDF(download.body())) {
             assertThat(stamped.getDocumentInformation().getCustomMetadataValue("GTS_PDFXVersion")).isEqualTo("PDF/X-4");
-            // The page is the print area: no bleed around it, the trim is all of it.
-            assertThat(stamped.getPage(0).getTrimBox().getWidth()).isEqualTo(stamped.getPage(0).getMediaBox()
-                    .getWidth());
+            // The trim is the print area, the method's 3 mm bleed round it all the page (task 4.6, N2).
+            float bleed = (float) PrintReadyPdf.PAPER_CUP_BLEED_MM * 72 / 25.4f;
+            assertThat(stamped.getPage(0).getTrimBox().getWidth()).isCloseTo(stamped.getPage(0).getMediaBox()
+                    .getWidth() - 2 * bleed, org.assertj.core.api.Assertions.within(0.01f));
+            assertThat(stamped.getPage(0).getBleedBox().getWidth()).isCloseTo(stamped.getPage(0).getMediaBox()
+                    .getWidth(), org.assertj.core.api.Assertions.within(0.01f));
         }
     }
 }

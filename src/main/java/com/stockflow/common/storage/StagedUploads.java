@@ -299,6 +299,7 @@ public class StagedUploads {
                 inspection.requireClean(content);
             }
             PdfContentPolicy.check(category, type, buffered.path());
+            CorelDrawContainerPolicy.check(type, buffered.path());
             dimensions = ImageDimensions.measures(category) ? ImageDimensions.of(buffered.path()) : null;
             storage.copy(incoming, key);
             try {

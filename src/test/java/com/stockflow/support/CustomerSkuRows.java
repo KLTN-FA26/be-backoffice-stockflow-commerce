@@ -123,8 +123,9 @@ public final class CustomerSkuRows {
                                 draft, customerId, product.productId(), ReferenceRows.designProject(jdbc, customerId));
                 jdbc.update("""
                         INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at,
-                            created_at, artifact_manifest)
-                        VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb)""",
+                            created_at, artifact_manifest%s)
+                        VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb%s)"""
+                        .formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
                         snapshot, draft, "c".repeat(64));
             } else {
                 UUID art = Identifiers.newId();
@@ -140,9 +141,10 @@ public final class CustomerSkuRows {
                         art, draft, "design/" + art + "/art.pdf", "c".repeat(64));
                 jdbc.update("""
                         INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at,
-                            created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec)
+                            created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec%s)
                         VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?,
-                            'Logo front, 2 colours')""",
+                            'Logo front, 2 colours'%s)"""
+                        .formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
                         snapshot, draft, "c".repeat(64), art, approvedBy, approvedBy);
             }
             UUID id = Identifiers.newId();

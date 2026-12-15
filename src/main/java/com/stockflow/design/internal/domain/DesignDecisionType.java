@@ -30,5 +30,17 @@ public enum DesignDecisionType {
      * left, and an {@link #ADDED_TO_PROJECT} naming the other follows. Older rows may record a design taken out into
      * no project, which is no longer offered.
      */
-    REMOVED_FROM_PROJECT
+    REMOVED_FROM_PROJECT,
+    /** Sales forwarded the submitted design to the Production Coordinator (design-3d-print plan §11; task 2.14). */
+    SALES_FORWARDED,
+    /**
+     * Sales returned the submitted design to the customer, with a note, the elements at fault and perhaps another print
+     * method to use (task 2.14).
+     */
+    SALES_RETURNED,
+    /**
+     * The customer withdrew the design while it waited for Sales (owner item 5, 2026-12-14): a draft again, its round
+     * row closed WITHDRAWN; the notes name the round.
+     */
+    WITHDRAWN
 }

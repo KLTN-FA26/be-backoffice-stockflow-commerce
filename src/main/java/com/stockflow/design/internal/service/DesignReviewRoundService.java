@@ -73,17 +73,27 @@ public class DesignReviewRoundService {
     }
 
     /**
-     * One design of a round and the decision on it, null while it waits. The design as it is now is shown only while
-     * it waits or once approved: returned, it is a draft again and its owner's alone, and deleted it is nobody's (BR-03,
-     * B38) - its id and outcome remain.
+     * One design of a round, the Sales step's outcome on it ({@code FORWARDED}, {@code RETURNED}, null while it waits
+     * for Sales; design-3d-print plan §11) and the decision on it (null while it waits; a Sales return is a return
+     * too; {@code WITHDRAWN} when its customer took it back before Sales decided, with no Sales outcome).
+     * {@code roundState} is where the design stands in THIS round - {@code SALES_REVIEW}, {@code PENDING_REVIEW},
+     * {@code APPROVED}, {@code RETURNED} or {@code WITHDRAWN} - read from the round's row, never from the design's status today: a design
+     * returned here and approved in a later round is still returned here. The design as it is now is shown only to
+     * whom it waits for or once approved in this round: returned, it is a draft again and its owner's alone, whatever
+     * became of it since, and deleted it is nobody's (BR-03, B38) - its id and outcomes remain.
      */
     public record RoundDesign(UUID designId, DesignWorkflowService.DraftView design, String outcome,
-                              Instant decidedAt) {
+                              Instant decidedAt, String salesOutcome, Instant salesDecidedAt, UUID salesDecidedBy,
+                              String roundState) {
     }
 
-    /** A round as the Production Coordinator reads it. */
+    /**
+     * A round as the Production Coordinator or Sales read it. {@code imageRightsTerms} is the wording of the
+     * commitment the customer agreed to when submitting it (task 3.6), by {@code submittedBy} at {@code submittedAt}.
+     */
     public record RoundView(UUID id, UUID projectId, String projectName, UUID customerId, String customerName,
-                            UUID submittedBy, Instant submittedAt, Instant closedAt, List<RoundDesign> designs) {
+                            UUID submittedBy, Instant submittedAt, Instant closedAt, List<RoundDesign> designs,
+                            String imageRightsTerms) {
     }
 
     /** What "Duyệt tất cả" did to one design: {@code APPROVED}, or why it was not. */
@@ -91,26 +101,35 @@ public class DesignReviewRoundService {
     }
 
     /**
-     * The rounds, the one changed last first: the waiting ones, the decided ones, or both when {@code status} is null.
-     * A decision on any design of a round counts as a change to it ({@link DesignReviewRounds#decided}).
+     * The rounds Sales forwarded a design of (plan §11.1), the one changed last first: those where a forwarded design
+     * waits for the coordinator, those where none does any more, or both when {@code status} is null. A decision on any
+     * design of a round counts as a change to it ({@link DesignReviewRounds}).
      */
     public Page<RoundView> queue(ReviewRoundStatus status, Pageable page) {
         Page<DesignReviewRoundJpaEntity> found = rounds.list(status == null ? null : status == ReviewRoundStatus.DECIDED,
                 Pages.of(page.getPageNumber(), page.getPageSize()));
-        return new PageImpl<>(views(found.getContent()), found.getPageable(), found.getTotalElements());
+        return new PageImpl<>(views(found.getContent(), DesignReviewRoundService::visible), found.getPageable(),
+                found.getTotalElements());
     }
 
+    /** A round the coordinator may open: one Sales forwarded a design of (plan §11.1); 404 otherwise. */
     public RoundView get(UUID roundId) {
-        return views(List.of(rounds.findById(roundId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND))))
-                .getFirst();
+        DesignReviewRoundJpaEntity round = rounds.findById(roundId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (members.findByRoundId(roundId).stream()
+                .noneMatch(m -> DesignReviewRoundDesignJpaEntity.FORWARDED.equals(m.getSalesOutcome()))) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+        return views(List.of(round), DesignReviewRoundService::visible).getFirst();
     }
 
     /**
      * A design of the round at the version the coordinator saw, with the customer's SKU typed for it (kltn-docs 12
-     * §4.5, chốt lại 2026-12-05). Two designs naming one code: the first approved takes it, the other is refused
+     * §4.5, chốt lại 2026-12-05) and the colours confirmed for it (design-3d-print plan §10.1 V6: "Duyệt tất cả" carries
+     * each design's own). Two designs naming one code: the first approved takes it, the other is refused
      * {@code CUSTOMER_SKU_TAKEN} and stays waiting.
      */
-    public record ToApprove(UUID id, long version, String customerSku) {
+    public record ToApprove(UUID id, long version, String customerSku, DesignReviewService.Confirmation confirmation) {
     }
 
     /**
@@ -121,7 +140,9 @@ public class DesignReviewRoundService {
     @Auditable(action = AuditAction.APPROVE, resourceType = "design-review-round", resourceId = "#roundId")
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<ApprovalOutcome> approveAll(UUID roundId, UUID actor, List<ToApprove> designs) {
-        Set<UUID> waiting = members.findByRoundId(roundId).stream().filter(m -> m.getOutcome() == null)
+        // Only what Sales forwarded waits for the coordinator (plan §11.1).
+        Set<UUID> waiting = members.findByRoundId(roundId).stream()
+                .filter(DesignReviewRoundDesignJpaEntity::withCoordinator)
                 .map(DesignReviewRoundDesignJpaEntity::getDraftId).collect(Collectors.toSet());
         if (rounds.findById(roundId).isEmpty()) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
@@ -134,7 +155,8 @@ public class DesignReviewRoundService {
                 continue;
             }
             try {
-                reviews.decide(design.id(), actor, design.version(), true, null, design.customerSku());
+                reviews.approve(design.id(), actor, design.version(), null, design.customerSku(),
+                        design.confirmation());
                 outcomes.add(new ApprovalOutcome(design.id(), "APPROVED", null, null));
             } catch (BusinessException refused) {
                 if (refused.errorCode().isServerFault()) {
@@ -159,14 +181,21 @@ public class DesignReviewRoundService {
         return outcomes;
     }
 
-    /** A design the Production Coordinator may see: one waiting for review or approved. */
+    /**
+     * A design the Production Coordinator may see: one waiting for review or approved - not one still waiting for Sales
+     * (plan §11.1).
+     */
     private static DesignWorkflowService.DraftView visible(DesignWorkflowService.DraftView design) {
         return design != null && (DesignStatus.PENDING_REVIEW.name().equals(design.status())
                 || DesignStatus.APPROVED.name().equals(design.status())) ? design : null;
     }
 
-    /** Rounds as read: their designs, projects and customers read once for the lot. */
-    private List<RoundView> views(List<DesignReviewRoundJpaEntity> found) {
+    /**
+     * Rounds as read: their designs, projects and customers read once for the lot; each design shown as
+     * {@code shown} lets the reader see it (null hides it, its id and outcomes remain).
+     */
+    List<RoundView> views(List<DesignReviewRoundJpaEntity> found,
+                          java.util.function.UnaryOperator<DesignWorkflowService.DraftView> shown) {
         if (found.isEmpty()) {
             return List.of();
         }
@@ -185,12 +214,16 @@ public class DesignReviewRoundService {
             DesignProjectJpaEntity project = projectsById.get(round.getProjectId());
             List<RoundDesign> inRound = membersOf.getOrDefault(round.getId(), List.of()).stream()
                     .sorted(Comparator.comparing(DesignReviewRoundDesignJpaEntity::getDraftId))
-                    .map(m -> new RoundDesign(m.getDraftId(), visible(designs.get(m.getDraftId())), m.getOutcome(),
-                            m.getDecidedAt()))
+                    .map(m -> new RoundDesign(m.getDraftId(),
+                            // A row returned or withdrawn shows no design: what the customer made of it since is not
+                            // this round's.
+                            m.returned() || m.withdrawn() ? null : shown.apply(designs.get(m.getDraftId())),
+                            m.getOutcome(), m.getDecidedAt(), m.getSalesOutcome(), m.getSalesDecidedAt(),
+                            m.getSalesDecidedBy(), m.roundState()))
                     .toList();
             return new RoundView(round.getId(), project.getId(), project.getName(), project.getCustomerId(),
                     names.get(project.getCustomerId()), round.getSubmittedBy(), round.getSubmittedAt(),
-                    round.getClosedAt(), inRound);
+                    round.getClosedAt(), inRound, round.getImageRightsTerms());
         }).toList();
     }
 }

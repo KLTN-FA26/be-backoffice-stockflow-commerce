@@ -21,6 +21,8 @@ import com.stockflow.product.api.PrintConfigs;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.support.SalesForwarding;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RecordedEvents;
@@ -86,6 +88,8 @@ class DesignProjectIntegrationTest {
             PermissionCode.of("design-designs", Action.READ));
 
     @Autowired MockMvc mvc;
+
+    @Autowired com.stockflow.design.internal.service.DesignSalesReviewService salesReviews;
     @Autowired ProductService products;
     @Autowired ProductVariantService variants;
     @Autowired PrintConfigs printConfigs;
@@ -96,6 +100,7 @@ class DesignProjectIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired RecordedEvents.Recorder recorded;
     @Autowired DesignProjectService projectService;
+    @Autowired org.springframework.context.ApplicationContext context;
     @MockitoBean UploadInspection inspection;
     @MockitoBean CurrentUserProvider users;
 
@@ -265,9 +270,9 @@ class DesignProjectIntegrationTest {
                     + "size_bytes, stored_at, checksum, created_at, artifact_role) VALUES (?, ?, "
                     + "'design-artifacts/2026/11/' || ? || '.png', 'preview.png', 'image/png', 10, NOW(), ?, NOW(), "
                     + "'CUSTOMER_PREVIEW')", preview, approved, preview.toString(), "c".repeat(64));
-            jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec) VALUES (?, ?, ?, "
-                    + "'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo')", UUID.randomUUID(),
+            jdbc.update(("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
+                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec%s"
+                    + ") VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo'%s)").formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES), UUID.randomUUID(),
                     approved, "a".repeat(64), preview, manager, manager);
         });
         return approved.toString();
@@ -300,9 +305,40 @@ class DesignProjectIntegrationTest {
     private ResultActions cloneOnto(String design, String target, String key, String projectJson) throws Exception {
         return mvc.perform(post("/api/v1/designs/" + design + "/clones").header("Idempotency-Key", key)
                 .contentType(MediaType.APPLICATION_JSON).content("{\"variantSku\":\"" + target + "\",\"document\":{"
-                        + "\"schemaVersion\":1,\"templateCode\":\"CUP16-BODY\",\"sku\":\"" + target + "\",\"surfaces\":"
+                        + "\"schemaVersion\":2,\"templateCode\":\"CUP16-BODY\",\"sku\":\"" + target + "\","
+                        + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"underbase\":false,\"inks\":[]},\"surfaces\":"
                         + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[]}}}"
                         + (projectJson == null ? "" : ",\"projectId\":" + projectJson) + "}"));
+    }
+
+    private List<String> printColumns(String design) {
+        return jdbc.queryForObject("SELECT print_method_code, print_layout FROM design.design_draft WHERE id = ?::uuid",
+                (rs, n) -> java.util.Arrays.asList(rs.getString(1), rs.getString(2)), design);
+    }
+
+    /**
+     * Design-3d-print plan §10.1 V9: a layout cloned onto a variant whose template does not offer its print method keeps
+     * every element and drops the choice - version 1, no columns - so the customer chooses a method there.
+     */
+    @Test
+    void aCloneOntoATemplateWithoutItsPrintMethodDropsTheChoice() throws Exception {
+        String target = anotherVariantWithItsTemplate();
+        String source = data(start(project, null).andExpect(status().isCreated())).get("id").asText();
+
+        JsonNode clone = data(mvc.perform(post("/api/v1/designs/" + source + "/clones")
+                .header("Idempotency-Key", UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"variantSku\":\"" + target + "\",\"document\":{\"schemaVersion\":2,"
+                        + "\"templateCode\":\"CUP16-BODY\",\"sku\":\"" + target + "\",\"print\":{\"methodCode\":"
+                        + "\"DRY_OFFSET\",\"layout\":\"TWO_SIDES\",\"underbase\":false,\"inks\":[]},\"surfaces\":"
+                        + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[]}}}}"))
+                .andExpect(status().isCreated()));
+        String copy = clone.get("design").get("id").asText();
+
+        assertThat(printColumns(copy)).containsExactly(null, null);
+        mvc.perform(get("/api/v1/designs/" + copy + "/document"))
+                .andExpect(jsonPath("$.data.document.schemaVersion").value(1))
+                .andExpect(jsonPath("$.data.document.print").doesNotExist())
+                .andExpect(jsonPath("$.data.document.surfaces.BODY").exists());
     }
 
     /** The owner adds {@code design} to {@code inProject}: from no project, or moved from another of theirs. */
@@ -328,21 +364,33 @@ class DesignProjectIntegrationTest {
 
     /** A layout with {@code logo} at {@code u} across the wall. */
     private String layoutOf(String logo, double u) {
+        return layoutOf(logo, u, "");
+    }
+
+    /** A layout with {@code logo} at {@code u} across the wall, screen printed in {@code inks} (JSON objects). */
+    private String layoutOf(String logo, double u, String inks) {
         double v = (surface.vFrom() + surface.vTo()) / 2;
-        return "{\"schemaVersion\":1,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\",\"surfaces\":"
-                + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\",\"type\":\"image\","
+        return "{\"schemaVersion\":2,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\","
+                + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"underbase\":false,\"inks\":["
+                + inks + "]},\"surfaces\":"
+                + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\",\"type\":\"image\",\"inks\":[],\"tone\":\"flat\","
                 + "\"assetId\":\"" + logo + "\",\"naturalWidthPx\":1200,\"naturalHeightPx\":1200,\"widthMm\":30,"
                 + "\"heightMm\":30,\"placement\":{\"u\":" + u + ",\"v\":" + v + ",\"rotationDeg\":0,\"scale\":1}}]}}}";
     }
 
     /** Places {@code logo} at {@code u} and renders the three files from that layout. */
     private void layOut(String design, String logo, double u) throws Exception {
-        String layout = layoutOf(logo, u);
+        layOut(design, layoutOf(logo, u));
+    }
+
+    /** Saves {@code layout} and renders the three files from it. */
+    private void layOut(String design, String layout) throws Exception {
         String checksum = data(mvc.perform(put("/api/v1/designs/" + design + "/document")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":" + version(design) + ",\"document\":"
                         + layout + "}")).andExpect(status().isOk())).get("checksum").asText();
         upload(design, "CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
-        upload(design, "PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()),
+        upload(design, "PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()),
                 checksum);
         upload(design, "TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
     }
@@ -360,7 +408,7 @@ class DesignProjectIntegrationTest {
     }
 
     private ResultActions batch(String... designs) throws Exception {
-        StringBuilder body = new StringBuilder("{\"designs\":[");
+        StringBuilder body = new StringBuilder("{\"imageRightsConfirmed\":true,\"designs\":[");
         for (int i = 0; i < designs.length; i++) {
             body.append(i == 0 ? "" : ",").append("{\"id\":\"").append(designs[i]).append("\",\"version\":")
                     .append(version(designs[i])).append('}');
@@ -370,6 +418,11 @@ class DesignProjectIntegrationTest {
     }
 
     private ResultActions decide(String design, boolean approved, String notes) throws Exception {
+        // The coordinator decides only what Sales passed on (design-3d-print plan §11): a design still with Sales is
+        // forwarded first, with the rest of its round.
+        if ("SALES_REVIEW".equals(statusOf(design))) {
+            SalesForwarding.forwardRoundOf(salesReviews, jdbc, design);
+        }
         return mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + version(design) + ",\"approved\":" + approved
                         + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" : "")
@@ -504,6 +557,8 @@ class DesignProjectIntegrationTest {
         JsonNode inSource = data(cloneOnto(source, target, UUID.randomUUID().toString(), null)
                 .andExpect(status().isCreated()));
         assertThat(projectOf(inSource.get("design").get("id").asText())).isEqualTo(project);
+        // The print choice offered on the target comes with the layout, columns derived from it.
+        assertThat(printColumns(inSource.get("design").get("id").asText())).containsExactly("SCREEN", "ONE_SIDE");
         fill(project);
         long designs = designsOfTheCustomer();
 
@@ -869,6 +924,12 @@ class DesignProjectIntegrationTest {
                 String.class, broken);
         layOut(broken, logo, middle());
         String round = data(batch(first, broken).andExpect(status().isCreated())).get("roundId").asText();
+        assertThat(statusOf(first)).isEqualTo("SALES_REVIEW");
+        assertThat(statusOf(broken)).isEqualTo("SALES_REVIEW");
+        // Not the coordinator's until Sales forward it (design-3d-print plan §11.1).
+        as(manager, REVIEWER);
+        mvc.perform(get("/api/v1/design-review-rounds/" + round)).andExpect(status().isNotFound());
+        SalesForwarding.forwardAll(salesReviews, jdbc, round);
         assertThat(statusOf(first)).isEqualTo("PENDING_REVIEW");
         assertThat(statusOf(broken)).isEqualTo("PENDING_REVIEW");
         assertThat(recorded.matching(DesignBatchSubmittedForReview.class, e -> e.roundId().toString().equals(round)))
@@ -905,10 +966,45 @@ class DesignProjectIntegrationTest {
                 .singleElement().satisfies(e -> assertThat(e.designIds()).extracting(UUID::toString)
                         .containsExactly(stale));
         as(manager, REVIEWER);
+        SalesForwarding.forwardAll(salesReviews, jdbc, alone);
         mvc.perform(get("/api/v1/design-review-rounds/" + alone))
                 .andExpect(jsonPath("$.data.designs.length()").value(1));
         mvc.perform(get("/api/v1/designs/review-queue"))
                 .andExpect(jsonPath("$.data.items[?(@.id == '" + stale + "')]").isEmpty());
+    }
+
+    /**
+     * Design-3d-print plan §4.3: a batch is refused when a design has a BLOCK finding, each finding listed with its
+     * level; a REVIEW finding refuses nothing, and the design goes with it as a flag.
+     */
+    @Test
+    void aBatchIsRefusedOnlyForBlockingFindingsAndCarriesTheOnesToReview() throws Exception {
+        String flagged = draft(project, middle());
+        String outside = draft(project, middle());
+        String flaggedLogo = jdbc.queryForObject("SELECT id::text FROM design.design_asset WHERE draft_id = ?::uuid",
+                String.class, flagged);
+        String outsideLogo = jdbc.queryForObject("SELECT id::text FROM design.design_asset WHERE draft_id = ?::uuid",
+                String.class, outside);
+        layOut(flagged, layoutOf(flaggedLogo, middle(), "{\"hex\":\"#D4AF37\",\"special\":true}"));
+        // On the wall, but a quarter round from the front: outside screen printing's 60 mm frame.
+        layOut(outside, outsideLogo, middle() - 60);
+
+        batch(flagged, outside).andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.details.designs.length()").value(1))
+                .andExpect(jsonPath("$.details.designs[0].designId").value(outside))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].rule").value("OUTSIDE_PRINT_AREA"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].level").value("BLOCK"))
+                .andExpect(jsonPath("$.details.designs[0].issues[0].values.framed").value(true));
+        assertThat(statusOf(flagged)).isEqualTo("DRAFT");
+
+        layOut(outside, outsideLogo, middle());
+        batch(flagged, outside).andExpect(status().isCreated());
+        assertThat(jdbc.queryForObject("SELECT review_flags::text FROM design.design_draft WHERE id = ?::uuid",
+                String.class, flagged)).contains("\"rule\": \"SPECIAL_INK\"");
+        assertThat(jdbc.queryForObject("SELECT counted_colours FROM design.design_draft WHERE id = ?::uuid",
+                Integer.class, flagged)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT review_flags::text FROM design.design_draft WHERE id = ?::uuid",
+                String.class, outside)).isEqualTo("[]");
     }
 
     @Test
@@ -916,7 +1012,7 @@ class DesignProjectIntegrationTest {
         String fresh = draft(project, middle());
         String staleOne = draft(project, middle());
         String staleTwo = draft(project, middle());
-        String body = "{\"designs\":[{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d}]}"
+        String body = "{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d}]}"
                 .formatted(fresh, version(fresh), staleOne, version(staleOne) - 1, staleTwo, version(staleTwo) - 1);
 
         mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
@@ -940,7 +1036,7 @@ class DesignProjectIntegrationTest {
         String submitted = draft(project, middle());
         batch(submitted).andExpect(status().isCreated());
         String alone = draft(null, middle());
-        String body = ("{\"designs\":[{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d},"
+        String body = ("{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d},"
                 + "{\"id\":\"%s\",\"version\":%d},{\"id\":\"%s\",\"version\":%d}]}")
                 .formatted(fresh, version(fresh), stale, version(stale) - 1, submitted, version(submitted) - 1, alone,
                         version(alone));
@@ -961,11 +1057,43 @@ class DesignProjectIntegrationTest {
         assertThat(statusOf(stale)).isEqualTo("DRAFT");
     }
 
+    /**
+     * Owner item 4: an open quote request opens its design only to the sales staff who may act for the customer -
+     * its owner or cover, a Sales Manager, anyone while the customer has no working owner (BR-S12) - and another
+     * salesperson's customer is answered as if the design did not exist.
+     */
+    @Test
+    void aQuoteRequestOpensItsDesignOnlyToTheSalesWhoMayActForTheCustomer() throws Exception {
+        String cup = draft(project, middle());
+        batch(cup).andExpect(status().isCreated());
+        as(manager, REVIEWER);
+        decide(cup, true, null).andExpect(status().isOk());
+        as(owner, Set.of());
+        mvc.perform(post("/api/v1/design-projects/" + project + "/quote-requests")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"lines\":[{\"designId\":\"" + cup
+                        + "\",\"cartons\":5}]}")).andExpect(status().isCreated());
+        var owners = new com.stockflow.support.SalesOwners(context);
+        UUID theirs = owners.salesperson();
+        UUID other = owners.salesperson();
+
+        // No working owner yet: anyone may answer it.
+        as(other, SALES);
+        mvc.perform(get("/api/v1/designs/" + cup)).andExpect(status().isOk());
+        owners.own(customerId, theirs);
+        as(theirs, SALES);
+        mvc.perform(get("/api/v1/designs/" + cup)).andExpect(status().isOk());
+        as(other, SALES);
+        mvc.perform(get("/api/v1/designs/" + cup)).andExpect(status().isNotFound());
+        as(SalesForwarding.manager(jdbc), SALES);
+        mvc.perform(get("/api/v1/designs/" + cup)).andExpect(status().isOk());
+    }
+
     @Test
     void approvingAllDecidesEachDesignOnItsOwnAndAQuoteIsAskedOverTheApprovedOnes() throws Exception {
         String cup = draft(project, middle());
         String mug = draft(project, middle());
         String round = data(batch(cup, mug).andExpect(status().isCreated())).get("roundId").asText();
+        SalesForwarding.forwardAll(salesReviews, jdbc, round);
 
         as(manager, REVIEWER);
         // The mug at a version the manager did not see: it stays waiting, the cup is approved.
@@ -1125,7 +1253,7 @@ class DesignProjectIntegrationTest {
 
     /** A batch of {@code designs} with {@code quoteRequest} asked over some of them (12 BR-25.1). */
     private ResultActions batchAsking(String quoteRequest, String... designs) throws Exception {
-        StringBuilder body = new StringBuilder("{\"designs\":[");
+        StringBuilder body = new StringBuilder("{\"imageRightsConfirmed\":true,\"designs\":[");
         for (int i = 0; i < designs.length; i++) {
             body.append(i == 0 ? "" : ",").append("{\"id\":\"").append(designs[i]).append("\",\"version\":")
                     .append(version(designs[i])).append('}');
@@ -1206,11 +1334,11 @@ class DesignProjectIntegrationTest {
         JsonNode asked = submitted.get("quoteRequest");
         assertThat(asked.get("status").asText()).isEqualTo("OPEN");
         assertThat(asked.get("lines")).hasSize(2);
-        assertThat(asked.get("lines").findValuesAsText("designStatus")).containsOnly("PENDING_REVIEW");
+        assertThat(asked.get("lines").findValuesAsText("designStatus")).containsOnly("SALES_REVIEW");
         assertThat(asked.get("approvedCount").asInt()).isZero();
         assertThat(asked.get("lineCount").asInt()).isEqualTo(2);
         assertThat(asked.get("desiredDeliveryDate").asText()).isEqualTo(date);
-        assertThat(List.of(statusOf(cup), statusOf(mug), statusOf(bag))).containsOnly("PENDING_REVIEW");
+        assertThat(List.of(statusOf(cup), statusOf(mug), statusOf(bag))).containsOnly("SALES_REVIEW");
         assertThat(recorded.matching(DesignProjectQuoteRequested.class, e -> e.projectId().toString().equals(project)))
                 .singleElement().satisfies(e -> assertThat(e.lines()).hasSize(2));
         String request = asked.get("id").asText();

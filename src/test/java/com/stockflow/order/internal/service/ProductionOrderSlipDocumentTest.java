@@ -139,4 +139,52 @@ class ProductionOrderSlipDocumentTest {
                     .isGreaterThanOrEqualTo(pages - 1);
         }
     }
+
+    @Test
+    @DisplayName("task 3.3: each line states what its design is printed with - the confirmed colours, the inks when "
+            + "the layout declares them, why it went over the limit - and a legacy design shows no inks")
+    void thePrintOfEachLine() throws Exception {
+        var inked = new com.stockflow.design.api.DesignPrint("SCREEN", "In lụa", "FULL_WRAP", 2, 3, null, List.of(
+                new com.stockflow.design.api.DesignPrint.Ink("#D82C35", "Đỏ", "PMS 186 C", false, true, false),
+                new com.stockflow.design.api.DesignPrint.Ink("#FFFFFF", "Trắng", null, true, false, false)));
+        var over = new com.stockflow.design.api.DesignPrint("DRY_OFFSET", "In offset khô", "TWO_SIDES", 7, 7,
+                "Logo cần bảy màu pha", List.of());
+        var legacy = new com.stockflow.design.api.DesignPrint("SCREEN", "In lụa", "ONE_SIDE", 2, 2, null, null);
+        List<ProductionOrderSlipDocument.SlipLine> lines = List.of(
+                new ProductionOrderSlipDocument.SlipLine("CUP-A", "Ly A", 12, 50, 600, null, null, DESIGN, CHECKSUM,
+                        inked),
+                new ProductionOrderSlipDocument.SlipLine("CUP-B", "Ly B", 12, 50, 600, null, null, DESIGN, CHECKSUM,
+                        over),
+                new ProductionOrderSlipDocument.SlipLine("CUP-C", "Ly C", 12, 50, 600, null, null, DESIGN, CHECKSUM,
+                        legacy),
+                line("CUP-D", null, null));
+
+        String text = text(document.render(facts(lines))).replaceAll("\\s+", " ");
+
+        assertThat(text).containsSubsequence("CUP-A", "In: In lụa, quấn toàn thân, 2 màu (3 bản/khung)",
+                "Mực: Đỏ #D82C35 PMS 186 C; Trắng #FFFFFF", "CUP-B",
+                "In: In offset khô, hai mặt, 7 màu (7 bản/khung)", "Duyệt vượt giới hạn màu: Logo cần bảy màu pha",
+                "CUP-C", "In: In lụa, một mặt, 2 màu (2 bản/khung)", "CUP-D");
+        assertThat(text.split("Mực:", -1).length - 1).as("only the line whose layout declares inks").isEqualTo(1);
+        assertThat(text.split("In: ", -1).length - 1).as("a line read with no print states none").isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("owner item 4: a line names who confirmed the image rights, when and under which terms; a design "
+            + "approved before the commitment was recorded says so and names nobody")
+    void theImageRightsOfEachLine() throws Exception {
+        var print = new com.stockflow.design.api.DesignPrint("SCREEN", "In lụa", "ONE_SIDE", 2, 2, null, List.of());
+        var rights = new com.stockflow.design.api.ImageRightsCommitment("IMAGE-RIGHTS/1", UUID.randomUUID(),
+                "Nguyễn Thị Khách", Instant.parse("2026-12-10T02:30:00Z"));
+        List<ProductionOrderSlipDocument.SlipLine> lines = List.of(
+                new ProductionOrderSlipDocument.SlipLine("CUP-A", "Ly A", 12, 50, 600, null, null, DESIGN, CHECKSUM,
+                        print, rights),
+                new ProductionOrderSlipDocument.SlipLine("CUP-B", "Ly B", 12, 50, 600, null, null, DESIGN, CHECKSUM,
+                        print, null));
+
+        String text = text(document.render(facts(lines))).replaceAll("\\s+", " ");
+
+        assertThat(text).containsSubsequence("CUP-A", "Quyền sử dụng hình ảnh do Nguyễn Thị Khách cam kết lúc",
+                "(điều khoản IMAGE-RIGHTS/1)", "CUP-B", "Quyền sử dụng hình ảnh: chưa ghi nhận");
+    }
 }

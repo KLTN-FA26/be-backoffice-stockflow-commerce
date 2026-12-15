@@ -4,14 +4,19 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.persistence.Specs;
 import com.stockflow.order.internal.domain.Producer;
+import com.stockflow.order.internal.domain.ProducerPrintTerms;
 import com.stockflow.order.internal.domain.ProducerRepository;
 import com.stockflow.order.internal.entity.ProducerJpaEntity;
+import com.stockflow.order.internal.entity.ProducerPrintMethodJpaEmbeddable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Repository;
 
+import java.time.Clock;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -20,14 +25,16 @@ import java.util.UUID;
 class ProducerRepositoryAdapter implements ProducerRepository, ProducerSearch {
 
     private final ProducerJpaRepository jpa;
+    private final Clock clock;
 
-    ProducerRepositoryAdapter(ProducerJpaRepository jpa) {
+    ProducerRepositoryAdapter(ProducerJpaRepository jpa, Clock clock) {
         this.jpa = jpa;
+        this.clock = clock;
     }
 
     @Override
     public Optional<Producer> findById(UUID id) {
-        return jpa.findById(id).map(ProducerRepositoryAdapter::toDomain);
+        return jpa.findWithPrintMethodsById(id).map(ProducerRepositoryAdapter::toDomain);
     }
 
     @Override
@@ -46,6 +53,10 @@ class ProducerRepositoryAdapter implements ProducerRepository, ProducerSearch {
         }
         entity.apply(p.name(), p.contactName(), p.contactPhone(), p.email(), p.channel(), p.standardLeadDays(),
                 p.status(), p.note());
+        entity.declarePrintMethods(p.printMethods().entrySet().stream()
+                .map(m -> new ProducerPrintMethodJpaEmbeddable(m.getKey(), m.getValue().minOrderQuantity(),
+                        m.getValue().leadTimeDays()))
+                .toList(), clock.instant());
         return toDomain(jpa.saveAndFlush(entity));
     }
 
@@ -62,6 +73,15 @@ class ProducerRepositoryAdapter implements ProducerRepository, ProducerSearch {
 
     private static Producer toDomain(ProducerJpaEntity e) {
         return new Producer(e.getId(), e.getCode(), e.getName(), e.getContactName(), e.getContactPhone(), e.getEmail(),
-                e.getChannel(), e.getStandardLeadDays(), e.getStatus(), e.getNote(), e.getVersion());
+                e.getChannel(), e.getStandardLeadDays(), e.getStatus(), e.getNote(), printMethodsOf(e), e.getVersion());
+    }
+
+    private static Map<UUID, ProducerPrintTerms> printMethodsOf(ProducerJpaEntity e) {
+        Map<UUID, ProducerPrintTerms> methods = new LinkedHashMap<>();
+        e.getPrintMethods().stream()
+                .sorted(java.util.Comparator.comparing(ProducerPrintMethodJpaEmbeddable::getPrintMethodId))
+                .forEach(m -> methods.put(m.getPrintMethodId(),
+                        new ProducerPrintTerms(m.getMinOrderQuantity(), m.getLeadTimeDays())));
+        return methods;
     }
 }

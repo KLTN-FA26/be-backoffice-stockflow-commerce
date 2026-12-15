@@ -1,5 +1,6 @@
 package com.stockflow.order.internal.controller;
 
+import com.stockflow.order.internal.controller.dto.LinePrintResponse;
 import com.stockflow.order.internal.controller.dto.QuoteRequests;
 import com.stockflow.order.internal.controller.dto.QuoteResponse;
 import com.stockflow.order.internal.controller.dto.QuoteRowResponse;
@@ -53,7 +54,8 @@ final class QuoteWebMapper {
                         l.designName(), l.previewUrl(), l.productName(), l.variantName(), l.batchCartons(),
                         l.shippingSurchargePerCarton(), perCarton(l.proposedUnitPrice(), l.unitsPerCarton()),
                         perCarton(l.acceptedUnitPrice(), l.unitsPerCarton()), l.cartonSurchargePerCarton(),
-                        l.cartonSurchargeReason())).toList(),
+                        l.cartonSurchargeReason(), LinePrintResponse.of(l.print(),
+                                LinePrintResponse.unitsOf(l.cartons(), l.unitsPerCarton(), l.units())))).toList(),
                 q.fees().stream().map(f -> new QuoteResponse.Fee(f.id(), f.kind().name(), f.sku(), f.amount(),
                         f.taxClass(), f.taxRate(), f.tax(), f.reason(), f.cartonSurchargePerCarton(), f.cartons()))
                         .toList(),

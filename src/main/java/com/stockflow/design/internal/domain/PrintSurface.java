@@ -11,9 +11,9 @@ import com.stockflow.product.api.ProductModel;
  * coordinates are millimetres from the top-left of the area's bounding box; {@code u} runs across the print area and
  * {@code v} down from its top.
  *
- * <p>The area is where the customer's artwork may sit and nothing more: no bleed around it, no safe line inside it, no
- * glue flap on a cup - the producer adds what the press needs when it builds the print file (kltn-docs 01 §4.10, 12
- * BR-05, owner decision 2026-12-01).</p>
+ * <p>The area is the model's printable band and nothing more. The frames, seam, safe lines and bleed of a print
+ * method's layout are drawn inside and around it in its surface coordinates ({@code PrintFrames}, design-3d-print plan
+ * §3.2, §10.0 N2), which is why a flat point maps back to them ({@link #toSurface}).</p>
  */
 public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sector {
 
@@ -45,8 +45,32 @@ public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sec
 
     double vTo();
 
+    /**
+     * How far round the area its surface coordinates run: a cone's median circumference over the wall (the arc at the
+     * wall's mid radius), a rectangle's width. The one width of the band that a print layout's frames
+     * ({@code PrintFrames}) and a rectangular artwork ({@code PrintArtwork}, {@code RECT_MEDIAN}) are both measured on.
+     */
+    default double around() {
+        return uTo() - uFrom();
+    }
+
+    /** The band's height in surface coordinates: down the slant of a cone's wall, a rectangle's height. */
+    default double band() {
+        return vTo() - vFrom();
+    }
+
     /** Surface coordinates to the flat point. */
     Placed toFlat(double u, double v);
+
+    /** Surface coordinates, {@code u} across and {@code v} down, in millimetres. */
+    record Uv(double u, double v) {
+    }
+
+    /**
+     * The flat point back in surface coordinates: the inverse of {@link #toFlat}. A print frame, a seam and a safe line
+     * are bands of {@code u} and {@code v}, so this is how an element's outline is measured against them.
+     */
+    Uv toSurface(Point p);
 
     /** Whether {@code p} lies on the print area. */
     boolean contains(Point p);
@@ -120,6 +144,11 @@ public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sec
         @Override
         public Placed toFlat(double u, double v) {
             return new Placed(u, v - vOffsetMm, 0);
+        }
+
+        @Override
+        public Uv toSurface(Point p) {
+            return new Uv(p.x(), p.y() + vOffsetMm);
         }
 
         @Override
@@ -294,6 +323,13 @@ public sealed interface PrintSurface permits PrintSurface.Rect, PrintSurface.Sec
             double phi = u / midRadiusMm - half;
             double r = outerRadiusMm - v;
             return new Placed(cx + r * Math.sin(phi), cy - r * Math.cos(phi), phi);
+        }
+
+        @Override
+        public Uv toSurface(Point p) {
+            double dx = p.x() - cx;
+            double dy = cy - p.y();
+            return new Uv((Math.atan2(dx, dy) + half) * midRadiusMm, outerRadiusMm - Math.hypot(dx, dy));
         }
 
         @Override

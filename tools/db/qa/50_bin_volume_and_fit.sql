@@ -63,9 +63,11 @@ END $$;
 INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, current_artifacts, project_id)
 SELECT md5('qa50:grey:draft')::uuid, c.id, v.product_id, 'DRAFT', NOW(), '{}'::jsonb, pg_temp.qa_design_project(c.id)
   FROM customer.customer c, product.variants v WHERE v.sku = 'HOP-GIAY-DEMO-GREY-PAPER' ORDER BY c.id LIMIT 1;
-INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
+INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest,
+                                    print_method_code, print_layout, colour_count, plate_count, print_rule)
 VALUES (md5('qa50:grey:snap')::uuid, md5('qa50:grey:draft')::uuid, repeat('a', 64), 'https://example.com/g.pdf', NOW(),
-        NOW(), '[]'::jsonb);
+        NOW(), '[]'::jsonb, 'SCREEN', 'ONE_SIDE', 2, 2,
+        product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE'));
 INSERT INTO product.customer_skus (id, product_id, variant_id, customer_id, design_snapshot_id, sku, name)
 SELECT md5('qa50:grey')::uuid, v.product_id, v.id, d.customer_id, md5('qa50:grey:snap')::uuid, 'QA50-GREY', 'QA hop'
   FROM product.variants v, design.design_draft d

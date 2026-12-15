@@ -8,13 +8,17 @@ import com.stockflow.common.security.AuthenticatedUser;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.design.internal.controller.dto.DesignDraftResponse;
+import com.stockflow.design.internal.service.DesignReturns;
 import com.stockflow.design.internal.service.DesignReviewService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -45,9 +49,37 @@ class DesignReviewController {
     /**
      * {@code notes} is required when returning (the reason, BR-06), optional when approving. {@code customerSku} is
      * required when approving: the customer's SKU the reviewer typed (kltn-docs 12 §4.5, chốt lại 2026-12-05).
+     *
+     * <p>Approving (design-3d-print plan §10.1 V6): {@code colourCount} the colours confirmed, null for the machine's
+     * count and never fewer; {@code plateCount} the plates, null for those colours plus what the method's white rules
+     * add; {@code overLimitReason} required exactly when the colours exceed the method's limit under a {@code REVIEW}
+     * rule. Returning: {@code issues} the things to fix, and {@code suggestedPrintMethodCode} with
+     * {@code suggestedPrintLayout}, another method offered on the design's template. Each is ignored by the other
+     * decision.</p>
      */
     record DecisionRequest(@PositiveOrZero long version, @NotNull Boolean approved, @Size(max = 2000) String notes,
-                           @Size(max = 200) String customerSku) {
+                           @Size(max = 200) String customerSku, @Positive @Max(12) Integer colourCount,
+                           @Positive @Max(14) Integer plateCount, @Size(max = 500) String overLimitReason,
+                           @Size(max = 50) List<@Valid @NotNull IssueRequest> issues,
+                           @Size(max = 50) String suggestedPrintMethodCode, @Size(max = 20) String suggestedPrintLayout) {
+    }
+
+    /**
+     * One thing to fix on a returned design: the rule broken ({@code COLOR_COUNT_EXCEEDED}, {@code ON_SEAM},
+     * {@code OTHER}, ...), the print area and element it is about - neither for the whole design - and a note.
+     */
+    record IssueRequest(@NotNull @Size(max = 40) String rule, @Size(max = 50) String surfaceCode,
+                        @Size(max = 100) String elementId, @Size(max = 500) String note) {
+
+        DesignReturns.Issue toIssue() {
+            return new DesignReturns.Issue(rule, surfaceCode, elementId, note);
+        }
+    }
+
+    /** What a return says, as {@link DesignReturns} checks it. */
+    static DesignReturns.Note note(String notes, List<IssueRequest> issues, String method, String layout) {
+        return new DesignReturns.Note(notes, issues == null ? List.of()
+                : issues.stream().map(IssueRequest::toIssue).toList(), method, layout);
     }
 
     /** The customer's SKU as an approval would store it, still free when read. */
@@ -55,16 +87,24 @@ class DesignReviewController {
     }
 
     /**
-     * Approves the design - its files stamped and frozen with the layout in a snapshot and the customer's SKU issued, in
-     * one step (BR-09) - or returns it with a reason. Either way at the version reviewed (BR-11).
+     * Approves the design - its files stamped and frozen with the layout, the colours and plates confirmed in a
+     * snapshot and the customer's SKU issued, in one step (BR-09) - or returns it with a reason, the issues and perhaps a
+     * suggested print method. Either way at the version reviewed (BR-11). Only a design Sales forwarded waits here.
      */
     @PostMapping("/{id}/reviews")
     @Operation(summary = "Approve or return a design waiting for review")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.APPROVE)
     public ApiResponse<DesignDraftResponse> decide(@PathVariable UUID id, @Valid @RequestBody DecisionRequest request,
                                                    @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(mapper.toResponse(reviews.decide(id, DesignWorkflowController.actor(user),
-                request.version(), request.approved(), request.notes(), request.customerSku())));
+        UUID actor = DesignWorkflowController.actor(user);
+        if (Boolean.TRUE.equals(request.approved())) {
+            return ApiResponse.ok(mapper.toResponse(reviews.approve(id, actor, request.version(), request.notes(),
+                    request.customerSku(), new DesignReviewService.Confirmation(request.colourCount(),
+                            request.plateCount(), request.overLimitReason()))));
+        }
+        return ApiResponse.ok(mapper.toResponse(reviews.returnDesign(id, actor, request.version(),
+                note(request.notes(), request.issues(), request.suggestedPrintMethodCode(),
+                        request.suggestedPrintLayout()))));
     }
 
     /**

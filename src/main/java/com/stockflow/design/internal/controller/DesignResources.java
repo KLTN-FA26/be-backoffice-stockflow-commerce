@@ -10,5 +10,7 @@ public final class DesignResources {
      * design (removed 2026-12-01). The code stayed, so the grants given since still hold.
      */
     public static final String QUOTE_REQUESTS = "design-quote-requests";
+    /** Sales' pre-review of customers' designs before the coordinator (design-3d-print plan §11; V20270411000400). */
+    public static final String SALES_REVIEWS = "design-sales-reviews";
     private DesignResources() { }
 }

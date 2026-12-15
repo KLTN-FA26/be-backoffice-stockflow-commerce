@@ -11,10 +11,13 @@ import com.stockflow.design.internal.controller.dto.DesignReviewRoundResponse;
 import com.stockflow.design.internal.controller.dto.DesignRoundApprovalResponse;
 import com.stockflow.design.internal.domain.ReviewRoundStatus;
 import com.stockflow.design.internal.service.DesignReviewRoundService;
+import com.stockflow.design.internal.service.DesignReviewService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import java.util.List;
@@ -28,8 +31,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Projects' review rounds, for the Production Coordinator (kltn-docs 12 §4.10): one item each in the queue, opened with
- * their designs side by side; each design is decided on its own ({@code POST /designs/{id}/reviews}), or all those
+ * Projects' review rounds, for the Production Coordinator (kltn-docs 12 §4.10): one item each in the queue - only the
+ * rounds Sales forwarded a design of (design-3d-print plan §11.1) - opened with their designs side by side; each design is decided on its own ({@code POST /designs/{id}/reviews}), or all those
  * still waiting approved in turn. Handlers are public so the permission proxy advises them; the resource is declared on
  * {@code DesignController}.
  */
@@ -46,8 +49,14 @@ class DesignReviewRoundController {
         this.drafts = drafts;
     }
 
-    /** A design at the version seen, with the customer's SKU typed for it (kltn-docs 12 §4.5, chốt lại 2026-12-05). */
-    record DesignAtVersion(@NotNull UUID id, @PositiveOrZero long version, @Size(max = 200) String customerSku) {
+    /**
+     * A design at the version seen, with the customer's SKU typed for it (kltn-docs 12 §4.5, chốt lại 2026-12-05) and
+     * the colours confirmed for it (design-3d-print plan §10.1 V6): {@code colourCount} null for the machine's count,
+     * {@code plateCount} null for the derived plates, {@code overLimitReason} exactly when over the method's limit.
+     */
+    record DesignAtVersion(@NotNull UUID id, @PositiveOrZero long version, @Size(max = 200) String customerSku,
+                           @Positive @Max(12) Integer colourCount, @Positive @Max(14) Integer plateCount,
+                           @Size(max = 500) String overLimitReason) {
     }
 
     /** The round's designs at the versions the Production Coordinator saw (BR-11), each with its SKU. */
@@ -78,17 +87,25 @@ class DesignReviewRoundController {
     public ApiResponse<DesignRoundApprovalResponse> approveAll(@PathVariable UUID id,
             @Valid @RequestBody ApprovalRequest request, @AuthenticatedUser CurrentUser user) {
         var outcomes = rounds.approveAll(id, DesignWorkflowController.actor(user), request.designs().stream()
-                .map(d -> new DesignReviewRoundService.ToApprove(d.id(), d.version(), d.customerSku())).toList());
+                .map(d -> new DesignReviewRoundService.ToApprove(d.id(), d.version(), d.customerSku(),
+                        new DesignReviewService.Confirmation(d.colourCount(), d.plateCount(), d.overLimitReason())))
+                .toList());
         return ApiResponse.ok(new DesignRoundApprovalResponse(outcomes.stream()
                 .map(o -> new DesignRoundApprovalResponse.Outcome(o.designId(), o.outcome(), o.errorCode(),
                         o.message())).toList(), toResponse(rounds.get(id))));
     }
 
     private DesignReviewRoundResponse toResponse(DesignReviewRoundService.RoundView r) {
+        return toResponse(r, drafts);
+    }
+
+    /** A round as read, the coordinator's or Sales'. */
+    static DesignReviewRoundResponse toResponse(DesignReviewRoundService.RoundView r, DesignWorkflowWebMapper drafts) {
         return new DesignReviewRoundResponse(r.id(), r.projectId(), r.projectName(), r.customerId(), r.customerName(),
                 r.submittedBy(), r.submittedAt(), r.closedAt(), r.designs().stream()
                 .map(d -> new DesignReviewRoundResponse.Design(d.designId(),
-                        d.design() == null ? null : drafts.toResponse(d.design()), d.outcome(), d.decidedAt()))
-                .toList());
+                        d.design() == null ? null : drafts.toResponse(d.design()), d.outcome(), d.decidedAt(),
+                        d.salesOutcome(), d.salesDecidedAt(), d.salesDecidedBy(), d.roundState()))
+                .toList(), r.imageRightsTerms());
     }
 }

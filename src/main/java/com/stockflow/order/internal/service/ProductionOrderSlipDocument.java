@@ -19,6 +19,8 @@ import com.stockflow.common.document.DocumentFormats;
 import com.stockflow.common.document.DocumentParts;
 import com.stockflow.common.document.Letterhead;
 import com.stockflow.common.document.SellerLetterhead;
+import com.stockflow.design.api.DesignPrint;
+import com.stockflow.design.api.ImageRightsCommitment;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -61,9 +63,29 @@ class ProductionOrderSlipDocument {
                  List<SlipLine> lines) {
     }
 
-    /** One line of the slip. {@code cartonSize} is null when the SKU has no carton size recorded. */
+    /**
+     * One line of the slip. {@code cartonSize} is null when the SKU has no carton size recorded; {@code print} is what
+     * the line's design was approved to be printed with (task 3.3), null when it could not be read;
+     * {@code imageRights} is who confirmed holding the rights to its images and when (owner item 4, 2026-12-14), null
+     * when the design was approved before the commitment was recorded - the slip then says so, naming nobody.
+     */
     record SlipLine(String sku, String name, int cartons, int unitsPerCarton, int totalUnits, String cartonSize,
-                    String packingRequirements, UUID designSnapshotId, String printFileChecksum) {
+                    String packingRequirements, UUID designSnapshotId, String printFileChecksum, DesignPrint print,
+                    ImageRightsCommitment imageRights) {
+
+        /** A line whose design's image rights are not shown. */
+        SlipLine(String sku, String name, int cartons, int unitsPerCarton, int totalUnits, String cartonSize,
+                 String packingRequirements, UUID designSnapshotId, String printFileChecksum, DesignPrint print) {
+            this(sku, name, cartons, unitsPerCarton, totalUnits, cartonSize, packingRequirements, designSnapshotId,
+                    printFileChecksum, print, null);
+        }
+
+        /** A line whose design's print is not shown. */
+        SlipLine(String sku, String name, int cartons, int unitsPerCarton, int totalUnits, String cartonSize,
+                 String packingRequirements, UUID designSnapshotId, String printFileChecksum) {
+            this(sku, name, cartons, unitsPerCarton, totalUnits, cartonSize, packingRequirements, designSnapshotId,
+                    printFileChecksum, null);
+        }
     }
 
     private final DocumentFonts fonts;
@@ -134,6 +156,10 @@ class ProductionOrderSlipDocument {
             if (present(line.packingRequirements())) {
                 details.add(t.getString("production-order.pdf.packing").formatted(line.packingRequirements()));
             }
+            details.addAll(print(t, line.print()));
+            if (line.print() != null) {
+                details.add(imageRights(t, line.imageRights()));
+            }
             details.add(t.getString("production-order.pdf.printFile").formatted(line.designSnapshotId(),
                     line.printFileChecksum()));
             rows.add(List.of(Cell.of(String.valueOf(++number)), Cell.of(line.sku()),
@@ -148,6 +174,47 @@ class ProductionOrderSlipDocument {
                 new Column(t.getString("production-order.pdf.column.cartons"), 50, Align.RIGHT),
                 new Column(t.getString("production-order.pdf.column.perCarton"), 56, Align.RIGHT),
                 new Column(t.getString("production-order.pdf.column.units"), 64, Align.RIGHT)), rows);
+    }
+
+    /**
+     * What a line's design is printed with (design-3d-print plan §5.3, §10.1 V8): the method, the layout and the colours
+     * the coordinator confirmed, with their plates - the machine count on the customer's technical spec is not this
+     * one - then the inks, when the layout declares them, and why a design over the method's limit was approved.
+     */
+    static List<String> print(ResourceBundle t, DesignPrint print) {
+        if (print == null) {
+            return List.of();
+        }
+        List<String> details = new ArrayList<>();
+        details.add(t.getString("production-order.pdf.print").formatted(print.methodName(),
+                layout(t, print.layout()), print.colourCount(), print.plateCount()));
+        if (!print.inks().isEmpty()) {
+            details.add(t.getString("production-order.pdf.inks").formatted(String.join("; ", print.inks().stream()
+                    .map(DesignPrint.Ink::phrase).toList())));
+        }
+        if (present(print.overLimitReason())) {
+            details.add(t.getString("production-order.pdf.overLimit").formatted(print.overLimitReason()));
+        }
+        return details;
+    }
+
+    /**
+     * Who confirmed holding the rights to the design's images, under which wording and when; a design approved before
+     * submissions recorded the commitment says it was not recorded, naming nobody.
+     */
+    static String imageRights(ResourceBundle t, ImageRightsCommitment rights) {
+        if (rights == null) {
+            return t.getString("production-order.pdf.imageRights.none");
+        }
+        return t.getString("production-order.pdf.imageRights").formatted(present(rights.confirmedByName())
+                ? rights.confirmedByName() : String.valueOf(rights.confirmedBy()),
+                DocumentFormats.moment(rights.confirmedAt()), rights.terms());
+    }
+
+    /** A print layout in the bundle's words; its code when the bundle has none for it. */
+    static String layout(ResourceBundle t, String layout) {
+        String key = "print.layout." + layout;
+        return layout != null && t.containsKey(key) ? t.getString(key) : String.valueOf(layout);
     }
 
     private static List<String> requirements(ResourceBundle t, Facts f) {

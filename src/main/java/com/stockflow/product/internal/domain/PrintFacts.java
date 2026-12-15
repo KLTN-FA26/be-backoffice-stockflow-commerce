@@ -17,15 +17,14 @@ import java.util.List;
  * and the 3D preview from the model, the areas and the {@code .glb} with its mesh map; the preflight
  * ({@code LayoutPreflight}) checks placement against each area, every image against the
  * file formats, the largest upload and the minimum resolution, and every text against the fonts; the print file is
- * stamped with the area's boxes; the production instruction prints the print colour, and the preflight checks the design's colours
- * against it (kltn-docs 01 §4.10, 2026-12-02). Left out on purpose: the template's name and an area's name (labels), whether the template is
+ * stamped with the area's boxes. Left out on purpose: the template's name and an area's name (labels), whether the template is
  * active (who may start a design, not what is printed), and the reference die-line, which only sits beside the design
  * for comparison and goes into no exported file.</p>
  *
  * <p>Pure: no Spring, no JPA. {@link #next} holds the print version's one rule, stated again by
  * {@code ck_customization_templates_print_version}.</p>
  */
-public record PrintFacts(int minDpi, String printColor, List<String> allowedFileFormats, int maxFileSizeMb,
+public record PrintFacts(int minDpi, List<String> allowedFileFormats, int maxFileSizeMb,
                          List<String> allowedFontCodes, ProductModel model, List<Area> areas,
                          String modelFileChecksum, List<TemplateModel3d.Surface> surfaces) {
 
@@ -35,7 +34,7 @@ public record PrintFacts(int minDpi, String printColor, List<String> allowedFile
     }
 
     public static PrintFacts of(PrintConfig config) {
-        return new PrintFacts(config.minDpi(), config.printColor(), config.allowedFileFormats(),
+        return new PrintFacts(config.minDpi(), config.allowedFileFormats(),
                 config.maxFileSizeMb(), config.allowedFontCodes(), config.model(),
                 config.printAreas().stream().map(PrintFacts::area).toList(), config.model3d().fileChecksum(),
                 config.model3d().surfaces());

@@ -95,17 +95,17 @@ class DesignProjectController {
     private final DesignWorkflowWebMapper drafts;
     private final RequestOutcomes outcomes;
     private final QuoteRequestMergeService merges;
-    /** Role screens Q-4: whose customers "responsibleToMe" keeps, worked out per request (never cached). */
-    private final com.stockflow.customer.api.SalesReach reach;
+    /** Whose requests the Sales box lists, worked out per request (never cached): the design read's own rule. */
+    private final DesignReaders readers;
 
     DesignProjectController(DesignProjectService projects, DesignProjectAssetService library,
                             DesignBatchSubmissionService batches, DesignProjectQuoteRequestService quotes,
                             DesignProjectTextService texts, DesignWorkflowWebMapper drafts,
-                            RequestOutcomes outcomes, com.stockflow.customer.api.SalesReach reach,
+                            RequestOutcomes outcomes, DesignReaders readers,
                             QuoteRequestMergeService merges) {
         this.merges = merges;
         this.outcomes = outcomes;
-        this.reach = reach;
+        this.readers = readers;
         this.projects = projects;
         this.library = library;
         this.batches = batches;
@@ -135,11 +135,12 @@ class DesignProjectController {
 
     /**
      * At most a project's designs (B42), so a request names nothing a project cannot hold; {@code quoteRequest}, a quote
-     * asked over some of them with the submission (12 BR-25.1).
+     * asked over some of them with the submission (12 BR-25.1); {@code imageRightsConfirmed}, the customer's commitment
+     * that they hold the rights to every image (task 3.6), required true.
      */
     record BatchRequest(
             @NotNull @Size(min = DesignProjectRules.MIN_BATCH, max = 20) List<@Valid @NotNull DesignAtVersion> designs,
-            @Valid BatchQuoteRequest quoteRequest) {
+            @Valid BatchQuoteRequest quoteRequest, Boolean imageRightsConfirmed) {
     }
 
     /**
@@ -414,7 +415,9 @@ class DesignProjectController {
      * {@code DESIGN_BATCH_PREFLIGHT_FAILED} with {@code details.designs} when any does not pass. With
      * {@code quoteRequest}, asks a quote over some of them in the same step (BR-25.1); 400 {@code VALIDATION_FAILED}
      * with {@code fieldErrors} on {@code quoteRequest.lines[i].designId}, {@code .cartons} or
-     * {@code quoteRequest.desiredDeliveryDate} before anything is submitted.
+     * {@code quoteRequest.desiredDeliveryDate} before anything is submitted. 400 {@code VALIDATION_FAILED} on
+     * {@code imageRightsConfirmed} unless it is true (task 3.6). The designs wait for Sales first (design-3d-print plan
+     * §11): {@code SALES_REVIEW}.
      */
     @PostMapping("/design-projects/{id}/review-rounds")
     @ResponseStatus(HttpStatus.CREATED)
@@ -428,7 +431,8 @@ class DesignProjectController {
                 asked == null ? null : new DesignBatchSubmissionService.QuoteAsk(asked.lines() == null ? List.of()
                         : asked.lines().stream().map(l -> l == null ? null : new DesignProjectQuoteRequestService
                         .LineInput(l.designId(), l.cartons() == null ? 0 : l.cartons(), l.whenAlreadyAsked())).toList(),
-                        asked.desiredDeliveryDate(), asked.deliveryAddressId(), asked.desiredDeliveryDates()));
+                        asked.desiredDeliveryDate(), asked.deliveryAddressId(), asked.desiredDeliveryDates()),
+                Boolean.TRUE.equals(request.imageRightsConfirmed()));
         DesignProjectQuoteRequestResponse quoteRequest = submitted.quoteRequestId() == null ? null
                 : quotes.find(submitted.quoteRequestId()).map(r -> quoteRequestResponses(List.of(r), user).get(0))
                 .orElse(null);
@@ -520,7 +524,8 @@ class DesignProjectController {
 
     /**
      * A salesperson closes a project request without a quote, and says why (12 BR-25.3): one hung on a design returned
-     * and never fixed, or settled otherwise. A request answered by a quote closes when the quote is drawn.
+     * and never fixed, or settled otherwise. A request answered by a quote closes when the quote is drawn. 404 for a
+     * request of a customer the caller may not act for, as the list does not show it (owner decision 2026-12-14).
      */
     @PostMapping("/design-project-quote-requests/{requestId}/closure")
     @Operation(summary = "Close a project quote request without a quote, with the reason the customer reads")
@@ -568,9 +573,11 @@ class DesignProjectController {
     }
 
     @GetMapping("/design-project-quote-requests")
-    @Operation(summary = "Customers' project quote requests, changed last first. ready=true: every design of the request "
-            + "is APPROVED (approvedCount == lineCount), false: one is not yet; responsibleToMe=true: the customers the "
-            + "caller owns or covers today (none for a caller who owns or covers no customer)")
+    @Operation(summary = "Customers' project quote requests, changed last first, of the customers the caller may act "
+            + "for (owned, covered, or with no working owner; every customer for a Sales Manager or an administrator). "
+            + "ready=true: every design of the request is APPROVED (approvedCount == lineCount), false: one is not yet; "
+            + "responsibleToMe=true: only the customers the caller owns or covers today (none for a caller who owns or "
+            + "covers no customer)")
     @RequiresPermission(resource = DesignResources.QUOTE_REQUESTS, action = Action.READ)
     public ApiResponse<PageResponse<DesignProjectQuoteRequestResponse>> salesList(
             @RequestParam(required = false) UUID customerId, @RequestParam(required = false) QuoteRequestStatus status,
@@ -580,10 +587,11 @@ class DesignProjectController {
             @RequestParam(required = false) UUID projectId,
             @AuthenticatedUser CurrentUser user) {
         var pageable = pageOf(page, size);
-        // Role screens Q-4, QUYET-DINH B4: "mine" is whom the caller answers for today, worked out per request.
-        var found = quotes.list(customerId, status,
-                responsibleToMe ? reach.reachOf(user.userId(), null).responsible() : null, ready, projectId,
-                pageable);
+        // Owner decision 2026-12-14: the box lists what opening a design behind a request allows - the customers the
+        // caller may act for - filtered in the query so the page total is right; responsibleToMe narrows it to "mine"
+        // (role screens Q-4, QUYET-DINH B4). Another salesperson's customer is not listed at all.
+        var found = quotes.list(customerId, status, readers.quoteRequestCustomers(user, responsibleToMe), ready,
+                projectId, pageable);
         var answered = requestOutcomes(found.getContent(), user);
         return ApiResponse.ok(Pages.toResponse(found.map(r -> toResponse(r,
                 answered.getOrDefault(r.id(), RequestOutcomes.Outcome.NONE)))));

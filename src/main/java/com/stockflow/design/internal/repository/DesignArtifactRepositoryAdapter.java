@@ -25,8 +25,9 @@ class DesignArtifactRepositoryAdapter implements DesignArtifactRepository {
     @Override
     public Optional<DesignDraft> findDraft(UUID designId, boolean forUpdate) {
         return (forUpdate ? drafts.lockById(designId) : drafts.findById(designId))
-                .map(row -> new DesignDraft(row.getId(), row.getOwnerUserId(), row.getStatus(),
-                        row.getCurrentArtifactId(), row.getTemplateId()));
+                .map(row -> new DesignDraft(row.getId(), row.getOwnerUserId(), row.getCustomerId(), row.getStatus(),
+                        row.getCurrentArtifactId(), row.getTemplateId(), row.getPrintMethodCode(),
+                        row.getPrintLayout()));
     }
 
     @Override
@@ -39,7 +40,7 @@ class DesignArtifactRepositoryAdapter implements DesignArtifactRepository {
     public void attach(DesignArtifact artifact) {
         var row = new DesignArtifactJpaEntity(artifact.id(), artifact.designId(), artifact.role(), artifact.file(), artifact.checksum());
         row.setUploadKey(artifact.uploadKey());
-        row.renderedFrom(artifact.documentChecksum(), artifact.templateVersion());
+        row.renderedFrom(artifact.documentChecksum(), artifact.templateVersion(), artifact.printRuleFingerprint());
         artifacts.save(row);
         // Already checked and locked by the service in this transaction.
         drafts.findById(artifact.designId()).orElseThrow().attachArtifact(artifact.role(), artifact.id());
@@ -49,7 +50,8 @@ class DesignArtifactRepositoryAdapter implements DesignArtifactRepository {
     public List<DesignArtifact> findArtifacts(UUID designId) {
         return artifacts.findByDraftIdOrderByStoredAtDescIdDesc(designId).stream()
                 .map(row -> new DesignArtifact(row.getId(), row.getDraftId(), row.getRole(), row.storedFile(), row.getChecksum(),
-                        row.getUploadKey(), row.getDocumentChecksum(), row.getTemplateVersion()))
+                        row.getUploadKey(), row.getDocumentChecksum(), row.getTemplateVersion(),
+                        row.getPrintRuleFingerprint()))
                 .toList();
     }
 }

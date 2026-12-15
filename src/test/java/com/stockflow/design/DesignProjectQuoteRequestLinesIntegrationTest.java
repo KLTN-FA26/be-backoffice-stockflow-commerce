@@ -440,7 +440,7 @@ class DesignProjectQuoteRequestLinesIntegrationTest {
         add(project, wanted, returned, 10).andExpect(status().isCreated());
 
         http.asCustomer(account, post("/api/v1/design-projects/" + project + "/review-rounds")
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"designs\":[{\"id\":\"" + returned
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"" + returned
                                 + "\",\"version\":0},{\"id\":\"" + other + "\",\"version\":0}],\"quoteRequest\":"
                                 + "{\"lines\":[{\"designId\":\"" + returned + "\",\"cartons\":20}]}}"))
                 .andExpect(status().isConflict())

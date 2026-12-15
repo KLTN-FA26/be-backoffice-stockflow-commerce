@@ -10,7 +10,6 @@ import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.design.internal.controller.dto.DesignDecisionResponse;
 import com.stockflow.design.internal.controller.dto.DesignDraftResponse;
 import com.stockflow.design.internal.controller.dto.DesignSnapshotResponse;
-import com.stockflow.design.internal.domain.DesignReadRights;
 import com.stockflow.design.internal.service.DesignWorkflowService;
 import org.springframework.data.domain.Pageable;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,10 +32,12 @@ import java.util.UUID;
 class DesignWorkflowController {
     private final DesignWorkflowService service;
     private final DesignWorkflowWebMapper mapper;
+    private final DesignReaders readers;
 
-    DesignWorkflowController(DesignWorkflowService service, DesignWorkflowWebMapper mapper) {
+    DesignWorkflowController(DesignWorkflowService service, DesignWorkflowWebMapper mapper, DesignReaders readers) {
         this.service = service;
         this.mapper = mapper;
+        this.readers = readers;
     }
 
     /**
@@ -55,7 +56,7 @@ class DesignWorkflowController {
     @GetMapping("/{id}")
     @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.READ)
     public ApiResponse<DesignDraftResponse> get(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
-        return ApiResponse.ok(mapper.toResponse(service.get(id, actor(user), readRights(user))));
+        return ApiResponse.ok(mapper.toResponse(service.get(id, actor(user), readers.of(user))));
     }
 
     @GetMapping("/{id}/history")
@@ -63,7 +64,7 @@ class DesignWorkflowController {
     public ApiResponse<PageResponse<DesignDecisionResponse>> history(@PathVariable UUID id,
             @AuthenticatedUser CurrentUser user, @RequestParam(defaultValue = "0") int page,
             @RequestParam(required = false) Integer size) {
-        return ApiResponse.ok(Pages.toResponse(mapper.decisions(service.history(id, actor(user), readRights(user),
+        return ApiResponse.ok(Pages.toResponse(mapper.decisions(service.history(id, actor(user), readers.of(user),
                 pageOf(page, size)))));
     }
 
@@ -89,15 +90,6 @@ class DesignWorkflowController {
     }
 
     static UUID actor(CurrentUser user) { return user == null ? null : user.userId(); }
-
-    /**
-     * What the caller may read beyond their own designs (plan D7): a reviewer reads a design waiting for review, and
-     * whoever reads quote requests reads a design one is open on while it waits or once it is approved.
-     */
-    static DesignReadRights readRights(CurrentUser user) {
-        return user == null ? DesignReadRights.NONE : new DesignReadRights(
-                user.can(DesignResources.DESIGNS, Action.APPROVE), user.can(DesignResources.QUOTE_REQUESTS, Action.READ));
-    }
 
     /** Validated here, not clamped by Spring's resolver: an oversized request is a 400, never a short page. */
     private static Pageable pageOf(int page, Integer size) {

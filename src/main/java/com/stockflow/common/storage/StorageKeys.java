@@ -153,6 +153,11 @@ public final class StorageKeys {
             case "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> ".docx";
             case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> ".xlsx";
             case "model/gltf-binary" -> ".glb";
+            // Design source files: the download keeps the extension the program that opens it expects.
+            case "application/illustrator" -> ".ai";
+            case "application/postscript" -> ".eps";
+            case "image/svg+xml" -> ".svg";
+            case "application/vnd.corel-draw" -> ".cdr";
             default -> "";
         };
     }

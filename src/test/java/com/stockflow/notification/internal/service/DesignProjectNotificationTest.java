@@ -21,11 +21,11 @@ class DesignProjectNotificationTest {
     void aBatchIsOneNoticeForItsRound() {
         var event = new DesignBatchSubmittedForReview(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()), Instant.parse("2026-11-08T03:00:00Z"));
-        InboxMessage message = DesignReviewNotificationListener.message(event);
+        InboxMessage message = DesignReviewNotificationListener.salesMessage(event);
 
         assertThat(message.title()).contains("3 bản");
-        assertThat(message.link()).isEqualTo("/admin/design-review-rounds/" + event.roundId());
-        assertThat(message.dedupeKey()).isEqualTo("design-review-round:" + event.roundId());
+        assertThat(message.link()).isEqualTo("/admin/design-sales-reviews/" + event.roundId());
+        assertThat(message.dedupeKey()).isEqualTo("design-sales-review-round:" + event.roundId());
     }
 
     @Test

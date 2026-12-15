@@ -31,6 +31,7 @@ import com.stockflow.order.internal.service.ProductionSampleService;
 import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.order.internal.service.ShippingWarehouseService;
 import com.stockflow.order.internal.service.ShippingWarehouseService.BatchCoverage;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.Await;
 import com.stockflow.support.CartonRows;
 import com.stockflow.support.ConfirmedDesigns;
@@ -450,8 +451,9 @@ class AwaitingStockIntegrationTest {
                             ReferenceRows.designProject(jdbc, DemoData.CUSTOMER_ID));
             jdbc.update("""
                     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
-                                                        artifact_manifest)
-                    VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb)""",
+                                                        artifact_manifest%s)
+                    VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb%s)"""
+                    .formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
                     snapshot, draft, "a".repeat(64));
             jdbc.update("""
                     INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount,

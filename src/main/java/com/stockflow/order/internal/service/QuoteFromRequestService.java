@@ -79,6 +79,7 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         Optional<Quote> earlier = repository.findByRequestId(quoteRequestId);
         if (earlier.isPresent()) {
             Quote drawn = earlier.get();
+            requireReachable(staff, drawn.customerId());
             if (drawn.status() == com.stockflow.order.internal.domain.QuoteStatus.CANCELLED && drawn.sentAt() == null) {
                 // LC-3: the request closed when its draft was drawn; cancelling the draft is Sales closing it.
                 throw new BusinessException(ErrorCode.DESIGN_QUOTE_REQUEST_CLOSED,
@@ -87,10 +88,9 @@ public class QuoteFromRequestService implements QuotesFromRequests {
             }
             return new Drawn(earlier.get().id(), earlier.get().quoteNumber(), earlier.get().customerId(), false);
         }
-        Asked asked = project(requestId);
-        // 14 BR-25: the request card shows to every salesperson; drawing the quote up is for whoever may act for the
-        // customer - refused before the request is closed. It claims nobody (D43).
-        ownership.requireMayActFor(staff, asked.customerId());
+        // 14 BR-25: drawing the quote up is for whoever may act for the customer - refused before the request is
+        // closed, and before anything about it is told (project). It claims nobody (D43).
+        Asked asked = project(staff, requestId);
         Instant now = clock.instant();
         LocalDate today = LocalDate.ofInstant(now, BUSINESS_ZONE);
         // Flow audit 2026-12-03 §2.2: the quote is the request's project's, delivered where the request asked (Q15).
@@ -107,6 +107,16 @@ public class QuoteFromRequestService implements QuotesFromRequests {
         events.publishEvent(new QuoteDrawnFromRequest(quote.id(), quote.number(), asked.customerId(), scope.name(),
                 requestId, staff.userId(), now));
         return new Drawn(quote.id(), quote.number(), asked.customerId(), true);
+    }
+
+    /**
+     * Owner decision 2026-12-14: a request of a customer the staff member may not act for is not in their Sales box,
+     * so drawing a quote from it is answered as if it did not exist - 404, not the owner-naming 409 of a quote step.
+     */
+    private void requireReachable(CurrentUser staff, UUID customerId) {
+        if (!ownership.mayActFor(staff, customerId)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
     }
 
     /**
@@ -133,9 +143,10 @@ public class QuoteFromRequestService implements QuotesFromRequests {
      * A project's request, read under its lock (taken after its project's, as the customer's changes take them): a
      * line asked before its design was approved (12 BR-25) is drawn only once it is, and no line moves meanwhile.
      */
-    private Asked project(UUID requestId) {
+    private Asked project(CurrentUser staff, UUID requestId) {
         QuoteRequests.ProjectRequest asked = requests.lockProjectRequest(requestId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        requireReachable(staff, asked.customerId());
         requireOpen(asked.status());
         if (asked.mergePending()) {
             // Flow audit 2026-12-03 §4.4: a merge ask is answered by merging or declining it, not by a quote of its own.

@@ -36,12 +36,15 @@ import org.springframework.transaction.support.TransactionOperations;
 /**
  * Submits one or more drafts of a design project together (kltn-docs 12 §4.10; BR-05, BR-19): all of them or none - the
  * only way a design is submitted for review (owner decision 2026-12-01). Each is checked by
- * {@link DesignSubmissionService} (the preflight, its files, its print file); if
- * any does not pass, none goes, each failing design's history says why ({@code PREFLIGHT_FAILED}) and so does the
- * project's ({@code BATCH_PREFLIGHT_FAILED}). If all pass, they wait for review together in one round - one item of the
- * Production Coordinator's queue, announced once ({@link DesignBatchSubmittedForReview}).
+ * {@link DesignSubmissionService} (the preflight with its levels, its files, its print file); if
+ * any has a blocking finding, none goes, each failing design's history says why ({@code PREFLIGHT_FAILED}) and so does the
+ * project's ({@code BATCH_PREFLIGHT_FAILED}). If all pass, they wait together in one round - for Sales first, then the
+ * Production Coordinator (design-3d-print plan §11), announced once ({@link DesignBatchSubmittedForReview}). The
+ * customer confirms with the round that they hold the rights to the images (task 3.6).
  *
- * <p>Three steps: short reads, the print files with no transaction held, and one short transaction that locks the project, then each design in id order, and submits them only if nothing moved.</p>
+ * <p>Three steps: short reads; with no transaction held, each design's images read by the server (task 2.5), its
+ * preflight and its print file; and one short transaction that locks the project, then each design in id order, and
+ * submits them only if nothing moved - each with the colours its preflight counted and its "needs checking" flags.</p>
  *
  * <p>A batch may ask a quote over its designs too (BR-25.1): the quote request is checked before anything else - every
  * fault at once, under {@code quoteRequest.} -, and asked in the transaction that submits the designs, so both happen
@@ -121,11 +124,18 @@ public class DesignBatchSubmissionService {
     public record Submitted(UUID roundId, UUID quoteRequestId) {
     }
 
-    /** As {@link #submit(UUID, UUID, List, QuoteAsk)}, asking no quote. */
+    /**
+     * The wording of the commitment a customer agrees to when submitting: they hold the rights to every image of the
+     * designs (task 3.6), recorded on the round ({@code design_review_round.image_rights_terms}). The storefront shows
+     * the text of this version; a new wording is a new version, and the rounds keep the one they were submitted under.
+     */
+    public static final String IMAGE_RIGHTS_TERMS = "IMAGE-RIGHTS/1";
+
+    /** As {@link #submit(UUID, UUID, List, QuoteAsk, boolean)}, asking no quote. */
     @Auditable(action = AuditAction.UPDATE, resourceType = "design-project", resourceId = "#projectId")
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public UUID submit(UUID projectId, UUID actor, List<DesignAtVersion> designs) {
-        return submit(projectId, actor, designs, null).roundId();
+    public UUID submit(UUID projectId, UUID actor, List<DesignAtVersion> designs, boolean imageRightsConfirmed) {
+        return submit(projectId, actor, designs, null, imageRightsConfirmed).roundId();
     }
 
     /**
@@ -133,14 +143,18 @@ public class DesignBatchSubmissionService {
      *
      * @param quote the quote asked with the batch (BR-25.1), or null: the project's open request takes its lines -
      *              those of other designs kept - or a new one opens
+     * @param imageRightsConfirmed the customer confirmed they hold the rights to the designs' images (task 3.6):
+     *              required, recorded on the round with who and when
      * @return the review round they wait in, and the quote request asked
-     * @throws BusinessException 400 {@code VALIDATION_FAILED} with {@code fieldErrors} on {@code quoteRequest.lines[i]
+     * @throws BusinessException 400 {@code VALIDATION_FAILED} on {@code imageRightsConfirmed} when it is not true, before
+     *         anything else; 400 {@code VALIDATION_FAILED} with {@code fieldErrors} on {@code quoteRequest.lines[i]
      *         .designId} (a design not in the batch, or named twice), {@code quoteRequest.lines[i].cartons},
      *         {@code quoteRequest.desiredDeliveryDate} - before anything else, nothing submitted; 400
      *         {@code QUOTE_REQUEST_ADDRESS_INVALID} on {@code quoteRequest.deliveryAddressId}, 409
      *         {@code QUOTE_REQUEST_DESIGN_ALREADY_ASKED} on {@code quoteRequest.lines[i].whenAlreadyAsked} - before the
      *         preflight, nothing submitted; 409 {@code CUSTOMER_NOT_ACTIVE} when a quote is asked; 422 {@code DESIGN_BATCH_PREFLIGHT_FAILED} with {@code details.designs} - each
-     *         {@code {designId, issues?, roles?}} - when any does not pass; 400 for fewer than
+     *         {@code {designId, issues?, roles?}}, each issue {@code {rule, level, surfaceCode?, elementId?, message,
+     *         values?}} - when any has a BLOCK finding or files to render again; 400 for fewer than
      *         {@value DesignProjectRules#MIN_BATCH} designs or one named twice; 409 {@code DESIGN_PROJECT_ARCHIVED};
      *         404 {@code NOT_FOUND} for a design gone from the project or never in it, 409 {@code DESIGN_NOT_DRAFT},
      *         409 {@code CONFLICT} for a stale version: every design of the batch refused is named, whichever step met
@@ -150,7 +164,13 @@ public class DesignBatchSubmissionService {
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "design-project", resourceId = "#projectId")
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public Submitted submit(UUID projectId, UUID actor, List<DesignAtVersion> designs, QuoteAsk quote) {
+    public Submitted submit(UUID projectId, UUID actor, List<DesignAtVersion> designs, QuoteAsk quote,
+                            boolean imageRightsConfirmed) {
+        if (!imageRightsConfirmed) {
+            String message = "Confirm that you hold the rights to every image of the designs you submit";
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, message, List.of(
+                    new com.stockflow.common.api.FieldError("imageRightsConfirmed", message, "AssertTrue")));
+        }
         if (designs == null || designs.size() < DesignProjectRules.MIN_BATCH) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                     "Choose at least " + DesignProjectRules.MIN_BATCH + " draft to submit");
@@ -193,15 +213,20 @@ public class DesignBatchSubmissionService {
             return found;
         });
 
+        // With no transaction held: each design's images read and its preflight run, then its print file. A design
+        // fails on a BLOCK finding; its answer lists every finding, REVIEW and NOTE too, each with its level.
         List<Map<String, Object>> failures = new ArrayList<>();
         Map<UUID, List<LayoutPreflight.Issue>> failedPreflight = new LinkedHashMap<>();
+        Map<UUID, DesignSubmissionService.Assessment> assessed = new LinkedHashMap<>();
         plans.forEach((id, plan) -> {
-            List<LayoutPreflight.Issue> issues = new ArrayList<>(plan.issues());
-            if (issues.isEmpty() && plan.outdatedFiles().isEmpty()) {
+            DesignSubmissionService.Assessment assessment = submissions.assess(plan);
+            assessed.put(id, assessment);
+            List<LayoutPreflight.Issue> issues = new ArrayList<>(assessment.issues());
+            if (!assessment.blocked() && plan.outdatedFiles().isEmpty()) {
                 issues.addAll(submissions.printFileIssues(plan));
             }
-            if (!issues.isEmpty()) {
-                failedPreflight.put(id, issues);
+            if (issues.stream().anyMatch(LayoutPreflight.Issue::blocks)) {
+                failedPreflight.put(id, issues.stream().filter(LayoutPreflight.Issue::blocks).toList());
                 failures.add(Map.of("designId", id.toString(), "issues", LayoutPreflight.asMaps(issues)));
             } else if (!plan.outdatedFiles().isEmpty()) {
                 failures.add(Map.of("designId", id.toString(), "roles", plan.outdatedFiles()));
@@ -220,7 +245,7 @@ public class DesignBatchSubmissionService {
                     failures.size() + " of " + designs.size() + " designs did not pass; none was submitted", List.of(),
                     Map.of("designs", failures));
         }
-        return tx.execute(status -> submitLocked(projectId, actor, designs, plans, quote));
+        return tx.execute(status -> submitLocked(projectId, actor, designs, plans, assessed, quote));
     }
 
     /**
@@ -228,7 +253,8 @@ public class DesignBatchSubmissionService {
      * quote asked over them, its request locked last.
      */
     private Submitted submitLocked(UUID projectId, UUID actor, List<DesignAtVersion> designs,
-                                   Map<UUID, DesignSubmissionService.Plan> plans, QuoteAsk quote) {
+                                   Map<UUID, DesignSubmissionService.Plan> plans,
+                                   Map<UUID, DesignSubmissionService.Assessment> assessed, QuoteAsk quote) {
         DesignProjectJpaEntity project = projects.lockActive(projectId, actor);
         Instant now = clock.instant();
         List<DesignAtVersion> ordered = designs.stream().sorted(Comparator.comparing(DesignAtVersion::id)).toList();
@@ -257,10 +283,11 @@ public class DesignBatchSubmissionService {
         if (!refused.isEmpty()) {
             throw refusal(refused, designs.size());
         }
-        DesignReviewRoundJpaEntity round = rounds.saveAndFlush(new DesignReviewRoundJpaEntity(projectId, actor, now));
+        DesignReviewRoundJpaEntity round = rounds.saveAndFlush(new DesignReviewRoundJpaEntity(projectId, actor, now,
+                IMAGE_RIGHTS_TERMS));
         for (DesignAtVersion design : ordered) {
             submissions.submitOne(locked.get(design.id()), actor, design.version(), plans.get(design.id()),
-                    round.getId());
+                    assessed.get(design.id()), round.getId());
             members.save(new DesignReviewRoundDesignJpaEntity(round.getId(), design.id()));
         }
         members.flush();

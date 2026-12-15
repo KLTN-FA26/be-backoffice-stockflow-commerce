@@ -78,11 +78,36 @@ public interface DesignDraftJpaRepository extends BaseJpaRepository<DesignDraftJ
         long getPending();
     }
 
-    /** The designs waiting for review on each of {@code templateIds}, in one grouped count; none, no row. */
+    /**
+     * The designs waiting for review - for Sales or for the coordinator (design-3d-print plan §11.2 rule 7: an edit
+     * outdates the files of both alike) - on each of {@code templateIds}, in one grouped count; none, no row.
+     */
     @Query("select d.templateId as templateId, count(d) as pending from DesignDraftJpaEntity d "
             + "where d.templateId in :templateIds "
-            + "and d.status = com.stockflow.design.internal.domain.DesignStatus.PENDING_REVIEW group by d.templateId")
+            + "and d.status in (com.stockflow.design.internal.domain.DesignStatus.SALES_REVIEW, "
+            + "com.stockflow.design.internal.domain.DesignStatus.PENDING_REVIEW) group by d.templateId")
     java.util.List<PendingOn> pendingReviewsOn(@Param("templateIds") Collection<UUID> templateIds);
+
+    /** How many designs chose a print method, and how many of those wait for Sales or the coordinator. */
+    interface MethodUsage {
+        String getMethodCode();
+
+        long getDesigns();
+
+        long getPending();
+    }
+
+    /**
+     * The designs, archived ones aside, that chose each of {@code methodCodes} and, of those, the ones waiting for
+     * Sales or the coordinator ({@code product :: spi PrintMethodDesigns}); in one grouped count, no row for a method
+     * no design chose.
+     */
+    @Query("select d.printMethodCode as methodCode, count(d) as designs, "
+            + "sum(case when d.status in (com.stockflow.design.internal.domain.DesignStatus.SALES_REVIEW, "
+            + "com.stockflow.design.internal.domain.DesignStatus.PENDING_REVIEW) then 1L else 0L end) as pending "
+            + "from DesignDraftJpaEntity d where d.printMethodCode in :methodCodes "
+            + "and d.status <> com.stockflow.design.internal.domain.DesignStatus.ARCHIVED group by d.printMethodCode")
+    java.util.List<MethodUsage> printMethodUsage(@Param("methodCodes") Collection<String> methodCodes);
 
     /** A project's designs, archived ones aside, the oldest first: the project's view, side by side (§4.9 step 30). */
     @Query("select d from DesignDraftJpaEntity d where d.projectId = :projectId "

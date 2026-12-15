@@ -16,6 +16,7 @@ import com.stockflow.product.api.ProductKind;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
@@ -162,19 +163,24 @@ class CustomerDesignIntegrationTest {
                 .content("{\"version\":" + version + ",\"document\":" + document + "}"));
     }
 
+    /** The print block of {@link #layout}: screen printing on one side, one black ink. */
+    private static final String PRINT = "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\","
+            + "\"underbase\":false,\"inks\":[{\"hex\":\"#1A1A1A\",\"name\":\"Đen\"}]}, ";
+
     /** A layout of this design's template with {@code elements} on the cup's wall. */
     private String layout(String elements) {
-        return "{\"schemaVersion\": 1, \"templateCode\": \"CUP12-BODY\", \"sku\": \"" + sku + "\", \"surfaces\": "
+        return "{\"schemaVersion\": 2, \"templateCode\": \"CUP12-BODY\", \"sku\": \"" + sku + "\", "
+                + PRINT + "\"surfaces\": "
                 + "{\"BODY\": {\"background\": {\"kind\": \"none\"}, \"elements\": [" + elements + "]}}}";
     }
 
     private static String text(String id) {
-        return "{\"id\":\"" + id + "\",\"type\":\"text\",\"content\":\"Cà phê A\",\"sizePt\":12.50,"
+        return "{\"id\":\"" + id + "\",\"type\":\"text\",\"content\":\"Cà phê A\",\"color\":\"#1A1A1A\",\"sizePt\":12.50,"
                 + "\"placement\":{\"u\":1e2,\"v\":-0.0,\"rotationDeg\":0,\"scale\":1}}";
     }
 
     private static String image(String id, String assetId) {
-        return "{\"id\":\"" + id + "\",\"type\":\"image\",\"assetId\":\"" + assetId + "\",\"naturalWidthPx\":1000,"
+        return "{\"id\":\"" + id + "\",\"type\":\"image\",\"inks\":[],\"tone\":\"flat\",\"assetId\":\"" + assetId + "\",\"naturalWidthPx\":1000,"
                 + "\"naturalHeightPx\":800,\"widthMm\":50,\"heightMm\":40}";
     }
 
@@ -229,6 +235,43 @@ class CustomerDesignIntegrationTest {
                 .andExpect(jsonPath("$.data.items[0].id").value(id));
     }
 
+    private List<String> printColumns(String id) {
+        return jdbc.queryForObject("SELECT print_method_code, print_layout FROM design.design_draft WHERE id = ?::uuid",
+                (rs, n) -> java.util.Arrays.asList(rs.getString(1), rs.getString(2)), id);
+    }
+
+    private ResultActions startWith(String printJson) throws Exception {
+        return mvc.perform(post("/api/v1/designs/mine").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"productId\":\"" + productId + "\",\"sku\":\"" + sku
+                        + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly in lụa\",\"projectId\":\"" + project
+                        + "\"," + printJson + "}"));
+    }
+
+    @Test
+    void aDesignStartedWithAPrintMethodIsALayoutOfVersionTwoAndItsDraftCarriesTheChoice() throws Exception {
+        String id = data(startWith("\"printMethodCode\":\"SCREEN\",\"printLayout\":\"ONE_SIDE\"")
+                .andExpect(status().isCreated())).get("id").asText();
+
+        mvc.perform(get("/api/v1/designs/" + id + "/document"))
+                .andExpect(jsonPath("$.data.document.schemaVersion").value(2))
+                .andExpect(jsonPath("$.data.document.print.methodCode").value("SCREEN"))
+                .andExpect(jsonPath("$.data.document.print.layout").value("ONE_SIDE"))
+                .andExpect(jsonPath("$.data.document.print.underbase").value(false))
+                .andExpect(jsonPath("$.data.document.print.inks.length()").value(0));
+        assertThat(printColumns(id)).containsExactly("SCREEN", "ONE_SIDE");
+        // Without one it is version 1 and the draft has none.
+        assertThat(printColumns(started().get("id").asText())).containsExactly(null, null);
+
+        // Both or neither, and one the template offers: dry offset prints plastic cups, not paper.
+        long designs = jdbc.queryForObject("SELECT count(*) FROM design.design_draft", Long.class);
+        startWith("\"printMethodCode\":\"SCREEN\"").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("printMethodCode"));
+        startWith("\"printMethodCode\":\"DRY_OFFSET\",\"printLayout\":\"TWO_SIDES\"")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("printMethodCode"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM design.design_draft", Long.class)).isEqualTo(designs);
+    }
+
     @Test
     void aLayoutIsStoredCanonicallyAndEverySaveMovesTheVersion() throws Exception {
         String id = started().get("id").asText();
@@ -255,7 +298,7 @@ class CustomerDesignIntegrationTest {
     void aLayoutThatIsNotThisDesignsIsRefused() throws Exception {
         String id = started().get("id").asText();
 
-        save(id, 0, layout("").replace("\"schemaVersion\": 1", "\"schemaVersion\": 2"))
+        save(id, 0, layout("").replace(PRINT, ""))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("document"));
@@ -263,6 +306,11 @@ class CustomerDesignIntegrationTest {
         save(id, 0, layout("").replace("\"BODY\"", "\"FRONT\"")).andExpect(status().isBadRequest());
         save(id, 0, layout(text("t1") + "," + text("t1"))).andExpect(status().isBadRequest());
         save(id, 0, layout("{\"id\":\"x\",\"type\":\"video\"}")).andExpect(status().isBadRequest());
+        // A print method that does not exist is the layout's fault (400 on document), not a key conflict (409).
+        save(id, 0, layout("").replace("\"methodCode\":\"SCREEN\"", "\"methodCode\":\"ZZZ\""))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("document"));
         List<String> many = new ArrayList<>();
         for (int i = 0; i <= 200; i++) {
             many.add(text("t" + i));
@@ -293,12 +341,12 @@ class CustomerDesignIntegrationTest {
     void aLayoutOverTheLimitIsRefusedEvenWhenOnlyItsCanonicalFormIs() throws Exception {
         String id = started().get("id").asText();
         // Over the request cap: refused before anything reads it.
-        save(id, 0, layout("{\"id\":\"t\",\"type\":\"text\",\"content\":\"" + "x".repeat(1_100_000) + "\"}"))
+        save(id, 0, layout("{\"id\":\"t\",\"type\":\"text\",\"color\":\"#1A1A1A\",\"content\":\"" + "x".repeat(1_100_000) + "\"}"))
                 .andExpect(status().isPayloadTooLarge())
                 .andExpect(jsonPath("$.errorCode").value("REQUEST_BODY_TOO_LARGE"));
         // Under the cap, over the document limit.
         String padding = "\"" + "x".repeat(1_000_000) + "\"";
-        save(id, 0, layout("{\"id\":\"t\",\"type\":\"text\",\"content\":" + padding + "}"))
+        save(id, 0, layout("{\"id\":\"t\",\"type\":\"text\",\"color\":\"#1A1A1A\",\"content\":" + padding + "}"))
                 .andExpect(status().isPayloadTooLarge())
                 .andExpect(jsonPath("$.errorCode").value("REQUEST_BODY_TOO_LARGE"));
 
@@ -374,8 +422,10 @@ class CustomerDesignIntegrationTest {
         String id = started().get("id").asText();
         // Submitted from another tab: the status and the version both moved. The tab still holding version 0 is told
         // the design is no longer a draft (FE request 2026-11-18 BE-15), not that it is stale - as a submission is.
-        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET status = 'PENDING_REVIEW',"
-                + " review_requested_at = NOW(), version = version + 1 WHERE id = ?::uuid", id));
+        tx.executeWithoutResult(s -> {
+            ApprovedPrint.submitted(jdbc, id,
+                    "status = 'PENDING_REVIEW', review_requested_at = NOW(), version = version + 1");
+        });
 
         save(id, 0, layout("")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_DRAFT"));
@@ -513,14 +563,15 @@ class CustomerDesignIntegrationTest {
         UUID snapshot = Identifiers.newId();
         UUID preview = Identifiers.newId();
         tx.executeWithoutResult(s -> {
-            jdbc.update("UPDATE design.design_draft SET status = 'APPROVED' WHERE id = ?::uuid", id);
+            ApprovedPrint.submitted(jdbc, id, "status = 'APPROVED'");
             jdbc.update("INSERT INTO design.design_artifact (id, draft_id, storage_key, original_name, content_type, "
                     + "size_bytes, stored_at, checksum, created_at, artifact_role) VALUES (?, ?::uuid, "
                     + "'design-artifacts/2026/11/' || ? || '.png', 'preview.png', 'image/png', 10, NOW(), ?, NOW(), "
                     + "'CUSTOMER_PREVIEW')", preview, id, preview.toString(), "c".repeat(64));
-            jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec) VALUES (?, ?::uuid, "
-                    + "?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo')", snapshot, id,
+            jdbc.update(("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
+                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec%s"
+                    + ") VALUES (?, ?::uuid, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, "
+                    + "'Logo'%s)").formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES), snapshot, id,
                     "a".repeat(64), preview, staff, staff);
         });
 
@@ -533,6 +584,8 @@ class CustomerDesignIntegrationTest {
         String copy = revision.get("id").asText();
 
         assertThat(storedLayout(copy)).isEqualTo(storedLayout(id));
+        // The print choice comes with the layout (design-3d-print plan §4.4): derived from it, as on every write.
+        assertThat(printColumns(copy)).containsExactly("SCREEN", "ONE_SIDE");
         assertThat(jdbc.queryForObject("SELECT storage_key FROM design.design_asset WHERE draft_id = ?::uuid AND id = ?",
                 String.class, copy, logo)).startsWith("design-assets/");
         // It is a revision of the approved design, and it is in the source's project (BR-23.3).
@@ -580,9 +633,9 @@ class CustomerDesignIntegrationTest {
     @Test
     void aDocumentAtTheLimitSavesThoughItsRequestIsLarger() throws Exception {
         String id = started().get("id").asText();
-        String empty = CanonicalJson.canonicalize(layout("{\"id\":\"t\",\"type\":\"text\",\"content\":\"\"}"));
+        String empty = CanonicalJson.canonicalize(layout("{\"id\":\"t\",\"type\":\"text\",\"color\":\"#1A1A1A\",\"content\":\"\"}"));
         int room = 1_000_000 - empty.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-        String full = layout("{\"id\": \"t\", \"type\": \"text\", \"content\": \"" + "x".repeat(room) + "\"}");
+        String full = layout("{\"id\": \"t\", \"type\": \"text\", \"color\": \"#1A1A1A\", \"content\": \"" + "x".repeat(room) + "\"}");
 
         save(id, 0, full).andExpect(status().isOk());
         assertThat(storedLayout(id).getBytes(java.nio.charset.StandardCharsets.UTF_8)).hasSize(1_000_000);
@@ -641,9 +694,9 @@ class CustomerDesignIntegrationTest {
                     + "size_bytes, stored_at, checksum, created_at, artifact_role) VALUES (?, ?, "
                     + "'design-artifacts/2026/11/' || ? || '.png', 'preview.png', 'image/png', 10, NOW(), ?, NOW(), "
                     + "'CUSTOMER_PREVIEW')", preview, approved, preview.toString(), "c".repeat(64));
-            jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec) VALUES (?, ?, ?, "
-                    + "'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo')", Identifiers.newId(),
+            jdbc.update(("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
+                    + "created_at, artifact_manifest, artifact_id, confirmed_by, reviewed_by, spec%s"
+                    + ") VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb, ?, ?, ?, 'Logo'%s)").formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES), Identifiers.newId(),
                     approved, "a".repeat(64), preview, staff, staff);
             for (int i = 0; i < 50; i++) {
                 jdbc.update("INSERT INTO design.design_draft (id, customer_id, product_id, status, created_at, "

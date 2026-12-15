@@ -32,5 +32,15 @@ public record CustomerSkuResponse(
         String ownerCustomerName,
         @Schema(description = "The owner as a document code spells them: their tax code, or KH and eight characters of "
                 + "the id", example = "0312345678")
-        String ownerCustomerCode) {
+        String ownerCustomerCode,
+        @Schema(description = "Task 3.1: what the SKU's approved design is printed with; descriptive, never priced. "
+                + "Null when the design has no print facts")
+        Print print) {
+
+    /** The print method, layout and confirmed colours of the SKU's approved design. */
+    @Schema(name = "CustomerSkuPrint")
+    public record Print(@Schema(example = "PAD_PRINT") String methodCode, String methodName,
+                        @Schema(allowableValues = {"ONE_SIDE", "TWO_SIDES", "FULL_WRAP"}) String layout,
+                        int colourCount, int plateCount) {
+    }
 }

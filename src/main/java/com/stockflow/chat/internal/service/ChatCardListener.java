@@ -52,6 +52,12 @@ class ChatCardListener {
         event.designIds().forEach(cards::designChanged);
     }
 
+    /** Designs Sales forwarded to the coordinator (design-3d-print plan §11): their cards show the new step. */
+    @ApplicationModuleListener
+    public void on(com.stockflow.contracts.DesignsForwardedForReview event) {
+        event.designIds().forEach(cards::designChanged);
+    }
+
     @ApplicationModuleListener
     public void on(com.stockflow.contracts.DesignProjectQuoteRequestClosed event) {
         cards.projectQuoteRequestClosed(event.requestId());

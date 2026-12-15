@@ -23,6 +23,7 @@ import com.stockflow.design.internal.entity.DesignDocumentJpaEntity;
 import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import com.stockflow.design.internal.entity.DesignProjectJpaEntity;
 import com.stockflow.design.internal.repository.DesignAssetJpaRepository;
+import com.stockflow.design.internal.repository.DesignSourceFileJpaRepository;
 import com.stockflow.design.internal.repository.DesignDecisionJpaRepository;
 import com.stockflow.design.internal.repository.DesignDocumentJpaRepository;
 import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
@@ -68,6 +69,7 @@ public class CustomerDesignService {
     private final DesignDraftJpaRepository drafts;
     private final DesignDocumentJpaRepository documents;
     private final DesignAssetJpaRepository assets;
+    private final DesignSourceFileJpaRepository sourceFiles;
     private final DesignDecisionJpaRepository decisions;
     private final DesignSnapshotJpaRepository snapshots;
     private final CustomerService customers;
@@ -81,18 +83,21 @@ public class CustomerDesignService {
     private final FileTransfers files;
     private final TemplateAvailability availability;
     private final com.stockflow.product.api.ProductPublication publication;
+    private final PrintRules printRules;
 
     @SuppressWarnings("java:S107")
     public CustomerDesignService(DesignDraftJpaRepository drafts, DesignDocumentJpaRepository documents,
-                                 DesignAssetJpaRepository assets,
+                                 DesignAssetJpaRepository assets, DesignSourceFileJpaRepository sourceFiles,
                                  DesignDecisionJpaRepository decisions, DesignSnapshotJpaRepository snapshots,
                                  CustomerService customers, ProductService products, PrintConfigs printConfigs,
                                  DraftViews views, DesignProjectQuoteRequestService projectQuoteRequests, DesignProjectService projects, EntityManager entityManager, Clock clock,
                                  FileTransfers files, TemplateAvailability availability,
-                                 com.stockflow.product.api.ProductPublication publication) {
+                                 com.stockflow.product.api.ProductPublication publication, PrintRules printRules) {
+        this.printRules = printRules;
         this.drafts = drafts;
         this.documents = documents;
         this.assets = assets;
+        this.sourceFiles = sourceFiles;
         this.decisions = decisions;
         this.snapshots = snapshots;
         this.customers = customers;
@@ -113,7 +118,13 @@ public class CustomerDesignService {
      * design project to start it in, if the customer picks one (§4.1 step 3). Every new design belongs to a project:
      * without one it goes into the customer's default project (BR-23.2, owner decision 2026-12-01).
      */
-    public record StartDesign(UUID productId, String sku, String templateCode, String name, UUID projectId) {
+    public record StartDesign(UUID productId, String sku, String templateCode, String name, UUID projectId,
+                              String printMethodCode, String printLayout) {
+
+        /** Started with no print method chosen yet: the studio asks for one. */
+        public StartDesign(UUID productId, String sku, String templateCode, String name, UUID projectId) {
+            this(productId, sku, templateCode, name, projectId, null, null);
+        }
     }
 
     /** A design's layout as stored: canonical JSON, its checksum, and the design version it was read at. */
@@ -128,6 +139,10 @@ public class CustomerDesignService {
      * <p>It is started in the project named, one of the caller's open projects with room, or else in the customer's
      * default project, made if needed (BR-23.2): either is checked and locked before the draft limit and before anything
      * is written, so a refused start leaves nothing behind.</p>
+     *
+     * <p>With a print method and layout (design-3d-print plan §4.1 step 1, §4.4), both or neither, offered on the
+     * template: the empty layout is of schema version 2 and carries the choice, and so do the draft's columns. Without,
+     * it is of version 1 and the studio asks for one before the design can be submitted.</p>
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "design")
     public DesignWorkflowService.DraftView start(UUID actor, StartDesign command) {
@@ -139,6 +154,8 @@ public class CustomerDesignService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND,
                         "This variant has no active template " + command.templateCode()));
         requireOnStorefront(command.productId(), command.sku());
+        DesignDocumentRules.PrintChoice choice = offeredChoice(template, command.printMethodCode(),
+                command.printLayout());
         DesignProjectJpaEntity project = command.projectId() == null
                 ? projects.lockDefaultForNewDesign(actor, customer.customerId())
                 : projects.lockForNewDesign(command.projectId(), actor, customer.customerId());
@@ -148,8 +165,10 @@ public class CustomerDesignService {
                 command.name().strip(), null, DesignStatus.DRAFT);
         draft.ownedBy(actor);
         draft.drawOn(template.variantId(), template.sku(), template.templateId(), template.code());
+        Map<String, Object> empty = DesignDocumentRules.empty(frame(template, List.of()), choice);
+        choosePrintOf(draft, empty);
         projects.writeNew(project, draft, actor);
-        String layout = CanonicalJson.canonical(DesignDocumentRules.empty(frame(template, List.of())));
+        String layout = CanonicalJson.canonical(empty);
         documents.save(new DesignDocumentJpaEntity(draft.getId(), layout, CanonicalJson.sha256Hex(layout),
                 clock.instant()));
         decide(draft, actor, DesignDecisionType.CREATED, "SKU " + template.sku() + ", template " + template.code());
@@ -184,7 +203,7 @@ public class CustomerDesignService {
     @Transactional(readOnly = true)
     public DocumentView document(UUID id, UUID actor, DesignReadRights rights) {
         DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getStatus(),
+        CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
                 draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id));
         DesignDocumentJpaEntity layout = documents.findById(id)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "This design has no layout"));
@@ -220,6 +239,11 @@ public class CustomerDesignService {
         if (problem != null) {
             throw invalid("document", problem, "DesignDocument");
         }
+        DesignDocumentRules.PrintChoice named = DesignDocumentRules.printChoice(document);
+        if (named != null && !printRules.methodExists(named.methodCode())) {
+            throw invalid("document", "print.methodCode " + named.methodCode() + " names no print method",
+                    "DesignDocument");
+        }
         String layout = canonical(document);
         String checksum = CanonicalJson.sha256Hex(layout);
         Instant at = clock.instant();
@@ -230,10 +254,54 @@ public class CustomerDesignService {
             stored.replace(layout, checksum, at);
         }
         documents.saveAndFlush(stored);
-        // Only the layout's row changed; the design's version must still move, or a second tab holding the same
-        // version would overwrite this save.
-        entityManager.lock(draft, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+        if (choosePrintOf(draft, document)) {
+            drafts.saveAndFlush(draft);
+        } else {
+            // Only the layout's row changed; the design's version must still move, or a second tab holding the same
+            // version would overwrite this save.
+            entityManager.lock(draft, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+        }
         return new DocumentView(id, draft.getVersion(), layout, checksum, at);
+    }
+
+    /**
+     * The draft printed with another method and layout offered on its template (design-3d-print plan §11.3: the
+     * customer takes a return's suggestion with one click, or changes their mind): the layout's {@code print} block
+     * names them, its underbase and inks kept, and the design's columns follow. The files rendered before no longer fit
+     * the layout - its checksum moved - so the studio renders them again before the design is submitted.
+     *
+     * @throws BusinessException 404 for anyone but the owner; 409 {@code CONFLICT} on a stale version,
+     *         {@code DESIGN_NOT_DRAFT}; 400 {@code VALIDATION_FAILED} on {@code printMethodCode} for a pair the
+     *         template does not offer
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "design", resourceId = "#id")
+    public DocumentView choosePrint(UUID id, UUID actor, long version, String methodCode, String layoutCode) {
+        if (methodCode == null || layoutCode == null) {
+            throw invalid("printMethodCode", "printMethodCode and printLayout are given together", "PrintChoice");
+        }
+        DesignDraftJpaEntity draft = lockOwnDraft(id, actor, version);
+        if (draft.getTemplateId() == null) {
+            throw new BusinessException(ErrorCode.CONFLICT, "This design was not started on a template");
+        }
+        PrintConfig template = printConfigs.byId(draft.getTemplateId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND));
+        DesignDocumentRules.PrintChoice choice = offeredChoice(template, methodCode.strip(), layoutCode.strip());
+        DesignDocumentJpaEntity stored = documents.findById(id)
+                .orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT, "The design has no layout yet"));
+        if (!(CanonicalJson.parse(stored.getDocument()) instanceof Map<?, ?> document)) {
+            throw new BusinessException(ErrorCode.CONFLICT, "The design's layout is not a JSON object");
+        }
+        Map<String, Object> chosen = DesignDocumentRules.withPrintChoice(document, choice);
+        String layout = canonical(chosen);
+        Instant at = clock.instant();
+        stored.replace(layout, CanonicalJson.sha256Hex(layout), at);
+        documents.saveAndFlush(stored);
+        if (choosePrintOf(draft, chosen)) {
+            drafts.saveAndFlush(draft);
+        } else {
+            entityManager.lock(draft, LockModeType.PESSIMISTIC_FORCE_INCREMENT);
+        }
+        return new DocumentView(id, draft.getVersion(), layout, stored.getChecksum(), at);
     }
 
     /**
@@ -248,7 +316,7 @@ public class CustomerDesignService {
     @Transactional(readOnly = true)
     public String template(UUID id, UUID actor, DesignReadRights rights) {
         DesignDraftJpaEntity draft = drafts.findById(id).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-        CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getStatus(),
+        CustomerDesignRules.requireReader(actor, draft.getOwnerUserId(), draft.getCustomerId(), draft.getStatus(),
                 draft.getTemplateId() != null, rights, () -> drafts.hasOpenQuoteRequest(id));
         if (draft.getTemplateId() == null) {
             throw new BusinessException(ErrorCode.PRINT_CONFIG_NOT_FOUND, "This design was not started on a template");
@@ -280,7 +348,7 @@ public class CustomerDesignService {
 
     /**
      * A revision of an approved customer design (§4.7): a new draft of the same customer, product, variant and
-     * template, with the approved layout and the same images (same ids, same stored files), naming the approved
+     * template, with the approved layout and the same images and source files (same ids, same stored files), naming the approved
      * snapshot as its source. Counted against the draft limit, and refused when the variant or its template can no
      * longer be designed on (BR-02) - the copied layout is drawn on that template and nothing else. An UNPUBLISHED
      * product or variant does not refuse it (12 BR-02, owner 2026-12-04, {@link PrintConfigs#revisable}): the
@@ -324,10 +392,14 @@ public class CustomerDesignService {
         draft.ownedBy(actor);
         draft.drawOn(template.variantId(), template.sku(), template.templateId(), template.code());
         draft.derivedFrom(snapshotId);
-        projects.writeNew(project, draft, actor);
-        assets.copyAssets(sourceId, draft.getId());
         DesignDocumentJpaEntity layout = documents.findById(sourceId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.CONFLICT, "The approved design has no layout"));
+        // The approved print choice comes with the approved layout; if no longer offered, the submission says so.
+        choosePrintOf(draft, CanonicalJson.parse(layout.getDocument()));
+        projects.writeNew(project, draft, actor);
+        assets.copyAssets(sourceId, draft.getId());
+        // After the images: a source file names its image in the same design (task 4.3).
+        sourceFiles.copySourceFiles(sourceId, draft.getId());
         documents.save(new DesignDocumentJpaEntity(draft.getId(), layout.getDocument(), layout.getChecksum(),
                 clock.instant()));
         decide(draft, actor, DesignDecisionType.DERIVED_FROM_SNAPSHOT, snapshotId.toString());
@@ -345,9 +417,11 @@ public class CustomerDesignService {
      * a variant (BR-01, BR-02): an ACTIVE variant of the same approved or published CUSTOMIZABLE product, other than the
      * source's, with the active template the layout names ({@code document.templateCode}); a variant of another
      * product, an inactive one, or the source's own is {@code DESIGN_CLONE_TARGET_INVALID}. The layout passes
-     * {@link DesignDocumentRules} against that template, and every image it places must be one of the source's.</p>
+     * {@link DesignDocumentRules} against that template, and every image it places must be one of the source's. A
+     * print method the target does not offer in that layout is dropped from it (design-3d-print plan §10.1 V9): the
+     * clone is stored as schema version 1, and the customer chooses a method there.</p>
      *
-     * <p>The source's images are given to the clone as a revision gets them ({@code copyAssets}: same ids, the same
+     * <p>The source's images and source files are given to the clone as a revision gets them ({@code copyAssets}: same ids, the same
      * stored files, never removed), so the layout's {@code assetId}s are valid on the clone unchanged. The clone counts
      * against the draft limit (B37) and is written into a project as a revision is (BR-23.3, {@link
      * DesignProjectService#lockForCopy}): {@code projectId} when the body names one, else the source's own while it is
@@ -395,19 +469,57 @@ public class CustomerDesignService {
         if (problem != null) {
             throw invalid("document", problem, "DesignDocument");
         }
-        String layout = canonical(document);
+        Map<?, ?> kept = document;
+        DesignDocumentRules.PrintChoice chosen = DesignDocumentRules.printChoice(document);
+        if (chosen != null && printRules.effective(template.templateId(), chosen.methodCode(), chosen.layout())
+                .isEmpty()) {
+            // The target does not offer the method (plan §10.1 V9): the clone keeps the layout and asks for a method.
+            kept = DesignDocumentRules.withoutPrintChoice(document);
+        }
+        String layout = canonical(kept);
         String name = source.getName() + " · " + template.sku();
         var draft = new DesignDraftJpaEntity(Identifiers.newId(), source.getCustomerId(), source.getProductId(),
                 name.length() <= 200 ? name : name.substring(0, 200).strip(), null, DesignStatus.DRAFT);
         draft.ownedBy(actor);
         draft.drawOn(template.variantId(), template.sku(), template.templateId(), template.code());
+        choosePrintOf(draft, kept);
         projects.writeNew(project, draft, actor);
         assets.copyAssets(sourceId, draft.getId());
+        sourceFiles.copySourceFiles(sourceId, draft.getId());
         documents.save(new DesignDocumentJpaEntity(draft.getId(), layout, CanonicalJson.sha256Hex(layout),
                 clock.instant()));
         decide(draft, actor, DesignDecisionType.CREATED, "Cloned from design " + sourceId + ": SKU " + template.sku()
                 + ", template " + template.code());
         return views.of(draft);
+    }
+
+    /**
+     * The design's print method and layout, as the layout just written chose them ({@link
+     * DesignDocumentRules#printChoice}, the one reader of them); a layout with no {@code print} block clears them.
+     *
+     * @return whether they changed
+     */
+    private static boolean choosePrintOf(DesignDraftJpaEntity draft, Object document) {
+        DesignDocumentRules.PrintChoice choice = DesignDocumentRules.printChoice(document);
+        return choice == null ? draft.choosePrint(null, null) : draft.choosePrint(choice.methodCode(), choice.layout());
+    }
+
+    /**
+     * The print method and layout a design is started with, both or neither (400 on {@code printMethodCode} for one
+     * without the other or for a pair the template does not offer).
+     */
+    private DesignDocumentRules.PrintChoice offeredChoice(PrintConfig template, String methodCode, String layout) {
+        if (methodCode == null && layout == null) {
+            return null;
+        }
+        if (methodCode == null || layout == null) {
+            throw invalid("printMethodCode", "printMethodCode and printLayout are given together", "PrintChoice");
+        }
+        if (printRules.effective(template.templateId(), methodCode, layout).isEmpty()) {
+            throw invalid("printMethodCode", "The print method " + methodCode + " in " + layout
+                    + " is not offered for this template", "PrintChoice");
+        }
+        return new DesignDocumentRules.PrintChoice(methodCode, layout);
     }
 
     /** The clone's {@code projectId}, when the body names one: a design project's id, or a 400. */

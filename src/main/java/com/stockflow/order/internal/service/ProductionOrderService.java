@@ -139,6 +139,7 @@ public class ProductionOrderService {
     private final TransactionTemplate notices;
     private final SalesFollowUpService followUps;
     private final ProductionNeedBy needBy;
+    private final ProducerPrintCapability printCapability;
 
     ProductionOrderService(ProductionOrderRepository productionOrders, ProductionOrderReceiptRepository receipts,
                            ProductionOrderSearch search, OrderRepository orders, SalesContractRepository contracts,
@@ -148,8 +149,10 @@ public class ProductionOrderService {
                            com.stockflow.order.internal.domain.DeliveryBatchRecords batchRecords,
                            WarehouseCapacityService capacity, DamagedWriteOffs damagedWriteOffs,
                            com.stockflow.order.internal.domain.ProductionScheduleQuery schedule,
-                           SalesFollowUpService followUps, ProductionNeedBy needBy) {
+                           SalesFollowUpService followUps, ProductionNeedBy needBy,
+                           ProducerPrintCapability printCapability) {
         this.needBy = needBy;
+        this.printCapability = printCapability;
         this.schedule = schedule;
         this.capacity = capacity;
         this.damagedWriteOffs = damagedWriteOffs;
@@ -180,7 +183,9 @@ public class ProductionOrderService {
      *         nor waiting for stock, not of a contract, or with no shipping warehouse; {@code PRODUCER_NOT_FOUND};
      *         {@code PRODUCER_INACTIVE};
      *         {@code PRODUCTION_ORDER_NOTHING_SHORT} when the batch lacks nothing; {@code PRINT_FILE_MISSING} /
-     *         {@code PRINT_FILE_MISMATCH} when a line's design no longer has its approved files (12 BR-10)
+     *         {@code PRINT_FILE_MISMATCH} when a line's design no longer has its approved files (12 BR-10);
+     *         {@code PRODUCER_PRINT_METHOD_NOT_DECLARED} when the producer makes none of what the batch lacks (task 3.5:
+     *         it takes only the lines whose print method it declares, the rest are left for another producer)
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "production-order", resourceId = "#result?.id()")
     public ProductionOrder drawUp(UUID salesOrderId, int batchSeq, UUID producerId, UUID by) {
@@ -208,7 +213,23 @@ public class ProductionOrderService {
             throw new BusinessException(ErrorCode.PRODUCTION_ORDER_NOTHING_SHORT, ("Delivery batch %d of order %s lacks "
                     + "nothing: its stock is held, or on its way").formatted(batchSeq, order.orderNumber()));
         }
-        List<ProductionOrder.Line> made = linesFor(order, lacking);
+        List<Candidate> candidates = candidatesFor(order, lacking);
+        // Task 3.5, decision QC: the lines this producer cannot print are left lacking, for a production order of their
+        // own to another producer - checked before their print files, which are that other order's to check.
+        List<ProducerPrintCapability.Unmade> unmade = printCapability.unmade(producer, candidates.stream()
+                .map(Candidate::printed).toList());
+        if (!unmade.isEmpty()) {
+            Set<UUID> left = unmade.stream().map(ProducerPrintCapability.Unmade::designSnapshotId)
+                    .collect(Collectors.toSet());
+            List<Candidate> kept = candidates.stream().filter(c -> !left.contains(c.sku().designSnapshotId())).toList();
+            if (kept.isEmpty()) {
+                throw printCapability.refusal(producer, unmade);
+            }
+            log.info("Batch {} of order {}: producer {} does not print {}; left for another production order",
+                    batchSeq, order.orderNumber(), producer.code(), unmade);
+            candidates = kept;
+        }
+        List<ProductionOrder.Line> made = linesOf(order, candidates);
         Set<String> producedBefore = productionOrders.producedBefore(made.stream().map(ProductionOrder.Line::sku)
                 .toList());
         boolean firstTime = made.stream().anyMatch(line -> !producedBefore.contains(line.sku()));
@@ -226,15 +247,19 @@ public class ProductionOrderService {
         return saved;
     }
 
-    /**
-     * The order lines' cartons to make, as production order lines (17 §4.3 step 6): each of the customer's own SKU, at
-     * the order line's standard count, to the design its SKU was issued for - its print files hashed now, checked
-     * again when it is sent. A line given no carton is left out.
-     */
-    private List<ProductionOrder.Line> linesFor(Order order, Map<UUID, Integer> cartons) {
+    /** An order line to make cartons of, with its customer SKU: the design it is printed to. */
+    private record Candidate(OrderLine line, CustomerSku sku, int cartons) {
+
+        ProducerPrintCapability.PrintedLine printed() {
+            return new ProducerPrintCapability.PrintedLine(sku.sku(), sku.designSnapshotId());
+        }
+    }
+
+    /** The order lines given cartons, each with its customer SKU; a line given no carton is left out. */
+    private List<Candidate> candidatesFor(Order order, Map<UUID, Integer> cartons) {
         Map<UUID, OrderLine> lines = new HashMap<>();
         order.lines().forEach(line -> lines.put(line.id(), line));
-        List<ProductionOrder.Line> made = new ArrayList<>();
+        List<Candidate> candidates = new ArrayList<>();
         for (Map.Entry<UUID, Integer> entry : cartons.entrySet()) {
             if (entry.getValue() <= 0) {
                 continue;
@@ -243,13 +268,28 @@ public class ProductionOrderService {
             CustomerSku sku = customerSkus.find(line.sku().code()).orElseThrow(() -> new BusinessException(
                     ErrorCode.PRODUCTION_ORDER_NOT_ALLOWED, "%s is not a customer's own SKU: it is not produced to order"
                     .formatted(line.sku().code())));
+            candidates.add(new Candidate(line, sku, entry.getValue()));
+        }
+        return candidates;
+    }
+
+    /**
+     * The candidates' cartons to make, as production order lines (17 §4.3 step 6): each of the customer's own SKU, at
+     * the order line's standard count, to the design its SKU was issued for - its print files hashed now, checked
+     * again when it is sent.
+     */
+    private List<ProductionOrder.Line> linesOf(Order order, List<Candidate> candidates) {
+        List<ProductionOrder.Line> made = new ArrayList<>();
+        for (Candidate candidate : candidates) {
+            OrderLine line = candidate.line();
+            CustomerSku sku = candidate.sku();
             String checksum = designs.verifySnapshotForSku(sku.designSnapshotId(), order.customerId(), sku.sku())
                     .checksum();
             // 12 §4.6 step 20, BR-10: attaching the design to a production order checks its stored files against the
             // checksum frozen at approval - by the store's recorded digest, no download (the bytes are re-hashed when
             // it is sent) - so a file gone or changed is told to the coordinator now, not only when sending.
             requirePrintFiles(designs.verifyForFulfillment(sku.designSnapshotId(), checksum), sku.sku());
-            made.add(new ProductionOrder.Line(Identifiers.newId(), line.id(), line.sku().code(), entry.getValue(),
+            made.add(new ProductionOrder.Line(Identifiers.newId(), line.id(), line.sku().code(), candidate.cartons(),
                     line.unitsPerCarton(), sku.designSnapshotId(), checksum, null, 0));
         }
         return made;
@@ -304,7 +344,7 @@ public class ProductionOrderService {
      * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND}; {@code PRODUCTION_ORDER_NOT_ALLOWED};
      *         {@code PRODUCTION_ORDER_WRITE_OFF_INVALID}; {@code PRODUCTION_ORDER_WRITE_OFF_MADE_UP};
      *         {@code PRODUCTION_ORDER_NOTHING_SHORT}; {@code PRODUCER_NOT_FOUND}; {@code PRODUCER_INACTIVE};
-     *         {@code VALIDATION_FAILED} with no write-off
+     *         {@code PRODUCER_PRINT_METHOD_NOT_DECLARED}; {@code VALIDATION_FAILED} with no write-off
      */
     @Auditable(action = AuditAction.CREATE, resourceType = "production-order", resourceId = "#result?.id()")
     public ProductionOrder drawUpReplacement(UUID replacedId, Set<UUID> adjustmentIds, UUID producerId, UUID by) {
@@ -351,11 +391,15 @@ public class ProductionOrderService {
                     + "replacement of their own").formatted(batch.seq(), order.orderNumber(), unmade));
         }
         Producer producer = activeProducer(producerId == null ? replaced.producerId() : producerId);
+        // Task 3.5: a replacement remakes exactly the cartons written off, so it is not split - its producer must
+        // print every line of it.
+        List<Candidate> candidates = candidatesFor(order, cartons);
+        printCapability.requirePrints(producer, candidates.stream().map(Candidate::printed).toList());
         Instant now = clock.instant();
         ProductionOrder drawn = ProductionOrder.drawUpReplacement(productionOrders.nextCode(LocalDate.ofInstant(now,
                         BUSINESS_ZONE)), order.id().value(), batch.id(), order.customerId(), producer.id(),
                 order.shippingWarehouseId(), needBy.of(batchRecords.windowInForce(order.id().value(), batch).start()),
-                linesFor(order, cartons), replacement, by, now);
+                linesOf(order, candidates), replacement, by, now);
         ProductionOrder saved = productionOrders.save(drawn);
         log.info("Replacement production order {} drawn up for batch {} of order {}: {} write-off(s) of {}",
                 saved.code(), batch.seq(), order.orderNumber(), writeOffs.size(), replaced.code());
@@ -409,12 +453,17 @@ public class ProductionOrderService {
      *
      * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND}; {@code OPTIMISTIC_LOCK};
      *         {@code PRODUCTION_ORDER_STATUS_INVALID}; {@code PRODUCER_INACTIVE};
+     *         {@code PRODUCER_PRINT_METHOD_NOT_DECLARED} when given to a producer that cannot print one of its lines;
      *         {@code PRODUCTION_ORDER_EXCEEDS_SHORTAGE}; {@code VALIDATION_FAILED}
      */
     @Auditable(action = AuditAction.UPDATE, resourceType = "production-order", resourceId = "#id")
     public ProductionOrder edit(UUID id, long version, ProductionOrder.Draft draft) {
         Locked locked = lockedWithOrder(id, version);
-        activeProducer(draft.producerId());
+        Producer producer = activeProducer(draft.producerId());
+        if (!producer.id().equals(locked.production().producerId())) {
+            // Task 3.5: another producer takes the lines as they are; the one it had is checked again when it is sent.
+            printCapability.requirePrints(producer, printed(locked.production()));
+        }
         locked.production().edit(draft, locked.production().maxCartons(lacking(locked)));
         return productionOrders.save(locked.production());
     }
@@ -432,8 +481,8 @@ public class ProductionOrderService {
      * {@code WarehouseCapacityTurnedNegative} (BE1, C42). Never a refusal (BR-21).
      *
      * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND}; {@code PRODUCTION_ORDER_STATUS_INVALID};
-     *         {@code OPTIMISTIC_LOCK}; {@code PRODUCER_INACTIVE}; {@code PRINT_FILE_MISSING}; {@code PRINT_FILE_MISMATCH};
-     *         {@code PRODUCTION_ORDER_EXCEEDS_SHORTAGE}
+     *         {@code OPTIMISTIC_LOCK}; {@code PRODUCER_INACTIVE}; {@code PRODUCER_PRINT_METHOD_NOT_DECLARED};
+     *         {@code PRINT_FILE_MISSING}; {@code PRINT_FILE_MISMATCH}; {@code PRODUCTION_ORDER_EXCEEDS_SHORTAGE}
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "production-order", resourceId = "#id")
@@ -449,7 +498,8 @@ public class ProductionOrderService {
             throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, "Production order %s changed since it was read"
                     .formatted(read.code()));
         }
-        activeProducer(read.producerId());
+        // Task 3.5: a producer that stopped declaring a line's method since the draw-up is not sent it.
+        printCapability.requirePrints(activeProducer(read.producerId()), printed(read));
         Map<UUID, ProductionOrder.Line> snapshots = new LinkedHashMap<>();
         read.lines().forEach(line -> snapshots.putIfAbsent(line.designSnapshotId(), line));
         for (ProductionOrder.Line line : snapshots.values()) {
@@ -462,8 +512,9 @@ public class ProductionOrderService {
             return tx.execute(status -> {
                 Locked locked = lockedWithOrder(id, version);
                 ProductionOrder production = locked.production();
-                // Checked again under the lock: the producer may have been deactivated while the files downloaded.
-                activeProducer(production.producerId());
+                // Checked again under the lock: the producer may have been deactivated, or its print methods changed,
+                // while the files downloaded.
+                printCapability.requirePrints(activeProducer(production.producerId()), printed(production));
                 production.requireWithin(production.maxCartons(lacking(locked)));
                 // BE1 (06 §4.6 step 8, C42): read while it is still a draft, under the warehouse's capacity lock.
                 capacity.warnIfSendingTurnsNegative(production, now);
@@ -795,10 +846,23 @@ public class ProductionOrderService {
             }
             return java.util.Optional.empty();
         }
+        // Task 3.5: the producer is taken from an earlier production order, and may have stopped declaring a line's
+        // print method since - then nothing is drawn up, as with no producer: the coordinator chooses another.
+        List<Candidate> candidates = candidatesFor(order, shortOf);
+        List<ProducerPrintCapability.Unmade> unmade = printCapability.unmade(producers.findById(producer.get()).orElseThrow(),
+                candidates.stream().map(Candidate::printed).toList());
+        if (!unmade.isEmpty()) {
+            log.warn("Order {}: the make-up of shortfall card {} lacks {} carton(s) and its producer does not print "
+                    + "{}; the coordinator draws one up", order.orderNumber(), card.code(), shortOf, unmade);
+            if (heldMore) {
+                orders.save(order);
+            }
+            return java.util.Optional.empty();
+        }
         Instant now = clock.instant();
         ProductionOrder drawn = ProductionOrder.drawUpMakeUp(productionOrders.nextCode(LocalDate.ofInstant(now,
                         BUSINESS_ZONE)), order.id().value(), card.deliveryBatchId(), order.customerId(), producer.get(),
-                order.shippingWarehouseId(), LocalDate.ofInstant(now, BUSINESS_ZONE), linesFor(order, shortOf), cardId,
+                order.shippingWarehouseId(), LocalDate.ofInstant(now, BUSINESS_ZONE), linesOf(order, candidates), cardId,
                 by, now);
         orders.save(order);
         ProductionOrder saved = productionOrders.save(drawn);
@@ -877,6 +941,12 @@ public class ProductionOrderService {
                 + "warehouse: Sales choose it and its stock is held first - production makes only what is missing there")
                 .formatted(order.orderNumber())).localized("refusal.productionOrder.awaitingShippingWarehouse",
                 order.orderNumber().value());
+    }
+
+    /** A production order's lines as the print capability check reads them. */
+    private static List<ProducerPrintCapability.PrintedLine> printed(ProductionOrder production) {
+        return production.lines().stream().map(line -> new ProducerPrintCapability.PrintedLine(line.sku(),
+                line.designSnapshotId())).toList();
     }
 
     private Producer activeProducer(UUID producerId) {

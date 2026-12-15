@@ -31,25 +31,56 @@ public record ProductionOrderMail(UUID productionOrderId, String code, String pr
     }
 
     /**
-     * One line: what is made, the print file it is printed from and the customer's original images that file was laid
-     * out from.
+     * One line: what is made, the print file it is printed from, the customer's original images that file was laid
+     * out from, what it is printed with, and the rest of the design's dossier (task 3.3).
      *
      * @param cartonSize the carton's outer size, "L x W x H cm", or null when the SKU has none recorded
      * @param originals  the customer's own images the approved design places (kltn-docs 12 §3, 17 §4.3 step 7; FE
      *                   request 2026-11-18 BE-6) - what a press separating spot colours works from - one link each;
      *                   empty for a design approved before images were frozen with it
+     * @param print      the print method, layout and confirmed colours the design was approved for; null when the
+     *                   design could not be read
+     * @param documents  the other files of the approved bundle - technical spec, production instruction, preview - one
+     *                   link each, only those the bundle lists (a demo snapshot lists the print file alone)
+     * @param sourceFiles the vector originals frozen with the design (task 4.3), one link each; empty when none
      */
     public record Line(String sku, String name, int cartons, int unitsPerCarton, int totalUnits, String cartonSize,
-                       String packingRequirements, File printFile, List<File> originals) {
+                       String packingRequirements, File printFile, List<File> originals, Print print,
+                       List<File> documents, List<File> sourceFiles) {
 
         public Line {
             originals = originals == null ? List.of() : List.copyOf(originals);
+            documents = documents == null ? List.of() : List.copyOf(documents);
+            sourceFiles = sourceFiles == null ? List.of() : List.copyOf(sourceFiles);
+        }
+
+        /** A line with its original images and nothing of the rest of the dossier. */
+        public Line(String sku, String name, int cartons, int unitsPerCarton, int totalUnits, String cartonSize,
+                    String packingRequirements, File printFile, List<File> originals) {
+            this(sku, name, cartons, unitsPerCarton, totalUnits, cartonSize, packingRequirements, printFile, originals,
+                    null, List.of(), List.of());
         }
 
         /** A line with no original images. */
         public Line(String sku, String name, int cartons, int unitsPerCarton, int totalUnits, String cartonSize,
                     String packingRequirements, File printFile) {
             this(sku, name, cartons, unitsPerCarton, totalUnits, cartonSize, packingRequirements, printFile, List.of());
+        }
+    }
+
+    /**
+     * What a line's design is printed with, as approved (design-3d-print plan §5.3): descriptive, for the press to
+     * check against the files - the colours are the ones the coordinator confirmed.
+     *
+     * @param layout          {@code ONE_SIDE}, {@code TWO_SIDES} or {@code FULL_WRAP}
+     * @param overLimitReason why it was approved over the method's colour limit; null within it
+     * @param inks            each ink as one printable phrase (name, hex, reference); empty when the layout declares none
+     */
+    public record Print(String methodName, String layout, int colourCount, int plateCount, String overLimitReason,
+                        List<String> inks) {
+
+        public Print {
+            inks = inks == null ? List.of() : List.copyOf(inks);
         }
     }
 

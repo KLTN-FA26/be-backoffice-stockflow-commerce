@@ -11,6 +11,8 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import com.stockflow.design.internal.domain.DesignSnapshotArtifact;
+import com.stockflow.design.internal.domain.DesignSnapshotPrint;
+import com.stockflow.design.internal.domain.DesignSnapshotSourceFile;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
@@ -64,18 +66,48 @@ public class DesignSnapshotJpaEntity extends BaseEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "template", updatable = false, columnDefinition = "jsonb")
     private String template;
+    /**
+     * The design's source files as approved (task 4.3): empty for a snapshot of the staff workflow, and for one approved
+     * before source files were kept ({@code ck_design_snapshot_source_files}). Not covered by {@link #checksumOf}: see
+     * {@link DesignSnapshotSourceFile}.
+     */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "source_files", nullable = false, updatable = false, columnDefinition = "jsonb")
+    private List<DesignSnapshotSourceFile> sourceFiles = List.of();
 
     /**
-     * An approved customer's design (kltn-docs 12 §4.5): its files, its layout and the images it places, and the
-     * template as it was approved on. {@code reviewer} is who approved it: the Production Coordinator, the Sales
-     * Manager before V20261213000200. The customer's SKU issued for it names this snapshot, not the other way round:
-     * the snapshot is written once.
+     * What the design is printed with, frozen at approval ({@link DesignSnapshotPrint}; data design c12): never
+     * changed afterwards, as nothing of a snapshot is ({@code immutable_design_snapshot}).
      */
+    @Column(name = "print_method_code", nullable = false, updatable = false, length = 32)
+    private String printMethodCode;
+    @Column(name = "print_layout", nullable = false, updatable = false, length = 16)
+    private String printLayout;
+    @Column(name = "colour_count", nullable = false, updatable = false)
+    private short colourCount;
+    @Column(name = "plate_count", nullable = false, updatable = false)
+    private short plateCount;
+    @Column(name = "over_limit_reason", updatable = false, length = 500)
+    private String overLimitReason;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "print_rule", nullable = false, updatable = false, columnDefinition = "jsonb")
+    private String printRule;
+
+    /**
+     * An approved customer's design (kltn-docs 12 §4.5): its files, its layout and the images it places, its source
+     * files, the template as it was approved on, and what it is printed with. {@code reviewer} is who approved it: the
+     * Production Coordinator,
+     * the Sales Manager before V20261213000200. The customer's SKU issued for it names this snapshot, not the other way
+     * round: the snapshot is written once.
+     */
+    @SuppressWarnings("java:S107")
     public static DesignSnapshotJpaEntity approved(UUID id, DesignDraftJpaEntity draft,
                                                    List<DesignArtifactJpaEntity> files, String document,
                                                    String documentChecksum,
                                                    List<com.stockflow.design.internal.domain.DesignSnapshotAsset> assets,
-                                                   String template, UUID reviewer, Instant now) {
+                                                   List<DesignSnapshotSourceFile> sourceFiles,
+                                                   String template, DesignSnapshotPrint print, UUID reviewer,
+                                                   Instant now) {
         List<DesignSnapshotArtifact> manifest = toManifest(files);
         var snapshot = new DesignSnapshotJpaEntity(id, draft.getId(), checksumOf(manifest, documentChecksum, assets),
                 primary(files).storedFile().key(), now);
@@ -87,7 +119,14 @@ public class DesignSnapshotJpaEntity extends BaseEntity {
         snapshot.document = document;
         snapshot.documentChecksum = documentChecksum;
         snapshot.assets = List.copyOf(assets);
+        snapshot.sourceFiles = List.copyOf(sourceFiles);
         snapshot.template = template;
+        snapshot.printMethodCode = print.methodCode();
+        snapshot.printLayout = print.layout();
+        snapshot.colourCount = (short) print.colourCount();
+        snapshot.plateCount = (short) print.plateCount();
+        snapshot.overLimitReason = print.overLimitReason();
+        snapshot.printRule = print.rule();
         return snapshot;
     }
 
@@ -117,6 +156,15 @@ public class DesignSnapshotJpaEntity extends BaseEntity {
         return assets == null ? null : List.copyOf(assets);
     }
     public String getTemplate() { return template; }
+    public String getPrintMethodCode() { return printMethodCode; }
+    public String getPrintLayout() { return printLayout; }
+    public int getColourCount() { return colourCount; }
+    public int getPlateCount() { return plateCount; }
+    public String getOverLimitReason() { return overLimitReason; }
+    public String getPrintRule() { return printRule; }
+    public List<DesignSnapshotSourceFile> getSourceFiles() {
+        return sourceFiles == null ? List.of() : List.copyOf(sourceFiles);
+    }
 
     protected DesignSnapshotJpaEntity() {
     }

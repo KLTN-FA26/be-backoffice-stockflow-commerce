@@ -253,7 +253,9 @@ public record CustomerOrderDetailResponse(
                     + "by code. Null for a SKU the catalogue does not know")
             String productName,
             @Schema(description = "The SKU's own (variant) name; null for an unknown SKU")
-            String variantName) {
+            String variantName,
+            @Schema(description = "Task 3.1: what the design is printed with; null for a SKU with no design")
+            LinePrintResponse print) {
     }
 
     @Schema(name = "CustomerOrderLineProduction")

@@ -7,13 +7,16 @@ import com.stockflow.common.storage.FileStorage;
 import com.stockflow.common.storage.StorageException;
 import com.stockflow.design.api.ConfirmedAsset;
 import com.stockflow.design.api.ConfirmedDesign;
+import com.stockflow.design.api.ConfirmedSourceFile;
 import com.stockflow.design.api.DesignService;
 import com.stockflow.design.api.DesignArtifactRole;
 import com.stockflow.design.api.DesignVerification;
 import com.stockflow.design.api.FulfillmentArtifact;
 import com.stockflow.design.api.FulfillmentAsset;
+import com.stockflow.design.api.FulfillmentSourceFile;
 import com.stockflow.design.internal.domain.DesignSnapshotArtifact;
 import com.stockflow.design.internal.domain.DesignSnapshotAsset;
+import com.stockflow.design.internal.domain.DesignSnapshotSourceFile;
 import com.stockflow.design.internal.entity.DesignSnapshotJpaEntity;
 import com.stockflow.design.internal.repository.DesignDraftJpaRepository;
 import com.stockflow.design.internal.repository.DesignSnapshotJpaRepository;
@@ -124,14 +127,18 @@ class DesignServiceImpl implements DesignService {
      * being handed out, and each is checked when it is.
      */
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = BusinessException.class)
     public FulfillmentArtifact fulfillmentDownload(UUID snapshotId, String expectedChecksum, DesignArtifactRole role) {
         var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         requireSha256(expectedChecksum);
         var manifest = snapshot.getArtifactManifest();
         if (manifest.isEmpty()) {
             // A legacy snapshot is one file, so checking the bundle is checking the file.
-            if (!inspect(snapshot, expectedChecksum, false).matching()) {
+            DesignVerification verified = inspect(snapshot, expectedChecksum, false);
+            if (verified.anyMissing()) {
+                throw missing();
+            }
+            if (!verified.matching()) {
                 throw new BusinessException(ErrorCode.CONFLICT, "Design integrity verification failed");
             }
         }
@@ -162,7 +169,7 @@ class DesignServiceImpl implements DesignService {
      * the one frozen at approval. Saved under the name the customer uploaded it with.
      */
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = BusinessException.class)
     public FulfillmentAsset assetDownload(UUID snapshotId, String expectedChecksum, UUID assetId) {
         var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         requireSha256(expectedChecksum);
@@ -170,12 +177,56 @@ class DesignServiceImpl implements DesignService {
                 .findFirst().orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND,
                         "The confirmed design places no image " + assetId));
         if (!expectedChecksum.equals(snapshot.getChecksum()) || !recordedManifestAddsUp(snapshot)
-                || !asset.checksum().equals(storedDigest(asset.storageKey(), false))) {
+                || !asset.checksum().equals(digestOrMissing(asset.storageKey()))) {
             throw new BusinessException(ErrorCode.CONFLICT, "Design integrity verification failed");
         }
         var link = files.downloadLink(asset.storageKey(), asset.originalName());
         return new FulfillmentAsset(asset.assetId(), asset.originalName(), asset.contentType(), asset.sizeBytes(),
                 asset.checksum(), link.url(), link.expiresAt());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<ConfirmedSourceFile> confirmedSourceFiles(UUID snapshotId) {
+        var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        return snapshot.getSourceFiles().stream().map(file -> new ConfirmedSourceFile(file.sourceFileId(),
+                file.assetId(), file.format().name(), file.originalName(), file.contentType(), file.sizeBytes(),
+                file.checksum())).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<DesignArtifactRole> confirmedRoles(UUID snapshotId) {
+        var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        var manifest = snapshot.getArtifactManifest();
+        if (manifest.isEmpty()) {
+            // A legacy snapshot is one file: the print file.
+            return List.of(DesignArtifactRole.PRINT_READY);
+        }
+        return manifest.stream().map(DesignSnapshotArtifact::role).distinct().toList();
+    }
+
+    /**
+     * The one source file asked for, checked as {@link #assetDownload} checks an image. The original is not covered by
+     * the bundle's checksum ({@link ConfirmedSourceFile}), so the order's checksum proves the bundle and the store's
+     * digest proves the original against the checksum frozen with the snapshot.
+     */
+    @Override
+    @Transactional(readOnly = true, noRollbackFor = BusinessException.class)
+    public FulfillmentSourceFile sourceFileDownload(UUID snapshotId, String expectedChecksum, UUID sourceFileId) {
+        var snapshot = snapshots.findById(snapshotId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        requireSha256(expectedChecksum);
+        DesignSnapshotSourceFile file = snapshot.getSourceFiles().stream()
+                .filter(original -> original.sourceFileId().equals(sourceFileId)).findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND,
+                        "The confirmed design froze no source file " + sourceFileId));
+        if (!expectedChecksum.equals(snapshot.getChecksum()) || !recordedManifestAddsUp(snapshot)
+                || !file.checksum().equals(digestOrMissing(file.storageKey()))) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Design integrity verification failed");
+        }
+        var link = files.downloadLink(file.storageKey(), file.originalName());
+        return new FulfillmentSourceFile(file.sourceFileId(), file.format().name(), file.originalName(),
+                file.contentType(), file.sizeBytes(), file.checksum(), link.url(), link.expiresAt());
     }
 
     /** The images a snapshot froze: none for one of the staff workflow, or one approved before images were kept. */
@@ -209,7 +260,7 @@ class DesignServiceImpl implements DesignService {
 
     /** One manifest entry: the recorded manifest still adds up to the approved checksum, and the stored file to it. */
     private void requireIntact(DesignSnapshotJpaEntity snapshot, DesignSnapshotArtifact item) {
-        if (!recordedManifestAddsUp(snapshot) || !item.checksum().equals(storedDigest(item.storageKey(), false))) {
+        if (!recordedManifestAddsUp(snapshot) || !item.checksum().equals(digestOrMissing(item.storageKey()))) {
             throw new BusinessException(ErrorCode.CONFLICT, "Design integrity verification failed");
         }
     }
@@ -282,6 +333,31 @@ class DesignServiceImpl implements DesignService {
             }
             throw unread;
         }
+    }
+
+    /**
+     * {@link #digestIfStored}, refusing a key the store holds no object under as {@code PRINT_FILE_MISSING} (409): the
+     * approved file is gone, which a retry does not cure - the design's problem (BR-10), as the production order's
+     * draw-up tells it - while a store that cannot be reached is still {@code STORAGE_ERROR} (503). A caller handing out
+     * several files (the production order's dossier) leaves this one out and names it, rather than failing them all.
+     */
+    private String digestOrMissing(String key) {
+        String digest = digestIfStored(key, false);
+        if (digest == null) {
+            throw missing();
+        }
+        return digest;
+    }
+
+    /**
+     * The refusal of a file the store no longer holds. The three hand-outs throwing it do not mark the caller's
+     * transaction rollback-only ({@code noRollbackFor}): they only read, and the production order's dossier catches
+     * it to name the file and go on with the rest - joined to its read-only transaction, a rollback mark would turn
+     * that answer into an {@code UnexpectedRollbackException} at commit.
+     */
+    private static BusinessException missing() {
+        return new BusinessException(ErrorCode.PRINT_FILE_MISSING,
+                "The object store no longer holds this file of the approved design");
     }
 
     /**

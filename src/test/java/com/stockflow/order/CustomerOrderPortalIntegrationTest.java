@@ -12,6 +12,7 @@ import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.internal.domain.CreditChecks;
 import com.stockflow.order.internal.service.CustomerOrders;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.DemoData;
@@ -179,8 +180,9 @@ class CustomerOrderPortalIntegrationTest {
                             draft, customerA, DemoData.PRODUCT_CUP, ReferenceRows.designProject(jdbc, customerA));
             jdbc.update("""
                     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
-                                                        artifact_manifest)
-                    VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb)""",
+                                                        artifact_manifest%s)
+                    VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb%s)"""
+                    .formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
                     snapshot, draft, "a".repeat(64));
             jdbc.update("""
                     INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount,

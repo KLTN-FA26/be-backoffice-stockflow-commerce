@@ -26,6 +26,7 @@ import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RecordedEvents;
 import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.SalesForwarding;
 import com.stockflow.support.TemplateModelFiles;
 import jakarta.persistence.EntityManager;
 import java.awt.image.BufferedImage;
@@ -71,6 +72,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * returning needs a reason and gives the customer a draft again; approving stamps the print file, draws the production
  * instruction, freezes layout, images and template in a snapshot that verifies, and issues the customer's own SKU - in
  * one step, so a SKU that cannot be issued leaves the design pending (BR-09).
+ *
+ * <p>Before the coordinator, Sales (design-3d-print plan §11): a submitted design waits for its customer's salesperson,
+ * who forwards it or returns it; the coordinator sees only what was forwarded. A return - at either step - names the
+ * issues and may suggest another print method the customer takes with one click; approval confirms the colours and
+ * plates. The setup forwards the first submission; the Sales tests return it and resubmit to get one waiting for Sales.</p>
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RecordedEvents.class})
@@ -89,6 +95,10 @@ class DesignReviewIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired ObjectMapper json;
     @Autowired RecordedEvents.Recorder recorded;
+    @Autowired com.stockflow.design.internal.service.DesignSalesReviewService salesReviews;
+    @Autowired com.stockflow.design.internal.service.DesignWithdrawalService withdrawals;
+    @Autowired com.stockflow.product.api.PrintMethods printMethods;
+    @Autowired org.springframework.context.ApplicationContext context;
     @MockitoBean UploadInspection inspection;
     @MockitoBean CurrentUserProvider users;
     /** The test store is local and signs no browser link; the view link is stubbed where it is asked for. */
@@ -111,6 +121,8 @@ class DesignReviewIntegrationTest {
     private String round;
     private String templateId;
     private String templatesBase;
+    private String projectId;
+    private UUID variantId;
     private String logo;
     private String taxCode;
     private PrintSurface surface;
@@ -131,6 +143,7 @@ class DesignReviewIntegrationTest {
         });
         var variant = variants.list(productId, 0, 1).items().getFirst();
         sku = variant.sku();
+        variantId = variant.id();
         String base = "/api/v1/products/" + productId + "/variants/" + variant.id() + "/customization-templates";
         templatesBase = base;
         JsonNode template = data(mvc.perform(TemplateModelFiles.create(base, TEMPLATE)).andExpect(status().isCreated()));
@@ -156,6 +169,7 @@ class DesignReviewIntegrationTest {
         // Every design is started in one of its customer's projects (BR-23.2).
         String project = data(mvc.perform(post("/api/v1/design-projects").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"name\":\"Quán A\"}")).andExpect(status().isCreated())).get("id").asText();
+        projectId = project;
         design = data(mvc.perform(post("/api/v1/designs/mine").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"productId\":\"" + productId + "\",\"sku\":\"" + sku
                         + "\",\"templateCode\":\"CUP12-BODY\",\"name\":\"Ly quán A\",\"projectId\":\"" + project
@@ -166,21 +180,26 @@ class DesignReviewIntegrationTest {
                 .andExpect(status().isCreated())).get("assetId").asText();
         double u = (surface.uFrom() + surface.uTo()) / 2;
         double v = (surface.vFrom() + surface.vTo()) / 2;
-        String layout = "{\"schemaVersion\":1,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\",\"surfaces\":"
-                + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\",\"type\":\"image\","
+        String layout = "{\"schemaVersion\":2,\"templateCode\":\"CUP12-BODY\",\"sku\":\"" + sku + "\","
+                + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"underbase\":false,\"inks\":[]},\"surfaces\":"
+                + "{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\",\"type\":\"image\",\"inks\":[],\"tone\":\"flat\","
                 + "\"assetId\":\"" + logo + "\",\"naturalWidthPx\":1200,\"naturalHeightPx\":1200,\"widthMm\":30,"
                 + "\"heightMm\":30,\"placement\":{\"u\":" + u + ",\"v\":" + v + ",\"rotationDeg\":0,\"scale\":1}}]}}}";
         String checksum = data(mvc.perform(put("/api/v1/designs/" + design + "/document")
                 .contentType(MediaType.APPLICATION_JSON).content("{\"version\":0,\"document\":" + layout + "}"))
                 .andExpect(status().isOk())).get("checksum").asText();
         upload("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
-        upload("PRINT_READY", "print.pdf", "application/pdf", pdf(surface.flatWidth(), surface.flatHeight()),
+        upload("PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()),
                 checksum);
         upload("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
         round = data(mvc.perform(post("/api/v1/design-projects/" + project + "/review-rounds")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version() + "}]}"))
+                        .content("{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version() + "}]}"))
                 .andExpect(status().isCreated())).get("roundId").asText();
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("SALES_REVIEW"));
+        // Sales pass it on before the coordinator sees it (design-3d-print plan §11).
+        SalesForwarding.forwardAll(salesReviews, jdbc, round);
         mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("PENDING_REVIEW"));
     }
 
@@ -189,6 +208,13 @@ class DesignReviewIntegrationTest {
                 PermissionCode.of("design-designs", Action.READ)) : Set.of();
         when(users.current()).thenReturn(Optional.of(new CurrentUser(user, "test-" + user, Set.of(), permissions,
                 DataScope.ALL, Set.of())));
+    }
+
+    /** A salesperson or Sales Manager: the Sales step's permissions, scoped by whom they act for in the database. */
+    private void asSales(UUID user) {
+        when(users.current()).thenReturn(Optional.of(new CurrentUser(user, "test-" + user, Set.of(),
+                Set.of(PermissionCode.of("design-sales-reviews", Action.READ),
+                        PermissionCode.of("design-sales-reviews", Action.APPROVE)), DataScope.ALL, Set.of())));
     }
 
     private JsonNode data(ResultActions result) throws Exception {
@@ -318,6 +344,24 @@ class DesignReviewIntegrationTest {
         assertThat(snapshot.get("document").get("surfaces").get("BODY").get("elements").get(0).get("assetId").asText())
                 .isEqualTo(logo);
         assertThat(snapshot.get("assets").findValuesAsText("assetId")).containsExactly(logo);
+        // Owner item 8: the print as approved, from the snapshot - on the snapshot and on the design, in a list too.
+        var frozen = jdbc.queryForMap("SELECT s.colour_count, s.plate_count, a.print_rule_fingerprint "
+                + "FROM design.design_snapshot s JOIN design.design_artifact a ON a.id = s.artifact_id "
+                + "WHERE s.draft_id = ?::uuid", design);
+        assertThat(frozen.get("print_rule_fingerprint")).asString().hasSize(64);
+        for (JsonNode print : List.of(snapshot.get("print"),
+                data(mvc.perform(get("/api/v1/designs/" + design))).get("print").get("confirmed"),
+                data(mvc.perform(get("/api/v1/designs"))).get("items").findParents("id").stream()
+                        .filter(d -> design.equals(d.get("id").asText())).findFirst().orElseThrow()
+                        .get("print").get("confirmed"))) {
+            assertThat(print.get("methodCode").asText()).isEqualTo("SCREEN");
+            assertThat(print.get("methodName").asText()).isNotBlank().isNotEqualTo("SCREEN");
+            assertThat(print.get("layout").asText()).isEqualTo("ONE_SIDE");
+            assertThat(print.get("colourCount").asInt()).isEqualTo(((Number) frozen.get("colour_count")).intValue());
+            assertThat(print.get("plateCount").asInt()).isEqualTo(((Number) frozen.get("plate_count")).intValue());
+            assertThat(print.get("overLimitReason")).isNull();
+            assertThat(print.get("ruleFingerprint").asText()).isEqualTo(frozen.get("print_rule_fingerprint"));
+        }
         String customerSku = snapshot.get("customerSku").asText();
         // The code the coordinator typed (12 §4.5, chốt lại 2026-12-05).
         assertThat(customerSku).isEqualTo(customerSku(design)).startsWith(sku + "-");
@@ -343,6 +387,9 @@ class DesignReviewIntegrationTest {
             assertThat(stamped.getDocumentInformation().getTrapped()).isEqualTo("False");
             PDRectangle trim = stamped.getPage(0).getTrimBox();
             assertThat((double) trim.getWidth()).isCloseTo(surface.flatWidth() * 72 / 25.4, within(0.01));
+            // The method's 3 mm bleed round it, as the file had it (task 4.6, N2).
+            assertThat((double) stamped.getPage(0).getBleedBox().getWidth())
+                    .isCloseTo((surface.flatWidth() + 6) * 72 / 25.4, within(0.01));
             assertThat(stamped.getDocumentCatalog().getMetadata()).isNotNull();
             // Named by its template and design: the variant's SKU is not the customer's.
             assertThat(stamped.getDocumentInformation().getTitle()).isEqualTo("Print file CUP12-BODY, design " + design)
@@ -593,5 +640,422 @@ class DesignReviewIntegrationTest {
         as(coordinator, true);
         decide(version(), false, "Chưa đạt").andExpect(status().isOk());
         decide(version(), true, null).andExpect(status().isConflict());
+    }
+
+    // ---- Sales before the coordinator, returns with issues and a suggestion, the confirmed count (task 2.14, 2.4) ----
+
+    /** The coordinator returns the setup's design; the customer submits it again, so it waits for Sales. */
+    private String returnAndResubmit() throws Exception {
+        as(coordinator, true);
+        decide(version(), false, "Gửi lại").andExpect(status().isOk());
+        return resubmit();
+    }
+
+    private String resubmit() throws Exception {
+        as(owner, false);
+        String again = data(mvc.perform(post("/api/v1/design-projects/" + projectId + "/review-rounds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"" + design + "\",\"version\":"
+                                + version() + "}]}"))
+                .andExpect(status().isCreated())).get("roundId").asText();
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("SALES_REVIEW"));
+        return again;
+    }
+
+    private ResultActions forward(String roundId, long version) throws Exception {
+        return mvc.perform(post("/api/v1/design-sales-reviews/" + roundId + "/forwardings")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version + "}]}"));
+    }
+
+    private List<String> salesQueue() throws Exception {
+        return data(mvc.perform(get("/api/v1/design-sales-reviews")).andExpect(status().isOk()))
+                .get("items").findValuesAsText("id");
+    }
+
+    private List<String> coordinatorQueue() throws Exception {
+        return data(mvc.perform(get("/api/v1/design-review-rounds")).andExpect(status().isOk()))
+                .get("items").findValuesAsText("id");
+    }
+
+    /** Another print method or layout the template offers, one side first: what a return may suggest. */
+    private com.stockflow.product.api.PrintOption anotherOption() {
+        return printMethods.optionsOf(UUID.fromString(templateId)).stream()
+                .filter(o -> !("SCREEN".equals(o.methodCode()) && "ONE_SIDE".equals(o.printLayout())))
+                .min(java.util.Comparator.comparing(o -> "ONE_SIDE".equals(o.printLayout()) ? 0 : 1))
+                .orElseThrow(() -> new AssertionError("the template offers only SCREEN on one side"));
+    }
+
+    @Test
+    void salesSeeTheirCustomersRoundsAndTheCoordinatorOnlyWhatSalesForwarded() throws Exception {
+        var owners = new com.stockflow.support.SalesOwners(context);
+        UUID salesperson = owners.salesperson();
+        UUID otherSalesperson = owners.salesperson();
+        owners.own(customerId, salesperson);
+        UUID manager = SalesForwarding.manager(jdbc);
+        String again = returnAndResubmit();
+
+        // Waiting for Sales: the coordinator neither lists nor opens it.
+        as(coordinator, true);
+        assertThat(coordinatorQueue()).doesNotContain(again);
+        mvc.perform(get("/api/v1/design-review-rounds/" + again)).andExpect(status().isNotFound());
+        decide(version(), true, null).andExpect(status().isConflict());
+
+        // The customer's salesperson and a Sales Manager see it; another salesperson does not.
+        asSales(otherSalesperson);
+        assertThat(salesQueue()).doesNotContain(again);
+        mvc.perform(get("/api/v1/design-sales-reviews/" + again)).andExpect(status().isNotFound());
+        forward(again, version()).andExpect(status().isNotFound());
+        asSales(manager);
+        assertThat(salesQueue()).contains(again);
+        asSales(salesperson);
+        assertThat(salesQueue()).contains(again);
+        mvc.perform(get("/api/v1/design-sales-reviews/" + again)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.imageRightsTerms").value("IMAGE-RIGHTS/1"))
+                .andExpect(jsonPath("$.data.designs[0].designId").value(design))
+                .andExpect(jsonPath("$.data.designs[0].salesOutcome").doesNotExist())
+                .andExpect(jsonPath("$.data.designs[0].roundState").value("SALES_REVIEW"))
+                .andExpect(jsonPath("$.data.designs[0].design.status").value("SALES_REVIEW"))
+                .andExpect(jsonPath("$.data.designs[0].design.print.methodCode").value("SCREEN"))
+                .andExpect(jsonPath("$.data.designs[0].design.print.maxColours").value(3))
+                .andExpect(jsonPath("$.data.designs[0].design.print.overLimitPolicy").value("BLOCK"));
+        // The customer's salesperson may read the design itself while it is with Sales; another salesperson may not
+        // (F1: a single design is read within the Sales reach, as the round is).
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isOk());
+        asSales(otherSalesperson);
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isNotFound());
+        asSales(salesperson);
+
+        // A stale version is not forwarded; the one Sales saw is, once.
+        forward(again, version() - 1).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outcomes[0].outcome").value("NOT_FORWARDED"));
+        recorded.clear();
+        forward(again, version()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outcomes[0].outcome").value("FORWARDED"))
+                .andExpect(jsonPath("$.data.round.designs[0].salesOutcome").value("FORWARDED"))
+                .andExpect(jsonPath("$.data.round.designs[0].salesDecidedBy").value(salesperson.toString()));
+        assertThat(recorded.matching(com.stockflow.contracts.DesignsForwardedForReview.class,
+                e -> e.roundId().toString().equals(again))).singleElement()
+                .satisfies(e -> assertThat(e.designIds()).containsExactly(UUID.fromString(design)));
+        forward(again, version()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outcomes[0].outcome").value("SKIPPED"))
+                .andExpect(jsonPath("$.data.outcomes[0].errorCode").value("DESIGN_NOT_IN_SALES_REVIEW"));
+        assertThat(decisions()).contains("SALES_FORWARDED");
+
+        as(coordinator, true);
+        assertThat(coordinatorQueue()).contains(again);
+        mvc.perform(get("/api/v1/design-review-rounds/" + again)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.designs[0].design.status").value("PENDING_REVIEW"));
+        decide(version(), true, null).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/design-review-rounds/" + again)).andExpect(jsonPath("$.data.closedAt").exists())
+                .andExpect(jsonPath("$.data.designs[0].roundState").value("APPROVED"));
+
+        // Approved after Sales forwarded it: the salesperson still reads it from their round (F5), the other does not.
+        asSales(salesperson);
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("APPROVED"));
+        mvc.perform(get("/api/v1/design-sales-reviews/" + again)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.designs[0].roundState").value("APPROVED"))
+                .andExpect(jsonPath("$.data.designs[0].design.status").value("APPROVED"));
+        asSales(otherSalesperson);
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isNotFound());
+    }
+
+    private long forwards() {
+        return jdbc.queryForObject("SELECT count(*) FROM design.design_decision WHERE draft_id = ?::uuid "
+                + "AND decision = 'SALES_FORWARDED'", Long.class, design);
+    }
+
+    @Test
+    void twoSalesForwardingTheSameDesignAtOnceOneWinsAndTheOtherLosesCleanly() throws Exception {
+        var owners = new com.stockflow.support.SalesOwners(context);
+        UUID salesperson = owners.salesperson();
+        owners.own(customerId, salesperson);
+        UUID manager = SalesForwarding.manager(jdbc);
+        UUID round = UUID.fromString(returnAndResubmit());
+        var at = List.of(new com.stockflow.design.internal.service.DesignSalesReviewService.DesignAtVersion(
+                UUID.fromString(design), version()));
+        long forwardsBefore = forwards();
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> {
+                start.await();
+                return salesReviews.forward(round, manager, at);
+            });
+            var second = pool.submit(() -> {
+                start.await();
+                return salesReviews.forward(round, salesperson, at);
+            });
+            start.countDown();
+            List<String> outcomes = java.util.stream.Stream.of(first.get(60, java.util.concurrent.TimeUnit.SECONDS),
+                            second.get(60, java.util.concurrent.TimeUnit.SECONDS))
+                    .flatMap(List::stream)
+                    .map(com.stockflow.design.internal.service.DesignSalesReviewService.ForwardOutcome::outcome)
+                    .toList();
+            assertThat(outcomes).as("one forwards, the other is refused or skipped - never a 500 or twice")
+                    .containsOnlyOnce("FORWARDED").hasSize(2);
+            assertThat(outcomes).filteredOn(o -> !"FORWARDED".equals(o)).singleElement()
+                    .isIn("NOT_FORWARDED", "SKIPPED");
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(forwards()).isEqualTo(forwardsBefore + 1);
+        assertThat(jdbc.queryForObject("SELECT sales_decided_by FROM design.design_review_round_design "
+                + "WHERE round_id = ? AND draft_id = ?::uuid", UUID.class, round, design)).isIn(manager, salesperson);
+    }
+
+    @Test
+    void aReturnAtEitherStepNamesTheIssuesAndASuggestionTheCustomerTakesInOneClick() throws Exception {
+        var option = anotherOption();
+        String issues = "[{\"rule\":\"ON_SEAM\",\"surfaceCode\":\"BODY\",\"elementId\":\"logo\",\"note\":\"Dời vào\"},"
+                + "{\"rule\":\"OTHER\"}]";
+        as(coordinator, true);
+        // A suggestion the template does not offer, or a method without its layout, is refused.
+        mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + version() + ",\"approved\":false,\"notes\":\"x\","
+                                + "\"suggestedPrintMethodCode\":\"GRAVURE\",\"suggestedPrintLayout\":\"ONE_SIDE\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + version() + ",\"approved\":false,\"notes\":\"x\","
+                                + "\"suggestedPrintMethodCode\":\"" + option.methodCode() + "\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + version() + ",\"approved\":false,\"notes\":\"Logo nằm trên mép dán\","
+                                + "\"issues\":" + issues + ",\"suggestedPrintMethodCode\":\"" + option.methodCode()
+                                + "\",\"suggestedPrintLayout\":\"" + option.printLayout() + "\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DRAFT"));
+        assertThat(jdbc.queryForList("SELECT i.rule || ':' || COALESCE(i.surface_code, '-') FROM "
+                + "design.design_decision_issue i JOIN design.design_decision d ON d.id = i.decision_id "
+                + "WHERE d.draft_id = ?::uuid ORDER BY i.position", String.class, design))
+                .containsExactly("ON_SEAM:BODY", "OTHER:-");
+
+        // The customer sees what to fix and the suggestion, and takes it.
+        as(owner, false);
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lastReturn.decision").value("RETURNED"))
+                .andExpect(jsonPath("$.data.lastReturn.notes").value("Logo nằm trên mép dán"))
+                .andExpect(jsonPath("$.data.lastReturn.issues[0].rule").value("ON_SEAM"))
+                .andExpect(jsonPath("$.data.lastReturn.issues[0].elementId").value("logo"))
+                .andExpect(jsonPath("$.data.lastReturn.issues[1].surfaceCode").doesNotExist())
+                .andExpect(jsonPath("$.data.lastReturn.suggestedPrintMethodCode").value(option.methodCode()))
+                .andExpect(jsonPath("$.data.lastReturn.suggestedPrintLayout").value(option.printLayout()));
+        mvc.perform(post("/api/v1/designs/" + design + "/print-choice").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + version() + ",\"printMethodCode\":\"GRAVURE\","
+                                + "\"printLayout\":\"ONE_SIDE\"}"))
+                .andExpect(status().is4xxClientError());
+        String checksum = data(mvc.perform(post("/api/v1/designs/" + design + "/print-choice")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + version() + ",\"printMethodCode\":\"" + option.methodCode()
+                                + "\",\"printLayout\":\"" + option.printLayout() + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.document.print.methodCode").value(option.methodCode()))
+                .andExpect(jsonPath("$.data.document.print.layout").value(option.printLayout()))
+                .andExpect(jsonPath("$.data.document.surfaces.BODY.elements[0].id").value("logo")))
+                .get("checksum").asText();
+        mvc.perform(get("/api/v1/designs/" + design))
+                .andExpect(jsonPath("$.data.print.methodCode").value(option.methodCode()));
+        // The files were rendered under the old method: rendered again, then submitted again, through Sales.
+        upload("CUSTOMER_PREVIEW", "preview.png", "image/png", png(8, 8), checksum);
+        upload("PRINT_READY", "print.pdf", "application/pdf",
+                PrintReadyPdf.paperCup(surface.flatWidth(), surface.flatHeight()),
+                checksum);
+        upload("TECHNICAL_SPEC", "spec.pdf", "application/pdf", pdf(210, 297), checksum);
+        String again = resubmit();
+
+        // Sales return it in turn: its row closes RETURNED, the round with it.
+        asSales(SalesForwarding.manager(jdbc));
+        mvc.perform(post("/api/v1/design-sales-reviews/" + again + "/designs/" + design + "/return")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":" + version() + ",\"notes\":\"Thiếu màu chuẩn\",\"issues\":"
+                                + "[{\"rule\":\"COLOR_COUNT_EXCEEDED\"}],\"suggestedPrintMethodCode\":\"SCREEN\","
+                                + "\"suggestedPrintLayout\":\"ONE_SIDE\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DRAFT"));
+        mvc.perform(get("/api/v1/design-sales-reviews/" + again)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.designs[0].salesOutcome").value("RETURNED"))
+                .andExpect(jsonPath("$.data.designs[0].outcome").value("RETURNED"))
+                .andExpect(jsonPath("$.data.closedAt").exists());
+        assertThat(decisions()).last().isEqualTo("SALES_RETURNED");
+        as(owner, false);
+        mvc.perform(get("/api/v1/designs/" + design))
+                .andExpect(jsonPath("$.data.lastReturn.decision").value("SALES_RETURNED"))
+                .andExpect(jsonPath("$.data.lastReturn.issues[0].rule").value("COLOR_COUNT_EXCEEDED"))
+                .andExpect(jsonPath("$.data.lastReturn.suggestedPrintMethodCode").value("SCREEN"));
+        // The coordinator never saw that round.
+        as(coordinator, true);
+        mvc.perform(get("/api/v1/design-review-rounds/" + again)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void theCoordinatorConfirmsTheColoursAndPlatesWithinThePrintMethodsLimit() throws Exception {
+        as(coordinator, true);
+        String base = "/api/v1/designs/" + design + "/reviews";
+        String approve = "{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\"" + customerSku(design)
+                + "\"";
+        // SCREEN allows 3 colours and refuses more (BLOCK); a reason within the limit means nothing.
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON).content(approve + ",\"colourCount\":4}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_COLOUR_COUNT_EXCEEDED"));
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON)
+                        .content(approve + ",\"colourCount\":2,\"overLimitReason\":\"khách đồng ý\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON)
+                        .content(approve + ",\"colourCount\":2,\"plateCount\":5}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON)
+                        .content(approve + ",\"colourCount\":2,\"plateCount\":3}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
+        assertThat(jdbc.queryForMap("SELECT print_method_code, colour_count, plate_count, over_limit_reason FROM "
+                + "design.design_snapshot WHERE draft_id = ?::uuid", design))
+                .containsEntry("print_method_code", "SCREEN").containsEntry("colour_count", 2)
+                .containsEntry("plate_count", 3).containsEntry("over_limit_reason", null);
+    }
+
+    /** Plan §10.1 V1: the effective print rule moved after the files were rendered - they are outdated at both steps. */
+    @Test
+    void aChangeOfThePrintRuleOutdatesTheFilesAtSalesAndAtApproval() throws Exception {
+        String again = returnAndResubmit();
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.print_variant_rules (id, variant_id, "
+                + "print_method_id, print_layout, allowed, max_colours, reason, created_by) SELECT ?, ?, id, "
+                + "'ONE_SIDE', TRUE, 2, 'test', 'test' FROM product.print_methods WHERE code = 'SCREEN'",
+                UUID.randomUUID(), variantId));
+        asSales(SalesForwarding.manager(jdbc));
+        forward(again, version()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outcomes[0].outcome").value("NOT_FORWARDED"))
+                .andExpect(jsonPath("$.data.outcomes[0].errorCode").value("DESIGN_FILES_OUTDATED"));
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("SALES_REVIEW"));
+    }
+
+    @Test
+    void aChangeOfThePrintRuleAfterForwardingOutdatesTheFilesAtApproval() throws Exception {
+        tx.executeWithoutResult(s -> jdbc.update("INSERT INTO product.print_variant_rules (id, variant_id, "
+                + "print_method_id, print_layout, allowed, max_colours, reason, created_by) SELECT ?, ?, id, "
+                + "'ONE_SIDE', TRUE, 2, 'test', 'test' FROM product.print_methods WHERE code = 'SCREEN'",
+                UUID.randomUUID(), variantId));
+        as(coordinator, true);
+        decide(version(), true, null).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_FILES_OUTDATED"));
+        assertThat(decisions()).doesNotContain("APPROVED");
+    }
+
+    @Test
+    void aSubmissionCarriesTheImageRightsCommitment() throws Exception {
+        as(coordinator, true);
+        mvc.perform(get("/api/v1/design-review-rounds/" + round))
+                .andExpect(jsonPath("$.data.imageRightsTerms").value("IMAGE-RIGHTS/1"));
+        decide(version(), false, "Gửi lại").andExpect(status().isOk());
+        as(owner, false);
+        mvc.perform(post("/api/v1/design-projects/" + projectId + "/review-rounds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"designs\":[{\"id\":\"" + design + "\",\"version\":" + version() + "}]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("imageRightsConfirmed"));
+        mvc.perform(post("/api/v1/design-projects/" + projectId + "/review-rounds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"imageRightsConfirmed\":false,\"designs\":[{\"id\":\"" + design + "\",\"version\":"
+                                + version() + "}]}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/designs/" + design)).andExpect(jsonPath("$.data.status").value("DRAFT"));
+    }
+
+    private ResultActions withdraw(long version) throws Exception {
+        return mvc.perform(post("/api/v1/designs/" + design + "/withdrawal").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"version\":" + version + "}"));
+    }
+
+    @Test
+    void theCustomerWithdrawsADesignWaitingForSalesAndTheRoundClosesWithdrawn() throws Exception {
+        // Forwarded already (the setup's round): the coordinator's to decide, not the customer's to take back.
+        as(owner, false);
+        withdraw(version()).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_IN_SALES_REVIEW"));
+
+        String again = returnAndResubmit();
+        // Anyone but the owner is answered as if the design did not exist; a stale version is a conflict.
+        as(UUID.randomUUID(), false);
+        withdraw(version()).andExpect(status().isNotFound());
+        as(owner, false);
+        withdraw(version() - 1).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("CONFLICT"));
+
+        withdraw(version()).andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("DRAFT"));
+        assertThat(jdbc.queryForMap("SELECT outcome, sales_outcome, decided_at FROM design.design_review_round_design "
+                + "WHERE round_id = ?::uuid AND draft_id = ?::uuid", again, design))
+                .containsEntry("outcome", "WITHDRAWN").containsEntry("sales_outcome", null)
+                .extractingByKey("decided_at").isNotNull();
+        assertThat(decisions()).last().isEqualTo("WITHDRAWN");
+        // Its only design withdrawn, the round is closed as after any other last decision.
+        assertThat(jdbc.queryForObject("SELECT closed_at IS NOT NULL FROM design.design_review_round WHERE id = ?::uuid",
+                Boolean.class, again)).isTrue();
+        // Once withdrawn it is a draft: a second withdrawal, or a Sales forward, finds nothing waiting.
+        withdraw(version()).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DESIGN_NOT_IN_SALES_REVIEW"));
+
+        // Sales see the round decided, the design withdrawn and not shown (it is its owner's draft again).
+        UUID manager = SalesForwarding.manager(jdbc);
+        asSales(manager);
+        mvc.perform(get("/api/v1/design-sales-reviews/" + again)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.closedAt").exists())
+                .andExpect(jsonPath("$.data.designs[0].outcome").value("WITHDRAWN"))
+                .andExpect(jsonPath("$.data.designs[0].salesOutcome").doesNotExist())
+                .andExpect(jsonPath("$.data.designs[0].roundState").value("WITHDRAWN"))
+                .andExpect(jsonPath("$.data.designs[0].design").doesNotExist());
+        assertThat(data(mvc.perform(get("/api/v1/design-sales-reviews").param("status", "WAITING")))
+                .get("items").findValuesAsText("id")).doesNotContain(again);
+        forward(again, version()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outcomes[0].outcome").value("SKIPPED"));
+
+        // Submitted again, it waits for Sales in a new round, like any draft.
+        String third = resubmit();
+        assertThat(third).isNotEqualTo(again);
+    }
+
+    @Test
+    void aWithdrawalAndASalesForwardAtOnceOneWinsAndTheOtherIsRefusedCleanly() throws Exception {
+        UUID manager = SalesForwarding.manager(jdbc);
+        UUID round = UUID.fromString(returnAndResubmit());
+        long seen = version();
+        var at = List.of(new com.stockflow.design.internal.service.DesignSalesReviewService.DesignAtVersion(
+                UUID.fromString(design), seen));
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var forwarding = pool.submit(() -> {
+                start.await();
+                return salesReviews.forward(round, manager, at).getFirst().outcome();
+            });
+            var withdrawing = pool.submit(() -> {
+                start.await();
+                try {
+                    withdrawals.withdraw(UUID.fromString(design), owner, seen);
+                    return "WITHDRAWN";
+                } catch (com.stockflow.common.error.BusinessException refused) {
+                    return refused.errorCode().name();
+                }
+            });
+            start.countDown();
+            String forwarded = forwarding.get(60, java.util.concurrent.TimeUnit.SECONDS);
+            String withdrawn = withdrawing.get(60, java.util.concurrent.TimeUnit.SECONDS);
+            if ("FORWARDED".equals(forwarded)) {
+                assertThat(withdrawn).as("forwarded first: the customer may no longer take it back")
+                        .isEqualTo("DESIGN_NOT_IN_SALES_REVIEW");
+            } else {
+                assertThat(withdrawn).as("one of the two wins").isEqualTo("WITHDRAWN");
+                assertThat(forwarded).isIn("NOT_FORWARDED", "SKIPPED");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        var row = jdbc.queryForMap("SELECT outcome, sales_outcome FROM design.design_review_round_design "
+                + "WHERE round_id = ? AND draft_id = ?::uuid", round, design);
+        String status = jdbc.queryForObject("SELECT status FROM design.design_draft WHERE id = ?::uuid", String.class,
+                design);
+        if ("FORWARDED".equals(row.get("sales_outcome"))) {
+            assertThat(row.get("outcome")).isNull();
+            assertThat(status).isEqualTo("PENDING_REVIEW");
+        } else {
+            assertThat(row).containsEntry("outcome", "WITHDRAWN").containsEntry("sales_outcome", null);
+            assertThat(status).isEqualTo("DRAFT");
+        }
     }
 }

@@ -10,7 +10,9 @@ import com.stockflow.design.internal.controller.dto.DesignCloneResponse;
 import com.stockflow.design.internal.controller.dto.DesignDecisionResponse;
 import com.stockflow.design.internal.controller.dto.DesignDocumentResponse;
 import com.stockflow.design.internal.controller.dto.DesignDraftResponse;
+import com.stockflow.design.internal.controller.dto.LayoutPreflightResponse;
 import com.stockflow.design.internal.controller.dto.PreflightFailureRequest;
+import com.stockflow.design.internal.domain.LayoutPreflight;
 import com.stockflow.design.internal.service.CustomerDesignService;
 import com.stockflow.design.internal.service.DesignSubmissionService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -50,10 +52,15 @@ class CustomerDesignController {
     private final DesignWorkflowWebMapper drafts;
     private final CustomerDesignWebMapper mapper;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
+    private final DesignReaders readers;
+    private final com.stockflow.design.internal.service.DesignWithdrawalService withdrawals;
 
     CustomerDesignController(CustomerDesignService service, DesignSubmissionService submissions,
                              DesignWorkflowWebMapper drafts, CustomerDesignWebMapper mapper,
-                             com.fasterxml.jackson.databind.ObjectMapper json) {
+                             com.fasterxml.jackson.databind.ObjectMapper json, DesignReaders readers,
+                             com.stockflow.design.internal.service.DesignWithdrawalService withdrawals) {
+        this.readers = readers;
+        this.withdrawals = withdrawals;
         this.service = service;
         this.submissions = submissions;
         this.drafts = drafts;
@@ -61,9 +68,13 @@ class CustomerDesignController {
         this.json = json;
     }
 
+    /**
+     * {@code printMethodCode} and {@code printLayout}, both or neither (design-3d-print plan §4.4): the print method the
+     * customer picked on the variant, offered on its template; the design then starts as layout version 2.
+     */
     record StartRequest(@NotNull UUID productId, @NotBlank @Size(max = 64) String sku,
                         @NotBlank @Size(max = 50) String templateCode, @NotBlank @Size(max = 200) String name,
-                        UUID projectId) {
+                        UUID projectId, @Size(max = 32) String printMethodCode, @Size(max = 16) String printLayout) {
     }
 
     record RenameRequest(@PositiveOrZero long version, @NotBlank @Size(max = 200) String name) {
@@ -80,7 +91,8 @@ class CustomerDesignController {
     public ResponseEntity<ApiResponse<DesignDraftResponse>> start(@Valid @RequestBody StartRequest request,
                                                                   @AuthenticatedUser CurrentUser user) {
         var started = service.start(actor(user), new CustomerDesignService.StartDesign(request.productId(),
-                request.sku(), request.templateCode(), request.name(), request.projectId()));
+                request.sku(), request.templateCode(), request.name(), request.projectId(), request.printMethodCode(),
+                request.printLayout()));
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(drafts.toResponse(started)));
     }
 
@@ -100,6 +112,16 @@ class CustomerDesignController {
         return ApiResponse.ok(drafts.toResponse(service.archive(id, actor(user), request.version())));
     }
 
+    @PostMapping("/{id}/withdrawal")
+    @Operation(summary = "Withdraw a design that still waits for Sales: it is a draft again and its row of the review "
+            + "round closes WITHDRAWN (owner item 5). Owner only (404 otherwise); 409 DESIGN_NOT_IN_SALES_REVIEW once "
+            + "Sales forwarded or returned it, or when it does not wait for them; 409 CONFLICT at another version")
+    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
+    public ApiResponse<DesignDraftResponse> withdraw(@PathVariable UUID id, @Valid @RequestBody VersionRequest request,
+                                                     @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(drafts.toResponse(withdrawals.withdraw(id, actor(user), request.version())));
+    }
+
     /** The layout is private to its owner and changes on every save: never cached. */
     @GetMapping("/{id}/document")
     @Operation(summary = "The design's layout, with its checksum and the design version")
@@ -108,7 +130,7 @@ class CustomerDesignController {
                                                                         @AuthenticatedUser CurrentUser user) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(ApiResponse.ok(mapper.toResponse(service.document(id, actor(user),
-                        DesignWorkflowController.readRights(user)))));
+                        readers.of(user)))));
     }
 
     /**
@@ -122,6 +144,25 @@ class CustomerDesignController {
     public ApiResponse<DesignDocumentResponse> saveDocument(@PathVariable UUID id, @RequestBody String body,
                                                             @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(mapper.toResponse(service.saveDocument(id, actor(user), body)));
+    }
+
+    /** Another print method and layout, offered on the draft's template, at the version the studio read. */
+    record PrintChoiceRequest(@PositiveOrZero long version, @NotBlank @Size(max = 50) String printMethodCode,
+                              @NotBlank @Size(max = 20) String printLayout) {
+    }
+
+    /**
+     * The draft printed with another offered method and layout (design-3d-print plan §11.3): the layout's print block
+     * rewritten, its underbase and inks kept; the answer is the layout as now stored. The files must be rendered again.
+     */
+    @PostMapping("/{id}/print-choice")
+    @Operation(summary = "Switch a draft's print method and layout to another the template offers")
+    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
+    public ApiResponse<DesignDocumentResponse> choosePrint(@PathVariable UUID id,
+                                                           @Valid @RequestBody PrintChoiceRequest request,
+                                                           @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(mapper.toResponse(service.choosePrint(id, actor(user), request.version(),
+                request.printMethodCode(), request.printLayout())));
     }
 
     /**
@@ -143,6 +184,27 @@ class CustomerDesignController {
     }
 
     /**
+     * The submission's own preflight as a dry run (design-3d-print plan §4.3): the layout as saved, the images read by
+     * the server, the print method's rules applied, each finding with its level - and nothing written, nothing locked.
+     * The owner's draft only: 404 for anyone else or an archived design; 409 {@code DESIGN_NOT_DRAFT}; 409
+     * {@code CONFLICT} for a design with no template or layout. Reading images costs: a budget per user of 60 an hour,
+     * as the reported failures have - the studio runs it on demand, and each image's reading is kept once made
+     * ({@code DesignImageAnalysisService}).
+     */
+    @PostMapping("/{id}/preflight")
+    @Operation(summary = "Dry-run the submission's preflight on the saved layout: issues with level BLOCK, REVIEW or "
+            + "NOTE, the colours counted; changes nothing")
+    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.UPDATE)
+    @RateLimit(limit = 60, perSeconds = 3600, key = RateLimit.Key.USER, bucket = "design-layout-preflight")
+    public ApiResponse<LayoutPreflightResponse> preflight(@PathVariable UUID id, @AuthenticatedUser CurrentUser user) {
+        var assessment = submissions.preflight(id, actor(user));
+        return ApiResponse.ok(new LayoutPreflightResponse(!assessment.blocked(), assessment.countedColours(),
+                assessment.colourLimit(), assessment.plates(),
+                (int) assessment.issues().stream().filter(i -> i.level() == LayoutPreflight.Level.REVIEW).count(),
+                LayoutPreflight.asMaps(assessment.issues())));
+    }
+
+    /**
      * In the shape of one template of the storefront's P2, plus {@code active}: as it is now, or for an approved design
      * as it was approved.
      */
@@ -152,7 +214,7 @@ class CustomerDesignController {
     public ResponseEntity<ApiResponse<com.fasterxml.jackson.databind.JsonNode>> template(@PathVariable UUID id,
             @AuthenticatedUser CurrentUser user) throws com.fasterxml.jackson.core.JsonProcessingException {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.ok(
-                json.readTree(service.template(id, actor(user), DesignWorkflowController.readRights(user)))));
+                json.readTree(service.template(id, actor(user), readers.of(user)))));
     }
 
     /**

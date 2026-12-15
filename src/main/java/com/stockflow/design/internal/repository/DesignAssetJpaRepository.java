@@ -30,14 +30,17 @@ public interface DesignAssetJpaRepository extends JpaRepository<DesignAssetJpaEn
      * A revision gets its source's images as they are - same ids, same stored files (kltn-docs 12 §4.7): the layout it
      * copies names them by id. The files are shared, not copied; neither design can lose them, because an image row is
      * never removed ({@code tg_design_asset_append_only}). Retaining them in the store with the approved design comes
-     * with the approval (2F-6). The upload keys stay behind: they answer retries of uploads into the source.
+     * with the approval (2F-6). The upload keys stay behind: they answer retries of uploads into the source. A reduced
+     * image keeps naming its original, copied in the same statement (the key is checked at its end).
      */
     @Modifying(flushAutomatically = true)
     @Query(value = """
             INSERT INTO design.design_asset (draft_id, id, storage_key, original_name, content_type, size_bytes,
-                                             checksum, width_px, height_px, upload_key, created_at, created_by)
+                                             checksum, width_px, height_px, upload_key, created_at, created_by,
+                                             reduced_from_asset_id, reduced_colours)
             SELECT :target, a.id, a.storage_key, a.original_name, a.content_type, a.size_bytes, a.checksum,
-                   a.width_px, a.height_px, NULL, a.created_at, a.created_by
+                   a.width_px, a.height_px, NULL, a.created_at, a.created_by, a.reduced_from_asset_id,
+                   a.reduced_colours
             FROM design.design_asset a WHERE a.draft_id = :source""", nativeQuery = true)
     int copyAssets(@Param("source") UUID source, @Param("target") UUID target);
 }

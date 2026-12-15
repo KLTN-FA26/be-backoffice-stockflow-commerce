@@ -66,14 +66,14 @@ class ProducerIntegrationTest {
     void editAndDeactivate() {
         Producer saved = producers.register(code(), email("Xuong A", 14));
         Producer edited = producers.update(saved.id(), saved.version(), new Producer.Details("Xuong A moi", null, null,
-                null, Producer.Channel.PDF, 30, "giao tan kho"), Producer.Status.INACTIVE);
+                null, Producer.Channel.PDF, 30, "giao tan kho"), Producer.Status.INACTIVE, null);
 
         assertThat(edited.name()).isEqualTo("Xuong A moi");
         assertThat(edited.channel()).isEqualTo(Producer.Channel.PDF);
         assertThat(edited.standardLeadDays()).isEqualTo(30);
         assertThat(edited.status()).isEqualTo(Producer.Status.INACTIVE);
         assertThat(producers.list(saved.code(), Producer.Status.ACTIVE, 0, 20, null).items()).isEmpty();
-        assertThatThrownBy(() -> producers.update(saved.id(), saved.version(), email("Late", 14), null))
+        assertThatThrownBy(() -> producers.update(saved.id(), saved.version(), email("Late", 14), null, null))
                 .extracting(ProducerIntegrationTest::errorCode).isEqualTo(ErrorCode.OPTIMISTIC_LOCK);
     }
 

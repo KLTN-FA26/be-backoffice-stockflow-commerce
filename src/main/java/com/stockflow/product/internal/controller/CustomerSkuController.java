@@ -92,6 +92,8 @@ class CustomerSkuController {
                 listed.sku().name(), listed.sku().ownerCustomerId(), listed.sku().designSnapshotId(),
                 listed.sku().sourceVariantId(), listed.sku().sourceSku(), listed.sku().status(),
                 listed.unitsPerCarton(), listed.taxClass(), listed.taxRate(), listed.ownerName(),
-                listed.ownerCode());
+                listed.ownerCode(), listed.print() == null ? null
+                        : new CustomerSkuResponse.Print(listed.print().methodCode(), listed.print().methodName(),
+                        listed.print().layout(), listed.print().colourCount(), listed.print().plateCount()));
     }
 }

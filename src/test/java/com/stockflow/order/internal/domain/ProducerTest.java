@@ -6,7 +6,13 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -96,5 +102,69 @@ class ProducerTest {
             assertThat(Producer.isEmail(refused)).isFalse();
             assertThat(Producer.isEmail(accepted)).isTrue();
         });
+    }
+
+    @Test
+    @DisplayName("task 3.5: declaring no print method prints every one; once declared, only those")
+    void printMethods() {
+        Producer producer = Producer.register("IN1", details(Producer.Channel.PDF, null, 10));
+        UUID screen = UUID.randomUUID();
+        UUID offset = UUID.randomUUID();
+        assertThat(producer.printMethodIds()).isEmpty();
+        assertThat(producer.prints(screen)).as("none declared: every method").isTrue();
+
+        producer.declarePrintMethods(Set.of(screen));
+        assertThat(producer.printMethodIds()).containsExactly(screen);
+        assertThat(producer.prints(screen)).isTrue();
+        assertThat(producer.prints(offset)).isFalse();
+
+        producer.declarePrintMethods(Set.of());
+        assertThat(producer.prints(offset)).as("declaring none again takes every method").isTrue();
+
+        Set<UUID> withNull = new HashSet<>();
+        withNull.add(null);
+        assertThatThrownBy(() -> producer.declarePrintMethods(withNull)).extracting(ProducerTest::code)
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+    }
+
+    @Test
+    @DisplayName("a producer's own minimum and lead time per method: kept by an ids-only declaration, replaced whole "
+            + "by one with figures, its own else the method's in force")
+    void printTerms() {
+        Producer producer = Producer.register("IN2", details(Producer.Channel.PDF, null, 10));
+        UUID screen = UUID.randomUUID();
+        UUID offset = UUID.randomUUID();
+        Map<UUID, ProducerPrintTerms> stated = new LinkedHashMap<>();
+        stated.put(screen, new ProducerPrintTerms(500, null));
+        stated.put(offset, null);
+        producer.declarePrintMethods(stated);
+        assertThat(producer.printMethodIds()).containsExactlyInAnyOrder(screen, offset);
+        assertThat(producer.printTermsOf(screen)).isEqualTo(new ProducerPrintTerms(500, null));
+        assertThat(producer.printTermsOf(offset)).as("null terms: nothing stated").isEqualTo(ProducerPrintTerms.NONE);
+        assertThat(producer.printTermsOf(UUID.randomUUID())).isEqualTo(ProducerPrintTerms.NONE);
+
+        producer.declarePrintMethods(Set.of(screen));
+        assertThat(producer.printTermsOf(screen)).as("an ids-only declaration keeps what it states")
+                .isEqualTo(new ProducerPrintTerms(500, null));
+        assertThat(producer.prints(offset)).isFalse();
+
+        producer.declarePrintMethods(Map.of(screen, new ProducerPrintTerms(null, 3)));
+        assertThat(producer.printTermsOf(screen)).isEqualTo(new ProducerPrintTerms(null, 3));
+
+        ProducerPrintTerms effective = producer.printTermsOf(screen).effective(1000, 5);
+        assertThat(effective.minOrderQuantity()).as("the method's, it states none").isEqualTo(1000);
+        assertThat(effective.leadTimeDays()).as("its own").isEqualTo(3);
+        assertThat(ProducerPrintTerms.NONE.effective(null, null)).isEqualTo(ProducerPrintTerms.NONE);
+    }
+
+    @Test
+    @DisplayName("ck_producer_print_method_*: a minimum of at least 1 piece, a lead time of 1 to 365 days")
+    void printTermsRange() {
+        for (Runnable refused : List.<Runnable>of(() -> new ProducerPrintTerms(0, null),
+                () -> new ProducerPrintTerms(-3, null), () -> new ProducerPrintTerms(null, 0),
+                () -> new ProducerPrintTerms(null, 366))) {
+            assertThatThrownBy(refused::run).extracting(ProducerTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        }
+        assertThat(new ProducerPrintTerms(1, 365).leadTimeDays()).isEqualTo(365);
     }
 }

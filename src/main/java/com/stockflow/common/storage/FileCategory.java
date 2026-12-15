@@ -149,7 +149,20 @@ public enum FileCategory {
     EXPORT("exports", 100 * 1024 * 1024,
             Set.of("text/csv",
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    "application/pdf"));
+                    "application/pdf")),
+
+    /**
+     * The vector original of a customer's artwork, attached to their design (design and print plan 2026-12-12, task
+     * 4.3): Illustrator, PDF, EPS, SVG or CorelDRAW, kept as uploaded, at a design image's size limit. Never parsed
+     * beyond its signature, never rendered, never shown inline: it is only downloaded, as an attachment from the object
+     * store's own host, by the staff and the producer who separate colours from it. That is why an SVG is allowed here
+     * and nowhere else - served as an attachment from another origin, its scripts never run in the application's page.
+     * The type is the one the design module assigns to the format it recognised, not the browser's guess, which for
+     * these files is unreliable ({@code application/octet-stream} for a CorelDRAW file on most machines).
+     */
+    DESIGN_SOURCE("design-sources", 50 * 1024 * 1024,
+            Set.of("application/illustrator", "application/pdf", "application/postscript", "image/svg+xml",
+                    "application/vnd.corel-draw"));
 
     private final String prefix;
     private final long maxBytes;

@@ -4,6 +4,7 @@ import com.stockflow.design.api.SkuDesign;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.internal.controller.dto.CustomerOrderCardResponse;
 import com.stockflow.order.internal.controller.dto.CustomerOrderDetailResponse;
+import com.stockflow.order.internal.controller.dto.LinePrintResponse;
 import com.stockflow.order.internal.controller.dto.OrderResponse;
 import com.stockflow.order.internal.service.CustomerOrders;
 import com.stockflow.order.internal.service.OrderSources;
@@ -85,7 +86,9 @@ final class CustomerOrderWebMapper {
                         line.production().goodQuantity()),
                 line.cartons(), line.unitsPerCarton(),
                 line.taxRate(), line.taxAmount(), design == null ? null : design.name(),
-                design == null ? null : design.previewUrl(), line.productName(), line.variantName());
+                design == null ? null : design.previewUrl(), line.productName(), line.variantName(),
+                LinePrintResponse.of(design, LinePrintResponse.unitsOf(line.cartons(), line.unitsPerCarton(),
+                        line.quantity())));
     }
 
     private static CustomerOrderDetailResponse.TimelineEntry toResponse(CustomerOrders.TimelineEntry entry) {

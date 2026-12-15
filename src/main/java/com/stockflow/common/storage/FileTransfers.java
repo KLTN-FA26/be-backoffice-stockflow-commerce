@@ -115,6 +115,7 @@ public class FileTransfers {
                 inspection.requireClean(content);
             }
             PdfContentPolicy.check(category, upload.contentType(), buffered.path());
+            CorelDrawContainerPolicy.check(upload.contentType(), buffered.path());
             ImageDimensions.Size dimensions = ImageDimensions.measures(category)
                     ? ImageDimensions.of(buffered.path()) : null;
             StoredFile file;

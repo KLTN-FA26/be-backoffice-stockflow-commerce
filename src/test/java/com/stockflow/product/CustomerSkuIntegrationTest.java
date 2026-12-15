@@ -19,6 +19,7 @@ import com.stockflow.product.api.ProductPublication;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.ReferenceRows;
@@ -106,9 +107,10 @@ class CustomerSkuIntegrationTest {
                     + "current_artifacts, project_id) "
                     + "VALUES (?, ?, ?, 'DRAFT', NOW(), '{}'::jsonb, ?)", draft, customerId, productId,
                     ReferenceRows.designProject(jdbc, customerId));
-            jdbc.update("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
-                    + "created_at, artifact_manifest) VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), "
-                    + "'[]'::jsonb)", snapshot, draft, "a".repeat(64));
+            jdbc.update(("INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, "
+                    + "created_at, artifact_manifest%s" + ") VALUES (?, ?, ?, "
+                    + "'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb%s)").formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
+                    snapshot, draft, "a".repeat(64));
         });
         return snapshot;
     }

@@ -34,7 +34,8 @@ class DesignArtifactHttpTest {
         var users = mock(CurrentUserProvider.class);
         when(users.current()).thenReturn(Optional.empty());
         var messages = new StaticMessageSource();
-        var mvc = MockMvcBuilders.standaloneSetup(new DesignController(artifacts, new DesignArtifactWebMapper()))
+        var mvc = MockMvcBuilders.standaloneSetup(new DesignController(artifacts, new DesignArtifactWebMapper(),
+                new DesignReaders(org.mockito.Mockito.mock(com.stockflow.customer.api.SalesReach.class))))
                 .setCustomArgumentResolvers(new AuthenticatedUserArgumentResolver(users))
                 .setControllerAdvice(new GlobalExceptionHandler(new Messages(messages), messages)).build();
         mvc.perform(multipart("/api/v1/designs/{id}/artifacts", UUID.randomUUID())
@@ -49,7 +50,8 @@ class DesignArtifactHttpTest {
         when(users.current()).thenReturn(Optional.of(new CurrentUser(UUID.randomUUID(), "owner",
                 Set.of(), Set.of(), DataScope.OWN, Set.of())));
         var messages = new StaticMessageSource();
-        var mvc = MockMvcBuilders.standaloneSetup(new DesignController(artifacts, new DesignArtifactWebMapper()))
+        var mvc = MockMvcBuilders.standaloneSetup(new DesignController(artifacts, new DesignArtifactWebMapper(),
+                new DesignReaders(org.mockito.Mockito.mock(com.stockflow.customer.api.SalesReach.class))))
                 .setCustomArgumentResolvers(new AuthenticatedUserArgumentResolver(users))
                 .setControllerAdvice(new GlobalExceptionHandler(new Messages(messages), messages)).build();
         for (var code : new ErrorCode[]{ErrorCode.PAYLOAD_TOO_LARGE, ErrorCode.UNSUPPORTED_MEDIA_TYPE, ErrorCode.STORAGE_ERROR}) {

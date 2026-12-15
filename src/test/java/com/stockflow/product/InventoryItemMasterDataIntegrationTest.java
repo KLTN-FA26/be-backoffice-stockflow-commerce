@@ -17,6 +17,7 @@ import com.stockflow.product.api.ProductSummary;
 import com.stockflow.product.api.TaxClass;
 import com.stockflow.product.internal.service.ProductVariantService;
 import com.stockflow.product.internal.service.SkuUnitService;
+import com.stockflow.support.ApprovedPrint;
 import com.stockflow.support.CartonRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
@@ -101,8 +102,9 @@ class InventoryItemMasterDataIntegrationTest {
                             draft, customer, productId, ReferenceRows.designProject(jdbc, customer));
             jdbc.update("""
                     INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at,
-                        artifact_manifest)
-                    VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb)""",
+                        artifact_manifest%s)
+                    VALUES (?, ?, ?, 'https://example.com/print.pdf', NOW(), NOW(), '[]'::jsonb%s)"""
+                    .formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
                     snapshot, draft, "c".repeat(64));
             jdbc.update("""
                     INSERT INTO product.customer_skus (id, product_id, variant_id, customer_id, design_snapshot_id, sku,

@@ -182,6 +182,14 @@ class PermissionMatrixTest {
                     "public: a producer's link to a customer's original image of a design of its production order; the "
                             + "signed link is the authorisation, the image's recorded digest checked before it is handed "
                             + "out (permitAll for GET, FE request 2026-11-18 BE-6)"),
+            Map.entry("GET /api/v1/production-order-files/{id}/print-files/{designSnapshotId}/documents/{role}",
+                    "public: a producer's link to another file of a design's approved bundle (production instruction, "
+                            + "technical spec, preview); the signed link is the authorisation, the file's recorded digest "
+                            + "checked before it is handed out (permitAll for GET, task 3.3)"),
+            Map.entry("GET /api/v1/production-order-files/{id}/print-files/{designSnapshotId}/source-files/{sourceFileId}",
+                    "public: a producer's link to a source file frozen with a design of its production order; the "
+                            + "signed link is the authorisation, the file's recorded digest checked before it is handed "
+                            + "out (permitAll for GET, task 3.3)"),
             Map.entry("GET /api/v1/catalog/variants", "any signed-in user: the storefront's variant pages (13 BR-19)"),
             Map.entry("GET /api/v1/catalog/designable-products",
                     "any signed-in user: products with the variants a design may start on (13 §4.5)"),
@@ -384,6 +392,8 @@ class PermissionMatrixTest {
                     + "{fileId}/download-url", "fulfillment-shipments:READ"),
             Map.entry("POST /api/v1/customers/{customerId}/status", "customer-status:APPROVE"),
             Map.entry("GET /api/v1/catalog/products/availability", "catalog-storefront:READ"),
+            // Owner item 5 (2026-12-14): a customer withdraws their design from Sales.
+            Map.entry("POST /api/v1/designs/{id}/withdrawal", "design-designs:UPDATE"),
             // QĐ-A (V20270102000100): born permission-guarded; listed so the guards cannot drift.
             Map.entry("POST /api/v1/credit-requests/{id}/recommendation", "customer-credit-requests:UPDATE"),
             Map.entry("POST /api/v1/credit-requests/{id}/approval", "customer-credit-requests:APPROVE"),
@@ -469,6 +479,16 @@ class PermissionMatrixTest {
             Map.entry("product-products:UPDATE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("product-products:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("product-variants:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // V20270410000300 (design-3d-print plan §3.5, owner answer Q2): the Sales Manager keeps the print
+            // configuration; Sales Staff read it. V20270416000100 (owner decision 2026-12-14): the coordinator edits it.
+            Map.entry("product-print-methods:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("product-print-methods:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("product-print-methods:CREATE", Set.of(Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("product-print-methods:UPDATE", Set.of(Role.SALES_MANAGER, Role.PRODUCTION_COORDINATOR,
+                    Role.SYSTEM_ADMIN)),
             Map.entry("fulfillment-shipment-cancellations:UPDATE", Set.of(Role.WAREHOUSE_MANAGER, Role.SYSTEM_ADMIN)),
             // 09B G13, kltn-docs 09 §2: Sales send the customer the POD / waybill file; never the customer (BR-05).
             Map.entry("fulfillment-delivery-documents:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
@@ -721,6 +741,13 @@ class PermissionMatrixTest {
             Map.entry("sales-quote-shipping-estimates:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.SYSTEM_ADMIN)),
             Map.entry("sales-quote-shipping-estimates:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            // V20270411000400 (design-3d-print plan §11): Sales see and decide the designs of their customers before
+            // the coordinator; the Sales Manager also those of customers with no salesperson. Endpoints: task 2.14.
+            Map.entry("design-sales-reviews:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("design-sales-reviews:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("design-sales-reviews:APPROVE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
                     Role.SYSTEM_ADMIN)));
 
     /** A valid body for the customer-reachable write handlers, so validation (400) cannot hide a missing owner check. */
@@ -757,6 +784,10 @@ class PermissionMatrixTest {
                         + "\"projectId\":\"" + victimProject + "\"}"),
                 Map.entry("PUT /api/v1/designs/{id}/name", "{\"version\":0,\"name\":\"stolen\"}"),
                 Map.entry("POST /api/v1/designs/{id}/archive", "{\"version\":0}"),
+                // Owner item 5: a well-formed withdrawal, so only the owner check refuses the victim's design.
+                Map.entry("POST /api/v1/designs/{id}/withdrawal", "{\"version\":0}"),
+                Map.entry("POST /api/v1/designs/{id}/print-choice",
+                        "{\"version\":0,\"printMethodCode\":\"SCREEN\",\"printLayout\":\"ONE_SIDE\"}"),
                 // A-3: a well-formed report, so only the owner check can refuse a history row on the victim's design.
                 Map.entry("POST /api/v1/designs/{id}/preflight-failures",
                         "{\"version\":0,\"issues\":[{\"rule\":\"OUTSIDE_PRINT_AREA\"}]}"),
@@ -771,7 +802,7 @@ class PermissionMatrixTest {
                 // Flow audit 2026-12-03 §4.5: a well-formed withdrawal, so only the owner check refuses another's ask.
                 Map.entry("POST /api/v1/design-project-quote-requests/{requestId}/merge-withdrawal",
                         "{\"mode\":\"CLOSE\"}"),
-                Map.entry("POST /api/v1/design-projects/{id}/review-rounds", "{\"designs\":[{\"id\":\"" + victimDesign
+                Map.entry("POST /api/v1/design-projects/{id}/review-rounds", "{\"imageRightsConfirmed\":true,\"designs\":[{\"id\":\"" + victimDesign
                         + "\",\"version\":0},{\"id\":\"" + UUID.randomUUID() + "\",\"version\":0}]}"),
                 Map.entry("POST /api/v1/designs/{designId}/assets/library", "{\"assetId\":\"" + UUID.randomUUID()
                         + "\"}"),
@@ -885,8 +916,9 @@ class PermissionMatrixTest {
                     VALUES (?, ?, ?, ?, 'SENT', NOW() + INTERVAL '7 days', NOW(), ?, 0, NOW(), true)""",
                     victimQuote, "QT-20991231-%06d".formatted(n), UUID.randomUUID(), victimCustomer, victimUser);
             jdbc.update("""
-                    INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest)
-                    VALUES (?, ?, ?, 'https://example.com/victim.pdf', NOW(), NOW(), '[]'::jsonb)""",
+                    INSERT INTO design.design_snapshot (id, draft_id, checksum, artifact_url, confirmed_at, created_at, artifact_manifest%s)
+                    VALUES (?, ?, ?, 'https://example.com/victim.pdf', NOW(), NOW(), '[]'::jsonb%s)"""
+                    .formatted(ApprovedPrint.COLUMNS, ApprovedPrint.VALUES),
                     snapshot, victimDesign, "c".repeat(64));
             // A quote without a line is not a quote (Quote.Offer refuses to restore it, 400 before any owner check):
             // one line of the victim's design with one price tier, so only the owner check can refuse it.
