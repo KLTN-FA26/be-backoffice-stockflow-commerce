@@ -36,6 +36,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -131,6 +136,90 @@ class CostSheetDigestJobIntegrationTest {
         assertThat(empty.ran()).as("it ran and kept its day").isTrue();
         assertThat(empty.sheets()).isZero();
         assertThat(events.stream(CostSheetDigestDue.class)).as("nothing saved: nothing told").hasSize(1);
+    }
+
+    /**
+     * SOAT-CODE-5 F2: a sheet whose transaction is still open when the digest reads - its entered_at already before the
+     * digest's moment - is not in that digest, and is in the next one once committed; a sheet the first digest listed is
+     * not listed again. Played on days of its own, weeks ahead, after a run of the day before them (as the job would
+     * have left it), so no other test's run of the day stands in the way.
+     */
+    @Test
+    @DisplayName("A sheet committed after a digest read is in the next digest; none is listed twice")
+    void aSheetCommittedAfterTheDigestReadIsInTheNextOne() throws Exception {
+        UUID accountant = new StaffFixtures(jdbc, tx, entityManager).staff("ACCOUNTANT");
+        UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        LocalDate today = LocalDate.now(BusinessCalendar.ZONE);
+        LocalDate first = workingDayFrom(today.plusDays(70));
+        LocalDate second = workingDayFrom(first.plusDays(1));
+        LocalDate before = previousWorkingDay(first);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO ordering.cost_sheet_notice_run (kind, day, covered_from, covered_until, sheet_count, ran_at)
+                VALUES ('DIGEST', ?, ?, ?, 0, ?)""", before, Timestamp.from(now.minus(1, ChronoUnit.DAYS)),
+                Timestamp.from(at(before, LocalTime.of(9, 0))), Timestamp.from(now)));
+
+        String committedSku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
+        String lateSku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
+        UUID committed = costSheets.enter(new CostSheetService.EnterCostSheetCommand(committedSku, null, null,
+                List.of(new CostBreak(1, BigDecimal.valueOf(800))), null, null), accountant).id();
+
+        CountDownLatch saved = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<UUID> late = pool.submit(() -> tx.execute(s -> {
+                UUID id = costSheets.enter(new CostSheetService.EnterCostSheetCommand(lateSku, null, null,
+                        List.of(new CostBreak(1, BigDecimal.valueOf(850))), null, null), accountant).id();
+                saved.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                return id;
+            }));
+            assertThat(saved.await(30, TimeUnit.SECONDS)).as("the late sheet is saved, not committed").isTrue();
+
+            assertThat(notices.sendDigest(at(first, LocalTime.of(9, 0))).ran()).isTrue();
+            release.countDown();
+            UUID lateId = late.get(30, TimeUnit.SECONDS);
+            assertThat(jdbc.queryForObject("SELECT entered_at FROM ordering.sku_cost_sheet WHERE id = ?",
+                    Timestamp.class, lateId).toInstant()).as("entered before the first digest read")
+                    .isBefore(at(first, LocalTime.of(9, 0)));
+
+            assertThat(notices.sendDigest(at(second, LocalTime.of(9, 0))).ran()).isTrue();
+            List<CostSheetDigestDue> digests = events.stream(CostSheetDigestDue.class).toList();
+            assertThat(digests).extracting(CostSheetDigestDue::day).containsExactly(first, second);
+            assertThat(digests.get(0).sheets()).extracting(CostSheetDigestDue.Sheet::sheetId).contains(committed)
+                    .doesNotContain(lateId);
+            assertThat(digests.get(1).sheets()).extracting(CostSheetDigestDue.Sheet::sheetId).contains(lateId)
+                    .doesNotContain(committed);
+            assertThat(jdbc.queryForObject("SELECT day FROM ordering.cost_sheet_digest_item WHERE cost_sheet_id = ?",
+                    LocalDate.class, lateId)).isEqualTo(second);
+            assertThat(jdbc.queryForObject("SELECT sheet_count FROM ordering.cost_sheet_notice_run WHERE kind = "
+                    + "'DIGEST' AND day = ?", Integer.class, second)).isEqualTo(digests.get(1).sheets().size());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    private static LocalDate workingDayFrom(LocalDate day) {
+        LocalDate d = day;
+        while (!BusinessHours.standard().isWorkingDay(d)) {
+            d = d.plusDays(1);
+        }
+        return d;
+    }
+
+    /** The working day before {@code day}. */
+    private static LocalDate previousWorkingDay(LocalDate day) {
+        LocalDate d = day.minusDays(1);
+        while (!BusinessHours.standard().isWorkingDay(d)) {
+            d = d.minusDays(1);
+        }
+        return d;
     }
 
     private UUID withBand(String sku, UUID accountant, UUID manager, LocalDate today) {
