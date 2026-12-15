@@ -1393,7 +1393,7 @@ public class PlateSetService implements PlateFees {
         people.remove(null);
         Map<UUID, String> names = people.isEmpty() ? new HashMap<>() : new HashMap<>(identity.displayNames(people));
         LocalDate today = today();
-        Set<UUID> remade = ids.isEmpty() ? Set.of() : new HashSet<>(sets.remadeFrom(ids));
+        Set<UUID> remade = usage.remadeOf(ids);
         List<PlateSetView> views = new ArrayList<>();
         for (PlateSet s : loaded) {
             PlateLimits limits = limitsOf.apply(s.methodCode());
