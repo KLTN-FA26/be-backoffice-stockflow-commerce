@@ -242,17 +242,13 @@ class QuoteController {
             + "merge ask waits on it (409 QUOTE_MERGE_ASK_PENDING, details.pendingMergeAsks; the quote's "
             + "pendingMergeAskCount says so beforehand) - Sales absorb or decline the ask and send again; rejecting "
             + "stays open. A price below cost needs a note (400 QUOTE_BELOW_COST_REASON_REQUIRED); noteToSales shows the "
-            + "note to Sales; setSkuBand keeps the approved prices as the SKUs' bands, in the same transaction (note "
-            + "required; 409 PRICE_APPROVAL_BAND_NOT_ALLOWED below cost, 409 COST_SHEET_SUPERSEDED when the cost "
-            + "sheet was replaced). A break whose cost lapsed since answers 409 QUOTE_PRICING_NOT_READY")
+            + "note to Sales. A break whose cost lapsed since answers 409 QUOTE_PRICING_NOT_READY")
     @RequiresPermission(resource = OrderResources.QUOTE_PRICE_APPROVALS, action = Action.APPROVE)
     public ApiResponse<QuoteResponse> approvePrice(@PathVariable UUID quoteId,
                                                    @Valid @RequestBody QuoteRequests.PriceApproval request,
                                                    @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.approvePrice(user, quoteId, request.version(),
-                request.note(), Boolean.TRUE.equals(request.noteToSales()),
-                request.setSkuBand() == null ? null
-                        : new Quotes.SetSkuBand(request.setSkuBand().targetMarkupPercent()))));
+                request.note(), Boolean.TRUE.equals(request.noteToSales()))));
     }
 
     @GetMapping("/{quoteId}/price-review/margins")

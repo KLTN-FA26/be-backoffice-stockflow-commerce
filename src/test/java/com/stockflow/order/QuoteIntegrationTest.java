@@ -313,7 +313,7 @@ class QuoteIntegrationTest {
         Quotes.QuoteView waiting = sendable().send(sales, draft.id(), draft.version());
         assertThat(waiting.priceReviewPending()).isTrue();
         CurrentUser manager = staff(Role.SALES_MANAGER);
-        Quotes.QuoteView first = quotes.approvePrice(manager, waiting.id(), waiting.version(), null, false, null);
+        Quotes.QuoteView first = quotes.approvePrice(manager, waiting.id(), waiting.version(), null, false);
 
         // Only this customer answers.
         assertThatThrownBy(() -> quotes.accept(sales, first.id(), new Quotes.Acceptance(first.version(), Map.of())))
@@ -375,7 +375,7 @@ class QuoteIntegrationTest {
         assertThat(quotes.get(sales, first.id()).status()).as("Sales still see their draft")
                 .isEqualTo(QuoteStatus.DRAFT);
         Quotes.QuoteView secondWaiting = sendable().send(sales, first.id(), edited.version());
-        Quotes.QuoteView second = quotes.approvePrice(manager, first.id(), secondWaiting.version(), null, false, null);
+        Quotes.QuoteView second = quotes.approvePrice(manager, first.id(), secondWaiting.version(), null, false);
         assertThat(second.revision()).isEqualTo(2);
         assertThatThrownBy(() -> quotes.accept(portal, first.id(), new Quotes.Acceptance(firstVersion, Map.of())))
                 .as("the revision-1 version").extracting(QuoteIntegrationTest::code)

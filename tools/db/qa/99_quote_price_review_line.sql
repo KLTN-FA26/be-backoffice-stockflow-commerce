@@ -5,8 +5,7 @@
 --     none of them and its cost as its floor; figures consistent and its zone the one its price falls in; one row per
 --     review, kind, line and break; append-only;
 --   - quote_price_review.below_cost says whether a line is BELOW_COST (deferred trigger), and an approval of a review
---     below cost needs its reason; note_to_sales needs a note;
---   - a SKU band set from a review needs the review approved, its reason and nothing below cost.
+--     below cost needs its reason; note_to_sales needs a note.
 -- Each refusal names the rule. Needs the demo seed. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
@@ -155,15 +154,6 @@ SELECT pg_temp.expect_ok('C6 approved below cost with its reason, shown to Sales
     format($q$ UPDATE ordering.quote_price_review SET outcome = 'APPROVED', decided_at = NOW(), decided_by = %L,
                       reason = 'Thanh ly hang ton', note_to_sales = TRUE WHERE id = %L $q$,
            (SELECT manager_id FROM qa_ref), md5('qa:qprl:review')::uuid));
-
-\echo '--- a SKU band from a review below cost (tg_sku_margin_override_from_review)'
-DELETE FROM ordering.sku_margin_override WHERE cost_sheet_id = (SELECT sheet_id FROM qa_ref);
-SELECT pg_temp.expect_fail_by('O1 a band from a review that was below cost', 'none of it below cost',
-    format($q$
-    INSERT INTO ordering.sku_margin_override (id, cost_sheet_id, min_markup_percent, target_markup_percent, reason,
-        set_by, set_at, from_price_review_id, version, created_at)
-    VALUES (gen_random_uuid(), %L, 5, 30, 'Thanh ly hang ton', %L, NOW(), %L, 0, NOW()) $q$,
-    (SELECT sheet_id FROM qa_ref), (SELECT manager_id FROM qa_ref), md5('qa:qprl:review')::uuid));
 
 ROLLBACK;
 \echo 'PASS 99_quote_price_review_line'

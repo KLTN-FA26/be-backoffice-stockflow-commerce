@@ -5,8 +5,8 @@
 --     0 <= min <= target <= 1000, the step one of the offered ones, the days and hours in range;
 --   - layer (b) is one pair per print product type, in the same range;
 --   - layer (c) is one band per cost sheet, with a reason that is not blank, pairs per break only for the sheet's own
---     breaks, set, changed or removed only while the sheet is in force; a band from a price review needs the review
---     approved and takes its reason;
+--     breaks, set, changed or removed only while the sheet is in force; nothing ties it to a price review any more
+--     (owner decision D2, 16/12: no "approve and keep as the SKU's band");
 --   - the history names what its layer names, moves a pair as a pair, carries a note on a SKU band, and is append-only.
 -- Rolled back at the end.
 -- =============================================================================
@@ -191,41 +191,24 @@ SELECT pg_temp.expect_ok('M29 "keep as the previous sheet": the new sheet''s ban
     SELECT md5('qa-mp:xanh-kept')::uuid, md5('qa-mp:sheet-xanh-2')::uuid, 20, 50, 'keep the previous band',
            manager_id, NOW(), md5('qa-mp:xanh')::uuid FROM qa_ref $q$);
 
--- A band from a price review (KE-HOACH 3.10 c).
-SELECT pg_temp.expect_ok('M30 a price review waiting, submitted by the accountant user', $q$
-    INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, submitted_at, submitted_by, due_at,
-                                            below_cost, created_at)
-    SELECT md5('qa-mp:review')::uuid, quote_id, 1, 'PENDING', NOW(), user_id, NOW() + interval '8 hours', FALSE, NOW()
-      FROM qa_ref $q$);
-SELECT pg_temp.expect_fail('M31 a band from a review not approved', 'tg_sku_margin_override_from_review', $q$
-    UPDATE ordering.sku_margin_override SET from_price_review_id = md5('qa-mp:review')::uuid
-     WHERE id = md5('qa-mp:do')::uuid $q$);
-SELECT pg_temp.expect_fail('M32 a band from an approved review, with another reason',
-    'tg_sku_margin_override_from_review', $q$
-    UPDATE ordering.quote_price_review SET outcome = 'APPROVED', decided_at = NOW(), reason = 'regular customer',
-           decided_by = (SELECT manager_id FROM qa_ref) WHERE id = md5('qa-mp:review')::uuid;
-    UPDATE ordering.sku_margin_override SET from_price_review_id = md5('qa-mp:review')::uuid
-     WHERE id = md5('qa-mp:do')::uuid $q$);
-SELECT pg_temp.expect_ok('M33 a band from the approved review, with its reason, the review closed after it', $q$
-    UPDATE ordering.sku_margin_override SET from_price_review_id = md5('qa-mp:review')::uuid,
-           reason = 'regular customer' WHERE id = md5('qa-mp:do')::uuid;
-    UPDATE ordering.quote_price_review SET outcome = 'APPROVED', decided_at = NOW(), reason = 'regular customer',
-           decided_by = (SELECT manager_id FROM qa_ref) WHERE id = md5('qa-mp:review')::uuid $q$);
-SELECT pg_temp.expect_fail('M34 a band both kept from a sheet and from a review', 'ck_sku_margin_override_origin', $q$
-    UPDATE ordering.sku_margin_override SET kept_from_override_id = md5('qa-mp:xanh')::uuid
-     WHERE id = md5('qa-mp:do')::uuid $q$);
+SELECT pg_temp.expect_true('M30 a SKU band names no price review (D2): the column and its rule are gone',
+    NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'ordering'
+                   AND table_name = 'sku_margin_override' AND column_name = 'from_price_review_id')
+    AND NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                     WHERE n.nspname = 'ordering' AND p.proname = 'check_sku_margin_override_from_review')
+    AND NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'tg_sku_margin_override_from_review'));
 
 -- ---- the history -----------------------------------------------------------------------------------------------------
 
 CREATE FUNCTION pg_temp.change(layer TEXT, type_id TEXT, sheet_id TEXT, field TEXT, pair TEXT, vals TEXT,
-                               note TEXT, review TEXT DEFAULT 'NULL') RETURNS TEXT
+                               note TEXT) RETURNS TEXT
     LANGUAGE sql AS $$
     SELECT format($f$ INSERT INTO ordering.margin_policy_change (id, layer, print_product_type_id, cost_sheet_id,
                          field, min_before, target_before, min_after, target_after, value_before, value_after, note,
-                         quote_price_review_id, changed_by, changed_at)
-                      VALUES (gen_random_uuid(), %L, %s, %s, %L, %s, %s, %s, %s, (SELECT manager_id FROM qa_ref),
+                         changed_by, changed_at)
+                      VALUES (gen_random_uuid(), %L, %s, %s, %L, %s, %s, %s, (SELECT manager_id FROM qa_ref),
                               NOW()) $f$,
-                  layer, type_id, sheet_id, field, pair, vals, note, review)
+                  layer, type_id, sheet_id, field, pair, vals, note)
 $$;
 
 SELECT pg_temp.expect_ok('M35 history: the default pair, the digest hour, a type pair set, a SKU band with a note',
@@ -234,8 +217,7 @@ SELECT pg_temp.expect_ok('M35 history: the default pair, the digest hour, a type
     || ';' || pg_temp.change('PRODUCT_TYPE', quote_literal(type_id), 'NULL', 'MARKUP', 'NULL, NULL, 15, 40',
                              'NULL, NULL', 'NULL')
     || ';' || pg_temp.change('SKU', 'NULL', quote_literal(md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO')), 'MARKUP',
-                             'NULL, NULL, 20, 50', 'NULL, NULL', quote_literal('big customer'),
-                             quote_literal(md5('qa-mp:review')))) FROM qa_ref;
+                             'NULL, NULL, 20, 50', 'NULL, NULL', quote_literal('big customer'))) FROM qa_ref;
 SELECT pg_temp.expect_fail('M36 a SKU band change with no note', 'ck_margin_policy_change_note',
     pg_temp.change('SKU', 'NULL', quote_literal(md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO')), 'MARKUP',
                    '20, 50, 25, 50', 'NULL, NULL', 'NULL'));
@@ -254,9 +236,9 @@ SELECT pg_temp.expect_fail('M42 the default removed', 'ck_margin_policy_change_v
     pg_temp.change('DEFAULT', 'NULL', 'NULL', 'MARKUP', '10, 30, NULL, NULL', 'NULL, NULL', 'NULL'));
 SELECT pg_temp.expect_fail('M43 a setting change with no value after', 'ck_margin_policy_change_values',
     pg_temp.change('DEFAULT', 'NULL', 'NULL', 'COST_VALIDITY_DAYS', 'NULL, NULL, NULL, NULL', '30, NULL', 'NULL'));
-SELECT pg_temp.expect_fail('M44 a default change naming a price review', 'ck_margin_policy_change_review',
-    pg_temp.change('DEFAULT', 'NULL', 'NULL', 'MARKUP', '10, 30, 12, 35', 'NULL, NULL', 'NULL',
-                   quote_literal(md5('qa-mp:review'))));
+SELECT pg_temp.expect_true('M44 the history names no price review (D2): the column is gone',
+    NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'ordering'
+                   AND table_name = 'margin_policy_change' AND column_name = 'quote_price_review_id'));
 SELECT pg_temp.expect_fail('M45 a history row edited', 'append-only', $q$
     UPDATE ordering.margin_policy_change SET note = 'x' $q$);
 SELECT pg_temp.expect_fail('M46 a history row deleted', 'append-only', $q$

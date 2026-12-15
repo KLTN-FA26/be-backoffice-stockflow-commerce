@@ -414,11 +414,6 @@ public enum ErrorCode {
      */
     QUOTE_PRICING_NOT_READY("Some price breaks of this quote have no price band yet; it can be drafted but not sent",
             409),
-    /**
-     * ADR-0021 (KE-HOACH 3.10 c): "approve and keep as the SKU's own band" is refused while a break is priced below its
-     * cost - a price below cost is approved once, with a reason, never made a standing band. {@code details.lines}.
-     */
-    PRICE_APPROVAL_BAND_NOT_ALLOWED("A price below cost cannot become the SKU's own price band; approve it alone", 409),
     /** ADR-0021 (BR-Q11): approving a break priced below its cost needs a reason; only the approver sees this. */
     QUOTE_BELOW_COST_REASON_REQUIRED("Approving a price below cost needs a reason", 400),
     /**

@@ -15,8 +15,7 @@
 --
 -- The rows of the old shape are deleted (they measured a threshold that no longer means anything; QD-1: every database
 -- holds demo or test data, and the demo has none), and a draft still waiting is Sales' to send again. The old
--- threshold's tables go with it (ordering.price_approval_setting, _change). A SKU band set from a review now also needs
--- the review to have had no break below cost (tg_sku_margin_override_from_review, as V20270420000200 announced).
+-- threshold's tables go with it (ordering.price_approval_setting, _change).
 -- =============================================================================
 
 -- 1. The rows of the old shape ---------------------------------------------------------------------------------------
@@ -38,7 +37,7 @@ ALTER TABLE ordering.quote_price_review
     ADD CONSTRAINT ck_quote_price_review_note_to_sales CHECK (NOT note_to_sales OR reason IS NOT NULL);
 
 COMMENT ON COLUMN ordering.quote_price_review.due_at IS 'B2.3: when the Sales Manager should have answered - submitted_at plus pricing_policy.price_review_due_hours.';
-COMMENT ON COLUMN ordering.quote_price_review.below_cost IS 'B2.3: a line of the submission is BELOW_COST (tg_quote_price_review_below_cost keeps it equal to its lines). Approving it needs a reason; it never becomes a SKU band.';
+COMMENT ON COLUMN ordering.quote_price_review.below_cost IS 'B2.3: a line of the submission is BELOW_COST (tg_quote_price_review_below_cost keeps it equal to its lines). Approving it needs a reason.';
 COMMENT ON COLUMN ordering.quote_price_review.note_to_sales IS 'B2.3: whether Sales read the approver''s note (reason). Rejections always tell Sales why.';
 COMMENT ON COLUMN ordering.quote_price_review.reason IS 'Why it was rejected (required), or the approver''s note (required when below_cost; Sales read it only with note_to_sales).';
 
@@ -132,25 +131,7 @@ CREATE CONSTRAINT TRIGGER tg_quote_price_review_line_below_cost AFTER INSERT
     ON ordering.quote_price_review_line DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION ordering.check_quote_price_review_below_cost();
 
--- 4. A SKU band from a review: approved, its reason, and nothing of it below cost -------------------------------------
-
-CREATE OR REPLACE FUNCTION ordering.check_sku_margin_override_from_review() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    IF NEW.from_price_review_id IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM ordering.quote_price_review r
-             WHERE r.id = NEW.from_price_review_id AND r.outcome = 'APPROVED' AND r.reason = NEW.reason
-               AND NOT r.below_cost) THEN
-        RAISE EXCEPTION 'band %: a band from a price review needs the review approved, its reason, none of it below cost',
-            NEW.id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_sku_margin_override_from_review';
-    END IF;
-    RETURN NULL;
-END
-$$;
-
--- 5. The threshold under the reference price, gone --------------------------------------------------------------------
+-- 4. The threshold under the reference price, gone --------------------------------------------------------------------
 
 DROP TABLE ordering.price_approval_setting_change;
 DROP TABLE ordering.price_approval_setting;

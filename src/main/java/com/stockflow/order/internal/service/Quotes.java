@@ -824,14 +824,6 @@ public interface Quotes {
     }
 
     /**
-     * B2.3, KE-HOACH 3.10 c: "approve and keep as the SKU's band" - the approved prices become the SKU's floor.
-     *
-     * @param targetMarkupPercent the target to set; null keeps each break's
-     */
-    record SetSkuBand(BigDecimal targetMarkupPercent) {
-    }
-
-    /**
      * R5-2: a row tells quotes apart without opening each.
      *
      * @param total         VND with VAT of the offer the reader is shown, as the quote's own view adds it up: the
@@ -1026,11 +1018,10 @@ public interface Quotes {
 
 
     /**
-     * B2.3: the prices approved and the quote sent; {@code noteToSales}: Sales read the note; {@code setSkuBand}: the
-     * approved prices become the SKUs' bands (null: this quote alone).
+     * B2.3: the prices approved and the quote sent; {@code noteToSales}: Sales read the note. For this quote alone
+     * (owner decision D2, 16/12: no price becomes a SKU's band from a review).
      */
-    QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note, boolean noteToSales,
-                           SetSkuBand setSkuBand);
+    QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note, boolean noteToSales);
 
     /** B2.3: the quote's latest price review with every break's cost and margin, for the Sales Manager. */
     PriceReviewMargins priceReviewMargins(CurrentUser user, UUID quoteId);

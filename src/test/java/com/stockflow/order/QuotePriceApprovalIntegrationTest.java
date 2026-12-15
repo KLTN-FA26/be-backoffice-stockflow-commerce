@@ -46,8 +46,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * <p>What is pinned: at or above the floor it is sent at once and every break keeps the band it was sent with; below
  * the floor - or the cost - it waits, a DRAFT the customer never sees, locked until another person approves it (below
- * cost only with a reason), rejects it or Sales withdraw it; a break with no cost refuses the send naming it; "approve
- * and keep as the SKU's band" writes the band in the approval's transaction and rolls back with it; a policy change
+ * cost only with a reason), rejects it or Sales withdraw it; a break with no cost refuses the send naming it; a policy change
  * moves drafts at once and never a quote sent; a cost published prices the drafts' unpriced lines. Security is off in
  * this context: the caller is passed in, as the controller does; who holds the approval is pinned by
  * {@code PermissionMatrixTest}.</p>
@@ -193,7 +192,7 @@ class QuotePriceApprovalIntegrationTest {
                 List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, suggested)))))))
                 .extracting(QuotePriceApprovalIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_PRICE_REVIEW_PENDING);
         // Whoever asked does not decide.
-        assertThatThrownBy(() -> quotes.approvePrice(sales, waiting.id(), waiting.version(), null, false, null))
+        assertThatThrownBy(() -> quotes.approvePrice(sales, waiting.id(), waiting.version(), null, false))
                 .extracting(QuotePriceApprovalIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_PRICE_REVIEW_SELF);
         // The Manager reads the cost and the margins; Sales never do.
         Quotes.PriceReviewMargins margins = quotes.priceReviewMargins(manager, waiting.id());
@@ -202,7 +201,7 @@ class QuotePriceApprovalIntegrationTest {
         assertThat(margins.lines().getFirst().zone()).isEqualTo("BELOW_FLOOR");
         assertThat(margins.lines().getFirst().floorNow()).isEqualByComparingTo(floor);
 
-        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), "Khach lon", false, null);
+        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), "Khach lon", false);
 
         assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(approved.sentBy()).isEqualTo(sales.userId());
@@ -212,7 +211,7 @@ class QuotePriceApprovalIntegrationTest {
     }
 
     @Test
-    @DisplayName("Below cost: Sales read BELOW_FLOOR; approved only with a reason, never as the SKU's band")
+    @DisplayName("Below cost: Sales read BELOW_FLOOR; approved only with a reason")
     void belowCostNeedsAReason() {
         Quotes.QuoteView waiting = sent(drafted(COST - 1));
 
@@ -222,16 +221,13 @@ class QuotePriceApprovalIntegrationTest {
         assertThat(tierRow(waiting.id()).get("price_zone")).isEqualTo("BELOW_COST");
         assertThat(quotes.priceReviewMargins(manager, waiting.id()).belowCost()).isTrue();
 
-        assertThatThrownBy(() -> quotes.approvePrice(manager, waiting.id(), waiting.version(), " ", false, null))
+        assertThatThrownBy(() -> quotes.approvePrice(manager, waiting.id(), waiting.version(), " ", false))
                 .extracting(QuotePriceApprovalIntegrationTest::code)
                 .isEqualTo(ErrorCode.QUOTE_BELOW_COST_REASON_REQUIRED);
-        assertThatThrownBy(() -> quotes.approvePrice(manager, waiting.id(), waiting.version(), "Thanh ly",
-                false, new Quotes.SetSkuBand(null)))
-                .extracting(QuotePriceApprovalIntegrationTest::code).isEqualTo(ErrorCode.PRICE_APPROVAL_BAND_NOT_ALLOWED);
-        assertThat(reviewOutcome(waiting.id())).as("the refusal rolled the approval back").isEqualTo("PENDING");
+        assertThat(reviewOutcome(waiting.id())).as("the refusal left it waiting").isEqualTo("PENDING");
 
         Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), "Thanh ly hang ton",
-                true, null);
+                true);
 
         assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(approved.priceReview().reason()).as("shown to Sales").isEqualTo("Thanh ly hang ton");
@@ -288,57 +284,6 @@ class QuotePriceApprovalIntegrationTest {
         Quotes.LineView priced = quotes.get(sales, waitingForCost.id()).lines().getFirst();
         assertThat(priced.tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(4);
         assertThat(priced.tiers().getFirst().unitPrice()).isEqualByComparingTo(suggested);
-    }
-
-    @Test
-    @DisplayName("Approve and keep as the SKU's band: the band in the same transaction, other drafts follow at once")
-    void approvedPricesBecomeTheSkusBand() {
-        BigDecimal price = floor.subtract(BigDecimal.TEN);
-        Quotes.QuoteView waiting = sent(drafted(price));
-        Quotes.QuoteView other = drafted(price);
-        assertThat(other.priceCheck().needsApproval()).isTrue();
-        UUID reviewId = waiting.priceReview().id();
-
-        assertThatThrownBy(() -> quotes.approvePrice(manager, waiting.id(), waiting.version(), null, false,
-                new Quotes.SetSkuBand(null))).as("the band needs a reason").isInstanceOf(BusinessException.class);
-
-        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), "Gia thi truong",
-                false, new Quotes.SetSkuBand(null));
-
-        assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
-        Map<String, Object> band = jdbc.queryForMap("SELECT min_markup_percent, from_price_review_id, reason "
-                + "FROM ordering.sku_margin_override WHERE cost_sheet_id = ?", sheetId);
-        BigDecimal expectedMin = price.subtract(BigDecimal.valueOf(COST)).multiply(BigDecimal.valueOf(100))
-                .divide(BigDecimal.valueOf(COST), 2, java.math.RoundingMode.FLOOR);
-        assertThat(band.get("from_price_review_id")).isEqualTo(reviewId);
-        assertThat(band.get("reason")).isEqualTo("Gia thi truong");
-        BigDecimal newMin = jdbc.queryForObject("""
-                SELECT coalesce(b.min_markup_percent, o.min_markup_percent)
-                  FROM ordering.sku_margin_override o
-                  LEFT JOIN ordering.sku_margin_override_break b ON b.override_id = o.id AND b.min_cartons = 1
-                 WHERE o.cost_sheet_id = ?""", BigDecimal.class, sheetId);
-        assertThat(newMin).isEqualByComparingTo(expectedMin);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.margin_policy_change WHERE "
-                + "quote_price_review_id = ? AND layer = 'SKU'", Integer.class, reviewId)).isPositive();
-        Quotes.PriceCheckView followed = quotes.get(sales, other.id()).priceCheck();
-        assertThat(followed.needsApproval()).as("the other draft of the SKU follows the new band at once").isFalse();
-        assertThat(followed.lines().getFirst().tiers().getFirst().floorUnitPrice()).isLessThanOrEqualTo(price);
-    }
-
-    @Test
-    @DisplayName("The band refused - its cost sheet replaced meanwhile - rolls the whole approval back")
-    void aRefusedBandRollsTheApprovalBack() {
-        Quotes.QuoteView waiting = sent(drafted(floor.subtract(BigDecimal.ONE)));
-        CostSheetRows.cover(jdbc, tx, entityManager, sku, COST);   // supersedes the sheet the review read
-
-        assertThatThrownBy(() -> quotes.approvePrice(manager, waiting.id(), waiting.version(), "Gia thi truong",
-                false, new Quotes.SetSkuBand(null)))
-                .extracting(QuotePriceApprovalIntegrationTest::code).isEqualTo(ErrorCode.COST_SHEET_SUPERSEDED);
-
-        assertThat(reviewOutcome(waiting.id())).isEqualTo("PENDING");
-        assertThat(quotes.get(sales, waiting.id()).priceReviewPending()).isTrue();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sku_margin_override WHERE cost_sheet_id = ?",
-                Integer.class, sheetId)).isZero();
     }
 
     @Test

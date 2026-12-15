@@ -215,7 +215,6 @@ WITH reviewed(col, why) AS (
     ('design.design_decision_issue.surface_code', 'a surface of the template the decision was taken on, inside its frozen model; names no row'),
     ('ordering.margin_policy_change.print_product_type_id', 'the margin history outlives the print product type layer it names: back to the default deletes the layer row, logged first (ADR-0021, quote rework data design c.6)'),
     ('ordering.margin_policy_change.cost_sheet_id', 'the margin history keeps the cost sheet a SKU band was set on, as a log does (ADR-0021, data design c.6)'),
-    ('ordering.margin_policy_change.quote_price_review_id', 'the price review a SKU band came from, kept as the log of it (ADR-0021, data design c.6)'),
     ('ordering.sku_cost_sheet_change.cost_sheet_id', 'the cost sheet history names the sheet as a log, like the other change logs (ADR-0021, data design c.7)'),
     ('ordering.plate_set_change.plate_set_id', 'the plate set history names the set as a log, append-only like sku_cost_sheet_change (B2.0, data design c.12)'),
     ('ordering.plate_set_change.production_order_id', 'a plate set history line naming the production order the set was made or moved with, a log like the set it names (B2.0, data design c.12)'),

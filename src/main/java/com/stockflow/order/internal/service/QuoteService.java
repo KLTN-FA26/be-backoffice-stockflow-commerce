@@ -28,7 +28,6 @@ import com.stockflow.order.internal.domain.PlateFeeRule;
 import com.stockflow.order.internal.domain.QuoteLine;
 import com.stockflow.order.internal.domain.BandSnapshot;
 import com.stockflow.order.internal.domain.QuoteFloorCheck;
-import com.stockflow.order.internal.domain.QuotePriceApprovalBand;
 import com.stockflow.order.internal.domain.QuotePriceReviews;
 import com.stockflow.order.internal.domain.QuoteRepository;
 import com.stockflow.order.internal.domain.QuoteStatus;
@@ -522,8 +521,7 @@ class QuoteService implements Quotes {
      */
     @Override
     @Auditable(action = AuditAction.APPROVE, resourceType = "quote-price", resourceId = "#quoteId")
-    public QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note, boolean noteToSales,
-                                  SetSkuBand setSkuBand) {
+    public QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note, boolean noteToSales) {
         ScopeGuards.requireBackOffice(user);
         Quote quote = lock(user, quoteId, version);
         QuotePriceReviews.Review review = waitingReview(quote);
@@ -544,13 +542,6 @@ class QuoteService implements Quotes {
                             "QUOTE_BELOW_COST_REASON_REQUIRED", "refusal.quote.belowCostReasonRequired")), Map.of(),
                     "refusal.quote.belowCostReasonRequired");
         }
-        if (setSkuBand != null && text == null) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "Keeping the approved prices as the SKU's band needs a note saying why",
-                    List.of(FieldError.localized("note", "Say why the approved prices become the SKU's band",
-                            "VALIDATION_FAILED", "refusal.quote.bandNoteRequired")), Map.of(),
-                    "refusal.quote.bandNoteRequired");
-        }
         // Owner decision 2026-12-04 (Q7): approving sends the quote; not without the goods a waiting merge ask adds.
         requireNoMergeAskWaiting(quote, true);
         requireCustomerSkus(quote, "sent");
@@ -562,11 +553,6 @@ class QuoteService implements Quotes {
         requirePricingReady(quote, floorCheck(quote.offer()), plateVerdicts);
         Instant now = clock.instant();
         requireFreightReady(quote, now);
-        if (setSkuBand != null) {
-            // KE-HOACH 3.10 c: in this transaction, after the quote's lock - a refusal rolls the approval back.
-            marginPolicyService().bandsFromPriceReview(reviewBands(review, setSkuBand), review.belowCost(), text,
-                    review.id(), user.userId());
-        }
         // The review is closed first: sending checks that an approved review of this revision stands behind every
         // break below its floor (ordering.quote_send_ready).
         priceReviews.close(review.id(), QuotePriceReviews.Outcome.APPROVED, user.userId(), now, text,
@@ -1099,41 +1085,6 @@ class QuoteService implements Quotes {
     private static List<QuotePriceReviews.Line> reviewLines(QuoteFloorCheck.Result check, Instant at) {
         return check.tiers().stream().map(t -> QuotePriceReviews.Line.goods(t.lineNo(), t.sku(), t.cartons(),
                 t.unitPrice(), t.snapshot(at))).toList();
-    }
-
-    /**
-     * What "approve and keep as the SKU's band" writes, per SKU (KE-HOACH 3.10 c): the breaks below the floor, each
-     * at the cost break and sheet it was submitted with - the review's own figures, never measured again.
-     */
-    private List<MarginPolicyService.ReviewBand> reviewBands(QuotePriceReviews.Review review, SetSkuBand setSkuBand) {
-        Map<String, List<QuotePriceReviews.Line>> bySku = new java.util.TreeMap<>();
-        priceReviews.lines(review.id()).stream()
-                .filter(line -> line.kind() == QuotePriceReviews.Kind.GOODS && line.zone() != null
-                        && line.zone().needsApproval())
-                .forEach(line -> bySku.computeIfAbsent(line.sku(), sku -> new ArrayList<>()).add(line));
-        List<MarginPolicyService.ReviewBand> bands = new ArrayList<>();
-        Quote quote = quotes.findById(review.quoteId()).orElseThrow();
-        for (Map.Entry<String, List<QuotePriceReviews.Line>> entry : bySku.entrySet()) {
-            List<QuotePriceApprovalBand.ApprovedBreak> breaks = new ArrayList<>();
-            UUID sheetId = null;
-            for (QuotePriceReviews.Line line : entry.getValue()) {
-                BandSnapshot snapshot = bandOf(quote, line.lineNo(), line.minCartons());
-                sheetId = line.costSheetId();
-                breaks.add(new QuotePriceApprovalBand.ApprovedBreak(snapshot == null ? line.minCartons()
-                        : snapshot.costBreakCartons(), line.unitCost(), line.price()));
-            }
-            bands.add(new MarginPolicyService.ReviewBand(entry.getKey(), sheetId, breaks,
-                    setSkuBand.targetMarkupPercent()));
-        }
-        return bands;
-    }
-
-    /** The band a break was sent with; null when the quote holds none for it. */
-    private static BandSnapshot bandOf(Quote quote, int lineNo, int minCartons) {
-        return quote.offer().lines().stream().filter(line -> line.lineNo() == lineNo)
-                .flatMap(line -> line.tiers().stream()).filter(tier -> tier.minQuantity() == minCartons)
-                .map(com.stockflow.order.internal.domain.PriceTier::band).filter(Objects::nonNull).findFirst()
-                .orElse(null);
     }
 
     /**
@@ -2492,18 +2443,6 @@ class QuoteService implements Quotes {
             return null;
         }
         return rate;
-    }
-
-    /** What writes a SKU's band from an approved review (KE-HOACH 3.10 c); set after construction. */
-    private org.springframework.beans.factory.ObjectProvider<MarginPolicyService> marginPolicyService;
-
-    @org.springframework.beans.factory.annotation.Autowired
-    void margins(org.springframework.beans.factory.ObjectProvider<MarginPolicyService> marginPolicyService) {
-        this.marginPolicyService = marginPolicyService;
-    }
-
-    private MarginPolicyService marginPolicyService() {
-        return marginPolicyService.getObject();
     }
 
     /** The orders supplements amend, and what applies them; set after construction, as the merge asks are. */
