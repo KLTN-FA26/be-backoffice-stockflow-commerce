@@ -337,6 +337,89 @@ class PlateSetIntegrationTest {
     }
 
     @Test
+    @DisplayName("D3: a PARTIAL set on a retired base shows it, with the full set it may get and who pays; Sales Staff "
+            + "may not make it; the coordinator makes it over HTTP, and a later revision of the SKU builds on it")
+    void fullSetOverHttp() throws Exception {
+        CustomerSkuRows.Issued parent = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 10);
+        UUID parentSet = tx.execute(s -> PlateSetRows.notMade(jdbc, parent.sku()));
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, parentSet, producer("INDN"),
+                LocalDate.now().minusMonths(1)));
+        CustomerSkuRows.Issued partly = com.stockflow.support.RevisionSkus.revise(jdbc, tx, entityManager, customer,
+                parent, 4);
+        UUID partial = tx.execute(s -> plateSets.recordAtApproval(new com.stockflow.design.spi.PlateSets.RecordPlates(
+                partly.id(), partly.sku(), partly.snapshotId(), "FLEXO", 4, parent.snapshotId(),
+                com.stockflow.design.spi.PlateSets.Choice.PARTIAL, new java.math.BigDecimal("600000"), 1,
+                coordinator)));
+        JsonNode live = data(as(Role.PRODUCTION_COORDINATOR, coordinator, get(SETS + "/" + partial), null)
+                .andExpect(status().isOk()));
+        assertThat(live.at("/base/setId").asText()).isEqualTo(parentSet.toString());
+        assertThat(live.at("/base/missing").asBoolean()).isFalse();
+        assertThat(live.at("/base/fullSetCauses")).isEmpty();
+        assertThat(live.at("/remakeCostPrefill").isNumber()).as("no prefill").isFalse();
+
+        long parentVersion = jdbc.queryForObject("SELECT version FROM ordering.plate_set WHERE id = ?", Long.class,
+                parentSet);
+        as(Role.PRODUCTION_COORDINATOR, coordinator, post(SETS + "/" + parentSet + "/retirement"),
+                Map.of("version", parentVersion, "kind", "WORN", "reason", "mòn")).andExpect(status().isOk());
+
+        JsonNode waiting = data(as(Role.PRODUCTION_COORDINATOR, coordinator, get(SETS + "/" + partial), null)
+                .andExpect(status().isOk()));
+        assertThat(waiting.at("/base/missing").asBoolean()).isTrue();
+        assertThat(waiting.at("/base/status").asText()).isEqualTo("RETIRED");
+        assertThat(waiting.at("/base/retiredKind").asText()).isEqualTo("WORN");
+        assertThat(waiting.at("/base/fullSetCauses/0").asText()).isEqualTo("REMAKE_WORN");
+        assertThat(waiting.at("/base/fullSetCauses")).hasSize(1);
+        assertThat(waiting.at("/remakeCostPrefill").asLong()).as("the base's last making").isEqualTo(1500000);
+        JsonNode listed = data(as(Role.PRODUCTION_COORDINATOR, coordinator, get(SETS).param("sku", partly.sku()),
+                null).andExpect(status().isOk()));
+        assertThat(listed.at("/items/0/base/missing").asBoolean()).isTrue();
+        JsonNode base = data(as(Role.SALES_MANAGER, manager, get(SETS + "/" + parentSet), null)
+                .andExpect(status().isOk()));
+        assertThat(base.at("/partialSetIds/0").asText()).isEqualTo(partial.toString());
+
+        // A later revision of the revision: its parent prints nothing while the base is gone.
+        var refused = plateSets.optionsFor("FLEXO", partly.snapshotId());
+        assertThat(refused.refused()).containsEntry(com.stockflow.design.spi.PlateSets.Choice.REUSE_PARENT,
+                "PARENT_SET_BASE_RETIRED").containsEntry(com.stockflow.design.spi.PlateSets.Choice.PARTIAL,
+                "PARENT_SET_BASE_RETIRED");
+
+        String fullSet = SETS + "/" + partial + "/full-set";
+        long version = waiting.at("/version").asLong();
+        as(Role.SALES_STAFF, sales, post(fullSet), Map.of("version", version, "cause", "REMAKE_WORN", "cost",
+                1800000)).andExpect(status().isForbidden());
+        as(Role.SALES_MANAGER, manager, post(fullSet), Map.of("version", version, "cause", "REMAKE_WORN", "cost",
+                1800000)).andExpect(status().isForbidden());
+        as(Role.PRODUCTION_COORDINATOR, coordinator, post(fullSet), Map.of("version", version, "cause",
+                "REMAKE_WORN")).andExpect(status().isBadRequest());
+        as(Role.PRODUCTION_COORDINATOR, coordinator, post(fullSet), Map.of("version", version, "cause",
+                "REMAKE_EXPIRED", "cost", 1800000)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("PLATE_SET_INVALID"));
+        as(Role.PRODUCTION_COORDINATOR, coordinator, post(fullSet), Map.of("version", version, "cause",
+                "REMAKE_WORKSHOP", "cost", 1800000)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PLATE_SET_STATE_INVALID"))
+                .andExpect(jsonPath("$.details.reason").value("CAUSE_NOT_FOR_BASE"));
+        JsonNode made = data(as(Role.PRODUCTION_COORDINATOR, coordinator, post(fullSet), Map.of("version", version,
+                "cause", "REMAKE_WORN", "cost", 1800000, "note", "làm đủ bộ")).andExpect(status().isOk()));
+        assertThat(made.at("/cause").asText()).isEqualTo("REMAKE_WORN");
+        assertThat(made.at("/companyBorne").asBoolean()).isFalse();
+        assertThat(made.at("/basedOnSetId").asText()).isEqualTo(partial.toString());
+        assertThat(made.at("/status").asText()).isEqualTo("NOT_MADE");
+        assertThat(made.at("/plateCount").asInt()).as("the revision's own plates, all of them").isEqualTo(4);
+        assertThat(made.at("/skus/0/sku").asText()).isEqualTo(partly.sku());
+        assertThat(statusOf(partial)).isEqualTo("RETIRED");
+        as(Role.PRODUCTION_COORDINATOR, coordinator, post(fullSet), Map.of("version", version + 1, "cause",
+                "REMAKE_WORN", "cost", 1800000)).andExpect(status().isConflict());
+        JsonNode after = data(as(Role.PRODUCTION_COORDINATOR, coordinator, get(SETS + "/" + partial), null));
+        assertThat(after.at("/base/fullSetCauses")).as("a retired PARTIAL set has no way out left").isEmpty();
+        assertThat(after.at("/remakeCostPrefill").isNumber()).as("no prefill").isFalse();
+
+        // The later revision builds on the full set now.
+        var options = plateSets.optionsFor("FLEXO", partly.snapshotId());
+        assertThat(options.allowed()).contains(com.stockflow.design.spi.PlateSets.Choice.REUSE_PARENT);
+        assertThat(options.parent().plateSet().id()).isEqualTo(UUID.fromString(made.at("/id").asText()));
+    }
+
+    @Test
     @DisplayName("SOAT-CODE-2 Unconfirmed: a plate set rule the database checks at the commit answers 409 CONFLICT")
     void aRuleCheckedAtTheCommitIsAConflict() {
         Throwable atCommit = org.assertj.core.api.Assertions.catchThrowable(() -> tx.executeWithoutResult(s -> {

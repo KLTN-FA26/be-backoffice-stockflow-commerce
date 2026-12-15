@@ -57,15 +57,7 @@ public final class PlateSetRows {
      * producer. Call it before any production order line names the SKU. Inside the caller's transaction.
      */
     public static UUID notMade(JdbcTemplate jdbc, UUID customerSkuId) {
-        jdbc.update("""
-                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_at)
-                SELECT gen_random_uuid(), s.id, 'RETIRED', 'replaced by kept plates (test fixture)', NOW()
-                  FROM ordering.plate_set s JOIN ordering.plate_set_sku p ON p.plate_set_id = s.id
-                 WHERE p.customer_sku_id = ? AND s.status <> 'RETIRED'""", customerSkuId);
-        jdbc.update("""
-                UPDATE ordering.plate_set s SET status = 'RETIRED', retired_kind = 'REPLACED', retired_at = NOW()
-                  FROM ordering.plate_set_sku p
-                 WHERE p.plate_set_id = s.id AND p.customer_sku_id = ? AND s.status <> 'RETIRED'""", customerSkuId);
+        retireLive(jdbc, customerSkuId);
         UUID set = Identifiers.newId();
         jdbc.update("""
                 INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
@@ -82,6 +74,46 @@ public final class PlateSetRows {
                 SELECT ?, s.id, 'CREATED', s.cost, s.entered_by, s.entered_at FROM ordering.plate_set s WHERE s.id = ?""",
                 Identifiers.newId(), set);
         return set;
+    }
+
+    /**
+     * A PARTIAL set of revision SKU {@code customerSkuId} on base {@code baseSetId} (its parent SKU's set, which the
+     * revision is NOT added to), not made yet, in place of the set the SKU was born with (retired REPLACED, with its
+     * history row): what the approval writes for a revision remaking part of its parent's plates
+     * ({@code PlateSetService.recordAtApproval}, choice PARTIAL). One plate of 600,000, the base's method. Call it before
+     * any production order line names the SKU. Inside the caller's transaction.
+     */
+    public static UUID partial(JdbcTemplate jdbc, UUID customerSkuId, UUID baseSetId) {
+        retireLive(jdbc, customerSkuId);
+        UUID set = Identifiers.newId();
+        jdbc.update("""
+                INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                                origin_snapshot_id, based_on_set_id, status, entered_by, entered_at)
+                SELECT ?, b.method_code, 'REUSABLE', 1, 600000, 'PARTIAL', FALSE, c.design_snapshot_id, b.id,
+                       'NOT_MADE', b.entered_by, NOW()
+                  FROM product.customer_skus c, ordering.plate_set b WHERE c.id = ? AND b.id = ?""",
+                set, customerSkuId, baseSetId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+                SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.id = ?""", set, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, changed_by, changed_at)
+                SELECT ?, s.id, 'CREATED', s.cost, s.entered_by, s.entered_at FROM ordering.plate_set s WHERE s.id = ?""",
+                Identifiers.newId(), set);
+        return set;
+    }
+
+    /** Every live set of SKU {@code customerSkuId} retired REPLACED, with its history row. */
+    private static void retireLive(JdbcTemplate jdbc, UUID customerSkuId) {
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_at)
+                SELECT gen_random_uuid(), s.id, 'RETIRED', 'replaced by kept plates (test fixture)', NOW()
+                  FROM ordering.plate_set s JOIN ordering.plate_set_sku p ON p.plate_set_id = s.id
+                 WHERE p.customer_sku_id = ? AND s.status <> 'RETIRED'""", customerSkuId);
+        jdbc.update("""
+                UPDATE ordering.plate_set s SET status = 'RETIRED', retired_kind = 'REPLACED', retired_at = NOW()
+                  FROM ordering.plate_set_sku p
+                 WHERE p.plate_set_id = s.id AND p.customer_sku_id = ? AND s.status <> 'RETIRED'""", customerSkuId);
     }
 
     /**
