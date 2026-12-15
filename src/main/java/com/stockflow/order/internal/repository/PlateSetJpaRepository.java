@@ -5,7 +5,9 @@ import com.stockflow.order.internal.entity.PlateSetJpaEntity;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * The plate sets (KE-HOACH 3.11). Every writer takes {@link #lockKey} {@code plate-set:<sku>} for each SKU of the set,
@@ -24,4 +26,12 @@ public interface PlateSetJpaRepository extends BaseJpaRepository<PlateSetJpaEnti
     @Query(value = "SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))) AS locked",
             nativeQuery = true)
     Integer lockKey(@Param("key") String key);
+
+    /**
+     * Of {@code ids}, the sets a later set was made again from (a remake naming it in {@code based_on_set_id}): one
+     * already made again offers no remake cost (B2.8 T5, SOAT-CODE-5 F4).
+     */
+    @Query("select distinct s.basedOnSetId from PlateSetJpaEntity s where s.basedOnSetId in :ids and s.cause in "
+            + "('REMAKE_EXPIRED', 'REMAKE_WORN', 'REMAKE_WORKSHOP', 'REMAKE_PRODUCER')")
+    List<UUID> remadeFrom(@Param("ids") Collection<UUID> ids);
 }

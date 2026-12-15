@@ -184,6 +184,32 @@ class CostSheetExtensionIntegrationTest {
     }
 
     @Test
+    @DisplayName("An extension never shortens (SOAT-CODE-5 F1): a sheet running past today + the default days, or to "
+            + "exactly that day, is refused COST_SHEET_EXTENSION_NOT_LATER with its own last day, and stays in force")
+    void anExtensionNeverShortensASheet() throws Exception {
+        UUID longSheet = CostSheetRows.sheet(jdbc, tx, sku, accountant, today.minusDays(5), today.plusDays(180),
+                new long[][] {{1, 1200}});
+        extend(Role.ACCOUNTANT, accountant, longSheet, 0).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("COST_SHEET_EXTENSION_NOT_LATER"))
+                .andExpect(jsonPath("$.details.validUntil").value(today.plusDays(180).toString()));
+        assertThat(jdbc.queryForList("SELECT id FROM ordering.sku_cost_sheet WHERE sku = ? AND status = 'ACTIVE'",
+                UUID.class, sku)).as("nothing superseded").containsExactly(longSheet);
+
+        UUID sameDay = CostSheetRows.sheet(jdbc, tx, sku, accountant, today, today.plusDays(validityDays),
+                new long[][] {{1, 1100}});
+        extend(Role.ACCOUNTANT, accountant, sameDay, 0).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("COST_SHEET_EXTENSION_NOT_LATER"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sku_cost_sheet WHERE sku = ? AND origin = "
+                + "'EXTENDED'", Long.class, sku)).as("no extension written").isZero();
+
+        UUID dayShort = CostSheetRows.sheet(jdbc, tx, sku, accountant, today, today.plusDays(validityDays - 1),
+                new long[][] {{1, 1000}});
+        JsonNode extended = data(extend(Role.ACCOUNTANT, accountant, dayShort, 0).andExpect(status().isOk()));
+        assertThat(extended.at("/validUntil").asText()).as("a day later than the sheet it replaces")
+                .isEqualTo(today.plusDays(validityDays).toString());
+    }
+
+    @Test
     @DisplayName("Only the Accountant and the administrator extend; Sales Staff read none of the shortcuts; a stale "
             + "version, an unknown sheet and a retired SKU are refused, nothing written")
     void whoMayAndRefusals() throws Exception {

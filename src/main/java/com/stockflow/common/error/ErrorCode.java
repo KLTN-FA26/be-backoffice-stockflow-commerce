@@ -436,6 +436,12 @@ public enum ErrorCode {
      */
     COST_SHEET_SUPERSEDED("This cost sheet has been replaced; work on the one in force", 409),
     /**
+     * ADR-0021 (BR-Q36, SOAT-CODE-5 F1): an extension never shortens a cost sheet; one that would end no later than the
+     * sheet it extends changes nothing and is refused. {@code details.validUntil} is the sheet's own last day.
+     */
+    COST_SHEET_EXTENSION_NOT_LATER("This cost sheet already runs at least as long as an extension would; nothing to "
+            + "extend", 409),
+    /**
      * ADR-0021 (BR-Q05, BR-Q08): a margin pair outside 0 <= minimum <= target <= 1000, a price step not offered, a
      * validity, notice or due time out of range, or a pair for a carton break the sheet does not have.
      * {@code details.field}.

@@ -102,6 +102,10 @@ SELECT pg_temp.expect_ok('X6b 00:30 in Vietnam is that Vietnam day, though still
 SELECT pg_temp.expect_fail('X7 a kept set not made yet', 'tg_plate_set_expiry_notice', $q$
     INSERT INTO ordering.plate_set_expiry_notice (plate_set_id, keep_until, noticed_on, noticed_at)
     SELECT md5('qa-pen:xanh')::uuid, day + 30, day, at FROM qa_ref $q$);
+-- X8 inserts from a SELECT: with no such set it would insert nothing and pass for the wrong reason (SOAT-CODE-5).
+SELECT pg_temp.expect_true('X8a DO has a set made for every run, not retired',
+    EXISTS (SELECT 1 FROM ordering.plate_set s JOIN ordering.plate_set_sku p ON p.plate_set_id = s.id
+             WHERE p.sku = 'LY-GIAY-DEMO-12OZ-DO' AND s.plate_reuse = 'PER_RUN' AND s.status <> 'RETIRED'));
 SELECT pg_temp.expect_fail('X8 a set made for every run', 'tg_plate_set_expiry_notice', $q$
     INSERT INTO ordering.plate_set_expiry_notice (plate_set_id, keep_until, noticed_on, noticed_at)
     SELECT s.id, r.day + 30, r.day, r.at

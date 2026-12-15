@@ -89,8 +89,9 @@ $$;
 
 -- ---- one in force, never changed ------------------------------------------------------------------------------------
 
+-- a1 ends a day before its extension a2 (S18): an extension ends after the sheet it extends (V20270420001900).
 SELECT pg_temp.expect_ok('S1 a typed sheet of DO with two breaks',
-    pg_temp.sheet(md5('qa-cs:a1')::uuid, do_id, 'ENTERED', NULL, TRUE, today, today + 30,
+    pg_temp.sheet(md5('qa-cs:a1')::uuid, do_id, 'ENTERED', NULL, TRUE, today, today + 29,
                   ARRAY[[1, 1000], [10, 900]])) FROM qa_ref;
 SELECT pg_temp.expect_fail('S2 a second sheet in force of DO', 'uk_sku_cost_sheet_active',
     pg_temp.sheet(md5('qa-cs:dup')::uuid, do_id, 'ENTERED', NULL, TRUE, today, today + 30, ARRAY[[1, 1000]]))
@@ -210,9 +211,11 @@ SELECT pg_temp.expect_fail('S26 a copy ending another day', 'tg_sku_cost_sheet_o
     pg_temp.copy('qa-cs:c-day', md5('qa-cs:a2')::uuid, FALSE, today + 29)) FROM qa_ref;
 SELECT pg_temp.expect_fail('S27 a copy of the parent''s superseded sheet', 'tg_sku_cost_sheet_origin',
     pg_temp.copy('qa-cs:c-old', md5('qa-cs:a1')::uuid, FALSE, today + 30)) FROM qa_ref;
--- The parent's sheet below was extended 40 days ago and has expired since (V20270420000900: a sheet ends on or after
+-- The parent's sheet below was made 40 days ago and has expired since (V20270420000900: a sheet ends on or after
 -- the day it is entered). A copy made today ends when it does, so the window refuses it first (S28a); one dated back
--- to when the parent's sheet was in force passes the window and the origin trigger refuses it (S28).
+-- to when the parent's sheet was in force passes the window and the origin trigger refuses it (S28). In S28 the
+-- parent's sheet is a typed one: an extension of a2 ending before a2 would be refused by its own rule first
+-- (tg_sku_cost_sheet_extension_later, V20270420001900).
 SELECT pg_temp.expect_fail('S28a a copy of the parent''s expired sheet, made today', 'ck_sku_cost_sheet_window',
     $q$ UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(),
                superseded_by_id = md5('qa-cs:a3')::uuid WHERE id = md5('qa-cs:a2')::uuid; $q$
@@ -222,7 +225,7 @@ SELECT pg_temp.expect_fail('S28a a copy of the parent''s expired sheet, made tod
 SELECT pg_temp.expect_fail('S28 a copy of the parent''s expired sheet, dated back', 'tg_sku_cost_sheet_origin',
     $q$ UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(),
                superseded_by_id = md5('qa-cs:a3')::uuid WHERE id = md5('qa-cs:a2')::uuid; $q$
-    || pg_temp.sheet(md5('qa-cs:a3')::uuid, do_id, 'EXTENDED', md5('qa-cs:a2')::uuid, TRUE, today - 40, today - 1,
+    || pg_temp.sheet(md5('qa-cs:a3')::uuid, do_id, 'ENTERED', NULL, TRUE, today - 40, today - 1,
                      ARRAY[[1, 1000], [10, 900]], NULL, NOW() - INTERVAL '40 days') || '; '
     || pg_temp.copy('qa-cs:c-expired', md5('qa-cs:a3')::uuid, FALSE, today - 1, '', md5('qa-cs:plates')::uuid,
                     NOW() - INTERVAL '20 days')) FROM qa_ref;
