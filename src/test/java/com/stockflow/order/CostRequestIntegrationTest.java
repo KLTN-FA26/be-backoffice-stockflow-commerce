@@ -9,6 +9,7 @@ import com.stockflow.contracts.CostRequestDueSoon;
 import com.stockflow.contracts.CostRequestOpened;
 import com.stockflow.contracts.CostRequestOverdue;
 import com.stockflow.contracts.CostSheetPublished;
+import com.stockflow.contracts.CustomerSkuStatusChanged;
 import com.stockflow.contracts.DesignProjectQuoteRequested;
 import com.stockflow.contracts.DesignReviewed;
 import com.stockflow.order.internal.service.CostRequestService;
@@ -16,6 +17,7 @@ import com.stockflow.support.Await;
 import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
@@ -87,6 +89,7 @@ class CostRequestIntegrationTest {
     @Autowired ApplicationEvents events;
     @Autowired ApplicationEventPublisher publisher;
     @Autowired CostRequestService costRequests;
+    @Autowired com.stockflow.product.internal.service.CustomerSkuLifecycleService lifecycle;
 
     private SecuredMvc http;
     private UUID accountant;
@@ -326,6 +329,32 @@ class CostRequestIntegrationTest {
         assertThat(sourcesOf(id)).allSatisfy(s -> assertThat(s.get("withdrawn_at")).isNotNull());
         costRequests.cancelForRetiredSku(issued.id(), issued.sku());
         assertThat(statusOf(id)).isEqualTo("CANCELLED");
+    }
+
+    @Test
+    @DisplayName("One CustomerSkuStatusChanged OBSOLETE, after the SKU's commit: the open request is cancelled "
+            + "SKU_RETIRED and the SKU's own plate set is retired SKU_RETIRED; BLOCKED touches neither")
+    void obsoleteEventCancelsRequestAndRetiresPlates() throws Exception {
+        CustomerSkuRows.Issued issued = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10);
+        UUID set = tx.execute(s -> PlateSetRows.notMade(jdbc, issued.sku()));
+        UUID id = UUID.fromString(data(ask(Role.SALES_STAFF, sales, issued.sku(), List.of(10), null)
+                .andExpect(status().isOk())).path("id").asText());
+
+        lifecycle.block(issued.id());
+        Await.until("the BLOCKED event published", ASYNC, () -> events.stream(CustomerSkuStatusChanged.class)
+                .anyMatch(e -> issued.sku().equals(e.sku()) && "BLOCKED".equals(e.status())));
+        assertThat(statusOf(id)).as("a blocked SKU may be sold again").isEqualTo("OPEN");
+
+        lifecycle.obsolete(issued.id());
+        Await.until("request cancelled and plate set retired", ASYNC, () -> "CANCELLED".equals(statusOf(id))
+                && "RETIRED".equals(jdbc.queryForObject("SELECT status FROM ordering.plate_set WHERE id = ?",
+                String.class, set)));
+        assertThat(jdbc.queryForMap("SELECT cancel_kind, cancel_reason FROM ordering.cost_request WHERE id = ?", id))
+                .containsEntry("cancel_kind", "SKU_RETIRED").containsEntry("cancel_reason", null);
+        assertThat(jdbc.queryForObject("SELECT retired_kind FROM ordering.plate_set WHERE id = ?", String.class, set))
+                .isEqualTo("SKU_RETIRED");
+        assertThat(events.stream(CustomerSkuStatusChanged.class)
+                .filter(e -> issued.sku().equals(e.sku()) && "OBSOLETE".equals(e.status()))).hasSize(1);
     }
 
     @Test

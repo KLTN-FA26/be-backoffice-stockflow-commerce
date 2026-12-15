@@ -1,5 +1,6 @@
 package com.stockflow.order.internal.service;
 
+import com.stockflow.contracts.CustomerSkuStatusChanged;
 import com.stockflow.contracts.DesignProjectQuoteRequestClosed;
 import com.stockflow.contracts.DesignProjectQuoteRequested;
 import com.stockflow.contracts.DesignReviewed;
@@ -51,6 +52,18 @@ class CostRequestSourcesListener {
     public void on(QuoteStatusChanged event) {
         if ("CANCELLED".equals(event.toStatus()) && event.quoteId() != null) {
             costRequests.withdrawQuote(event.quoteId());
+        }
+    }
+
+    /**
+     * A customer SKU made OBSOLETE: its open request is cancelled ({@code SKU_RETIRED}). A BLOCKED SKU may be sold
+     * again, so its request stays. The same event retires the SKU's plate sets ({@code PlateSetSkuListener}), each in
+     * a transaction of its own.
+     */
+    @ApplicationModuleListener
+    public void on(CustomerSkuStatusChanged event) {
+        if ("OBSOLETE".equals(event.status())) {
+            costRequests.cancelForRetiredSku(event.customerSkuId(), event.sku());
         }
     }
 }

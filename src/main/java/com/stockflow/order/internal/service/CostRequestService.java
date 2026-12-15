@@ -220,8 +220,8 @@ public class CostRequestService {
 
     /**
      * The SKU was retired (KE-HOACH 6, "SKU bị ngừng"): its open request is cancelled ({@code SKU_RETIRED}), every
-     * source with it. Nothing open: nothing to do. Called by the listener of {@code CustomerSkuStatusChanged} once that
-     * event exists (B2.0).
+     * source with it. Nothing open: nothing to do. Called by the listener of {@code CustomerSkuStatusChanged} (status
+     * {@code OBSOLETE}); idempotent, as the event may be delivered again.
      */
     @Transactional
     public void cancelForRetiredSku(UUID customerSkuId, String sku) {
