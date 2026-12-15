@@ -48,6 +48,14 @@ public class PlateUsageQuery {
                          Collection<String> customerSkus) {
     }
 
+    /** A production order line and the set it prints with, as stored. */
+    public record LineRef(UUID lineId, String sku, UUID plateSetId) {
+    }
+
+    /** A line of a production order not yet in production (nor cancelled or closed), and that order's producer. */
+    public record OpenLine(UUID lineId, String sku, UUID producerId) {
+    }
+
     /** A page of set ids, in the list's order, and how many match. */
     public record Page(List<UUID> ids, long total) {
     }
@@ -92,6 +100,69 @@ public class PlateUsageQuery {
                  WHERE o.id = l.production_order_id AND l.plate_set_id = ? AND l.sku = ANY (?)
                    AND o.production_started_at IS NULL AND o.status NOT IN ('CANCELLED', 'CLOSED')
                 """, to, from, skus.toArray(String[]::new));
+    }
+
+    /** The lines of production order {@code productionOrderId}, in id order, with the sets they print with now. */
+    public List<LineRef> linesOf(UUID productionOrderId) {
+        return jdbc.query("SELECT id, sku, plate_set_id FROM ordering.production_order_line WHERE production_order_id = ? "
+                        + "ORDER BY id", (rs, i) -> new LineRef(rs.getObject(1, UUID.class), rs.getString(2),
+                rs.getObject(3, UUID.class)), productionOrderId);
+    }
+
+    /** Line {@code lineId} prints with set {@code setId} from now on (only before its order goes into production). */
+    public void pointLine(UUID lineId, UUID setId) {
+        jdbc.update("UPDATE ordering.production_order_line SET plate_set_id = ? WHERE id = ? AND plate_set_id <> ?",
+                setId, lineId, setId);
+    }
+
+    /** The lines printing with set {@code setId} whose production order has not gone into production, in id order. */
+    public List<OpenLine> openLinesOf(UUID setId) {
+        return jdbc.query("""
+                SELECT l.id, l.sku, o.producer_id
+                  FROM ordering.production_order_line l
+                  JOIN ordering.production_order o ON o.id = l.production_order_id
+                 WHERE l.plate_set_id = ? AND o.production_started_at IS NULL
+                   AND o.status NOT IN ('CANCELLED', 'CLOSED')
+                 ORDER BY l.id""", (rs, i) -> new OpenLine(rs.getObject(1, UUID.class), rs.getString(2),
+                rs.getObject(3, UUID.class)), setId);
+    }
+
+    /** The base of each PARTIAL set among {@code setIds}, by the PARTIAL set's id. */
+    public Map<UUID, UUID> basesOf(Collection<UUID> setIds) {
+        Map<UUID, UUID> found = new HashMap<>();
+        if (setIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query("SELECT id, based_on_set_id FROM ordering.plate_set WHERE id = ANY (?) AND cause = 'PARTIAL'",
+                rs -> {
+                    found.put(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class));
+                }, (Object) setIds.toArray(UUID[]::new));
+        return found;
+    }
+
+    /**
+     * Set {@code setId} is still needed by an order (V20270420001500, {@code ordering.plate_set_still_needed}): one of
+     * its SKUs is on a customer order not finished, or a production order not yet in production prints with it. The
+     * one statement of the rule, read by the service and by {@code tg_plate_set_sku_retired}.
+     */
+    public boolean stillNeeded(UUID setId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT ordering.plate_set_still_needed(?)", Boolean.class,
+                setId));
+    }
+
+    /** Some set already makes set {@code setId} again (a remake names it as its base; {@code uk_plate_set_one_remake}). */
+    public boolean remade(UUID setId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM ordering.plate_set WHERE based_on_set_id = ?
+                                  AND cause IN ('REMAKE_EXPIRED', 'REMAKE_WORN', 'REMAKE_WORKSHOP'))""",
+                Boolean.class, setId));
+    }
+
+    /** Every SKU some live (not RETIRED) set prints, in order: what the nightly retirement looks at. */
+    public List<String> skusOfLiveSets() {
+        return jdbc.queryForList("""
+                SELECT DISTINCT p.sku FROM ordering.plate_set_sku p JOIN ordering.plate_set s ON s.id = p.plate_set_id
+                 WHERE s.status <> 'RETIRED' ORDER BY p.sku""", String.class);
     }
 
     /** The SKUs of each set, in SKU order. */
@@ -217,14 +288,24 @@ public class PlateUsageQuery {
                  ORDER BY coalesce(x.last_modified_at, x.created_at) DESC, x.id DESC
                  LIMIT ? OFFSET ?
                 """;
-        args.add(size);
-        args.add((long) page * size);
         List<UUID> ids = new ArrayList<>();
         long[] total = {0};
+        List<Object> paged = new ArrayList<>(args);
+        paged.add(size);
+        paged.add((long) page * size);
         jdbc.query(sql, rs -> {
             ids.add(rs.getObject(1, UUID.class));
             total[0] = rs.getLong(2);
-        }, args.toArray());
+        }, paged.toArray());
+        if (ids.isEmpty() && page > 0) {
+            // Past the end no row carries the window count (SOAT-CODE-2 #11): the first row of the same match says it.
+            List<Object> first = new ArrayList<>(args);
+            first.add(1);
+            first.add(0L);
+            jdbc.query(sql, rs -> {
+                total[0] = rs.getLong(2);
+            }, first.toArray());
+        }
         return new Page(ids, total[0]);
     }
 }

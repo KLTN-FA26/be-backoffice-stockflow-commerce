@@ -527,7 +527,8 @@ public class ProductionOrderService {
      *
      * @throws BusinessException {@code PRODUCTION_ORDER_NOT_FOUND}; {@code PRODUCTION_ORDER_STATUS_INVALID};
      *         {@code OPTIMISTIC_LOCK}; {@code PRODUCER_INACTIVE}; {@code PRODUCER_PRINT_METHOD_NOT_DECLARED};
-     *         {@code PRINT_FILE_MISSING}; {@code PRINT_FILE_MISMATCH}; {@code PRODUCTION_ORDER_EXCEEDS_SHORTAGE}
+     *         {@code PRINT_FILE_MISSING}; {@code PRINT_FILE_MISMATCH}; {@code PRODUCTION_ORDER_EXCEEDS_SHORTAGE};
+     *         {@code PLATE_SET_STATE_INVALID} when a line would print with plates retired or expired today
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "production-order", resourceId = "#id")
@@ -561,6 +562,9 @@ public class ProductionOrderService {
                 // while the files downloaded.
                 printCapability.requirePrints(activeProducer(production.producerId()), printed(production));
                 production.requireWithin(production.maxCartons(lacking(locked)));
+                // SOAT-CODE-2 #1: no plates retired or expired are promised to the producer. The plate locks come
+                // before the warehouse's capacity lock.
+                plateSets.requireSendable(production.id());
                 // BE1 (06 §4.6 step 8, C42): read while it is still a draft, under the warehouse's capacity lock.
                 capacity.warnIfSendingTurnsNegative(production, now);
                 production.send(by, now);
@@ -650,13 +654,15 @@ public class ProductionOrderService {
      * printing started (BR-11) in the same transaction ({@code ProductionOrderProgressListener}).
      *
      * @throws BusinessException {@code PRODUCTION_ORDER_SAMPLE_REQUIRED}; {@code PRODUCTION_ORDER_STATUS_INVALID};
-     *         {@code OPTIMISTIC_LOCK}
+     *         {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID} when a line prints with retired plates
      */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "production-order", resourceId = "#id")
     public ProductionOrder startProduction(UUID id, long version, LocalDate expectedCompletion, UUID by) {
         requireNotPast(expectedCompletion);
         ProductionOrder production = lockedAfterItsOrder(id, version);
         production.startProduction(expectedCompletion, by, clock.instant());
+        // SOAT-CODE-2 #1, #3, #8: the plate locks before the save, and each line's set settled while it may still change.
+        plateSets.prepareForProduction(production.id(), production.producerId());
         log.info("Production order {} in mass production", production.code());
         return productionOrders.save(production);
     }
