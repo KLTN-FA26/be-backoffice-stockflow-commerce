@@ -62,8 +62,7 @@ class QuoteServiceTransitionsTest {
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final com.stockflow.product.api.CustomerSkus customerSkus =
             mock(com.stockflow.product.api.CustomerSkus.class);
-    private final com.stockflow.order.internal.domain.SkuProductionHistory production =
-            mock(com.stockflow.order.internal.domain.SkuProductionHistory.class);
+    private final PlateFees production = mock(PlateFees.class);
     private final MarginPolicyReader marginPolicies = mock(MarginPolicyReader.class);
     private final com.stockflow.order.internal.domain.QuotePriceReviews priceReviews =
             mock(com.stockflow.order.internal.domain.QuotePriceReviews.class);
@@ -97,8 +96,7 @@ class QuoteServiceTransitionsTest {
                 VERSION)));
         when(search.history(any())).thenReturn(List.of());
         // Every SKU here was produced before: these transitions carry no plate fee (QuoteServiceTest covers fees).
-        when(production.producedBefore(org.mockito.ArgumentMatchers.anyCollection()))
-                .thenAnswer(call -> Set.copyOf(call.<java.util.Collection<String>>getArgument(0)));
+        QuoteServiceTest.plateSets(production, null);
         when(products.lockedPurchasability(any())).thenReturn(Map.of());
         when(customerSkus.ownersOf(org.mockito.ArgumentMatchers.anyCollection()))
                 .thenReturn(Map.of("LY12-ACME-01", customer));

@@ -73,8 +73,7 @@ class QuoteServiceTest {
     private final com.stockflow.product.api.ProductService products = mock(com.stockflow.product.api.ProductService.class);
     private final com.stockflow.order.internal.domain.TaxRates taxRates =
             mock(com.stockflow.order.internal.domain.TaxRates.class);
-    private final com.stockflow.order.internal.domain.SkuProductionHistory production =
-            mock(com.stockflow.order.internal.domain.SkuProductionHistory.class);
+    private final PlateFees production = mock(PlateFees.class);
     private final com.stockflow.identity.api.IdentityService identities =
             mock(com.stockflow.identity.api.IdentityService.class);
     private final com.stockflow.order.internal.domain.QuotePriceReviews priceReviews =
@@ -133,8 +132,7 @@ class QuoteServiceTest {
             }
             return classes;
         });
-        when(production.producedBefore(anyCollection())).thenAnswer(call ->
-                new java.util.HashSet<>((java.util.Collection<String>) call.getArgument(0)));
+        plateSets(production, null);
         when(units.conversionsOf(anyCollection())).thenAnswer(call -> {
             Map<String, List<UomConversion>> declared = new java.util.HashMap<>();
             for (Object sku : (java.util.Collection<?>) call.getArgument(0)) {
@@ -524,7 +522,7 @@ class QuoteServiceTest {
     void aFirstProductionGetsAPlateFeeTheSystemAddsEveryLineItsProductsVatAndTheTotalsAddUp() {
         when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
         when(quotes.nextNumber(any())).thenReturn("QT-9");
-        when(production.producedBefore(anyCollection())).thenReturn(Set.of());
+        plateSets(production, 400_000L);
 
         Quotes.QuoteView unpriced = service.create(sales, createWithFees(List.of(
                 new Quotes.Fee(com.stockflow.order.api.FeeKind.SHIPPING_FEE, null, new BigDecimal("300000")))));
@@ -534,11 +532,13 @@ class QuoteServiceTest {
         assertThat(unpriced.fees()).extracting(Quotes.FeeView::kind).containsExactly(
                 com.stockflow.order.api.FeeKind.PLATE_FEE, com.stockflow.order.api.FeeKind.SHIPPING_FEE);
         assertThat(unpriced.fees().getFirst().sku()).isEqualTo(SKU);
-        assertThat(unpriced.fees().getFirst().amount()).as("added by the system, priced by Sales").isNull();
+        assertThat(unpriced.fees().getFirst().amount()).as("added by the system, prefilled with the plates' cost "
+                + "(B2.5)").isEqualByComparingTo("400000");
         assertThat(unpriced.fees().get(1).taxClass()).as("D31").isEqualTo("STANDARD");
         assertThat(unpriced.proposed().subtotal()).isEqualByComparingTo("2000000");
-        assertThat(unpriced.proposed().fees()).as("the plate fee is not priced yet").isNull();
-        assertThat(unpriced.proposedTotal()).isNull();
+        // 2,000,000 of goods + 700,000 of fees; VAT 10% line by line: 200,000 + 40,000 + 30,000.
+        assertThat(unpriced.proposed().fees()).isEqualByComparingTo("700000");
+        assertThat(unpriced.proposedTotal()).isEqualByComparingTo("2970000");
 
         Quotes.QuoteView priced = service.create(sales, createWithFees(List.of(
                 new Quotes.Fee(com.stockflow.order.api.FeeKind.PLATE_FEE, SKU, new BigDecimal("500000")),
@@ -557,7 +557,7 @@ class QuoteServiceTest {
                 new BigDecimal("8.00"), "REDUCED", new BigDecimal("5.00"), "EXEMPT", new BigDecimal("0.00")));
         when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
         when(quotes.nextNumber(any())).thenReturn("QT-9");
-        when(production.producedBefore(anyCollection())).thenReturn(Set.of());
+        plateSets(production, 400_000L);
 
         Quotes.QuoteView view = service.create(sales, createWithFees(List.of(
                 new Quotes.Fee(com.stockflow.order.api.FeeKind.PLATE_FEE, SKU, new BigDecimal("500000")),
@@ -576,9 +576,9 @@ class QuoteServiceTest {
         when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.create(sales, createWithFees(List.of(
                 new Quotes.Fee(com.stockflow.order.api.FeeKind.PLATE_FEE, SKU, new BigDecimal("500000"))))))
-                .as("produced before: a reorder has no plate fee (14 BR-17)")
+                .as("a usable set: a reorder has no plate fee (BR-Q24)")
                 .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        when(production.producedBefore(anyCollection())).thenReturn(Set.of());
+        plateSets(production, 400_000L);
         assertThatThrownBy(() -> service.create(sales, createWithFees(List.of(
                 new Quotes.Fee(com.stockflow.order.api.FeeKind.PLATE_FEE, "LY16-ACME-01", new BigDecimal("1"))))))
                 .as("not a SKU on the quote").extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
@@ -898,4 +898,30 @@ class QuoteServiceTest {
         assertThat(before.deliveryProvinceName()).isNull();
         assertThat(before.deliveryAddress()).as("an offer sent before the address").isNull();
     }
+
+    /**
+     * B2.5: plate sets for every SKU asked - {@code cost} null: a set in use, usable (no plate fee); else a new design's
+     * set not made yet, of that cost (a plate fee required, prefilled with the cost).
+     */
+    static void plateSets(PlateFees plates, Long cost) {
+        org.mockito.Mockito.when(plates.feeFacts(org.mockito.ArgumentMatchers.anyCollection())).thenAnswer(call -> {
+            Map<String, List<com.stockflow.order.internal.domain.PlateFeeRule.SetFacts>> facts =
+                    new java.util.LinkedHashMap<>();
+            for (Object sku : (java.util.Collection<?>) call.getArgument(0)) {
+                boolean made = cost == null;
+                com.stockflow.order.internal.domain.PlateSet set = new com.stockflow.order.internal.domain.PlateSet(
+                        UUID.nameUUIDFromBytes(("plate-set:" + sku).getBytes()), "FLEXO", false, 4,
+                        BigDecimal.valueOf(made ? 1_500_000 : cost),
+                        com.stockflow.order.internal.domain.PlateSetCause.NEW_DESIGN, false, null, UUID.randomUUID(),
+                        null, made ? com.stockflow.order.internal.domain.PlateSetStatus.IN_USE
+                        : com.stockflow.order.internal.domain.PlateSetStatus.NOT_MADE,
+                        made ? UUID.randomUUID() : null, made ? java.time.LocalDate.of(2026, 1, 5) : null, null, null,
+                        null, null, null, null, null, UUID.randomUUID(), java.time.Instant.EPOCH, 0);
+                facts.put((String) sku, List.of(new com.stockflow.order.internal.domain.PlateFeeRule.SetFacts(set,
+                        false, true, null, false, false)));
+            }
+            return facts;
+        });
+    }
+
 }

@@ -143,7 +143,8 @@ class PlateSetExpiryNoticeIntegrationTest {
     @Test
     @DisplayName("Nothing for plates made for every run, plates not made yet, or a retired set")
     void neverPerRunNotMadeOrRetired() {
-        CustomerSkuRows.Issued perRunSku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10);
+        // Never produced: a SKU produced before has its plates made and kept since B2.5 (CustomerSkuRows.produced).
+        CustomerSkuRows.Issued perRunSku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10, "EXEMPT", false);
         UUID perRun = jdbc.queryForObject("""
                 SELECT s.id FROM ordering.plate_set s JOIN ordering.plate_set_sku p ON p.plate_set_id = s.id
                  WHERE p.sku = ? AND s.status <> 'RETIRED'""", UUID.class, perRunSku.sku());

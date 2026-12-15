@@ -152,7 +152,8 @@ class Wf02ChatToConfirmedIntegrationTest {
             assertThat(line.path("cartons").asInt()).isEqualTo(60);
         });
 
-        // 2. Sales draw up the quote from the card: the suggested price, the plate fee left for them to price.
+        // 2. Sales draw up the quote from the card: the suggested price, the plate fee prefilled with what the plates
+        // cost (B2.5: its floor; the demo SKU's kept set, not made yet).
         assertThat(asStaff(() -> cardActions.staffAct(sales, conversation, requestCard, action("CREATE_QUOTE", null,
                 null))).card().state().name()).isEqualTo("ACTED");
         UUID quoteId = UUID.fromString(payload(requestCard).path("quoteId").asText());
@@ -171,7 +172,7 @@ class Wf02ChatToConfirmedIntegrationTest {
         assertThat(drafted.fees()).singleElement().satisfies(fee -> {
             assertThat(fee.kind()).isEqualTo(FeeKind.PLATE_FEE);
             assertThat(fee.sku()).isEqualTo(SKU);
-            assertThat(fee.amount()).as("priced by Sales").isNull();
+            assertThat(fee.amount()).as("prefilled with the plates' cost").isEqualByComparingTo("1500000");
         });
 
         // 3. Sales type the plate fee, set the cartons and the price agreed (1,050 a cup, above the suggested price)

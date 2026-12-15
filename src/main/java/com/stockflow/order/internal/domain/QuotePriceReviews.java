@@ -42,6 +42,17 @@ public interface QuotePriceReviews {
             return new Line(Kind.GOODS, lineNo, sku, minCartons, price, band.unitCost(), band.floorUnitPrice(),
                     band.suggestedUnitPrice(), band.pair(), band.layer(), band.costSheetId(), band.zone());
         }
+
+        /**
+         * B2.5: a plate fee as sent - its floor the plates' cost (no markup, KE-HOACH 3.11.5), at or above it or below
+         * it; no cartons, no suggested price, no pair.
+         */
+        public static Line plateFee(int lineNo, String sku, BigDecimal price, BigDecimal cost, PriceZone zone) {
+            if (zone != PriceZone.AT_OR_ABOVE_SUGGESTED && zone != PriceZone.BELOW_FLOOR) {
+                throw new IllegalArgumentException("A plate fee is at or above its floor, or below it");
+            }
+            return new Line(Kind.PLATE_FEE, lineNo, sku, null, price, cost, cost, null, null, null, null, zone);
+        }
     }
 
     /**

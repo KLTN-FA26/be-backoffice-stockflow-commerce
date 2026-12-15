@@ -12,7 +12,16 @@ import java.util.UUID;
  * @param belowCost whether a break is under its cost: approving needs a note, and never makes a SKU band
  */
 public record QuotePriceReviewMarginsResponse(UUID quoteId, UUID reviewId, int revision, String outcome,
-                                              boolean belowCost, Instant dueAt, List<Line> lines) {
+                                              boolean belowCost, Instant dueAt, List<Line> lines,
+                                              List<PlateFee> plateFees) {
+
+    /**
+     * B2.5: a plate fee as submitted - its amount against the plates' cost, its floor (KE-HOACH 3.11.5).
+     *
+     * @param zone {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}
+     */
+    public record PlateFee(int lineNo, String sku, BigDecimal price, BigDecimal plateCost, String zone) {
+    }
 
     /**
      * One break as submitted.

@@ -266,7 +266,9 @@ class QuoteController {
                 m.outcome(), m.belowCost(), m.dueAt(), m.lines().stream().map(l ->
                 new QuotePriceReviewMarginsResponse.Line(l.lineNo(), l.sku(), l.minCartons(), l.price(), l.unitCost(),
                         l.floorPrice(), l.floorNow(), l.suggestedPrice(), l.minMarkupPercent(),
-                        l.targetMarkupPercent(), l.layer(), l.marginOnPrice(), l.marginAmount(), l.zone())).toList()));
+                        l.targetMarkupPercent(), l.layer(), l.marginOnPrice(), l.marginAmount(), l.zone())).toList(),
+                m.plateFees().stream().map(p -> new QuotePriceReviewMarginsResponse.PlateFee(p.lineNo(), p.sku(),
+                        p.price(), p.plateCost(), p.zone())).toList()));
     }
 
     @PostMapping("/{quoteId}/price-rejection")

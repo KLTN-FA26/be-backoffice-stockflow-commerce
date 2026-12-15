@@ -147,6 +147,19 @@ public final class PlateSetRows {
                    AND EXISTS (SELECT 1 FROM ordering.order_line l WHERE l.order_id = o.id AND l.sku = ?)""", sku));
     }
 
+    /**
+     * B2.5: SKU {@code customerSkuId}'s plates made and usable - a kept FLEXO set in use at the first active producer
+     * since today, in place of the one it was born with: what a SKU produced before has, so a quote of it carries no
+     * plate fee (KE-HOACH 3.11.5: refused for a usable set). Inside the caller's transaction.
+     */
+    public static UUID usable(JdbcTemplate jdbc, UUID customerSkuId) {
+        UUID set = notMade(jdbc, customerSkuId);
+        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE status = 'ACTIVE' ORDER BY code, id "
+                + "LIMIT 1", UUID.class);
+        made(jdbc, set, producer, java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")));
+        return set;
+    }
+
     /** {@link #notMade} of the SKU named {@code sku}. */
     public static UUID notMade(JdbcTemplate jdbc, String sku) {
         return notMade(jdbc, jdbc.queryForObject("SELECT id FROM product.customer_skus WHERE sku = ?", UUID.class, sku));

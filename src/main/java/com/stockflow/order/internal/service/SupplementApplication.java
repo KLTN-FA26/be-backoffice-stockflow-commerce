@@ -50,16 +50,18 @@ class SupplementApplication {
     private final OrderAmendments amendments;
     private final ApplicationEventPublisher events;
     private final ObjectMapper json;
+    private final PlateFees plates;
 
     SupplementApplication(OrderRepository orders, SalesContractRepository contracts,
                           SalesContractService contractSteps, OrderAmendments amendments,
-                          ApplicationEventPublisher events, ObjectMapper json) {
+                          ApplicationEventPublisher events, ObjectMapper json, PlateFees plates) {
         this.orders = orders;
         this.contracts = contracts;
         this.contractSteps = contractSteps;
         this.amendments = amendments;
         this.events = events;
         this.json = json;
+        this.plates = plates;
     }
 
     /**
@@ -87,6 +89,15 @@ class SupplementApplication {
                 contract == null ? null : contract.id(), contract == null ? null : contract.revision(), before, after,
                 at, by), summary(supplement));
         Order saved = orders.save(order);
+        // B2.5 (KE-HOACH 3.11.5): the order now carries the fee of each making an added SKU's plate fee charges, as the
+        // supplement was sent with it - after the order's lock, as a conversion records it.
+        Map<UUID, String> charged = new java.util.TreeMap<>();
+        for (QuoteFee fee : supplement.offer().fees()) {
+            if (fee.plate() != null) {
+                charged.put(fee.plate().setId(), fee.sku().code());
+            }
+        }
+        plates.recordFees(saved.id().value(), charged, by);
         if (contract != null) {
             contractSteps.redoAfterAmendment(contract, saved, at);
         }

@@ -758,7 +758,26 @@ public interface Quotes {
      * @param snapshot      true when read from the bands the quote was sent (or sent for review) with, false when worked
      *                      out now from the costs and policy in force
      */
-    record PriceCheckView(boolean needsApproval, boolean ready, boolean snapshot, List<PriceCheckLine> lines) {
+    record PriceCheckView(boolean needsApproval, boolean ready, boolean snapshot, List<PriceCheckLine> lines,
+                          List<PlateFeeCheck> plateFees) {
+    }
+
+    /**
+     * B2.5 (KE-HOACH 3.11.5, 3.11.8): one SKU's plate fee as Sales read it - never a cost: the plates' cost is shown only
+     * as the floor and the prefill (R5).
+     *
+     * @param decision      {@code REQUIRED}, {@code REFUSED} or {@code NOT_READY}
+     * @param reason        {@code PlateFeeRule.Reason}; null when read from what the quote was sent with
+     * @param floorAmount   below it the fee waits for the Sales Manager; null unless required
+     * @param prefillAmount what the fee starts from when left empty; null unless required on a draft
+     * @param amount        the fee on the quote; null when none
+     * @param verdict       {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}; null with no fee to measure
+     * @param plateStatus   the set's status ({@code NOT_MADE}, {@code IN_USE}, {@code RETIRED}); null when sent
+     * @param keepUntil     the last day the set is kept; null when nothing limits it by days, or when sent
+     */
+    record PlateFeeCheck(String sku, String decision, String reason, BigDecimal floorAmount, BigDecimal prefillAmount,
+                         BigDecimal amount, String verdict, boolean needsApproval, String cause, String plateStatus,
+                         java.time.LocalDate keepUntil) {
     }
 
     /**
@@ -792,7 +811,16 @@ public interface Quotes {
 
     /** B2.3: the review of a quote with every break's cost and margin; {@code belowCost} when a break is under cost. */
     record PriceReviewMargins(UUID quoteId, UUID reviewId, int revision, String outcome, boolean belowCost,
-                              Instant dueAt, List<MarginLine> lines) {
+                              Instant dueAt, List<MarginLine> lines, List<PlateFeeMargin> plateFees) {
+    }
+
+    /**
+     * B2.5: a plate fee of the review as submitted, for the Sales Manager - its amount against what the plates cost,
+     * the floor (KE-HOACH 3.11.5).
+     *
+     * @param zone {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}
+     */
+    record PlateFeeMargin(int lineNo, String sku, BigDecimal price, BigDecimal plateCost, String zone) {
     }
 
     /**

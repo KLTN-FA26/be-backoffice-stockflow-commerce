@@ -205,7 +205,17 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
      * @param ready    every break has a cost to measure it by (else sending answers QUOTE_PRICING_NOT_READY)
      * @param snapshot read from the bands it was sent with, not worked out now
      */
-    public record PriceCheck(boolean needsApproval, boolean ready, boolean snapshot, List<PriceCheckLine> lines) {
+    public record PriceCheck(boolean needsApproval, boolean ready, boolean snapshot, List<PriceCheckLine> lines,
+                             List<PlateFeeCheck> plateFees) {
+    }
+
+    /**
+     * B2.5: one SKU's plate fee - required, refused or waiting, the floor below which it waits for approval and the
+     * prefill; never labelled a cost (R5).
+     */
+    public record PlateFeeCheck(String sku, String decision, String reason, BigDecimal floorAmount,
+                                BigDecimal prefillAmount, BigDecimal amount, String verdict, boolean needsApproval,
+                                String cause, String plateStatus, java.time.LocalDate keepUntil) {
     }
 
     /**

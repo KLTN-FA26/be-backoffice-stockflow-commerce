@@ -12,9 +12,11 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
 
@@ -156,6 +158,40 @@ public class PlateUsageQuery {
                 SELECT EXISTS (SELECT 1 FROM ordering.plate_set WHERE based_on_set_id = ?
                                   AND cause IN ('REMAKE_EXPIRED', 'REMAKE_WORN', 'REMAKE_WORKSHOP'))""",
                 Boolean.class, setId));
+    }
+
+    /** Those of {@code setIds} some remake makes again (B2.5: a retired set already made again needs no cost). */
+    public Set<UUID> remadeOf(Collection<UUID> setIds) {
+        Set<UUID> found = new HashSet<>();
+        if (setIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query("""
+                SELECT DISTINCT based_on_set_id FROM ordering.plate_set
+                 WHERE based_on_set_id = ANY (?) AND cause IN ('REMAKE_EXPIRED', 'REMAKE_WORN', 'REMAKE_WORKSHOP',
+                                                                'REMAKE_PRODUCER')""",
+                rs -> {
+                    found.add(rs.getObject(1, UUID.class));
+                }, (Object) setIds.toArray(UUID[]::new));
+        return found;
+    }
+
+    /** Those of {@code orderIds} that are CANCELLED (B2.5: a fee order cancelled before the making carries nothing). */
+    public Set<UUID> cancelledOrders(Collection<UUID> orderIds) {
+        Set<UUID> found = new HashSet<>();
+        if (orderIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query("SELECT id FROM ordering.customer_order WHERE id = ANY (?) AND status = 'CANCELLED'", rs -> {
+            found.add(rs.getObject(1, UUID.class));
+        }, (Object) orderIds.toArray(UUID[]::new));
+        return found;
+    }
+
+    /** The sets whose making order {@code orderId} carries the fee of (B2.5), in id order. */
+    public List<UUID> setsCarryingFeeOf(UUID orderId) {
+        return jdbc.queryForList("SELECT id FROM ordering.plate_set WHERE fee_order_id = ? ORDER BY id", UUID.class,
+                orderId);
     }
 
     /** Every SKU some live (not RETIRED) set prints, in order: what the nightly retirement looks at. */

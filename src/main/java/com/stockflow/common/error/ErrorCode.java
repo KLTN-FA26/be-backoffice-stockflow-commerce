@@ -388,11 +388,14 @@ public enum ErrorCode {
     QUOTE_SUPPLEMENT_NOT_CONVERTIBLE("A supplementary quote is applied to its order when accepted", 409),
     /** 4B-3 (kltn-docs 14 §4.1 step 3, BR-21): a line's VAT follows its product's tax class, which is not set yet. */
     QUOTE_TAX_CLASS_MISSING("A product on this quote has no tax class; set it before the quote is sent", 409),
-    /** 4B-3 (kltn-docs 14 BR-17): a SKU produced for the first time is sent with its plate fee. */
-    QUOTE_PLATE_FEE_MISSING("A SKU on this quote is produced for the first time and has no plate fee; edit the quote",
+    /** B2.5 (BR-Q24): a SKU whose order makes plates no order has paid for yet is sent with its plate fee. */
+    QUOTE_PLATE_FEE_MISSING("A SKU on this quote needs plates made and has no plate fee; edit the quote", 409),
+    /**
+     * B2.5 (BR-Q24): the plate fee is charged once per making - none for a usable set, a making another order carries,
+     * or one the company bears; also a second conversion charging the same making.
+     */
+    QUOTE_PLATE_FEE_REORDER("A SKU on this quote has a plate fee it must not carry; edit the quote and take it off",
             409),
-    /** QD4 (kltn-docs 14 BR-17): the plate is charged once; a SKU produced since the draft was edited has none. */
-    QUOTE_PLATE_FEE_REORDER("A SKU on this quote was produced before and still has a plate fee; edit the quote", 409),
     /**
      * 14 BR-10 (2026-11-26): a quote waiting for the Sales Manager to approve its prices is neither edited nor sent;
      * Sales withdraws it first.

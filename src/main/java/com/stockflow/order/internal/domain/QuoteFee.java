@@ -19,10 +19,48 @@ import java.util.UUID;
  * @param sku     the SKU a plate fee is for; null on the shipping fee
  * @param amount  whole VND; null for a plate fee whose amount Sales has not entered yet - the quote is not sent so
  * @param taxRate null while the SKU's product has no tax class - the quote is not sent so
+ * @param plate   B2.5 (THIET-KE c.13): the plate set a plate fee is charged for, with its cause and cost, taken when the
+ *                quote is sent and kept as sent; null on a draft, on any other fee, and on a fee sent before the rule
  */
-public record QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxClass, BigDecimal taxRate) {
+public record QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxClass, BigDecimal taxRate,
+                       PlateCharge plate) {
+
+    /**
+     * B2.5: what a plate fee is charged for when the quote is sent - the set, why it is made, and its cost, which is
+     * the fee's floor ({@code quote_fee_line.plate_floor}, no markup: KE-HOACH 3.11.5). Below it the fee waits for the
+     * Sales Manager, as a price below its floor does.
+     */
+    public record PlateCharge(UUID setId, PlateSetCause cause, BigDecimal cost) {
+
+        public PlateCharge {
+            Objects.requireNonNull(setId, "setId");
+            Objects.requireNonNull(cause, "cause");
+            Objects.requireNonNull(cost, "cost");
+            if (cost.signum() < 0) {
+                throw new IllegalArgumentException("A plate set's cost is never below 0");
+            }
+        }
+
+        /** The floor of the fee: the set's cost. */
+        public BigDecimal floor() {
+            return cost;
+        }
+
+        /** Where {@code amount} stands against the floor: at or above it, or below it ({@code ck_quote_fee_line_plate}). */
+        public PriceZone zone(BigDecimal amount) {
+            return amount.compareTo(cost) < 0 ? PriceZone.BELOW_FLOOR : PriceZone.AT_OR_ABOVE_SUGGESTED;
+        }
+    }
+
+    /** A fee with no plate charge taken. */
+    public QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxClass, BigDecimal taxRate) {
+        this(id, kind, sku, amount, taxClass, taxRate, null);
+    }
 
     public QuoteFee {
+        if (plate != null && (kind != FeeKind.PLATE_FEE || amount == null)) {
+            throw new IllegalArgumentException("Only a priced plate fee is charged for a plate set");
+        }
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(kind, "kind");
         if (kind.namesSku() != (sku != null)) {
@@ -52,6 +90,16 @@ public record QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxC
             throw new IllegalArgumentException("A fee has its tax class and rate, or neither");
         }
         taxRate = taxRate == null ? null : Vat.rate(taxRate);
+    }
+
+    /** The same fee charged for {@code charge} (null: none taken - a draft again). */
+    public QuoteFee withPlate(PlateCharge charge) {
+        return new QuoteFee(id, kind, sku, amount, taxClass, taxRate, charge);
+    }
+
+    /** Below its floor: waits for the Sales Manager's approval (B2.5). False with no plate charge taken. */
+    public boolean belowPlateFloor() {
+        return plate != null && plate.zone(amount.amount()) == PriceZone.BELOW_FLOOR;
     }
 
     /** Whether Sales entered its amount. */

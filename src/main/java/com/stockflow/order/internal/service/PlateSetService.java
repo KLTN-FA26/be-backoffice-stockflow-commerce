@@ -9,6 +9,7 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.design.spi.PlateSets;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.order.internal.domain.PlateChoice;
+import com.stockflow.order.internal.domain.PlateFeeRule;
 import com.stockflow.order.internal.domain.PlateLimits;
 import com.stockflow.order.internal.domain.PlateOptions;
 import com.stockflow.order.internal.domain.PlateRetiredKind;
@@ -85,7 +86,7 @@ import java.util.stream.Collectors;
  * printed ({@link PlateUsageQuery}) and the extension: {@link PlateSet#expired}.</p>
  */
 @Service
-public class PlateSetService {
+public class PlateSetService implements PlateFees {
 
     /** What the screen shows of a plate set (THIET-KE k.8). {@code history} and {@code productionOrders}: detail only. */
     public record PlateSetView(UUID id, List<SkuView> skus, String methodCode, String plateReuse, int plateCount,
@@ -722,6 +723,145 @@ public class PlateSetService {
         row.apply(expiryNoticeDays);
         settings.flush();
         return new SettingView(row.getExpiryNoticeDays(), row.getVersion());
+    }
+
+    // ---- the plate fee (B2.5) -------------------------------------------------------------------------------------
+
+    /**
+     * What {@link PlateFeeRule} decides a quote's plate fees from: every plate set of each of {@code skus}, retired ones
+     * included, with what is worked out when read - expired today, a PARTIAL set's base still live, the keep-until
+     * day, made again already, its fee order cancelled. A fixed number of statements whatever the number of SKUs.
+     * Reads only: a decision taken on it is made good under the plate locks ({@link #recordFees}) and, at the last,
+     * by the database ({@code tg_quote_plate_fee_once}).
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, List<PlateFeeRule.SetFacts>> feeFacts(Collection<String> skus) {
+        Map<String, List<PlateFeeRule.SetFacts>> facts = new LinkedHashMap<>();
+        if (skus.isEmpty()) {
+            return facts;
+        }
+        Map<String, List<UUID>> bySku = usage.setsOfSkus(skus);
+        Set<UUID> ids = new LinkedHashSet<>();
+        bySku.values().forEach(ids::addAll);
+        if (ids.isEmpty()) {
+            return facts;
+        }
+        Map<UUID, PlateSet> loaded = new HashMap<>();
+        loaded(new ArrayList<>(ids)).forEach(s -> loaded.put(s.id(), s));
+        basesOf(loaded.values()).forEach(loaded::putIfAbsent);
+        Map<UUID, PlateUsage> used = usage.usage(loaded.keySet());
+        Set<UUID> remade = usage.remadeOf(ids);
+        Set<UUID> cancelled = usage.cancelledOrders(loaded.values().stream().map(PlateSet::feeOrderId)
+                .filter(Objects::nonNull).collect(Collectors.toSet()));
+        Function<String, PlateLimits> limitsOf = limits();
+        LocalDate today = today();
+        Map<UUID, PlateFeeRule.SetFacts> bySet = new HashMap<>();
+        for (UUID id : ids) {
+            PlateSet set = loaded.get(id);
+            if (set == null) {
+                continue;
+            }
+            PlateLimits limits = limitsOf.apply(set.methodCode());
+            PlateUsage use = used.getOrDefault(id, PlateUsage.NONE);
+            boolean baseLive = true;
+            if (set.cause() == PlateSetCause.PARTIAL) {
+                PlateSet base = loaded.get(set.basedOnSetId());
+                baseLive = base != null && base.live() && !base.expired(limitsOf.apply(base.methodCode()),
+                        used.getOrDefault(base.id(), PlateUsage.NONE), today);
+            }
+            bySet.put(id, new PlateFeeRule.SetFacts(set, set.expired(limits, use, today), baseLive,
+                    set.keepUntil(limits, use), remade.contains(id),
+                    set.feeOrderId() != null && cancelled.contains(set.feeOrderId())));
+        }
+        bySku.forEach((sku, setIds) -> facts.put(sku, setIds.stream().map(bySet::get).filter(Objects::nonNull)
+                .toList()));
+        return facts;
+    }
+
+    /**
+     * Order {@code orderId} carries the plate fee of each set of {@code charged} (set id to the SKU the quote charged
+     * it on): recorded once, in the transaction that creates the order, after the order and the quote (KE-HOACH 3.11.5
+     * "Đơn mang phí"; THIET-KE c.13). Locks the sets' SKUs' advisory locks {@code plate-set:<sku>}, sorted, then the
+     * rows in id order, refreshed - the lock order of every plate writer - and decides on what it reads then: a second
+     * conversion charging the same making waits here, then is refused. A fee order cancelled before the set was made is
+     * given back first (its release may still be on its way after the cancellation's commit). A set made for every
+     * run, or one the company bears, is never recorded (the caller does not name it).
+     *
+     * @throws BusinessException {@code QUOTE_PLATE_FEE_REORDER} (details {@code sku}, {@code plateSetId},
+     *         {@code feeOrderId}) when another order carries one of them
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordFees(UUID orderId, Map<UUID, String> charged, UUID by) {
+        Objects.requireNonNull(orderId, "orderId");
+        if (charged.isEmpty()) {
+            return;
+        }
+        Map<UUID, PlateSet> locked = lockSets(charged.keySet());
+        Set<UUID> cancelled = usage.cancelledOrders(locked.values().stream().map(PlateSet::feeOrderId)
+                .filter(Objects::nonNull).collect(Collectors.toSet()));
+        Instant now = clock.instant();
+        for (PlateSet set : locked.values()) {
+            if (set.perRun()) {
+                continue;   // every run is a making of its own, charged on its order and recorded nowhere
+            }
+            String sku = charged.get(set.id());
+            if (set.companyBorne()) {
+                throw new BusinessException(ErrorCode.QUOTE_PLATE_FEE_REORDER, ("The plates of %s are made at the "
+                        + "company's cost: reopen the quote and take the plate fee off").formatted(sku), List.of(),
+                        Map.of("sku", sku, "plateSetId", set.id()), "refusal.quote.plateFeeCompanyBorne", sku);
+            }
+            PlateSet current = set;
+            if (current.feeOrderId() != null && !current.feeOrderId().equals(orderId)
+                    && cancelled.contains(current.feeOrderId()) && current.status() == PlateSetStatus.NOT_MADE) {
+                PlateSet released = current.feeReleased();
+                save(released);
+                record(current, released, PlateSetChangeAction.FEE_RELEASED, null, null, null, now);
+                current = released;
+            }
+            if (orderId.equals(current.feeOrderId())) {
+                continue;
+            }
+            PlateSet next;
+            try {
+                next = current.feeRecorded(orderId);
+            } catch (BusinessException carried) {
+                throw new BusinessException(ErrorCode.QUOTE_PLATE_FEE_REORDER, ("The plate fee of %s is carried by "
+                        + "another order already: reopen the quote and take the plate fee off").formatted(sku),
+                        List.of(), Map.of("sku", sku, "plateSetId", set.id(), "feeOrderId", current.feeOrderId()),
+                        "refusal.quote.plateFeeCarried", sku);
+            }
+            save(next);
+            record(current, next, PlateSetChangeAction.FEE_RECORDED, null, null, by, now);
+        }
+    }
+
+    /**
+     * B2.5: order {@code orderId} was cancelled; each set whose fee it carried and that is still not made gives the
+     * fee back, so the next quote of its SKU carries it again (KE-HOACH 3.11.5). A set made meanwhile keeps it: the
+     * plates exist. Locks the sets as {@link #recordFees} does; idempotent - a set given back already is not read
+     * again.
+     *
+     * @return how many sets gave their fee back
+     */
+    @Transactional
+    public int releaseFees(UUID orderId) {
+        List<UUID> carrying = usage.setsCarryingFeeOf(orderId);
+        if (carrying.isEmpty() || usage.cancelledOrders(List.of(orderId)).isEmpty()) {
+            return 0;
+        }
+        Instant now = clock.instant();
+        int released = 0;
+        for (PlateSet set : lockSets(carrying).values()) {
+            if (orderId.equals(set.feeOrderId()) && set.status() == PlateSetStatus.NOT_MADE) {
+                PlateSet next = set.feeReleased();
+                save(next);
+                record(set, next, PlateSetChangeAction.FEE_RELEASED, null, null, null, now);
+                released++;
+            }
+        }
+        return released;
     }
 
     // ---- internals -------------------------------------------------------------------------------------------------

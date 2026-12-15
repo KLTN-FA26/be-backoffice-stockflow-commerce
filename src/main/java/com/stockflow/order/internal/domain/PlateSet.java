@@ -195,6 +195,49 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
     }
 
     /**
+     * B2.5: order {@code orderId} carries this making's plate fee - recorded when the quote charging it becomes that
+     * order, once ({@code tg_plate_set_fee_order}). Never on a set made for every run (each run is charged, nothing is
+     * recorded) nor on one the company bears ({@code ck_plate_set_fee_order}).
+     *
+     * @throws BusinessException {@code QUOTE_PLATE_FEE_REORDER} when another order carries it already
+     */
+    public PlateSet feeRecorded(UUID orderId) {
+        Objects.requireNonNull(orderId, "orderId");
+        if (perRun || companyBorne) {
+            throw new IllegalStateException("Plate set " + id + ": a fee is recorded only on a kept set the customer "
+                    + "pays for");
+        }
+        if (orderId.equals(feeOrderId)) {
+            return this;
+        }
+        if (feeOrderId != null) {
+            throw new BusinessException(ErrorCode.QUOTE_PLATE_FEE_REORDER, "Plate set " + id + ": order " + feeOrderId
+                    + " carries the fee of this making already", List.of(),
+                    Map.of("plateSetId", id, "feeOrderId", feeOrderId));
+        }
+        return withFeeOrder(orderId);
+    }
+
+    /**
+     * B2.5: the order carrying the fee was cancelled before the set was made, so the making is not charged any more:
+     * the next quote of its SKU carries the fee again ({@code tg_plate_set_fee_order} allows it only then).
+     *
+     * @throws IllegalStateException unless the set is NOT_MADE with a fee order
+     */
+    public PlateSet feeReleased() {
+        if (feeOrderId == null || status != PlateSetStatus.NOT_MADE) {
+            throw new IllegalStateException("Plate set " + id + ": only a set not made yet gives its fee back");
+        }
+        return withFeeOrder(null);
+    }
+
+    private PlateSet withFeeOrder(UUID orderId) {
+        return new PlateSet(id, methodCode, perRun, plateCount, cost, cause, companyBorne, orderId, originSnapshotId,
+                basedOnSetId, status, holderProducerId, madeOn, extendedUntil, extendedUnits, retiredKind,
+                retiredReason, retiredBy, retiredAt, note, enteredBy, enteredAt, version);
+    }
+
+    /**
      * The last day the set is kept, from the later of its last production (or the day it was made) plus the method's
      * idle months, and the day the coordinator extended it to. Null when nothing limits it by days: a set made for
      * every run, one not made yet, or a method without an idle limit.

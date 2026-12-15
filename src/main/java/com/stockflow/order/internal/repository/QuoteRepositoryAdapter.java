@@ -157,8 +157,12 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 .collect(Collectors.toMap(QuoteFeeLineJpaEntity::getId, Function.identity()));
         boolean feesDropped = entity.getFees()
                 .removeIf(row -> offer.fees().stream().noneMatch(fee -> fee.id().equals(row.getId())));
-        if (feesDropped && !entity.isNew()) {
+        boolean chargesCleared = offer.fees().stream().anyMatch(fee -> fee.plate() == null
+                && existingFees.containsKey(fee.id()) && existingFees.get(fee.id()).getPlateSetId() != null);
+        if ((feesDropped || chargesCleared) && !entity.isNew()) {
             // As for lines: a new plate fee of the same SKU would hit uk_quote_fee_line_plate before the old row goes.
+            // B2.5: and a quote going back to its draft clears its plate charges, which tg_quote_fee_line_plate_frozen
+            // lets only a DRAFT do - the quote row (its new status) is written first.
             entityManager.flush();
         }
         for (com.stockflow.order.internal.domain.QuoteFee fee : offer.fees()) {
@@ -169,6 +173,10 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
             }
             row.apply(fee.kind(), fee.sku() == null ? null : fee.sku().code(),
                     fee.amount() == null ? null : fee.amount().amount(), fee.taxClass(), fee.taxRate());
+            com.stockflow.order.internal.domain.QuoteFee.PlateCharge plate = fee.plate();
+            row.applyPlate(plate == null ? null : plate.setId(), plate == null ? null : plate.cause().name(),
+                    plate == null ? null : plate.cost(),
+                    plate == null ? null : plate.zone(fee.amount().amount()).name());
         }
         // §6: the order lines a supplement removes, written whole: a removal no longer on the draft goes.
         java.util.Set<UUID> kept = quote.removals().stream().map(QuoteLineRemoval::id).collect(Collectors.toSet());
@@ -598,7 +606,10 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                         .thenComparing(f -> f.getSku() == null ? "" : f.getSku()))
                 .map(f -> new com.stockflow.order.internal.domain.QuoteFee(f.getId(), f.getKind(),
                         f.getSku() == null ? null : new Sku(f.getSku()),
-                        f.getAmount() == null ? null : vnd(f.getAmount()), f.getTaxClass(), f.getTaxRate()))
+                        f.getAmount() == null ? null : vnd(f.getAmount()), f.getTaxClass(), f.getTaxRate(),
+                        f.getPlateSetId() == null ? null : new com.stockflow.order.internal.domain.QuoteFee.PlateCharge(
+                                f.getPlateSetId(), com.stockflow.order.internal.domain.PlateSetCause.valueOf(
+                                        f.getPlateCause()), f.getPlateCost())))
                 .toList();
         Quote quote = Quote.restore(e.getId(), e.getQuoteNumber(), e.getRequestId(), e.getCustomerId(), e.getStatus(),
                 e.getRevision(), new Quote.Offer(e.getValidUntil(), e.getTerms(), e.getRequestedDeliveryDate(), lines, fees,

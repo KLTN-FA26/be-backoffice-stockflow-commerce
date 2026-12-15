@@ -100,6 +100,12 @@ public final class Quote {
             this(validUntil, terms, requestedDeliveryDate, lines, List.of());
         }
 
+        /** The same offer with {@code fees} instead of its own (B2.5: the plate charges taken or cleared). */
+        public Offer withFees(List<QuoteFee> fees) {
+            return new Offer(validUntil, terms, requestedDeliveryDate, lines, fees, plannedDeliveryBatches,
+                    deliveryProvinceCode, deliveryProvinceName, deliveryAddress, originWarehouseId);
+        }
+
         /** An offer without a requested delivery date. */
         public Offer(Instant validUntil, String terms, List<QuoteLine> lines) {
             this(validUntil, terms, null, lines, List.of());
@@ -673,6 +679,18 @@ public final class Quote {
     }
 
     /**
+     * B2.5 (THIET-KE c.13): the plate set each plate fee is charged for, by fee id, taken with the bands - while the
+     * quote is a DRAFT not waiting for review, stored before its status moves ({@code tg_quote_send_ready} reads them).
+     * A fee not named takes none: one a supplement carries from its order, or one of a SKU no plate set makes yet.
+     */
+    public void takePlateCharges(Map<UUID, QuoteFee.PlateCharge> byFee) {
+        Objects.requireNonNull(byFee, "byFee");
+        requireStatus(QuoteStatus.DRAFT, "send");
+        requireNoPriceReview("sent");
+        offer = offer.withFees(offer.fees().stream().map(fee -> fee.withPlate(byFee.get(fee.id()))).toList());
+    }
+
+    /**
      * B2.3 (KE-HOACH 3.5): a line still unpriced takes its suggested price once its SKU has a cost - on a draft not
      * waiting for approval only; a line Sales priced is never touched.
      *
@@ -696,6 +714,9 @@ public final class Quote {
      */
     private void clearBands() {
         offer.lines().forEach(QuoteLine::clearBands);
+        if (offer.fees().stream().anyMatch(fee -> fee.plate() != null)) {
+            offer = offer.withFees(offer.fees().stream().map(fee -> fee.withPlate(null)).toList());
+        }
     }
 
     /**
