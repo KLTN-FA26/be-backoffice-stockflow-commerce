@@ -140,6 +140,7 @@ class QuoteSecurityIntegrationTest {
         UUID customerA = customerOf(userA);
         customerOf(userB);
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerA, 10).sku();
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
         String sales = token(user(), "SALES_STAFF");
         String a = token(userA, "CUSTOMER");
         String b = token(userB, "CUSTOMER");
@@ -155,14 +156,7 @@ class QuoteSecurityIntegrationTest {
                 .andExpect(jsonPath("$.data.lines[0].purchasability").value("PURCHASABLE"))
                 .andExpect(jsonPath("$.data.proposedTotal").value(90000)));
         String id = draft.path("id").asText();
-        // A line without tiers is read from the customer's own price over HTTP too (it was a 500).
-        tx.executeWithoutResult(s -> {
-            UUID price = UUID.randomUUID();
-            jdbc.update("INSERT INTO catalog.customer_price (id, customer_id, sku, version, created_at) "
-                    + "VALUES (?, ?, ?, 0, NOW())", price, customerA, sku);
-            jdbc.update("INSERT INTO catalog.customer_price_tier (id, customer_price_id, min_quantity, unit_price, "
-                    + "version, created_at) VALUES (?, ?, 1, 2800, 0, NOW())", UUID.randomUUID(), price);
-        });
+        // A line without tiers starts from the SKU's suggested price over HTTP too (B2.3; it was a 500 once).
         send(post(QUOTES), sales, Map.of("requestId", UUID.randomUUID(), "customerId", customerA,
                 "projectId", com.stockflow.support.QuoteProjects.ofSku(jdbc, customerA, sku),
                 "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(),
@@ -211,6 +205,7 @@ class QuoteSecurityIntegrationTest {
         UUID customerA = customerOf(userA);
         customerOf(userB);
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerA, 10).sku();
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
         String sales = token(user(), "SALES_STAFF");
         String a = token(userA, "CUSTOMER");
         String b = token(userB, "CUSTOMER");
@@ -252,6 +247,7 @@ class QuoteSecurityIntegrationTest {
         UUID userA = user();
         UUID customerA = customerOf(userA);
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerA, 10).sku();
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
         UUID project = com.stockflow.support.QuoteProjects.ofSku(jdbc, customerA, sku);
         UUID otherProject = UUID.randomUUID();
         tx.executeWithoutResult(s -> jdbc.update("""
