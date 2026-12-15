@@ -2,9 +2,9 @@ package com.stockflow.chat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.stockflow.chat.internal.domain.BusinessHours;
 import com.stockflow.chat.internal.service.ChatLifecycle;
 import com.stockflow.chat.internal.service.ChatProperties;
+import com.stockflow.common.domain.BusinessHours;
 import com.stockflow.common.security.Role;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredIntegrationTest;

@@ -1,7 +1,7 @@
 package com.stockflow.chat.internal.service;
 
-import com.stockflow.chat.internal.domain.BusinessHours;
 import com.stockflow.chat.internal.domain.ConversationRepository;
+import com.stockflow.common.domain.BusinessHours;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
