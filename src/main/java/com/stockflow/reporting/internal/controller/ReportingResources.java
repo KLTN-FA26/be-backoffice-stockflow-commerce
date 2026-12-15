@@ -22,7 +22,7 @@ final class ReportingResources {
     /**
      * The margin report (ADR-0021, quote rework 2026-12-15): costs and bands quotes were sent on against the prices
      * accepted, and the approvals below the floor - the Sales Manager, the Accountant and the administrator, never
-     * Sales Staff. Seeded by V20270420000400; declared by {@code MarginsResourceDeclaration} until its controller exists.
+     * Sales Staff. Seeded by V20270420000400; declared by {@code MarginReportController}.
      */
     static final String MARGINS = "reporting-margins";
 
