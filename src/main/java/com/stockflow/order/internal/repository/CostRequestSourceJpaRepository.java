@@ -12,6 +12,38 @@ import java.util.UUID;
 /** The sources of the pricing requests (ADR-0021), always read for a set of requests in one statement. */
 public interface CostRequestSourceJpaRepository extends BaseJpaRepository<CostRequestSourceJpaEntity> {
 
+    /** What a quote request asked of a SKU on one request, and how that request was cancelled (null: not cancelled). */
+    interface Asked {
+        UUID getCustomerSkuId();
+
+        String getCancelKind();
+
+        Integer[] getCartons();
+
+        /** The cartons, as a list. */
+        default List<Integer> cartons() {
+            Integer[] cartons = getCartons();
+            return cartons == null ? List.of() : List.of(cartons);
+        }
+
+        default UUID customerSkuId() {
+            return getCustomerSkuId();
+        }
+
+        default String cancelKind() {
+            return getCancelKind();
+        }
+    }
+
+    /**
+     * Every source the quote request {@code quoteRequestId} ever had, newest first, with its request's SKU and cancel
+     * kind - plain values, no entity read.
+     */
+    @Query("select r.customerSkuId as customerSkuId, r.cancelKind as cancelKind, s.cartons as cartons "
+            + "from CostRequestSourceJpaEntity s, CostRequestJpaEntity r where r.id = s.costRequestId "
+            + "and s.quoteRequestId = :quoteRequestId order by s.requestedAt desc, s.id desc")
+    List<Asked> askedByQuoteRequest(@Param("quoteRequestId") UUID quoteRequestId);
+
     /** The sources of {@code requestIds}, oldest first. */
     @Query("select s from CostRequestSourceJpaEntity s where s.costRequestId in :requestIds "
             + "order by s.requestedAt, s.id")

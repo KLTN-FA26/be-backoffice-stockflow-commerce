@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
  * <p>Every design event only says "look at this quote request again": {@link CostRequestService} reads it as it is now,
  * so a repeated or late delivery (the registry retries a failed one) converges on the same rows. A quote request closed
  * because Sales drew a quote from it keeps its sources, now naming the quote; one closed with no quote withdraws them.
- * </p>
+ * A quote is followed the same way: each of its moves and each save of its draft re-reads it.</p>
  */
 @Component
 class CostRequestSourcesListener {
@@ -47,17 +47,27 @@ class CostRequestSourcesListener {
         costRequests.followQuoteRequest(event.requestId());
     }
 
-    /** A quote cancelled: every source naming it is withdrawn. */
+    /**
+     * A quote moved (SOAT-CODE-3 #2): cancelled, expired (the sweeper publishes it too), converted into its order - its
+     * sources are withdrawn - or any other move, which may have changed its lines (a merge): its sources keep what it
+     * carries. There is no "rejected" status: a customer's answer is CHANGES_REQUESTED, and the quote is drafted again.
+     */
     @ApplicationModuleListener
     public void on(QuoteStatusChanged event) {
-        if ("CANCELLED".equals(event.toStatus()) && event.quoteId() != null) {
-            costRequests.withdrawQuote(event.quoteId());
+        if (event.quoteId() != null) {
+            costRequests.followQuote(event.quoteId());
         }
+    }
+
+    /** Sales saved a draft's lines: a SKU or a count taken off it is no longer asked for it. */
+    @ApplicationModuleListener
+    public void on(QuoteDraftEdited event) {
+        costRequests.followQuote(event.quoteId());
     }
 
     /**
      * A customer SKU made OBSOLETE: its open request is cancelled ({@code SKU_RETIRED}). A BLOCKED SKU may be sold
-     * again, so its request stays. The same event retires the SKU's plate sets ({@code PlateSetSkuListener}), each in
+     * again, so its request stays - and a quote request followed meanwhile leaves its sources alone. The same event retires the SKU's plate sets ({@code PlateSetSkuListener}), each in
      * a transaction of its own.
      */
     @ApplicationModuleListener
