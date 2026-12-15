@@ -82,7 +82,7 @@ public class PlateSetService {
                                Long extendedUnits, RetiredView retired, UUID feeOrderId, UUID basedOnSetId,
                                UUID originSnapshotId, String note, UUID enteredBy, String enteredByName,
                                Instant enteredAt, long version, List<HistoryView> history,
-                               List<ProductionOrderUseView> productionOrders) {
+                               List<ProductionOrderUseView> productionOrders, BigDecimal remakeCostPrefill) {
     }
 
     public record SkuView(UUID customerSkuId, String sku) {
@@ -793,7 +793,12 @@ public class PlateSetService {
                     producerNames.get(s.holderProducerId()), s.madeOn(), use.lastUsedOn(), use.unitsPrinted(),
                     s.keepUntil(limits, use), s.extendedUntil(), s.extendedUnits(), retired, s.feeOrderId(),
                     s.basedOnSetId(), s.originSnapshotId(), s.note(), s.enteredBy(), names.get(s.enteredBy()),
-                    s.enteredAt(), s.version(), lines, uses));
+                    s.enteredAt(), s.version(), lines, uses,
+                    // B2.8 T5: a set to be made again (expired, worn, workshop-damaged) offers its last making's cost.
+                    !s.perRun() && (s.retiredKind() == PlateRetiredKind.WORN
+                            || s.retiredKind() == PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP
+                            || (s.status() == PlateSetStatus.IN_USE && s.expired(limits, use, today)))
+                            ? s.cost() : null));
         }
         return views;
     }

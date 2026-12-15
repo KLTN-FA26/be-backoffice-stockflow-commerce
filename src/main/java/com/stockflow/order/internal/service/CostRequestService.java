@@ -49,6 +49,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -363,6 +364,25 @@ public class CostRequestService {
             return new PageImpl<>(List.of(), pageable, page.getTotalElements());
         }
         return new PageImpl<>(views(page.getContent()), pageable, page.getTotalElements());
+    }
+
+    /**
+     * The pricing requests a quote request asks (KE-HOACH 3.2c T3b; THIET-KE k.2 {@code by-quote-request}): every
+     * request one of its live sources names, the open ones first, then by SKU - the Accountant's one screen for the
+     * whole quote request, each SKU still saved on its own. For whoever reads the cost sheets; a fixed number of
+     * statements.
+     */
+    @Transactional(readOnly = true)
+    public List<RequestView> ofQuoteRequest(UUID quoteRequestId) {
+        List<UUID> ids = sources.requestsLiveForQuoteRequest(Objects.requireNonNull(quoteRequestId, "quoteRequestId"));
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        List<CostRequestJpaEntity> rows = new ArrayList<>(requests.findAllById(ids));
+        rows.sort(Comparator.comparing(
+                        (CostRequestJpaEntity r) -> !CostRequest.Status.OPEN.name().equals(r.getStatus()))
+                .thenComparing(CostRequestJpaEntity::getSku));
+        return views(rows);
     }
 
     // ---- reminders --------------------------------------------------------------------------------------------------
