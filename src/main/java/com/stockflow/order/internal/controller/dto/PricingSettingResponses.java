@@ -12,27 +12,6 @@ public final class PricingSettingResponses {
     private PricingSettingResponses() {
     }
 
-    @Schema(name = "PriceApprovalSettingResponse", description = "The price-approval threshold in force (14 BR-10)")
-    public record ThresholdResponse(
-            BigDecimal thresholdPercent,
-            long version,
-            @Schema(description = "When it last changed; null while it is the default", nullable = true)
-            Instant updatedAt,
-            @Schema(description = "Who changed it last; null while it is the default", nullable = true)
-            String updatedByName) {
-    }
-
-    @Schema(name = "PriceApprovalSettingChangeResponse", description = "One logged change: who, when, from, to, why")
-    public record ThresholdChangeResponse(
-            UUID id,
-            Instant changedAt,
-            UUID changedById,
-            String changedByName,
-            BigDecimal thresholdBefore,
-            BigDecimal thresholdAfter,
-            @Schema(nullable = true) String note) {
-    }
-
     @Schema(name = "PlateFeeDefaultResponse", description = "One default plate fee")
     public record PlateFeeResponse(
             UUID id,

@@ -15,6 +15,7 @@ import com.stockflow.order.internal.domain.MarginPair;
 import com.stockflow.order.internal.domain.MarginPolicy;
 import com.stockflow.order.internal.domain.PriceZone;
 import com.stockflow.order.internal.domain.PricingPolicy;
+import com.stockflow.order.internal.domain.QuotePriceApprovalBand;
 import com.stockflow.order.internal.domain.SkuMarginBand;
 import com.stockflow.order.internal.entity.MarginPolicyChangeJpaEntity;
 import com.stockflow.order.internal.entity.MarginPolicyProductTypeJpaEntity;
@@ -376,6 +377,68 @@ public class MarginPolicyService {
         return costSheets.get(costSheetId);
     }
 
+    /**
+     * One SKU's part of "approve and keep as the SKU's band" (B2.3; KE-HOACH 3.10 c): the cost sheet the review's
+     * breaks read, those breaks, and the target the Manager typed (null keeps each break's).
+     */
+    public record ReviewBand(String sku, UUID costSheetId, List<QuotePriceApprovalBand.ApprovedBreak> breaks,
+                             BigDecimal typedTarget) {
+    }
+
+    /**
+     * The approved prices of a price review made the SKUs' bands (B2.3; KE-HOACH 3.10 c; BR-Q16), in the approval's
+     * transaction - which holds the quote's lock - so the review, the quote and the bands commit together or not at all.
+     * Lock order after the quote: {@code cost-sheet:<sku>} advisory locks in SKU order, then each sheet {@code FOR
+     * UPDATE}, then its band - the order every writer of a sheet and its band takes. Logged per pair moved, naming the
+     * review.
+     *
+     * @throws BusinessException {@code PRICE_APPROVAL_BAND_NOT_ALLOWED} when the review is below cost;
+     *         {@code COST_SHEET_SUPERSEDED} when a sheet the review read is no longer in force;
+     *         {@code MARGIN_POLICY_INVALID} for a typed target out of bounds
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void bandsFromPriceReview(List<ReviewBand> reviewBands, boolean belowCost, String reason, UUID reviewId,
+                                     UUID actor) {
+        Objects.requireNonNull(actor, "actor");
+        Objects.requireNonNull(reviewId, "reviewId");
+        if (belowCost) {
+            throw new BusinessException(ErrorCode.PRICE_APPROVAL_BAND_NOT_ALLOWED,
+                    "A price below cost is approved for this quote alone, never as the SKU's band")
+                    .localized("refusal.quote.priceApprovalBandBelowCost");
+        }
+        List<ReviewBand> ordered = reviewBands.stream()
+                .sorted(java.util.Comparator.comparing(ReviewBand::sku)).toList();
+        ordered.stream().map(ReviewBand::sku).distinct().forEach(sku -> sheets.lockKey("cost-sheet:" + sku));
+        Instant now = clock.instant();
+        MarginPolicyReader.SkuTypes types = reader.types(ordered.stream().map(ReviewBand::sku).toList());
+        for (ReviewBand reviewBand : ordered) {
+            CostSheet sheet = lockSheet(reviewBand.costSheetId());
+            SkuMarginOverrideJpaEntity row = bands.findBySheetForUpdate(sheet.id()).orElse(null);
+            SkuMarginBand before = row == null ? null
+                    : CostSheetPersistenceMapper.toDomain(bands.findWithBreaks(row.getId()).orElseThrow());
+            MarginPolicy policy = reader.policy(List.of(sheet.id()));
+            MarginPolicy.PrintProductTypeRef type = types.refs().get(sheet.sku());
+            Map<Integer, MarginPair> pairsNow = new java.util.HashMap<>();
+            reviewBand.breaks().forEach(b -> pairsNow.put(b.costBreakCartons(),
+                    policy.resolve(sheet.id(), b.costBreakCartons(), type).pair()));
+            MarginPair otherPair = policy.withBand(sheet.id(), null).resolve(sheet.id(), 1, type).pair();
+            UUID id = row == null ? Identifiers.newId() : row.getId();
+            SkuMarginBand after = QuotePriceApprovalBand.of(id, sheet, before, pairsNow, otherPair,
+                    reviewBand.breaks(), reviewBand.typedTarget(), false, reason, reviewId, actor, now);
+            List<MarginPolicyChangeJpaEntity.Values> moved = new ArrayList<>(bandChanges(sheet.id(), before, after,
+                    after.reason(), reviewId));
+            if (moved.isEmpty()) {
+                moved.add(bandRow(sheet.id(), null, before.pair(), after.pair(), after.reason(), reviewId));
+            }
+            if (row == null) {
+                row = new SkuMarginOverrideJpaEntity(id, sheet.id());
+            }
+            CostSheetPersistenceMapper.apply(after, row);
+            bands.saveAndFlush(row);
+            moved.forEach(values -> log(values, actor, now));
+        }
+    }
+
     /** The history of {@code layer} (null: every layer), newest first. */
     @Transactional(readOnly = true)
     public Page<ChangeView> changes(MarginLayer layer, Instant from, Instant to, Pageable pageable) {
@@ -488,11 +551,18 @@ public class MarginPolicyService {
     /** The log rows of a band moving from {@code before} to {@code after} (either null): one per pair moved. */
     private static List<MarginPolicyChangeJpaEntity.Values> bandChanges(UUID sheetId, SkuMarginBand before,
                                                                         SkuMarginBand after, String note) {
+        return bandChanges(sheetId, before, after, note, null);
+    }
+
+    /** As above, each row naming the price review the band came from (null: none). */
+    private static List<MarginPolicyChangeJpaEntity.Values> bandChanges(UUID sheetId, SkuMarginBand before,
+                                                                        SkuMarginBand after, String note,
+                                                                        UUID reviewId) {
         List<MarginPolicyChangeJpaEntity.Values> rows = new ArrayList<>();
         MarginPair pairBefore = before == null ? null : before.pair();
         MarginPair pairAfter = after == null ? null : after.pair();
         if (!(pairBefore != null && pairBefore.sameAs(pairAfter))) {
-            rows.add(bandRow(sheetId, null, pairBefore, pairAfter, note));
+            rows.add(bandRow(sheetId, null, pairBefore, pairAfter, note, reviewId));
         }
         Set<Integer> breaks = new TreeSet<>();
         if (before != null) {
@@ -505,7 +575,7 @@ public class MarginPolicyService {
             MarginPair b = before == null ? null : before.breakPairs().get(minCartons);
             MarginPair a = after == null ? null : after.breakPairs().get(minCartons);
             if (!(b != null && b.sameAs(a))) {
-                rows.add(bandRow(sheetId, minCartons, b, a, note));
+                rows.add(bandRow(sheetId, minCartons, b, a, note, reviewId));
             }
         }
         return rows;
@@ -513,10 +583,15 @@ public class MarginPolicyService {
 
     private static MarginPolicyChangeJpaEntity.Values bandRow(UUID sheetId, Integer minCartons, MarginPair before,
                                                               MarginPair after, String note) {
+        return bandRow(sheetId, minCartons, before, after, note, null);
+    }
+
+    private static MarginPolicyChangeJpaEntity.Values bandRow(UUID sheetId, Integer minCartons, MarginPair before,
+                                                              MarginPair after, String note, UUID reviewId) {
         return new MarginPolicyChangeJpaEntity.Values(MarginLayer.SKU.name(), null, sheetId, minCartons, "MARKUP",
                 before == null ? null : before.minPercent(), before == null ? null : before.targetPercent(),
                 after == null ? null : after.minPercent(), after == null ? null : after.targetPercent(), null, null,
-                note, null);
+                note, reviewId);
     }
 
     private CostSheet lockSheet(UUID costSheetId) {

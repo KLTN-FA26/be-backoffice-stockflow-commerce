@@ -228,9 +228,27 @@ public final class QuoteRequests {
                            @Size(max = 2000, message = "feedback is at most 2000 characters") String feedback) {
     }
 
-    /** 14 BR-10: approving a quote's prices, with an optional note for Sales. */
+    /**
+     * B2.3 (KE-HOACH 3.8, 3.10 c): approving a quote's prices. {@code note} is required when a price is below cost or
+     * {@code setSkuBand} is given; {@code noteToSales} shows it to Sales; {@code setSkuBand} keeps the approved prices as
+     * the SKUs' bands, with the target typed (null keeps each break's).
+     */
     public record PriceApproval(@NotNull(message = "version is required") Long version,
-                                @Size(max = 500, message = "note is at most 500 characters") String note) {
+                                @Size(max = 500, message = "note is at most 500 characters") String note,
+                                Boolean noteToSales, @Valid SetSkuBand setSkuBand) {
+
+        /** Approving with an optional note Sales do not read. */
+        public PriceApproval(Long version, String note) {
+            this(version, note, null, null);
+        }
+    }
+
+    /** B2.3: the target markup the SKU's band is given; null keeps each break's. */
+    public record SetSkuBand(@DecimalMin(value = "0", message = "targetMarkupPercent is at least 0")
+                             @DecimalMax(value = "1000", message = "targetMarkupPercent is at most 1000")
+                             @Digits(integer = 4, fraction = 2,
+                                     message = "targetMarkupPercent has at most two decimals")
+                             BigDecimal targetMarkupPercent) {
     }
 
     /** 14 BR-10: rejecting a quote's prices says why. */

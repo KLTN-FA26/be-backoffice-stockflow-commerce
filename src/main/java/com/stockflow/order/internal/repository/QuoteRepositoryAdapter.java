@@ -133,8 +133,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 row = new QuoteLineJpaEntity(line.id());
                 entity.addLine(row);
             }
-            List<QuoteLineJpaEntity.Tier> tiers = line.tiers().stream()
-                    .map(t -> new QuoteLineJpaEntity.Tier(t.minQuantity(), t.unitPrice().amount())).toList();
+            List<QuoteLineJpaEntity.Tier> tiers = line.tiers().stream().map(QuoteRepositoryAdapter::tierRow).toList();
             java.math.BigDecimal price = line.acceptedUnitPrice() == null ? null : line.acceptedUnitPrice().amount();
             if (line.legacy()) {
                 row.applyLegacy(line.lineNo(), line.sku().code(), line.designSnapshotId(), line.printSpec(),
@@ -628,8 +627,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     }
 
     private static QuoteLine toDomain(QuoteLineJpaEntity l) {
-        List<PriceTier> tiers = l.getTiers().stream()
-                .map(t -> new PriceTier(t.getMinQuantity(), vnd(t.getUnitPrice()))).toList();
+        List<PriceTier> tiers = l.getTiers().stream().map(QuoteRepositoryAdapter::tier).toList();
         Money price = l.getAcceptedUnitPrice() == null ? null : vnd(l.getAcceptedUnitPrice());
         return l.getSku() == null
                 ? QuoteLine.legacy(l.getId(), l.getLineNo(), new Sku(l.getBlankSku()), l.getDesignSnapshotId(),
@@ -652,5 +650,32 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     /** Whole dong, as stored with four decimal places: compare and display without trailing zeros. */
     private static Money vnd(java.math.BigDecimal amount) {
         return new Money(amount.stripTrailingZeros().setScale(0, java.math.RoundingMode.UNNECESSARY), Money.VND);
+    }
+
+    /** A break and its band (B2.3) as {@code quote_price_tier} keeps them. */
+    static QuoteLineJpaEntity.Tier tierRow(PriceTier tier) {
+        com.stockflow.order.internal.domain.BandSnapshot band = tier.band();
+        if (band == null) {
+            return new QuoteLineJpaEntity.Tier(tier.minQuantity(), tier.unitPrice().amount());
+        }
+        return new QuoteLineJpaEntity.Tier(tier.minQuantity(), tier.unitPrice().amount(), band.costSheetId(),
+                band.costBreakCartons(), band.unitCost(), band.pair().minPercent(), band.pair().targetPercent(),
+                band.floorUnitPrice(), band.suggestedUnitPrice(), band.priceStep(), band.layer().name(),
+                band.printProductTypeId(), band.zone().name(), band.takenAt());
+    }
+
+    static PriceTier tier(QuoteLineJpaEntity.Tier row) {
+        PriceTier tier = new PriceTier(row.getMinQuantity(), vnd(row.getUnitPrice()));
+        if (row.getBandSnapshotAt() == null) {
+            return tier;
+        }
+        return tier.withBand(new com.stockflow.order.internal.domain.BandSnapshot(row.getCostSheetId(),
+                row.getCostBreakCartons(), row.getUnitCost(),
+                new com.stockflow.order.internal.domain.MarginPair(row.getMinMarkupPercent(),
+                        row.getTargetMarkupPercent()), row.getFloorUnitPrice(), row.getSuggestedUnitPrice(),
+                row.getSuggestedPriceStep(),
+                com.stockflow.order.internal.domain.BandSnapshot.Layer.valueOf(row.getBandLayer()),
+                row.getPrintProductTypeId(), com.stockflow.order.internal.domain.PriceZone.valueOf(row.getPriceZone()),
+                row.getBandSnapshotAt()));
     }
 }

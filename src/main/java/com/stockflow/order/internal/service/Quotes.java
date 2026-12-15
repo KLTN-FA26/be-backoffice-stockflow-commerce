@@ -730,42 +730,77 @@ public interface Quotes {
     }
 
     /**
-     * 14 BR-10: one price break of a line measured against its reference.
+     * B2.3 (KE-HOACH 3.5, BR-Q10): one price break of a line against its band, as Sales may read it - never the cost,
+     * a margin or a percent, and BELOW_COST read as BELOW_FLOOR.
      *
-     * @param referencePrice  the reference at the break's start - the customer's own price, else the variant's
-     *                        standard price; null when there is none
-     * @param source          {@code CUSTOMER_PRICE} or {@code STANDARD_PRICE}; null with no reference
-     * @param discountPercent how far below the reference, in percent (negative when above); null with no reference
-     * @param needsApproval   more than the threshold below, or no reference
+     * @param unitPrice          its price of one unit; null for a line not priced yet
+     * @param floorUnitPrice     the floor of one unit; null without a band
+     * @param suggestedUnitPrice the suggested price of one unit; null without a band
+     * @param costValidUntil     the last day of the cost it was read from; null without one, and on a snapshot
+     * @param verdict            {@code AT_OR_ABOVE_SUGGESTED}, {@code DISCRETION}, {@code BELOW_FLOOR}, {@code NO_COST},
+     *                           {@code COST_EXPIRED}, {@code BELOW_LOWEST_BREAK} or {@code NOT_PRICED}
+     * @param needsApproval      below the floor: the send waits for the Sales Manager
      */
-    record PriceCheckTier(int minQuantity, BigDecimal unitPrice, BigDecimal referencePrice, String source,
-                          BigDecimal discountPercent, boolean needsApproval) {
+    record PriceCheckTier(int minQuantity, BigDecimal unitPrice, BigDecimal floorUnitPrice,
+                          BigDecimal suggestedUnitPrice, java.time.LocalDate costValidUntil, String verdict,
+                          boolean needsApproval) {
     }
 
-    /** 14 BR-10: one line's breaks as measured; {@code needsApproval} when one of them does. */
+    /** One line's breaks as measured; {@code needsApproval} when one of them does. */
     record PriceCheckLine(int lineNo, String sku, int cartons, boolean needsApproval, List<PriceCheckTier> tiers) {
     }
 
     /**
-     * 14 BR-10: a quote's prices against their references.
+     * B2.3: a quote's prices against their bands.
      *
-     * @param thresholdPercent how far below its reference a break may be before the quote waits for the Sales Manager
-     * @param needsApproval    whether sending it would hold it for approval
+     * @param needsApproval whether sending it would hold it for the Sales Manager
+     * @param ready         whether every break has a cost to measure it by (else the send is QUOTE_PRICING_NOT_READY)
+     * @param snapshot      true when read from the bands the quote was sent (or sent for review) with, false when worked
+     *                      out now from the costs and policy in force
      */
-    record PriceCheckView(BigDecimal thresholdPercent, boolean needsApproval, List<PriceCheckLine> lines) {
+    record PriceCheckView(boolean needsApproval, boolean ready, boolean snapshot, List<PriceCheckLine> lines) {
     }
 
     /**
-     * 14 BR-10: one submission of the quote's prices to the Sales Manager, as decided on.
+     * B2.3: one submission of the quote's prices to the Sales Manager, as Sales may read it.
      *
      * @param outcome  {@code PENDING}, {@code APPROVED}, {@code REJECTED} or {@code WITHDRAWN} (by Sales, or by the
      *                 quote's cancellation)
-     * @param reason   why it was rejected; a note the approver left; null otherwise
-     * @param lines    every break as measured when it was submitted - a standard price changed since does not alter it
+     * @param dueAt    when the Sales Manager should have answered
+     * @param reason   why it was rejected; the approver's note only when they chose to show it to Sales; null otherwise
+     * @param lines    every break as submitted - a cost or policy changed since does not alter it
      */
-    record PriceReviewView(UUID id, int revision, String outcome, BigDecimal thresholdPercent, Instant submittedAt,
-                           UUID submittedBy, String submittedByName, Instant decidedAt, UUID decidedBy,
+    record PriceReviewView(UUID id, int revision, String outcome, Instant submittedAt, UUID submittedBy,
+                           String submittedByName, Instant dueAt, Instant decidedAt, UUID decidedBy,
                            String decidedByName, String reason, List<PriceCheckLine> lines) {
+    }
+
+    /**
+     * B2.3 (KE-HOACH 3.8): one break of the review as the Sales Manager weighs it - with its cost and margins, which Sales
+     * never read ({@code sales-quote-price-approvals:APPROVE}).
+     *
+     * @param floorNow       the floor of the break under the costs and policy in force now; null when it has no cost
+     *                       now
+     * @param marginOnPrice  {@code (price - cost) / price}, percent to two decimals
+     * @param marginAmount   {@code price - cost} per unit
+     */
+    record MarginLine(int lineNo, String sku, int minCartons, BigDecimal price, BigDecimal unitCost,
+                      BigDecimal floorPrice, BigDecimal floorNow, BigDecimal suggestedPrice,
+                      BigDecimal minMarkupPercent, BigDecimal targetMarkupPercent, String layer,
+                      BigDecimal marginOnPrice, BigDecimal marginAmount, String zone) {
+    }
+
+    /** B2.3: the review of a quote with every break's cost and margin; {@code belowCost} when a break is under cost. */
+    record PriceReviewMargins(UUID quoteId, UUID reviewId, int revision, String outcome, boolean belowCost,
+                              Instant dueAt, List<MarginLine> lines) {
+    }
+
+    /**
+     * B2.3, KE-HOACH 3.10 c: "approve and keep as the SKU's band" - the approved prices become the SKU's floor.
+     *
+     * @param targetMarkupPercent the target to set; null keeps each break's
+     */
+    record SetSkuBand(BigDecimal targetMarkupPercent) {
     }
 
     /**
@@ -961,8 +996,16 @@ public interface Quotes {
      */
     QuoteView send(CurrentUser user, UUID quoteId, long version);
 
-    /** 14 BR-10: the Sales Manager approves the prices of a quote held for approval; it is sent at once. */
-    QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note);
+
+    /**
+     * B2.3: the prices approved and the quote sent; {@code noteToSales}: Sales read the note; {@code setSkuBand}: the
+     * approved prices become the SKUs' bands (null: this quote alone).
+     */
+    QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note, boolean noteToSales,
+                           SetSkuBand setSkuBand);
+
+    /** B2.3: the quote's latest price review with every break's cost and margin, for the Sales Manager. */
+    PriceReviewMargins priceReviewMargins(CurrentUser user, UUID quoteId);
 
     /** 14 BR-10: the Sales Manager rejects them, saying why; the draft goes back to Sales. */
     QuoteView rejectPrice(CurrentUser user, UUID quoteId, long version, String reason);

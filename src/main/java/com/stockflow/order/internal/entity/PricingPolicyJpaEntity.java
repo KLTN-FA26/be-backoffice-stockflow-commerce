@@ -17,7 +17,7 @@ import java.util.UUID;
  * {@code ordering.pricing_policy} (V20270420000100; ADR-0021 layer (a)): the one row of the company's markup pair and
  * the settings of the cost flow. Not a {@code BaseEntity}: its key is the constant 1 ({@code ck_pricing_policy_single})
  * and the migration seeds the row, so the application only loads and updates it - as
- * {@code PriceApprovalSettingJpaEntity} did for the threshold this replaces.
+ * the price-approval threshold's row did for the threshold this replaces (dropped with B2.3).
  */
 @Entity
 @Table(name = "pricing_policy", schema = "ordering")

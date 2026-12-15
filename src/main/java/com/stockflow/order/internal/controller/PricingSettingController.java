@@ -13,10 +13,7 @@ import com.stockflow.order.internal.controller.dto.PricingSettingRequests;
 import com.stockflow.order.internal.controller.dto.PricingSettingResponses.PlateFeeChangeResponse;
 import com.stockflow.order.internal.controller.dto.PricingSettingResponses.PlateFeeLookupResponse;
 import com.stockflow.order.internal.controller.dto.PricingSettingResponses.PlateFeeResponse;
-import com.stockflow.order.internal.controller.dto.PricingSettingResponses.ThresholdChangeResponse;
-import com.stockflow.order.internal.controller.dto.PricingSettingResponses.ThresholdResponse;
 import com.stockflow.order.internal.service.PlateFeeDefaultService;
-import com.stockflow.order.internal.service.PriceApprovalSettingService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -33,61 +30,24 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * The pricing settings (pricing plan 2026-12-03 sections 1 and 3, owner decision Q6): the price-approval threshold that
- * used to sit in the configuration file, and the default plate fees, each with its change log. The Sales Manager (and the
+ * The pricing settings (pricing plan 2026-12-03 section 3): the default plate fees, with their change log. The
+ * price-approval threshold that sat here went with B2.3: a price is measured against its margin band (ADR-0021). The Sales Manager (and the
  * System Admin) change them, Sales read them - who keeps a parameter is not who uses it, and the grants say so. Staff
  * only.
  */
 @RestController
-@Tag(name = "Pricing settings", description = "The price-approval threshold and the default plate fees")
+@Tag(name = "Pricing settings", description = "The default plate fees")
 @PermissionResource(code = OrderResources.PRICING_SETTINGS, group = "Sales", label = "Pricing settings",
         route = "/admin/pricing-settings", apiPath = "/api/v1/pricing-settings",
         actions = {Action.READ, Action.UPDATE})
 class PricingSettingController {
 
-    private static final String THRESHOLD = "/api/v1/pricing-settings/price-approval";
     private static final String PLATE_FEES = "/api/v1/pricing-settings/plate-fees";
 
-    private final PriceApprovalSettingService threshold;
     private final PlateFeeDefaultService plateFees;
 
-    PricingSettingController(PriceApprovalSettingService threshold, PlateFeeDefaultService plateFees) {
-        this.threshold = threshold;
+    PricingSettingController(PlateFeeDefaultService plateFees) {
         this.plateFees = plateFees;
-    }
-
-    @GetMapping(THRESHOLD)
-    @Operation(summary = "The price-approval threshold in force (14 BR-10), its version and who changed it last")
-    @RequiresPermission(resource = OrderResources.PRICING_SETTINGS, action = Action.READ)
-    public ApiResponse<ThresholdResponse> priceApproval(@AuthenticatedUser CurrentUser user) {
-        ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(response(threshold.view()));
-    }
-
-    @PutMapping(THRESHOLD)
-    @Operation(summary = "Change it (Q6). The version read is required; a change is logged with who, when, from, to and "
-            + "the note; a save that changes nothing writes nothing. Applies to the next price check; a review already "
-            + "decided keeps its threshold. 400 VALIDATION_FAILED (outside [0, 100), more than 2 decimals), 409 "
-            + "OPTIMISTIC_LOCK")
-    @RequiresPermission(resource = OrderResources.PRICING_SETTINGS, action = Action.UPDATE)
-    public ApiResponse<ThresholdResponse> updatePriceApproval(
-            @Valid @RequestBody PricingSettingRequests.ThresholdUpdate request, @AuthenticatedUser CurrentUser user) {
-        ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(response(threshold.update(request.version(), request.thresholdPercent(), request.note(),
-                user.userId())));
-    }
-
-    @GetMapping(THRESHOLD + "/changes")
-    @Operation(summary = "The threshold's change log, newest first")
-    @RequiresPermission(resource = OrderResources.PRICING_SETTINGS, action = Action.READ)
-    public ApiResponse<PageResponse<ThresholdChangeResponse>> priceApprovalChanges(
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "" + Pages.DEFAULT_PAGE_SIZE) int size,
-            @AuthenticatedUser CurrentUser user) {
-        ScopeGuards.requireBackOffice(user);
-        return ApiResponse.ok(Pages.toResponse(threshold.changes(page, size), c -> new ThresholdChangeResponse(c.id(),
-                c.changedAt(), c.changedById(), c.changedByName(), c.thresholdBefore(), c.thresholdAfter(),
-                c.note())));
     }
 
     @GetMapping(PLATE_FEES)
@@ -157,10 +117,6 @@ class PricingSettingController {
         PlateFeeDefaultService.Lookup found = plateFees.lookup(sku, colours);
         return ApiResponse.ok(new PlateFeeLookupResponse(found.sku(), found.productId(), found.colourCount(),
                 found.defaultId(), found.amount(), found.taxRatePercent(), found.taxRateFromDefault()));
-    }
-
-    private static ThresholdResponse response(PriceApprovalSettingService.View view) {
-        return new ThresholdResponse(view.thresholdPercent(), view.version(), view.updatedAt(), view.updatedByName());
     }
 
     private static PlateFeeResponse response(PlateFeeDefaultService.View view) {

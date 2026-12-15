@@ -11,8 +11,16 @@ import java.util.Objects;
  * piece (kltn-docs 14 BR-07, BR-08). Whole VND, positive
  * ({@code ck_quote_price_tier_price}), because order lines are VND and a fraction of a dong cannot be
  * invoiced.
+ *
+ * <p>{@code band} is the price band the break was sent with ({@link BandSnapshot}, B2.3): null on a draft, on a KEEP
+ * line of a supplement and on a line drafted before 4B-2; set by the send, cleared when the quote is a draft again.</p>
  */
-public record PriceTier(int minQuantity, Money unitPrice) {
+public record PriceTier(int minQuantity, Money unitPrice, BandSnapshot band) {
+
+    /** A break with no band taken: every break of a draft. */
+    public PriceTier(int minQuantity, Money unitPrice) {
+        this(minQuantity, unitPrice, null);
+    }
 
     /**
      * From an amount as entered. Checked here, before {@link Money}: Money keeps VND at whole dong by
@@ -37,5 +45,15 @@ public record PriceTier(int minQuantity, Money unitPrice) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A quoted unit price is a positive whole VND amount")
                     .localized("refusal.quote.unitPrice");
         }
+    }
+
+    /** This break with the band it is sent with. */
+    public PriceTier withBand(BandSnapshot snapshot) {
+        return new PriceTier(minQuantity, unitPrice, Objects.requireNonNull(snapshot, "snapshot"));
+    }
+
+    /** This break with no band: the quote is a draft again. */
+    public PriceTier withoutBand() {
+        return band == null ? this : new PriceTier(minQuantity, unitPrice, null);
     }
 }

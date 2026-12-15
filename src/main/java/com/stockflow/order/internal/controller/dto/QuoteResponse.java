@@ -184,32 +184,39 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
     public record Totals(BigDecimal subtotal, BigDecimal fees, BigDecimal tax, BigDecimal total) {
     }
 
-    /** From {@code minQuantity} cartons (units on a legacy line) up, {@code unitPrice} VND per piece. */
     /**
-     * 14 BR-10: one price break measured against its reference.
+     * B2.3: one price break against its band, as Sales read it - no cost, no margin, no percent.
      *
-     * @param source {@code CUSTOMER_PRICE} or {@code STANDARD_PRICE}; null with no reference
+     * @param verdict {@code AT_OR_ABOVE_SUGGESTED}, {@code DISCRETION}, {@code BELOW_FLOOR}, {@code NO_COST},
+     *                {@code COST_EXPIRED}, {@code BELOW_LOWEST_BREAK} or {@code NOT_PRICED}
      */
-    public record PriceCheckTier(int minQuantity, BigDecimal unitPrice, BigDecimal referencePrice, String source,
-                                 BigDecimal discountPercent, boolean needsApproval) {
+    public record PriceCheckTier(int minQuantity, BigDecimal unitPrice, BigDecimal floorUnitPrice,
+                                 BigDecimal suggestedUnitPrice, java.time.LocalDate costValidUntil, String verdict,
+                                 boolean needsApproval) {
     }
 
     public record PriceCheckLine(int lineNo, String sku, int cartons, boolean needsApproval,
                                  List<PriceCheckTier> tiers) {
     }
 
-    /** 14 BR-10: a draft's prices as they stand; null once sent and on the customer's copy. */
-    public record PriceCheck(BigDecimal thresholdPercent, boolean needsApproval, List<PriceCheckLine> lines) {
+    /**
+     * B2.3: the quote's prices against their bands; null on the customer's copy.
+     *
+     * @param ready    every break has a cost to measure it by (else sending answers QUOTE_PRICING_NOT_READY)
+     * @param snapshot read from the bands it was sent with, not worked out now
+     */
+    public record PriceCheck(boolean needsApproval, boolean ready, boolean snapshot, List<PriceCheckLine> lines) {
     }
 
     /**
-     * 14 BR-10: the latest submission of the prices to the Sales Manager; null when none and on the customer's copy.
+     * B2.3: the latest submission of the prices to the Sales Manager; null when none and on the customer's copy.
      *
      * @param outcome {@code PENDING}, {@code APPROVED}, {@code REJECTED} or {@code WITHDRAWN}
+     * @param note    a rejection's reason; an approval's note only when the approver showed it to Sales
      */
-    public record PriceReview(UUID id, int revision, String outcome, BigDecimal thresholdPercent, Instant submittedAt,
-                              UUID submittedBy, String submittedByName, Instant decidedAt, UUID decidedBy,
-                              String decidedByName, String reason, List<PriceCheckLine> lines) {
+    public record PriceReview(UUID id, int revision, String outcome, Instant submittedAt, UUID submittedBy,
+                              String submittedByName, Instant dueAt, Instant decidedAt, UUID decidedBy,
+                              String decidedByName, String note, List<PriceCheckLine> lines) {
     }
 
     public record Tier(int minQuantity, BigDecimal unitPrice) {

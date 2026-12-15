@@ -22,9 +22,8 @@ import java.util.Map;
 /**
  * Back-office management of variants' standard prices (kltn-docs 13 BR-04 as changed on 2026-11-26): the Sales Manager
  * keeps one per variant of the catalogue - price breaks by cartons, a price per piece, for a usual print - and Sales reads
- * them. A quote line starts from the customer's own price for its SKU, else from the standard price of the variant the
- * SKU was drawn on, and the quote waits for the Sales Manager when it is priced more than the threshold below that
- * reference, or has none (14 BR-10, {@code QuotePriceCheck}).
+ * them. Since B2.3 a quote line is priced from its cost and margin band, never from a standard price (ADR-0021); the
+ * standard prices stay to read until B2.4 removes them.
  *
  * <p>A customer's own SKU has no standard price: it is priced by the customer's own price ({@link CustomerPriceService}).
  * Since V20270105000100 a customer's SKU is not a variant at all ({@code product.customer_skus}), so

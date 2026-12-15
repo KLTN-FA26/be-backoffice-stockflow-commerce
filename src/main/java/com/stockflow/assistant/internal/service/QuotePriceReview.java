@@ -33,15 +33,15 @@ import java.util.UUID;
  * drawn on, and <b>what the customer was last actually sold the SKU at</b>; and, for a manager who may read it, the
  * customer's credit. Deterministic: no model.
  *
- * <p><b>What it adds to the screen.</b> The quote's own price check ({@code QuotePriceCheck}, shown on the quote) already
- * measures every price break against the customer's price, else the standard price, and is what decides whether the
- * quote needs approval. Two facts it does not give, and a manager otherwise looks up by hand, are the price this
+ * <p><b>What it adds to the screen.</b> The quote's own floor check ({@code QuoteFloorCheck}, B2.3) measures every price
+ * break against its cost and margin band, and is what decides whether the quote needs approval; this panel's references
+ * are only context beside it. Two facts it does not give, and a manager otherwise looks up by hand, are the price this
  * customer agreed to last time ({@link CustomerSalesHistory}: a signed contract's order line) and whether the customer
  * is already late paying. The reference columns are repeated here at the line's proposed cartons so the panel reads on
  * its own; the approval rule stays the quote's, measured at each break's start, and this panel never overrides it.</p>
  *
  * <p><b>Reference</b>, per line: the customer's own price at the proposed cartons, else the standard price there (the
- * order of {@code QuotePriceCheck}), else the last price sold, else none. {@code deltaVsReference} is
+ * order the price check used before B2.3), else the last price sold, else none. {@code deltaVsReference} is
  * {@code (quoted - reference) / reference x 100}, two decimals: negative is below the reference. A price schedule kept in
  * pieces ({@link PriceSchedule.Measure#UNIT}, from before 4B-2) is read at the line's pieces, not its cartons.</p>
  *

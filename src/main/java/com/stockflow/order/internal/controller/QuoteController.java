@@ -9,6 +9,7 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.PermissionResource;
 import com.stockflow.common.security.RequiresPermission;
 import com.stockflow.customer.api.SalesReach;
+import com.stockflow.order.internal.controller.dto.QuotePriceReviewMarginsResponse;
 import com.stockflow.order.internal.controller.dto.QuoteRequests;
 import com.stockflow.order.internal.controller.dto.QuoteResponse;
 import com.stockflow.order.internal.controller.dto.QuoteRowResponse;
@@ -221,9 +222,10 @@ class QuoteController {
     }
 
     @PostMapping("/{quoteId}/sending")
-    @Operation(summary = "DRAFT -> SENT: the customer sees it on the portal. A quote with a price break more than the "
-            + "threshold below its reference (the customer's own price, else the variant's standard price), or with none, "
-            + "stays a DRAFT waiting for the Sales Manager instead: priceReviewPending says which (14 BR-10). Refused "
+    @Operation(summary = "DRAFT -> SENT: the customer sees it on the portal. A quote with a price break below its floor "
+            + "stays a DRAFT waiting for the Sales Manager instead: priceReviewPending says which (B2.3, BR-Q11); each "
+            + "break keeps the band it was sent with. A break with no cost to price it from answers 409 "
+            + "QUOTE_PRICING_NOT_READY (details.lines: lineNo, sku, cartons, reason). Refused "
             + "without its delivery address (422 QUOTE_DELIVERY_ADDRESS_REQUIRED), origin warehouse (422 "
             + "QUOTE_ORIGIN_WAREHOUSE_REQUIRED, 409 QUOTE_ORIGIN_WAREHOUSE_INACTIVE), every line's surcharge (422 "
             + "QUOTE_SHIPPING_SURCHARGE_MISSING) or a budget estimated for exactly this offer (409 "
@@ -235,16 +237,36 @@ class QuoteController {
     }
 
     @PostMapping("/{quoteId}/price-approval")
-    @Operation(summary = "14 BR-10: the Sales Manager approves the prices of a quote waiting for approval; it is sent at "
-            + "once. Not by whoever sent it for approval (403 QUOTE_PRICE_REVIEW_SELF); not while a customer's merge ask "
-            + "waits on it (409 QUOTE_MERGE_ASK_PENDING, details.pendingMergeAsks; the quote's pendingMergeAskCount "
-            + "says so beforehand) - Sales absorb or decline the ask and send again; rejecting stays open")
+    @Operation(summary = "14 BR-10, B2.3: the Sales Manager approves the prices of a quote waiting for approval; it is "
+            + "sent at once. Not by whoever sent it for approval (403 QUOTE_PRICE_REVIEW_SELF); not while a customer's "
+            + "merge ask waits on it (409 QUOTE_MERGE_ASK_PENDING, details.pendingMergeAsks; the quote's "
+            + "pendingMergeAskCount says so beforehand) - Sales absorb or decline the ask and send again; rejecting "
+            + "stays open. A price below cost needs a note (400 QUOTE_BELOW_COST_REASON_REQUIRED); noteToSales shows the "
+            + "note to Sales; setSkuBand keeps the approved prices as the SKUs' bands, in the same transaction (note "
+            + "required; 409 PRICE_APPROVAL_BAND_NOT_ALLOWED below cost, 409 COST_SHEET_SUPERSEDED when the cost "
+            + "sheet was replaced). A break whose cost lapsed since answers 409 QUOTE_PRICING_NOT_READY")
     @RequiresPermission(resource = OrderResources.QUOTE_PRICE_APPROVALS, action = Action.APPROVE)
     public ApiResponse<QuoteResponse> approvePrice(@PathVariable UUID quoteId,
                                                    @Valid @RequestBody QuoteRequests.PriceApproval request,
                                                    @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(QuoteWebMapper.toResponse(quotes.approvePrice(user, quoteId, request.version(),
-                request.note())));
+                request.note(), Boolean.TRUE.equals(request.noteToSales()),
+                request.setSkuBand() == null ? null
+                        : new Quotes.SetSkuBand(request.setSkuBand().targetMarkupPercent()))));
+    }
+
+    @GetMapping("/{quoteId}/price-review/margins")
+    @Operation(summary = "B2.3 (KE-HOACH 3.8): the quote's latest price review with each break's cost, floor (as "
+            + "submitted and now), suggested price, markup pair, layer and margin - for the Sales Manager only")
+    @RequiresPermission(resource = OrderResources.QUOTE_PRICE_APPROVALS, action = Action.APPROVE)
+    public ApiResponse<QuotePriceReviewMarginsResponse> priceReviewMargins(@PathVariable UUID quoteId,
+                                                                          @AuthenticatedUser CurrentUser user) {
+        Quotes.PriceReviewMargins m = quotes.priceReviewMargins(user, quoteId);
+        return ApiResponse.ok(new QuotePriceReviewMarginsResponse(m.quoteId(), m.reviewId(), m.revision(),
+                m.outcome(), m.belowCost(), m.dueAt(), m.lines().stream().map(l ->
+                new QuotePriceReviewMarginsResponse.Line(l.lineNo(), l.sku(), l.minCartons(), l.price(), l.unitCost(),
+                        l.floorPrice(), l.floorNow(), l.suggestedPrice(), l.minMarkupPercent(),
+                        l.targetMarkupPercent(), l.layer(), l.marginOnPrice(), l.marginAmount(), l.zone())).toList()));
     }
 
     @PostMapping("/{quoteId}/price-rejection")

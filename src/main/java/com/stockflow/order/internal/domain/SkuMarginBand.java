@@ -85,6 +85,15 @@ public record SkuMarginBand(UUID id, UUID costSheetId, MarginPair pair, Map<Inte
         return set(newId, newer, pair, kept, reason, setBy, setAt, id, 0);
     }
 
+    /**
+     * This band as set from the approved price review {@code reviewId} ("approve and keep as the SKU's band", B2.3):
+     * it then copies no other band ({@code ck_sku_margin_override_origin}).
+     */
+    public SkuMarginBand fromPriceReview(UUID reviewId) {
+        return new SkuMarginBand(id, costSheetId, pair, breakPairs, reason, setBy, setAt, null,
+                Objects.requireNonNull(reviewId, "reviewId"), version);
+    }
+
     /** The pair a break of {@code minCartons} cartons takes from this band: its own, else the band's. */
     public MarginPair pairAt(int minCartons) {
         return breakPairs.getOrDefault(minCartons, pair);

@@ -25,18 +25,17 @@ import com.stockflow.order.internal.domain.Quote;
 import com.stockflow.order.internal.domain.MergeTargets;
 import com.stockflow.order.internal.domain.QuoteAbsorption;
 import com.stockflow.order.internal.domain.QuoteLine;
-import com.stockflow.order.internal.domain.PriceApprovalThreshold;
-import com.stockflow.order.internal.domain.QuotePriceCheck;
+import com.stockflow.order.internal.domain.BandSnapshot;
+import com.stockflow.order.internal.domain.QuoteFloorCheck;
+import com.stockflow.order.internal.domain.QuotePriceApprovalBand;
 import com.stockflow.order.internal.domain.QuotePriceReviews;
 import com.stockflow.order.internal.domain.QuoteRepository;
 import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.repository.QuoteSearch;
 import com.stockflow.product.api.ProductService;
 import com.stockflow.product.api.Purchasability;
-import com.stockflow.catalog.api.CatalogService;
 import com.stockflow.contracts.CustomerActedOnQuote;
 import org.springframework.context.ApplicationEventPublisher;
-import com.stockflow.catalog.api.PriceSchedule;
 import com.stockflow.inventory.api.UomConversion;
 import com.stockflow.inventory.api.UomConversionService;
 import org.slf4j.Logger;
@@ -81,16 +80,16 @@ import java.util.function.Consumer;
  * <p><b>The customer's own SKUs, by the carton</b> (4B-2; kltn-docs 14 BR-04, BR-07, BR-08, 13 BR-02): drafting,
  * revising, sending, accepting and converting each ask again that every SKU on the quote is one of this customer's own
  * - another customer's answers as if it did not exist, a stock variant or blank is refused - and a line is written in
- * the SKU's one carton unit, its pieces per carton fixed on the line. A line starts from the customer's own price for
- * the SKU, else from the standard price of the variant the SKU was drawn on (13 BR-04 as changed on 2026-11-26), read at
- * the quote's cartons of it; Sales enters the tiers when there is neither. A quote drafted before on blanks and designs
+ * the SKU's one carton unit, its pieces per carton fixed on the line. A line Sales leave unpriced starts from its
+ * suggested price - its cost and margin band at the line's cartons (B2.3) - and stays unpriced while the SKU has no cost
+ * in force. A quote drafted before on blanks and designs
  * is kept to read (QD-16): it is not sent, accepted or converted, and an accepted one may be cancelled for that
  * alone.</p>
  *
  * <p><b>Prices the Sales Manager approves</b> (14 BR-10 as changed on 2026-11-26, replacing decision D-1's alert after
- * the send): sending measures every price break against its reference ({@link QuotePriceCheck}); a quote with a break
- * more than the threshold the Sales Manager keeps ({@link PriceApprovalThreshold}) below it, or with no reference, stays
- * a DRAFT waiting for the Sales Manager ({@code ordering.quote_price_review}), locked until approved - sent at once, as
+ * the send; B2.3, ADR-0021): sending measures every price break against its band ({@link QuoteFloorCheck}) and keeps
+ * the band on the break (KE-HOACH 3.7); a break with no cost to measure it by refuses the send
+ * ({@code QUOTE_PRICING_NOT_READY}), and a quote with a break below its floor stays a DRAFT waiting for the Sales Manager ({@code ordering.quote_price_review}), locked until approved - sent at once, as
  * the Sales account that asked - rejected or withdrawn. Whoever asked does not decide. The customer, who never sees a draft, sees nothing
  * of it.</p>
  *
@@ -121,7 +120,6 @@ class QuoteService implements Quotes {
             .of("createdAt", "validUntil", "quoteNumber", "status")
             .withDefaultUpdated();
 
-    private final CatalogService catalog;
     private final QuoteRepository quotes;
     private final QuoteSearch search;
     private final CustomerService customers;
@@ -141,10 +139,10 @@ class QuoteService implements Quotes {
     private final LineNames lineNames;
     private final QuotePriceReviews priceReviews;
     /**
-     * 14 BR-10: how far below its reference, in percent, a price break may be before the quote waits for approval; the
-     * Sales Manager keeps it on screen (pricing plan 2026-12-03 Q6), so it is read at each check, not at startup.
+     * B2.3 (ADR-0021): the costs and margin policy every break is priced and measured from - read at each check, so a
+     * policy change moves drafts at once and never a quote already sent.
      */
-    private final PriceApprovalThreshold priceApprovalThreshold;
+    private final MarginPolicyReader marginPolicies;
     /** 14 BR-25, BR-26: who may work on a customer's quotes, and whose customer it is when one is drawn up. */
     private final CustomerOwnership ownership;
     /**
@@ -159,19 +157,19 @@ class QuoteService implements Quotes {
 
     QuoteService(QuoteRepository quotes, QuoteSearch search, CustomerService customers,
                  UomConversionService units, QuotedOrders quotedOrders, OrderService orders, ObjectMapper json,
-                 Clock clock, CatalogService catalog, ApplicationEventPublisher events, ProductService products,
+                 Clock clock, ApplicationEventPublisher events, ProductService products,
                  com.stockflow.product.api.CustomerSkus customerSkus,
                  com.stockflow.order.internal.domain.TaxRates taxRates,
                  com.stockflow.order.internal.domain.SkuProductionHistory production,
                  com.stockflow.design.api.SkuDesigns skuDesigns,
                  com.stockflow.identity.api.IdentityService identities, LineNames lineNames,
-                 QuotePriceReviews priceReviews, PriceApprovalThreshold priceApprovalThreshold,
+                 QuotePriceReviews priceReviews, MarginPolicyReader marginPolicies,
                  CustomerOwnership ownership, QuoteShippingSnapshots shippingSnapshots,
                  com.stockflow.warehouse.api.WarehouseService warehouses,
                  com.stockflow.design.api.CustomerDesigns customerDesigns) {
         this.customerDesigns = customerDesigns;
         this.priceReviews = priceReviews;
-        this.priceApprovalThreshold = priceApprovalThreshold;
+        this.marginPolicies = marginPolicies;
         this.ownership = ownership;
         this.shippingSnapshots = shippingSnapshots;
         this.warehouses = warehouses;
@@ -183,7 +181,6 @@ class QuoteService implements Quotes {
         this.production = production;
         this.events = events;
         this.products = products;
-        this.catalog = catalog;
         this.quotes = quotes;
         this.search = search;
         this.customers = customers;
@@ -469,24 +466,34 @@ class QuoteService implements Quotes {
         requireNewWorkFor(quote.customerId());
         requireActiveSkus(quote.quoteNumber(), quote.offer());
         requirePlateFees(quote);
+        // B2.3 (BR-Q15): a break with no cost to price it from may be drafted, never sent - told before the "not priced"
+        // of the freight check, which would hide why the line has no price.
+        QuoteFloorCheck.Result check = floorCheck(quote.offer());
+        requirePricingReady(quote, check);
         // VC-2, VC-7, VC-9, VC-14: a quote that could not be sent does not reach the Sales Manager either.
         requireFreightReady(quote, clock.instant());
-        // 14 BR-10: priced too far below its reference, or with none, the quote waits for the Sales Manager instead.
-        QuotePriceCheck.Result check = priceCheck(quote.customerId(), quote.offer());
+        Instant now = clock.instant();
+        // KE-HOACH 3.7: the bands it is sent with are written while it is still a draft - the freeze trigger refuses
+        // them on a quote that is not - and flushed before the status moves, since Hibernate writes the quote's row
+        // before it recreates the tiers.
+        quote.takeBands(check.snapshots(now));
+        quotes.save(quote);
+        // BR-Q11: a break below its floor (or its cost) waits for the Sales Manager instead.
         if (check.needsApproval()) {
-            Instant now = clock.instant();
             quote.submitForPriceReview(user.userId(), now);
             quotes.save(quote);
-            QuotePriceReviews.Review review = priceReviews.open(quote.id(), quote.revision(), check.thresholdPercent(),
-                    linesJson(check), user.userId(), now);
+            QuotePriceReviews.Review review = priceReviews.open(quote.id(), quote.revision(), reviewLines(check, now),
+                    user.userId(), now, now.plus(java.time.Duration.ofHours(
+                            marginPolicies.company().priceReviewDueHours())));
             events.publishEvent(new QuotePriceReviewRequested(quote.id(), quote.quoteNumber(), quote.revision(),
-                    review.id(), user.userId(), (int) check.lines().stream().filter(QuotePriceCheck.LineCheck::needsApproval)
-                    .count()));
+                    review.id(), user.userId(), (int) check.tiers().stream()
+                    .filter(QuoteFloorCheck.TierCheck::needsApproval).map(QuoteFloorCheck.TierCheck::lineNo)
+                    .distinct().count()));
             log.info("Quote {} revision {} waits for its prices to be approved", quote.quoteNumber(), quote.revision());
             return view(quote);
         }
         QuoteStatus from = quote.status();
-        quote.send(user.userId(), clock.instant());
+        quote.send(user.userId(), now);
         recordShippingSnapshot(quote);
         quotes.save(quote);
         transition(quote,quote.revision(), from, QuoteStatus.SENT, null, offerJson(quote),
@@ -502,7 +509,8 @@ class QuoteService implements Quotes {
      */
     @Override
     @Auditable(action = AuditAction.APPROVE, resourceType = "quote-price", resourceId = "#quoteId")
-    public QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note) {
+    public QuoteView approvePrice(CurrentUser user, UUID quoteId, long version, String note, boolean noteToSales,
+                                  SetSkuBand setSkuBand) {
         ScopeGuards.requireBackOffice(user);
         Quote quote = lock(user, quoteId, version);
         QuotePriceReviews.Review review = waitingReview(quote);
@@ -513,18 +521,46 @@ class QuoteService implements Quotes {
                     + Quote.MAX_CANCELLATION_REASON + " characters")
                     .localized("refusal.quote.priceReviewNoteTooLong", Quote.MAX_CANCELLATION_REASON);
         }
+        // BR-Q15: a price under cost is approved only with the reason written down - the same column the database
+        // asks for (ck_quote_price_review_below_cost_reason).
+        if (review.belowCost() && text == null) {
+            throw new BusinessException(ErrorCode.QUOTE_BELOW_COST_REASON_REQUIRED,
+                    "Quote %s has a price below cost: approving it needs a note saying why".formatted(
+                            quote.quoteNumber()),
+                    List.of(FieldError.localized("note", "Say why a price below cost is approved",
+                            "QUOTE_BELOW_COST_REASON_REQUIRED", "refusal.quote.belowCostReasonRequired")), Map.of(),
+                    "refusal.quote.belowCostReasonRequired");
+        }
+        if (setSkuBand != null && text == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "Keeping the approved prices as the SKU's band needs a note saying why",
+                    List.of(FieldError.localized("note", "Say why the approved prices become the SKU's band",
+                            "VALIDATION_FAILED", "refusal.quote.bandNoteRequired")), Map.of(),
+                    "refusal.quote.bandNoteRequired");
+        }
         // Owner decision 2026-12-04 (Q7): approving sends the quote; not without the goods a waiting merge ask adds.
         requireNoMergeAskWaiting(quote, true);
         requireCustomerSkus(quote, "sent");
         requireNewWorkFor(quote.customerId());
         requireActiveSkus(quote.quoteNumber(), quote.offer());
         requirePlateFees(quote);
+        // B2.3: the Manager approves the prices as submitted - nothing is measured again - but a break whose cost has
+        // lapsed since has nothing left to stand on.
+        requirePricingReady(quote, floorCheck(quote.offer()));
         Instant now = clock.instant();
         requireFreightReady(quote, now);
+        if (setSkuBand != null) {
+            // KE-HOACH 3.10 c: in this transaction, after the quote's lock - a refusal rolls the approval back.
+            marginPolicyService().bandsFromPriceReview(reviewBands(review, setSkuBand), review.belowCost(), text,
+                    review.id(), user.userId());
+        }
+        // The review is closed first: sending checks that an approved review of this revision stands behind every
+        // break below its floor (ordering.quote_send_ready).
+        priceReviews.close(review.id(), QuotePriceReviews.Outcome.APPROVED, user.userId(), now, text,
+                noteToSales && text != null);
         quote.approvePrice(review.submittedBy(), now);
         recordShippingSnapshot(quote);
         quotes.save(quote);
-        priceReviews.close(review.id(), QuotePriceReviews.Outcome.APPROVED, user.userId(), now, text);
         // The history row names the approver; the move is told as the Sales account's, who sent it for approval and
         // follows it with the customer - the chat card goes out in their name (sentBy), not the approver's.
         quotes.recordTransition(quote.id(), quote.revision(), QuoteStatus.DRAFT, QuoteStatus.SENT, null,
@@ -532,10 +568,40 @@ class QuoteService implements Quotes {
         events.publishEvent(new com.stockflow.contracts.QuoteStatusChanged(quote.id(), quote.quoteNumber(),
                 quote.customerId(), quote.revision(), QuoteStatus.DRAFT.name(), QuoteStatus.SENT.name(),
                 review.submittedBy(), now));
+        // Sales read the approver's note only when the approver chose to show it (KE-HOACH 3.8).
         events.publishEvent(new QuotePriceReviewDecided(quote.id(), quote.quoteNumber(), quote.revision(), review.id(),
-                QuotePriceReviews.Outcome.APPROVED.name(), review.submittedBy(), user.userId(), text));
+                QuotePriceReviews.Outcome.APPROVED.name(), review.submittedBy(), user.userId(),
+                noteToSales ? text : null));
         log.info("Quote {} revision {}: prices approved, sent", quote.quoteNumber(), quote.revision());
         return view(quote);
+    }
+
+    @Override
+    public PriceReviewMargins priceReviewMargins(CurrentUser user, UUID quoteId) {
+        ScopeGuards.requireBackOffice(user);
+        Quote quote = quotes.findById(quoteId).orElseThrow(() -> new NotFoundException("quote", quoteId));
+        requireVisible(user, quote);
+        QuotePriceReviews.Review review = priceReviews.latest(quote.id()).orElseThrow(() -> new BusinessException(
+                ErrorCode.QUOTE_PRICE_REVIEW_NOT_PENDING,
+                "Quote %s was never sent for its prices to be approved".formatted(quote.quoteNumber()))
+                .localized("refusal.quote.priceReviewNotPending", quote.quoteNumber()));
+        List<QuotePriceReviews.Line> lines = priceReviews.lines(review.id()).stream()
+                .filter(line -> line.kind() == QuotePriceReviews.Kind.GOODS).toList();
+        com.stockflow.order.internal.domain.CostBands now = marginPolicies.bandsOf(
+                lines.stream().map(QuotePriceReviews.Line::sku).distinct().toList(), today());
+        List<MarginLine> rows = lines.stream().map(line -> {
+            com.stockflow.order.internal.domain.CostBands.Reading reading = now.read(line.sku(), line.minCartons());
+            BigDecimal margin = line.price().subtract(line.unitCost());
+            return new MarginLine(line.lineNo(), line.sku(), line.minCartons(), line.price(), line.unitCost(),
+                    line.floorPrice(), reading.priced() ? reading.band().floorUnitPrice() : null,
+                    line.suggestedPrice(), line.pair().minPercent(), line.pair().targetPercent(),
+                    line.bandLayer().name(),
+                    line.price().signum() == 0 ? null : margin.multiply(BigDecimal.valueOf(100))
+                            .divide(line.price(), 2, java.math.RoundingMode.HALF_UP),
+                    margin, line.zone().name());
+        }).toList();
+        return new PriceReviewMargins(quote.id(), review.id(), review.revision(), review.outcome().name(),
+                review.belowCost(), review.dueAt(), rows);
     }
 
     @Override
@@ -950,79 +1016,142 @@ class QuoteService implements Quotes {
     }
 
     /**
-     * The customer's own price for one of its SKUs (13 BR-05: tiers by cartons, a price per piece), if it has one: what
-     * a line starts from and is measured against first.
+     * Every measured break of {@code offer} against the costs and margin policy in force today (B2.3; ADR-0021) - one
+     * picture of both, so two breaks of a quote are never measured against two policies.
      */
-    private Optional<PriceSchedule> ownPrice(UUID customerId, String sku) {
-        return catalog.customerPrice(customerId, sku);
+    private QuoteFloorCheck.Result floorCheck(Quote.Offer offer) {
+        List<com.stockflow.order.internal.domain.QuoteLine> measured = offer.lines().stream()
+                .filter(QuoteFloorCheck::measured).toList();
+        if (measured.isEmpty()) {
+            return new QuoteFloorCheck.Result(List.of());
+        }
+        return QuoteFloorCheck.of(measured, marginPolicies.bandsOf(
+                measured.stream().map(line -> line.sku().code()).distinct().toList(), today()));
     }
 
     /**
-     * The standard price behind one of the customer's SKUs - its variant's (13 BR-04 as changed on 2026-11-26) - if it
-     * has one: what a line starts from and is measured against when the customer has no price of its own there.
+     * BR-Q15: refused while a break has no cost to price it from - 409 {@code QUOTE_PRICING_NOT_READY}, naming each
+     * break and why (details.lines), so Sales can ask the Accountant for exactly those.
      */
-    private Optional<PriceSchedule> standardPrice(String sku) {
-        return Optional.ofNullable(customerSkus.sourceSkusOf(List.of(sku)).get(sku)).flatMap(catalog::standardPrice);
+    private static void requirePricingReady(Quote quote, QuoteFloorCheck.Result check) {
+        List<QuoteFloorCheck.NotReady> missing = check.notReady();
+        if (missing.isEmpty()) {
+            return;
+        }
+        List<Map<String, Object>> lines = missing.stream().map(m -> Map.<String, Object>of("lineNo", m.lineNo(),
+                "sku", m.sku(), "cartons", m.cartons(), "reason", m.reason().name())).toList();
+        throw new BusinessException(ErrorCode.QUOTE_PRICING_NOT_READY,
+                "Quote %s: %d price break(s) have no cost to price them from yet".formatted(quote.quoteNumber(),
+                        missing.size()), List.of(), Map.of("lines", lines), "refusal.quote.pricingNotReady",
+                quote.quoteNumber(), missing.size());
+    }
+
+    /** The breaks a review is opened with: every measured break, as sent (KE-HOACH 3.8). */
+    private static List<QuotePriceReviews.Line> reviewLines(QuoteFloorCheck.Result check, Instant at) {
+        return check.tiers().stream().map(t -> QuotePriceReviews.Line.goods(t.lineNo(), t.sku(), t.cartons(),
+                t.unitPrice(), t.snapshot(at))).toList();
     }
 
     /**
-     * 14 BR-10: every price break of the offer against its reference - the customer's own price, else the standard
-     * price behind the SKU - at the configured threshold. One read of the customer's SKUs for the whole offer.
+     * What "approve and keep as the SKU's band" writes, per SKU (KE-HOACH 3.10 c): the breaks below the floor, each
+     * at the cost break and sheet it was submitted with - the review's own figures, never measured again.
      */
-    private QuotePriceCheck.Result priceCheck(UUID customerId, Quote.Offer offer) {
-        // §6.3: a supplement's KEEP line is the order's, at the price already agreed - only what changes is measured.
-        List<QuoteLine> measured = offer.lines().stream().filter(line -> line.amendment() == null
-                || line.amendment().role() != QuoteLine.LineRole.KEEP).toList();
-        List<String> skus = measured.stream().filter(line -> !line.legacy()).map(line -> line.sku().code())
-                .distinct().toList();
-        Map<String, String> sources = skus.isEmpty() ? Map.of() : customerSkus.sourceSkusOf(skus);
-        Map<String, QuotePriceCheck.Reference> own = new java.util.HashMap<>();
-        Map<String, QuotePriceCheck.Reference> standard = new java.util.HashMap<>();
-        for (String sku : skus) {
-            ownPrice(customerId, sku).ifPresent(schedule ->
-                    own.put(sku, reference(QuotePriceCheck.Source.CUSTOMER_PRICE, schedule)));
-            String source = sources.get(sku);
-            if (source != null) {
-                catalog.standardPrice(source).ifPresent(schedule ->
-                        standard.put(sku, reference(QuotePriceCheck.Source.STANDARD_PRICE, schedule)));
+    private List<MarginPolicyService.ReviewBand> reviewBands(QuotePriceReviews.Review review, SetSkuBand setSkuBand) {
+        Map<String, List<QuotePriceReviews.Line>> bySku = new java.util.TreeMap<>();
+        priceReviews.lines(review.id()).stream()
+                .filter(line -> line.kind() == QuotePriceReviews.Kind.GOODS && line.zone() != null
+                        && line.zone().needsApproval())
+                .forEach(line -> bySku.computeIfAbsent(line.sku(), sku -> new ArrayList<>()).add(line));
+        List<MarginPolicyService.ReviewBand> bands = new ArrayList<>();
+        Quote quote = quotes.findById(review.quoteId()).orElseThrow();
+        for (Map.Entry<String, List<QuotePriceReviews.Line>> entry : bySku.entrySet()) {
+            List<QuotePriceApprovalBand.ApprovedBreak> breaks = new ArrayList<>();
+            UUID sheetId = null;
+            for (QuotePriceReviews.Line line : entry.getValue()) {
+                BandSnapshot snapshot = bandOf(quote, line.lineNo(), line.minCartons());
+                sheetId = line.costSheetId();
+                breaks.add(new QuotePriceApprovalBand.ApprovedBreak(snapshot == null ? line.minCartons()
+                        : snapshot.costBreakCartons(), line.unitCost(), line.price()));
             }
+            bands.add(new MarginPolicyService.ReviewBand(entry.getKey(), sheetId, breaks,
+                    setSkuBand.targetMarkupPercent()));
         }
-        return QuotePriceCheck.of(measured, own, standard, priceApprovalThreshold.percent());
+        return bands;
     }
 
-    private static QuotePriceCheck.Reference reference(QuotePriceCheck.Source source, PriceSchedule schedule) {
-        return new QuotePriceCheck.Reference(source, schedule.tiers().stream()
-                .map(tier -> new QuotePriceCheck.Break(tier.minQuantity(), tier.unitPrice().amount())).toList());
+    /** The band a break was sent with; null when the quote holds none for it. */
+    private static BandSnapshot bandOf(Quote quote, int lineNo, int minCartons) {
+        return quote.offer().lines().stream().filter(line -> line.lineNo() == lineNo)
+                .flatMap(line -> line.tiers().stream()).filter(tier -> tier.minQuantity() == minCartons)
+                .map(com.stockflow.order.internal.domain.PriceTier::band).filter(Objects::nonNull).findFirst()
+                .orElse(null);
     }
 
-    private static List<PriceCheckLine> checkLines(QuotePriceCheck.Result check) {
-        return check.lines().stream().map(line -> new PriceCheckLine(line.lineNo(), line.sku(), line.cartons(),
-                line.needsApproval(), line.tiers().stream().map(tier -> new PriceCheckTier(tier.minQuantity(),
-                        tier.unitPrice(), tier.referencePrice(), tier.source() == null ? null : tier.source().name(),
-                        tier.discountPercent(), tier.needsApproval())).toList())).toList();
-    }
-
-    /** The breaks measured, kept on the review as decided on. */
-    private String linesJson(QuotePriceCheck.Result check) {
-        try {
-            return json.writeValueAsString(checkLines(check));
-        } catch (JsonProcessingException impossible) {
-            throw new IllegalStateException("Could not record the price check", impossible);
+    /**
+     * What the quote's prices read against their bands, as Sales may see them (B2.3; BR-Q10): worked out now while it
+     * is a draft not waiting for approval, read from the bands it was sent with afterwards - a cost or policy changed
+     * since never moves it (KE-HOACH 3.7).
+     */
+    private PriceCheckView priceCheckView(Quote quote, Quote.Offer offer) {
+        boolean frozen = quote.status() != QuoteStatus.DRAFT || quote.priceReviewPending();
+        if (frozen) {
+            List<com.stockflow.order.internal.domain.QuoteLine> banded = offer.lines().stream()
+                    .filter(QuoteFloorCheck::measured).filter(com.stockflow.order.internal.domain.QuoteLine::banded)
+                    .toList();
+            if (banded.isEmpty()) {
+                return null;
+            }
+            List<PriceCheckLine> lines = banded.stream().map(line -> {
+                List<PriceCheckTier> tiers = line.tiers().stream().map(tier -> {
+                    BandSnapshot band = tier.band();
+                    String verdict = band.zone().forSales().name();
+                    return new PriceCheckTier(tier.minQuantity(), tier.unitPrice().amount(), band.floorUnitPrice(),
+                            band.suggestedUnitPrice(), null, verdict, band.zone().needsApproval());
+                }).toList();
+                return new PriceCheckLine(line.lineNo(), line.sku().code(), line.quantity(),
+                        tiers.stream().anyMatch(PriceCheckTier::needsApproval), tiers);
+            }).toList();
+            return new PriceCheckView(lines.stream().anyMatch(PriceCheckLine::needsApproval), true, true, lines);
         }
+        QuoteFloorCheck.Result check = floorCheck(offer);
+        Map<Integer, List<QuoteFloorCheck.TierCheck>> byLine = new java.util.LinkedHashMap<>();
+        check.tiers().forEach(t -> byLine.computeIfAbsent(t.lineNo(), n -> new ArrayList<>()).add(t));
+        Map<Integer, Integer> cartonsOf = new java.util.HashMap<>();
+        offer.lines().forEach(line -> cartonsOf.put(line.lineNo(), line.quantity()));
+        List<PriceCheckLine> lines = byLine.entrySet().stream().map(entry -> {
+            List<PriceCheckTier> tiers = entry.getValue().stream().map(QuoteService::salesTier).toList();
+            QuoteFloorCheck.TierCheck first = entry.getValue().get(0);
+            return new PriceCheckLine(entry.getKey(), first.sku(), cartonsOf.getOrDefault(entry.getKey(), first.cartons()),
+                    tiers.stream().anyMatch(PriceCheckTier::needsApproval), tiers);
+        }).toList();
+        return new PriceCheckView(check.needsApproval(), check.notReady().isEmpty(), false, lines);
     }
 
-    private List<PriceCheckLine> readLines(String document) {
-        try {
-            return json.readValue(document, new com.fasterxml.jackson.core.type.TypeReference<List<PriceCheckLine>>() {
-            });
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Unreadable price review lines", e);
-        }
+    /** One measured break as Sales read it: no cost, no margin, BELOW_COST read as BELOW_FLOOR. */
+    static PriceCheckTier salesTier(QuoteFloorCheck.TierCheck t) {
+        return new PriceCheckTier(t.cartons(), t.unitPrice(), t.band() == null ? null : t.band().floorUnitPrice(),
+                t.band() == null ? null : t.band().suggestedUnitPrice(), t.costValidUntil(),
+                t.verdict().forSales().name(), t.needsApproval());
+    }
+
+    /** The review's breaks as Sales read them, grouped by line (B2.3): no cost, no margin, no BELOW_COST. */
+    private static List<PriceCheckLine> reviewView(List<QuotePriceReviews.Line> reviewed) {
+        Map<Integer, List<QuotePriceReviews.Line>> byLine = new java.util.TreeMap<>();
+        reviewed.stream().filter(line -> line.kind() == QuotePriceReviews.Kind.GOODS)
+                .forEach(line -> byLine.computeIfAbsent(line.lineNo(), n -> new ArrayList<>()).add(line));
+        return byLine.entrySet().stream().map(entry -> {
+            List<PriceCheckTier> tiers = entry.getValue().stream().map(line -> new PriceCheckTier(line.minCartons(),
+                    line.price(), line.floorPrice(), line.suggestedPrice(), null, line.zone().forSales().name(),
+                    line.zone().needsApproval())).toList();
+            QuotePriceReviews.Line first = entry.getValue().get(0);
+            return new PriceCheckLine(entry.getKey(), first.sku(), first.minCartons(),
+                    tiers.stream().anyMatch(PriceCheckTier::needsApproval), tiers);
+        }).toList();
     }
 
     /**
      * Builds and verifies the offer: every line is cartons of one of this customer's own SKUs, written in the SKU's
-     * carton unit at its factor now (14 BR-08), its omitted tiers filled from the customer's own price. An edit replaces
+     * carton unit at its factor now (14 BR-08), its omitted tiers filled with the suggested price. An edit replaces
      * the lines (new ids); nothing was accepted on a draft.
      */
     private Quote.Offer offer(UUID customerId, UUID projectId, Draft draft) {
@@ -1039,8 +1168,6 @@ class QuoteService implements Quotes {
         requireOwnSkus(customerId, skus);
         requireInProject(projectId, skus);
         Map<String, UomConversion> cartonUnits = cartonUnits(skus);
-        Map<String, Integer> cartonsBySku = new java.util.HashMap<>();
-        draft.lines().forEach(line -> cartonsBySku.merge(new Sku(line.sku()).code(), line.cartons(), Integer::sum));
         // 14 BR-21: each line's VAT follows its product's tax class, copied with the price; a product without one
         // leaves the line without a rate, and the quote is not sent until it has one. The rate is the one in force on
         // the day the offer is drawn up (HĐ-7: a VAT reduction such as NĐ 174/2025's 8% through 2026), not the class's
@@ -1061,6 +1188,17 @@ class QuoteService implements Quotes {
         int batches = draft.plannedDeliveryBatches() == null ? 1 : draft.plannedDeliveryBatches();
         boolean batchesValid = batches >= 1 && batches <= com.stockflow.order.internal.domain.DeliveryBatchSplit.MAX_BATCHES;
         Map<Integer, PriceTier> byCarton = cartonPriced(draft.lines(), cartonUnits);
+        // B2.3 (KE-HOACH 3.5): a line Sales left without a price starts from its suggested price, read once for every
+        // such line from the costs and policy in force today; no cost, and it stays for Sales to price.
+        List<String> unpriced = new ArrayList<>();
+        for (int i = 0; i < draft.lines().size(); i++) {
+            Line line = draft.lines().get(i);
+            if (!byCarton.containsKey(i) && (line.tiers() == null || line.tiers().isEmpty())) {
+                unpriced.add(new Sku(line.sku()).code());
+            }
+        }
+        com.stockflow.order.internal.domain.CostBands suggestions = unpriced.isEmpty() ? null
+                : marginPolicies.bandsOf(unpriced.stream().distinct().toList(), today());
         List<QuoteLine> lines = new ArrayList<>();
         int lineNo = 1;
         int index = 0;
@@ -1071,8 +1209,7 @@ class QuoteService implements Quotes {
             List<PriceTier> tiers = perCarton != null ? List.of(perCarton)
                     : line.tiers() != null && !line.tiers().isEmpty()
                     ? line.tiers().stream().map(t -> PriceTier.of(t.minQuantity(), t.unitPrice())).toList()
-                    : line.unpricedWithoutOwnPrice() ? ownTiersOrNone(customerId, sku, cartonsBySku.get(sku.code()))
-                    : defaultTiers(customerId, sku, cartonsBySku.get(sku.code()));
+                    : suggestedTiers(suggestions, sku, line.cartons());
             String taxClass = classes.containsKey(sku.code()) ? classes.get(sku.code()).name() : null;
             List<Integer> split = line.batchCartons() != null ? line.batchCartons() : !batchesValid ? null
                     : com.stockflow.order.internal.domain.DeliveryBatchSplit.even(line.cartons(), batches);
@@ -1463,48 +1600,14 @@ class QuoteService implements Quotes {
     }
 
     /**
-     * kltn-docs 14 step 2: a line's price starts from the customer's own price for the SKU (13 BR-05), else from the
-     * standard price of its variant (13 BR-04 as changed on 2026-11-26), read at the draft's cartons of it. Copied into
-     * the quote, so a later price change does not move a quote while it is valid (14 BR-06). Sales may enter any valid
-     * tiers instead; a quote priced too far below its reference waits for the Sales Manager when it is sent (14 BR-10).
-     *
-     * <p>The customer's own price when it has one, whatever the cartons - the standard price only for a SKU without one.
-     * Neither price, or the cartons below where the one that applies starts: Sales negotiates and enters the line's tiers
-     * - a first tier's price is never applied to fewer cartons, and the refusal says so instead of reading as a quote MOQ
-     * the customer never saw (user decision P4).</p>
+     * The tier a line Sales left unpriced starts from (B2.3; KE-HOACH 3.5): the suggested price of one unit, from the
+     * line's cartons - read at that many cartons, so at the cost break they fall in. None when there is no cost to price
+     * it from (no sheet, lapsed, below its lowest break): Sales price it, or wait for the Accountant.
      */
-    private Optional<PriceSchedule> startingPrice(UUID customerId, Sku sku, int cartons) {
-        // The customer's own price when it has one - never the standard price behind it, which would offer the customer
-        // another list than the one negotiated; the standard price only for a SKU without one (13 BR-05).
-        Optional<PriceSchedule> own = ownPrice(customerId, sku.code());
-        return (own.isPresent() ? own : standardPrice(sku.code())).filter(schedule -> cartons >= schedule.moq());
-    }
-
-    /** The tiers a line starts from when they apply at {@code cartons}; none - a line for Sales to price - otherwise. */
-    private List<PriceTier> ownTiersOrNone(UUID customerId, Sku sku, int cartons) {
-        return startingPrice(customerId, sku, cartons)
-                .map(schedule -> schedule.tiers().stream()
-                        .map(t -> PriceTier.of(t.minQuantity(), t.unitPrice().amount())).toList())
-                .orElse(List.of());
-    }
-
-    private List<PriceTier> defaultTiers(UUID customerId, Sku sku, int cartons) {
-        Optional<PriceSchedule> starting = startingPrice(customerId, sku, cartons);
-        if (starting.isEmpty()) {
-            Optional<PriceSchedule> any = ownPrice(customerId, sku.code()).or(() -> standardPrice(sku.code()));
-            // Below where that price starts: Sales enters the agreed tiers.
-            if (any.isEmpty()) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Neither the customer's own price nor a "
-                        + "standard price is set for " + sku.code() + "; enter the line's price tiers")
-                        .localized("refusal.quote.noOwnPrice", sku.code());
-            }
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "%d cartons of %s is below the price minimum of %d cartons; enter the negotiated price "
-                            .formatted(cartons, sku.code(), any.get().moq()) + "tiers")
-                    .localized("refusal.quote.belowOwnPriceMinimum", cartons, sku.code(), any.get().moq());
-        }
-        return starting.get().tiers().stream()
-                .map(t -> PriceTier.of(t.minQuantity(), t.unitPrice().amount())).toList();
+    private static List<PriceTier> suggestedTiers(com.stockflow.order.internal.domain.CostBands bands, Sku sku,
+                                                  int cartons) {
+        com.stockflow.order.internal.domain.CostBands.Reading reading = bands.read(sku.code(), cartons);
+        return reading.priced() ? List.of(PriceTier.of(cartons, reading.band().suggestedUnitPrice())) : List.of();
     }
 
     /**
@@ -2017,16 +2120,14 @@ class QuoteService implements Quotes {
                 .filter(o -> !forCustomer || o.status() != com.stockflow.order.api.OrderStatus.DRAFT)
                 .map(o -> new ConvertedOrder(o.orderId(), o.orderNumber(), o.status(), o.total().amount()))
                 .orElse(null);
+        // KE-HOACH 3.8: a rejection's reason is Sales' to read; an approval's note only when the approver showed it.
         PriceReviewView priceReview = review.map(r -> new PriceReviewView(r.id(), r.revision(), r.outcome().name(),
-                r.thresholdPercent(), r.submittedAt(), r.submittedBy(), names.get(r.submittedBy()), r.decidedAt(),
-                r.decidedBy(), r.decidedBy() == null ? null : names.get(r.decidedBy()), r.reason(),
-                readLines(r.lines()))).orElse(null);
-        // 14 BR-10: what sending the draft would decide, as its prices stand now - for Sales editing it.
-        PriceCheckView priceCheck = null;
-        if (!forCustomer && quote.status() == QuoteStatus.DRAFT && !offer.legacy()) {
-            QuotePriceCheck.Result check = priceCheck(quote.customerId(), offer);
-            priceCheck = new PriceCheckView(check.thresholdPercent(), check.needsApproval(), checkLines(check));
-        }
+                r.submittedAt(), r.submittedBy(), names.get(r.submittedBy()), r.dueAt(), r.decidedAt(),
+                r.decidedBy(), r.decidedBy() == null ? null : names.get(r.decidedBy()),
+                r.outcome() == QuotePriceReviews.Outcome.APPROVED && !r.noteToSales() ? null : r.reason(),
+                reviewView(priceReviews.lines(r.id())))).orElse(null);
+        // B2.3: the prices against their bands - worked out now on a draft, read from the bands it was sent with after.
+        PriceCheckView priceCheck = forCustomer || offer.legacy() ? null : priceCheckView(quote, offer);
         UUID originWarehouseId = forCustomer ? null : offer.originWarehouseId();
         String originWarehouseName = originWarehouseId == null ? null : warehouses.findWarehouse(originWarehouseId)
                 .map(com.stockflow.warehouse.api.WarehouseView::name).orElse(null);
@@ -2254,6 +2355,18 @@ class QuoteService implements Quotes {
             return null;
         }
         return rate;
+    }
+
+    /** What writes a SKU's band from an approved review (KE-HOACH 3.10 c); set after construction. */
+    private org.springframework.beans.factory.ObjectProvider<MarginPolicyService> marginPolicyService;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void margins(org.springframework.beans.factory.ObjectProvider<MarginPolicyService> marginPolicyService) {
+        this.marginPolicyService = marginPolicyService;
+    }
+
+    private MarginPolicyService marginPolicyService() {
+        return marginPolicyService.getObject();
     }
 
     /** The orders supplements amend, and what applies them; set after construction, as the merge asks are. */

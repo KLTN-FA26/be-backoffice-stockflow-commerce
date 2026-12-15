@@ -27,10 +27,11 @@ import java.util.UUID;
  * customer's own SKUs, which replaces every line; anything else about it ends as its status allows (cancelled,
  * expired).</p>
  *
- * <p>A draft priced too far below its reference waits for the Sales Manager (kltn-docs 14 BR-10 as changed on
- * 2026-11-26): {@link #submitForPriceReview} keeps it a DRAFT - so the customer, who never sees a draft, sees nothing of
+ * <p>A draft with a price below its floor waits for the Sales Manager (kltn-docs 14 BR-10 as changed on 2026-11-26;
+ * B2.3): {@link #submitForPriceReview} keeps it a DRAFT - so the customer, who never sees a draft, sees nothing of
  * it - and locks it; {@link #approvePrice} sends it, {@link #rejectPrice} and {@link #withdrawPriceReview} hand it back
- * to Sales. Which prices need it is the service's to measure ({@code QuotePriceCheck}); the quote only holds the state.</p>
+ * to Sales. Which prices need it is the service's to measure ({@code QuoteFloorCheck}); the quote holds the state and
+ * the bands each break was sent with ({@link #takeBands}).</p>
  *
  * <p>Every method checks before it changes anything, so a refused call leaves the quote as it was. The
  * CHECK constraints of {@code ordering.quote} mirror each invariant here.</p>
@@ -642,16 +643,59 @@ public final class Quote {
         clearRevisionCause();
     }
 
-    /** 14 BR-10: the Sales Manager rejected the prices; the draft is Sales' to edit again. */
+    /** 14 BR-10: the Sales Manager rejected the prices; the draft is Sales' to edit again, its bands cleared. */
     public void rejectPrice() {
         requirePriceReview();
         priceReviewPending = false;
+        clearBands();
     }
 
-    /** 14 BR-10: Sales takes the draft back from the Sales Manager to change it. */
+    /** 14 BR-10: Sales takes the draft back from the Sales Manager to change it, its bands cleared. */
     public void withdrawPriceReview() {
         requirePriceReview();
         priceReviewPending = false;
+        clearBands();
+    }
+
+    /**
+     * B2.3: the band each break is sent with (THIET-KE c.9), by line id then by the break's first carton - taken while
+     * the quote is still a DRAFT not waiting for review, and stored before its status moves
+     * ({@code tg_quote_send_ready} reads them at that move; the breaks are frozen after it). A line not named takes
+     * none: a KEEP line of a supplement, which is not measured.
+     */
+    public void takeBands(Map<UUID, Map<Integer, BandSnapshot>> byLine) {
+        Objects.requireNonNull(byLine, "byLine");
+        requireStatus(QuoteStatus.DRAFT, "send");
+        requireNoPriceReview("sent");
+        for (QuoteLine line : offer.lines()) {
+            line.takeBands(byLine.getOrDefault(line.id(), Map.of()));
+        }
+    }
+
+    /**
+     * B2.3 (KE-HOACH 3.5): a line still unpriced takes its suggested price once its SKU has a cost - on a draft not
+     * waiting for approval only; a line Sales priced is never touched.
+     *
+     * @return whether the line was priced (false: it is priced already, or not on the quote)
+     */
+    public boolean priceUnpricedLine(UUID lineId, PriceTier tier) {
+        requireStatus(QuoteStatus.DRAFT, "price");
+        requireNoPriceReview("priced");
+        for (QuoteLine line : offer.lines()) {
+            if (line.id().equals(lineId) && !line.priced() && !line.legacy()) {
+                line.priceFrom(tier);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The bands cleared: the quote is a draft again - reopened, taken back, its review rejected or withdrawn - and is
+     * measured afresh against the costs and the policy of its next send (BR-Q12: a draft follows a change at once).
+     */
+    private void clearBands() {
+        offer.lines().forEach(QuoteLine::clearBands);
     }
 
     /**
@@ -859,6 +903,7 @@ public final class Quote {
         respondedBy = null;
         customerFeedback = null;
         offer.lines().forEach(QuoteLine::clearAcceptance);
+        clearBands();
         revisionCause = RevisionCause.CUSTOMER_CHANGES;
         revisionNote = null;
     }
@@ -886,6 +931,7 @@ public final class Quote {
         move(QuoteStatus.DRAFT, "withdraw");
         revision = Math.incrementExact(revision);
         offer.lines().forEach(QuoteLine::clearAcceptance);
+        clearBands();
         revisionCause = RevisionCause.SALES_WITHDRAWN;
         revisionNote = text;
     }

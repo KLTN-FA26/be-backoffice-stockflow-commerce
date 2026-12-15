@@ -20,16 +20,6 @@ public final class PricingSettingRequests {
     private PricingSettingRequests() {
     }
 
-    @Schema(name = "PriceApprovalSettingUpdateRequest", description = "The price-approval threshold, with the version "
-            + "read; a save that changes nothing writes nothing")
-    public record ThresholdUpdate(
-            @Schema(description = "The version the screen read (optimistic lock)")
-            @NotNull(message = "version is required") Long version,
-            @Schema(description = "14 BR-10: percent below the reference a price may be without approval, [0, 100)")
-            @NotNull(message = "thresholdPercent is required") BigDecimal thresholdPercent,
-            @Schema(description = "Why, kept in the change log", nullable = true) @Size(max = 500) String note) {
-    }
-
     @Schema(name = "PlateFeeDefaultCreateRequest", description = "A default plate fee for a product (or every product) "
             + "and a number of print colours (or any)")
     public record PlateFeeCreate(
