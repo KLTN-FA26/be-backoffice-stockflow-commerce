@@ -197,6 +197,37 @@ class MarginPolicyIntegrationTest {
     }
 
     @Test
+    @DisplayName("Sales Staff are refused every margin endpoint (SOAT-CODE-1 F5): they never see a margin, a cost or "
+            + "what sits below it, and change nothing")
+    void salesStaffRefusedEverywhere() throws Exception {
+        UUID sheet = CostSheetRows.sheet(jdbc, tx, sku, accountant, today, today.plusDays(30),
+                new long[][] {{1, 1000}});
+        long version = policyVersion();
+        Map<String, Object> impact = new LinkedHashMap<>();
+        impact.put("layer", "DEFAULT");
+        impact.put("minMarkupPercent", "5");
+        impact.put("targetMarkupPercent", "20");
+        String override = "/api/v1/cost-sheets/" + sheet + "/margin-override";
+        Map<MockHttpServletRequestBuilder, Object> calls = new LinkedHashMap<>();
+        calls.put(get(MARGINS), null);
+        calls.put(get(MARGINS + "/changes"), null);
+        calls.put(post(MARGINS + "/impact"), impact);
+        calls.put(put(MARGINS + "/default"), defaults(version, "5", "20", 1));
+        calls.put(put(MARGINS + "/product-types/" + bagType), pair(null, "5", "10", null));
+        calls.put(delete(MARGINS + "/product-types/" + bagType).param("version", "0"), null);
+        calls.put(put(override), override(null, "20", "50", List.of(), "big customer", null));
+        calls.put(delete(override).param("version", "0").param("note", "not needed"), null);
+        for (Map.Entry<MockHttpServletRequestBuilder, Object> call : calls.entrySet()) {
+            as(Role.SALES_STAFF, sales, call.getKey(), call.getValue()).andExpect(status().isForbidden());
+        }
+        assertThat(policyVersion()).isEqualTo(version);
+        assertThat(count("SELECT count(*) FROM ordering.margin_policy_product_type WHERE print_product_type_id = '"
+                + bagType + "'")).isZero();
+        assertThat(count("SELECT count(*) FROM ordering.sku_margin_override WHERE cost_sheet_id = '" + sheet + "'"))
+                .isZero();
+    }
+
+    @Test
     @DisplayName("Layer (c): a band on the sheet in force wins, per break; the next sheet keeps it on request")
     void skuBand() throws Exception {
         UUID sheet = CostSheetRows.sheet(jdbc, tx, sku, accountant, today, today.plusDays(30),
