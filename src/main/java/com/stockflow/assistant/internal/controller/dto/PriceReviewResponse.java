@@ -9,8 +9,8 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * A quote's prices beside the floor and the suggested price its SKUs' costs give today and what the customer was last
- * sold, and its credit (contract §1.4). Never the cost. The quote's own price check still decides whether it needs
+ * A quote's prices beside the floor and the suggested price of its SKUs' band - today's for a draft, the one frozen at
+ * sending for a quote that left the draft (owner decision D1) - and what the customer was last sold, and its credit (contract §1.4). Never the cost. The quote's own price check still decides whether it needs
  * approval.
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
@@ -19,6 +19,10 @@ public record PriceReviewResponse(
         String quoteNumber,
         @Schema(example = "DRAFT") String quoteStatus,
         Customer customer,
+        @Schema(allowableValues = {"TODAY", "AS_SENT"},
+                description = "Which band the lines are read against: today's for a DRAFT, the one frozen on the "
+                        + "breaks at sending for a quote that left the draft")
+        String bandAsOf,
         List<Line> lines,
         @Schema(description = "Null when the caller may not read the customer's credit (customer-credit-profiles:READ)")
         Credit credit,
@@ -38,9 +42,9 @@ public record PriceReviewResponse(
             Integer cartons,
             Integer unitsPerCarton,
             @Schema(description = "Null while the line is not priced") BigDecimal quotedUnitPrice,
-            @Schema(description = "The floor at these cartons, today; null when no cost in force covers them")
+            @Schema(description = "The floor at these cartons, of the band read (bandAsOf); null without one")
             BigDecimal floorUnitPrice,
-            @Schema(description = "The suggested price at these cartons, today; null with the floor")
+            @Schema(description = "The suggested price at these cartons, of the same band; null with the floor")
             BigDecimal suggestedUnitPrice,
             @Schema(description = "The last day the cost behind both is in force; null with the floor")
             LocalDate costValidUntil,

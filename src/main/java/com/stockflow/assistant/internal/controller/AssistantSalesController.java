@@ -139,7 +139,7 @@ class AssistantSalesController {
         QuotePriceReview.Credit credit = review.credit();
         return ApiResponse.ok(new PriceReviewResponse(review.quoteId(), review.quoteNumber(), review.quoteStatus(),
                 new PriceReviewResponse.Customer(review.customerId(), review.customerName(), review.customerCode()),
-                review.lines().stream().map(line -> new PriceReviewResponse.Line(line.lineNo(), line.sku(),
+                review.bandAsOf(), review.lines().stream().map(line -> new PriceReviewResponse.Line(line.lineNo(), line.sku(),
                         line.cartons(), line.unitsPerCarton(), line.quotedUnitPrice(), line.floorUnitPrice(),
                         line.suggestedUnitPrice(), line.costValidUntil(), line.lastSoldUnitPrice(), line.lastSoldOn(), line.lastSoldOrderNumber(),
                         line.deltaVsReference(), line.reference(), line.flags())).toList(),

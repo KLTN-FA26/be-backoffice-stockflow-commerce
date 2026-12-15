@@ -71,7 +71,7 @@ class AssistantFeatureCountingTest {
         when(drafts.summary(id, USER)).thenReturn(new ChatDrafts.Summary(DRAFT, List.of(), List.of(), List.of(),
                 List.of()));
         when(priceReview.of(id, USER)).thenReturn(new QuotePriceReview.Review(id, "QT-1", "DRAFT", null, null, null,
-                List.of(), null, List.of()));
+                "TODAY", List.of(), null, List.of()));
         when(reminders.draft(id, ReminderDrafts.Tone.GENTLE)).thenReturn(DRAFT);
         when(followUps.draft(id)).thenReturn(DRAFT);
 

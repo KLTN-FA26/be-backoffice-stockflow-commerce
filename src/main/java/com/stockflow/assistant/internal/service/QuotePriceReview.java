@@ -25,8 +25,7 @@ import java.util.UUID;
 
 /**
  * The panel beside the Sales Manager's quote price approval (contract §1.4, kltn-docs 14 BR-10 as rewritten by ADR-0021):
- * for each line, the price quoted next to the <b>floor</b> and the <b>suggested price</b> the margin policy reads from
- * the SKU's cost today, and <b>what the customer was last actually sold the SKU at</b>; and, for a manager who may read
+ * for each line, the price quoted next to the <b>floor</b> and the <b>suggested price</b> of the SKU's band, and <b>what the customer was last actually sold the SKU at</b>; and, for a manager who may read
  * it, the customer's credit. Deterministic: no model.
  *
  * <p><b>No price per customer</b> (owner decision 15/12/2026, B2.4): the customer's own price list and the variant's
@@ -36,9 +35,16 @@ import java.util.UUID;
  *
  * <p><b>What it adds to the screen.</b> The quote's own floor check ({@code QuoteFloorCheck}, B2.3) measures every price
  * break against its band, and is what decides whether the quote needs approval; this panel only repeats the band at the
- * line's proposed cartons so it reads on its own, measured today (a sent quote is decided by its frozen snapshot). Two
+ * line's proposed cartons so it reads on its own. Two
  * facts it adds, which a manager otherwise looks up by hand, are the price this customer agreed to last time
  * ({@link CustomerSalesHistory}: a signed contract's order line) and whether the customer is already late paying.</p>
+ *
+ * <p><b>Which band</b> (owner decision D1, 16/12/2026): a {@code DRAFT} - also one waiting for the price review - is
+ * read against today's band, because approving re-reads the band of the approval day and that is what the manager
+ * decides on ({@link QuotePriceBands#bandsOf}); a quote that left the draft is read against the band frozen on its
+ * breaks when it was sent, never today's figures ({@link QuotePriceBands#sentBandsOf}), so a cost or a policy that moved
+ * since cannot make a sent quote look below or above a floor it was not sent against. {@link Review#bandAsOf} says
+ * which.</p>
  *
  * <p><b>Reference</b>, per line: the suggested price at the proposed cartons, else the last price sold, else none.
  * {@code deltaVsReference} is {@code (quoted - reference) / reference x 100}, two decimals: negative is below it.</p>
@@ -81,10 +87,17 @@ public class QuotePriceReview {
         CustomerLabel label = customerId == null ? null : customers.labels(List.of(customerId)).get(customerId);
         Set<String> skus = new LinkedHashSet<>();
         quote.lines().stream().map(QuoteCards.Line::sku).filter(Objects::nonNull).forEach(skus::add);
-        List<QuotePriceBands.Asked> asked = quote.lines().stream()
-                .filter(line -> line.sku() != null && line.cartons() != null && line.cartons() > 0)
-                .map(line -> new QuotePriceBands.Asked(line.sku(), line.cartons())).distinct().toList();
-        Map<QuotePriceBands.Asked, QuotePriceBands.Band> banded = asked.isEmpty() ? Map.of() : bands.bandsOf(asked);
+        boolean draft = DRAFT.equals(quote.status());
+        Map<QuotePriceBands.Asked, QuotePriceBands.Band> today = Map.of();
+        Map<UUID, QuotePriceBands.Band> sent = Map.of();
+        if (draft) {
+            List<QuotePriceBands.Asked> asked = quote.lines().stream()
+                    .filter(line -> line.sku() != null && line.cartons() != null && line.cartons() > 0)
+                    .map(line -> new QuotePriceBands.Asked(line.sku(), line.cartons())).distinct().toList();
+            today = asked.isEmpty() ? Map.of() : bands.bandsOf(asked);
+        } else {
+            sent = bands.sentBandsOf(quote.id());
+        }
         Map<String, CustomerSalesHistory.LastSold> lastSold = customerId == null || skus.isEmpty() ? Map.of()
                 : history.lastSold(customerId, skus);
         List<Line> lines = new ArrayList<>();
@@ -95,7 +108,7 @@ public class QuotePriceReview {
                 last = null;
             }
             QuotePriceBands.Band band = line.sku() == null || line.cartons() == null ? null
-                    : banded.get(new QuotePriceBands.Asked(line.sku(), line.cartons()));
+                    : draft ? today.get(new QuotePriceBands.Asked(line.sku(), line.cartons())) : sent.get(line.id());
             lines.add(line(line, band, last));
         }
         Credit credit = customerId != null && user.can(CREDIT_PROFILES, Action.READ) ? credit(customerId) : null;
@@ -119,13 +132,22 @@ public class QuotePriceReview {
             flags.add("CREDIT_OVERDUE");
         }
         return new Review(quote.id(), quote.number(), quote.status(), customerId,
-                label == null ? null : label.name(), label == null ? null : label.code(), lines, credit,
-                List.copyOf(flags));
+                label == null ? null : label.name(), label == null ? null : label.code(), draft ? TODAY : AS_SENT,
+                lines, credit, List.copyOf(flags));
     }
 
-    /** Priced below the floor: the quote waits for the Sales Manager. */
+    private static final String DRAFT = "DRAFT";
+    /** The lines are read against today's band: the quote is a draft. */
+    static final String TODAY = "TODAY";
+    /** The lines are read against the band frozen on the breaks at sending: the quote left the draft. */
+    static final String AS_SENT = "AS_SENT";
+
+    /** Priced below the floor of the band read: a draft waits for the Sales Manager, a sent quote was approved so. */
     static final String BELOW_FLOOR = "BELOW_FLOOR";
-    /** No cost in force covers the line's cartons: no floor, no suggested price, and the quote cannot be sent. */
+    /**
+     * No band to read the line against: for a draft, no cost in force covers its cartons (no floor, no suggested price,
+     * and it cannot be sent); for a sent quote, no band was frozen on the break (a KEEP line, a quote sent before B2.3).
+     */
     static final String NO_COST = "NO_COST";
     static final String BELOW_REFERENCE = "BELOW_REFERENCE";
     static final String NO_REFERENCE = "NO_REFERENCE";
@@ -184,16 +206,18 @@ public class QuotePriceReview {
 
     /**
      * @param customerName the customer as registered; the manager approving reads the customer's name on the quote
+     * @param bandAsOf     {@value #TODAY} for a draft, {@value #AS_SENT} for a quote that left the draft (D1)
      * @param credit       null when the caller may not read the customer's credit
      */
     public record Review(UUID quoteId, String quoteNumber, String quoteStatus, UUID customerId, String customerName,
-                  String customerCode, List<Line> lines, Credit credit, List<String> flags) {
+                  String customerCode, String bandAsOf, List<Line> lines, Credit credit, List<String> flags) {
     }
 
     /**
      * @param quotedUnitPrice    the price of one piece at the proposed cartons; null while the line is not priced
-     * @param floorUnitPrice     the floor of one piece at the proposed cartons, today; null without a cost covering them
-     * @param suggestedUnitPrice the suggested price of one piece there, today; null with the floor
+     * @param floorUnitPrice     the floor of one piece at the proposed cartons, of the band read ({@code bandAsOf});
+     *                           null without one
+     * @param suggestedUnitPrice the suggested price of one piece there, of the same band; null with the floor
      * @param costValidUntil     the last day the cost behind both is in force; null with the floor
      * @param lastSoldUnitPrice  the price of one piece on the customer's latest signed order line of the SKU
      * @param deltaVsReference   percent, negative when below the reference

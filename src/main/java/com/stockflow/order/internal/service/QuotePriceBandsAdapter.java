@@ -3,6 +3,7 @@ package com.stockflow.order.internal.service;
 import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.order.api.QuotePriceBands;
 import com.stockflow.order.internal.domain.CostBands;
+import com.stockflow.order.internal.repository.QuoteBandSnapshotQuery;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -12,21 +13,34 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * The order module's answer to {@link QuotePriceBands}: one {@link MarginPolicyReader#bandsOf} picture of the costs and
  * the margin policy for every SKU asked, read on today's Vietnam day as the quote's price check reads it, so the two
- * never measure one break differently. Hands out the floor and the suggested price only, never the cost or the pair.
+ * never measure one break differently; and, for a quote that left the draft, the band frozen on its breaks at sending
+ * ({@link QuoteBandSnapshotQuery}). Hands out the floor and the suggested price only, never the cost or the pair.
  */
 @Component
 class QuotePriceBandsAdapter implements QuotePriceBands {
 
     private final MarginPolicyReader marginPolicies;
+    private final QuoteBandSnapshotQuery snapshots;
     private final Clock clock;
 
-    QuotePriceBandsAdapter(MarginPolicyReader marginPolicies, Clock clock) {
+    QuotePriceBandsAdapter(MarginPolicyReader marginPolicies, QuoteBandSnapshotQuery snapshots, Clock clock) {
         this.marginPolicies = marginPolicies;
+        this.snapshots = snapshots;
         this.clock = clock;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Band> sentBandsOf(UUID quoteId) {
+        Map<UUID, Band> found = new LinkedHashMap<>();
+        snapshots.atProposedCartons(quoteId).forEach((lineId, frozen) -> found.put(lineId,
+                new Band(frozen.floorUnitPrice(), frozen.suggestedUnitPrice(), frozen.costValidUntil())));
+        return Map.copyOf(found);
     }
 
     @Override

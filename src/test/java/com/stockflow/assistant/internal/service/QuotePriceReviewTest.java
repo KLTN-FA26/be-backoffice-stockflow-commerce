@@ -119,6 +119,77 @@ class QuotePriceReviewTest {
     }
 
     @Test
+    @DisplayName("D1: a draft - also one waiting for the price review - is read against today's band, never the "
+            + "frozen one")
+    void aDraftReadsToday() {
+        quote(line(1, "CUP-A", 12, 50, "2900"));
+        when(bands.bandsOf(any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
+                new QuotePriceBands.Band(new BigDecimal("2800"), new BigDecimal("3000"), LocalDate.parse("2027-01-31"))));
+        when(history.lastSold(any(), any())).thenReturn(Map.of());
+
+        QuotePriceReview.Review found = review.of(QUOTE, manager());
+
+        assertThat(found.bandAsOf()).isEqualTo(QuotePriceReview.TODAY);
+        assertThat(found.lines().getFirst().floorUnitPrice()).isEqualByComparingTo("2800");
+        verify(bands, never()).sentBandsOf(any());
+    }
+
+    @Test
+    @DisplayName("D1: a quote that left the draft is read against the band frozen at sending, by line; a band that "
+            + "moved since (today's floor above the price, or no cost any more) changes nothing")
+    void aSentQuoteReadsTheBandItWasSentWith() {
+        QuoteCards.Line first = line(1, "CUP-A", 12, 50, "2900");
+        QuoteCards.Line kept = line(2, "CUP-B", 5, 50, "3100");
+        for (String status : List.of("SENT", "CHANGES_REQUESTED", "ACCEPTED", "CONVERTED", "EXPIRED")) {
+            org.mockito.Mockito.reset(bands);
+            quoteIn(status, first, kept);
+            // Today the cost rose: the floor is above the price sent and CUP-B has no cost at all.
+            when(bands.bandsOf(any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
+                    new QuotePriceBands.Band(new BigDecimal("3500"), new BigDecimal("3800"),
+                            LocalDate.parse("2027-03-31"))));
+            when(bands.sentBandsOf(QUOTE)).thenReturn(Map.of(first.id(), new QuotePriceBands.Band(
+                    new BigDecimal("2800"), new BigDecimal("3000"), LocalDate.parse("2027-01-31")),
+                    kept.id(), new QuotePriceBands.Band(new BigDecimal("3000"), new BigDecimal("3100"),
+                            LocalDate.parse("2027-01-31"))));
+            when(history.lastSold(any(), any())).thenReturn(Map.of());
+
+            QuotePriceReview.Review found = review.of(QUOTE, manager());
+
+            assertThat(found.bandAsOf()).as(status).isEqualTo(QuotePriceReview.AS_SENT);
+            assertThat(found.lines().get(0).floorUnitPrice()).as(status).isEqualByComparingTo("2800");
+            assertThat(found.lines().get(0).suggestedUnitPrice()).isEqualByComparingTo("3000");
+            assertThat(found.lines().get(0).costValidUntil()).isEqualTo(LocalDate.parse("2027-01-31"));
+            assertThat(found.lines().get(0).flags()).as(status).doesNotContain(QuotePriceReview.BELOW_FLOOR,
+                    QuotePriceReview.NO_COST);
+            assertThat(found.lines().get(1).flags()).as(status).isEmpty();
+            assertThat(found.flags()).as(status).doesNotContain("LINES_BELOW_FLOOR", "LINES_WITHOUT_COST");
+            verify(bands, never()).bandsOf(any());
+        }
+    }
+
+    @Test
+    @DisplayName("D1: a sent quote below the floor it was sent with stays flagged after the floor fell; a line with "
+            + "no band frozen (sent before B2.3) has none")
+    void aSentQuoteKeepsItsBelowFloor() {
+        QuoteCards.Line below = line(1, "CUP-A", 12, 50, "800");
+        QuoteCards.Line old = line(2, "CUP-B", 5, 50, "900");
+        quoteIn("SENT", below, old);
+        when(bands.bandsOf(any())).thenReturn(Map.of(new QuotePriceBands.Asked("CUP-A", 12),
+                new QuotePriceBands.Band(new BigDecimal("790"), new BigDecimal("850"), LocalDate.parse("2027-03-31"))));
+        when(bands.sentBandsOf(QUOTE)).thenReturn(Map.of(below.id(), new QuotePriceBands.Band(new BigDecimal("825"),
+                new BigDecimal("900"), LocalDate.parse("2027-01-31"))));
+        when(history.lastSold(any(), any())).thenReturn(Map.of());
+
+        QuotePriceReview.Review found = review.of(QUOTE, manager());
+
+        assertThat(found.lines().get(0).floorUnitPrice()).isEqualByComparingTo("825");
+        assertThat(found.lines().get(0).flags()).contains(QuotePriceReview.BELOW_FLOOR);
+        assertThat(found.lines().get(1).floorUnitPrice()).isNull();
+        assertThat(found.lines().get(1).flags()).contains(QuotePriceReview.NO_COST);
+        assertThat(found.flags()).contains("LINES_BELOW_FLOOR", "LINES_WITHOUT_COST");
+    }
+
+    @Test
     @DisplayName("credit only for a caller who may read the customer's credit, computed as its screen does")
     void creditForWhoMaySeeIt() {
         quote(line(1, "CUP-A", 5, 50, null));
@@ -155,8 +226,12 @@ class QuotePriceReviewTest {
     // ------------------------------------------------------------------------------------------------------------
 
     private void quote(QuoteCards.Line... lines) {
+        quoteIn("DRAFT", lines);
+    }
+
+    private void quoteIn(String status, QuoteCards.Line... lines) {
         when(quotes.quote(QUOTE)).thenReturn(Optional.of(new QuoteCards.Card(QUOTE, "QT-20261127-0001", CUSTOMER,
-                "DRAFT", 1, Instant.now(), null, List.of(lines), null, null, null, null, null, null, 3)));
+                status, 1, Instant.now(), null, List.of(lines), null, null, null, null, null, null, 3)));
         when(customers.labels(any())).thenReturn(Map.of(CUSTOMER, new CustomerLabel(CUSTOMER, "Công ty Ly Giấy",
                 "KH-001")));
     }
