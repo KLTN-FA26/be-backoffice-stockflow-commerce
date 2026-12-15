@@ -10,7 +10,10 @@
 --     only when made or moved in use; an extension only on a kept set in use; each such change with its history row;
 --   - a production order line prints with a live set of its SKU, chosen until the order goes into production, which
 --     waits for every set to be made;
---   - the methods' plate reuse and limits; the single setting.
+--   - the methods' plate reuse and limits; the single setting;
+--   - SOAT-CODE-2 (V20270420001500): a remake builds on a set retired for its cause, once; a set is retired with its
+--     SKUs only when they all ended and no order needs it; a production order is sent and started only with plates
+--     that exist.
 -- Each rule is attacked by the statement that breaks only it (expect_fail names the constraint or trigger, matched in
 -- the message or the error's constraint name). Uses the demo customer's two SKUs (DO, XANH), another customer's SKU
 -- and the two demo producers. Rolled back.
@@ -237,6 +240,35 @@ SELECT pg_temp.expect_fail('P36 a SKU added to a retired set', 'tg_plate_set_sku
     INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
     SELECT md5('qa-ps:r')::uuid, xanh_id, 'LY-GIAY-DEMO-12OZ-XANH' FROM qa_ref $q$);
 
+-- ---- remakes (SOAT-CODE-2 #6, #9) --------------------------------------------------------------------------------------
+
+CREATE FUNCTION pg_temp.remake(label TEXT, cause TEXT, base_label TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$
+        INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                        based_on_set_id, status, entered_by, entered_at)
+        SELECT md5(%L)::uuid, 'FLEXO', 'REUSABLE', 2, 1300000, %L, %L = 'REMAKE_WORKSHOP', md5(%L)::uuid, 'NOT_MADE',
+               user_id, NOW() FROM qa_ref;
+        INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+        SELECT md5(%L)::uuid, do_id, 'LY-GIAY-DEMO-12OZ-DO' FROM qa_ref $f$,
+        label, cause, cause, base_label, label)
+$$;
+
+SELECT pg_temp.expect_fail('P36a a worn set made again as damaged by the workshop', 'tg_plate_set_remake_base',
+    pg_temp.remake('qa-ps:x1', 'REMAKE_WORKSHOP', 'qa-ps:a'));
+SELECT pg_temp.expect_fail('P36b a worn set made again as expired', 'tg_plate_set_remake_base',
+    pg_temp.remake('qa-ps:x2', 'REMAKE_EXPIRED', 'qa-ps:a'));
+SELECT pg_temp.expect_fail('P36c a set retired replaced made again as worn', 'tg_plate_set_remake_base',
+    pg_temp.kept('qa-ps:x3', 'LY-GIAY-DEMO-12OZ-XANH') || $q$;
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
+    VALUES (gen_random_uuid(), md5('qa-ps:x3')::uuid, 'RETIRED', NOW());
+    UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'REPLACED', retired_at = NOW()
+     WHERE id = md5('qa-ps:x3')::uuid;
+    $q$ || pg_temp.remake('qa-ps:x3b', 'REMAKE_WORN', 'qa-ps:x3'));
+SELECT pg_temp.expect_fail('P36d a set not retired made again as worn', 'tg_plate_set_remake_base',
+    pg_temp.kept('qa-ps:x4', 'LY-GIAY-DEMO-12OZ-XANH') || ';' || pg_temp.remake('qa-ps:x5', 'REMAKE_WORN', 'qa-ps:x4'));
+SELECT pg_temp.expect_fail('P36e a worn set made again twice', 'uk_plate_set_one_remake',
+    pg_temp.remake('qa-ps:x6', 'REMAKE_WORN', 'qa-ps:a') || ';' || pg_temp.remake('qa-ps:x7', 'REMAKE_WORN', 'qa-ps:a'));
+
 -- ---- production order lines -------------------------------------------------------------------------------------------
 
 SELECT pg_temp.expect_true('P37a the demo seed has a line of MOC in production', EXISTS (
@@ -281,6 +313,34 @@ SELECT pg_temp.expect_ok('P41 a line not in production given MOC''s new set (kep
     pg_temp.kept('qa-ps:q', 'LY-GIAY-DEMO-12OZ-MOC') || $q$;
     UPDATE ordering.production_order_line SET plate_set_id = md5('qa-ps:q')::uuid
      WHERE id = (SELECT line_id FROM qa_po) $q$);
+SELECT pg_temp.expect_true('P41a a set a production order not yet in production prints with is still needed',
+    ordering.plate_set_still_needed(md5('qa-ps:q')::uuid));
+SELECT pg_temp.expect_fail('P41b retired with its SKUs while its SKU is still sold', 'tg_plate_set_sku_retired', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
+    VALUES (gen_random_uuid(), md5('qa-ps:q')::uuid, 'RETIRED', NOW());
+    UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'SKU_RETIRED', retired_at = NOW()
+     WHERE id = md5('qa-ps:q')::uuid $q$);
+SELECT pg_temp.expect_fail('P41c retired with its ended SKU while a production order still needs it',
+    'tg_plate_set_sku_retired', $q$
+    UPDATE product.customer_skus SET status = 'OBSOLETE', obsoleted_at = NOW() WHERE sku = 'LY-GIAY-DEMO-12OZ-MOC';
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
+    VALUES (gen_random_uuid(), md5('qa-ps:q')::uuid, 'RETIRED', NOW());
+    UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'SKU_RETIRED', retired_at = NOW()
+     WHERE id = md5('qa-ps:q')::uuid $q$);
+SELECT pg_temp.expect_fail('P41d sent while its line prints with a retired set', 'tg_production_order_plates_live', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+    SELECT gen_random_uuid(), md5('qa-ps:q')::uuid, 'RETIRED', 'lost', user_id, NOW() FROM qa_ref;
+    UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'OTHER', retired_reason = 'lost',
+           retired_by = (SELECT user_id FROM qa_ref), retired_at = NOW() WHERE id = md5('qa-ps:q')::uuid;
+    UPDATE ordering.production_order SET status = 'SENT' WHERE id = (SELECT id FROM qa_po) $q$);
+SELECT pg_temp.expect_fail('P41e into production while its line prints with a retired set',
+    'tg_production_order_plates_made', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+    SELECT gen_random_uuid(), md5('qa-ps:q')::uuid, 'RETIRED', 'lost', user_id, NOW() FROM qa_ref;
+    UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'OTHER', retired_reason = 'lost',
+           retired_by = (SELECT user_id FROM qa_ref), retired_at = NOW() WHERE id = md5('qa-ps:q')::uuid;
+    UPDATE ordering.production_order SET production_started_at = NOW(), status = 'IN_PRODUCTION'
+     WHERE id = (SELECT id FROM qa_po) $q$);
 SELECT pg_temp.expect_fail('P42 into production while the set is not made', 'tg_production_order_plates_made', $q$
     UPDATE ordering.production_order SET production_started_at = NOW(), status = 'IN_PRODUCTION'
      WHERE id = (SELECT id FROM qa_po) $q$);
