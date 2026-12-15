@@ -80,28 +80,28 @@ class CostNotificationListenerIntegrationTest {
         UUID request = Identifiers.newId();
         Instant due = Instant.now().plus(Duration.ofHours(2));
         publish(new CostRequestOpened(request, "SKU-OPEN-01", customer, List.of(10, 40), due, "QUOTE_REQUEST"));
-        Await.until("the Accountant is told", ASYNC, () -> fixtures.messages(accountant) == 1);
-        assertThat(fixtures.titles(accountant).get(0)).startsWith("Cần nhập giá vốn SKU-OPEN-01 (10, 40 thùng)");
+        Await.until("the Accountant is told", ASYNC, () -> cost(accountant) == 1);
+        assertThat(costTitles(accountant).get(0)).startsWith("Cần nhập giá vốn SKU-OPEN-01 (10, 40 thùng)");
 
         publish(new CostRequestOpened(request, "SKU-OPEN-01", customer, List.of(10, 40), due, "QUOTE_REQUEST"));
         publish(new CostRequestDueSoon(request, "SKU-OPEN-01", customer, due));
-        Await.until("the reminder", ASYNC, () -> fixtures.messages(accountant) == 2);
+        Await.until("the reminder", ASYNC, () -> cost(accountant) == 2);
         publish(new CostRequestOverdue(request, "SKU-OPEN-01", customer, due));
         publish(new CostRequestOverdue(request, "SKU-OPEN-01", customer, due));
-        Await.until("the overdue notice", ASYNC, () -> fixtures.messages(accountant) == 3
-                && fixtures.messages(manager) == 1);
+        Await.until("the overdue notice", ASYNC, () -> cost(accountant) == 3
+                && cost(manager) == 1);
         // A last event processed after the replays: once it is there, the replays have been seen.
         UUID sentinel = Identifiers.newId();
         publish(new CostRequestOpened(sentinel, "SKU-OPEN-02", customer, List.of(5), due, "SALES_ASK"));
-        Await.until("the sentinel", ASYNC, () -> fixtures.messages(accountant) == 4);
+        Await.until("the sentinel", ASYNC, () -> cost(accountant) == 4);
 
-        assertThat(fixtures.messages(manager)).isEqualTo(1);
-        assertThat(fixtures.titles(manager).get(0)).startsWith("Quá hạn nhập giá vốn SKU-OPEN-01");
+        assertThat(cost(manager)).isEqualTo(1);
+        assertThat(costTitles(manager).get(0)).startsWith("Quá hạn nhập giá vốn SKU-OPEN-01");
         for (UUID nobody : List.of(sales, otherSales, coordinator)) {
-            assertThat(fixtures.messages(nobody)).as("messages of %s", nobody).isZero();
+            assertThat(cost(nobody)).as("messages of %s", nobody).isZero();
         }
         assertThat(jdbc.queryForList("SELECT dedupe_key FROM notification.user_notification WHERE recipient_id = ? "
-                + "ORDER BY dedupe_key", String.class, accountant)).containsExactlyInAnyOrder(
+                + "AND category = 'COST' ORDER BY dedupe_key", String.class, accountant)).containsExactlyInAnyOrder(
                 "cost-request:" + request + ":opened", "cost-request:" + request + ":due-soon",
                 "cost-request:" + request + ":overdue", "cost-request:" + sentinel + ":opened");
     }
@@ -117,26 +117,27 @@ class CostNotificationListenerIntegrationTest {
         publish(sheet(copied, customer, "SKU-SHEET-02", "COPIED_FROM_PARENT", "SKU-SHEET-01"));
         publish(sheet(Identifiers.newId(), unowned, "SKU-SHEET-03", "ENTERED", null));
         Await.until("Sales are told of both sheets and the Accountant of the copy", ASYNC,
-                () -> fixtures.messages(sales) == 2 && fixtures.messages(accountant) == 1);
+                () -> cost(sales) == 2 && cost(accountant) == 1);
         UUID sentinel = Identifiers.newId();
         publish(sheet(sentinel, customer, "SKU-SHEET-04", "COPIED_FROM_PARENT", "SKU-SHEET-01"));
-        Await.until("the sentinel", ASYNC, () -> fixtures.messages(accountant) == 2);
+        Await.until("the sentinel", ASYNC, () -> cost(accountant) == 2);
 
-        assertThat(fixtures.messages(sales)).isEqualTo(3);
-        assertThat(fixtures.titles(sales)).allSatisfy(title -> {
+        assertThat(cost(sales)).isEqualTo(3);
+        assertThat(costTitles(sales)).allSatisfy(title -> {
             assertThat(title).startsWith("Đã có giá SKU-SHEET-0");
             assertThat(title.toLowerCase()).doesNotContain("giá vốn").doesNotContain("biên").doesNotContain("sàn");
         });
-        assertThat(jdbc.queryForList("SELECT body FROM notification.user_notification WHERE recipient_id = ?",
+        assertThat(jdbc.queryForList("SELECT body FROM notification.user_notification WHERE recipient_id = ? "
+                + "AND category = 'COST'",
                 String.class, sales)).allSatisfy(body -> assertThat(body).isNull());
-        assertThat(fixtures.titles(accountant)).contains("Đã chép giá vốn từ SKU-SHEET-01 sang SKU-SHEET-02: xem lại "
+        assertThat(costTitles(accountant)).contains("Đã chép giá vốn từ SKU-SHEET-01 sang SKU-SHEET-02: xem lại "
                 + "hoặc nhập bảng mới");
         Map<String, Object> copy = jdbc.queryForMap("SELECT link, dedupe_key FROM notification.user_notification "
                 + "WHERE recipient_id = ? AND source_id = ?", accountant, copied.toString());
         assertThat(copy).containsEntry("link", "/admin/cost-sheets/" + copied)
                 .containsEntry("dedupe_key", "cost-sheet:" + copied + ":copied");
-        assertThat(fixtures.messages(manager)).as("no notice per sheet for the Sales Manager").isZero();
-        assertThat(fixtures.messages(otherSales)).isZero();
+        assertThat(cost(manager)).as("no notice per sheet for the Sales Manager").isZero();
+        assertThat(cost(otherSales)).isZero();
     }
 
     @Test
@@ -150,17 +151,17 @@ class CostNotificationListenerIntegrationTest {
         publish(event);
         publish(event);
         publish(new CostSheetsExpiring(day.plusDays(1), List.of()));
-        Await.until("the Accountant is told", ASYNC, () -> fixtures.messages(accountant) == 1);
+        Await.until("the Accountant is told", ASYNC, () -> cost(accountant) == 1);
         UUID sentinel = Identifiers.newId();
         publish(new CostRequestOpened(sentinel, "SKU-EXP-03", customer, List.of(5), Instant.now(), "SALES_ASK"));
-        Await.until("the sentinel", ASYNC, () -> fixtures.messages(accountant) == 2);
+        Await.until("the sentinel", ASYNC, () -> cost(accountant) == 2);
 
         Map<String, Object> notice = jdbc.queryForMap("SELECT title, body FROM notification.user_notification "
                 + "WHERE recipient_id = ? AND dedupe_key = ?", accountant, "cost-sheets-expiring:" + day);
         assertThat(notice.get("title")).isEqualTo("2 bảng giá vốn sắp hết hạn");
         assertThat((String) notice.get("body")).startsWith("SKU-EXP-02").contains("(đang dùng)");
         for (UUID nobody : List.of(manager, sales)) {
-            assertThat(fixtures.messages(nobody)).isZero();
+            assertThat(cost(nobody)).isZero();
         }
     }
 
@@ -175,19 +176,30 @@ class CostNotificationListenerIntegrationTest {
         publish(new CostSheetDigestDue(day.minusDays(1), List.of()));
         publish(event);
         publish(event);
-        Await.until("the manager is told", ASYNC, () -> fixtures.messages(manager) == 1);
+        Await.until("the manager is told", ASYNC, () -> cost(manager) == 1);
         UUID sentinel = Identifiers.newId();
         publish(new CostRequestOverdue(sentinel, "SKU-DIG-03", customer, Instant.now()));
-        Await.until("the sentinel", ASYNC, () -> fixtures.messages(manager) == 2);
+        Await.until("the sentinel", ASYNC, () -> cost(manager) == 2);
 
         Map<String, Object> digest = jdbc.queryForMap("SELECT title, body, link FROM notification.user_notification "
                 + "WHERE recipient_id = ? AND dedupe_key = ?", manager, "cost-sheet-digest:" + day);
         assertThat((String) digest.get("title")).endsWith(": 2 bảng");
         assertThat(digest.get("body")).isEqualTo("SKU-DIG-01 (nhập mới) - Giữ như bảng trước?\nSKU-DIG-02 (gia hạn)");
         assertThat(digest.get("link")).isEqualTo("/admin/cost-sheets");
-        assertThat(fixtures.messages(sales)).isZero();
+        assertThat(cost(sales)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notification.user_notification WHERE recipient_id = ? "
                 + "AND dedupe_key LIKE 'cost-sheet-digest:%'", Long.class, accountant)).isZero();
+    }
+
+    /** Cost notices of {@code user}: the fixtures also tell a salesperson a customer was given to them. */
+    private long cost(UUID user) {
+        return jdbc.queryForObject("SELECT count(*) FROM notification.user_notification WHERE recipient_id = ? "
+                + "AND category = 'COST'", Long.class, user);
+    }
+
+    private List<String> costTitles(UUID user) {
+        return jdbc.queryForList("SELECT title FROM notification.user_notification WHERE recipient_id = ? "
+                + "AND category = 'COST' ORDER BY created_at", String.class, user);
     }
 
     private void publish(Object event) {
