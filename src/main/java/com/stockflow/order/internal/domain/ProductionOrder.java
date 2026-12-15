@@ -9,10 +9,12 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -210,6 +212,12 @@ public final class ProductionOrder {
     private UUID makeUpCardId;
     private final long version;
     private final List<Change> changes = new ArrayList<>();
+    /**
+     * The lines whose set {@link #assignPlates} chose since this was read: only those are written with their set
+     * (SOAT-CODE-2 #2). Every other line keeps the set stored, which a remake or a retirement may have moved since
+     * this was read - writing back the set read would undo the move, or be refused for a set retired meanwhile.
+     */
+    private final Set<UUID> platesChosen = new LinkedHashSet<>();
 
     /** Restores one as stored before the producer gave an expected completion day (or never accepted it). */
     public ProductionOrder(UUID id, String code, UUID salesOrderId, UUID deliveryBatchId, UUID customerId,
@@ -438,6 +446,12 @@ public final class ProductionOrder {
         }
         this.lines = lines.stream().map(line -> setByLine.containsKey(line.id())
                 ? line.withPlateSet(setByLine.get(line.id())) : line).toList();
+        lines.stream().map(Line::id).filter(setByLine::containsKey).forEach(platesChosen::add);
+    }
+
+    /** The lines whose set was chosen since this was read ({@link #assignPlates}); the repository writes only theirs. */
+    public Set<UUID> platesChosen() {
+        return Collections.unmodifiableSet(platesChosen);
     }
 
     /**
