@@ -56,7 +56,8 @@ class DesignReviewRoundController {
      */
     record DesignAtVersion(@NotNull UUID id, @PositiveOrZero long version, @Size(max = 200) String customerSku,
                            @Positive @Max(12) Integer colourCount, @Positive @Max(14) Integer plateCount,
-                           @Size(max = 500) String overLimitReason) {
+                           @Size(max = 500) String overLimitReason,
+                           @Valid DesignReviewController.PlateChoiceRequest plateChoice) {
     }
 
     /** The round's designs at the versions the Production Coordinator saw (BR-11), each with its SKU. */
@@ -88,7 +89,8 @@ class DesignReviewRoundController {
             @Valid @RequestBody ApprovalRequest request, @AuthenticatedUser CurrentUser user) {
         var outcomes = rounds.approveAll(id, DesignWorkflowController.actor(user), request.designs().stream()
                 .map(d -> new DesignReviewRoundService.ToApprove(d.id(), d.version(), d.customerSku(),
-                        new DesignReviewService.Confirmation(d.colourCount(), d.plateCount(), d.overLimitReason())))
+                        new DesignReviewService.Confirmation(d.colourCount(), d.plateCount(), d.overLimitReason(),
+                                DesignReviewController.PlateChoiceRequest.toPlates(d.plateChoice()))))
                 .toList());
         return ApiResponse.ok(new DesignRoundApprovalResponse(outcomes.stream()
                 .map(o -> new DesignRoundApprovalResponse.Outcome(o.designId(), o.outcome(), o.errorCode(),

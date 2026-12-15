@@ -250,7 +250,7 @@ class DesignReviewIntegrationTest {
     private ResultActions decide(long version, boolean approved, String notes) throws Exception {
         return mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + version + ",\"approved\":" + approved
-                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" : "")
+                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design) : "")
                         + (notes == null ? "" : ",\"notes\":\"" + notes + "\"") + "}"));
     }
 
@@ -513,7 +513,7 @@ class DesignReviewIntegrationTest {
         mvc.perform(post("/api/v1/designs/" + design + "/reviews").header("Accept-Language", "vi")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\""
-                                + customerSku(design) + "\"}"))
+                                + customerSku(design) + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design) + "}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DESIGN_FILES_OUTDATED"))
                 .andExpect(jsonPath("$.message").value("Bộ file in của thiết kế này được xuất theo cấu hình in cũ; "
@@ -521,7 +521,7 @@ class DesignReviewIntegrationTest {
         mvc.perform(post("/api/v1/designs/" + design + "/reviews").header("Accept-Language", "en")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\""
-                                + customerSku(design) + "\"}"))
+                                + customerSku(design) + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design) + "}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("the customer must")));
         assertThat(decisions()).doesNotContain("APPROVED");
@@ -891,7 +891,7 @@ class DesignReviewIntegrationTest {
         as(coordinator, true);
         String base = "/api/v1/designs/" + design + "/reviews";
         String approve = "{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\"" + customerSku(design)
-                + "\"";
+                + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design);
         // SCREEN allows 3 colours and refuses more (BLOCK); a reason within the limit means nothing.
         mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON).content(approve + ",\"colourCount\":4}"))
                 .andExpect(status().isConflict())
@@ -909,6 +909,45 @@ class DesignReviewIntegrationTest {
                 + "design.design_snapshot WHERE draft_id = ?::uuid", design))
                 .containsEntry("print_method_code", "SCREEN").containsEntry("colour_count", 2)
                 .containsEntry("plate_count", 3).containsEntry("over_limit_reason", null);
+    }
+
+    /**
+     * B2.0 (KE-HOACH 3.11.4): the coordinator chooses the plates in the approval. SCREEN makes its plates for every run,
+     * so PER_RUN is the one choice; none, or another, is refused before anything is approved, and the SKU is born with
+     * its set in the approval's transaction.
+     */
+    @Test
+    void theApprovalChoosesThePlatesAndTheSkuIsBornWithItsSet() throws Exception {
+        as(coordinator, true);
+        mvc.perform(get("/api/v1/designs/" + design + "/plate-options")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.method.code").value("SCREEN"))
+                .andExpect(jsonPath("$.data.method.plateReuse").value("PER_RUN"))
+                .andExpect(jsonPath("$.data.allowed[0]").value("PER_RUN"))
+                .andExpect(jsonPath("$.data.refused.NEW").value("PER_RUN_METHOD"));
+        String base = "/api/v1/designs/" + design + "/reviews";
+        String approve = "{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\"" + customerSku(design)
+                + "\"";
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON).content(approve + "}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("PLATE_CHOICE_REQUIRED"));
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON)
+                        .content(approve + ",\"plateChoice\":{\"kind\":\"NEW\",\"cost\":1200000}}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("PLATE_CHOICE_NOT_ALLOWED"));
+        assertThat(decisions()).doesNotContain("APPROVED");
+
+        mvc.perform(post(base).contentType(MediaType.APPLICATION_JSON)
+                        .content(approve + ",\"plateChoice\":{\"kind\":\"PER_RUN\",\"cost\":450000}}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
+        assertThat(jdbc.queryForMap("""
+                SELECT s.method_code, s.plate_reuse, s.status, s.cause, s.cost::text AS cost, s.entered_by,
+                       p.sku, s.origin_snapshot_id = c.design_snapshot_id AS from_snapshot
+                  FROM ordering.plate_set s
+                  JOIN ordering.plate_set_sku p ON p.plate_set_id = s.id
+                  JOIN product.customer_skus c ON c.id = p.customer_sku_id
+                 WHERE c.sku = ?""", customerSku(design)))
+                .containsEntry("method_code", "SCREEN").containsEntry("plate_reuse", "PER_RUN")
+                .containsEntry("status", "IN_USE").containsEntry("cause", "PER_RUN").containsEntry("cost", "450000")
+                .containsEntry("entered_by", coordinator).containsEntry("from_snapshot", true);
+        mvc.perform(get("/api/v1/designs/" + design + "/plate-options")).andExpect(status().isNotFound());
     }
 
     /** Plan §10.1 V1: the effective print rule moved after the files were rendered - they are outdated at both steps. */
