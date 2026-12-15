@@ -842,18 +842,6 @@ SELECT pg_temp.sid('plate-set-created:' || sku), pg_temp.sid('plate-set:' || sku
        pg_temp.staff('dieuphoi'), pg_temp.at(since - 2, '14:05')
   FROM s_sku;
 
--- From 10 cartons the price plus 100, from 30 the price, from 60 the price less 100 (VND a unit).
-INSERT INTO catalog.customer_price (id, customer_id, sku, currency, note, version, created_at, created_by)
-SELECT pg_temp.sid('price:' || sku), customer_id, sku, 'VND', 'Bảng giá theo số thùng (giá một ' || unit_word || ')', 0,
-       pg_temp.at(since - 2, '15:00'), pg_temp.staff(sales)::text
-  FROM s_sku;
-
-INSERT INTO catalog.customer_price_tier (id, customer_price_id, min_quantity, unit_price, version, created_at,
-                                         created_by)
-SELECT pg_temp.sid('price-tier:' || k.sku || ':' || t.min_quantity), pg_temp.sid('price:' || k.sku), t.min_quantity,
-       k.price + t.delta, 0, pg_temp.at(k.since - 2, '15:00'), pg_temp.staff(k.sales)::text
-  FROM s_sku k CROSS JOIN (VALUES (10, 100), (30, 0), (60, -100)) AS t (min_quantity, delta);
-
 -- ---------------------------------------------------------------------------------------------
 -- 8. The orders in full: lines (1 to 3 of the customer's SKUs, 10 to 28 cartons each - one truck), prices, fees,
 --    installments
