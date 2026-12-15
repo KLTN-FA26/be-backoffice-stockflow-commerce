@@ -36,6 +36,9 @@ class CustomerModuleTest {
     /** Implemented by order (sales-owner plan): who on Sales' side hears about a customer. */
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.SalesAudiences salesAudiencesMock;
+    /** Implemented by order (quote rework B4.3): an order's number for the Sales notices. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.notification.api.SalesOrderDirectory salesOrderDirectoryMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
     // A dependency of a bootstrapped dependency, not of this module: explicit ports only, the slice must not boot more.

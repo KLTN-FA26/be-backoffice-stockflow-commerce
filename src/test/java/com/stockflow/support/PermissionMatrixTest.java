@@ -371,6 +371,10 @@ class PermissionMatrixTest {
             Map.entry("GET /api/v1/fulfillment/shipments/{shipmentId}/pod-files/{fileId}/download-url",
                     "fulfillment-shipments:READ"),
             Map.entry("GET /api/v1/fulfillment/orders/me/{orderId}/vehicles", "sales-orders:READ"),
+            // B4.2 (quote rework k.6): an order's progress by batch - Sales follow it with the order's permission,
+            // never a fulfillment-* one; the customer reads their own.
+            Map.entry("GET /api/v1/fulfillment/orders/{orderId}/progress", "sales-orders:READ"),
+            Map.entry("GET /api/v1/fulfillment/orders/me/{orderId}/progress", "sales-orders:READ"),
             // SCRUM-474 UNLOAD-DESIGN (V20261102020100): the controlled cancel after loading started, and the override.
             Map.entry("POST /api/v1/fulfillment/loads/{loadId}/controlled-cancellation",
                     "fulfillment-controlled-cancellations:UPDATE"),

@@ -36,6 +36,9 @@ class ProcurementModuleTest {
     /** Implemented by order (sales-owner plan): who on Sales' side hears about a customer. */
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.SalesAudiences salesAudiencesMock;
+    /** Implemented by order (quote rework B4.3): an order's number for the Sales notices. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.notification.api.SalesOrderDirectory salesOrderDirectoryMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.notification.api.ProductionOrderResends productionOrderResendsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
@@ -78,6 +81,9 @@ class ProcurementModuleTest {
     com.stockflow.design.api.DesignPrints designPrintsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.CustomerInstallments customerInstallmentsMock;
+    /** Order's progress by batch reads the installments before delivery (quote rework B4.2). */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.InstallmentsBeforeDelivery installmentsBeforeDeliveryMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.PaymentService paymentServiceMock;
     // Redelivery spec PR 2: order opens the redelivery fee item through payment :: api (OrderServiceImpl setter).
