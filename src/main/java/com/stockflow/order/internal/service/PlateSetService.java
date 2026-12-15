@@ -818,8 +818,11 @@ public class PlateSetService {
         return producerId == null ? null : producerNames(List.of(producerId)).get(producerId);
     }
 
-    /** The method's limits as they are now; a method gone from the configuration keeps its plates until worn. */
-    private PlateLimits limitsOf(String methodCode) {
+    /**
+     * The method's limits as they are now; a method gone from the configuration keeps its plates until worn. Package
+     * visible for the readers of the keep-until day beside this service (B3.4), so they judge with the same limits.
+     */
+    PlateLimits limitsOf(String methodCode) {
         return printMethods.methodByCode(methodCode)
                 .map(m -> m.platesPerRun() ? new PlateLimits(true, null, null)
                         : new PlateLimits(false, m.plateIdleMonths(), m.plateLifeUnits()))

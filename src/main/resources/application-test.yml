@@ -64,6 +64,9 @@ stockflow:
     # The tests run the cost sheet notices by hand (CostSheetNotices), on days they choose.
     cost-sheet-notices-interval: PT24H
     cost-sheet-notices-initial-delay: PT24H
+    # The tests announce the plate sets' storage ends by hand (PlateSetExpiryNotices), at moments they choose.
+    plate-set-expiry-notice-interval: PT24H
+    plate-set-expiry-notice-initial-delay: PT24H
   reporting:
     # The tests rebuild by hand against the orders they place; a backfill racing the first test would only add noise.
     backfill-on-startup: false
