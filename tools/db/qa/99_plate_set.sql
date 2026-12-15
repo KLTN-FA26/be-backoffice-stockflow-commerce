@@ -332,7 +332,8 @@ SELECT pg_temp.expect_fail('P41d sent while its line prints with a retired set',
     SELECT gen_random_uuid(), md5('qa-ps:q')::uuid, 'RETIRED', 'lost', user_id, NOW() FROM qa_ref;
     UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'OTHER', retired_reason = 'lost',
            retired_by = (SELECT user_id FROM qa_ref), retired_at = NOW() WHERE id = md5('qa-ps:q')::uuid;
-    UPDATE ordering.production_order SET status = 'SENT' WHERE id = (SELECT id FROM qa_po) $q$);
+    UPDATE ordering.production_order SET status = 'SENT', expected_completion_date = NULL, acceptance_note = NULL
+     WHERE id = (SELECT id FROM qa_po) $q$);
 SELECT pg_temp.expect_fail('P41e into production while its line prints with a retired set',
     'tg_production_order_plates_made', $q$
     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
