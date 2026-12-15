@@ -12,6 +12,10 @@
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
+
+-- The demo seed gives every demo SKU a sheet in force (V20270420000500); the cases below draw their own, so the demo's
+-- are taken away first, inside this transaction, which rolls back.
+DELETE FROM ordering.sku_cost_sheet WHERE id = md5('cost-sheet:' || sku)::uuid;
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     refused_by TEXT;
