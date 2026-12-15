@@ -1,5 +1,6 @@
 package com.stockflow.order.internal.domain;
 
+import com.stockflow.common.domain.BusinessHours;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import org.junit.jupiter.api.DisplayName;
@@ -90,7 +91,67 @@ class CostRequestTest {
         UUID quote = UUID.randomUUID();
         assertThat(request.followQuoteRequest(quoteRequest, List.of(20, 30), quote)).isTrue();
         assertThat(request.followQuoteRequest(quoteRequest, List.of(20, 30), UUID.randomUUID())).isFalse();
-        assertThat(request.sourceOfQuoteRequest(quoteRequest).orElseThrow().quoteId()).isEqualTo(quote);
+        assertThat(request.liveSourceOfQuoteRequest(quoteRequest).orElseThrow().quoteId()).isEqualTo(quote);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #1: a quote request whose source was withdrawn asks again with a new one; the cartons are "
+            + "the union of the live sources; a withdrawn source is never recounted")
+    void withdrawnQuoteRequestAsksAgain() {
+        UUID quoteRequest = UUID.randomUUID();
+        CostRequest request = open(fromRequest(quoteRequest, 100));
+        request.add(CostRequest.Source.salesAsk(UUID.randomUUID(), null, List.of(300), SALES, NOW));
+        request.withdrawWhere(s -> quoteRequest.equals(s.quoteRequestId()), NOW.plusSeconds(1));
+        assertThat(request.cartons()).containsExactly(300);
+        assertThat(request.liveSourceOfQuoteRequest(quoteRequest)).isEmpty();
+
+        request.add(fromRequest(quoteRequest, 100));
+        assertThat(request.cartons()).containsExactly(100, 300);
+        assertThat(request.sources()).filteredOn(s -> quoteRequest.equals(s.quoteRequestId())).hasSize(2)
+                .filteredOn(CostRequest.Source::live).singleElement()
+                .satisfies(s -> assertThat(s.cartons()).containsExactly(100));
+        assertThatThrownBy(() -> request.add(fromRequest(quoteRequest, 50)))
+                .as("still one live source per quote request").isInstanceOf(IllegalStateException.class);
+        CostRequest.Source withdrawn = request.sources().stream().filter(s -> !s.live()).findFirst().orElseThrow();
+        assertThatThrownBy(() -> withdrawn.recount(List.of(5))).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #2: a quote followed - its sources keep only the counts it still carries, those with none "
+            + "left are withdrawn, other sources untouched, nothing asked for more")
+    void quoteFollowed() {
+        UUID quote = UUID.randomUUID();
+        UUID quoteRequest = UUID.randomUUID();
+        CostRequest request = open(CostRequest.Source.quoteRequest(UUID.randomUUID(), quoteRequest, quote,
+                List.of(40), NOW));
+        request.add(CostRequest.Source.salesAsk(UUID.randomUUID(), quote, List.of(40, 300), SALES, NOW));
+        request.add(CostRequest.Source.salesAsk(UUID.randomUUID(), null, List.of(7), SALES, NOW));
+
+        assertThat(request.followQuote(quote, List.of(40, 300), NOW.plusSeconds(1))).as("unchanged").isFalse();
+        assertThat(request.followQuote(quote, List.of(300, 500), NOW.plusSeconds(2))).isTrue();
+        assertThat(request.cartons()).as("40 left the quote; 500 nobody asked").containsExactly(7, 300);
+        assertThat(request.liveSourceOfQuoteRequest(quoteRequest)).isEmpty();
+
+        assertThat(request.followQuote(quote, List.of(), NOW.plusSeconds(3))).as("the quote ended").isTrue();
+        assertThat(request.cartons()).containsExactly(7);
+        assertThat(request.hasLiveSource()).as("the ask from no quote stays").isTrue();
+        assertThat(request.followQuote(UUID.randomUUID(), List.of(), NOW.plusSeconds(4))).isFalse();
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #10: due one whole working day on for the policy's eight hours, the lunch break inside")
+    void dueOneWorkingDay() {
+        BusinessHours calendar = BusinessHours.standard();
+        // Tuesday 15/12 10:00 in Vietnam: due Wednesday 10:00, not Tuesday 18:00-ish working hours short.
+        assertThat(CostRequest.dueAt(calendar, NOW, 8)).isEqualTo(Instant.parse("2026-12-16T03:00:00Z"));
+        // Opened at the opening (08:00): due at the closing that day, the whole day.
+        assertThat(CostRequest.dueAt(calendar, Instant.parse("2026-12-15T01:00:00Z"), 8))
+                .isEqualTo(Instant.parse("2026-12-15T10:30:00Z"));
+        // Saturday 19/12 17:00: half an hour that day, the rest from Monday's opening - Sunday is no working day.
+        assertThat(CostRequest.dueAt(calendar, Instant.parse("2026-12-19T10:00:00Z"), 8))
+                .isEqualTo(Instant.parse("2026-12-21T10:00:00Z"));
+        assertThat(CostRequest.dueAt(calendar, NOW, 4)).as("half a day").isEqualTo(NOW.plus(Duration.ofMinutes(285)));
+        assertThatThrownBy(() -> CostRequest.dueAt(calendar, NOW, 0)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

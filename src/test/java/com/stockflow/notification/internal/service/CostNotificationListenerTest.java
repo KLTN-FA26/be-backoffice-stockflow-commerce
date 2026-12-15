@@ -190,6 +190,33 @@ class CostNotificationListenerTest {
         assertThat(CostNotificationListener.body(texts, lines.subList(0, 3)).split("\n")).hasSize(3);
     }
 
+    @Test
+    @DisplayName("SOAT-CODE-3 #7: a sheet leaving counts of the SKU's request unpriced tells Sales which still wait - "
+            + "never that the quote can be sent - with no cost word")
+    void partlyPricedSheet() {
+        UUID sheet = UUID.randomUUID();
+        listener.on(new CostSheetPublished(sheet, "ACME-CUP-02", CUSTOMER, DAY.plusDays(30), "ENTERED", null, List.of(),
+                false, null, Instant.now(), List.of(10, 20)));
+
+        InboxMessage message = posted(List.of(owner), 1).get(0);
+        assertThat(message.title()).isEqualTo("Đã có giá ACME-CUP-02 cho một phần số thùng: còn chờ 10, 20 thùng");
+        assertThat(message.title()).doesNotContain("gửi báo giá được");
+        assertThat(message.dedupeKey()).isEqualTo("cost-sheet:" + sheet + ":sales");
+        assertWithoutCost(message);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #8: twenty ten-digit counts and a 64-character SKU still make a title within its limit")
+    void longTitleFits() {
+        List<Integer> counts = IntStream.range(0, 20).mapToObj(i -> 2_000_000_000 + i).toList();
+        InboxMessage opened = CostNotificationListener.opened(new CostRequestOpened(UUID.randomUUID(), "S".repeat(64),
+                CUSTOMER, counts, DUE, "SALES_ASK"));
+        assertThat(opened.title().length()).isLessThanOrEqualTo(InboxMessage.TITLE_MAX);
+        assertThat(opened.title()).contains("2000000000, 2000000001, 2000000002, 2000000003, 2000000004 +15");
+        assertThat(CostNotificationListener.counts(List.of(10, 20))).isEqualTo("10, 20");
+        assertThat(CostNotificationListener.fit("x".repeat(500))).hasSize(InboxMessage.TITLE_MAX).endsWith("\u2026");
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private static CostSheetPublished published(UUID sheet, String origin, String sourceSku, List<UUID> fulfilled,

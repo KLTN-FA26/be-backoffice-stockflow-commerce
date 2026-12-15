@@ -282,9 +282,10 @@ public class CostSheetService {
                 previousOverride = !band.isEmpty();
             }
         }
-        List<UUID> fulfilled = costRequests.fulfilWith(sheet, now);
+        CostRequestService.Fulfilment fulfilled = costRequests.fulfilWith(sheet, now);
         events.publishEvent(new CostSheetPublished(sheet.id(), sheet.sku(), sheet.customerId(), sheet.validUntil(),
-                sheet.origin().name(), sourceSku, fulfilled, previousOverride, actor, now));
+                sheet.origin().name(), sourceSku, fulfilled.fulfilled(), previousOverride, actor, now,
+                fulfilled.stillMissing()));
         return sheet;
     }
 

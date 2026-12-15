@@ -1,5 +1,6 @@
 package com.stockflow.order.internal.domain;
 
+import com.stockflow.common.domain.BusinessHours;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 
@@ -28,13 +29,27 @@ import java.util.function.Predicate;
  * request closed with no quote, the quote drawn from it cancelled, the SKU retired) or Sales cancel it with a reason.
  * Both ends are final ({@code tg_cost_request_check}).</p>
  *
+ * <p>What it must price is always the union of the carton counts of its <b>live</b> sources ({@link #cartons()}): a
+ * withdrawn source asks nothing. A quote request has at most one live source on a request; once its source was
+ * withdrawn (its design left the request, the quote drawn from it ended) it may ask again with a new source - the
+ * withdrawn one stays as the record of what it asked before (SOAT-CODE-3 #1).</p>
+ *
  * <p>Pure: no Spring, no JPA. The database states the same rules again ({@code ck_cost_request_*},
- * {@code ck_cost_request_source_*}, {@code uk_cost_request_open}, {@code uk_cost_request_source_request}).</p>
+ * {@code ck_cost_request_source_*}, {@code uk_cost_request_open}, {@code uk_cost_request_source_request} - live
+ * sources only - and {@code tg_cost_request_source_withdrawn_frozen}).</p>
  */
 public final class CostRequest {
 
     /** Longest reason Sales may give when they cancel ({@code cancel_reason varchar(500)}). */
     public static final int MAX_REASON = 500;
+
+    /**
+     * The working hours of one working day the pricing policy counts in ({@code cost_request_due_hours}): Vietnam's
+     * standard eight-hour day. The calendar ({@link BusinessHours#standard()}, 08:00-17:30) keeps the lunch break
+     * inside its opening hours, so eight policy hours are one whole calendar day - "1 ngày làm việc" (LUONG 3.1 step 4,
+     * 7.1; SOAT-CODE-3 #10) - and not 16:00 of the day a request opened at 08:00.
+     */
+    public static final int POLICY_HOURS_PER_DAY = 8;
 
     public enum Status { OPEN, FULFILLED, CANCELLED }
 
@@ -122,7 +137,10 @@ public final class CostRequest {
             return withdrawnAt == null;
         }
 
-        /** The quote request asks other cartons of the SKU now: they replace what it asked before. */
+        /**
+         * The quote request asks other cartons of the SKU now, or the quote it names carries fewer: they replace what
+         * it asked before. A withdrawn source asks nothing and is never recounted.
+         */
         void recount(Collection<Integer> counts) {
             requireLive();
             this.cartons = cartonCounts(counts);
@@ -218,23 +236,24 @@ public final class CostRequest {
     }
 
     /**
-     * Another reason to price the SKU joins the open request (BR-Q20). A quote request names one source per request
-     * at most ({@code uk_cost_request_source_request}): its later asks recount that one instead.
+     * Another reason to price the SKU joins the open request (BR-Q20). A quote request names one live source per
+     * request at most ({@code uk_cost_request_source_request}): its later asks recount that one instead; a quote request
+     * whose source was withdrawn asks again with a new one.
      *
      * @throws BusinessException {@code COST_REQUEST_NOT_OPEN} once priced or cancelled
      */
     public void add(Source source) {
         requireOpen();
-        if (source.quoteRequestId() != null && sourceOfQuoteRequest(source.quoteRequestId()).isPresent()) {
-            throw new IllegalStateException("Quote request " + source.quoteRequestId() + " is a source of request "
-                    + id + " already");
+        if (source.quoteRequestId() != null && liveSourceOfQuoteRequest(source.quoteRequestId()).isPresent()) {
+            throw new IllegalStateException("Quote request " + source.quoteRequestId() + " is a live source of "
+                    + "request " + id + " already");
         }
         sources.add(source);
     }
 
-    /** The source of a quote request, live or withdrawn. */
-    public Optional<Source> sourceOfQuoteRequest(UUID quoteRequestId) {
-        return sources.stream().filter(s -> quoteRequestId.equals(s.quoteRequestId())).findFirst();
+    /** The live source of a quote request, if any (a withdrawn one asks nothing). */
+    public Optional<Source> liveSourceOfQuoteRequest(UUID quoteRequestId) {
+        return sources.stream().filter(s -> s.live() && quoteRequestId.equals(s.quoteRequestId())).findFirst();
     }
 
     /**
@@ -243,7 +262,7 @@ public final class CostRequest {
      */
     public boolean followQuoteRequest(UUID quoteRequestId, Collection<Integer> cartons, UUID drawnQuoteId) {
         requireOpen();
-        Source source = sourceOfQuoteRequest(quoteRequestId).filter(Source::live).orElseThrow(
+        Source source = liveSourceOfQuoteRequest(quoteRequestId).orElseThrow(
                 () -> new IllegalStateException("No live source of quote request " + quoteRequestId));
         boolean changed = false;
         if (!source.cartons.equals(cartonCounts(cartons))) {
@@ -251,6 +270,47 @@ public final class CostRequest {
             changed = true;
         }
         return source.nameQuote(drawnQuoteId) || changed;
+    }
+
+    /**
+     * The quote {@code quoteId} carries {@code carried} cartons of the SKU now - none once it was cancelled, expired or
+     * converted, or when the SKU is no longer on it (SOAT-CODE-3 #2): every live source naming it keeps only the counts
+     * the quote still carries, and a source left with none is withdrawn. A source never asks for more than it did:
+     * counts Sales add to the quote are asked by Sales (BR-Q14). Whether anything changed.
+     */
+    public boolean followQuote(UUID quoteId, Collection<Integer> carried, Instant at) {
+        Objects.requireNonNull(quoteId, "quoteId");
+        requireOpen();
+        SortedSet<Integer> still = new TreeSet<>(carried == null ? List.of() : carried);
+        boolean changed = false;
+        for (Source source : sources) {
+            if (!source.live() || !quoteId.equals(source.quoteId())) {
+                continue;
+            }
+            SortedSet<Integer> kept = new TreeSet<>(source.cartons);
+            kept.retainAll(still);
+            if (kept.isEmpty()) {
+                source.withdraw(at);
+                changed = true;
+            } else if (!kept.equals(source.cartons)) {
+                source.recount(kept);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /**
+     * When a request opened at {@code openedAt} is due: {@code policyHours} of the pricing policy's working hours on
+     * {@code calendar}, each policy day of {@value #POLICY_HOURS_PER_DAY} hours one whole working day of the calendar.
+     */
+    public static Instant dueAt(BusinessHours calendar, Instant openedAt, int policyHours) {
+        Objects.requireNonNull(calendar, "calendar");
+        if (policyHours < 1) {
+            throw new IllegalArgumentException("A pricing request is due at least one working hour on");
+        }
+        Duration workingDay = Duration.between(calendar.opens(), calendar.closes());
+        return calendar.plus(openedAt, workingDay.multipliedBy(policyHours).dividedBy(POLICY_HOURS_PER_DAY));
     }
 
     /** Withdraws every live source {@code which} picks; whether any was. */

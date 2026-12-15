@@ -433,6 +433,7 @@ class QuoteService implements Quotes {
     }
 
     private QuoteView editAs(CurrentUser user, UUID quoteId, long version, UUID projectId, Draft draft) {
+        events.publishEvent(new QuoteDraftEdited(quoteId)); // SOAT-CODE-3 #2: delivered only if the edit commits
         return backOffice(user, quoteId, version, quote -> {
             // Flow audit 2026-12-03 §2.3: a project is bound to a legacy draft once; another one is QUOTE_PROJECT_FIXED.
             if (projectId != null && quote.projectId() == null) {

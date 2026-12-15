@@ -20,12 +20,15 @@ import java.util.function.Predicate;
  *
  * <p>{@code since} is when the step's holder began to hold it: set on a CURRENT step only. {@code overdue} is past the
  * step's deadline: the pricing request's due time (costing), the price review's due time (price review), the quote's
- * validity (sent). The other steps have none today.</p>
+ * validity (sent). The other steps have none today. Costing is the Accountant's only while one of its unpriced SKUs
+ * has an open pricing request; with none open it is Sales', who ask for the cost; with neither a live quote nor an
+ * open request nobody holds it.</p>
  *
  * <p>The customer's version ({@link #forCustomer()}) folds costing, drafting and the price review into one step,
  * "preparing the quote", whose phase is PRICING ("Đang tính giá") while a cost or a price approval is awaited and
  * DRAFTING ("Đang soạn báo giá") while Sales write it - and names no internal role but Sales, the coordinator and the
- * customer. It carries no word or figure of cost, floor or margin.</p>
+ * customer. It carries no word or figure of cost, floor or margin, and is never marked overdue: who is late inside the
+ * company is not the customer's to read (LUONG 5).</p>
  */
 public final class QuoteRequestProgress {
 
@@ -177,11 +180,17 @@ public final class QuoteRequestProgress {
         Predicate<Line> unpriced = l -> l.approved() && !l.priced();
         if (costingDone) {
             steps.add(perDesign(StepKey.COSTING, State.DONE, HolderRole.ACCOUNTANT, null, total, total));
-        } else if (lines.stream().anyMatch(unpriced)) {
-            boolean late = lines.stream().filter(unpriced).anyMatch(l -> l.costRequestDueAt() != null
+        } else if (lines.stream().anyMatch(unpriced.and(l -> l.costRequestOpenedAt() != null))) {
+            Predicate<Line> asked = unpriced.and(l -> l.costRequestOpenedAt() != null);
+            boolean late = lines.stream().filter(asked).anyMatch(l -> l.costRequestDueAt() != null
                     && !now.isBefore(l.costRequestDueAt()));
             steps.add(new Step(StepKey.COSTING, State.CURRENT, HolderRole.ACCOUNTANT,
-                    earliest(lines, unpriced, Line::costRequestOpenedAt), late, priced, total, null));
+                    earliest(lines, asked, Line::costRequestOpenedAt), late, priced, total, null));
+        } else if (lines.stream().anyMatch(unpriced) && (live != null || requestOpen)) {
+            // SOAT-CODE-3 #5: a SKU waits for a cost nobody asked for (Sales cancelled the request, or a count below the
+            // lowest break): the Accountant's queue holds nothing, so Sales hold it - "Xin giá vốn" (LUONG 5).
+            steps.add(new Step(StepKey.COSTING, State.CURRENT, HolderRole.SALES,
+                    earliest(lines, unpriced, Line::statusSince), false, priced, total, null));
         } else {
             steps.add(perDesign(StepKey.COSTING, State.TODO, HolderRole.ACCOUNTANT, null, priced, total));
         }
@@ -257,8 +266,10 @@ public final class QuoteRequestProgress {
                 : drafting.state() == State.CURRENT ? drafting : null;
         if (current != null) {
             Phase phase = current == drafting ? Phase.DRAFTING : Phase.PRICING;
+            // Never overdue for the customer: a late cost or price review is the company's to chase - the customer
+            // reads "Đang tính giá" only (LUONG 5, "Kế toán trễ hạn").
             out.add(new CustomerStep(CustomerStepKey.PREPARING_QUOTE, State.CURRENT, HolderRole.SALES, phase,
-                    current.since(), current.overdue(), costing.done(), costing.total(), null));
+                    current.since(), false, costing.done(), costing.total(), null));
         } else {
             boolean done = finished(costing) && finished(drafting) && finished(review);
             out.add(new CustomerStep(CustomerStepKey.PREPARING_QUOTE, done ? State.DONE : State.TODO,
