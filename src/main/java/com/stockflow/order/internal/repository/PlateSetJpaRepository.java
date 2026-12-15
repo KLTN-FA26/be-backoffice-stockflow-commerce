@@ -38,4 +38,12 @@ public interface PlateSetJpaRepository extends BaseJpaRepository<PlateSetJpaEnti
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from PlateSetJpaEntity s where s.id = :id")
     Optional<PlateSetJpaEntity> findByIdForUpdate(@Param("id") UUID id);
+
+    /**
+     * Of {@code ids}, the sets a later set was made again from (a remake naming it in {@code based_on_set_id}): one
+     * already made again offers no remake cost (B2.8 T5, SOAT-CODE-5 F4).
+     */
+    @Query("select distinct s.basedOnSetId from PlateSetJpaEntity s where s.basedOnSetId in :ids and s.cause in "
+            + "('REMAKE_EXPIRED', 'REMAKE_WORN', 'REMAKE_WORKSHOP', 'REMAKE_PRODUCER')")
+    List<UUID> remadeFrom(@Param("ids") Collection<UUID> ids);
 }

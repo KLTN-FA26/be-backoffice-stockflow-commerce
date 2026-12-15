@@ -771,6 +771,7 @@ public class PlateSetService {
         people.remove(null);
         Map<UUID, String> names = people.isEmpty() ? new HashMap<>() : new HashMap<>(identity.displayNames(people));
         LocalDate today = today();
+        Set<UUID> remade = ids.isEmpty() ? Set.of() : new HashSet<>(sets.remadeFrom(ids));
         List<PlateSetView> views = new ArrayList<>();
         for (PlateSet s : loaded) {
             PlateLimits limits = limitsOf(s.methodCode());
@@ -794,8 +795,9 @@ public class PlateSetService {
                     s.keepUntil(limits, use), s.extendedUntil(), s.extendedUnits(), retired, s.feeOrderId(),
                     s.basedOnSetId(), s.originSnapshotId(), s.note(), s.enteredBy(), names.get(s.enteredBy()),
                     s.enteredAt(), s.version(), lines, uses,
-                    // B2.8 T5: a set to be made again (expired, worn, workshop-damaged) offers its last making's cost.
-                    !s.perRun() && (s.retiredKind() == PlateRetiredKind.WORN
+                    // B2.8 T5: a set to be made again (expired, worn, workshop-damaged) offers its last making's cost;
+                    // once made again it offers none (SOAT-CODE-5 F4).
+                    !s.perRun() && !remade.contains(s.id()) && (s.retiredKind() == PlateRetiredKind.WORN
                             || s.retiredKind() == PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP
                             || (s.status() == PlateSetStatus.IN_USE && s.expired(limits, use, today)))
                             ? s.cost() : null));
