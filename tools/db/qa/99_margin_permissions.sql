@@ -59,8 +59,8 @@ SELECT pg_temp.expect_true('MP8 the customer holds none of the five resources',
                   JOIN identity.permission p ON p.id = rp.permission_id
                  WHERE r.code = 'CUSTOMER' AND p.resource IN ('sales-cost-sheets', 'sales-margin-policies',
                      'production-plate-sets', 'sales-cost-requests', 'reporting-margins')));
-SELECT pg_temp.expect_true('MP9 sales-pricing-settings is still there until B2.5',
-    pg_temp.holders('sales-pricing-settings:READ') <> ARRAY[]::TEXT[]);
+SELECT pg_temp.expect_true('MP9 sales-pricing-settings is gone with B2.5 (V20270420002110)',
+    NOT EXISTS (SELECT 1 FROM identity.permission WHERE resource = 'sales-pricing-settings'));
 -- A fresh database keeps no "before"; here: each role that gained a grant was last stamped by a migration.
 SELECT pg_temp.expect_true('MP10 the versions of the five roles that gained grants moved',
     (SELECT count(*) FROM identity.app_role

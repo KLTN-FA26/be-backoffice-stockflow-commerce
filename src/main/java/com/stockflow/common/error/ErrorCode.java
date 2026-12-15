@@ -1392,12 +1392,6 @@ public enum ErrorCode {
     /** VC-8: a quote sent before it had an address names the order's shipping address by hand; no default is taken. */
     QUOTE_CONVERSION_ADDRESS_REQUIRED("This quote has no delivery address: choose the customer's shipping address for "
             + "the order", 422),
-    // ---- Pricing settings (pricing plan 2026-12-03 sections 1-3)
-    /** Section 3: the default plate fee named does not exist (or was removed). */
-    PLATE_FEE_DEFAULT_NOT_FOUND("Default plate fee not found", 404),
-    /** Section 3: one default per product (or every product) and number of colours (or any). */
-    PLATE_FEE_DEFAULT_DUPLICATE("A default plate fee for this product and number of colours already exists; change it",
-            409),
     /** VC-13: with the switch off a load plan carries one customer's goods to one address. */
     LOAD_PLAN_CONSOLIDATION_OFF("Orders are not combined on a vehicle now: a plan carries the goods of one customer to "
             + "one address", 409),

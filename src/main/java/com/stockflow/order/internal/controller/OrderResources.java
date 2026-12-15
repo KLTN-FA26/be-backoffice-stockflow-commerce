@@ -229,15 +229,6 @@ public final class OrderResources {
     public static final String FREIGHT_BUDGET_SETTINGS = "sales-freight-budget-settings";
 
     /**
-     * The pricing settings (pricing plan 2026-12-03 sections 1 and 3, owner decision Q6): the price-approval threshold
-     * and the default plate fees, each with its change log. READ for Sales, who price against them, the Sales Manager
-     * and the administrator; UPDATE for the Sales Manager and the administrator. Seeded by V20270303000400, declared by
-     * {@code PricingSettingController}. The shipping fee policy by distance band keeps {@link #FREIGHT_BUDGET_SETTINGS},
-     * as the plan says.
-     */
-    public static final String PRICING_SETTINGS = "sales-pricing-settings";
-
-    /**
      * The cost sheets of customers' SKUs and the price bands worked out from them (ADR-0021, quote rework 2026-12-15):
      * VIEW_PAGE and READ for the Sales Manager, the Accountant, the Production Coordinator and the administrator;
      * CREATE - entering, extending, entering several SKUs - for the Accountant and the administrator. Never Sales Staff:

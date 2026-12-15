@@ -206,8 +206,6 @@ WITH reviewed(col, why) AS (
     ('payment.bank_transaction.payment_code', 'what SePay read out of the transfer''s content, kept verbatim'),
     ('ordering.sales_contract.verification_code', 'the contract''s own public lookup code (unique, printed on its certificate page)'),
     ('product.variants.published_by', 'who marked the variant for the storefront: a user id kept as text, like created_by (kltn-docs 13 BR-19)'),
-    ('ordering.plate_fee_default_change.plate_fee_default_id', 'the log of a default plate fee outlives the row it names: a removal is logged, so no FK (pricing plan 2026-12-03 section 3)'),
-    ('ordering.plate_fee_default_change.product_id', 'the log keeps the product a removed default named, even once the product is gone (pricing plan 2026-12-03 section 3)'),
     ('fulfillment.dispatch_load_document_print_item.ref_code', 'what the screen calls a printed document (a voucher number, a load, shipment or plan code), kept as printed; the document itself is the row''s doc_key'),
     ('product.print_rule_changes.change_set_id', 'groups the history rows of one save; names no row of another table'),
     ('product.print_rule_changes.print_method_id', 'the history of the print configuration outlives the row it names: a removed matrix cell or exception is logged, so no FK (design-3d-print data design c7)'),
@@ -218,7 +216,7 @@ WITH reviewed(col, why) AS (
     ('ordering.margin_policy_change.print_product_type_id', 'the margin history outlives the print product type layer it names: back to the default deletes the layer row, logged first (ADR-0021, quote rework data design c.6)'),
     ('ordering.margin_policy_change.cost_sheet_id', 'the margin history keeps the cost sheet a SKU band was set on, as a log does (ADR-0021, data design c.6)'),
     ('ordering.margin_policy_change.quote_price_review_id', 'the price review a SKU band came from, kept as the log of it (ADR-0021, data design c.6)'),
-    ('ordering.sku_cost_sheet_change.cost_sheet_id', 'the cost sheet history names the sheet as a log, like plate_fee_default_change (ADR-0021, data design c.7)'),
+    ('ordering.sku_cost_sheet_change.cost_sheet_id', 'the cost sheet history names the sheet as a log, like the other change logs (ADR-0021, data design c.7)'),
     ('ordering.plate_set_change.plate_set_id', 'the plate set history names the set as a log, append-only like sku_cost_sheet_change (B2.0, data design c.12)'),
     ('ordering.plate_set_change.production_order_id', 'a plate set history line naming the production order the set was made or moved with, a log like the set it names (B2.0, data design c.12)'),
     ('ordering.quote_price_review_line.sku', 'what the Sales Manager was shown when the quote was sent for review, a snapshot of the line (a plate fee line names its plate set label), append-only (B2.3, data design c.10)')
