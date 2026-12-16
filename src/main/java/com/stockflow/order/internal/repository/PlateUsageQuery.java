@@ -283,7 +283,7 @@ public class PlateUsageQuery {
     }
 
     /** A plate set made whose making the company bears, whole or in part ({@code order :: api PlateCostsBorne}). */
-    public record BorneRow(UUID plateSetId, LocalDate madeOn, String kind, java.math.BigDecimal amount, UUID orderId) {
+    public record BorneRow(UUID plateSetId, LocalDate datedOn, String kind, java.math.BigDecimal amount, UUID orderId) {
     }
 
     /**
@@ -294,28 +294,36 @@ public class PlateUsageQuery {
      * cost, the company bears the rest - whether the full set took the order over (the customer's cause, CARRIED by the
      * same order) or is the company's own (REMAKE_WORKSHOP: the fee stays on the replaced set, ck_plate_set_fee_order) -
      * and nothing when the full set cost no more; a set whose carrier was cancelled after it was made with nothing kept
-     * of its money (BORNE with {@code borne_reason}: CARRIER_CANCELLED_AFTER_MADE, that order named; SOAT-CODE-14 M3). A carried making (CARRIED) or one owing nothing (NONE: made for every
+     * of its money (BORNE with {@code borne_reason}: CARRIER_CANCELLED_AFTER_MADE, that order named; SOAT-CODE-14 M3) -
+     * for what its cancellation fee did not cover ({@code borne_amount}), dated by the cancellation ({@code borne_at},
+     * SOAT-CODE-15 P1/P3); every other kind is dated by the making. A carried making (CARRIED) or one owing nothing (NONE: made for every
      * run, or before the rule) is never counted. A set with no cost entered bears nothing yet (C3, MAJOR #4).
      */
     public List<BorneRow> borne(LocalDate from, LocalDate to) {
         return jdbc.query("""
-                SELECT s.id, s.made_on,
-                       CASE WHEN p.id IS NOT NULL THEN 'FULL_SET_EXCESS'
-                            WHEN s.borne_reason = 'CARRIER_CANCELLED_AFTER_MADE' THEN 'CARRIER_CANCELLED_AFTER_MADE'
-                            WHEN s.fee_state = 'BORNE' THEN 'COMPANY_BORNE'
-                            ELSE 'NO_ORDER_CARRIES' END AS kind,
-                       CASE WHEN p.id IS NOT NULL THEN s.cost - p.cost ELSE s.cost END AS amount,
-                       coalesce(p.fee_order_id, s.borne_after_order_id)
-                  FROM ordering.plate_set s
-                  LEFT JOIN ordering.plate_set p ON p.id = s.based_on_set_id AND p.base_set_id IS NOT NULL
-                       AND p.retired_kind = 'REPLACED' AND s.base_set_id IS NULL AND p.fee_state = 'CARRIED'
-                       AND p.cost IS NOT NULL
-                       AND (s.fee_state = 'BORNE' OR s.fee_order_id = p.fee_order_id)
-                 WHERE s.plate_reuse = 'REUSABLE' AND s.status <> 'NOT_MADE'
-                   AND s.cost IS NOT NULL AND s.made_on BETWEEN ? AND ?
-                   AND CASE WHEN p.id IS NOT NULL THEN s.cost > p.cost
-                            ELSE s.fee_state IN ('BORNE', 'OWED') END
-                 ORDER BY s.made_on, s.id""",
+                WITH dated AS (
+                    SELECT s.id, CASE WHEN s.borne_reason IS NOT NULL
+                                      THEN (s.borne_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date ELSE s.made_on END AS on_day,
+                           CASE WHEN s.borne_reason IS NOT NULL THEN s.borne_reason
+                                WHEN p.id IS NOT NULL THEN 'FULL_SET_EXCESS'
+                                WHEN s.fee_state = 'BORNE' THEN 'COMPANY_BORNE'
+                                ELSE 'NO_ORDER_CARRIES' END AS kind,
+                           CASE WHEN s.borne_reason IS NOT NULL THEN s.borne_amount
+                                WHEN p.id IS NOT NULL THEN s.cost - p.cost ELSE s.cost END AS amount,
+                           CASE WHEN s.borne_reason IS NOT NULL THEN s.borne_after_order_id ELSE p.fee_order_id END
+                               AS order_id
+                      FROM ordering.plate_set s
+                      LEFT JOIN ordering.plate_set p ON p.id = s.based_on_set_id AND p.base_set_id IS NOT NULL
+                           AND p.retired_kind = 'REPLACED' AND s.base_set_id IS NULL AND p.fee_state = 'CARRIED'
+                           AND p.cost IS NOT NULL
+                           AND (s.fee_state = 'BORNE' OR s.fee_order_id = p.fee_order_id)
+                     WHERE s.plate_reuse = 'REUSABLE' AND s.status <> 'NOT_MADE' AND s.cost IS NOT NULL
+                       AND CASE WHEN s.borne_reason IS NOT NULL THEN TRUE
+                                WHEN p.id IS NOT NULL THEN s.cost > p.cost
+                                ELSE s.fee_state IN ('BORNE', 'OWED') END)
+                SELECT id, on_day, kind, amount, order_id FROM dated
+                 WHERE on_day BETWEEN ? AND ?
+                 ORDER BY on_day, id""",
                 (rs, i) -> new BorneRow(rs.getObject(1, UUID.class), rs.getObject(2, LocalDate.class),
                         rs.getString(3), rs.getBigDecimal(4), rs.getObject(5, UUID.class)),
                 Date.valueOf(from), Date.valueOf(to));

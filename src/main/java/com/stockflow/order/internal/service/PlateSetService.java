@@ -1229,36 +1229,41 @@ public class PlateSetService implements PlateFees {
     }
 
     /**
-     * SOAT-CODE-14 M3: order {@code orderId}, cancelled in this transaction under the plate locks
+     * SOAT-CODE-14 M3, SOAT-CODE-15 P1/P3: order {@code orderId}, cancelled in this transaction under the plate locks
      * {@link #lockCarriedBy} took, carried the making of plates made already. A making ends either paid by an order
-     * that kept the plate fee, or borne by the company and reported: with {@code feeKept} the cancellation kept money
-     * of the order (a cancellation fee the customer is charged), and the cancelled order stays the carrier; without
-     * it, everything collected is refunded - the plate fee with it - so each such set becomes BORNE
-     * ({@link PlateSet#borneAfterCancellation}, reason {@code CARRIER_CANCELLED_AFTER_MADE}), with a FEE_RELEASED row,
-     * and its plates serve the next order with no fee. A set not made is not touched here: it is given back, OWED
-     * (C5).
-     *
-     * <p>The settlement cannot tell the plate fee kept from given back: the cancellation fee is one lump (a percent of
-     * what was collected, or an amount agreed), not a share of any fee line. So the reading that never leaves a making
-     * "carried but refunded": borne whenever the customer is charged nothing.</p>
+     * that kept the plate fee, or borne by the company and reported: the company bears what the cancellation fee did
+     * not cover. {@code feeKept} is what the customer is charged (no VAT in it; 0 with no settlement, or with the fee
+     * the company's), spread over the order's made sets largest cost first ({@link PlateSet#uncoveredByCancellationFee}).
+     * A set it covers in full keeps the cancelled order as its carrier; any other becomes BORNE for the difference
+     * ({@link PlateSet#borneAfterCancellation}, reason {@code CARRIER_CANCELLED_AFTER_MADE}, dated by this
+     * cancellation), with a FEE_RELEASED row, and its plates serve the next order with no fee. A set not made is not
+     * touched here: it is given back, OWED (C5). How the cancellation settles money does not change, and a later change
+     * of the settlement does not rewrite what was borne.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void settleMadeForCancelled(UUID orderId, boolean feeKept, UUID by) {
-        if (feeKept) {
+    public void settleMadeForCancelled(UUID orderId, BigDecimal feeKept, UUID by) {
+        List<PlateSet> made = loaded(new ArrayList<>(new TreeSet<>(usage.setsCarryingFeeOf(orderId)))).stream()
+                .filter(set -> set.feeState() == PlateFeeState.CARRIED && orderId.equals(set.feeOrderId())
+                        && set.madeOn() != null)
+                .toList();
+        if (made.isEmpty()) {
             return;
         }
         Instant now = clock.instant();
-        for (PlateSet set : loaded(new ArrayList<>(new TreeSet<>(usage.setsCarryingFeeOf(orderId))))) {
-            if (set.feeState() != PlateFeeState.CARRIED || !orderId.equals(set.feeOrderId()) || set.madeOn() == null) {
+        Map<UUID, BigDecimal> borne = PlateSet.uncoveredByCancellationFee(made, feeKept);
+        for (PlateSet set : made) {
+            BigDecimal amount = borne.get(set.id());
+            if (amount == null) {
                 continue;
             }
-            PlateSet next = set.borneAfterCancellation();
+            PlateSet next = set.borneAfterCancellation(amount);
             PlateSetJpaEntity row = sets.findById(set.id()).orElseThrow();
-            row.bearAfterCancellation(orderId);
+            row.bearAfterCancellation(orderId, amount, now);
             apply(row, next);
             sets.flush();
-            record(set, next, PlateSetChangeAction.FEE_RELEASED, "Order cancelled after the plates were made, nothing "
-                    + "kept of its money: the company bears the making", null, by, now);
+            record(set, next, PlateSetChangeAction.FEE_RELEASED, "Order cancelled after the plates were made, its "
+                    + "cancellation fee short of them: the company bears " + amount.toPlainString() + " of the making",
+                    null, by, now);
         }
     }
 

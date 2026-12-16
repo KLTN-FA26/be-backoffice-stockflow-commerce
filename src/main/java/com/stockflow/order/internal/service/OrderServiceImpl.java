@@ -483,10 +483,11 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         java.util.Optional<com.stockflow.payment.api.OrderSettlementResult> settled =
                 settleContractMoney(order, command, now);
         if (plateSets != null) {
-            // SOAT-CODE-14 M3: plates made for the order end paid by it only if the cancellation kept some of its money;
-            // refunded in full (no settlement, or a fee of 0 to the customer), the company bears them, reported.
+            // SOAT-CODE-14 M3, SOAT-CODE-15 P1: plates made for the order stay paid by it as far as the cancellation fee
+            // the customer is charged covers them; the company bears the rest, reported (no settlement: the fee is 0).
             plateSets.settleMadeForCancelled(order.id().value(),
-                    settled.map(r -> r.fee() != null && r.fee().signum() > 0).orElse(false), command.cancelledBy());
+                    settled.map(r -> r.fee() == null ? java.math.BigDecimal.ZERO : r.fee())
+                            .orElse(java.math.BigDecimal.ZERO), command.cancelledBy());
         }
         closeUndecidableCancellationRequest(order);
         events.publishEventsOf(order);

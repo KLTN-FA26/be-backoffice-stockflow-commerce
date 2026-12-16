@@ -1712,10 +1712,13 @@ class ProductionOrderIntegrationTest {
         assertThat(verdictNow()).as("the next order pays nothing for them").isEqualTo("USABLE_SET");
     }
 
-    @Test
-    @DisplayName("SOAT-CODE-14 M3: an order whose own production made its plates, cancelled with a fee the customer "
-            + "pays, stays their carrier - the making ends paid by it")
-    void anOrderCancelledWithAFeeAfterItsPlatesWereMadeStaysTheirCarrier() {
+    @Autowired com.stockflow.order.api.QuoteMargins quoteMargins;
+
+    /**
+     * A kept set of the test SKU carried by a confirmed order whose own production made it, printing started; the
+     * order then cancelled by Sales with an agreed fee of {@code fee} the customer pays. Returns the set and the order.
+     */
+    private UUID[] madeByItsOwnOrderThenCancelledWithAFee(BigDecimal fee) {
         UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
         UUID orderId = confirmedOrder();
         choose(orderId, a);
@@ -1726,18 +1729,65 @@ class ProductionOrderIntegrationTest {
         com.stockflow.support.Await.until("printing started for the order", java.time.Duration.ofSeconds(20),
                 () -> Boolean.TRUE.equals(jdbc.queryForObject("SELECT printing_started_at IS NOT NULL FROM "
                         + "ordering.customer_order WHERE id = ?", Boolean.class, orderId)));
-
         asSales(() -> orders.cancel(orderId, new com.stockflow.order.api.CancelOrderCommand(
                 com.stockflow.order.api.CancellationReasonCode.CUSTOMER_REQUEST, null, null, sales.userId(),
-                new com.stockflow.order.api.CancellationFee(new BigDecimal("100000"), "Printing ran",
+                new com.stockflow.order.api.CancellationFee(fee, "Printing ran",
                         "Plates made and the first batch printed", com.stockflow.order.api.CancellationFeeBearer
                         .CUSTOMER))));
+        return new UUID[] {kept, orderId};
+    }
+
+    private BigDecimal costOf(UUID set) {
+        return jdbc.queryForObject("SELECT cost FROM ordering.plate_set WHERE id = ?", BigDecimal.class, set);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-15 P1: an order whose own production made its plates, cancelled with a fee the customer "
+            + "pays that covers the plates' cost, stays their carrier - the making ends paid by it, nothing borne")
+    void anOrderCancelledWithAFeeCoveringItsPlatesStaysTheirCarrier() {
+        BigDecimal cost = new BigDecimal("1500000");
+        UUID[] world = madeByItsOwnOrderThenCancelledWithAFee(cost);
+        UUID kept = world[0];
+        UUID orderId = world[1];
+        assertThat(costOf(kept)).isEqualByComparingTo(cost);
 
         assertThat(feeOrder(kept)).as("the fee kept pays for the making").isEqualTo(orderId);
         assertThat(feeState(kept)).isEqualTo("CARRIED");
         assertThat(borneAfter(kept)).containsEntry("borne_reason", null).containsEntry("company_borne", false);
         assertThat(borneCosts.madeBetween(today.minusDays(1), today.plusDays(1)))
                 .noneMatch(b -> b.plateSetId().equals(kept));
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-15 P1/P3: cancelled with a fee below the plates' cost - the company bears the difference: "
+            + "BORNE for it, dated by the cancellation, in the borne report and the margin report's plate row")
+    void anOrderCancelledWithAFeeShortOfItsPlatesLeavesTheDifferenceToTheCompany() {
+        UUID[] world = madeByItsOwnOrderThenCancelledWithAFee(new BigDecimal("400000"));
+        UUID kept = world[0];
+        UUID orderId = world[1];
+        BigDecimal difference = costOf(kept).subtract(new BigDecimal("400000"));
+
+        assertThat(feeOrder(kept)).isNull();
+        assertThat(feeState(kept)).isEqualTo("BORNE");
+        assertThat(borneAfter(kept)).containsEntry("borne_reason", "CARRIER_CANCELLED_AFTER_MADE")
+                .containsEntry("borne_after_order_id", orderId);
+        assertThat(jdbc.queryForObject("SELECT borne_amount FROM ordering.plate_set WHERE id = ?", BigDecimal.class,
+                kept)).isEqualByComparingTo(difference);
+        assertThat(borneCosts.madeBetween(today, today)).filteredOn(b -> b.plateSetId().equals(kept)).singleElement()
+                .satisfies(b -> {
+                    assertThat(b.kind()).isEqualTo(com.stockflow.order.api.PlateCostsBorne.Kind
+                            .CARRIER_CANCELLED_AFTER_MADE);
+                    assertThat(b.amount()).isEqualByComparingTo(difference);
+                    assertThat(b.datedOn()).as("dated by the cancellation").isEqualTo(today);
+                    assertThat(b.orderId()).isEqualTo(orderId);
+                });
+        assertThat(quoteMargins.all(new com.stockflow.order.api.QuoteMargins.Filter(
+                com.stockflow.order.api.QuoteMargins.Basis.ORDERS, today, today, null, null, null, null, false), 1000))
+                .filteredOn(r -> kept.equals(r.plateSetId())).singleElement().satisfies(r -> {
+                    assertThat(r.plateCostBorneByCompany()).isEqualByComparingTo(difference);
+                    assertThat(r.orderId()).isEqualTo(orderId);
+                });
+        assertThat(verdictNow()).as("the next order pays nothing for them").isEqualTo("USABLE_SET");
     }
 
     @Test

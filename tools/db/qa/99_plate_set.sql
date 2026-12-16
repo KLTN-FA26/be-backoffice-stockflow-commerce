@@ -769,15 +769,17 @@ CREATE FUNCTION pg_temp.cancelled(carrier TEXT) RETURNS TEXT LANGUAGE sql AS $$
         ALTER TABLE ordering.customer_order ENABLE TRIGGER USER $f$, carrier)
 $$;
 
--- Set label's making borne by the company after its order, with the FEE_RELEASED row.
-CREATE FUNCTION pg_temp.borne_after(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
+-- Set label's making borne by the company after its order, with the FEE_RELEASED row: amount (an SQL expression over
+-- the row) borne, the whole cost unless said (SOAT-CODE-15 P1).
+CREATE FUNCTION pg_temp.borne_after(label TEXT, amount TEXT DEFAULT 'cost') RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$;
         INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
         VALUES (gen_random_uuid(), md5(%1$L)::uuid, 'FEE_RELEASED', 'qa', (SELECT user_id FROM qa_ref),
                 NOW() + INTERVAL '1 second');
         UPDATE ordering.plate_set SET company_borne = TRUE, fee_state = 'BORNE', fee_order_id = NULL,
-               borne_reason = 'CARRIER_CANCELLED_AFTER_MADE', borne_after_order_id = fee_order_id
-         WHERE id = md5(%1$L)::uuid $f$, label)
+               borne_reason = 'CARRIER_CANCELLED_AFTER_MADE', borne_after_order_id = fee_order_id,
+               borne_amount = %2$s, borne_at = NOW()
+         WHERE id = md5(%1$L)::uuid $f$, label, amount)
 $$;
 
 SELECT pg_temp.expect_fail('M3-1 borne after an order that is not cancelled', 'tg_plate_set_borne_after',
@@ -799,7 +801,8 @@ SELECT pg_temp.expect_fail('M3-4 borne after another order than the one carrying
 SELECT pg_temp.expect_fail('M3-5 borne after the cancellation with no FEE_RELEASED row', 'tg_plate_set_change_recorded',
     pg_temp.carried_made('qa-ps:m3e', 'live') || pg_temp.cancelled('live') || $f$;
         UPDATE ordering.plate_set SET company_borne = TRUE, fee_state = 'BORNE', fee_order_id = NULL,
-               borne_reason = 'CARRIER_CANCELLED_AFTER_MADE', borne_after_order_id = fee_order_id
+               borne_reason = 'CARRIER_CANCELLED_AFTER_MADE', borne_after_order_id = fee_order_id,
+               borne_amount = cost, borne_at = NOW()
          WHERE id = md5('qa-ps:m3e')::uuid $f$);
 SELECT pg_temp.expect_ok('M3-6 a made set whose order was cancelled keeping nothing: the company bears it',
     pg_temp.carried_made('qa-ps:m3f', 'live') || pg_temp.cancelled('live') || pg_temp.borne_after('qa-ps:m3f'));
@@ -815,8 +818,32 @@ SELECT pg_temp.expect_fail('M3-9 a reason on a set the company does not bear', '
         SET CONSTRAINTS ALL DEFERRED;
         ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
         UPDATE ordering.plate_set SET borne_reason = 'CARRIER_CANCELLED_AFTER_MADE',
-               borne_after_order_id = (SELECT order_id FROM qa_carrier WHERE kind = 'live')
+               borne_after_order_id = (SELECT order_id FROM qa_carrier WHERE kind = 'live'),
+               borne_amount = cost, borne_at = NOW()
          WHERE id = md5('qa-ps:m3g')::uuid$f$);
+
+-- ---- SOAT-CODE-15 P1/P2: what the company bears after a cancellation is the cost less the fee kept (V20270420002880)
+
+SELECT pg_temp.expect_fail('P2-1 borne for more than the plates cost', 'ck_plate_set_borne_reason',
+    pg_temp.carried_made('qa-ps:p2a', 'live') || pg_temp.cancelled('live')
+        || pg_temp.borne_after('qa-ps:p2a', 'cost + 1'));
+SELECT pg_temp.expect_fail('P2-2 borne for nothing (the fee covered it: the order stays the carrier), the trigger off',
+    'ck_plate_set_borne_reason',
+    pg_temp.carried_made('qa-ps:p2b', 'live') || pg_temp.cancelled('live') || $f$;
+        SET CONSTRAINTS ALL IMMEDIATE;
+        SET CONSTRAINTS ALL DEFERRED;
+        ALTER TABLE ordering.plate_set DISABLE TRIGGER USER $f$ || pg_temp.borne_after('qa-ps:p2b', '0'));
+SELECT pg_temp.expect_fail('P2-3 borne for less than the cost when no cancellation fee was kept',
+    'tg_plate_set_borne_after',
+    pg_temp.carried_made('qa-ps:p2c', 'live') || pg_temp.cancelled('live')
+        || pg_temp.borne_after('qa-ps:p2c', 'cost - 1'));
+SELECT pg_temp.expect_fail('P2-4 an amount without its reason', 'ck_plate_set_borne_reason', $f$
+        ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        UPDATE ordering.plate_set SET borne_amount = NULL WHERE id = md5('qa-ps:m3f')::uuid$f$);
+SELECT pg_temp.expect_fail('P2-5 the amount borne after a cancellation, rewritten', 'tg_plate_set_transition',
+    $f$UPDATE ordering.plate_set SET borne_amount = borne_amount - 1 WHERE id = md5('qa-ps:m3f')::uuid$f$);
+SELECT pg_temp.expect_fail('P2-6 the moment it is dated by, rewritten', 'tg_plate_set_transition',
+    $f$UPDATE ordering.plate_set SET borne_at = borne_at - INTERVAL '1 day' WHERE id = md5('qa-ps:m3f')::uuid$f$);
 
 -- ---- SOAT-CODE-14 U3: an order stands on expired plates while it has a batch to produce (V20270420002860) ---------
 

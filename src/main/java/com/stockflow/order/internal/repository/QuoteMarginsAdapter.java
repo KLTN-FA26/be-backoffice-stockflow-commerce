@@ -303,7 +303,7 @@ class QuoteMarginsAdapter implements QuoteMargins {
                 cartons, price, TIER_COLUMNS, cartons, cartons, cartons, priced, type,
                 TIER_COLUMNS, type,
                 orders ? " WHERE applied" : "",
-                orders ? ",\n" + PLATE_ROW.formatted(plate) : "",
+                orders ? ",\n" + PLATE_ROW.formatted(plate, plate) : "",
                 having,
                 orders ? "UNION ALL SELECT row_key, row_at FROM plate_row" : "");
         return sql;
@@ -319,18 +319,28 @@ class QuoteMarginsAdapter implements QuoteMargins {
      * The plates the company bore in the period: each set {@code company_borne} (REMAKE_WORKSHOP, REMAKE_PRODUCER, or a
      * REMAKE_EXPIRED the company took) dated by its MADE history row - a set is made once, by the production order the
      * row names - for an order not cancelled. A set not made yet costs nothing yet (its figure may still be corrected);
-     * once made its cost is frozen ({@code tg_plate_set_transition}).
+     * once made its cost is frozen ({@code tg_plate_set_transition}). And (SOAT-CODE-15 P1/P3) each made set whose
+     * carrier was cancelled with a fee short of it: what the fee did not cover ({@code borne_amount}), dated by the
+     * cancellation ({@code borne_at}), on the cancelled order - never at its cost on the order that made it.
      */
     private static final String PLATE_ROW = """
             plate_row AS (
                 SELECT c.id AS row_key, c.changed_at AS row_at, ps.id AS plate_set_id, ps.cost AS plate_cost,
                        o.id AS order_id, o.customer_id, sc.sales_owner_id
                   FROM ordering.plate_set_change c
-                  JOIN ordering.plate_set ps ON ps.id = c.plate_set_id AND ps.company_borne
+                  JOIN ordering.plate_set ps ON ps.id = c.plate_set_id AND ps.company_borne AND ps.borne_reason IS NULL
                   JOIN ordering.production_order po ON po.id = c.production_order_id
                   JOIN ordering.customer_order o ON o.id = po.sales_order_id AND o.status <> 'CANCELLED'
                   LEFT JOIN ordering.sales_contract sc ON sc.order_id = o.id AND sc.status <> 'CANCELLED'
                  WHERE c.action = 'MADE' AND c.changed_at >= :from AND c.changed_at < :to%s
+                UNION ALL
+                SELECT ps.id, ps.borne_at, ps.id, ps.borne_amount, o.id, o.customer_id, sc.sales_owner_id
+                  FROM ordering.plate_set ps
+                  JOIN ordering.customer_order o ON o.id = ps.borne_after_order_id
+                  LEFT JOIN LATERAL (SELECT x.sales_owner_id FROM ordering.sales_contract x WHERE x.order_id = o.id
+                                      ORDER BY x.created_at DESC, x.id DESC LIMIT 1) sc ON TRUE
+                 WHERE ps.borne_reason = 'CARRIER_CANCELLED_AFTER_MADE'
+                   AND ps.borne_at >= :from AND ps.borne_at < :to%s
             )""";
 
     /** The statement of a page or an export: the rows kept, then {@code limit}, each row's header, breaks and reviews. */

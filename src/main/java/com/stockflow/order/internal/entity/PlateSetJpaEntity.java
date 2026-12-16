@@ -36,6 +36,8 @@ public class PlateSetJpaEntity extends BaseEntity {
     @Column(name = "borne_for_order_id", updatable = false) private UUID borneForOrderId;
     @Column(name = "borne_reason", length = 32) private String borneReason;
     @Column(name = "borne_after_order_id") private UUID borneAfterOrderId;
+    @Column(name = "borne_amount", precision = 19, scale = 0) private BigDecimal borneAmount;
+    @Column(name = "borne_at") private java.time.Instant borneAt;
     @Column(name = "origin_snapshot_id", updatable = false) private UUID originSnapshotId;
     @Column(name = "based_on_set_id", updatable = false) private UUID basedOnSetId;
     @Column(name = "base_set_id") private UUID baseSetId;
@@ -102,13 +104,16 @@ public class PlateSetJpaEntity extends BaseEntity {
     }
 
     /**
-     * SOAT-CODE-14 M3: the company bears this made set's making after order {@code orderId}, which carried it, was
-     * cancelled keeping none of its money - once ({@code ck_plate_set_borne_reason}, {@code tg_plate_set_transition}).
+     * SOAT-CODE-14 M3, SOAT-CODE-15 P1/P3: the company bears {@code amount} of this made set's making after order
+     * {@code orderId}, which carried it, was cancelled at {@code at} with a fee that did not cover it - once
+     * ({@code ck_plate_set_borne_reason}, {@code tg_plate_set_transition}).
      */
-    public void bearAfterCancellation(UUID orderId) {
+    public void bearAfterCancellation(UUID orderId, BigDecimal amount, java.time.Instant at) {
         this.companyBorne = true;
         this.borneReason = "CARRIER_CANCELLED_AFTER_MADE";
         this.borneAfterOrderId = orderId;
+        this.borneAmount = amount;
+        this.borneAt = at;
     }
 
     /** A set built on a base prints with that base's remake from now on ({@code PlateSet.baseAdopted}). */
@@ -128,6 +133,8 @@ public class PlateSetJpaEntity extends BaseEntity {
     public UUID getBorneForOrderId() { return borneForOrderId; }
     public String getBorneReason() { return borneReason; }
     public UUID getBorneAfterOrderId() { return borneAfterOrderId; }
+    public BigDecimal getBorneAmount() { return borneAmount; }
+    public java.time.Instant getBorneAt() { return borneAt; }
     public UUID getOriginSnapshotId() { return originSnapshotId; }
     public UUID getBasedOnSetId() { return basedOnSetId; }
     public UUID getBaseSetId() { return baseSetId; }

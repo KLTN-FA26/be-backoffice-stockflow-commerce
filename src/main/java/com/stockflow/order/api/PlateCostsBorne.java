@@ -29,22 +29,25 @@ public interface PlateCostsBorne {
          */
         FULL_SET_EXCESS,
         /**
-         * The customer's making, carried by an order cancelled after the plates were made whose cancellation kept none
-         * of its money - the plate fee refunded with the rest (SOAT-CODE-14 M3). The plates serve the next order free.
+         * The customer's making, carried by an order cancelled after the plates were made whose cancellation fee did
+         * not cover them: the company bears the plates' cost less what that fee covered (SOAT-CODE-14 M3, SOAT-CODE-15
+         * P1), dated by the cancellation. The plates serve the next order free.
          */
         CARRIER_CANCELLED_AFTER_MADE
     }
 
     /**
-     * One plate set made in the period, and what of its making the company bears.
+     * One plate set whose making the company bears in the period (made in it; or, for
+     * {@link Kind#CARRIER_CANCELLED_AFTER_MADE}, its carrier cancelled in it), and what of the making it bears.
      *
      * @param skus    the set's SKUs, in SKU order
-     * @param madeOn  the Vietnam day it was made
+     * @param datedOn the Vietnam day it is dated by: the making; for {@link Kind#CARRIER_CANCELLED_AFTER_MADE} the
+     *                cancellation (SOAT-CODE-15 P3)
      * @param amount  whole dong, above 0
      * @param orderId the order that carried the PARTIAL set's fee, for {@link Kind#FULL_SET_EXCESS}; the order cancelled,
      *                for {@link Kind#CARRIER_CANCELLED_AFTER_MADE}; null otherwise
      */
-    record PlateCostBorne(UUID plateSetId, List<String> skus, LocalDate madeOn, Kind kind, BigDecimal amount,
+    record PlateCostBorne(UUID plateSetId, List<String> skus, LocalDate datedOn, Kind kind, BigDecimal amount,
                           UUID orderId) {
 
         public PlateCostBorne {
@@ -52,6 +55,9 @@ public interface PlateCostsBorne {
         }
     }
 
-    /** The sets made from {@code from} to {@code to} (Vietnam days, both included), by day then set. */
+    /**
+     * The sets dated from {@code from} to {@code to} (Vietnam days, both included) - by the making, or by the
+     * cancellation for {@link Kind#CARRIER_CANCELLED_AFTER_MADE} - by day then set.
+     */
     List<PlateCostBorne> madeBetween(LocalDate from, LocalDate to);
 }
