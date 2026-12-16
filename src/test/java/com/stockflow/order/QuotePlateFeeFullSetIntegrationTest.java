@@ -63,6 +63,7 @@ class QuotePlateFeeFullSetIntegrationTest {
     @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired PlateSetService plateSets;
+    @Autowired com.stockflow.order.api.PlateCostsBorne borne;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
@@ -152,6 +153,61 @@ class QuotePlateFeeFullSetIntegrationTest {
 
     private static ErrorCode code(Throwable e) {
         return ((BusinessException) e).errorCode();
+    }
+
+    /** The revision's order carries its PARTIAL set's fee; then its base is retired {@code kind}. */
+    private UUID carriedThenBaseRetired(World world, PlateRetiredKind kind) {
+        UUID orderId = converted(accepted(drafted(world.revisionSku(), List.of())));
+        assertThat(feeOrderOf(world.partial())).as("the customer paid the PARTIAL set").isEqualTo(orderId);
+        plateSets.retire(world.base(), version(world.base()), kind, "qa", coordinator);
+        return orderId;
+    }
+
+    private com.stockflow.order.api.PlateCostsBorne.PlateCostBorne borneRowOf(UUID set) {
+        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE status = 'ACTIVE' ORDER BY code, "
+                + "id LIMIT 1", UUID.class);
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer, today));
+        return borne.madeBetween(today, today).stream().filter(r -> r.plateSetId().equals(set)).findFirst()
+                .orElse(null);
+    }
+
+    @Test
+    @DisplayName("QUYET-DINH C3 MAJOR #4: a full set the customer owes over a PARTIAL set already paid for takes that "
+            + "order over - the customer pays once, the company bears the full set's excess")
+    void aCustomersFullSetOverAPaidPartialTakesItsOrderOver() {
+        World world = world();
+        UUID orderId = carriedThenBaseRetired(world, PlateRetiredKind.WORN);
+        PlateSetService.PlateSetView full = plateSets.fullSet(world.partial(), version(world.partial()),
+                PlateSetCause.REMAKE_WORN, FULL_SET_COST, null, coordinator);
+
+        assertThat(feeOrderOf(full.id())).as("taken over").isEqualTo(orderId);
+        assertThat(drafted(world.revisionSku(), List.of()).fees()).as("not charged again").isEmpty();
+        assertThat(borneRowOf(full.id())).satisfies(row -> {
+            assertThat(row.kind()).isEqualTo(com.stockflow.order.api.PlateCostsBorne.Kind.FULL_SET_EXCESS);
+            assertThat(row.amount()).isEqualByComparingTo(FULL_SET_COST.subtract(PARTIAL_COST));
+            assertThat(row.orderId()).isEqualTo(orderId);
+        });
+    }
+
+    @Test
+    @DisplayName("QUYET-DINH C3 MAJOR #4: the company's full set over a PARTIAL set already paid for - the fee stays on "
+            + "the replaced set, and the company bears only what the full set cost beyond it")
+    void theCompanysFullSetOverAPaidPartialBearsOnlyTheExcess() {
+        World world = world();
+        UUID orderId = carriedThenBaseRetired(world, PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP);
+        PlateSetService.PlateSetView full = plateSets.fullSet(world.partial(), version(world.partial()),
+                PlateSetCause.REMAKE_WORKSHOP, FULL_SET_COST, null, coordinator);
+
+        assertThat(feeOrderOf(full.id())).as("a set the company bears carries no fee").isNull();
+        assertThat(feeOrderOf(world.partial())).as("what the customer paid stays where it was paid").isEqualTo(orderId);
+        assertThat(drafted(world.revisionSku(), List.of()).fees()).as("not charged again").isEmpty();
+        assertThat(borneRowOf(full.id())).satisfies(row -> {
+            assertThat(row.kind()).isEqualTo(com.stockflow.order.api.PlateCostsBorne.Kind.FULL_SET_EXCESS);
+            assertThat(row.amount()).as("1,800,000 less the 600,000 the order paid")
+                    .isEqualByComparingTo(FULL_SET_COST.subtract(PARTIAL_COST));
+            assertThat(row.orderId()).isEqualTo(orderId);
+        });
     }
 
     @Test

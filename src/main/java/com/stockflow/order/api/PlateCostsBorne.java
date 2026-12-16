@@ -23,8 +23,9 @@ public interface PlateCostsBorne {
         /** The customer's making, but no order carries its fee: given back by an order cancelled before production. */
         NO_ORDER_CARRIES,
         /**
-         * A full set ("làm đủ bộ") that took over the order carrying the fee of the PARTIAL set it replaces: that order
-         * pays what the PARTIAL set cost, the company the rest.
+         * A full set ("làm đủ bộ") replacing a PARTIAL set whose fee an order carries: that order paid what the PARTIAL
+         * set cost, the company bears the rest - the customer never pays twice for one making. The full set took the
+         * order over when it is the customer's; a full set the company bears leaves the fee on the replaced set.
          */
         FULL_SET_EXCESS
     }
@@ -35,7 +36,7 @@ public interface PlateCostsBorne {
      * @param skus    the set's SKUs, in SKU order
      * @param madeOn  the Vietnam day it was made
      * @param amount  whole dong, above 0
-     * @param orderId the order carrying the fee, for {@link Kind#FULL_SET_EXCESS}; null otherwise
+     * @param orderId the order that carried the PARTIAL set's fee, for {@link Kind#FULL_SET_EXCESS}; null otherwise
      */
     record PlateCostBorne(UUID plateSetId, List<String> skus, LocalDate madeOn, Kind kind, BigDecimal amount,
                           UUID orderId) {

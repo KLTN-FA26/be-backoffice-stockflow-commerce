@@ -733,8 +733,9 @@ public class PlateSetService implements PlateFees {
      * SOAT-CODE-9 #3: a full set replacing a set never made whose fee a live order carries takes over that order as its
      * fee carrier - the order paid for the revision's plates, and the full set is them: nobody is charged twice, and
      * the next quote does not charge it again. What the full set costs beyond the replaced set is the company's
-     * ({@code order :: api PlateCostsBorne}, FULL_SET_EXCESS). A full set the company bears carries no fee: the order
-     * keeps its fee on the replaced set, which is never made, and the company bears the full set.
+     * ({@code order :: api PlateCostsBorne}, FULL_SET_EXCESS). A full set the company bears may carry no fee
+     * ({@code ck_plate_set_fee_order}): the order keeps its fee on the replaced set, which is never made, and the report
+     * counts the same excess - what the full set cost beyond what that order paid (QUYET-DINH-16-12 C3, MAJOR #4).
      */
     private void takeOverFee(PlateSet replaced, PlateSet fullSet, UUID by, Instant now) {
         if (replaced.feeOrderId() == null || replaced.status() != PlateSetStatus.NOT_MADE || fullSet.companyBorne()

@@ -226,25 +226,28 @@ public class PlateUsageQuery {
     /**
      * The kept sets made from {@code from} to {@code to} whose making the company bears: the company's own
      * (COMPANY_BORNE); the customer's that no order carries (NO_ORDER_CARRIES; a backfill is not counted); a full set
-     * carrying the fee its PARTIAL set's order took, beyond what the PARTIAL set cost (FULL_SET_EXCESS). A set with no
-     * cost entered bears nothing yet.
+     * replacing a PARTIAL set whose fee an order carries (FULL_SET_EXCESS): that order paid what the PARTIAL set cost,
+     * the company bears the rest - whether the full set took the order over (the customer's cause) or is the company's
+     * own (REMAKE_WORKSHOP: the fee stays on the replaced set, ck_plate_set_fee_order) - and nothing when the full set
+     * cost no more. A set with no cost entered bears nothing yet (QUYET-DINH-16-12 C3, MAJOR #4).
      */
     public List<BorneRow> borne(LocalDate from, LocalDate to) {
         return jdbc.query("""
                 SELECT s.id, s.made_on,
-                       CASE WHEN s.company_borne THEN 'COMPANY_BORNE'
-                            WHEN s.fee_order_id IS NULL THEN 'NO_ORDER_CARRIES'
-                            ELSE 'FULL_SET_EXCESS' END AS kind,
-                       CASE WHEN s.company_borne OR s.fee_order_id IS NULL THEN s.cost
-                            ELSE s.cost - p.cost END AS amount,
-                       CASE WHEN s.company_borne OR s.fee_order_id IS NULL THEN NULL ELSE s.fee_order_id END
+                       CASE WHEN p.id IS NOT NULL THEN 'FULL_SET_EXCESS'
+                            WHEN s.company_borne THEN 'COMPANY_BORNE'
+                            ELSE 'NO_ORDER_CARRIES' END AS kind,
+                       CASE WHEN p.id IS NOT NULL THEN s.cost - p.cost ELSE s.cost END AS amount,
+                       p.fee_order_id
                   FROM ordering.plate_set s
                   LEFT JOIN ordering.plate_set p ON p.id = s.based_on_set_id AND p.base_set_id IS NOT NULL
-                       AND p.retired_kind = 'REPLACED' AND s.base_set_id IS NULL
+                       AND p.retired_kind = 'REPLACED' AND s.base_set_id IS NULL AND p.fee_order_id IS NOT NULL
+                       AND p.cost IS NOT NULL
+                       AND (s.company_borne OR s.fee_order_id = p.fee_order_id)
                  WHERE s.plate_reuse = 'REUSABLE' AND s.status <> 'NOT_MADE' AND s.cause <> 'BACKFILL'
                    AND s.cost IS NOT NULL AND s.made_on BETWEEN ? AND ?
-                   AND (s.company_borne OR s.fee_order_id IS NULL
-                        OR (p.id IS NOT NULL AND p.fee_order_id = s.fee_order_id AND s.cost > p.cost))
+                   AND CASE WHEN p.id IS NOT NULL THEN s.cost > p.cost
+                            ELSE s.company_borne OR s.fee_order_id IS NULL END
                  ORDER BY s.made_on, s.id""",
                 (rs, i) -> new BorneRow(rs.getObject(1, UUID.class), rs.getObject(2, LocalDate.class),
                         rs.getString(3), rs.getBigDecimal(4), rs.getObject(5, UUID.class)),
