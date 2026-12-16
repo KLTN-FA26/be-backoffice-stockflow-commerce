@@ -776,7 +776,14 @@ class PermissionMatrixTest {
             Map.entry("sales-cost-requests:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("sales-cost-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("reporting-margins:VIEW_PAGE", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
-            Map.entry("reporting-margins:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)));
+            Map.entry("reporting-margins:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            // V20270420002410 (review SOAT-LUONG-A A1, owner decision 16/12/2026): the customer history is Sales', the
+            // Sales Manager's and the Accountant's, its margins the Sales Manager's and the Accountant's; never the
+            // coordinator's, who reads unit costs, nor the customer's.
+            Map.entry("sales-customer-history:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.SYSTEM_ADMIN)),
+            Map.entry("sales-customer-history-margins:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT,
+                    Role.SYSTEM_ADMIN)));
 
     /** A valid body for the customer-reachable write handlers, so validation (400) cannot hide a missing owner check. */
     private Map<String, String> attackBodies() {

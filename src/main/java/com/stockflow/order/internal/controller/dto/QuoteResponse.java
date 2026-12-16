@@ -74,7 +74,11 @@ public record QuoteResponse(UUID id, String quoteNumber, UUID customerId, String
                                     + "/quotes/{baseQuoteId}/merge-asks/{requestId}/decline. Empty on a standard quote "
                                     + "and on the customer's copy")
                             List<com.stockflow.order.internal.service.Quotes.BaseQuotePendingMergeAsk>
-                                    baseQuotePendingMergeAsks) {
+                                    baseQuotePendingMergeAsks,
+                            @io.swagger.v3.oas.annotations.media.Schema(description = "B3.1: the quote or order this "
+                                    + "draft was drawn up again from (\"Báo giá lại\"), exactly one of the two; null "
+                                    + "on a quote drawn up afresh and on the customer's copy")
+                            com.stockflow.order.internal.service.Quotes.RequotedFromView requotedFrom) {
 
     /**
      * Pricing plan 2026-12-03 section 2 (Q3): the shipping fee by distance band x m3 behind the quote's SHIPPING_FEE -

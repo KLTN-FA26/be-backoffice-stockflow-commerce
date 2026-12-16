@@ -13,7 +13,9 @@ import java.util.UUID;
 /**
  * What "Báo giá lại" reads of an earlier order (B3.1; BR-Q23), in one statement: the order's head, its lines as ordered,
  * and the standard quote it was converted from - the quote names the design project, the delivery address and the
- * warehouse a new draft starts from. Read only: nothing of the order is locked (KE-HOACH 5.2).
+ * warehouse a new draft starts from. An order's lines are the lines in force: applying a supplementary quote rewrites
+ * them ({@code Order.amend}), so they are what the customer agreed last. Read only: nothing of the order is locked
+ * (KE-HOACH 5.2).
  */
 @Repository
 public class RequoteSourceQueries {
@@ -21,11 +23,13 @@ public class RequoteSourceQueries {
     /**
      * An order a quote is drawn up again from.
      *
-     * @param quoteId the standard quote converted into it; null for an order not placed from a quote
-     * @param lines   its lines in the order they were written
+     * @param quoteId       the standard quote converted into it; null for an order not placed from a quote
+     * @param latestQuoteId the quote converted into it last - a supplement once one was applied, else the standard
+     *                      quote; null for an order not placed from a quote
+     * @param lines         its lines in force, in the order they were written
      */
     public record OrderSource(UUID orderId, String orderNumber, UUID customerId, String status, UUID quoteId,
-                              List<OrderLine> lines) {
+                              UUID latestQuoteId, List<OrderLine> lines) {
     }
 
     /**
@@ -40,6 +44,9 @@ public class RequoteSourceQueries {
                    (SELECT q.id FROM ordering.quote q
                      WHERE q.converted_order_id = o.id AND q.kind = 'STANDARD'
                      ORDER BY q.converted_at DESC NULLS LAST, q.id DESC LIMIT 1) AS quote_id,
+                   (SELECT q.id FROM ordering.quote q
+                     WHERE q.converted_order_id = o.id AND q.status = 'CONVERTED'
+                     ORDER BY q.converted_at DESC NULLS LAST, q.id DESC LIMIT 1) AS latest_quote_id,
                    l.sku, l.cartons, l.unit_price
               FROM ordering.customer_order o
               LEFT JOIN ordering.order_line l ON l.order_id = o.id
@@ -60,7 +67,7 @@ public class RequoteSourceQueries {
             if (head[0] == null) {
                 head[0] = new OrderSource(rs.getObject("id", UUID.class), rs.getString("order_number"),
                         rs.getObject("customer_id", UUID.class), rs.getString("status"),
-                        rs.getObject("quote_id", UUID.class), lines);
+                        rs.getObject("quote_id", UUID.class), rs.getObject("latest_quote_id", UUID.class), lines);
             }
             String sku = rs.getString("sku");
             if (sku != null) {
@@ -68,6 +75,6 @@ public class RequoteSourceQueries {
             }
         });
         return Optional.ofNullable(head[0]).map(found -> new OrderSource(found.orderId(), found.orderNumber(),
-                found.customerId(), found.status(), found.quoteId(), List.copyOf(lines)));
+                found.customerId(), found.status(), found.quoteId(), found.latestQuoteId(), List.copyOf(lines)));
     }
 }
