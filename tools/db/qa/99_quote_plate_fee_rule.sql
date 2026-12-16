@@ -100,12 +100,34 @@ CREATE FUNCTION pg_temp.quote(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
       FROM qa_ref
 $$;
 
+-- The charge of label's fee: its five columns and its one making (V20270420002810: quote_fee_line_making).
 CREATE FUNCTION pg_temp.charge(label TEXT, set_label TEXT, cost BIGINT, zone TEXT) RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$
         UPDATE ordering.quote_fee_line SET plate_set_id = md5(%2$L)::uuid, plate_cause = 'NEW_DESIGN',
                plate_cost = %3$s, plate_floor = %3$s, price_zone = %4$L
-         WHERE id = md5(%1$L || ':fee')::uuid $f$, label, set_label, cost, zone)
+         WHERE id = md5(%1$L || ':fee')::uuid;
+        DELETE FROM ordering.quote_fee_line_making WHERE quote_fee_line_id = md5(%1$L || ':fee')::uuid;
+        INSERT INTO ordering.quote_fee_line_making (quote_fee_line_id, seq, plate_set_id, plate_cause, plate_cost)
+        VALUES (md5(%1$L || ':fee')::uuid, 0, md5(%2$L)::uuid, 'NEW_DESIGN', %3$s) $f$, label, set_label, cost, zone)
 $$;
+
+-- One more making of label's fee, at seq, of set_label's set: the line's floor (and cost) raised by it.
+CREATE FUNCTION pg_temp.making(label TEXT, seq INT, set_label TEXT, cost BIGINT, cause TEXT DEFAULT 'REMAKE_WORN')
+    RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$
+        INSERT INTO ordering.quote_fee_line_making (quote_fee_line_id, seq, plate_set_id, plate_cause, plate_cost)
+        VALUES (md5(%1$L || ':fee')::uuid, %2$s, md5(%3$L)::uuid, %5$L, %4$s);
+        UPDATE ordering.quote_fee_line SET plate_cost = plate_cost + %4$s, plate_floor = plate_floor + %4$s,
+               amount = amount + %4$s WHERE id = md5(%1$L || ':fee')::uuid $f$, label, seq, set_label, cost, cause)
+$$;
+
+-- Proves stmt is accepted, then undoes it (a sentinel raised after it): what a refusal case starts from.
+CREATE FUNCTION pg_temp.expect_ok_undone(label TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_temp.expect_fail_by(label, 'qa-sentinel', stmt || $s$;
+        SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED;
+        DO $d$ BEGIN RAISE EXCEPTION 'qa-sentinel'; END $d$ $s$);
+END $$;
 
 CREATE FUNCTION pg_temp.send(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$
@@ -153,6 +175,78 @@ SELECT pg_temp.expect_fail_by('S3 waived below the floor with no approved review
 SELECT pg_temp.expect_ok('S4 charged at its floor for a making nobody carries: sent',
     replace(pg_temp.charge('qa-pf:q', 'qa-pf:set', 1500000, 'AT_OR_ABOVE_SUGGESTED'), 'SET plate_set_id',
             'SET amount = 1500000, plate_set_id') || '; ' || pg_temp.send('qa-pf:q'));
+
+\echo '--- every making a plate fee charges (V20270420002810, check_quote_plate_charges; SOAT-LUONG-B B-5)'
+CREATE TEMP TABLE qa_other ON COMMIT DROP AS
+SELECT s.id FROM ordering.plate_set s
+ WHERE s.cost IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM ordering.plate_set_sku p WHERE p.plate_set_id = s.id AND p.sku = 'LY-GIAY-DEMO-12OZ-DO')
+ ORDER BY s.id LIMIT 1;
+SELECT pg_temp.expect_ok('K0 a second draft of DO, charged for the set, sendable', pg_temp.quote('qa-pf:k')
+    || '; ' || pg_temp.charge('qa-pf:k', 'qa-pf:set', 1500000, 'AT_OR_ABOVE_SUGGESTED'));
+SELECT pg_temp.expect_ok_undone('K1 sent as it stands', pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_fail_by('K2 a charge whose makings do not sum to its floor', 'not the sum of the makings',
+    $q$ UPDATE ordering.quote_fee_line_making SET plate_cost = 1000000 WHERE quote_fee_line_id = md5('qa-pf:k:fee')::uuid;
+    $q$ || pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_fail_by('K3 a charge whose first making is not the set it names', 'not the sum of the makings',
+    $q$ UPDATE ordering.quote_fee_line SET plate_set_id = (SELECT id FROM qa_other) WHERE id = md5('qa-pf:k:fee')::uuid;
+    $q$ || pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_fail_by('K4 a making at another cost than the set''s', 'charges a making it must not',
+    $q$ UPDATE ordering.quote_fee_line SET plate_cost = 1400000, plate_floor = 1400000 WHERE id = md5('qa-pf:k:fee')::uuid;
+        UPDATE ordering.quote_fee_line_making SET plate_cost = 1400000 WHERE quote_fee_line_id = md5('qa-pf:k:fee')::uuid;
+    $q$ || pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_fail_by('K5 a making the company bears', 'charges a making it must not',
+    $q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        ALTER TABLE ordering.plate_set DROP CONSTRAINT ck_plate_set_company_borne;
+        UPDATE ordering.plate_set SET company_borne = TRUE WHERE id = md5('qa-pf:set')::uuid;
+    $q$ || pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_fail_by('K6 a kept set already made, its fee never given back', 'charges a making it must not',
+    $q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
+               holder_producer_id = (SELECT id FROM ordering.producer ORDER BY code LIMIT 1)
+         WHERE id = md5('qa-pf:set')::uuid;
+    $q$ || pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_ok_undone('K7 a kept set made while its fee was given back (8-BLOCKER): charged again',
+    format($q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
+               holder_producer_id = (SELECT id FROM ordering.producer ORDER BY code LIMIT 1)
+         WHERE id = md5('qa-pf:set')::uuid;
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+        VALUES (gen_random_uuid(), md5('qa-pf:set')::uuid, 'FEE_RECORDED', 'qa', %1$L, NOW() - INTERVAL '2 hours'),
+               (gen_random_uuid(), md5('qa-pf:set')::uuid, 'FEE_RELEASED', 'qa', %1$L, NOW() - INTERVAL '1 hour');
+    $q$, (SELECT user_id FROM qa_ref)) || pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_fail_by('K8 a making of a set made for every run, retired', 'charges a making it must not',
+    $q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        UPDATE ordering.plate_set SET plate_reuse = 'PER_RUN', cause = 'PER_RUN', status = 'RETIRED',
+               retired_kind = 'REPLACED', retired_at = NOW() WHERE id = md5('qa-pf:set')::uuid;
+        UPDATE ordering.quote_fee_line SET plate_cause = 'PER_RUN' WHERE id = md5('qa-pf:k:fee')::uuid;
+        UPDATE ordering.quote_fee_line_making SET plate_cause = 'PER_RUN'
+         WHERE quote_fee_line_id = md5('qa-pf:k:fee')::uuid;
+    $q$ || pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_fail_by('K9 a making of a set the SKU does not print', 'charges a making it must not',
+    $q$ INSERT INTO ordering.quote_fee_line_making (quote_fee_line_id, seq, plate_set_id, plate_cause, plate_cost)
+        SELECT md5('qa-pf:k:fee')::uuid, 1, s.id, 'NEW_DESIGN', s.cost FROM ordering.plate_set s
+         WHERE s.id = (SELECT id FROM qa_other) AND s.cost IS NOT NULL;
+        UPDATE ordering.quote_fee_line f SET plate_cost = f.plate_cost + m.plate_cost,
+               plate_floor = f.plate_floor + m.plate_cost, amount = f.amount + m.plate_cost
+          FROM ordering.quote_fee_line_making m
+         WHERE f.id = md5('qa-pf:k:fee')::uuid AND m.quote_fee_line_id = f.id AND m.seq = 1;
+    $q$ || pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_fail_by('K10 a making charged on a quote no longer a draft', 'tg_quote_fee_line_making_frozen',
+    $q$ DELETE FROM ordering.quote_fee_line_making WHERE quote_fee_line_id = md5('qa-pf:q:fee')::uuid $q$);
+SELECT pg_temp.expect_fail_by('K11 a making of a fee that is not a plate fee', 'tg_quote_fee_line_making_frozen',
+    $q$ UPDATE ordering.quote_fee_line SET kind = 'SHIPPING', sku = NULL, plate_set_id = NULL, plate_cause = NULL,
+               plate_cost = NULL, plate_floor = NULL, price_zone = NULL WHERE id = md5('qa-pf:k:fee')::uuid;
+        INSERT INTO ordering.quote_fee_line_making (quote_fee_line_id, seq, plate_set_id, plate_cause, plate_cost)
+        VALUES (md5('qa-pf:k:fee')::uuid, 5, md5('qa-pf:set')::uuid, 'NEW_DESIGN', 1) $q$);
+SELECT pg_temp.expect_fail_by('K12 a making at no cost', 'ck_quote_fee_line_making',
+    $q$ UPDATE ordering.quote_fee_line_making SET plate_cost = 0 WHERE quote_fee_line_id = md5('qa-pf:k:fee')::uuid $q$);
+SELECT pg_temp.expect_fail_by('K13 a set charged twice on one line', 'uk_quote_fee_line_making_set',
+    pg_temp.making('qa-pf:k', 1, 'qa-pf:set', 1500000));
+SELECT pg_temp.expect_fail_by('K14 a prefilled amount on a fee that is not a plate fee', 'ck_quote_fee_line_prefilled',
+    $q$ UPDATE ordering.quote_fee_line SET amount = NULL, amount_prefilled = TRUE, plate_set_id = NULL,
+               plate_cause = NULL, plate_cost = NULL, plate_floor = NULL, price_zone = NULL
+         WHERE id = md5('qa-pf:k:fee')::uuid $q$);
 
 \echo '--- kept as sent (tg_quote_fee_line_plate_frozen)'
 SELECT pg_temp.expect_fail_by('F1 a charged fee repriced once sent', 'tg_quote_fee_line_plate_frozen', $q$

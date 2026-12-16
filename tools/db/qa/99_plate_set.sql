@@ -116,6 +116,14 @@ SELECT pg_temp.expect_fail('P5 a PER_RUN cause for kept plates', 'ck_plate_set_c
     replace(pg_temp.kept('qa-ps:e', 'LY-GIAY-DEMO-12OZ-XANH'), '''NEW_DESIGN''', '''PER_RUN'''));
 SELECT pg_temp.expect_fail('P6 a set someone made at no cost', 'ck_plate_set_cost',
     replace(pg_temp.kept('qa-ps:f', 'LY-GIAY-DEMO-12OZ-XANH'), '1500000', '0'));
+SELECT pg_temp.expect_fail('P6a a set someone made with no cost entered (SOAT-CODE-8 #3)', 'ck_plate_set_cost',
+    replace(pg_temp.kept('qa-ps:f1', 'LY-GIAY-DEMO-12OZ-XANH'), '1500000', 'NULL'));
+SELECT pg_temp.expect_true('P6b no backfilled set keeps a placeholder cost: none, or what the coordinator entered',
+    NOT EXISTS (SELECT 1 FROM ordering.plate_set s WHERE s.cause = 'BACKFILL'
+                   AND ((s.plate_reuse = 'REUSABLE' AND s.cost = 0) OR (s.plate_reuse = 'PER_RUN' AND s.cost = 1))));
+SELECT pg_temp.expect_fail('P6c a PARTIAL set naming a set it replaces (SOAT-CODE-9 #2)', 'ck_plate_set_based_on',
+    replace(pg_temp.kept('qa-ps:f2', 'LY-GIAY-DEMO-12OZ-XANH', ', based_on_set_id, base_set_id',
+                         ', md5(''qa-ps:a'')::uuid, md5(''qa-ps:a'')::uuid'), '''NEW_DESIGN''', '''PARTIAL'''));
 SELECT pg_temp.expect_fail('P7 new plates at another producer the company does not bear', 'ck_plate_set_company_borne',
     pg_temp.kept('qa-ps:g', 'LY-GIAY-DEMO-12OZ-XANH') || $q$;
     INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
@@ -124,7 +132,7 @@ SELECT pg_temp.expect_fail('P7 new plates at another producer the company does n
            'NOT_MADE', user_id, NOW() FROM qa_ref $q$);
 SELECT pg_temp.expect_fail('P8 a design''s set with no snapshot', 'ck_plate_set_origin',
     replace(pg_temp.kept('qa-ps:h', 'LY-GIAY-DEMO-12OZ-XANH'), 'c.design_snapshot_id', 'NULL'));
-SELECT pg_temp.expect_fail('P9 part of the plates made again on no set', 'ck_plate_set_based_on',
+SELECT pg_temp.expect_fail('P9 part of the plates made again on no set', 'ck_plate_set_base',
     replace(pg_temp.kept('qa-ps:i', 'LY-GIAY-DEMO-12OZ-XANH'), '''NEW_DESIGN''', '''PARTIAL'''));
 SELECT pg_temp.expect_fail('P10 a set made for every run, kept by a producer', 'ck_plate_set_holder', $q$
     INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
@@ -379,5 +387,52 @@ SELECT pg_temp.expect_fail('P49 a notice of 0 days', 'ck_plate_setting_notice', 
     UPDATE ordering.plate_setting SET expiry_notice_days = 0 $q$);
 SELECT pg_temp.expect_fail('P50 a second setting row', 'ck_plate_setting_single', $q$
     INSERT INTO ordering.plate_setting (id, expiry_notice_days) VALUES (2, 30) $q$);
+
+-- ---- SOAT-LUONG-B B-5: the CHECKs no case attacked yet, each alone (the set's triggers off for the statement - before
+-- ---- its insert, so no deferred event is pending - and only the CHECK speaks; CHECKs are tried in name order) ------
+
+CREATE FUNCTION pg_temp.bare(label TEXT, assignments TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT 'ALTER TABLE ordering.plate_set DISABLE TRIGGER USER; ' || pg_temp.kept(label, 'LY-GIAY-DEMO-12OZ-XANH')
+        || format($f$; UPDATE ordering.plate_set SET %s WHERE id = md5(%L)::uuid $f$, assignments, label)
+$$;
+
+SELECT pg_temp.expect_fail('B5a a set made for every run carrying a fee order', 'ck_plate_set_fee_order',
+    pg_temp.bare('qa-ps:b5a', $a$plate_reuse = 'PER_RUN', cause = 'PER_RUN',
+                 fee_order_id = (SELECT id FROM ordering.customer_order ORDER BY id LIMIT 1)$a$));
+SELECT pg_temp.expect_fail('B5b a set made for every run, not made', 'ck_plate_set_status',
+    pg_temp.bare('qa-ps:b5b', $a$plate_reuse = 'PER_RUN', cause = 'PER_RUN'$a$));
+SELECT pg_temp.expect_fail('B5c an extension of no units', 'ck_plate_set_extension',
+    pg_temp.bare('qa-ps:b5c', 'extended_units = 0'));
+SELECT pg_temp.expect_fail('B5d a set of 100 plates', 'ck_plate_set_plate_count',
+    pg_temp.bare('qa-ps:b5d', 'plate_count = 100'));
+SELECT pg_temp.expect_fail('B5e a blank note', 'ck_plate_set_note', pg_temp.bare('qa-ps:b5e', $a$note = '  '$a$));
+SELECT pg_temp.expect_fail('B5f a history row of no known action', 'ck_plate_set_change_action', $q$
+    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+    SELECT gen_random_uuid(), md5('qa-ps:a')::uuid, 'LOST', 'qa', user_id, NOW() FROM qa_ref $q$);
+-- ck_plate_set_reuse cannot be attacked alone: any reuse but the two breaks ck_plate_set_holder, tried before it.
+-- tg_plate_set_unique_live (the UPDATE path) is attacked by P30: a set MADE at the producer keeping another.
+
+-- ---- SOAT-LUONG-A A2: the company bears expired plates made again only for a quote agreed before ----------------------
+
+CREATE TEMP TABLE qa_unquoted ON COMMIT DROP AS
+SELECT s.id FROM ordering.plate_set s
+ WHERE s.status = 'IN_USE' AND s.plate_reuse = 'REUSABLE'
+   AND NOT EXISTS (SELECT 1 FROM ordering.plate_set_sku p
+                     JOIN ordering.quote_line l ON l.sku = p.sku JOIN ordering.quote q ON q.id = l.quote_id
+                    WHERE p.plate_set_id = s.id AND q.status IN ('SENT', 'ACCEPTED', 'CONVERTED'))
+ ORDER BY s.id LIMIT 1;
+SELECT pg_temp.expect_true('A2-0 a kept set in use none of whose SKUs is on a standing quote',
+    EXISTS (SELECT 1 FROM qa_unquoted));
+SELECT pg_temp.expect_fail('A2-1 the company bears a remake of expired plates no quote agreed for',
+    'tg_plate_set_expired_borne', $q$
+    INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                    based_on_set_id, note, status, entered_by, entered_at)
+    SELECT md5('qa-ps:eb1')::uuid, 'FLEXO', 'REUSABLE', 2, 1300000, 'REMAKE_EXPIRED', TRUE, (SELECT id FROM qa_unquoted),
+           'the coordinator waived it', 'NOT_MADE', user_id, NOW() FROM qa_ref $q$);
+SELECT pg_temp.expect_fail('A2-2 the company bears a remake of expired plates with no reason recorded',
+    'ck_plate_set_expired_borne', pg_temp.bare('qa-ps:eb2', $a$cause = 'REMAKE_EXPIRED', company_borne = TRUE,
+        origin_snapshot_id = NULL, based_on_set_id = (SELECT id FROM qa_unquoted), note = NULL$a$));
+SELECT pg_temp.expect_true('A2-3 no company-borne remake of expired plates without its reason',
+    NOT EXISTS (SELECT 1 FROM ordering.plate_set WHERE company_borne AND cause = 'REMAKE_EXPIRED' AND note IS NULL));
 
 ROLLBACK;

@@ -1,0 +1,332 @@
+package com.stockflow.order;
+
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
+import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.security.CurrentUser;
+import com.stockflow.common.security.DataScope;
+import com.stockflow.common.security.Role;
+import com.stockflow.customer.api.CustomerService;
+import com.stockflow.customer.api.SaveAddressCommand;
+import com.stockflow.order.api.FeeKind;
+import com.stockflow.order.api.OrderService;
+import com.stockflow.order.api.PlateCostsBorne;
+import com.stockflow.order.internal.domain.PlateRetiredKind;
+import com.stockflow.order.internal.domain.PlateSetCause;
+import com.stockflow.order.internal.domain.QuoteStatus;
+import com.stockflow.order.internal.service.PlateSetService;
+import com.stockflow.order.internal.service.Quotes;
+import com.stockflow.support.Await;
+import com.stockflow.support.CustomerSkuRows;
+import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.PlateSetRows;
+import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.QuoteProjects;
+import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.SendableQuotes;
+import com.stockflow.support.WithCurrentUser;
+import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * SOAT-CODE-8 / SOAT-CODE-9 / SOAT-LUONG-A A2 against the real database, through the real paths: a fee given back by an
+ * order cancelled before production tells the orders still printing with the plates, and the next quote pays it (the
+ * company bearing it meanwhile, for the margin report); a cost never entered is no cost and holds the quote back; a
+ * prefilled fee follows a corrected cost while a typed one is kept; a revision on a base made again that nobody pays
+ * for charges both makings, each recorded on its order; the coordinator cannot make the company bear expired plates
+ * by a flag. Security is off here: the caller is passed in.
+ */
+@IntegrationTest
+@Import(PostgresContainer.class)
+@TestPropertySource(properties = {"stockflow.upload-inspection.enabled=false"})
+class PlateFeeMakingsIntegrationTest {
+
+    private static final Duration ASYNC = Duration.ofSeconds(20);
+    private static final BigDecimal KEPT_COST = new BigDecimal("1500000");
+    private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
+
+    @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
+    @Autowired CustomerService customers;
+    @Autowired OrderService orders;
+    @Autowired PlateSetService plateSets;
+    @Autowired PlateCostsBorne borne;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired EntityManager entityManager;
+    @Autowired TransactionTemplate tx;
+
+    private CurrentUser sales;
+    private CurrentUser portal;
+    private UUID coordinator;
+    private UUID customerId;
+
+    @BeforeEach
+    void setUp() {
+        sales = staff(Role.SALES_STAFF);
+        coordinator = tx.execute(s -> ReferenceRows.user(entityManager));
+        UUID portalUser = tx.execute(s -> ReferenceRows.user(entityManager));
+        portal = new CurrentUser(portalUser, "portal-" + portalUser, Set.of(Role.CUSTOMER), Set.of(), DataScope.ALL,
+                Set.of(), Set.of());
+        customerId = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO customer.customer (id, user_id, full_name, email, phone, status, version, created_at)
+                VALUES (?, ?, 'Cong ty Khuon Lan Hai', ?, '0901234567', 'ACTIVE', 0, NOW())""",
+                customerId, portalUser, "makings-" + customerId + "@example.com"));
+        customers.addAddress(customerId, sales.userId(), true, new SaveAddressCommand("SHIPPING", "Nguyen Van A",
+                "0901234567", "1 Le Loi", null, "26734", "Ben Nghe", "79", "Ho Chi Minh", "VN", null, true, null));
+    }
+
+    private CurrentUser staff(Role role) {
+        UUID id = tx.execute(s -> ReferenceRows.user(entityManager));
+        return new CurrentUser(id, role.name().toLowerCase() + "-" + id, Set.of(role), Set.of(), DataScope.ALL,
+                Set.of(), Set.of());
+    }
+
+    private CustomerSkuRows.Issued sku(boolean produced) {
+        return CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, "STANDARD", produced);
+    }
+
+    private String newDesign() {
+        String sku = sku(false).sku();
+        tx.executeWithoutResult(s -> PlateSetRows.notMade(jdbc, sku));
+        return sku;
+    }
+
+    private UUID liveSetOf(String sku) {
+        return jdbc.queryForObject("""
+                SELECT s.id FROM ordering.plate_set s JOIN ordering.plate_set_sku p ON p.plate_set_id = s.id
+                 WHERE p.sku = ? AND s.status <> 'RETIRED' ORDER BY s.entered_at DESC, s.id DESC LIMIT 1""",
+                UUID.class, sku);
+    }
+
+    private UUID feeOrderOf(UUID setId) {
+        return jdbc.queryForObject("SELECT fee_order_id FROM ordering.plate_set WHERE id = ?", UUID.class, setId);
+    }
+
+    private long versionOf(UUID setId) {
+        return jdbc.queryForObject("SELECT version FROM ordering.plate_set WHERE id = ?", Long.class, setId);
+    }
+
+    private UUID producer() {
+        return jdbc.queryForObject("SELECT id FROM ordering.producer WHERE status = 'ACTIVE' ORDER BY code, id LIMIT 1",
+                UUID.class);
+    }
+
+    private Quotes.Draft draft(String sku, List<Quotes.Fee> fees) {
+        return new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
+                List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000"))))), null, fees);
+    }
+
+    private Quotes.QuoteView drafted(String sku, List<Quotes.Fee> fees) {
+        return quotes.create(sales, QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft(sku, fees)));
+    }
+
+    private SendableQuotes sendable() {
+        return new SendableQuotes(quotes, freightBudgets, customers, jdbc, tx, entityManager);
+    }
+
+    private Quotes.QuoteView accepted(Quotes.QuoteView draft) {
+        Quotes.QuoteView sent = sendable().send(sales, draft.id(), quotes.get(sales, draft.id()).version());
+        assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
+        return quotes.accept(portal, sent.id(), new Quotes.Acceptance(quotes.get(portal, sent.id()).version(),
+                Map.of()));
+    }
+
+    private UUID converted(Quotes.QuoteView accepted) {
+        return quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null, null))
+                .convertedOrder().orderId();
+    }
+
+    private static ErrorCode code(Throwable e) {
+        return ((BusinessException) e).errorCode();
+    }
+
+    private BigDecimal plateFeeOf(UUID quoteId) {
+        return jdbc.queryForObject("SELECT amount FROM ordering.quote_fee_line WHERE quote_id = ? AND kind = "
+                + "'PLATE_FEE'", BigDecimal.class, quoteId);
+    }
+
+    @Test
+    @DisplayName("8-BLOCKER: an order cancelled before production gives the fee back - the orders still printing with "
+            + "the plates are told at once, production is not held, the company bears the making until the next "
+            + "quote carries it")
+    void aFeeGivenBackIsToldAndChargedOnTheNextQuote() {
+        String sku = newDesign();
+        UUID set = liveSetOf(sku);
+        Quotes.QuoteView second = drafted(sku, List.of());
+        UUID carrying = converted(accepted(drafted(sku, List.of())));
+        Quotes.QuoteView withoutFee = quotes.edit(sales, second.id(), second.version(), draft(sku, List.of()));
+        assertThat(withoutFee.fees()).as("the making is carried by the first order").isEmpty();
+        UUID stillPrinting = converted(accepted(withoutFee));
+        assertThat(feeOrderOf(set)).isEqualTo(carrying);
+
+        WithCurrentUser.run(sales, DataScope.ALL, () -> orders.cancel(carrying, "customer changed their mind"));
+        Await.until("the making given back", ASYNC, () -> feeOrderOf(set) == null);
+        Await.until("the orders still printing with the plates told", ASYNC, () -> jdbc.queryForObject("""
+                SELECT count(DISTINCT dedupe_key) FROM notification.user_notification WHERE dedupe_key IN (?, ?)""",
+                Integer.class, "plate-fee-released:" + set + ":" + carrying + ":" + stillPrinting,
+                "plate-fee-released:" + set + ":" + carrying + ":managers") == 2);
+        assertThat(jdbc.queryForList("SELECT title || coalesce(body, '') FROM notification.user_notification "
+                + "WHERE dedupe_key LIKE ?", String.class, "plate-fee-released:" + set + "%"))
+                .as("no plate cost in what Sales read").allSatisfy(text -> assertThat(text).doesNotContain("1500000")
+                        .doesNotContain("1.500.000"));
+
+        // Production of the order still printing goes on: the plates are made with no order paying for them.
+        LocalDate today = LocalDate.now(VIETNAM);
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer(), today));
+        assertThat(borne.madeBetween(today, today)).filteredOn(r -> r.plateSetId().equals(set)).singleElement()
+                .satisfies(r -> {
+                    assertThat(r.kind()).isEqualTo(PlateCostsBorne.Kind.NO_ORDER_CARRIES);
+                    assertThat(r.amount()).isEqualByComparingTo(KEPT_COST);
+                    assertThat(r.skus()).containsExactly(sku);
+                });
+
+        Quotes.QuoteView next = drafted(sku, List.of());
+        assertThat(next.priceCheck().plateFees().getFirst().reason()).isEqualTo("UNPAID_MAKING");
+        assertThat(next.fees()).as("the fee is required again, prefilled").singleElement()
+                .satisfies(fee -> assertThat(fee.amount()).isEqualByComparingTo(KEPT_COST));
+        UUID payer = converted(accepted(next));
+        assertThat(feeOrderOf(set)).as("the next order carries the making").isEqualTo(payer);
+        assertThat(borne.madeBetween(today, today)).as("no longer the company's")
+                .noneMatch(r -> r.plateSetId().equals(set));
+        assertThat(drafted(sku, List.of()).fees()).as("charged once").isEmpty();
+    }
+
+    @Test
+    @DisplayName("8-#3: plates nobody entered a cost for are no cost, not 0 - the quote is held back until the "
+            + "coordinator enters it, then the fee is that cost")
+    void aCostNeverEnteredHoldsTheQuote() {
+        String sku = sku(false).sku();
+        UUID set = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause,
+                                                    company_borne, origin_snapshot_id, status, entered_at)
+                    SELECT ?, 'FLEXO', 'REUSABLE', 4, NULL, 'BACKFILL', FALSE, c.design_snapshot_id, 'NOT_MADE', NOW()
+                      FROM product.customer_skus c WHERE c.sku = ?""", set, sku);
+            PlateSetRows.share(jdbc, set, sku);
+            jdbc.update("""
+                    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
+                    VALUES (gen_random_uuid(), ?, 'CREATED', NOW())""", set);
+        });
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update(
+                "UPDATE ordering.plate_set SET cost = 0 WHERE id = ?", set))).as("never 0")
+                .hasMessageContaining("ck_plate_set_cost");
+
+        Quotes.QuoteView draft = drafted(sku, List.of());
+        assertThat(draft.fees()).as("nothing to prefill from").isEmpty();
+        assertThat(draft.priceCheck().plateFees().getFirst().reason()).isEqualTo("PLATE_COST_MISSING");
+        assertThatThrownBy(() -> sendable().send(sales, draft.id(), draft.version())).satisfies(e -> {
+            assertThat(code(e)).isEqualTo(ErrorCode.QUOTE_PRICING_NOT_READY);
+            assertThat(((BusinessException) e).details().toString()).contains("PLATE_COST_MISSING");
+        });
+
+        plateSets.correctCost(set, versionOf(set), new BigDecimal("700000"), "cost of the plates on file", coordinator);
+        Quotes.QuoteView edited = quotes.edit(sales, draft.id(), draft.version(), draft(sku, List.of()));
+        assertThat(edited.fees()).singleElement().satisfies(fee ->
+                assertThat(fee.amount()).isEqualByComparingTo("700000"));
+        UUID orderId = converted(accepted(edited));
+        assertThat(feeOrderOf(set)).isEqualTo(orderId);
+    }
+
+    @Test
+    @DisplayName("8-#2: the coordinator corrects the cost - a fee left as prefilled follows it at sending, a fee Sales "
+            + "typed is kept and judged against the new floor")
+    void aPrefilledFeeFollowsTheCostATypedOneIsKept() {
+        String prefilledSku = newDesign();
+        UUID prefilledSet = liveSetOf(prefilledSku);
+        Quotes.QuoteView prefilled = drafted(prefilledSku, List.of());
+        assertThat(plateFeeOf(prefilled.id())).isEqualByComparingTo(KEPT_COST);
+        plateSets.correctCost(prefilledSet, versionOf(prefilledSet), new BigDecimal("1800000"), "quote of the workshop",
+                coordinator);
+        Quotes.QuoteView sent = sendable().send(sales, prefilled.id(), quotes.get(sales, prefilled.id()).version());
+        assertThat(sent.status()).as("at the cost of now: no review").isEqualTo(QuoteStatus.SENT);
+        assertThat(plateFeeOf(sent.id())).isEqualByComparingTo("1800000");
+        assertThat(jdbc.queryForObject("SELECT plate_cost FROM ordering.quote_fee_line WHERE quote_id = ? AND kind = "
+                + "'PLATE_FEE'", BigDecimal.class, sent.id())).isEqualByComparingTo("1800000");
+
+        String typedSku = newDesign();
+        UUID typedSet = liveSetOf(typedSku);
+        Quotes.QuoteView typed = drafted(typedSku, List.of(new Quotes.Fee(FeeKind.PLATE_FEE, typedSku,
+                new BigDecimal("2000000"))));
+        plateSets.correctCost(typedSet, versionOf(typedSet), new BigDecimal("2500000"), "quote of the workshop",
+                coordinator);
+        Quotes.QuoteView waiting = sendable().send(sales, typed.id(), quotes.get(sales, typed.id()).version());
+        assertThat(plateFeeOf(waiting.id())).as("what Sales typed is kept").isEqualByComparingTo("2000000");
+        assertThat(waiting.status()).as("now below the floor: the Sales Manager decides").isEqualTo(QuoteStatus.DRAFT);
+        assertThat(waiting.priceReviewPending()).isTrue();
+    }
+
+    @Test
+    @DisplayName("9-#1: a revision printing on a base made again that nobody pays for charges both makings on one "
+            + "fee line; the order records both, and the parent's next quote finds the base paid")
+    void aRevisionChargesItsUnpaidBaseRemake() {
+        CustomerSkuRows.Issued parent = sku(true);
+        UUID base = liveSetOf(parent.sku());
+        CustomerSkuRows.Issued revision = sku(false);
+        UUID partial = tx.execute(s -> PlateSetRows.partial(jdbc, revision.id(), base));
+        plateSets.retire(base, versionOf(base), PlateRetiredKind.WORN, "worn out", coordinator);
+        UUID remade = plateSets.remake(base, versionOf(base), PlateSetCause.REMAKE_WORN, new BigDecimal("1000000"),
+                false, null, coordinator).id();
+        assertThat(jdbc.queryForObject("SELECT base_set_id FROM ordering.plate_set WHERE id = ?", UUID.class, partial))
+                .as("the revision prints on the new base").isEqualTo(remade);
+
+        Quotes.QuoteView draft = drafted(revision.sku(), List.of());
+        assertThat(draft.fees()).singleElement().satisfies(fee ->
+                assertThat(fee.amount()).as("its own plates and the base made again").isEqualByComparingTo("1600000"));
+        UUID orderId = converted(accepted(draft));
+        assertThat(jdbc.queryForList("""
+                SELECT m.plate_set_id FROM ordering.quote_fee_line_making m
+                  JOIN ordering.quote_fee_line f ON f.id = m.quote_fee_line_id
+                 WHERE f.quote_id = ? ORDER BY m.seq""", UUID.class, draft.id())).containsExactly(partial, remade);
+        assertThat(feeOrderOf(partial)).isEqualTo(orderId);
+        assertThat(feeOrderOf(remade)).as("one making, one order").isEqualTo(orderId);
+
+        Quotes.QuoteView parentQuote = drafted(parent.sku(), List.of());
+        assertThat(parentQuote.fees()).isEmpty();
+        assertThat(parentQuote.priceCheck().plateFees().getFirst().reason()).isEqualTo("FEE_CARRIED");
+    }
+
+    @Test
+    @DisplayName("A2: the coordinator cannot make the company bear expired plates by a flag - a reason and a quote "
+            + "agreed before they expired are required")
+    void theCompanyBearsExpiredPlatesOnlyForAQuoteAgreedBefore() {
+        CustomerSkuRows.Issued issued = sku(false);
+        UUID set = tx.execute(s -> PlateSetRows.notMade(jdbc, issued.id()));
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer(), LocalDate.now(VIETNAM).minusYears(5)));
+        assertThatThrownBy(() -> plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED,
+                new BigDecimal("1200000"), true, null, coordinator))
+                .extracting(PlateFeeMakingsIntegrationTest::code).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+        assertThatThrownBy(() -> plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED,
+                new BigDecimal("1200000"), true, "the customer is a good one", coordinator))
+                .satisfies(e -> {
+                    assertThat(code(e)).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
+                    assertThat(((BusinessException) e).details().toString()).contains("NO_QUOTE_BEFORE_EXPIRY");
+                });
+        UUID remade = plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED, new BigDecimal("1200000"),
+                false, null, coordinator).id();
+        Quotes.QuoteView quote = drafted(issued.sku(), List.of());
+        assertThat(quote.priceCheck().plateFees().getFirst().reason()).as("the customer's remake").isEqualTo("REMAKE");
+        assertThat(feeOrderOf(remade)).isNull();
+    }
+}
