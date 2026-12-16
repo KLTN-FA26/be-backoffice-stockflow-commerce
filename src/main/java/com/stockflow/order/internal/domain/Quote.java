@@ -704,6 +704,24 @@ public final class Quote {
     }
 
     /**
+     * SOAT-CODE-12 F4 (QUYET-DINH-16-12 C5): at the approval each plate fee Sales left as prefilled follows the makings
+     * still to charge ({@code floorBySku}: what they cost now) - another order may have carried one meanwhile, or the
+     * coordinator corrected a cost, and the customer is charged what is still owed. A fee Sales typed is kept, and judged
+     * against the floor of the makings still to charge. A fee with no making left is not dropped here: the approval
+     * measures the breaks Sales submitted, so the manager returns the quote instead (QuoteService.approvePrice). On a
+     * DRAFT waiting for review, before {@link #retakeBands}.
+     */
+    public void followPlateFeesAtApproval(Map<String, java.math.BigDecimal> floorBySku) {
+        Objects.requireNonNull(floorBySku, "floorBySku");
+        requireStatus(QuoteStatus.DRAFT, "approve");
+        requirePriceReview();
+        offer = offer.withFees(offer.fees().stream()
+                .map(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE && fee.sku() != null
+                        ? fee.followingFloor(floorBySku.get(fee.sku().code())) : fee)
+                .toList());
+    }
+
+    /**
      * Owner decision D1: the bands and plate charges measured again at the approval, in place of those taken at the
      * submission - while the quote still waits for review, a DRAFT, and stored before {@link #approvePrice} moves its
      * status (the freeze triggers refuse them on a quote that is not a draft). Only the bands move: the breaks, their

@@ -569,7 +569,11 @@ class QuoteService implements Quotes {
         requireCustomerSkus(quote, "sent");
         requireNewWorkFor(quote.customerId());
         requireActiveSkus(quote.quoteNumber(), quote.offer());
-        Map<String, PlateFeeRule.Verdict> plateVerdicts = requirePlateFees(quote);
+        // SOAT-CODE-12 F4 (C5): the plate fees follow the makings still to charge - a prefilled fee their cost, a typed
+        // fee kept and judged against them; a fee with no making left, or a making now owed with no fee, is refused:
+        // the manager returns the quote to Sales.
+        quote.followPlateFeesAtApproval(plateFloors(plateVerdicts(quote.offer())));
+        Map<String, PlateFeeRule.Verdict> plateVerdicts = requirePlateFees(quote, true);
         // D1: measured again, the sheets locked - a break whose cost lapsed or was replaced by none refuses it here.
         QuoteFloorCheck.Result check = floorCheck(quote.offer(), true);
         requirePricingReady(quote, check, plateVerdicts);
@@ -1473,6 +1477,14 @@ class QuoteService implements Quotes {
      * plate fee still on; Sales edits the draft and takes the fee off (an edit that keeps it is refused as well).
      */
     private Map<String, PlateFeeRule.Verdict> requirePlateFees(Quote quote) {
+        return requirePlateFees(quote, false);
+    }
+
+    /**
+     * {@link #requirePlateFees(Quote)}; at an approval ({@code approving}) the refusals tell the Sales Manager to return
+     * the quote to Sales - only Sales edit it (SOAT-CODE-12 F4).
+     */
+    private Map<String, PlateFeeRule.Verdict> requirePlateFees(Quote quote, boolean approving) {
         Map<String, PlateFeeRule.Verdict> verdicts = plateVerdicts(quote.offer());
         java.util.Set<String> withFee = quote.offer().fees().stream()
                 .filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE)
@@ -1483,8 +1495,8 @@ class QuoteService implements Quotes {
         if (!missing.isEmpty()) {
             throw new BusinessException(ErrorCode.QUOTE_PLATE_FEE_MISSING, ("Quote %s: %s needs plates made and has "
                     + "no plate fee; edit the quote to add it").formatted(quote.quoteNumber(), missing), List.of(),
-                    Map.of("skus", missing), "refusal.quote.plateFeeMissing", quote.quoteNumber(),
-                    String.join(", ", missing));
+                    Map.of("skus", missing), approving ? "refusal.quote.plateFeeMissingReturn"
+                            : "refusal.quote.plateFeeMissing", quote.quoteNumber(), String.join(", ", missing));
         }
         List<String> charged = verdicts.values().stream().filter(PlateFeeRule.Verdict::refused)
                 .map(PlateFeeRule.Verdict::sku).filter(withFee::contains).sorted().toList();
@@ -1493,7 +1505,8 @@ class QuoteService implements Quotes {
             charged.forEach(sku -> reasons.put(sku, verdicts.get(sku).reason().name()));
             throw new BusinessException(ErrorCode.QUOTE_PLATE_FEE_REORDER, ("Quote %s: %s carries a plate fee it must "
                     + "not (%s); edit the quote to take it off").formatted(quote.quoteNumber(), charged, reasons),
-                    List.of(), Map.of("skus", charged, "reasons", reasons), "refusal.quote.plateFeeProduced",
+                    List.of(), Map.of("skus", charged, "reasons", reasons), approving
+                            ? "refusal.quote.plateFeeNoMakingLeft" : "refusal.quote.plateFeeProduced",
                     quote.quoteNumber(), String.join(", ", charged));
         }
         return verdicts;

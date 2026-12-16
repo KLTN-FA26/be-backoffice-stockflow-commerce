@@ -73,6 +73,7 @@ class QuotePlateFeeIntegrationTest {
     @Autowired CustomerService customers;
     @Autowired OrderService orders;
     @Autowired JdbcTemplate jdbc;
+    @Autowired com.stockflow.order.internal.service.PlateSetService plateSets;
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
 
@@ -286,6 +287,75 @@ class QuotePlateFeeIntegrationTest {
         assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(jdbc.queryForObject("SELECT price_zone FROM ordering.quote_fee_line WHERE quote_id = ? AND kind = "
                 + "'PLATE_FEE'", String.class, approved.id())).isEqualTo("BELOW_FLOOR");
+    }
+
+    /** A draft of SKUs {@code waived} (its plate fee typed at 0, below the cost) and {@code prefilled} (left as offered). */
+    private Quotes.QuoteView waitingWith(String waived, String prefilled) {
+        List<Quotes.Tier> tiers = List.of(new Quotes.Tier(2, new BigDecimal("3000")));
+        Quotes.QuoteView draft = quotes.create(sales, QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
+                        List.of(new Quotes.Line(waived, 3, tiers), new Quotes.Line(prefilled, 3, tiers)), null,
+                        List.of(new Quotes.Fee(FeeKind.PLATE_FEE, waived, BigDecimal.ZERO)))));
+        assertThat(draft.fees()).extracting(Quotes.FeeView::sku).containsExactlyInAnyOrder(waived, prefilled);
+        Quotes.QuoteView waiting = sendable().send(sales, draft.id(), draft.version());
+        assertThat(waiting.priceReviewPending()).isTrue();
+        return waiting;
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-12 F4: the coordinator corrects a cost while the quote waits - at the approval the "
+            + "prefilled fee follows it, the waived one is approved as it is, the makings written as approved")
+    void aPrefilledFeeFollowsTheMakingsAtTheApproval() {
+        String waived = newDesign();
+        String prefilled = newDesign();
+        Quotes.QuoteView waiting = waitingWith(waived, prefilled);
+        UUID set = setOf(prefilled);
+        plateSets.correctCost(set, jdbc.queryForObject("SELECT version FROM ordering.plate_set WHERE id = ?",
+                Long.class, set), new BigDecimal("1800000"), "quote of the workshop", manager.userId());
+
+        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), quotes.get(manager, waiting.id())
+                .version(), null, false);
+        assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(approved.fees()).filteredOn(f -> prefilled.equals(f.sku())).singleElement()
+                .satisfies(f -> assertThat(f.amount()).isEqualByComparingTo("1800000"));
+        assertThat(jdbc.queryForObject("""
+                SELECT m.plate_cost FROM ordering.quote_fee_line_making m JOIN ordering.quote_fee_line f
+                    ON f.id = m.quote_fee_line_id WHERE f.quote_id = ? AND f.sku = ?""", BigDecimal.class,
+                approved.id(), prefilled)).as("the making row flushed at the approval").isEqualByComparingTo("1800000");
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-12 F4: another order carries a prefilled fee's making while the quote waits - not approved, "
+            + "the manager is told to return the quote")
+    void aPrefilledFeeWithNoMakingLeftIsNotApproved() {
+        String waived = newDesign();
+        String prefilled = newDesign();
+        Quotes.QuoteView waiting = waitingWith(waived, prefilled);
+        converted(accepted(drafted(prefilled, List.of())));
+        assertThatThrownBy(() -> quotes.approvePrice(manager, waiting.id(), quotes.get(manager, waiting.id())
+                .version(), null, false)).satisfies(e -> {
+                    assertThat(code(e)).isEqualTo(ErrorCode.QUOTE_PLATE_FEE_REORDER);
+                    assertThat(((BusinessException) e).messageKey()).isEqualTo("refusal.quote.plateFeeNoMakingLeft");
+                });
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-12 F4: a plate fee Sales typed whose making another order carries now cannot be approved - "
+            + "the manager is told to return the quote")
+    void aTypedFeeWithNoMakingLeftIsNotApproved() {
+        String waived = newDesign();
+        String prefilled = newDesign();
+        Quotes.QuoteView waiting = waitingWith(waived, prefilled);
+        converted(accepted(drafted(waived, List.of())));
+
+        assertThatThrownBy(() -> quotes.approvePrice(manager, waiting.id(), quotes.get(manager, waiting.id())
+                .version(), null, false)).satisfies(e -> {
+                    assertThat(code(e)).isEqualTo(ErrorCode.QUOTE_PLATE_FEE_REORDER);
+                    assertThat(((BusinessException) e).messageKey()).isEqualTo("refusal.quote.plateFeeNoMakingLeft");
+                    assertThat(((BusinessException) e).details().toString()).contains("FEE_CARRIED");
+                });
+        assertThat(quotes.get(sales, waiting.id()).status()).as("still waiting, for Sales to change it")
+                .isEqualTo(QuoteStatus.DRAFT);
     }
 
     @Test
