@@ -436,11 +436,11 @@ SELECT pg_temp.expect_true('A2-3 no company-borne remake of expired plates witho
 
 
 -- ---- A2, review round 2: the keep-until day decides, both sides of its edge (ordering.plate_set_keep_until) ---------
--- A standing quote of a customer SKU, its Vietnam send day, and a kept method with an idle limit. Set E is a kept set
+-- A customer SKU on a standing quote, the first Vietnam day such a quote was sent, and a kept method with an idle limit. Set E is a kept set
 -- of that SKU in use, made long ago and extended to a chosen day (the later of the two is its keep-until day); the
 -- company-borne remake of E is then judged by the trigger alone (the statement is undone after it, accepted or not).
 CREATE TEMP TABLE qa_quoted ON COMMIT DROP AS
-SELECT l.sku, (q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS sent_on,
+SELECT l.sku, min((q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS sent_on,
        (SELECT code FROM product.print_methods WHERE plate_reuse = 'REUSABLE' AND plate_idle_months IS NOT NULL
          ORDER BY code LIMIT 1) AS method,
        (SELECT plate_idle_months FROM product.print_methods WHERE plate_reuse = 'REUSABLE'
@@ -449,7 +449,7 @@ SELECT l.sku, (q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS sent_on,
   FROM ordering.quote q JOIN ordering.quote_line l ON l.quote_id = q.id
   JOIN product.customer_skus c ON c.sku = l.sku
  WHERE q.status IN ('SENT', 'ACCEPTED', 'CONVERTED') AND q.sent_at IS NOT NULL
- ORDER BY q.sent_at DESC, l.sku LIMIT 1;
+ GROUP BY l.sku ORDER BY l.sku LIMIT 1;
 
 -- Set label of the quoted SKU, made on made_on (NULL: never made) at the QA producer, extended to extended (NULL: not
 -- extended), and retired REPLACED as a remake of it leaves it; triggers off.
