@@ -45,8 +45,11 @@ BEGIN
                 -- SOAT-CODE-14 M1: a supplement's order gives back, when applied, a making it carries, not made, that
                 -- no SKU it had and keeps (a KEEP or CHANGE line) prints with - the SKU it adds pays for it again
                 AND NOT (s.fee_state = 'CARRIED' AND s.status = 'NOT_MADE'
-                         AND s.fee_order_id = (SELECT q.amends_order_id FROM ordering.quote q
-                                                WHERE q.id = check_quote_plate_charges.quote_id)
+                         -- EXISTS, not "= (SELECT amends_order_id)": on a quote amending nothing that reads NULL
+                         -- and would let the whole refusal through
+                         AND EXISTS (SELECT 1 FROM ordering.quote q
+                                      WHERE q.id = check_quote_plate_charges.quote_id
+                                        AND q.amends_order_id = s.fee_order_id)
                          AND NOT EXISTS (SELECT 1 FROM ordering.quote_line l
                                            JOIN ordering.plate_set_sku p ON p.sku = l.sku
                                           CROSS JOIN LATERAL ordering.plate_set_printing(p.plate_set_id) c
