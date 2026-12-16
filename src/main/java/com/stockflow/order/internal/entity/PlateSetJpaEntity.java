@@ -13,7 +13,9 @@ import java.util.UUID;
 /**
  * {@code ordering.plate_set} (V20270420000800; KE-HOACH 3.11.3): the table mapping and nothing else. The rules are the
  * {@code PlateSet} aggregate's; {@link #apply} copies what a move changed - status, keeper, the day it was made, cost,
- * extension, retirement - and the columns a set never changes are not updatable.
+ * extension, retirement - and the columns a set never changes are not updatable. {@code based_on_set_id} is updatable
+ * for one move only: a PARTIAL set adopting its base's remake ({@link #adoptBase}; owner decision D3,
+ * {@code tg_plate_set_base_adopted}).
  */
 @Entity
 @Table(name = "plate_set", schema = "ordering")
@@ -27,7 +29,7 @@ public class PlateSetJpaEntity extends BaseEntity {
     @Column(name = "company_borne", nullable = false, updatable = false) private boolean companyBorne;
     @Column(name = "fee_order_id") private UUID feeOrderId;
     @Column(name = "origin_snapshot_id", updatable = false) private UUID originSnapshotId;
-    @Column(name = "based_on_set_id", updatable = false) private UUID basedOnSetId;
+    @Column(name = "based_on_set_id") private UUID basedOnSetId;
     @Column(name = "status", nullable = false, length = 16) private String status;
     @Column(name = "holder_producer_id") private UUID holderProducerId;
     @Column(name = "made_on") private LocalDate madeOn;
@@ -77,6 +79,11 @@ public class PlateSetJpaEntity extends BaseEntity {
         this.retiredReason = retiredReason;
         this.retiredBy = retiredBy;
         this.retiredAt = retiredAt;
+    }
+
+    /** A PARTIAL set prints with its base's remake from now on ({@code PlateSet.baseAdopted}). */
+    public void adoptBase(UUID remadeBaseId) {
+        this.basedOnSetId = remadeBaseId;
     }
 
     public String getMethodCode() { return methodCode; }

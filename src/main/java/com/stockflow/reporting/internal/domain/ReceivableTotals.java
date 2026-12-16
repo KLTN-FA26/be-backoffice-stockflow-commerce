@@ -9,7 +9,7 @@ import java.util.TreeMap;
 
 /**
  * The column sums of the receivables report, one per currency: amounts of two currencies are never added. Every price
- * is in VND ({@code ck_customer_price_currency}), so in practice there is one, but the report does not assume it.
+ * is in VND ({@code ck_standard_price_currency}, {@code ck_einvoice_currency}), so in practice there is one, but the report does not assume it.
  * Credit limits are not summed - a limit is the customer's own, and a sum of them means nothing.
  * <p>
  * {@code customers} counts every line, so a customer whose only debt is an installment due on signing (receivable 0,

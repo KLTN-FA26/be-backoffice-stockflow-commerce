@@ -8,8 +8,9 @@
  * verify the authenticated subject's active portal profile. Plus {@code common} and {@code contracts}, which are
  * available to every module.</p>
  *
- * <p>No price reaches the storefront (13 BR-04). The one price there is - a customer's own, internal, staff-only price
- * list - lives here too, for Sales to start a quote from (13 §4.2).</p>
+ * <p>No price reaches the storefront (13 BR-04). The one price kept here is the standard price of a catalogue variant,
+ * staff-only and a reference only (P3). There is no price per customer or customer group (B2.4, owner decision
+ * 15/12/2026): a quote is priced from the SKU's cost and the margin bands, in {@code order}.</p>
  *
  * <p>The module has two packages and the split is the whole point:</p>
  * <ul>

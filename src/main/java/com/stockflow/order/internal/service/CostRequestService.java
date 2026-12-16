@@ -22,6 +22,8 @@ import com.stockflow.order.api.QuotesFromRequests;
 import com.stockflow.order.internal.domain.CostRequest;
 import com.stockflow.order.internal.domain.CostSheet;
 import com.stockflow.order.internal.domain.Quote;
+import com.stockflow.order.internal.domain.QuoteFloorCheck;
+import com.stockflow.order.internal.domain.QuoteLine;
 import com.stockflow.order.internal.domain.QuoteRepository;
 import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.entity.CostRequestJpaEntity;
@@ -62,6 +64,7 @@ import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -74,9 +77,17 @@ import java.util.stream.Collectors;
  * ({@link #ask}). One OPEN request per SKU: a further reason joins it as a source. A quote request is followed as it is
  * now, read through {@code design :: api}, whatever event told of it - asked, changed, a design approved, closed - so a
  * late or repeated event converges on the same rows. Closing a quote request is not cancelling it: Sales drawing the
- * quote closes it too (SOAT-THIET-KE #2), so its sources then name the quote drawn from it and stay; only a request
- * closed with no quote, or the drawn quote cancelled ({@link #withdrawQuote}), withdraws them. A request left with no
- * live source is cancelled; one whose cartons the sheet in force prices is fulfilled.</p>
+ * quote closes it too (SOAT-THIET-KE #2), so its sources then name the quote drawn from it and stay - asking only what
+ * that quote still carries. A quote is followed too ({@link #followQuote}): every source naming it keeps only the
+ * counts it carries and is withdrawn once the quote no longer needs the SKU - edited out, cancelled, expired or
+ * converted (SOAT-CODE-3 #2). A request closed with no quote withdraws them. A request left with no live source is
+ * cancelled; one whose cartons the sheet in force prices is fulfilled; a fulfilled one stays fulfilled.</p>
+ *
+ * <p>Three rules keep a quote request's ask honest (SOAT-CODE-3 #1, #3, #4): a quote request whose source was withdrawn
+ * asks again with a new one, so what a request must price is always the union of its live sources; a BLOCKED SKU's
+ * sources are left as they are (it may be sold again) and an OBSOLETE SKU's request is cancelled {@code SKU_RETIRED};
+ * and a request Sales cancelled, saying why, is not opened again for the same quote request until the customer asks
+ * other cartons of the SKU.</p>
  *
  * <p><b>Fulfilled</b> in the transaction that saves a cost sheet covering every carton count asked
  * ({@link #fulfilWith}, called by {@code CostSheetService.enter}); a sheet that leaves a count out keeps it OPEN and the
@@ -102,7 +113,7 @@ public class CostRequestService {
 
     /**
      * The advisory lock of the sources naming a quote: taken before its status is read by whoever names it, and by
-     * {@link #withdrawQuote} - so a source naming a quote is never written after its cancellation was followed.
+     * {@link #followQuote} - so a source naming a quote is never written after its end was followed.
      */
     static final String QUOTE_LOCK = "cost-request-quote:";
 
@@ -137,6 +148,28 @@ public class CostRequestService {
     /** What one run of the reminder sent. */
     public record Notices(int dueSoon, int overdue) {
     }
+
+    /**
+     * What a cost sheet just saved did to its SKU's open request: the requests it fulfilled (none or one), and the carton
+     * counts that request still waits for when the sheet leaves some out (empty: nothing of the SKU waits any more).
+     */
+    public record Fulfilment(List<UUID> fulfilled, List<Integer> stillMissing) {
+
+        public Fulfilment {
+            fulfilled = List.copyOf(fulfilled);
+            stillMissing = List.copyOf(stillMissing);
+        }
+
+        static final Fulfilment NOTHING_OPEN = new Fulfilment(List.of(), List.of());
+    }
+
+    /** The statuses of a quote that still needs its SKUs priced: anything but cancelled, expired or converted. */
+    private static final Set<QuoteStatus> NEEDS_PRICING = Set.of(QuoteStatus.DRAFT, QuoteStatus.SENT,
+            QuoteStatus.CHANGES_REQUESTED, QuoteStatus.ACCEPTED);
+
+    private static final String ACTIVE = "ACTIVE";
+    private static final String BLOCKED = "BLOCKED";
+    private static final String OBSOLETE = "OBSOLETE";
 
     private final CostRequestJpaRepository requests;
     private final CostRequestSourceJpaRepository sources;
@@ -198,24 +231,32 @@ public class CostRequestService {
     }
 
     /**
-     * The quote {@code quoteId} was cancelled (THIET-KE c.8): every live source naming it - the quote request's it was
-     * drawn from, Sales' asks from it, a requote's - is withdrawn, and a request left with no source is cancelled
-     * ({@code REQUEST_CLOSED}).
+     * The quote {@code quoteId} as it is now (THIET-KE c.8; SOAT-CODE-3 #2): every live source naming it - the quote
+     * request's it was drawn from, Sales' asks from it, a requote's - keeps only the carton counts of its SKU the quote
+     * still carries, and is withdrawn when it carries none: the SKU or the count edited out of the draft, or the quote
+     * cancelled, expired or converted into its order. A request left with no source is cancelled
+     * ({@code REQUEST_CLOSED}); a fulfilled one is not touched. Read as it is now whatever told of it, so a repeated or
+     * late delivery converges.
      */
     @Transactional
-    public void withdrawQuote(UUID quoteId) {
+    public void followQuote(UUID quoteId) {
         sheets.lockKey(QUOTE_LOCK + Objects.requireNonNull(quoteId, "quoteId"));
         List<UUID> ids = sources.requestsLiveForQuote(quoteId);
         if (ids.isEmpty()) {
             return;
         }
         Instant now = clock.instant();
-        lockSkus(new TreeSet<>(requests.skusOf(ids)));
-        Map<String, CostSheet> inForce = sheetsInForce(requests.skusOf(ids));
+        Map<String, SortedSet<Integer>> carried = quotes.findById(quoteId).filter(q -> needsPricing(q, now))
+                .map(CostRequestService::carried).orElse(Map.of());
+        List<String> skus = requests.skusOf(ids);
+        lockSkus(new TreeSet<>(skus));
+        Map<String, CostSheet> inForce = sheetsInForce(skus);
         for (Loaded loaded : load(requests.findOpenForUpdate(ids))) {
-            loaded.request.withdrawWhere(s -> quoteId.equals(s.quoteId()), now);
-            settle(loaded.request, inForce.get(loaded.request.sku().sku()), now);
-            save(loaded);
+            String sku = loaded.request.sku().sku();
+            if (loaded.request.followQuote(quoteId, carried.getOrDefault(sku, new TreeSet<>()), now)) {
+                settle(loaded.request, inForce.get(sku), now);
+                save(loaded);
+            }
         }
     }
 
@@ -238,23 +279,24 @@ public class CostRequestService {
     /**
      * BR-Q21: {@code sheet}, just saved for its SKU, answers the SKU's open request when it prices every carton count
      * asked - FULFILLED in the cost sheet's transaction; otherwise the request stays OPEN with what is still missing.
-     * The ids answered (none or one), for {@code CostSheetPublished}.
+     * Both told to {@code CostSheetPublished}: the ids answered (none or one), and the counts still awaited, so Sales
+     * are not told a quote can be sent while a count of it still waits (SOAT-CODE-3 #7).
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public List<UUID> fulfilWith(CostSheet sheet, Instant at) {
+    public Fulfilment fulfilWith(CostSheet sheet, Instant at) {
         lockSkus(new TreeSet<>(List.of(sheet.sku())));
         Optional<CostRequestJpaEntity> open = requests.findOpenForUpdate(sheet.customerSkuId());
         if (open.isEmpty()) {
-            return List.of();
+            return Fulfilment.NOTHING_OPEN;
         }
         Loaded loaded = load(List.of(open.get())).get(0);
         LocalDate day = BusinessCalendar.date(at);
         if (!loaded.request.coveredBy(Optional.of(sheet), day)) {
-            return List.of();
+            return new Fulfilment(List.of(), loaded.request.missingCartons(Optional.of(sheet), day));
         }
         loaded.request.fulfil(sheet, day, at);
         save(loaded);
-        return List.of(loaded.request.id());
+        return new Fulfilment(List.of(loaded.request.id()), List.of());
     }
 
     // ---- Sales ------------------------------------------------------------------------------------------------------
@@ -272,11 +314,34 @@ public class CostRequestService {
     @Transactional
     @Auditable(action = AuditAction.CREATE, resourceType = "cost-request", resourceId = "#result?.id()")
     public RequestView ask(CurrentUser user, AskCommand command) {
+        return asked(user, command, (cartons, now) -> CostRequest.Source.salesAsk(Identifiers.newId(),
+                command.quoteId(), cartons, user.userId(), now));
+    }
+
+    /**
+     * A quote drawn up again ({@code RequoteService}, B3.1; THIET-KE c.8) needs a cost of a SKU for some carton counts:
+     * the same as {@link #ask}, in the requote's transaction, but recorded as the requote's own source ({@code REQUOTE},
+     * naming the new draft and the Sales user who drew it up), so the queue says why it is asked. Like every source
+     * naming a quote, {@link #followQuote} withdraws it when the draft stops carrying the count or is cancelled, expired
+     * or converted.
+     *
+     * @throws BusinessException as {@link #ask}; {@code quoteId} is required
+     */
+    @Transactional
+    @Auditable(action = AuditAction.CREATE, resourceType = "cost-request", resourceId = "#result?.id()")
+    public RequestView askForRequote(CurrentUser user, AskCommand command) {
+        UUID quoteId = Objects.requireNonNull(command.quoteId(), "quoteId");
+        return asked(user, command, (cartons, now) -> CostRequest.Source.requote(Identifiers.newId(), quoteId,
+                cartons, user.userId(), now));
+    }
+
+    private RequestView asked(CurrentUser user, AskCommand command,
+                              BiFunction<List<Integer>, Instant, CostRequest.Source> source) {
         String code = command.sku() == null ? "" : command.sku().strip();
         CustomerSku sku = customerSkus.find(code).orElseThrow(() -> new BusinessException(
                 ErrorCode.CUSTOMER_SKU_NOT_FOUND, "Customer SKU " + code + " not found"));
         ownership.requireMayActFor(user, sku.ownerCustomerId());
-        if (!"ACTIVE".equals(sku.status())) {
+        if (!ACTIVE.equals(sku.status())) {
             throw new BusinessException(ErrorCode.COST_SHEET_SKU_INACTIVE,
                     "Customer SKU " + sku.sku() + " is " + sku.status(), List.of(),
                     Map.<String, Object>of("sku", sku.sku()));
@@ -298,8 +363,7 @@ public class CostRequestService {
         }
         Instant now = clock.instant();
         lockSkus(new TreeSet<>(List.of(sku.sku())));
-        CostRequest.Source ask = CostRequest.Source.salesAsk(Identifiers.newId(), command.quoteId(), cartons,
-                user.userId(), now);
+        CostRequest.Source ask = source.apply(cartons, now);
         Optional<CostRequestJpaEntity> open = requests.findOpenForUpdate(sku.id());
         Loaded loaded;
         if (open.isPresent()) {
@@ -325,9 +389,13 @@ public class CostRequestService {
     @Transactional
     @Auditable(action = AuditAction.TRANSITION, resourceType = "cost-request", resourceId = "#id")
     public RequestView cancel(CurrentUser user, UUID id, long version, String reason) {
-        CostRequestJpaEntity peek = requests.findById(id).orElseThrow(() -> new NotFoundException("cost-request", id));
-        ownership.requireMayActFor(user, peek.getCustomerId());
-        lockSkus(new TreeSet<>(List.of(peek.getSku())));
+        // Whose and which SKU, read as plain values: an entity read here would be the one the lock below hands back,
+        // unrefreshed, and a fulfilment committed in between would surface as an optimistic-lock failure instead of
+        // COST_REQUEST_NOT_OPEN (SOAT-CODE-3 #12).
+        CostRequestJpaRepository.Head head = requests.headOf(id).orElseThrow(
+                () -> new NotFoundException("cost-request", id));
+        ownership.requireMayActFor(user, head.getCustomerId());
+        lockSkus(new TreeSet<>(List.of(head.getSku())));
         CostRequestJpaEntity row = requests.findByIdForUpdate(id)
                 .orElseThrow(() -> new NotFoundException("cost-request", id));
         Loaded loaded = load(List.of(row)).get(0);
@@ -420,7 +488,10 @@ public class CostRequestService {
 
     // ---- following quote requests -----------------------------------------------------------------------------------
 
-    /** What a quote request asks now: the cartons of each SKU, the quote drawn from it, whose it is. */
+    /**
+     * What a quote request asks now: the cartons of each SKU (once closed with a quote, only those the quote still
+     * carries), the quote that answers it, whose it is.
+     */
     private record Plan(UUID quoteRequestId, UUID customerId, Map<String, SortedSet<Integer>> wanted, UUID drawnQuoteId,
                         List<UUID> liveRequestIds) {
     }
@@ -431,7 +502,8 @@ public class CostRequestService {
         }
         List<UUID> ordered = quoteRequestIds.stream().filter(Objects::nonNull).distinct().sorted().toList();
         ordered.forEach(id -> sheets.lockKey(QUOTE_REQUEST_LOCK + id));
-        List<Plan> plans = ordered.stream().map(this::plan).toList();
+        Instant now = clock.instant();
+        List<Plan> plans = ordered.stream().map(id -> plan(id, now)).toList();
         SortedSet<String> skus = new TreeSet<>();
         for (Plan plan : plans) {
             skus.addAll(plan.wanted().keySet());
@@ -442,11 +514,10 @@ public class CostRequestService {
         lockSkus(skus);
         Map<String, CostSheet> inForce = sheetsInForce(skus);
         Map<String, CustomerSku> known = customerSkus.findAll(skus);
-        Instant now = clock.instant();
         plans.forEach(plan -> apply(plan, inForce, known, now));
     }
 
-    private Plan plan(UUID quoteRequestId) {
+    private Plan plan(UUID quoteRequestId, Instant now) {
         Optional<QuoteRequests.ProjectRequest> found = quoteRequests.projectRequest(quoteRequestId);
         List<UUID> live = sources.requestsLiveForQuoteRequest(quoteRequestId);
         if (found.isEmpty()) {
@@ -454,7 +525,8 @@ public class CostRequestService {
         }
         QuoteRequests.ProjectRequest request = found.get();
         boolean open = "OPEN".equals(request.status());
-        UUID drawn = open ? null : drawnFrom(request).orElse(null);
+        Quote drawn = open ? null : answeringQuote(request, now).orElse(null);
+        Map<String, SortedSet<Integer>> carried = drawn == null ? null : carried(drawn);
         Map<String, SortedSet<Integer>> wanted = new TreeMap<>();
         if (open || drawn != null) {
             for (QuoteRequests.ProjectLine line : request.lines()) {
@@ -463,14 +535,20 @@ public class CostRequestService {
                 }
             }
         }
-        return new Plan(quoteRequestId, request.customerId(), wanted, drawn, live);
+        if (carried != null) {
+            // Drawn: the quote replaced the request - a count Sales took off it is asked by nobody any more.
+            wanted.forEach((sku, counts) -> counts.retainAll(carried.getOrDefault(sku, new TreeSet<>())));
+            wanted.values().removeIf(Set::isEmpty);
+        }
+        return new Plan(quoteRequestId, request.customerId(), wanted, drawn == null ? null : drawn.id(), live);
     }
 
     /**
-     * The quote that answered a closed request: the one merged into (a merge ask), else the one drawn from it - not
-     * cancelled. Empty: it closed without a quote (Sales closed it, the customer emptied it, the merge was declined).
+     * The quote that answered a closed request and still needs its SKUs priced: the one merged into (a merge ask), else
+     * the one drawn from it - not cancelled, expired or converted. Empty: it closed without a quote (Sales closed it,
+     * the customer emptied it, the merge was declined), or the quote's need is over.
      */
-    private Optional<UUID> drawnFrom(QuoteRequests.ProjectRequest request) {
+    private Optional<Quote> answeringQuote(QuoteRequests.ProjectRequest request, Instant now) {
         Optional<UUID> answered = request.merge() != null && "ABSORBED".equals(request.merge().state())
                 ? Optional.ofNullable(request.merge().mergedIntoQuoteId())
                 : quotes.findByRequestId(QuotesFromRequests.requestKeyOf(QuotesFromRequests.Scope.PROJECT,
@@ -478,10 +556,10 @@ public class CostRequestService {
         if (answered.isEmpty()) {
             return Optional.empty();
         }
-        // Its status read under the quote's lock: a cancellation committed before is seen, one followed after sees
-        // the sources written here.
+        // Its status read under the quote's lock: an end committed before is seen, one followed after sees the sources
+        // written here.
         sheets.lockKey(QUOTE_LOCK + answered.get());
-        return quotes.findById(answered.get()).filter(q -> q.status() != QuoteStatus.CANCELLED).map(Quote::id);
+        return quotes.findById(answered.get()).filter(q -> needsPricing(q, now));
     }
 
     private void apply(Plan plan, Map<String, CostSheet> inForce, Map<String, CustomerSku> known, Instant now) {
@@ -492,14 +570,26 @@ public class CostRequestService {
                 bySku.put(loaded.request.sku().customerSkuId(), loaded);
             }
         }
-        // A SKU no longer asked (its design left the request, or the request closed with no quote): withdrawn.
+        // The requests it is a live source of: a BLOCKED SKU's are left as they are (it may be sold again); an OBSOLETE
+        // SKU's is cancelled as retired, whoever followed first; a SKU no longer asked (its design left the request,
+        // the request closed with no quote, the quote no longer carries it) has the source withdrawn.
         for (Loaded loaded : bySku.values()) {
+            CustomerSku sku = known.get(loaded.request.sku().sku());
+            if (sku != null && BLOCKED.equals(sku.status())) {
+                continue;
+            }
+            if (sku != null && OBSOLETE.equals(sku.status())) {
+                loaded.request.cancel(CostRequest.CancelKind.SKU_RETIRED, null, now);
+                save(loaded);
+                continue;
+            }
             if (!wanted(plan, known, loaded.request.sku().sku())) {
                 loaded.request.withdrawWhere(s -> plan.quoteRequestId().equals(s.quoteRequestId()), now);
                 settle(loaded.request, inForce.get(loaded.request.sku().sku()), now);
                 save(loaded);
             }
         }
+        Map<UUID, SortedSet<Integer>> droppedBySales = null;
         for (Map.Entry<String, SortedSet<Integer>> asked : plan.wanted().entrySet()) {
             if (!wanted(plan, known, asked.getKey())) {
                 continue;
@@ -510,37 +600,87 @@ public class CostRequestService {
             if (loaded == null) {
                 loaded = requests.findOpenForUpdate(sku.id()).map(row -> load(List.of(row)).get(0)).orElse(null);
             }
-            if (loaded != null) {
-                Optional<CostRequest.Source> source = loaded.request.sourceOfQuoteRequest(plan.quoteRequestId());
-                if (source.isPresent()) {
-                    if (!source.get().live()) {
-                        // uk_cost_request_source_request: the quote request had its say on this request and took it
-                        // back; it cannot name it again while the request stays open for other reasons.
-                        continue;
-                    }
-                    loaded.request.followQuoteRequest(plan.quoteRequestId(), asked.getValue(), plan.drawnQuoteId());
-                } else if (!CostRequest.missing(asked.getValue(), sheet, today).isEmpty()) {
-                    loaded.request.add(CostRequest.Source.quoteRequest(Identifiers.newId(), plan.quoteRequestId(),
-                            plan.drawnQuoteId(), asked.getValue(), now));
-                } else {
-                    continue;
-                }
+            if (loaded != null && loaded.request.liveSourceOfQuoteRequest(plan.quoteRequestId()).isPresent()) {
+                loaded.request.followQuoteRequest(plan.quoteRequestId(), asked.getValue(), plan.drawnQuoteId());
                 settle(loaded.request, sheet.orElse(null), now);
                 save(loaded);
-            } else if (!CostRequest.missing(asked.getValue(), sheet, today).isEmpty()) {
-                Loaded opened = opened(sku, CostRequest.Source.quoteRequest(Identifiers.newId(),
-                        plan.quoteRequestId(), plan.drawnQuoteId(), asked.getValue(), now), now);
+                continue;
+            }
+            if (CostRequest.missing(asked.getValue(), sheet, today).isEmpty()) {
+                continue;
+            }
+            if (droppedBySales == null) {
+                droppedBySales = droppedBySales(plan.quoteRequestId());
+            }
+            if (asked.getValue().equals(droppedBySales.get(sku.id()))) {
+                // Sales cancelled this ask, saying why (the customer dropped the SKU): it stands until the customer
+                // asks other cartons of it.
+                continue;
+            }
+            CostRequest.Source source = CostRequest.Source.quoteRequest(Identifiers.newId(), plan.quoteRequestId(),
+                    plan.drawnQuoteId(), asked.getValue(), now);
+            if (loaded != null) {
+                // A new source: none of this quote request is live on the request (never was, or withdrawn).
+                loaded.request.add(source);
+                settle(loaded.request, sheet.orElse(null), now);
+                save(loaded);
+            } else {
+                Loaded opened = opened(sku, source, now);
                 save(opened);
                 announceIfOpened(opened);
             }
         }
     }
 
+    /**
+     * The SKUs whose latest request asked by the quote request {@code quoteRequestId} Sales cancelled with a reason, each
+     * with the cartons that source asked. One statement, no entity read (the requests are locked later).
+     */
+    private Map<UUID, SortedSet<Integer>> droppedBySales(UUID quoteRequestId) {
+        Map<UUID, SortedSet<Integer>> dropped = new HashMap<>();
+        Set<UUID> seen = new HashSet<>();
+        for (CostRequestSourceJpaRepository.Asked asked : sources.askedByQuoteRequest(quoteRequestId)) {
+            if (!seen.add(asked.customerSkuId())) {
+                continue;
+            }
+            if (CostRequest.CancelKind.BY_SALES.name().equals(asked.cancelKind())) {
+                dropped.put(asked.customerSkuId(), new TreeSet<>(asked.cartons()));
+            }
+        }
+        return dropped;
+    }
+
     /** Whether the plan still asks for {@code sku}: on it, an ACTIVE SKU of the request's own customer. */
     private static boolean wanted(Plan plan, Map<String, CustomerSku> known, String sku) {
         CustomerSku found = known.get(sku);
-        return plan.wanted().containsKey(sku) && found != null && "ACTIVE".equals(found.status())
+        return plan.wanted().containsKey(sku) && found != null && ACTIVE.equals(found.status())
                 && found.ownerCustomerId().equals(plan.customerId());
+    }
+
+    /** Whether {@code quote} still needs its SKUs priced, as its status reads at {@code now}. */
+    private static boolean needsPricing(Quote quote, Instant now) {
+        return NEEDS_PRICING.contains(quote.statusAt(now));
+    }
+
+    /**
+     * The carton counts {@code quote} carries per SKU: every break of a line measured against its cost (the line's own
+     * cartons when it has no break yet) - exactly what sending it prices (QuoteFloorCheck).
+     */
+    static Map<String, SortedSet<Integer>> carried(Quote quote) {
+        Map<String, SortedSet<Integer>> carried = new TreeMap<>();
+        for (QuoteLine line : quote.offer().lines()) {
+            if (!QuoteFloorCheck.measured(line) || line.sku() == null) {
+                continue;
+            }
+            SortedSet<Integer> counts = carried.computeIfAbsent(line.sku().code(), k -> new TreeSet<>());
+            if (line.tiers().isEmpty()) {
+                counts.add(line.quantity());
+            } else {
+                line.tiers().forEach(tier -> counts.add(tier.minQuantity()));
+            }
+            counts.removeIf(c -> c < 1);
+        }
+        return carried;
     }
 
     // ---- shared steps -----------------------------------------------------------------------------------------------
@@ -577,13 +717,14 @@ public class CostRequestService {
     }
 
     /**
-     * A new request for {@code sku}, due {@code cost_request_due_hours} working hours on (BusinessHours.standard(),
-     * the policy's setting), marked "revision of" the SKU its design revises.
+     * A new request for {@code sku}, due {@code cost_request_due_hours} of the policy's working hours on - eight of them
+     * one working day of {@code BusinessHours.standard()} ({@link CostRequest#dueAt}) - marked "revision of" the SKU its
+     * design revises.
      */
     private Loaded opened(CustomerSku sku, CostRequest.Source first, Instant now) {
         CostRequest.RevisionOf revisionOf = revisions.parentOf(sku)
                 .map(parent -> new CostRequest.RevisionOf(parent.id(), parent.sku())).orElse(null);
-        Instant due = BusinessHours.standard().plusWorkingHours(now, policies.company().costRequestDueHours());
+        Instant due = CostRequest.dueAt(BusinessHours.standard(), now, policies.company().costRequestDueHours());
         CostRequest request = CostRequest.open(Identifiers.newId(),
                 new CostRequest.SkuFacts(sku.id(), sku.sku(), sku.ownerCustomerId()), revisionOf, first, now, due);
         return new Loaded(null, new ArrayList<>(), request, true);

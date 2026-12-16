@@ -17,8 +17,9 @@ import java.util.UUID;
 
 /**
  * What the cost sheet notices read and write (ADR-0021; KE-HOACH 3.2c T1, T4; B2.8), one statement per kind of fact
- * whatever the number of sheets: the sheets in force ending soon, which SKUs are in use, the sheets saved in a window,
- * and the day each notice ran ({@code ordering.cost_sheet_notice_run}, V20270420001600).
+ * whatever the number of sheets: the sheets in force ending soon, which SKUs are in use, the sheets no digest listed
+ * yet, the day each notice ran ({@code ordering.cost_sheet_notice_run}, V20270420001600) and the sheets each digest
+ * listed ({@code ordering.cost_sheet_digest_item}, V20270420001910).
  */
 @Repository
 public class CostSheetNoticeQueries {
@@ -32,7 +33,7 @@ public class CostSheetNoticeQueries {
     }
 
     /**
-     * A sheet saved in a digest's window.
+     * A sheet a digest is to list.
      *
      * @param previousOverride the sheet it replaced carried a SKU band of its own and this one is not an extension
      *                         (an extension carries the band with it, KE-HOACH T1b)
@@ -81,8 +82,12 @@ public class CostSheetNoticeQueries {
                 String.class));
     }
 
-    /** The sheets entered after {@code from} and up to {@code until}, in the order they were saved. */
-    public List<Saved> savedBetween(Instant from, Instant until) {
+    /**
+     * The sheets entered after {@code floor} and up to {@code until} that no digest listed yet, in the order they were
+     * saved (SOAT-CODE-5 F2): what a digest reads is what was committed, so a sheet entered before one digest and
+     * committed after it has no row and is read by the next.
+     */
+    public List<Saved> notDigested(Instant floor, Instant until) {
         return jdbc.query("""
                 SELECT s.id, s.sku, s.customer_id, s.origin, s.entered_at,
                        s.origin <> 'EXTENDED' AND EXISTS (
@@ -91,10 +96,32 @@ public class CostSheetNoticeQueries {
                             WHERE p.superseded_by_id = s.id) AS previous_override
                   FROM ordering.sku_cost_sheet s
                  WHERE s.entered_at > :from AND s.entered_at <= :until
+                   AND NOT EXISTS (SELECT 1 FROM ordering.cost_sheet_digest_item i WHERE i.cost_sheet_id = s.id)
                  ORDER BY s.entered_at, s.id""",
-                new MapSqlParameterSource("from", Timestamp.from(from)).addValue("until", Timestamp.from(until)),
+                new MapSqlParameterSource("from", Timestamp.from(floor)).addValue("until", Timestamp.from(until)),
                 (rs, n) -> new Saved(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class),
                         rs.getString(4), rs.getTimestamp(5).toInstant(), rs.getBoolean(6)));
+    }
+
+    /**
+     * The start of the first digest's window: the oldest a digest looks, so the sheets saved before there was a digest
+     * are never sent as news; empty before the first digest.
+     */
+    public Optional<Instant> firstDigestFrom() {
+        return jdbc.query("SELECT min(covered_from) FROM ordering.cost_sheet_notice_run WHERE kind = 'DIGEST'",
+                (rs, n) -> rs.getTimestamp(1)).stream().filter(java.util.Objects::nonNull).map(Timestamp::toInstant)
+                .findFirst();
+    }
+
+    /** Records that the digest of {@code day} listed {@code sheetIds}: in the transaction that wrote its run row. */
+    public void listed(LocalDate day, List<UUID> sheetIds) {
+        if (sheetIds.isEmpty()) {
+            return;
+        }
+        jdbc.batchUpdate("INSERT INTO ordering.cost_sheet_digest_item (cost_sheet_id, kind, day) "
+                + "VALUES (:sheet, 'DIGEST', :day)", sheetIds.stream()
+                .map(id -> new MapSqlParameterSource("sheet", id).addValue("day", day))
+                .toArray(MapSqlParameterSource[]::new));
     }
 
     /** The end of the window of the latest run of {@code kind} before {@code day}; empty when it never ran. */

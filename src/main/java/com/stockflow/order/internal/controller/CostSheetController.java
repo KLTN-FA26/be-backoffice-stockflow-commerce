@@ -101,9 +101,9 @@ class CostSheetController {
 
     @PostMapping("/api/v1/cost-sheets/{id}/extension")
     @Operation(summary = "\"Gia hạn giá vốn\" (T1b): a new sheet of the same SKU with the same breaks and costs, valid "
-            + "from today for the policy's default days, origin EXTENDED; the old one is superseded and its SKU band "
-            + "goes with it. 404 COST_SHEET_NOT_FOUND; 409 COST_SHEET_SUPERSEDED, OPTIMISTIC_LOCK, "
-            + "COST_SHEET_SKU_INACTIVE")
+            + "from today for the policy's default days, never ending before the old one, origin EXTENDED; the old one "
+            + "is superseded and its SKU band goes with it. 404 COST_SHEET_NOT_FOUND; 409 COST_SHEET_SUPERSEDED, "
+            + "OPTIMISTIC_LOCK, COST_SHEET_SKU_INACTIVE, COST_SHEET_EXTENSION_NOT_LATER")
     @RequiresPermission(resource = OrderResources.COST_SHEETS, action = Action.CREATE)
     public ApiResponse<SheetView> extend(@PathVariable UUID id, @Valid @RequestBody ExtensionRequest request,
                                          @AuthenticatedUser CurrentUser user) {

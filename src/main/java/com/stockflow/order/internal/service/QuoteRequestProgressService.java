@@ -197,18 +197,25 @@ public class QuoteRequestProgressService {
         Instant due = submitted == null ? null : review.dueAt();
         boolean approved = review != null && "APPROVED".equals(review.outcome())
                 && review.revision() == quote.revision();
-        // A draft again after it was sent: since the customer's answer it was reopened after; a draft whose price
-        // review was refused: since the refusal.
+        // A draft again: since it last became one - reopened after the customer's answer, taken back by Sales, merged
+        // (its history, SOAT-CODE-3 #6) - or since its price review of this revision was refused or withdrawn,
+        // whichever came last.
         Instant backToDraft = null;
         if (status == QuoteStatus.DRAFT && !pending) {
-            if (review != null && "REJECTED".equals(review.outcome()) && review.revision() == quote.revision()) {
-                backToDraft = review.decidedAt();
-            } else if (quote.sentAt() != null) {
-                backToDraft = quote.respondedAt();
-            }
+            Instant handedBack = review != null && review.revision() == quote.revision()
+                    && ("REJECTED".equals(review.outcome()) || "WITHDRAWN".equals(review.outcome()))
+                    ? review.decidedAt() : null;
+            backToDraft = latest(handedBack, queries.lastBackToDraft(quote.id()).orElse(null));
         }
         return new QuoteRequestProgress.QuoteFacts(status, pending, submitted, due, approved, quote.sentAt(),
                 quote.respondedAt(), backToDraft);
+    }
+
+    private static Instant latest(Instant a, Instant b) {
+        if (a == null) {
+            return b;
+        }
+        return b == null || a.isAfter(b) ? a : b;
     }
 
     /** As {@code Quote.statusAt}: a sent quote past its validity is EXPIRED. */

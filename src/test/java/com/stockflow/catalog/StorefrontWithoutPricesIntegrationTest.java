@@ -9,7 +9,7 @@ import com.stockflow.support.Await;
 import com.stockflow.support.CartonRows;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
-import com.stockflow.support.KeptCheckoutPrices;
+import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
@@ -56,20 +56,21 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <ul>
  *   <li>A signed-in customer reading the list, a search, the suggestions, a product page or its gallery is told no
- *       price, tier, MOQ or stock figure - even while it holds an internal price on its own SKU and a price kept from
- *       before 4B-2 on the very variant the page shows (BR-04, BR-11). Checked on every field name of the answer and on
+ *       price, tier, MOQ or stock figure - even while its own SKU has a cost in force and the very variant the page
+ *       shows has a standard price (BR-04, BR-11). Checked on every field name of the answer and on
  *       the price values themselves, so a price under a new name fails too.</li>
  *   <li>The stock indicator answers only for the caller's own SKUs, in whole cartons of the SKU's standard size, against
  *       the default threshold of 5 cartons, summed over every warehouse, and never as a number (§4.4 step 4, BR-07,
  *       BR-12); another customer's SKU and a variant (quy cách) are not there at all (BR-02, BR-11). Only an ACTIVE
  *       customer gets it (BR-03), at most 50 SKUs at a time.</li>
  *   <li>The removed price routes are gone for whoever asks and change nothing; the group-price permission is gone with
- *       them (BR-04: no base price, no group price; open-questions D14).</li>
+ *       them (BR-04: no base price, no group price; open-questions D14), and since B2.4 the customer's own price list
+ *       with its permission (owner decision 15/12/2026: no price per customer).</li>
  *   <li>Publishing a product asks for no price (§4.1 step 2), and the published product is on the storefront.</li>
- *   <li>The customer's internal price stays staff-only (§4.2 step 4, BR-10).</li>
+ *   <li>The standard price, the one price the catalogue keeps (a reference, P3), stays staff-only (BR-10).</li>
  * </ul>
  *
- * <p>Checkout ({@code POST /api/v1/orders}, kept until 5-2) is {@link CustomerPricingIntegrationTest}'s. This class
+ * <p>Checkout ({@code POST /api/v1/orders}, gone with 5-2) is {@link CustomerPricingIntegrationTest}'s. This class
  * shares that test's application context on purpose - same imports, same properties - so a full build starts one
  * secured context for both, not two.</p>
  */
@@ -128,16 +129,17 @@ class StorefrontWithoutPricesIntegrationTest {
         String slug = publish(product);
         awaitListed(owner, marker);
 
-        // Everything a price or a stock figure could be read from: the customer's internal price on its own SKU, a price
-        // kept from before 4B-2 on the variant the page shows, and plenty of stock on the customers' SKUs (a variant
-        // holds none since V20270105000100: only a customer's SKU has an inventory item).
+        // Everything a price or a stock figure could be read from: the cost of the customer's own SKU, the standard
+        // price of the variant the page shows, and plenty of stock on the customers' SKUs (a variant holds none since
+        // V20270105000100: only a customer's SKU has an inventory item).
         String own = CustomerSkuRows.issueOn(jdbc, tx, owner.customerId(), product, CARTON).sku();
         String others = CustomerSkuRows.issueOn(jdbc, tx, other.customerId(), product, CARTON).sku();
-        mvc.perform(post(customerPrice(owner.customerId(), own)).header("Authorization", bearer(manager))
+        CostSheetRows.cover(jdbc, tx, entityManager, own, INTERNAL);
+        withoutStandardPrice(product.sku());
+        mvc.perform(post(standardPrice(product.sku())).header("Authorization", bearer(manager))
                         .contentType("application/json")
-                        .content("{\"tiers\":[{\"minQuantity\":2,\"unitPrice\":" + INTERNAL + "}]}"))
+                        .content("{\"tiers\":[{\"minQuantity\":2,\"unitPrice\":" + KEPT + "}]}"))
                 .andExpect(status().isCreated());
-        KeptCheckoutPrices.give(jdbc, tx, owner.customerId(), product.sku(), KEPT);
         for (String sku : List.of(own, others)) CustomerSkuRows.stock(jdbc, tx, sku, 600);
 
         JsonNode cards = storefront(owner, LIST, "q", marker).get("items");
@@ -243,10 +245,8 @@ class StorefrontWithoutPricesIntegrationTest {
         Buyer owner = buyer("ACTIVE");
         ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
         String own = CustomerSkuRows.issueOn(jdbc, tx, owner.customerId(), product, CARTON).sku();
-        mvc.perform(post(customerPrice(owner.customerId(), own)).header("Authorization", bearer(manager))
-                        .contentType("application/json")
-                        .content("{\"tiers\":[{\"minQuantity\":1,\"unitPrice\":" + INTERNAL + "}]}"))
-                .andExpect(status().isCreated());
+        String customerPrice = "/api/v1/catalog/customer-prices/" + owner.customerId() + "/" + own;
+        String tiers = "{\"tiers\":[{\"minQuantity\":1,\"unitPrice\":" + INTERNAL + "}],\"version\":0}";
         UUID segment = Identifiers.newId();
         tx.executeWithoutResult(s -> jdbc.update(
                 "INSERT INTO customer.segment(id, code, name, version, created_at) VALUES (?, ?, 'Dai ly', 0, now())",
@@ -266,7 +266,12 @@ class StorefrontWithoutPricesIntegrationTest {
                 () -> get(group), () -> post(group).contentType("application/json").content(price),
                 () -> put(group).contentType("application/json").content(price),
                 () -> delete(group).param("version", "0"),
-                () -> get(customerPrice(owner.customerId(), own) + "/schedule"));
+                // B2.4: the customer's own price list, every route of it.
+                () -> get("/api/v1/catalog/customer-prices").param("customerId", owner.customerId().toString()),
+                () -> get(customerPrice), () -> post(customerPrice).contentType("application/json").content(tiers),
+                () -> put(customerPrice).contentType("application/json").content(tiers),
+                () -> delete(customerPrice).param("version", "0"),
+                () -> get(customerPrice + "/schedule"));
         for (Supplier<MockHttpServletRequestBuilder> request : removed) {
             mvc.perform(request.get()).andExpect(status().isUnauthorized());
             // The Sales Manager and the System Admin held every one of these routes' permissions.
@@ -278,20 +283,23 @@ class StorefrontWithoutPricesIntegrationTest {
                 .andExpect(status().isNotFound());
         assertThat(footprint(owner.customerId(), product, segment)).isEqualTo(before);
 
-        // The data behind them is gone too, and so is the group-price permission, from every role (ADR-0008).
+        // The data behind them is gone too, and so are the group-price and customer-price permissions, from every role
+        // (ADR-0008).
         assertThat(jdbc.queryForObject("SELECT to_regclass('catalog.pricing_rule') IS NULL"
-                + " AND to_regclass('catalog.promotion') IS NULL", Boolean.class)).isTrue();
+                + " AND to_regclass('catalog.promotion') IS NULL AND to_regclass('catalog.customer_price') IS NULL"
+                + " AND to_regclass('catalog.customer_price_tier') IS NULL", Boolean.class)).isTrue();
         assertThat(jdbc.queryForList("""
                 SELECT column_name FROM information_schema.columns
                 WHERE table_schema = 'catalog' AND table_name = 'catalog_entry'""", String.class))
                 .doesNotContain("price", "currency");
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM identity.permission
-                WHERE resource = 'catalog-segment-prices' OR code LIKE 'catalog-segment-prices:%'""", Long.class))
+                WHERE resource IN ('catalog-segment-prices', 'catalog-customer-prices')
+                   OR code LIKE 'catalog-segment-prices:%' OR code LIKE 'catalog-customer-prices:%'""", Long.class))
                 .isZero();
         for (String role : List.of("SALES_MANAGER", "SALES_STAFF", "SYSTEM_ADMIN")) {
             assertThat(identities.roleMatrix(role).groups().stream().flatMap(g -> g.resources().stream())
-                    .map(r -> r.code())).as(role).doesNotContain("catalog-segment-prices");
+                    .map(r -> r.code())).as(role).doesNotContain("catalog-segment-prices", "catalog-customer-prices");
         }
     }
 
@@ -301,9 +309,6 @@ class StorefrontWithoutPricesIntegrationTest {
     void aProductIsPublishedWithoutAnyPriceAndIsThenOnTheStorefront() throws Exception {
         String marker = marker();
         ReferenceRows.ProductRow product = approvedWithGallery(marker);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM catalog.customer_price WHERE sku = ?", Long.class,
-                product.sku())).as("not a price of any kind for its SKU").isZero();
-
         String slug = publish(product);
 
         assertThat(jdbc.queryForObject("SELECT status FROM product.products WHERE id = ?", String.class,
@@ -314,27 +319,29 @@ class StorefrontWithoutPricesIntegrationTest {
                 .isEqualTo(product.productId().toString());
     }
 
-    // ------------------------------------------------------------------ §4.2 step 4, BR-10: the internal price is staff's
+    // ------------------------------------------------------------------ BR-10: the standard price is staff's
 
     @Test
-    void theInternalPriceIsNeverTheCustomers() throws Exception {
+    void theStandardPriceIsNeverTheCustomers() throws Exception {
         Buyer owner = buyer("ACTIVE");
-        String own = CustomerSkuRows.issue(jdbc, tx, entityManager, owner.customerId(), CARTON).sku();
-        String path = customerPrice(owner.customerId(), own);
+        ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
+        CustomerSkuRows.issueOn(jdbc, tx, owner.customerId(), product, CARTON);
+        String path = standardPrice(product.sku());
         String tiers = "{\"tiers\":[{\"minQuantity\":1,\"unitPrice\":" + INTERNAL + "}],\"version\":0}";
+        withoutStandardPrice(product.sku());
         mvc.perform(post(path).header("Authorization", bearer(manager)).contentType("application/json").content(tiers))
                 .andExpect(status().isCreated());
 
         for (Buyer customer : List.of(owner, buyer("ACTIVE"))) {
             String auth = bearer(customer.token());
             for (MockHttpServletRequestBuilder request : List.of(
-                    get("/api/v1/catalog/customer-prices").param("customerId", owner.customerId().toString()),
+                    get("/api/v1/catalog/standard-prices").param("sku", product.sku()),
                     get(path), post(path).contentType("application/json").content(tiers),
                     put(path).contentType("application/json").content(tiers), delete(path).param("version", "0"))) {
                 mvc.perform(request.header("Authorization", auth)).andExpect(status().isForbidden());
             }
         }
-        // Still there, unchanged, for Sales to quote from.
+        // Still there, unchanged, for Sales to read as a reference.
         mvc.perform(get(path).header("Authorization", bearer(sales))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.version").value(0))
                 .andExpect(jsonPath("$.data.tiers[0].unitPrice").value(INTERNAL));
@@ -384,13 +391,13 @@ class StorefrontWithoutPricesIntegrationTest {
         return answer;
     }
 
-    /** What a removed route could have written: the customer's prices, the product and its entries, their audit. */
+    /** What a removed route could have written: the variant's prices, the product and its entries, their audit. */
     private Map<String, Object> footprint(UUID customerId, ReferenceRows.ProductRow product, UUID segment) {
         return Map.of(
                 "prices", jdbc.queryForList("""
-                        SELECT p.sku, p.version, t.min_quantity, t.unit_price FROM catalog.customer_price p
-                        JOIN catalog.customer_price_tier t ON t.customer_price_id = p.id WHERE p.customer_id = ?
-                        ORDER BY p.sku, t.min_quantity""", customerId),
+                        SELECT p.sku, p.version, t.min_quantity, t.unit_price FROM catalog.standard_price p
+                        JOIN catalog.standard_price_tier t ON t.standard_price_id = p.id WHERE p.sku = ?
+                        ORDER BY t.min_quantity""", product.sku()),
                 "product", jdbc.queryForMap("SELECT * FROM product.products WHERE id = ?", product.productId()),
                 "entries", jdbc.queryForList("SELECT * FROM catalog.catalog_entry WHERE product_id = ? ORDER BY sku",
                         product.productId()),
@@ -528,7 +535,12 @@ class StorefrontWithoutPricesIntegrationTest {
         return "Bearer " + token;
     }
 
-    private static String customerPrice(UUID customerId, String sku) {
-        return "/api/v1/catalog/customer-prices/" + customerId + "/" + sku;
+    /** The fixture's standard price of one ({@code ReferenceRows.standardPriceOfOne}) removed, for a test to set one. */
+    private void withoutStandardPrice(String variantSku) {
+        tx.executeWithoutResult(s -> jdbc.update("DELETE FROM catalog.standard_price WHERE sku = ?", variantSku));
+    }
+
+    private static String standardPrice(String sku) {
+        return "/api/v1/catalog/standard-prices/" + sku;
     }
 }

@@ -130,16 +130,24 @@ public final class CostSheet extends AggregateRoot {
      * "Extend the cost" (KE-HOACH 3.2c T1b; BR-Q36): a new sheet of this sheet's SKU with exactly its breaks and costs,
      * in force from {@code validFrom} (the day it is made) to {@code validUntil}, origin EXTENDED, its source this
      * sheet, entered by whoever clicked. An expired sheet may be extended; one already replaced may not - the newer
-     * sheet is the one to extend. Stated again by {@code tg_sku_cost_sheet_origin} (same breaks, same SKU) and
-     * {@code ck_sku_cost_sheet_window}.
+     * sheet is the one to extend. An extension never shortens (SOAT-CODE-5 F1): it supersedes this sheet, so one
+     * ending on or before this sheet's last day would take validity away - or, ending the same day, change nothing but
+     * the history. Stated again by {@code tg_sku_cost_sheet_origin} (same breaks, same SKU),
+     * {@code tg_sku_cost_sheet_extension_later} and {@code ck_sku_cost_sheet_window}.
      *
      * @throws BusinessException {@code COST_SHEET_SUPERSEDED} when this sheet was replaced;
-     *         {@code COST_SHEET_VALIDITY_INVALID} as {@link #enter}
+     *         {@code COST_SHEET_VALIDITY_INVALID} as {@link #enter}; {@code COST_SHEET_EXTENSION_NOT_LATER} when
+     *         {@code validUntil} is not after this sheet's last day ({@code details.validUntil})
      */
     public CostSheet extend(UUID newId, LocalDate validFrom, LocalDate validUntil, UUID by, Instant at) {
         Objects.requireNonNull(by, "by");
         requireInForce();
         requireValidity(validFrom, validUntil, at);
+        if (!validUntil.isAfter(this.validUntil)) {
+            throw new BusinessException(ErrorCode.COST_SHEET_EXTENSION_NOT_LATER, "Cost sheet " + id + " runs until "
+                    + this.validUntil + "; an extension to " + validUntil + " would not lengthen it", List.of(),
+                    Map.<String, Object>of("validUntil", this.validUntil.toString()));
+        }
         return new CostSheet(newId, customerSkuId, sku, customerId, Status.ACTIVE, validFrom, validUntil,
                 Origin.EXTENDED, id, null, by, at, null, null, null, breaks, 0);
     }

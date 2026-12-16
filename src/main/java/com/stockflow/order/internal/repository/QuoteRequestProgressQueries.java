@@ -73,6 +73,18 @@ public class QuoteRequestProgressQueries {
                 .stream().findFirst();
     }
 
+    /**
+     * When the quote last became a draft again (its history: reopened, taken back, merged - not its first drafting);
+     * empty when it never did.
+     */
+    public Optional<Instant> lastBackToDraft(UUID quoteId) {
+        Instant at = jdbc.query("""
+                SELECT max(changed_at) FROM ordering.quote_status_history
+                 WHERE quote_id = :id AND to_status = 'DRAFT' AND from_status IS NOT NULL""", Map.of("id", quoteId),
+                rs -> rs.next() ? instant(rs, 1) : null);
+        return Optional.ofNullable(at);
+    }
+
     /** The open pricing requests of {@code skus} (one per SKU at most). */
     public List<OpenCostRequest> openCostRequests(Collection<String> skus) {
         if (skus.isEmpty()) {

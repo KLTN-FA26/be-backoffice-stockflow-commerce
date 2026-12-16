@@ -124,7 +124,7 @@ class AssistantSalesController {
     }
 
     @GetMapping("/quotes/{quoteId}/price-review")
-    @Operation(summary = "The quote's prices beside the customer's price, the standard price and the last price sold",
+    @Operation(summary = "The quote's prices beside the floor, the suggested price and the last price sold",
             description = "Needs sales-quote-price-approvals:APPROVE, the price approval screen's (the resource has no "
                     + "READ). credit is filled only for a caller holding customer-credit-profiles:READ, else null. "
                     + "Deterministic; the quote's own price check still decides whether it needs approval.")
@@ -139,9 +139,9 @@ class AssistantSalesController {
         QuotePriceReview.Credit credit = review.credit();
         return ApiResponse.ok(new PriceReviewResponse(review.quoteId(), review.quoteNumber(), review.quoteStatus(),
                 new PriceReviewResponse.Customer(review.customerId(), review.customerName(), review.customerCode()),
-                review.lines().stream().map(line -> new PriceReviewResponse.Line(line.lineNo(), line.sku(),
-                        line.cartons(), line.unitsPerCarton(), line.quotedUnitPrice(), line.customerPrice(),
-                        line.standardPrice(), line.lastSoldUnitPrice(), line.lastSoldOn(), line.lastSoldOrderNumber(),
+                review.bandAsOf(), review.lines().stream().map(line -> new PriceReviewResponse.Line(line.lineNo(), line.sku(),
+                        line.cartons(), line.unitsPerCarton(), line.quotedUnitPrice(), line.floorUnitPrice(),
+                        line.suggestedUnitPrice(), line.costValidUntil(), line.lastSoldUnitPrice(), line.lastSoldOn(), line.lastSoldOrderNumber(),
                         line.deltaVsReference(), line.reference(), line.flags())).toList(),
                 credit == null ? null : new PriceReviewResponse.Credit(credit.limit(), credit.outstanding(),
                         credit.overdue(), credit.available(), credit.oldestOverdueDueDate(), credit.currency()),

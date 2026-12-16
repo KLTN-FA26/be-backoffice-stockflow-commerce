@@ -177,6 +177,41 @@ class CostSheetExpiryReminderJobIntegrationTest {
         assertThat(narrowIds).contains(idleSheet.toString()).doesNotContain(usedSheet.toString());
     }
 
+    @Test
+    @DisplayName("A sheet of a BLOCKED or OBSOLETE SKU, which cannot be extended, is neither in the reminder nor in "
+            + "GET /cost-sheets/expiring (SOAT-CODE-5 F3); the ACTIVE SKU's sheet ending the same day is")
+    void retiredSkusAreLeftOut() throws Exception {
+        LocalDate day = workingDayFrom(today.plusDays(40));
+        String active = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10, "EXEMPT", false).sku();
+        String blocked = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10, "EXEMPT", false).sku();
+        String obsolete = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10, "EXEMPT", false).sku();
+        UUID activeSheet = CostSheetRows.sheet(jdbc, tx, active, accountant, today, day.plusDays(1),
+                new long[][] {{1, 500}});
+        UUID blockedSheet = CostSheetRows.sheet(jdbc, tx, blocked, accountant, today, day.plusDays(1),
+                new long[][] {{1, 500}});
+        UUID obsoleteSheet = CostSheetRows.sheet(jdbc, tx, obsolete, accountant, today, day.plusDays(1),
+                new long[][] {{1, 500}});
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE product.customer_skus SET status = 'BLOCKED' WHERE sku = ?", blocked);
+            jdbc.update("UPDATE product.customer_skus SET status = 'OBSOLETE', obsoleted_at = NOW() WHERE sku = ?",
+                    obsolete);
+        });
+
+        assertThat(notices.remindExpiring(at(day, LocalTime.of(9, 0))).ran()).isTrue();
+        assertThat(events.stream(CostSheetsExpiring.class)).singleElement().satisfies(e -> assertThat(e.sheets())
+                .extracting(CostSheetsExpiring.Sheet::sheetId).contains(activeSheet)
+                .doesNotContain(blockedSheet, obsoleteSheet));
+
+        JsonNode list = mapper.readTree(new SecuredMvc(mvc, decoder).asRole(Role.ACCOUNTANT, accountant,
+                        get("/api/v1/cost-sheets/expiring").param("withinDays", "60"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data");
+        List<String> ids = new ArrayList<>();
+        list.forEach(n -> ids.add(n.at("/sheetId").asText()));
+        assertThat(ids).contains(activeSheet.toString())
+                .doesNotContain(blockedSheet.toString(), obsoleteSheet.toString());
+    }
+
     private static LocalDate workingDayFrom(LocalDate day) {
         LocalDate d = day;
         while (!BusinessHours.standard().isWorkingDay(d)) {

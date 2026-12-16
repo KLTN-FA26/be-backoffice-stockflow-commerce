@@ -48,7 +48,7 @@ public class PaymentReceiptExportService {
 
     /**
      * What the RECORDED receipts of a filter add up to. A receipt is in one currency and every price is in VND
-     * ({@code ck_customer_price_currency}), so there is one currency in practice; {@code byCurrency} says so rather than
+     * ({@code ck_standard_price_currency}, {@code ck_einvoice_currency}), so there is one currency in practice; {@code byCurrency} says so rather than
      * assuming it, and {@code totalAmount} / {@code currency} are null should there ever be two.
      */
     public record ReceiptSummary(long count, BigDecimal totalAmount, String currency, List<CurrencyTotal> byCurrency) {

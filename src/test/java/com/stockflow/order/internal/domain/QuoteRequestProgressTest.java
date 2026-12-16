@@ -117,12 +117,33 @@ class QuoteRequestProgressTest {
 
         assertThat(QuoteRequestProgress.of(List.of(approvedWaiting(H5, NOW), approvedWaiting(H1, NOW.plusSeconds(60))),
                 true, null, null, NOW).step(StepKey.COSTING).overdue()).isTrue();
-        assertThat(QuoteRequestProgress.of(List.of(approvedWaiting(null, null)), true, null, null, NOW)
-                .step(StepKey.COSTING)).satisfies(s -> {
-                    assertThat(s.state()).as("no request open: still the Accountant's").isEqualTo(State.CURRENT);
-                    assertThat(s.since()).isNull();
-                    assertThat(s.overdue()).isFalse();
-                });
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #5: an unpriced SKU with no open request is Sales' to ask for, since its approval; with "
+            + "neither a live quote nor an open quote request nobody holds costing")
+    void costingNobodyAskedFor() {
+        Step notAsked = QuoteRequestProgress.of(List.of(approvedPriced(), approvedWaiting(null, null)), true, D2, null,
+                NOW).step(StepKey.COSTING);
+        assertThat(notAsked.state()).isEqualTo(State.CURRENT);
+        assertThat(notAsked.holder()).as("the Accountant's queue holds nothing").isEqualTo(HolderRole.SALES);
+        assertThat(notAsked.since()).isEqualTo(D2);
+        assertThat(notAsked.overdue()).isFalse();
+        assertThat(notAsked.done()).isEqualTo(1);
+
+        assertThat(QuoteRequestProgress.of(List.of(approvedWaiting(null, null)), false, null, quote(QuoteStatus.DRAFT),
+                NOW).step(StepKey.COSTING).holder()).as("a live draft still needs it").isEqualTo(HolderRole.SALES);
+        Step closed = QuoteRequestProgress.of(List.of(approvedWaiting(null, null)), false, null, null, NOW)
+                .step(StepKey.COSTING);
+        assertThat(closed.state()).as("closed with no quote: nothing more to do").isEqualTo(State.TODO);
+        assertThat(QuoteRequestProgress.of(List.of(approvedWaiting(null, null)), false, null,
+                quote(QuoteStatus.CANCELLED), NOW).step(StepKey.COSTING).state()).isEqualTo(State.TODO);
+
+        Step mixed = QuoteRequestProgress.of(List.of(approvedWaiting(null, null), approvedWaiting(H1, NOW)), true,
+                null, null, NOW).step(StepKey.COSTING);
+        assertThat(mixed.holder()).as("one SKU in the queue: the Accountant's").isEqualTo(HolderRole.ACCOUNTANT);
+        assertThat(mixed.since()).isEqualTo(H1);
+        assertThat(mixed.overdue()).isTrue();
     }
 
     @Test
@@ -244,7 +265,8 @@ class QuoteRequestProgressTest {
             assertThat(p.phase()).isEqualTo(Phase.PRICING);
             assertThat(p.holder()).isEqualTo(HolderRole.SALES);
             assertThat(p.since()).isEqualTo(H5);
-            assertThat(p.overdue()).isTrue();
+            assertThat(p.overdue()).as("late inside the company: the customer reads \"Đang tính giá\" only (LUONG 5)")
+                    .isFalse();
             assertThat(p.done()).isEqualTo(1);
             assertThat(p.total()).isEqualTo(2);
         });
@@ -259,6 +281,11 @@ class QuoteRequestProgressTest {
                 .forCustomer().get(2);
         assertThat(reviewing.phase()).as("a price approval reads as pricing").isEqualTo(Phase.PRICING);
         assertThat(reviewing.since()).isEqualTo(H1);
+        QuoteFacts lateReview = new QuoteFacts(QuoteStatus.DRAFT, true, H5, H1, false, null, null, null);
+        assertThat(QuoteRequestProgress.of(List.of(approvedPriced()), false, D2, lateReview, NOW).step(
+                StepKey.PRICE_REVIEW).overdue()).as("staff see the review late").isTrue();
+        assertThat(QuoteRequestProgress.of(List.of(approvedPriced()), false, D2, lateReview, NOW).forCustomer().get(2)
+                .overdue()).as("the customer does not").isFalse();
 
         List<CustomerStep> sent = QuoteRequestProgress.of(List.of(approvedPriced()), false, D2,
                 quote(QuoteStatus.SENT), NOW).forCustomer();

@@ -3,7 +3,11 @@ package com.stockflow.order;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.domain.BusinessCalendar;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.security.CurrentUser;
+import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
 import com.stockflow.contracts.CostRequestDueSoon;
 import com.stockflow.contracts.CostRequestOpened;
@@ -12,7 +16,10 @@ import com.stockflow.contracts.CostSheetPublished;
 import com.stockflow.contracts.CustomerSkuStatusChanged;
 import com.stockflow.contracts.DesignProjectQuoteRequested;
 import com.stockflow.contracts.DesignReviewed;
+import com.stockflow.order.internal.domain.CostBreak;
 import com.stockflow.order.internal.service.CostRequestService;
+import com.stockflow.order.internal.service.CostSheetService;
+import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.support.Await;
 import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
@@ -45,6 +52,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -54,7 +62,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -90,6 +104,8 @@ class CostRequestIntegrationTest {
     @Autowired ApplicationEventPublisher publisher;
     @Autowired CostRequestService costRequests;
     @Autowired com.stockflow.product.internal.service.CustomerSkuLifecycleService lifecycle;
+    @Autowired Quotes quotes;
+    @Autowired CostSheetService costSheets;
 
     private SecuredMvc http;
     private UUID accountant;
@@ -428,7 +444,304 @@ class CostRequestIntegrationTest {
                 .isEqualTo(statements(Role.SALES_STAFF, sales, 2));
     }
 
+    // ---- SOAT-CODE-3 ------------------------------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #1: a design leaves the quote request and comes back - a new source asks again beside "
+            + "Sales' ask; the cartons are what the live sources ask; a sheet from 300 leaves 100 waiting")
+    void withdrawnSourceAsksAgain() throws Exception {
+        CustomerSkuRows.Issued a = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
+        UUID design = CustomerSkuRows.designOf(jdbc, a);
+        UUID project = project();
+        UUID request = projectRequest(project, Map.of(inProject(design, project), 100));
+        costRequests.followQuoteRequest(request);
+        UUID id = (UUID) requestOf(a.sku()).get("id");
+        ask(Role.SALES_STAFF, sales, a.sku(), List.of(300), null).andExpect(status().isOk());
+
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET status = 'DRAFT' WHERE id = ?",
+                design));
+        costRequests.followQuoteRequest(request);
+        assertThat(statusOf(id)).as("Sales' ask keeps it open").isEqualTo("OPEN");
+        assertThat(liveCartons(id)).containsExactly(300);
+
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET status = 'APPROVED' WHERE id = ?",
+                design));
+        costRequests.followQuoteRequest(request);
+        costRequests.followQuoteRequest(request);
+        assertThat(sourcesOf(id)).filteredOn(s -> request.equals(s.get("quote_request_id"))).hasSize(2)
+                .filteredOn(s -> s.get("withdrawn_at") == null).singleElement()
+                .satisfies(s -> assertThat(s.get("cartons")).isEqualTo("{100}"));
+        assertThat(liveCartons(id)).containsExactly(100, 300);
+
+        JsonNode sheet = data(enterSheet(a.sku(), 300).andExpect(status().isOk()));
+        UUID sheetId = UUID.fromString(sheet.path("id").asText());
+        assertThat(statusOf(id)).isEqualTo("OPEN");
+        assertThat(row(list(Role.ACCOUNTANT, accountant, Map.of("customerId", customer.toString())), id)
+                .path("missingCartons").toString()).isEqualTo("[100]");
+        assertThat(events.stream(CostSheetPublished.class).filter(e -> e.costSheetId().equals(sheetId)))
+                .singleElement().satisfies(e -> {
+                    assertThat(e.fulfilledRequestIds()).isEmpty();
+                    assertThat(e.stillMissingCartons()).containsExactly(100);
+                });
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #2: a SKU taken off the drawn draft, then a count changed on it - each source no longer "
+            + "carried is withdrawn after the edit commits and its request, left with none, cancelled")
+    void draftEditsWithdraw() throws Exception {
+        CustomerSkuRows.Issued a = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
+        CustomerSkuRows.Issued b = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
+        UUID project = project();
+        UUID request = projectRequest(project, Map.of(inProject(CustomerSkuRows.designOf(jdbc, a), project), 40,
+                inProject(CustomerSkuRows.designOf(jdbc, b), project), 20));
+        costRequests.followQuoteRequest(request);
+        UUID ofA = (UUID) requestOf(a.sku()).get("id");
+        UUID ofB = (UUID) requestOf(b.sku()).get("id");
+        UUID quoteId = UUID.fromString(data(http.asRole(Role.SALES_STAFF, sales,
+                post("/api/v1/design-project-quote-requests/" + request + "/quote")).andExpect(status().isCreated()))
+                .path("id").asText());
+        Await.until("the sources name the quote", ASYNC, () -> quoteId.equals(sourcesOf(ofA).get(0).get("quote_id"))
+                && quoteId.equals(sourcesOf(ofB).get(0).get("quote_id")));
+
+        CurrentUser caller = new CurrentUser(sales, "sales-" + sales, Set.of(Role.SALES_STAFF), Set.of(),
+                DataScope.ALL, Set.of(), Set.of());
+        Quotes.QuoteView draft = quotes.get(caller, quoteId);
+        Quotes.LineView lineB = draft.lines().stream().filter(l -> b.sku().equals(l.sku())).findFirst().orElseThrow();
+        assertThat(lineB.tiers()).as("a drawn line carries its own cartons").isEmpty();
+        Quotes.QuoteView edited = quotes.edit(caller, quoteId, draft.version(), draftOf(draft,
+                List.of(new Quotes.Line(b.sku(), 20, List.of(), false, lineB.batchCartons(), BigDecimal.ZERO))));
+        Await.until("A's request cancelled", ASYNC, () -> "CANCELLED".equals(statusOf(ofA)));
+        assertThat(jdbc.queryForObject("SELECT cancel_kind FROM ordering.cost_request WHERE id = ?", String.class,
+                ofA)).isEqualTo("REQUEST_CLOSED");
+        assertThat(statusOf(ofB)).isEqualTo("OPEN");
+        assertThat(liveCartons(ofB)).containsExactly(20);
+
+        quotes.edit(caller, quoteId, edited.version(), draftOf(edited,
+                List.of(new Quotes.Line(b.sku(), 25, List.of(), false, List.of(25), BigDecimal.ZERO))));
+        Await.until("B's request cancelled: 20 is no longer on the quote", ASYNC,
+                () -> "CANCELLED".equals(statusOf(ofB)));
+        costRequests.followQuoteRequest(request);
+        assertThat(openOf(customer)).as("the quote request drawn asks only what the quote carries").isZero();
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #2: a sent quote swept EXPIRED withdraws its sources and cancels its requests")
+    void expiredQuoteWithdraws() throws Exception {
+        CustomerSkuRows.Issued a = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
+        UUID project = project();
+        UUID request = projectRequest(project, Map.of(inProject(CustomerSkuRows.designOf(jdbc, a), project), 40));
+        costRequests.followQuoteRequest(request);
+        UUID id = (UUID) requestOf(a.sku()).get("id");
+        UUID quoteId = UUID.fromString(data(http.asRole(Role.SALES_STAFF, sales,
+                post("/api/v1/design-project-quote-requests/" + request + "/quote")).andExpect(status().isCreated()))
+                .path("id").asText());
+        Await.until("the source names the quote", ASYNC, () -> quoteId.equals(sourcesOf(id).get(0).get("quote_id")));
+        // Sent long ago and past its validity, as a quote the sweeper finds (sending itself is QuoteIntegrationTest's).
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE ordering.quote_line SET batch_cartons = ARRAY[cartons], "
+                    + "shipping_surcharge_per_carton = 0 WHERE quote_id = ? AND cartons IS NOT NULL", quoteId);
+            jdbc.update("""
+                    UPDATE ordering.quote SET status = 'SENT', sent_at = NOW() - interval '2 days', sent_by = ?,
+                           created_at = NOW() - interval '3 days', valid_until = NOW() - interval '1 minute',
+                           delivery_line1 = '12 Le Loi', delivery_recipient_name = 'Kho nhan hang',
+                           delivery_phone = '0901234567', delivery_ward_code = '26734',
+                           delivery_ward_name = 'Phuong Ben Nghe', delivery_country_code = 'VN',
+                           delivery_province_code = '79', delivery_province_name = 'Thanh pho Ho Chi Minh',
+                           origin_warehouse_id = ?, planned_delivery_batches = 1
+                     WHERE id = ?""", sales, com.stockflow.support.DemoData.WAREHOUSE_HCM, quoteId);
+        });
+
+        assertThat(quotes.expireDue(500)).isPositive();
+        Await.until("the request cancelled with its expired quote", ASYNC, () -> "CANCELLED".equals(statusOf(id)));
+        assertThat(sourcesOf(id)).allSatisfy(s -> assertThat(s.get("withdrawn_at")).isNotNull());
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #3: following a quote request leaves a BLOCKED SKU's request alone and cancels an "
+            + "OBSOLETE one's as SKU_RETIRED")
+    void blockedAndObsoleteSkus() {
+        CustomerSkuRows.Issued a = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
+        UUID project = project();
+        UUID request = projectRequest(project, Map.of(inProject(CustomerSkuRows.designOf(jdbc, a), project), 40));
+        costRequests.followQuoteRequest(request);
+        UUID id = (UUID) requestOf(a.sku()).get("id");
+
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.customer_skus SET status = 'BLOCKED' WHERE id = ?",
+                a.id()));
+        costRequests.followQuoteRequest(request);
+        assertThat(statusOf(id)).isEqualTo("OPEN");
+        assertThat(sourcesOf(id)).singleElement().satisfies(s -> assertThat(s.get("withdrawn_at")).isNull());
+
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.customer_skus SET status = 'OBSOLETE', "
+                + "obsoleted_at = NOW() WHERE id = ?", a.id()));
+        costRequests.followQuoteRequest(request);
+        assertThat(jdbc.queryForMap("SELECT status, cancel_kind FROM ordering.cost_request WHERE id = ?", id))
+                .containsEntry("status", "CANCELLED").containsEntry("cancel_kind", "SKU_RETIRED");
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #4: a request Sales cancelled is not reopened by the quote request asking the same again; "
+            + "other cartons asked open a new one")
+    void salesCancellationStands() throws Exception {
+        CustomerSkuRows.Issued a = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
+        UUID design = CustomerSkuRows.designOf(jdbc, a);
+        UUID project = project();
+        UUID request = projectRequest(project, Map.of(inProject(design, project), 40));
+        costRequests.followQuoteRequest(request);
+        UUID id = (UUID) requestOf(a.sku()).get("id");
+        long version = jdbc.queryForObject("SELECT version FROM ordering.cost_request WHERE id = ?", Long.class, id);
+        cancel(id, version, "Khach bo ma nay").andExpect(status().isOk());
+
+        costRequests.followQuoteRequest(request);
+        requested(request, project);
+        Await.until("the repeated ask followed", ASYNC, this::eventsDone);
+        assertThat(count("SELECT count(*) FROM ordering.cost_request WHERE sku = ? AND status = 'OPEN'", a.sku()))
+                .isZero();
+
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_project_quote_request_line SET cartons = 60 "
+                + "WHERE request_id = ? AND draft_id = ?", request, design));
+        costRequests.followQuoteRequest(request);
+        Map<String, Object> reopened = requestOf(a.sku());
+        assertThat(reopened).containsEntry("status", "OPEN");
+        assertThat(reopened.get("id")).isNotEqualTo(id);
+        assertThat(liveCartons((UUID) reopened.get("id"))).containsExactly(60);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #12: a cancel waiting on the SKU's lock while a sheet fulfils the request answers "
+            + "COST_REQUEST_NOT_OPEN, not a version conflict")
+    void cancelLosingToFulfilment() throws Exception {
+        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
+        JsonNode opened = data(ask(Role.SALES_STAFF, sales, sku, List.of(10), null).andExpect(status().isOk()));
+        UUID id = UUID.fromString(opened.path("id").asText());
+        long version = opened.path("version").asLong();
+        CurrentUser caller = new CurrentUser(sales, "sales-" + sales, Set.of(Role.SALES_STAFF), Set.of(),
+                DataScope.ALL, Set.of(), Set.of());
+        CountDownLatch held = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> fulfilling = pool.submit(() -> tx.executeWithoutResult(s -> {
+                jdbc.queryForObject("SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(?, 0))) l",
+                        Integer.class, "cost-sheet:" + sku);
+                held.countDown();
+                Await.until("the cancel waits on the SKU's lock", ASYNC, () -> waitingOnAdvisoryLocks() > 0);
+                costSheets.enter(new CostSheetService.EnterCostSheetCommand(sku, null, null,
+                        List.of(new CostBreak(1, BigDecimal.valueOf(1000))), null, null), accountant);
+            }));
+            held.await(20, TimeUnit.SECONDS);
+            Future<Throwable> cancelling = pool.submit(() -> {
+                try {
+                    costRequests.cancel(caller, id, version, "Khach doi y");
+                    return null;
+                } catch (Throwable t) {
+                    return t;
+                }
+            });
+            fulfilling.get(30, TimeUnit.SECONDS);
+            assertThat(cancelling.get(30, TimeUnit.SECONDS)).isInstanceOf(BusinessException.class)
+                    .satisfies(t -> assertThat(((BusinessException) t).errorCode())
+                            .isEqualTo(ErrorCode.COST_REQUEST_NOT_OPEN));
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(statusOf(id)).isEqualTo("FULFILLED");
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 #9: the reminder job skips a request another transaction holds, without waiting, and "
+            + "reminds it once it is free")
+    void noticesSkipLockedRows() throws Exception {
+        String late = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
+        Instant now = Instant.now();
+        UUID overdue = openedAt(late, now.minus(Duration.ofHours(10)), now.minus(Duration.ofMinutes(1)));
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> holder = pool.submit(() -> tx.executeWithoutResult(s -> {
+                jdbc.queryForObject("SELECT 1 FROM ordering.cost_request WHERE id = ? FOR UPDATE", Integer.class,
+                        overdue);
+                held.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            held.await(20, TimeUnit.SECONDS);
+            pool.submit(() -> costRequests.sendNotices(Duration.ofHours(2), 500)).get(10, TimeUnit.SECONDS);
+            assertThat(events.stream(CostRequestOverdue.class).filter(e -> e.costRequestId().equals(overdue)))
+                    .as("held elsewhere: skipped").isEmpty();
+            release.countDown();
+            holder.get(30, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+        costRequests.sendNotices(Duration.ofHours(2), 500);
+        assertThat(events.stream(CostRequestOverdue.class).filter(e -> e.costRequestId().equals(overdue))).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-3 test gap: the quote request followed and Sales asking for the same SKU at once - one "
+            + "request, one live source of the quote request, no failure, no deadlock")
+    void concurrentFollowAndAsk() throws Exception {
+        CustomerSkuRows.Issued a = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
+        UUID project = project();
+        UUID request = projectRequest(project, Map.of(inProject(CustomerSkuRows.designOf(jdbc, a), project), 40));
+        CurrentUser caller = new CurrentUser(sales, "sales-" + sales, Set.of(Role.SALES_STAFF), Set.of(),
+                DataScope.ALL, Set.of(), Set.of());
+        int threads = 6;
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        List<Future<?>> runs = new ArrayList<>();
+        try {
+            for (int i = 0; i < threads; i++) {
+                boolean follow = i % 2 == 0;
+                runs.add(pool.submit(() -> {
+                    start.await();
+                    if (follow) {
+                        costRequests.followQuoteRequest(request);
+                    } else {
+                        costRequests.ask(caller, new CostRequestService.AskCommand(a.sku(), List.of(40, 80), null));
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<?> run : runs) {
+                run.get(60, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(count("SELECT count(*) FROM ordering.cost_request WHERE sku = ?", a.sku())).isEqualTo(1L);
+        UUID id = (UUID) requestOf(a.sku()).get("id");
+        assertThat(statusOf(id)).isEqualTo("OPEN");
+        assertThat(count("SELECT count(*) FROM ordering.cost_request_source WHERE quote_request_id = ? "
+                + "AND withdrawn_at IS NULL", request)).isEqualTo(1L);
+        assertThat(count("SELECT count(*) FROM ordering.cost_request_source WHERE cost_request_id = ? "
+                + "AND kind = 'SALES_ASK'", id)).isEqualTo(3L);
+        assertThat(liveCartons(id)).containsExactly(40, 80);
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------------
+
+    private List<Integer> liveCartons(UUID costRequest) {
+        return jdbc.queryForList("SELECT DISTINCT unnest(cartons) AS c FROM ordering.cost_request_source "
+                + "WHERE cost_request_id = ? AND withdrawn_at IS NULL ORDER BY c", Integer.class, costRequest);
+    }
+
+    private long waitingOnAdvisoryLocks() {
+        return count("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+    }
+
+    private static Quotes.Draft draftOf(Quotes.QuoteView view, List<Quotes.Line> lines) {
+        return new Quotes.Draft(view.validUntil(), view.terms(), lines, view.requestedDeliveryDate(),
+                view.fees().stream().map(f -> new Quotes.Fee(f.kind(), f.sku(), f.amount())).toList(),
+                view.plannedDeliveryBatches(), view.deliveryProvinceCode(), view.deliveryProvinceName(),
+                view.deliveryAddressId(), view.originWarehouseId(), null);
+    }
 
     private long statements(Role role, UUID user, int size) throws Exception {
         Map<String, String> params = Map.of("customerId", customer.toString(), "size", String.valueOf(size));

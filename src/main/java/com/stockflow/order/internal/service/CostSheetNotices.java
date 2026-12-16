@@ -6,6 +6,8 @@ import com.stockflow.contracts.CostSheetDigestDue;
 import com.stockflow.contracts.CostSheetsExpiring;
 import com.stockflow.order.internal.repository.CostSheetNoticeQueries;
 import com.stockflow.order.internal.repository.CostSheetNoticeQueries.Kind;
+import com.stockflow.product.api.CustomerSku;
+import com.stockflow.product.api.CustomerSkus;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,6 +18,7 @@ import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -26,7 +29,7 @@ import java.util.Set;
  *   <li>{@link #remindExpiring}: from the opening hour, the Accountant is told in one notice of the sheets in force
  *       whose last day falls within {@code cost_expiry_notice_days} - the SKUs in use first ({@link CostSheetsExpiring});</li>
  *   <li>{@link #sendDigest}: from {@code cost_digest_time}, the Sales Manager is told in one notice of the sheets saved
- *       since the last digest - entered, extended or copied ({@link CostSheetDigestDue}), in place of a notice per
+ *       that no digest told yet - entered, extended or copied ({@link CostSheetDigestDue}), in place of a notice per
  *       sheet. The below-floor price review is not in it: that notice stays immediate.</li>
  * </ul>
  *
@@ -53,11 +56,14 @@ public class CostSheetNotices {
     private final CostSheetNoticeQueries queries;
     private final MarginPolicyReader policies;
     private final ApplicationEventPublisher events;
+    private final CustomerSkus customerSkus;
 
-    CostSheetNotices(CostSheetNoticeQueries queries, MarginPolicyReader policies, ApplicationEventPublisher events) {
+    CostSheetNotices(CostSheetNoticeQueries queries, MarginPolicyReader policies, ApplicationEventPublisher events,
+                     CustomerSkus customerSkus) {
         this.queries = queries;
         this.policies = policies;
         this.events = events;
+        this.customerSkus = customerSkus;
     }
 
     /**
@@ -88,12 +94,20 @@ public class CostSheetNotices {
     }
 
     /**
-     * The sheets in force ending from {@code today} to {@code withinDays} days after it, the SKUs in use first, then
-     * by last day and SKU: the reminder's list, and {@code GET /cost-sheets/expiring}'s.
+     * The sheets in force ending from {@code today} to {@code withinDays} days after it, of SKUs still ACTIVE, the SKUs
+     * in use first, then by last day and SKU: the reminder's list, and {@code GET /cost-sheets/expiring}'s. A sheet of a
+     * BLOCKED or OBSOLETE SKU is left out (SOAT-CODE-5 F3): it keeps its status ACTIVE, but extending it is refused
+     * ({@code COST_SHEET_SKU_INACTIVE}), so listing it under "Gia hạn" would offer a click that cannot work. The SKUs'
+     * status is {@code product}'s, read in one call - no cross-schema join.
      */
     @Transactional(readOnly = true)
     public List<ExpiringSheet> expiringSheets(LocalDate today, int withinDays) {
-        List<CostSheetNoticeQueries.Ending> ending = queries.endingBetween(today, today.plusDays(withinDays));
+        List<CostSheetNoticeQueries.Ending> found = queries.endingBetween(today, today.plusDays(withinDays));
+        Map<String, CustomerSku> skus = found.isEmpty() ? Map.of()
+                : customerSkus.findAll(found.stream().map(CostSheetNoticeQueries.Ending::sku).distinct().toList());
+        List<CostSheetNoticeQueries.Ending> ending = found.stream()
+                .filter(e -> skus.containsKey(e.sku()) && "ACTIVE".equals(skus.get(e.sku()).status()))
+                .toList();
         Set<String> inUse = queries.inUse(ending.stream().map(CostSheetNoticeQueries.Ending::sku).toList(),
                 inUseSince(today));
         return ending.stream()
@@ -122,8 +136,13 @@ public class CostSheetNotices {
 
     /**
      * The Sales Manager's digest of {@code now}'s Vietnam day, if it is a working day, the digest time has come and it
-     * has not run that day: the sheets entered after the previous digest's window - or, before any digest, after the
-     * previous working day's digest time - up to {@code now}.
+     * has not run that day: every sheet entered up to {@code now} that no digest listed - since the first digest's
+     * window, or before any digest since the previous working day's digest time. Its window (covered_from) is the
+     * previous digest's covered_until, the day's news; the sheets it lists are written with its run row.
+     *
+     * <p>Not a window on {@code entered_at} alone (SOAT-CODE-5 F2): a sheet's {@code entered_at} is taken before its
+     * transaction commits, so one entered before a digest read and committed after it would have fallen between two
+     * windows. What was listed is kept instead, so such a sheet goes in the next digest, and none goes in two.</p>
      */
     @Transactional
     public Outcome sendDigest(Instant now) {
@@ -139,13 +158,15 @@ public class CostSheetNotices {
         if (!from.isBefore(now)) {
             return Outcome.notDue(today);
         }
-        List<CostSheetDigestDue.Sheet> sheets = queries.savedBetween(from, now).stream()
+        Instant floor = queries.firstDigestFrom().filter(first -> first.isBefore(from)).orElse(from);
+        List<CostSheetDigestDue.Sheet> sheets = queries.notDigested(floor, now).stream()
                 .map(s -> new CostSheetDigestDue.Sheet(s.sheetId(), s.sku(), s.customerId(), s.origin(),
                         s.previousOverride()))
                 .toList();
         if (!queries.claim(Kind.DIGEST, today, from, now, sheets.size(), now)) {
             return Outcome.notDue(today);
         }
+        queries.listed(today, sheets.stream().map(CostSheetDigestDue.Sheet::sheetId).toList());
         if (!sheets.isEmpty()) {
             events.publishEvent(new CostSheetDigestDue(today, sheets));
         }

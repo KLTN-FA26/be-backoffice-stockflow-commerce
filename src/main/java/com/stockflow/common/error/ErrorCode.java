@@ -48,10 +48,9 @@ public enum ErrorCode {
     /** SCRUM-461: stock, a production order, an order or a design already points at the product. */
     PRODUCT_IN_USE("The product is referenced by stock, production orders, orders or designs", 409),
     PRICE_NOT_AVAILABLE("No selling price is available for this SKU", 409),
-    CUSTOMER_PRICE_NOT_FOUND("This customer has no own price for the SKU", 404),
     /** 13 BR-04 (2026-11-26): the variant has no standard price. */
     STANDARD_PRICE_NOT_FOUND("This variant has no standard price", 404),
-    /** 13 BR-04, BR-05: a standard price is a catalogue variant's; a customer's own SKU has the customer's price. */
+    /** 13 BR-04: a standard price is a catalogue variant's; a customer's own SKU is priced from its cost (B2.4). */
     STANDARD_PRICE_VARIANT_REQUIRED("A standard price is set for a variant of the catalogue, not a customer's own SKU",
             409),
     /** P7: a customer group (customer.segment) that does not exist. */
@@ -432,6 +431,12 @@ public enum ErrorCode {
      */
     COST_SHEET_SUPERSEDED("This cost sheet has been replaced; work on the one in force", 409),
     /**
+     * ADR-0021 (BR-Q36, SOAT-CODE-5 F1): an extension never shortens a cost sheet; one that would end no later than the
+     * sheet it extends changes nothing and is refused. {@code details.validUntil} is the sheet's own last day.
+     */
+    COST_SHEET_EXTENSION_NOT_LATER("This cost sheet already runs at least as long as an extension would; nothing to "
+            + "extend", 409),
+    /**
      * ADR-0021 (BR-Q05, BR-Q08): a margin pair outside 0 <= minimum <= target <= 1000, a price step not offered, a
      * validity, notice or due time out of range, or a pair for a carton break the sheet does not have.
      * {@code details.field}.
@@ -759,7 +764,7 @@ public enum ErrorCode {
      */
     SELLER_PROFILE_UNAVAILABLE("The seller's company details are not configured; quotes, contracts and invoices cannot be drawn up", 503),
     /**
-     * 4B-2 (kltn-docs 14 BR-04, 13 BR-02): a quote line, an order line placed from one, or a customer price names one
+     * 4B-2 (kltn-docs 14 BR-04, 13 BR-02): a quote line or an order line placed from one names one
      * of the customer's own SKUs - not a stock variant or a blank. Another customer's SKU answers VARIANT_NOT_FOUND.
      */
     CUSTOMER_SKU_REQUIRED("Only the customer's own SKUs are quoted and priced for them", 409),

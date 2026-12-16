@@ -37,7 +37,8 @@ import java.util.stream.Collectors;
  *   <li>a pricing request opened, is due soon (two hours before) or is overdue: the Accountant - the active holders of
  *       {@value #ACCOUNTANT}; an overdue one also the Sales Managers (else the System Admins), who watch the queue;</li>
  *   <li>a cost sheet was saved: the customer's Sales - whoever looks after the customer today ({@link SalesNotices}) -
- *       are told the SKU "has a price now"; when the sheet is a revision's copy of its parent SKU's, the Accountant is
+ *       are told the SKU "has a price now", or, when the SKU's request still waits for some counts, which counts still
+ *       wait; when the sheet is a revision's copy of its parent SKU's, the Accountant is
  *       told it was copied, to check it;</li>
  *   <li>cost sheets expire soon: the Accountant, one notice a day listing them, those in use first;</li>
  *   <li>the daily digest: the Sales Managers, one notice a day listing the sheets saved, each with "Giữ như bảng
@@ -106,7 +107,8 @@ class CostNotificationListener {
                 log.info("Cost sheet {}: the customer has no salesperson; the managers' digest tells them",
                         event.costSheetId());
             } else {
-                post(audience.userIds(), priced(event), "Cost sheet " + event.costSheetId() + " (Sales)");
+                post(audience.userIds(), event.stillMissingCartons().isEmpty() ? priced(event) : partlyPriced(event),
+                        "Cost sheet " + event.costSheetId() + " (Sales)");
             }
         }
         if ("COPIED_FROM_PARENT".equals(event.origin())) {
@@ -156,9 +158,9 @@ class CostNotificationListener {
     // ---- messages (static: the unit test reads them) ------------------------------------------------------------
 
     static InboxMessage opened(CostRequestOpened event) {
-        String cartons = event.cartons().stream().map(String::valueOf).collect(Collectors.joining(", "));
         return request(event.costRequestId(), "opened", InboxSeverity.INFO, texts()
-                .getString("inbox.cost.request.opened.title").formatted(sku(event.sku()), cartons, time(event.dueAt())));
+                .getString("inbox.cost.request.opened.title").formatted(sku(event.sku()), counts(event.cartons()),
+                        time(event.dueAt())));
     }
 
     static InboxMessage dueSoon(CostRequestDueSoon event) {
@@ -173,14 +175,25 @@ class CostNotificationListener {
 
     /** What Sales read: the SKU has a price. No cost word, no figure. */
     static InboxMessage priced(CostSheetPublished event) {
-        return new InboxMessage(CATEGORY, InboxSeverity.INFO, texts().getString("inbox.cost.sheet.priced.title")
-                .formatted(sku(event.sku())), null, QUOTES_LINK, "CUSTOMER_SKU", sku(event.sku()),
+        return new InboxMessage(CATEGORY, InboxSeverity.INFO, fit(texts().getString("inbox.cost.sheet.priced.title")
+                .formatted(sku(event.sku()))), null, QUOTES_LINK, "CUSTOMER_SKU", sku(event.sku()),
+                "cost-sheet:%s:sales".formatted(event.costSheetId()));
+    }
+
+    /**
+     * What Sales read when the sheet prices some counts and the SKU's request still waits for others (SOAT-CODE-3 #7):
+     * not "the quote can be sent" - a quote at those counts is still refused. Counts only, no cost word, no figure.
+     */
+    static InboxMessage partlyPriced(CostSheetPublished event) {
+        return new InboxMessage(CATEGORY, InboxSeverity.INFO, fit(texts()
+                .getString("inbox.cost.sheet.partly-priced.title").formatted(sku(event.sku()),
+                        counts(event.stillMissingCartons()))), null, QUOTES_LINK, "CUSTOMER_SKU", sku(event.sku()),
                 "cost-sheet:%s:sales".formatted(event.costSheetId()));
     }
 
     static InboxMessage copied(CostSheetPublished event) {
-        return new InboxMessage(CATEGORY, InboxSeverity.INFO, texts().getString("inbox.cost.sheet.copied.title")
-                .formatted(event.sourceSku() == null ? "-" : sku(event.sourceSku()), sku(event.sku())), null,
+        return new InboxMessage(CATEGORY, InboxSeverity.INFO, fit(texts().getString("inbox.cost.sheet.copied.title")
+                .formatted(event.sourceSku() == null ? "-" : sku(event.sourceSku()), sku(event.sku()))), null,
                 SHEETS_LINK + "/" + event.costSheetId(), "COST_SHEET", event.costSheetId().toString(),
                 "cost-sheet:%s:copied".formatted(event.costSheetId()));
     }
@@ -212,8 +225,29 @@ class CostNotificationListener {
     }
 
     private static InboxMessage request(UUID id, String step, InboxSeverity severity, String title) {
-        return new InboxMessage(CATEGORY, severity, title, null, QUEUE_LINK, "COST_REQUEST", id.toString(),
+        return new InboxMessage(CATEGORY, severity, fit(title), null, QUEUE_LINK, "COST_REQUEST", id.toString(),
                 "cost-request:%s:%s".formatted(id, step));
+    }
+
+    /** At most this many carton counts are named in a title; the rest are counted ("+3"). */
+    static final int COUNTS_SHOWN = 5;
+
+    /**
+     * Carton counts as a title names them: the first {@value #COUNTS_SHOWN}, then how many more - a request may ask
+     * twenty counts of any size, and a title has {@link InboxMessage#TITLE_MAX} characters (SOAT-CODE-3 #8).
+     */
+    static String counts(List<Integer> cartons) {
+        String shown = cartons.stream().limit(COUNTS_SHOWN).map(String::valueOf).collect(Collectors.joining(", "));
+        return cartons.size() > COUNTS_SHOWN ? shown + " +" + (cartons.size() - COUNTS_SHOWN) : shown;
+    }
+
+    /**
+     * A title cut to {@link InboxMessage#TITLE_MAX}: a notice that cannot be built would leave the publication
+     * incomplete and tell nobody, retried for ever.
+     */
+    static String fit(String title) {
+        return title.length() <= InboxMessage.TITLE_MAX ? title
+                : title.substring(0, InboxMessage.TITLE_MAX - 1) + "\u2026";
     }
 
     private static String origin(ResourceBundle texts, String origin) {

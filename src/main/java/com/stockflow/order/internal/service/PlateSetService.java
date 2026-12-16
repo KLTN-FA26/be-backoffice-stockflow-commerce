@@ -6,6 +6,8 @@ import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.design.api.DesignPrint;
+import com.stockflow.design.api.DesignPrints;
 import com.stockflow.design.spi.PlateSets;
 import com.stockflow.identity.api.IdentityService;
 import com.stockflow.order.internal.domain.PlateChoice;
@@ -84,6 +86,12 @@ import java.util.stream.Collectors;
  *
  * <p>EXPIRED is worked out when read, from the method's limits as they are now ({@code product :: api}), what the set
  * printed ({@link PlateUsageQuery}) and the extension: {@link PlateSet#expired}.</p>
+ *
+ * <p><b>A PARTIAL set whose base was retired</b> (owner decision D3) prints nothing - its production orders are not
+ * sent or started ({@link #requireSendable}, {@link #prepareForProduction}) - until one of two ways out: the base is
+ * made again, and every live PARTIAL set built on it adopts the remake in the same transaction ({@link #remake}); or
+ * the revision gets a full set of its own, which replaces the PARTIAL set ({@link #fullSet}). Both lock the set, the
+ * PARTIAL sets built on it and (for the full set) its base the same way: every SKU of them, sorted, then the rows.</p>
  */
 @Service
 public class PlateSetService implements PlateFees {
@@ -96,7 +104,21 @@ public class PlateSetService implements PlateFees {
                                Long extendedUnits, RetiredView retired, UUID feeOrderId, UUID basedOnSetId,
                                UUID originSnapshotId, String note, UUID enteredBy, String enteredByName,
                                Instant enteredAt, long version, List<HistoryView> history,
-                               List<ProductionOrderUseView> productionOrders, BigDecimal remakeCostPrefill) {
+                               List<ProductionOrderUseView> productionOrders, BigDecimal remakeCostPrefill,
+                               BaseView base, List<UUID> partialSetIds) {
+    }
+
+    /**
+     * The base a PARTIAL set prints with the rest of its plates from (owner decision D3), on the set's own view; null
+     * for any other set.
+     *
+     * @param cause          a remake's cause once the PARTIAL set adopted the base made again
+     * @param missing        the base is retired: the revision's production orders are not sent or started
+     * @param fullSetCauses  what "làm đủ bộ" ({@link #fullSet}) may carry now - who pays, by why the base was retired;
+     *                       empty unless the PARTIAL set is live and its base retired and not made again
+     */
+    public record BaseView(UUID setId, PlateSetCause cause, PlateSetStatus status, boolean expired,
+                           PlateRetiredKind retiredKind, boolean missing, List<PlateSetCause> fullSetCauses) {
     }
 
     public record SkuView(UUID customerSkuId, String sku) {
@@ -162,13 +184,14 @@ public class PlateSetService implements PlateFees {
     private final ProducerRepository producers;
     private final ProductionOrderReferences references;
     private final IdentityService identity;
+    private final DesignPrints designPrints;
     private final Clock clock;
 
     @SuppressWarnings("java:S107") // the collaborators of the plate sets
     PlateSetService(PlateSetJpaRepository sets, PlateSetLocks locks, PlateSetChangeJpaRepository changes,
                     PlateSettingJpaRepository settings, PlateUsageQuery usage, PrintMethods printMethods,
                     CustomerSkus customerSkus, ProducerRepository producers, ProductionOrderReferences references,
-                    IdentityService identity, Clock clock) {
+                    IdentityService identity, DesignPrints designPrints, Clock clock) {
         this.sets = sets;
         this.locks = locks;
         this.changes = changes;
@@ -179,6 +202,7 @@ public class PlateSetService implements PlateFees {
         this.producers = producers;
         this.references = references;
         this.identity = identity;
+        this.designPrints = designPrints;
         this.clock = clock;
     }
 
@@ -204,7 +228,7 @@ public class PlateSetService implements PlateFees {
                     PlateLimits primaryLimits = limitsOf.apply(primary.methodCode());
                     PlateUsage primaryUse = used.get(primary.id());
                     boolean expired = primary.expired(primaryLimits, primaryUse, today);
-                    parentSet = new PlateOptions.ParentSet(primary, expired);
+                    parentSet = new PlateOptions.ParentSet(primary, expired, baseRetired(primary));
                     shown = new PlateSets.ParentSet(primary.id(), primary.status().name(), expired,
                             producerName(primary.holderProducerId()), primaryUse.lastUsedOn(),
                             primaryUse.unitsPrinted(), primary.keepUntil(primaryLimits, primaryUse), primary.cost());
@@ -243,6 +267,10 @@ public class PlateSetService implements PlateFees {
         List<String> skus = new ArrayList<>(List.of(command.sku()));
         if (parentSku != null) {
             skus.add(parentSku.sku());
+            // The SKUs of the bases the parent's PARTIAL sets print with: whether a base is retired is read below.
+            List<UUID> ofParent = usage.setsOfSkus(List.of(parentSku.sku())).getOrDefault(parentSku.sku(), List.of());
+            usage.skusOf(usage.basesOf(ofParent).values()).values()
+                    .forEach(refs -> refs.forEach(ref -> skus.add(ref.sku())));
         }
         lockSkus(skus);
         List<PlateSet> parentSets = List.of();
@@ -255,7 +283,8 @@ public class PlateSetService implements PlateFees {
         LocalDate today = today();
         PlateSet primary = primaryOf(parentSets, used, today, limitsOf);
         PlateOptions.ParentSet parentSet = primary == null ? null : new PlateOptions.ParentSet(primary,
-                primary.expired(limitsOf.apply(primary.methodCode()), used.get(primary.id()), today));
+                primary.expired(limitsOf.apply(primary.methodCode()), used.get(primary.id()), today),
+                baseRetired(primary));
         PlateOptions options = PlateOptions.of(limits.perRun(), command.parentSnapshotId() != null, parentSet);
         if (!options.allows(choice)) {
             String reason = options.refused().get(choice);
@@ -434,7 +463,9 @@ public class PlateSetService implements PlateFees {
     /**
      * Makes the sets of a production order that went into production: each set not made becomes IN_USE, kept by
      * {@code producerId} from the Vietnam day of {@code startedAt}; a set kept by another producer - or the parent's set
-     * of a PARTIAL one - is transferred to it (THIET-KE c.12; the default "Chuyển khuôn sang"). Called on all three
+     * of a PARTIAL one - is transferred to it (THIET-KE c.12; the default "Chuyển khuôn sang"). A PARTIAL set's base not
+     * made yet - a retired base made again, which the PARTIAL set adopted (owner decision D3) - is made here too: the
+     * revision prints with it, so its first start makes it, as it makes the revision's own plates. Called on all three
      * paths into production (KE-HOACH 3.11.3; SOAT-THIET-KE): the start of mass printing, the customer approving the
      * print sample, goods received before either. Idempotent: a set made already and kept there is left as it is.
      *
@@ -455,9 +486,7 @@ public class PlateSetService implements PlateFees {
             PlateSet set = locked.sets().get(line.plateSetId());
             requireLive(line.sku(), set, locked.sets());
             for (PlateSet printing : printingWith(set, locked.sets())) {
-                if (printing == set || printing.status() == PlateSetStatus.IN_USE) {
-                    makeOrMove(printing, producerId, day, productionOrderId, by, now, moved);
-                }
+                makeOrMove(printing, producerId, day, productionOrderId, by, now, moved);
             }
         }
     }
@@ -495,11 +524,9 @@ public class PlateSetService implements PlateFees {
         if (filter.expiringWithinDays() != null && filter.expiringWithinDays() < 0) {
             throw invalid("expiringWithinDays", "Min", "expiringWithinDays is at least 0");
         }
-        Collection<String> customerSkuCodes = null;
-        if (filter.customerId() != null) {
-            customerSkuCodes = customerSkus.ownersOf(usage.allSkus()).entrySet().stream()
-                    .filter(e -> filter.customerId().equals(e.getValue())).map(Map.Entry::getKey).toList();
-        }
+        // The customer's own SKU codes, one read bounded by that customer (SOAT-CODE-2 #10), not every SKU's owner.
+        Collection<String> customerSkuCodes = filter.customerId() == null ? null
+                : customerSkus.codesOf(filter.customerId());
         Map<String, PlateLimits> limits = new HashMap<>();
         sets.methodCodes().forEach(code -> limits.put(code, limitsOf(code)));
         PlateUsageQuery.Page found = usage.page(new PlateUsageQuery.Filter(filter.holderId(), filter.status(),
@@ -543,6 +570,12 @@ public class PlateSetService implements PlateFees {
      * (#9): a second remake of the same old set - a retry, a second click - is refused, as
      * {@code uk_plate_set_one_remake} refuses it.</p>
      *
+     * <p>Every live PARTIAL set built on the old set adopts the new one as its base in the same transaction (owner
+     * decision D3; {@code tg_plate_set_partial_follows_remake}): the revisions printing with the old set's other plates
+     * print with the new ones. The new set is NOT_MADE; a production order of such a revision is sent again at once,
+     * and the first one going into production makes it ({@link #markMade}). Locks: the SKUs of the old set and of those
+     * PARTIAL sets, sorted, then their rows.</p>
+     *
      * @param companyBorne REMAKE_EXPIRED only: the company bears it (the quote was agreed before it expired)
      * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID}
      *         when the set is not in the state the cause names, was made again already, or every SKU of it was taken
@@ -556,7 +589,12 @@ public class PlateSetService implements PlateFees {
             throw invalid("cause", "OneOf", "A remake is REMAKE_EXPIRED, REMAKE_WORN or REMAKE_WORKSHOP");
         }
         PlateSet.requireCost(cost);
-        PlateSet set = lockOne(id, version);
+        Map<UUID, PlateSet> family = lockFamily(id, false);
+        PlateSet set = family.get(id);
+        if (set == null) {
+            throw notFound(id);
+        }
+        requireVersion(set.version(), version);
         LocalDate today = today();
         boolean ready = switch (cause) {
             case REMAKE_EXPIRED -> set.status() == PlateSetStatus.IN_USE && !set.perRun()
@@ -593,6 +631,84 @@ public class PlateSetService implements PlateFees {
                 cause == PlateSetCause.REMAKE_EXPIRED && companyBorne, null, set.id(), by, now);
         insert(born, active, why, now);
         usage.repoint(set.id(), born.id(), active.stream().map(PlateUsageQuery.SkuRef::sku).toList());
+        adoptPartials(set.id(), born, family, by, now);
+        return get(born.id());
+    }
+
+    /**
+     * "Làm đủ bộ" (owner decision D3): a full set of plates of its own for the revision SKU(s) of PARTIAL set
+     * {@code id}, whose base was retired and is not made again - the other way out of a PARTIAL set that prints nothing.
+     * The new set is modelled exactly as a remake of the PARTIAL set: NOT_MADE, cause {@code REMAKE_WORN} (the customer
+     * pays) or {@code REMAKE_WORKSHOP} (the company bears it, {@code companyBorne}), {@code based_on_set_id} = the
+     * PARTIAL set, which is retired REPLACED in the same transaction, as a REMAKE_EXPIRED retires the set it replaces.
+     * Who pays follows why the base was retired ({@link PlateRetiredKind#fullSetCauses}); the coordinator chooses
+     * between the two only where the 4.3 table does not decide (OTHER, the parent SKU taken off sale).
+     *
+     * <p>It carries every SKU of the PARTIAL set still sold, the plates the revision's approved design confirms (its
+     * snapshot's plate count; the base's when the snapshot does not say), and the lines of production orders not yet
+     * in production that printed with the PARTIAL set print with it - as a remake takes the old set's place; a line
+     * already in production keeps the PARTIAL set, which keeps its history. A PARTIAL set built on the replaced one
+     * adopts the full set as its base. The PARTIAL set is made "again" once: a second full set, or a remake of it, is
+     * refused ({@code uk_plate_set_one_remake}); the base may still be made again for the parent SKU afterwards,
+     * and no PARTIAL set follows it then.</p>
+     *
+     * <p>Locks: the SKUs of the PARTIAL set, of its base and of the PARTIAL sets built on it, sorted, then their rows -
+     * the order of {@link #remake}, so a full set and a remake of its base serialise: whichever comes second sees what
+     * the first did (a base made again leaves no full set to make; a full set leaves no PARTIAL set to adopt).</p>
+     *
+     * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID}
+     *         ({@code details.reason}: {@code NOT_PARTIAL}, {@code BASE_LIVE}, {@code BASE_REMADE},
+     *         {@code CAUSE_NOT_FOR_BASE}, {@code NO_SKU_SOLD}); {@code PLATE_SET_INVALID} (cause, cost, note)
+     */
+    @Transactional
+    public PlateSetView fullSet(UUID id, long version, PlateSetCause cause, BigDecimal cost, String note, UUID by) {
+        if (cause != PlateSetCause.REMAKE_WORN && cause != PlateSetCause.REMAKE_WORKSHOP) {
+            throw invalid("cause", "OneOf", "A full set is REMAKE_WORN (the customer pays) or REMAKE_WORKSHOP (the "
+                    + "company bears it)");
+        }
+        PlateSet.requireCost(cost);
+        String why = note == null || note.isBlank() ? null : requireText(note, "note");
+        Map<UUID, PlateSet> family = lockFamily(id, true);
+        PlateSet set = family.get(id);
+        if (set == null) {
+            throw notFound(id);
+        }
+        requireVersion(set.version(), version);
+        if (set.cause() != PlateSetCause.PARTIAL || !set.live()) {
+            throw fullSetRefused(set, null, cause, "NOT_PARTIAL", "is not a live PARTIAL set");
+        }
+        PlateSet base = family.get(set.basedOnSetId());
+        if (base.live()) {
+            throw fullSetRefused(set, base, cause, "BASE_LIVE", "prints with base " + base.id() + ", which is not "
+                    + "retired");
+        }
+        if (usage.remade(base.id())) {
+            throw fullSetRefused(set, base, cause, "BASE_REMADE", "rests on base " + base.id() + ", which was made "
+                    + "again");
+        }
+        if (!base.retiredKind().fullSetCauses().contains(cause)) {
+            throw fullSetRefused(set, base, cause, "CAUSE_NOT_FOR_BASE", "cannot be replaced as " + cause
+                    + " when its base was retired " + base.retiredKind());
+        }
+        List<PlateUsageQuery.SkuRef> skus = usage.skusOf(List.of(id)).getOrDefault(id, List.of());
+        Map<String, CustomerSku> sold = customerSkus.findAll(skus.stream().map(PlateUsageQuery.SkuRef::sku).toList());
+        List<PlateUsageQuery.SkuRef> active = skus.stream()
+                .filter(s -> sold.containsKey(s.sku()) && !ended(sold.get(s.sku()))).toList();
+        if (active.isEmpty()) {
+            throw fullSetRefused(set, base, cause, "NO_SKU_SOLD", "prints no SKU still sold");
+        }
+        Instant now = clock.instant();
+        String retiredWhy = why != null ? why : "Replaced by a full set: base " + base.id() + " retired "
+                + base.retiredKind();
+        PlateSet retired = set.retired(PlateRetiredKind.REPLACED, why, by, now);
+        save(retired);
+        record(set, retired, PlateSetChangeAction.RETIRED, retiredWhy, null, by, now);
+        PlateSet born = PlateSet.born(Identifiers.newId(), set.methodCode(), false, fullPlateCount(set, base), cost,
+                cause, cause == PlateSetCause.REMAKE_WORKSHOP, null, set.id(), by, now);
+        insert(born, active, why != null ? why : "Full set of the revision: base " + base.id() + " retired "
+                + base.retiredKind(), now);
+        usage.repoint(set.id(), born.id(), active.stream().map(PlateUsageQuery.SkuRef::sku).toList());
+        adoptPartials(set.id(), born, family, by, now);
         return get(born.id());
     }
 
@@ -986,6 +1102,93 @@ public class PlateSetService implements PlateFees {
         return toDomain(row);
     }
 
+    /**
+     * Locks set {@code id}, the live PARTIAL sets built on it and, with {@code withBase}, its own base: every SKU of
+     * them, sorted, then the rows in id order (owner decision D3: a remake or a full set moves those PARTIAL sets onto
+     * the new set). What is built on the set is read again once the locks are held - a PARTIAL set changes base only
+     * under the locks of its SKUs - and a SKU that only then joins is locked too, as {@link #lockLineSets} does. Empty
+     * when there is no such set.
+     */
+    private Map<UUID, PlateSet> lockFamily(UUID id, boolean withBase) {
+        Set<String> held = new TreeSet<>();
+        while (true) {
+            Set<UUID> ids = new TreeSet<>(List.of(id));
+            if (withBase) {
+                ids.addAll(usage.basesOf(List.of(id)).values());
+            }
+            usage.livePartialsOn(List.of(id)).values().forEach(ids::addAll);
+            Set<String> skus = new TreeSet<>();
+            usage.skusOf(ids).values().forEach(list -> list.forEach(ref -> skus.add(ref.sku())));
+            skus.removeAll(held);
+            if (skus.isEmpty()) {
+                return lockRows(ids);
+            }
+            lockSkus(skus);
+            held.addAll(skus);
+        }
+    }
+
+    /**
+     * Every live PARTIAL set among {@code locked} built on {@code oldBaseId} prints with {@code newBase} from now on,
+     * with its BASE_ADOPTED history row (owner decision D3; {@code tg_plate_set_base_adopted}). A PARTIAL set never
+     * shares a SKU with its base ({@code tg_plate_set_sku_not_on_base}), so the remade base NOT_MADE and a PARTIAL set
+     * NOT_MADE never count as two sets not made of one SKU.
+     */
+    private void adoptPartials(UUID oldBaseId, PlateSet newBase, Map<UUID, PlateSet> locked, UUID by, Instant now) {
+        for (PlateSet partial : locked.values()) {
+            if (partial.cause() != PlateSetCause.PARTIAL || !partial.live()
+                    || !oldBaseId.equals(partial.basedOnSetId())) {
+                continue;
+            }
+            PlateSet next = partial.baseAdopted(newBase);
+            Map<UUID, List<PlateUsageQuery.SkuRef>> skus = usage.skusOf(List.of(partial.id(), newBase.id()));
+            Set<String> own = new HashSet<>();
+            skus.getOrDefault(partial.id(), List.of()).forEach(ref -> own.add(ref.sku()));
+            if (skus.getOrDefault(newBase.id(), List.of()).stream().anyMatch(ref -> own.contains(ref.sku()))) {
+                throw new IllegalStateException("PARTIAL set " + partial.id() + " shares a SKU with its base");
+            }
+            PlateSetJpaEntity row = sets.findById(partial.id()).orElseThrow();
+            row.adoptBase(next.basedOnSetId());
+            sets.flush();
+            record(partial, next, PlateSetChangeAction.BASE_ADOPTED, "Base " + oldBaseId + " made again as "
+                    + newBase.id(), null, by, now);
+        }
+    }
+
+    /** The plates of a revision's full set: what its approved design confirms, else as many as its base has. */
+    private int fullPlateCount(PlateSet partial, PlateSet base) {
+        DesignPrint print = partial.originSnapshotId() == null ? null
+                : designPrints.ofSnapshots(List.of(partial.originSnapshotId())).get(partial.originSnapshotId());
+        int plates = print != null && print.plateCount() > 0 ? print.plateCount() : base.plateCount();
+        return Math.min(Math.max(plates, partial.plateCount()), PlateSet.MAX_PLATES);
+    }
+
+    private static BusinessException fullSetRefused(PlateSet set, PlateSet base, PlateSetCause cause, String reason,
+                                                    String what) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("reason", reason);
+        details.put("plateSetId", set.id());
+        details.put("status", set.status().name());
+        details.put("cause", cause.name());
+        if (base != null) {
+            details.put("basePlateSetId", base.id());
+            details.put("baseStatus", base.status().name());
+            if (base.retiredKind() != null) {
+                details.put("baseRetiredKind", base.retiredKind().name());
+            }
+        }
+        return new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "Plate set " + set.id() + " " + what,
+                List.of(), details);
+    }
+
+    /** A PARTIAL set whose base is retired prints nothing: neither reused nor built on (PlateOptions). */
+    private boolean baseRetired(PlateSet set) {
+        if (set.cause() != PlateSetCause.PARTIAL) {
+            return false;
+        }
+        return loaded(List.of(set.basedOnSetId())).stream().anyMatch(b -> b.status() == PlateSetStatus.RETIRED);
+    }
+
     /** Locks sets: every SKU's advisory lock, sorted, then the rows in id order. */
     private Map<UUID, PlateSet> lockSets(Collection<UUID> ids) {
         Set<String> skus = new TreeSet<>();
@@ -1179,14 +1382,23 @@ public class PlateSetService implements PlateFees {
                 });
             }
         }
+        // D3: the base each PARTIAL set prints with, whether it was made again, and what is built on each set.
+        Map<UUID, PlateSet> bases = basesOf(loaded);
+        Map<UUID, PlateUsage> baseUse = usage.usage(bases.keySet());
+        Set<UUID> retiredBases = bases.values().stream().filter(b -> !b.live()).map(PlateSet::id)
+                .collect(Collectors.toSet());
+        Map<UUID, UUID> remakes = usage.remakesOf(retiredBases);
+        Map<UUID, List<UUID>> partials = usage.livePartialsOn(ids);
         Map<UUID, String> producerNames = producerNames(producerIds);
         people.remove(null);
         Map<UUID, String> names = people.isEmpty() ? new HashMap<>() : new HashMap<>(identity.displayNames(people));
         LocalDate today = today();
+        Set<UUID> remade = usage.remadeOf(ids);
         List<PlateSetView> views = new ArrayList<>();
         for (PlateSet s : loaded) {
             PlateLimits limits = limitsOf.apply(s.methodCode());
             PlateUsage use = used.get(s.id());
+            BaseView base = baseView(s, bases.get(s.basedOnSetId()), remakes, limitsOf, baseUse, today);
             RetiredView retired = s.retiredKind() == null ? null : new RetiredView(s.retiredKind(),
                     s.retiredReason(), s.retiredBy(), names.get(s.retiredBy()), s.retiredAt());
             List<HistoryView> lines = detail ? history.get(s.id()).stream().map(c -> new HistoryView(
@@ -1205,14 +1417,46 @@ public class PlateSetService implements PlateFees {
                     producerNames.get(s.holderProducerId()), s.madeOn(), use.lastUsedOn(), use.unitsPrinted(),
                     s.keepUntil(limits, use), s.extendedUntil(), s.extendedUnits(), retired, s.feeOrderId(),
                     s.basedOnSetId(), s.originSnapshotId(), s.note(), s.enteredBy(), names.get(s.enteredBy()),
-                    s.enteredAt(), s.version(), lines, uses,
-                    // B2.8 T5: a set to be made again (expired, worn, workshop-damaged) offers its last making's cost.
-                    !s.perRun() && (s.retiredKind() == PlateRetiredKind.WORN
-                            || s.retiredKind() == PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP
-                            || (s.status() == PlateSetStatus.IN_USE && s.expired(limits, use, today)))
-                            ? s.cost() : null));
+                    s.enteredAt(), s.version(), lines, uses, remakeCostPrefill(s, remade.contains(s.id()), base,
+                            bases.get(s.basedOnSetId()), limits, use, today),
+                    base, partials.getOrDefault(s.id(), List.of())));
         }
         return views;
+    }
+
+    /** The base of PARTIAL set {@code set} as its view shows it; null for any other set. */
+    private static BaseView baseView(PlateSet set, PlateSet base, Map<UUID, UUID> remakes,
+                                     Function<String, PlateLimits> limitsOf, Map<UUID, PlateUsage> baseUse,
+                                     LocalDate today) {
+        if (set.cause() != PlateSetCause.PARTIAL || base == null) {
+            return null;
+        }
+        boolean missing = !base.live();
+        List<PlateSetCause> fullSetCauses = set.live() && missing && !remakes.containsKey(base.id())
+                ? base.retiredKind().fullSetCauses() : List.of();
+        return new BaseView(base.id(), base.cause(), base.status(),
+                base.expired(limitsOf.apply(base.methodCode()), baseUse.get(base.id()), today), base.retiredKind(),
+                missing, fullSetCauses);
+    }
+
+    /**
+     * B2.8 T5: a set to be made again (expired, worn, workshop-damaged) offers its last making's cost, and none once
+     * it was made again (SOAT-CODE-5 F4); a PARTIAL set that may be given a full set (D3) offers its base's - the last
+     * making of the whole set of those plates.
+     */
+    private static BigDecimal remakeCostPrefill(PlateSet s, boolean remade, BaseView base, PlateSet baseSet,
+                                                PlateLimits limits, PlateUsage use, LocalDate today) {
+        if (s.perRun()) {
+            return null;
+        }
+        if (!remade && (s.retiredKind() == PlateRetiredKind.WORN || s.retiredKind() == PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP
+                || (s.status() == PlateSetStatus.IN_USE && s.expired(limits, use, today)))) {
+            return s.cost();
+        }
+        if (base != null && !base.fullSetCauses().isEmpty() && baseSet != null) {
+            return baseSet.cost();
+        }
+        return null;
     }
 
     private Map<UUID, String> producerNames(Collection<UUID> producerIds) {

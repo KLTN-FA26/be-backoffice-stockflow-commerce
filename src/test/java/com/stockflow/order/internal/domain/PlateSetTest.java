@@ -164,4 +164,59 @@ class PlateSetTest {
                 PlateSetCause.PARTIAL, false, null, null, null, PlateSetStatus.NOT_MADE, null, null, null, null,
                 null, null, null, null, null, BY, NOW, 0)).isInstanceOf(IllegalStateException.class);
     }
+
+    private static PlateSet partialOn(UUID base) {
+        return PlateSet.born(UUID.randomUUID(), "FLEXO", false, 1, new BigDecimal("600000"), PlateSetCause.PARTIAL,
+                false, UUID.randomUUID(), base, BY, NOW);
+    }
+
+    @Test
+    @DisplayName("D3: a live PARTIAL set adopts the remake of its base - its own plates, status and keeper unchanged")
+    void partialAdoptsItsBaseRemade() {
+        PlateSet base = kept();
+        PlateSet partial = partialOn(base.id()).made(PRODUCER_A, TODAY);
+        for (PlateSetCause cause : java.util.List.of(PlateSetCause.REMAKE_EXPIRED, PlateSetCause.REMAKE_WORN,
+                PlateSetCause.REMAKE_WORKSHOP)) {
+            PlateSet remade = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"), cause,
+                    cause == PlateSetCause.REMAKE_WORKSHOP, null, base.id(), BY, NOW);
+            PlateSet adopted = partial.baseAdopted(remade);
+            assertThat(adopted.basedOnSetId()).isEqualTo(remade.id());
+            assertThat(adopted.status()).isEqualTo(PlateSetStatus.IN_USE);
+            assertThat(adopted.holderProducerId()).isEqualTo(PRODUCER_A);
+            assertThat(adopted.cause()).isEqualTo(PlateSetCause.PARTIAL);
+            assertThat(adopted.cost()).isEqualByComparingTo("600000");
+        }
+    }
+
+    @Test
+    @DisplayName("D3: no adoption of new plates at another producer, of another set's remake, nor by a retired or "
+            + "non-PARTIAL set")
+    void adoptionRefused() {
+        PlateSet base = kept();
+        PlateSet partial = partialOn(base.id());
+        PlateSet atProducer = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"),
+                PlateSetCause.REMAKE_PRODUCER, true, null, base.id(), BY, NOW);
+        PlateSet otherRemake = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"),
+                PlateSetCause.REMAKE_WORN, false, null, UUID.randomUUID(), BY, NOW);
+        PlateSet remade = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"),
+                PlateSetCause.REMAKE_WORN, false, null, base.id(), BY, NOW);
+        assertThatThrownBy(() -> partial.baseAdopted(atProducer)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> partial.baseAdopted(otherRemake)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> partial.retired(PlateRetiredKind.REPLACED, null, BY, NOW).baseAdopted(remade))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> kept().baseAdopted(remade)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("D3: who pays a revision's full set follows why its base was retired; a replaced base was made again")
+    void fullSetCausesByBaseRetirement() {
+        assertThat(PlateRetiredKind.WORN.fullSetCauses()).containsExactly(PlateSetCause.REMAKE_WORN);
+        assertThat(PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP.fullSetCauses())
+                .containsExactly(PlateSetCause.REMAKE_WORKSHOP);
+        assertThat(PlateRetiredKind.OTHER.fullSetCauses())
+                .containsExactly(PlateSetCause.REMAKE_WORN, PlateSetCause.REMAKE_WORKSHOP);
+        assertThat(PlateRetiredKind.SKU_RETIRED.fullSetCauses())
+                .containsExactly(PlateSetCause.REMAKE_WORN, PlateSetCause.REMAKE_WORKSHOP);
+        assertThat(PlateRetiredKind.REPLACED.fullSetCauses()).isEmpty();
+    }
 }

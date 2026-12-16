@@ -352,6 +352,7 @@ class AssistantSalesIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.quoteNumber").value(quote.quoteNumber()))
                 .andExpect(jsonPath("$.data.customer.id").value(DemoData.CUSTOMER_ID.toString()))
+                .andExpect(jsonPath("$.data.bandAsOf").value("TODAY"))
                 .andExpect(jsonPath("$.data.lines[0].sku").value(cups.sku()))
                 .andExpect(jsonPath("$.data.lines[0].lastSoldOrderNumber").value(sold.orderNumber()))
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);

@@ -13,6 +13,7 @@ import com.stockflow.order.internal.entity.CostRequestJpaEntity;
 import com.stockflow.order.internal.entity.SkuCostSheetJpaEntity;
 import com.stockflow.order.internal.repository.CostRequestJpaRepository;
 import com.stockflow.order.internal.repository.CostSheetPersistenceMapper;
+import com.stockflow.order.internal.repository.PlateUsageQuery;
 import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
 import com.stockflow.product.api.CustomerSku;
 import com.stockflow.product.api.CustomerSkus;
@@ -22,9 +23,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -86,6 +89,8 @@ public class SkuComparisonService {
 
     /** At most this many of the previous SKU's plate sets are shown, newest first. */
     private static final int PLATE_SETS_SHOWN = 20;
+    /** The page of the plate set list read at a time while looking for the previous SKU's own sets. */
+    private static final int PLATE_SET_PAGE = 50;
 
     private final CustomerSkus customerSkus;
     private final SkuRevisions revisions;
@@ -94,10 +99,11 @@ public class SkuComparisonService {
     private final CostRequestJpaRepository requests;
     private final CustomerOwnership ownership;
     private final PlateSetService plateSets;
+    private final PlateUsageQuery plateUsage;
 
     SkuComparisonService(CustomerSkus customerSkus, SkuRevisions revisions, DesignPrints prints,
                          SkuCostSheetJpaRepository sheets, CostRequestJpaRepository requests,
-                         CustomerOwnership ownership, PlateSetService plateSets) {
+                         CustomerOwnership ownership, PlateSetService plateSets, PlateUsageQuery plateUsage) {
         this.customerSkus = customerSkus;
         this.revisions = revisions;
         this.prints = prints;
@@ -105,6 +111,7 @@ public class SkuComparisonService {
         this.requests = requests;
         this.ownership = ownership;
         this.plateSets = plateSets;
+        this.plateUsage = plateUsage;
     }
 
     /** The block of a pricing request's SKU. 404 for no such request. */
@@ -166,13 +173,25 @@ public class SkuComparisonService {
             return List.of();
         }
         String parentSku = sides.parent.sku();
-        // The list filters by part of a code: keep only the sets that name the previous SKU itself.
-        return plateSets.list(new PlateSetService.Filter(null, null, null, parentSku, null), 0, PLATE_SETS_SHOWN)
-                .items().stream()
-                .filter(set -> set.skus().stream().anyMatch(s -> parentSku.equals(s.sku())))
-                .map(set -> new PlateSetSide(set.id(), set.status(), set.expired(), set.plateReuse(), set.plateCount(),
-                        set.holderName(), set.lastUsedOn(), set.unitsPrinted(), set.keepUntil(), set.cost()))
-                .toList();
+        // The sets naming the previous SKU itself, by its exact code (one statement); the screen's list filters by part
+        // of a code, so its pages are read until each of them was met - a code that begins twenty newer SKUs' codes
+        // would otherwise push them off the first page (SOAT-CODE-3 #11).
+        Set<UUID> exact = new HashSet<>(plateUsage.setsOfSkus(List.of(parentSku)).getOrDefault(parentSku, List.of()));
+        int wanted = Math.min(exact.size(), PLATE_SETS_SHOWN);
+        List<PlateSetSide> found = new ArrayList<>(wanted);
+        for (int page = 0; found.size() < wanted; page++) {
+            List<PlateSetService.PlateSetView> items = plateSets.list(new PlateSetService.Filter(null, null, null,
+                    parentSku, null), page, PLATE_SET_PAGE).items();
+            items.stream().filter(set -> exact.contains(set.id())).limit(wanted - found.size())
+                    .map(set -> new PlateSetSide(set.id(), set.status(), set.expired(), set.plateReuse(),
+                            set.plateCount(), set.holderName(), set.lastUsedOn(), set.unitsPrinted(), set.keepUntil(),
+                            set.cost()))
+                    .forEach(found::add);
+            if (items.size() < PLATE_SET_PAGE) {
+                break;
+            }
+        }
+        return found;
     }
 
     private record Sides(SkuSide current, SkuSide parent, List<PrintComparison.Difference> differences) {

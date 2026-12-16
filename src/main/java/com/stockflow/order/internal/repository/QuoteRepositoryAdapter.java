@@ -101,6 +101,9 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 created.supplement(quote.supplement().baseQuoteId(), quote.supplement().amendsOrderId(),
                         quote.supplement().number());
             }
+            if (quote.requotedFrom() != null) {
+                created.requotedFrom(quote.requotedFrom().quoteId(), quote.requotedFrom().orderId());
+            }
             return created;
         });
         Quote.Offer offer = quote.offer();
@@ -619,6 +622,9 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 e.getCancellationReason(), e.getConvertedOrderId(), e.getConvertedAt(), e.isPriceReviewPending(),
                 e.getSalesOwnerId(), e.getProjectId(), e.isLegacyNoProject(), e.getRevisionCause(),
                 e.getRevisionNote());
+        if (e.getRequotedFromQuoteId() != null || e.getRequotedFromOrderId() != null) {
+            quote.requotedFrom(new Quote.RequotedFrom(e.getRequotedFromQuoteId(), e.getRequotedFromOrderId()));
+        }
         if (!"SUPPLEMENT".equals(e.getKind())) {
             return quote;
         }
