@@ -492,8 +492,7 @@ class QuoteService implements Quotes {
             quotes.save(quote);
             List<QuotePriceReviews.Line> reviewed = measuredLines(quote.offer(), check, charges, now);
             QuotePriceReviews.Review review = priceReviews.open(quote.id(), quote.revision(), reviewed,
-                    user.userId(), now, now.plus(java.time.Duration.ofHours(
-                            marginPolicies.company().priceReviewDueHours())));
+                    user.userId(), now, priceReviewDue(now));
             java.util.Set<Integer> waitingLines = new java.util.TreeSet<>();
             check.tiers().stream().filter(QuoteFloorCheck.TierCheck::needsApproval)
                     .forEach(t -> waitingLines.add(t.lineNo()));
@@ -1125,6 +1124,17 @@ class QuoteService implements Quotes {
                 "Quote %s: %d price break(s) or plate fee(s) have no cost to price them from yet".formatted(
                         quote.quoteNumber(), lines.size()), List.of(), Map.of("lines", lines),
                 "refusal.quote.pricingNotReady", quote.quoteNumber(), lines.size());
+    }
+
+    /**
+     * SOAT-CODE-6 #1: when the Sales Manager should have answered a review submitted {@code submitted} -
+     * {@code price_review_due_hours} working hours later (KE-HOACH 3.8, the business calendar of
+     * {@link com.stockflow.common.domain.BusinessHours}), as the pricing requests count theirs. Worked out once and stored
+     * on the review ({@code due_at}); every reader takes it from there.
+     */
+    private Instant priceReviewDue(Instant submitted) {
+        return com.stockflow.common.domain.BusinessHours.standard().plusWorkingHours(submitted,
+                marginPolicies.company().priceReviewDueHours());
     }
 
     /**

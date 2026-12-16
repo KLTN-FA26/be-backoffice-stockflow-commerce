@@ -31,8 +31,12 @@ public class QuoteRequestProgressQueries {
                             Instant sentAt, UUID salesOwnerId, Instant respondedAt, String priceReview) {
     }
 
-    /** A quote's latest price review: its revision, outcome and times. */
-    public record ReviewHead(int revision, String outcome, Instant submittedAt, Instant decidedAt) {
+    /**
+     * A quote's latest price review: its revision, outcome and times.
+     *
+     * @param dueAt when the Sales Manager should have answered, as stored when it was submitted
+     */
+    public record ReviewHead(int revision, String outcome, Instant submittedAt, Instant decidedAt, Instant dueAt) {
     }
 
     /** An open pricing request of a SKU. */
@@ -62,9 +66,10 @@ public class QuoteRequestProgressQueries {
     /** The quote's latest price review, whatever became of it; empty when it never had one. */
     public Optional<ReviewHead> latestReview(UUID quoteId) {
         return jdbc.query("""
-                SELECT revision, outcome, submitted_at, decided_at FROM ordering.quote_price_review
+                SELECT revision, outcome, submitted_at, decided_at, due_at FROM ordering.quote_price_review
                  WHERE quote_id = :id ORDER BY submitted_at DESC, id DESC LIMIT 1""", Map.of("id", quoteId),
-                (rs, n) -> new ReviewHead(rs.getInt(1), rs.getString(2), instant(rs, 3), instant(rs, 4)))
+                (rs, n) -> new ReviewHead(rs.getInt(1), rs.getString(2), instant(rs, 3), instant(rs, 4),
+                        instant(rs, 5)))
                 .stream().findFirst();
     }
 

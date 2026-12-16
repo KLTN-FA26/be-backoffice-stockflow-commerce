@@ -179,7 +179,11 @@ class QuotePriceApprovalIntegrationTest {
         assertThat(waiting.status()).isEqualTo(QuoteStatus.DRAFT);
         assertThat(waiting.priceReviewPending()).isTrue();
         assertThat(waiting.priceReview().outcome()).isEqualTo("PENDING");
-        assertThat(waiting.priceReview().dueAt()).isAfter(waiting.priceReview().submittedAt());
+        // SOAT-CODE-6 #1: due in working hours, the one figure stored and read by everyone.
+        int dueHours = jdbc.queryForObject("SELECT price_review_due_hours FROM ordering.pricing_policy WHERE id = 1",
+                Integer.class);
+        assertThat(waiting.priceReview().dueAt()).isEqualTo(com.stockflow.common.domain.BusinessHours.standard()
+                .plusWorkingHours(waiting.priceReview().submittedAt(), dueHours));
         assertThat(waiting.priceReview().lines().getFirst().tiers().getFirst().verdict()).isEqualTo("BELOW_FLOOR");
         assertThat(tierRow(waiting.id()).get("price_zone")).isEqualTo("BELOW_FLOOR");
         assertThat(jdbc.queryForObject("SELECT below_cost FROM ordering.quote_price_review WHERE quote_id = ?",

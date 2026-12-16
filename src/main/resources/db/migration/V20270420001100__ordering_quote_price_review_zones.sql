@@ -8,7 +8,7 @@
 -- the cost, the floor, the suggested price, the pair and its layer, the zone - in place of the old lines jsonb, so a
 -- report reads the figures decided on whatever happened to the costs since.
 --
---   quote_price_review.due_at        when the Sales Manager should have answered (submitted + price_review_due_hours)
+--   quote_price_review.due_at        when the Sales Manager should have answered (price_review_due_hours working hours on)
 --   quote_price_review.below_cost    a line of the submission is BELOW_COST (kept equal by a deferred trigger)
 --   quote_price_review.note_to_sales whether Sales read the approver's note (reason); the approver chooses
 --   an approval of a BELOW_COST submission needs its reason (ck_quote_price_review_below_cost_reason)
@@ -36,7 +36,7 @@ ALTER TABLE ordering.quote_price_review
         NOT (outcome = 'APPROVED' AND below_cost) OR (reason IS NOT NULL AND btrim(reason) <> '')),
     ADD CONSTRAINT ck_quote_price_review_note_to_sales CHECK (NOT note_to_sales OR reason IS NOT NULL);
 
-COMMENT ON COLUMN ordering.quote_price_review.due_at IS 'B2.3: when the Sales Manager should have answered - submitted_at plus pricing_policy.price_review_due_hours.';
+COMMENT ON COLUMN ordering.quote_price_review.due_at IS 'B2.3: when the Sales Manager should have answered - pricing_policy.price_review_due_hours working hours after submitted_at (BusinessHours), worked out once at the submission; every reader takes it from here.';
 COMMENT ON COLUMN ordering.quote_price_review.below_cost IS 'B2.3: a line of the submission is BELOW_COST (tg_quote_price_review_below_cost keeps it equal to its lines). Approving it needs a reason.';
 COMMENT ON COLUMN ordering.quote_price_review.note_to_sales IS 'B2.3: whether Sales read the approver''s note (reason). Rejections always tell Sales why.';
 COMMENT ON COLUMN ordering.quote_price_review.reason IS 'Why it was rejected (required), or the approver''s note (required when below_cost; Sales read it only with note_to_sales).';

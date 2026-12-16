@@ -1,7 +1,6 @@
 package com.stockflow.order.internal.service;
 
 import com.stockflow.common.domain.BusinessCalendar;
-import com.stockflow.common.domain.BusinessHours;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.error.NotFoundException;
@@ -68,7 +67,6 @@ public class QuoteRequestProgressService {
     private final QuoteRequests requests;
     private final QuoteRequestProgressQueries queries;
     private final SkuCostSheetJpaRepository sheets;
-    private final MarginPolicyReader policy;
     private final CustomerOwnership ownership;
     private final CustomerService customers;
     private final IdentityService identity;
@@ -76,13 +74,12 @@ public class QuoteRequestProgressService {
 
     @SuppressWarnings("java:S107")
     QuoteRequestProgressService(QuoteRequests requests, QuoteRequestProgressQueries queries,
-                                SkuCostSheetJpaRepository sheets, MarginPolicyReader policy,
+                                SkuCostSheetJpaRepository sheets,
                                 CustomerOwnership ownership, CustomerService customers, IdentityService identity,
                                 Clock clock) {
         this.requests = requests;
         this.queries = queries;
         this.sheets = sheets;
-        this.policy = policy;
         this.ownership = ownership;
         this.customers = customers;
         this.identity = identity;
@@ -196,8 +193,8 @@ public class QuoteRequestProgressService {
         ReviewHead review = status == QuoteStatus.CANCELLED ? null : queries.latestReview(quote.id()).orElse(null);
         Instant submitted = pending && review != null && "PENDING".equals(review.outcome())
                 ? review.submittedAt() : null;
-        Instant due = submitted == null ? null
-                : BusinessHours.standard().plusWorkingHours(submitted, policy.company().priceReviewDueHours());
+        // SOAT-CODE-6 #1: the due time is the review's own, worked out once when it was submitted (working hours).
+        Instant due = submitted == null ? null : review.dueAt();
         boolean approved = review != null && "APPROVED".equals(review.outcome())
                 && review.revision() == quote.revision();
         // A draft again after it was sent: since the customer's answer it was reopened after; a draft whose price
