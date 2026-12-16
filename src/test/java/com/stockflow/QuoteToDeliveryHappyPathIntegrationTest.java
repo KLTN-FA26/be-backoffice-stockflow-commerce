@@ -67,26 +67,30 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  *
  * <ol>
  *   <li>The demo customer (demo.khachhang) starts a design on the demo cup template in a new project, lays a logo out
- *       for screen printing, renders its files and sends it with a quote request for 10 cartons.</li>
+ *       for flexo printing all round, renders its files and sends it with a quote request for 10 cartons.</li>
  *   <li>Sales (demo.sales) forward it; the Production Coordinator (demo.dieuphoi) approves it with a new customer SKU
- *       and plates made for every run.</li>
+ *       and new kept plates (a first making, 1,200,000 đ).</li>
  *   <li>The Accountant (demo.ketoan) finds the SKU waiting for its cost and keys a cost sheet.</li>
- *   <li>Sales draw the quote up from the request: the suggested price prefilled, the plate fee line of a first making;
- *       the price in band, the quote goes out without the Sales Manager. Sales never read a cost or a margin.</li>
- *   <li>The customer accepts; Sales convert, draw the contract (half on signing, half after delivery), send it and
- *       record it signed; the Accountant records the money on signing: the order is CONFIRMED and ships from the
- *       quote's warehouse (Kho Đồng Nai).</li>
+ *   <li>Sales draw the quote up from the request: the suggested price prefilled, the plate fee line of the first
+ *       making prefilled at the plates' cost and recorded as the making it charges; the price in band, the quote goes
+ *       out without the Sales Manager. Sales never read a cost or a margin.</li>
+ *   <li>The customer accepts; Sales convert (the order carries the plates' fee), draw the contract (half on signing,
+ *       half after delivery), send it and record it signed; the Accountant records the money on signing: the order
+ *       is CONFIRMED and ships from the quote's warehouse (Kho Đồng Nai).</li>
  *   <li>The coordinator draws the production order up, sends it, records the producer's acceptance and the start of
- *       printing; the warehouse (demo.kho.dn) receives the cartons and puts them away; the stock is held for the
- *       order.</li>
+ *       printing, which makes the plates at the producer; the warehouse (demo.kho.dn) receives the cartons and puts
+ *       them away; the stock is held for the order.</li>
  *   <li>The warehouse manager (demo.quanly.dn) releases the order and gives demo.kho.dn the pick task; every carton is
  *       picked by its LPN, labelled and checked; the manager plans a truck, gives it a demo vehicle and driver, prints
  *       the documents and hands it over; the delivery is entered: the order is DELIVERED and its e-invoice drawn.</li>
  * </ol>
  *
- * <p>The second walk is the returning customer: Sales draw Trà Sữa Mây's last quote (QT-20261202-9002) up again, its SKU
- * has a cost, so no cost request opens and the draft goes out at once; the customer accepts and Sales convert it. What
- * the reorder's plate fee should be is left to the plate-fee rework: it is read, not asserted.</p>
+ * <p>The second walk is the returning customer: Sales draw Trà Sữa Mây's last quote (QT-20261202-9002) up again. Its cup
+ * prints with kept flexo plates its first order paid for (V20270420002890), so the draft carries no plate fee; its SKU
+ * has a cost, so no cost request opens and the draft goes out at once; the customer accepts and Sales convert it.</p>
+ *
+ * <p>The third walk is a reorder of a screen-printed cup (Quán trà Lá, QT-20261129-9505): screen plates are made for
+ * every run, so the draft carries a plate fee prefilled at the plates' cost and still goes out without review.</p>
  */
 @IntegrationTest
 @Import({PostgresContainer.class, RedisContainer.class})
@@ -101,6 +105,8 @@ class QuoteToDeliveryHappyPathIntegrationTest {
     private static final String TEMPLATE = "STD";
     private static final String RECEIVING = "DNI-RCV01";
     private static final String TSM_QUOTE = "QT-20261202-9002";
+    private static final String LA_QUOTE = "QT-20261129-9505";
+    private static final String NEW_PLATES_COST = "1200000";
     private static final int CARTONS = 10;
     private static final String FULFILLMENT = "/api/v1/fulfillment";
     private static final String LOADS = FULFILLMENT + "/loads";
@@ -183,7 +189,7 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         String sku = VARIANT_SKU + "-" + design.substring(design.length() - 12).toUpperCase(Locale.ROOT);
         ok(send(coordinator, body(post("/api/v1/designs/" + design + "/reviews"), "{\"version\":"
                 + designVersion(design) + ",\"approved\":true,\"customerSku\":\"" + sku
-                + "\",\"plateChoice\":{\"kind\":\"PER_RUN\",\"cost\":400000}}")));
+                + "\",\"plateChoice\":{\"kind\":\"NEW\",\"cost\":" + NEW_PLATES_COST + "}}")));
         assertThat(designStatus(design)).isEqualTo("APPROVED");
         assertThat(ok(send(customer, get("/api/v1/designs/" + design + "/snapshot"))).path("customerSku").asText())
                 .isEqualTo(sku);
@@ -199,7 +205,7 @@ class QuoteToDeliveryHappyPathIntegrationTest {
             }
         });
         JsonNode sheet = ok(send(accountant, body(post("/api/v1/cost-sheets"), "{\"sku\":\"" + sku
-                + "\",\"breaks\":[{\"minCartons\":1,\"unitCost\":600}],\"note\":\"Giá xưởng in lụa, demo\"}")));
+                + "\",\"breaks\":[{\"minCartons\":1,\"unitCost\":600}],\"note\":\"Giá xưởng in flexo, demo\"}")));
         assertThat(sheet.path("status").asText()).isEqualTo("ACTIVE");
 
         // 4. Sales draw the quote up from the request: the suggested price, the plate fee of a first making.
@@ -215,7 +221,12 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(plateFee).as("a first making carries a plate fee line").isNotNull();
         assertThat(plateFee.path("sku").asText()).isEqualTo(sku);
         assertThat(plateFee.path("amount").decimalValue()).as("prefilled with what the plates cost")
-                .isEqualByComparingTo("400000");
+                .isEqualByComparingTo(NEW_PLATES_COST);
+        UUID plates = jdbc.queryForObject("SELECT p.id FROM ordering.plate_set p JOIN ordering.plate_set_sku k ON "
+                + "k.plate_set_id = p.id WHERE k.sku = ? AND p.status <> 'RETIRED'", UUID.class, sku);
+        assertThat(jdbc.queryForObject("SELECT plate_reuse || ' ' || status || ' ' || fee_state FROM ordering.plate_set "
+                + "WHERE id = ?", String.class, plates)).as("kept plates, not made, owed")
+                .isEqualTo("REUSABLE NOT_MADE OWED");
 
         UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
                 + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, customerId);
@@ -231,6 +242,10 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(sent.path("status").asText()).as("in band: sent without the Sales Manager").isEqualTo("SENT");
         assertThat(sent.path("priceReviewPending").asBoolean()).isFalse();
         assertThat(sent.path("priceCheck").path("snapshot").asBoolean()).as("the band frozen at sending").isTrue();
+        assertThat(jdbc.queryForList("SELECT m.plate_set_id || ' ' || m.plate_cause || ' ' || m.plate_cost FROM "
+                + "ordering.quote_fee_line_making m JOIN ordering.quote_fee_line f ON f.id = m.quote_fee_line_id WHERE "
+                + "f.quote_id = ? AND f.kind = 'PLATE_FEE'", String.class, quote))
+                .as("the plate fee charges the first making").containsExactly(plates + " NEW_DESIGN " + NEW_PLATES_COST);
 
         // 5. Accepted, converted, contract signed, paid on signing.
         assertThat(ok(send(customer, body(post("/api/v1/quotes/" + quote + "/acceptance"),
@@ -240,6 +255,9 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(converted.path("status").asText()).isEqualTo("CONVERTED");
         UUID order = UUID.fromString(converted.path("convertedOrder").path("orderId").asText());
         assertThat(orderStatus(order)).isEqualTo("DRAFT");
+        assertThat(jdbc.queryForMap("SELECT fee_state, fee_order_id FROM ordering.plate_set WHERE id = ?", plates))
+                .as("the order carries the plates' fee").containsEntry("fee_state", "CARRIED")
+                .containsEntry("fee_order_id", order);
 
         UUID orderLine = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ?", UUID.class, order);
         JsonNode contract = ok(send(sales, body(post("/api/v1/orders/" + order + "/contract"), "{\"freeSampleRounds\":0,"
@@ -298,6 +316,10 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         production = ok(send(coordinator, body(post("/api/v1/production-orders/" + productionId + "/production-start"),
                 version(production.path("version").asLong()))));
         assertThat(production.path("status").asText()).isEqualTo("IN_PRODUCTION");
+        assertThat(jdbc.queryForMap("SELECT status, holder_producer_id, fee_state FROM ordering.plate_set WHERE id = ?",
+                plates)).as("the plates made at the producer, still carried by the order")
+                .containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer)
+                .containsEntry("fee_state", "CARRIED");
 
         UUID receipt = UUID.fromString(ok(send(clerk, body(post("/api/v1/goods-receipts/production"),
                 "{\"productionOrderId\":\"" + productionId + "\",\"deliveryNote\":\"PX-INDN-001\"}"))).path("id")
@@ -406,8 +428,8 @@ class QuoteToDeliveryHappyPathIntegrationTest {
     // ---- walk 2: the returning customer ---------------------------------------------------------------------------
 
     @Test
-    @DisplayName("Demo reorder: Sales requote Trà Sữa Mây's last quote -> no cost request (its SKU has a cost) -> sent "
-            + "at once -> accepted -> converted to a DRAFT order")
+    @DisplayName("Demo reorder: Sales requote Trà Sữa Mây's last quote -> no plate fee (kept plates, paid) -> no cost "
+            + "request (its SKU has a cost) -> sent at once -> accepted -> converted to a DRAFT order")
     void aReturningCustomerReordersByRequote() throws Exception {
         UUID source = jdbc.queryForObject("SELECT id FROM ordering.quote WHERE quote_number = ?", UUID.class, TSM_QUOTE);
         UUID tsm = jdbc.queryForObject("SELECT customer_id FROM ordering.quote WHERE id = ?", UUID.class, source);
@@ -423,15 +445,19 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(draft.path("status").asText()).isEqualTo("DRAFT");
         assertThat(draft.path("lines").get(0).path("sku").asText()).isEqualTo("LY-GIAY-DEMO-12OZ-TSM");
         assertThat(draft.path("lines").get(0).path("priced").asBoolean()).as("priced at last time's price").isTrue();
+        assertThat(feeOf(draft, "PLATE_FEE")).as("kept plates its first order paid for: no plate fee").isNull();
 
         UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
                 + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, tsm);
         JsonNode edited = okNoCost(send(sales, body(put("/api/v1/quotes/" + quote), editBody(draft, address))));
         assertThat(edited.path("priceCheck").path("needsApproval").asBoolean()).isFalse();
+        assertThat(feeOf(edited, "PLATE_FEE")).isNull();
         estimate(edited, tsm, address);
         JsonNode sent = okNoCost(send(sales, body(post("/api/v1/quotes/" + quote + "/sending"),
                 version(quoteVersion(quote)))));
         assertThat(sent.path("status").asText()).isEqualTo("SENT");
+        assertThat(sent.path("priceReviewPending").asBoolean()).isFalse();
+        assertThat(feeOf(sent, "PLATE_FEE")).isNull();
         assertThat(ok(send(tsmCustomer, body(post("/api/v1/quotes/" + quote + "/acceptance"),
                 version(quoteVersion(quote))))).path("status").asText()).isEqualTo("ACCEPTED");
         JsonNode converted = okNoCost(send(sales, body(post("/api/v1/quotes/" + quote + "/conversion"),
@@ -441,14 +467,53 @@ class QuoteToDeliveryHappyPathIntegrationTest {
         assertThat(orderStatus(order)).isEqualTo("DRAFT");
     }
 
+    // ---- walk 3: a reorder of a screen-printed cup ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Demo reorder of a screen-printed cup: Sales requote Quán trà Lá's quote -> plate fee prefilled at the "
+            + "plates' cost -> sent at once, no review")
+    void aScreenPrintedReorderCarriesItsPlateFee() throws Exception {
+        UUID source = jdbc.queryForObject("SELECT id FROM ordering.quote WHERE quote_number = ?", UUID.class, LA_QUOTE);
+        UUID la = jdbc.queryForObject("SELECT customer_id FROM ordering.quote WHERE id = ?", UUID.class, source);
+        String sku = jdbc.queryForObject("SELECT sku FROM ordering.quote_line WHERE quote_id = ?", String.class, source);
+        var plates = jdbc.queryForMap("SELECT p.id, p.cost, p.cause FROM ordering.plate_set p JOIN ordering.plate_set_sku k ON "
+                + "k.plate_set_id = p.id WHERE k.sku = ? AND p.status <> 'RETIRED' AND p.plate_reuse = 'PER_RUN'", sku);
+
+        JsonNode requoted = okNoCost(send(sales, body(post("/api/v1/quotes/requotes"), "{\"fromQuoteId\":\"" + source
+                + "\",\"requestId\":\"" + UUID.randomUUID() + "\"}")));
+        assertThat(requoted.path("openedCostRequests")).isEmpty();
+        assertThat(requoted.path("belowFloorLines")).isEmpty();
+        JsonNode draft = requoted.path("quote");
+        UUID quote = UUID.fromString(draft.path("id").asText());
+        JsonNode plateFee = feeOf(draft, "PLATE_FEE");
+        assertThat(plateFee).as("screen plates are made for every run: a plate fee on every order").isNotNull();
+        assertThat(plateFee.path("sku").asText()).isEqualTo(sku);
+        assertThat(plateFee.path("amount").decimalValue()).as("prefilled with what the plates cost")
+                .isEqualByComparingTo((BigDecimal) plates.get("cost")).isEqualByComparingTo("1500000");
+
+        UUID address = jdbc.queryForObject("SELECT id FROM customer.address WHERE customer_id = ? AND type = 'SHIPPING' "
+                + "ORDER BY is_default DESC, id LIMIT 1", UUID.class, la);
+        JsonNode edited = okNoCost(send(sales, body(put("/api/v1/quotes/" + quote), editBody(draft, address))));
+        assertThat(edited.path("priceCheck").path("needsApproval").asBoolean()).isFalse();
+        estimate(edited, la, address);
+        JsonNode sent = okNoCost(send(sales, body(post("/api/v1/quotes/" + quote + "/sending"),
+                version(quoteVersion(quote)))));
+        assertThat(sent.path("status").asText()).as("sent without the Sales Manager").isEqualTo("SENT");
+        assertThat(sent.path("priceReviewPending").asBoolean()).isFalse();
+        assertThat(jdbc.queryForList("SELECT m.plate_set_id || ' ' || m.plate_cause FROM ordering.quote_fee_line_making m "
+                + "JOIN ordering.quote_fee_line f ON f.id = m.quote_fee_line_id WHERE f.quote_id = ?", String.class,
+                quote)).as("the run's plates, charged for the cause they were entered with")
+                .containsExactly(plates.get("id") + " " + plates.get("cause"));
+    }
+
     // ---- the design's files ---------------------------------------------------------------------------------------
 
-    /** The logo in the middle of the wall, screen printed on one side, and the three files rendered from it. */
+    /** The logo in the middle of the wall, flexo printed all round, and the three files rendered from it. */
     private void layOutAndRender(String design, String logo, PrintSurface surface) throws Exception {
         double u = (surface.uFrom() + surface.uTo()) / 2;
         double v = (surface.vFrom() + surface.vTo()) / 2;
         String layout = "{\"schemaVersion\":2,\"templateCode\":\"" + TEMPLATE + "\",\"sku\":\"" + VARIANT_SKU + "\","
-                + "\"print\":{\"methodCode\":\"SCREEN\",\"layout\":\"ONE_SIDE\",\"underbase\":false,\"inks\":[]},"
+                + "\"print\":{\"methodCode\":\"FLEXO\",\"layout\":\"FULL_WRAP\",\"underbase\":false,\"inks\":[]},"
                 + "\"surfaces\":{\"BODY\":{\"background\":{\"kind\":\"none\"},\"elements\":[{\"id\":\"logo\","
                 + "\"type\":\"image\",\"inks\":[],\"tone\":\"flat\",\"assetId\":\"" + logo + "\",\"naturalWidthPx\":1200,"
                 + "\"naturalHeightPx\":1200,\"widthMm\":30,\"heightMm\":30,\"placement\":{\"u\":" + u + ",\"v\":" + v
