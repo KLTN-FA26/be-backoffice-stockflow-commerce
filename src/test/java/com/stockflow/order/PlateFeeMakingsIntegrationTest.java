@@ -554,6 +554,73 @@ class PlateFeeMakingsIntegrationTest {
         assertThat(plateFeeSkusOf(orderId)).containsExactly(keeper);
     }
 
+    // ---- SOAT-CODE-14 M1: a kept fee moves only to a SKU the order had; a SKU the supplement adds pays its own -------
+
+    private static Quotes.Line added(String sku) {
+        return new Quotes.Line(sku, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000"))), false, null,
+                BigDecimal.ZERO, null, null);
+    }
+
+    private List<UUID> makingsOf(UUID quoteId, String sku) {
+        return jdbc.queryForList("""
+                SELECT m.plate_set_id FROM ordering.quote_fee_line_making m
+                  JOIN ordering.quote_fee_line f ON f.id = m.quote_fee_line_id
+                 WHERE f.quote_id = ? AND f.sku = ? ORDER BY m.seq""", UUID.class, quoteId, sku);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-14 M1: a supplement swapping a SKU for one it adds that shares the plates gives the old fee "
+            + "back and charges the added SKU on its own line - the supplement is sent, the making carried once")
+    void aSkuAddedOnTheSameSetPaysItsOwnFee() {
+        String taken = newDesign();
+        UUID set = liveSetOf(taken);
+        CustomerSkuRows.Issued sharing = sku(false);
+        tx.executeWithoutResult(s -> PlateSetRows.shareInstead(jdbc, set, sharing.id()));
+        UUID orderId = converted(accepted(draftedTwo(taken, usableSku(), List.of())));
+        assertThat(feeOrderOf(set)).isEqualTo(orderId);
+        assertThat(plateFeeSkusOf(orderId)).containsExactly(taken);
+
+        Quotes.QuoteView swap = supplement(orderId, List.of(added(sharing.sku())), List.of(lineOf(orderId, taken)));
+        assertThat(swap.fees()).filteredOn(f -> "PLATE_FEE".equals(f.kind().name())).as("the added SKU's own fee, as "
+                + "the rule draws it on its line - the old one gone with its SKU").singleElement().satisfies(f -> {
+                    assertThat(f.sku()).isEqualTo(sharing.sku());
+                    assertThat(f.amount()).isEqualByComparingTo(KEPT_COST);
+                });
+        Quotes.QuoteView sent = sendable().send(sales, swap.id(), quotes.get(sales, swap.id()).version());
+        assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
+        assertThat(makingsOf(swap.id(), sharing.sku())).as("sent with the making it charges").containsExactly(set);
+        quotes.accept(portal, sent.id(), new Quotes.Acceptance(quotes.get(portal, sent.id()).version(), Map.of()));
+
+        assertThat(plateFeeSkusOf(orderId)).containsExactly(sharing.sku());
+        assertThat(feeOrderOf(set)).as("charged again by the added SKU's fee: still the order's").isEqualTo(orderId);
+        assertThat(feeStateOf(set)).isEqualTo("CARRIED");
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-14 M1: a supplement swapping a SKU for a revision printing on its plates keeps Sales' own "
+            + "fee line of the revision - its own plates and the base given back by the SKU taken off")
+    void aRevisionAddedOnTheSetKeepsItsOwnFeeLine() {
+        String taken = newDesign();
+        UUID base = liveSetOf(taken);
+        CustomerSkuRows.Issued revision = sku(false);
+        UUID partial = tx.execute(s -> PlateSetRows.partial(jdbc, revision.id(), base));
+        UUID orderId = converted(accepted(draftedTwo(taken, usableSku(), List.of())));
+        assertThat(feeOrderOf(base)).isEqualTo(orderId);
+
+        Quotes.QuoteView swap = supplement(orderId, List.of(added(revision.sku())), List.of(lineOf(orderId, taken)));
+        assertThat(swap.fees()).filteredOn(f -> "PLATE_FEE".equals(f.kind().name())).singleElement().satisfies(f -> {
+            assertThat(f.sku()).isEqualTo(revision.sku());
+            assertThat(f.amount()).as("the revision's plates and its base, never the old fee added in")
+                    .isEqualByComparingTo("2100000");
+        });
+        accepted(swap);
+        assertThat(makingsOf(swap.id(), revision.sku())).containsExactly(partial, base);
+
+        assertThat(plateFeeSkusOf(orderId)).containsExactly(revision.sku());
+        assertThat(feeOrderOf(partial)).isEqualTo(orderId);
+        assertThat(feeOrderOf(base)).as("one making, one fee: the revision's").isEqualTo(orderId);
+    }
+
     private UUID quoteOf(UUID orderId) {
         return jdbc.queryForObject("SELECT id FROM ordering.quote WHERE converted_order_id = ? AND kind <> 'SUPPLEMENT' "
                 + "ORDER BY created_at LIMIT 1", UUID.class, orderId);

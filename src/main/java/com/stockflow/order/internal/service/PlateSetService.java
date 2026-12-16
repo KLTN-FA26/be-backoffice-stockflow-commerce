@@ -1262,24 +1262,63 @@ public class PlateSetService implements PlateFees {
     /** {@inheritDoc} */
     @Override
     @Transactional(readOnly = true)
-    public String keeperOf(UUID orderId, String removed, Collection<String> kept) {
+    public List<String> keepersOf(UUID orderId, String removed, Collection<String> kept) {
+        List<String> found = new ArrayList<>();
         if (orderId == null || removed == null) {
-            return null;
+            return found;
         }
-        Set<UUID> carried = new java.util.HashSet<>();
-        loaded(usage.setsCarryingFeeOf(orderId)).stream()
-                .filter(s -> s.status() != PlateSetStatus.RETIRED || s.madeOn() != null)
-                .forEach(s -> carried.add(s.id()));
+        Set<UUID> carried = new java.util.HashSet<>(carriedMakings(orderId));
         carried.retainAll(usage.printedBy(List.of(removed)));
         if (carried.isEmpty()) {
-            return null;
+            return found;
         }
         for (String sku : new TreeSet<>(kept)) {
             if (!sku.equals(removed) && usage.printedBy(List.of(sku)).stream().anyMatch(carried::contains)) {
-                return sku;
+                found.add(sku);
             }
         }
-        return null;
+        return found;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> givenBackOn(UUID orderId, Collection<String> kept) {
+        Set<UUID> found = new TreeSet<>();
+        if (orderId == null) {
+            return found;
+        }
+        Set<String> removed = new TreeSet<>(usage.skusOfOrder(orderId));
+        removed.removeAll(kept);
+        if (removed.isEmpty()) {
+            return found;
+        }
+        Set<UUID> removedPrints = usage.printedBy(removed);
+        Set<UUID> keptPrints = kept.isEmpty() ? Set.of() : usage.printedBy(kept);
+        loaded(usage.setsCarryingFeeOf(orderId)).stream()
+                .filter(s -> s.status() == PlateSetStatus.NOT_MADE && removedPrints.contains(s.id())
+                        && !keptPrints.contains(s.id()))
+                .forEach(s -> found.add(s.id()));
+        return found;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockForSupplement(UUID orderId, Collection<String> skus, Collection<UUID> sets) {
+        Set<UUID> more = new TreeSet<>(sets);
+        if (orderId != null) {
+            more.addAll(usage.setsCarryingFeeOf(orderId));
+        }
+        if (!skus.isEmpty() || !more.isEmpty()) {
+            lockSkuSets(skus, more);
+        }
+    }
+
+    /** The makings order {@code orderId} carries: a retired set never made is none any more. */
+    private List<UUID> carriedMakings(UUID orderId) {
+        return loaded(usage.setsCarryingFeeOf(orderId)).stream()
+                .filter(s -> s.status() != PlateSetStatus.RETIRED || s.madeOn() != null).map(PlateSet::id).toList();
     }
 
     /**
@@ -1292,8 +1331,8 @@ public class PlateSetService implements PlateFees {
      */
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public void giveBackRemoved(UUID orderId, Collection<String> removed, Collection<String> kept, String quoteNumber,
-                                UUID by) {
+    public void giveBackRemoved(UUID orderId, Collection<String> removed, Collection<String> kept,
+                                Collection<UUID> chargedAgain, String quoteNumber, UUID by) {
         Objects.requireNonNull(orderId, "orderId");
         if (removed.isEmpty()) {
             return;
@@ -1310,9 +1349,11 @@ public class PlateSetService implements PlateFees {
         for (UUID setId : new TreeSet<>(carriedHere)) {
             PlateSet set = current.get(setId);
             if (set == null || set.feeState() != PlateFeeState.CARRIED || !orderId.equals(set.feeOrderId())
-                    || keptPrints.contains(setId)
+                    || keptPrints.contains(setId) || chargedAgain.contains(setId)
                     || (set.status() == PlateSetStatus.RETIRED && set.madeOn() == null)) {
-                continue;   // carried by the order still printing it, or no making any more (retired never made)
+                // carried by the order still printing it, paid by an added SKU's fee now (SOAT-CODE-14 M1), or no
+                // making any more (retired never made)
+                continue;
             }
             if (set.status() != PlateSetStatus.NOT_MADE) {
                 String sku = new TreeSet<>(removed).stream()

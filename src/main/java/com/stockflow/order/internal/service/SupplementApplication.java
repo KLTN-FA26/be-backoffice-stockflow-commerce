@@ -82,6 +82,25 @@ class SupplementApplication {
         SupplementRules.requireAmendable(order, live == null ? null : live.status());
         BigDecimal before = order.total().amount();
         java.util.Set<String> printedBefore = printed(order);
+        Map<UUID, String> charged = new java.util.TreeMap<>();
+        java.util.Set<String> added = new java.util.TreeSet<>();
+        for (QuoteFee fee : supplement.offer().fees()) {
+            if (fee.plate() != null) {
+                fee.plate().makings().forEach(m -> charged.put(m.setId(), fee.sku().code()));
+            }
+        }
+        supplement.offer().lines().stream().filter(line -> line.amendment() != null
+                        && line.amendment().role() == com.stockflow.order.internal.domain.QuoteLine.LineRole.ADD)
+                .forEach(line -> added.add(line.sku().code()));
+        // SOAT-CODE-14 M2: every plate lock the application needs, once and sorted, right after the order's - the SKUs
+        // of the removed, kept and added lines and plate fees, the sets charged and those the order carries - so that
+        // giving makings back and recording the new ones below only take locks already held (a production start takes
+        // the same ones in the same order).
+        java.util.Set<String> touched = new java.util.TreeSet<>(printedBefore);
+        supplement.offer().lines().forEach(line -> touched.add(line.sku().code()));
+        supplement.offer().fees().stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
+                && fee.sku() != null).forEach(fee -> touched.add(fee.sku().code()));
+        plates.lockForSupplement(order.id().value(), touched, charged.keySet());
         SalesContract contract = contractSteps.prepareAmendment(order, supplement.quoteNumber(), by, at);
         order.reopenContractForAmendment(by, at);
         order.amend(lines(order, supplement), fees(supplement));
@@ -97,21 +116,16 @@ class SupplementApplication {
         java.util.Set<String> printedAfter = printed(saved);
         java.util.Set<String> gone = new java.util.TreeSet<>(printedBefore);
         gone.removeAll(printedAfter);
-        plates.giveBackRemoved(saved.id().value(), gone, printedAfter, supplement.quoteNumber(), by);
+        // SOAT-CODE-14 M1: a making stays carried only through a SKU the order had and keeps, or through an added SKU's
+        // own plate fee charging it again - never silently through an added SKU.
+        java.util.Set<String> keptFromBefore = new java.util.TreeSet<>(printedBefore);
+        keptFromBefore.retainAll(printedAfter);
+        plates.giveBackRemoved(saved.id().value(), gone, keptFromBefore, charged.keySet(), supplement.quoteNumber(),
+                by);
         // B2.5 (KE-HOACH 3.11.5): the order now carries the fee of every making an added SKU's plate fee charges, as
         // the supplement was sent with it (SOAT-CODE-12 F2: a revision may pay for its own plates and its base's remake)
         // - after the order's lock, as a conversion records it. A making an added SKU prints with and nobody pays for
         // is told (C5).
-        Map<UUID, String> charged = new java.util.TreeMap<>();
-        java.util.Set<String> added = new java.util.TreeSet<>();
-        for (QuoteFee fee : supplement.offer().fees()) {
-            if (fee.plate() != null) {
-                fee.plate().makings().forEach(m -> charged.put(m.setId(), fee.sku().code()));
-            }
-        }
-        supplement.offer().lines().stream().filter(line -> line.amendment() != null
-                        && line.amendment().role() == com.stockflow.order.internal.domain.QuoteLine.LineRole.ADD)
-                .forEach(line -> added.add(line.sku().code()));
         plates.recordFees(saved.id().value(), charged, added, by);
         if (contract != null) {
             contractSteps.redoAfterAmendment(contract, saved, at);

@@ -241,6 +241,18 @@ public class PlateUsageQuery {
                 (rs, i) -> new OrderNeedingSet(rs.getObject(1, UUID.class), rs.getString(2)), setId, orderId);
     }
 
+    /**
+     * The SKUs order {@code orderId} prints: those of its lines and of its plate fee lines - the SKUs of
+     * {@code ordering.plate_set_printed_by_order}.
+     */
+    public Set<String> skusOfOrder(UUID orderId) {
+        return new HashSet<>(jdbc.queryForList("""
+                SELECT l.sku FROM ordering.order_line l WHERE l.order_id = ?
+                UNION
+                SELECT f.sku FROM ordering.order_fee_line f WHERE f.order_id = ? AND f.kind = 'PLATE_FEE'""",
+                String.class, orderId, orderId));
+    }
+
     /** A plate set made whose making the company bears, whole or in part ({@code order :: api PlateCostsBorne}). */
     public record BorneRow(UUID plateSetId, LocalDate madeOn, String kind, java.math.BigDecimal amount, UUID orderId) {
     }
