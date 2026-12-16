@@ -60,8 +60,9 @@ class MarginReportController {
     private static final String BELOW_COST = "Only the rows with a price break shown below cost";
     private static final String BASIS = "quotes (sent in the period) or orders (converted in the period)";
     private static final String FIGURES = " Amounts in whole VND from the band snapshot taken at sending: a cost or "
-            + "margin policy changed later moves nothing. Margin % = (price - cost) x 100 / price, 2 decimals, half up, "
-            + "from summed amounts.";
+            + "margin policy changed later moves nothing. Every fact is dated by its own event, so a closed period "
+            + "never moves. marginOnCostPercent = (price - cost) x 100 / cost, 2 decimals, half up, from summed amounts "
+            + "(absent when the cost is 0) - the base of the policy's minimum and target.";
 
     private final MarginReportService reports;
 
@@ -72,8 +73,10 @@ class MarginReportController {
     @GetMapping("/quotes")
     @Operation(summary = "Quotes sent in the period with the margin of every price break",
             description = "Needs reporting-margins:READ. A quote not a draft any more whose send falls in the period, "
-                    + "one row per quote; each banded line at the break its cartons fall in, with every break offered,"
-                    + " and the approval of a break below the floor." + FIGURES)
+                    + "one row per quote (kind STANDARD or SUPPLEMENT); each banded line at the break its cartons fall "
+                    + "in, with every break offered, and the approval of a break below the floor; a supplement adds a "
+                    + "reversal of each line it changes or removes. A quote reopened or withdrawn after sending is a "
+                    + "draft again with its bands cleared: not listed until it is sent again." + FIGURES)
     @RequiresPermission(resource = ReportingResources.MARGINS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<MarginReportResponses.RowsReport> quotes(
             @Parameter(description = FROM) @RequestParam(required = false)
@@ -94,11 +97,12 @@ class MarginReportController {
     }
 
     @GetMapping("/orders")
-    @Operation(summary = "Orders whose quote was converted in the period, at the prices accepted",
-            description = "Needs reporting-margins:READ. An order not cancelled whose standard quote was converted in "
-                    + "the period, one row per order; its lines in force (a supplement's CHANGE / ADD replaces the "
-                    + "earlier line of the SKU) at the accepted price against the band of the break sold; "
-                    + "plateCostBorneByCompany = the plate sets the company bears made for it." + FIGURES)
+    @Operation(summary = "Deals sold in the period: quotes converted and plates the company bore",
+            description = "Needs reporting-margins:READ. One row per event, each dated by itself: a standard quote "
+                    + "converted into an order not cancelled (kind STANDARD), a supplement applied to it (SUPPLEMENT: "
+                    + "its changes plus reversals of the lines it replaces or removes), a company-borne plate set made "
+                    + "for it (PLATE, plateCostBorneByCompany). Lines at the accepted price against the band of the "
+                    + "break sold." + FIGURES)
     @RequiresPermission(resource = ReportingResources.MARGINS, action = Action.READ, scope = DataScope.ALL)
     public ApiResponse<MarginReportResponses.RowsReport> orders(
             @Parameter(description = FROM) @RequestParam(required = false)
@@ -178,7 +182,7 @@ class MarginReportController {
     }
 
     @GetMapping("/orders/export")
-    @Operation(summary = "The orders of the period as XLSX, with the plate cost borne by the company",
+    @Operation(summary = "The deals of the period as XLSX, with the plate cost borne by the company",
             description = "Needs reporting-margins:READ. Same filters as the list. 422 EXPORT_TOO_LARGE past 50,000 "
                     + "rows. Audited as an export.")
     @RequiresPermission(resource = ReportingResources.MARGINS, action = Action.READ, scope = DataScope.ALL)
@@ -208,15 +212,15 @@ class MarginReportController {
     }
 
     private static MarginReportResponses.Row row(QuoteMargins.Row row, Names names) {
-        return new MarginReportResponses.Row(row.rowId(), row.rowAt(), row.quoteId(), row.quoteNumber(),
-                row.revision(), row.quoteStatus(), row.quoteKind(), row.customerId(), names.customer(row.customerId()),
+        return new MarginReportResponses.Row(row.rowId(), row.kind().name(), row.rowAt(), row.quoteId(),
+                row.quoteNumber(), row.revision(), row.quoteStatus(), row.customerId(), names.customer(row.customerId()),
                 row.salesUserId(), names.user(row.salesUserId()), row.sentAt(), row.orderId(), row.orderNumber(),
                 row.orderStatus(), row.convertedAt(), row.belowCost(), figures(row.totals()),
                 row.lines().stream().map(l -> line(l, names)).toList(),
                 row.reviews().stream().map(r -> new MarginReportResponses.Review(r.reviewId(), r.outcome(),
                         r.submittedBy(), names.user(r.submittedBy()), r.submittedAt(), r.decidedBy(),
                         names.user(r.decidedBy()), r.decidedAt(), r.belowCost(), r.reason())).toList(),
-                row.plateCostBorneByCompany());
+                row.plateSetId(), row.plateCostBorneByCompany());
     }
 
     private static MarginReportResponses.Line line(QuoteMargins.Line line, Names names) {
@@ -224,17 +228,18 @@ class MarginReportController {
         return new MarginReportResponses.Line(line.quoteId(), line.quoteNumber(), line.lineNo(), line.sku(),
                 line.role(), line.printProductTypeId(), names.type(line.printProductTypeId()), line.cartons(),
                 line.unitsPerCarton(), line.units(), line.unitPrice(), line.unitCost(), line.zone().name(),
-                figures.revenue(), figures.cost(), figures.marginAmount(), figures.marginPercent(),
+                line.reversal(), figures.revenue(), figures.cost(), figures.marginAmount(),
+                figures.marginOnCostPercent(),
                 line.tiers().stream().map(t -> new MarginReportResponses.Tier(t.minCartons(), t.unitPrice(),
                         t.unitCost(), t.floorUnitPrice(), t.suggestedUnitPrice(), t.minMarkupPercent(),
                         t.targetMarkupPercent(), t.layer(), t.zone().name(), t.applied(), t.marginAmount(),
-                        t.marginPercent(), t.approval() == null ? null : new MarginReportResponses.Approval(
+                        t.marginOnCostPercent(), t.approval() == null ? null : new MarginReportResponses.Approval(
                         t.approval().approvedBy(), names.user(t.approval().approvedBy()), t.approval().approvedAt(),
                         t.approval().reason()))).toList());
     }
 
     private static MarginReportResponses.Figures figures(QuoteMargins.Figures f) {
         return new MarginReportResponses.Figures(f.rows(), f.lines(), f.revenue(), f.cost(), f.marginAmount(),
-                f.marginPercent());
+                f.marginOnCostPercent());
     }
 }
