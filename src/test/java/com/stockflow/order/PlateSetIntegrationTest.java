@@ -327,9 +327,10 @@ class PlateSetIntegrationTest {
                 partly.id(), partly.sku(), partly.snapshotId(), "FLEXO", 4, parent.snapshotId(),
                 com.stockflow.design.spi.PlateSets.Choice.PARTIAL, new java.math.BigDecimal("600000"), 1,
                 coordinator)));
-        assertThat(jdbc.queryForMap("SELECT cause, based_on_set_id, plate_count, status, cost, origin_snapshot_id "
-                + "FROM ordering.plate_set WHERE id = ?", partial))
-                .containsEntry("cause", "PARTIAL").containsEntry("based_on_set_id", parentSet)
+        assertThat(jdbc.queryForMap("SELECT cause, base_set_id, based_on_set_id, plate_count, status, cost, "
+                + "origin_snapshot_id FROM ordering.plate_set WHERE id = ?", partial))
+                .containsEntry("cause", "PARTIAL").containsEntry("base_set_id", parentSet)
+                .containsEntry("based_on_set_id", null)
                 .containsEntry("plate_count", 1).containsEntry("status", "NOT_MADE")
                 .containsEntry("origin_snapshot_id", partly.snapshotId());
         assertThat(jdbc.queryForList("SELECT sku FROM ordering.plate_set_sku WHERE plate_set_id = ?", String.class,

@@ -34,8 +34,8 @@ public record PlateOptions(List<PlateChoice> allowed, Map<PlateChoice, String> r
     }
 
     /**
-     * The parent SKU's set as the decision reads it: the set, whether it expired today, and - for a PARTIAL set -
-     * whether the base it prints with is retired.
+     * The parent SKU's set as the decision reads it: the set, whether it expired today, and - for a set built on a
+     * base - whether a base it prints with is retired or expired (SOAT-CODE-9 #8: either way it cannot print).
      */
     public record ParentSet(PlateSet set, boolean expired, boolean baseRetired) {
 

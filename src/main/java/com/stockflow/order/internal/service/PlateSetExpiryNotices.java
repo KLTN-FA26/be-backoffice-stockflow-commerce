@@ -10,8 +10,11 @@ import com.stockflow.order.internal.repository.PlateSetJpaRepository;
 import com.stockflow.order.internal.repository.PlateUsageQuery;
 import com.stockflow.product.api.CustomerSkus;
 import org.springframework.context.ApplicationEventPublisher;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -43,6 +46,10 @@ import java.util.UUID;
  *
  * <p>One event per customer of the set's SKUs (a set's SKUs are one customer's, {@code tg_plate_set_sku}). Reads take no
  * lock: a set retired or extended meanwhile is judged again on the next run.</p>
+ *
+ * <p><b>One transaction per set</b> (SOAT-LUONG-B B-3): the claim and its events commit set by set. A set retired
+ * between the read and its claim is refused by {@code plate_set_expiry_notice}'s trigger; that set alone is skipped and
+ * logged, the others are still told, and a rerun claims nothing already claimed.</p>
  */
 @Service
 public class PlateSetExpiryNotices {
@@ -60,10 +67,17 @@ public class PlateSetExpiryNotices {
     private final PlateSetExpiryNoticeQueries notices;
     private final CustomerSkus customerSkus;
     private final ApplicationEventPublisher events;
+    private final TransactionTemplate tx;
+    private final TransactionTemplate readOnly;
+
+    private static final Logger log = LoggerFactory.getLogger(PlateSetExpiryNotices.class);
 
     PlateSetExpiryNotices(PlateSetService plateSets, PlateSetJpaRepository sets, PlateUsageQuery usage,
                           PlateSetExpiryNoticeQueries notices, CustomerSkus customerSkus,
-                          ApplicationEventPublisher events) {
+                          ApplicationEventPublisher events, PlatformTransactionManager transactions) {
+        this.tx = new TransactionTemplate(transactions);
+        this.readOnly = new TransactionTemplate(transactions);
+        this.readOnly.setReadOnly(true);
         this.plateSets = plateSets;
         this.sets = sets;
         this.usage = usage;
@@ -73,18 +87,30 @@ public class PlateSetExpiryNotices {
     }
 
     /** Announces, as of {@code now}, every period ending within the notice days that was not announced yet. */
-    @Transactional
     public Outcome announce(Instant now) {
         Objects.requireNonNull(now, "now");
         LocalDate today = BusinessCalendar.date(now);
-        int withinDays = plateSets.setting().expiryNoticeDays();
-        Map<String, PlateLimits> limits = new HashMap<>();
-        sets.methodCodes().forEach(code -> limits.put(code, plateSets.limitsOf(code)));
+        List<Ending> endings = readOnly.execute(status -> {
+            int withinDays = plateSets.setting().expiryNoticeDays();
+            Map<String, PlateLimits> limits = new HashMap<>();
+            sets.methodCodes().forEach(code -> limits.put(code, plateSets.limitsOf(code)));
+            return ending(limits, today, withinDays);
+        });
         int announced = 0;
-        for (Ending ending : ending(limits, today, withinDays)) {
-            if (notices.claim(ending.setId(), ending.keepUntil(), today, now)) {
-                publish(ending, today);
-                announced++;
+        for (Ending ending : endings) {
+            try {
+                if (Boolean.TRUE.equals(tx.execute(status -> {
+                    if (!notices.claim(ending.setId(), ending.keepUntil(), today, now)) {
+                        return false;
+                    }
+                    publish(ending, today);
+                    return true;
+                }))) {
+                    announced++;
+                }
+            } catch (RuntimeException e) {
+                // B-3: one set retired meanwhile must not cost every other set its notice; judged again next run.
+                log.warn("Plate set {} was not announced (its storage ends {})", ending.setId(), ending.keepUntil(), e);
             }
         }
         return new Outcome(today, announced);

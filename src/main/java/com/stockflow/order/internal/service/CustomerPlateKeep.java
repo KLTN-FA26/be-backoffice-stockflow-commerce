@@ -74,7 +74,8 @@ public class CustomerPlateKeep {
         Map<UUID, PlateUsage> used = usage.usage(ids);
         LocalDate latest = null;
         for (PlateSet set : sets.findAllById(ids).stream().map(PlateSetService::toDomain).toList()) {
-            if (set.perRun() || set.status() != PlateSetStatus.IN_USE) {
+            // SOAT-CODE-9 #7: a revision whose base is retired or expired cannot print without new plates.
+            if (set.perRun() || set.status() != PlateSetStatus.IN_USE || plateSets.baseUnusable(set)) {
                 continue;
             }
             PlateLimits limits = plateSets.limitsOf(set.methodCode());

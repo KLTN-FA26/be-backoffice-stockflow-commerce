@@ -156,11 +156,13 @@ public interface Quotes {
      * A fee line as Sales writes it (4B-3; kltn-docs 14 BR-17, BR-20).
      *
      * @param kind   {@code PLATE_FEE} or {@code SHIPPING_FEE}
-     * @param sku    the SKU a plate fee is for - one on the quote, produced for the first time; null for shipping
-     * @param amount whole VND; for a plate fee, null takes the default plate fee of the SKU when there is one (pricing
-     *               plan 2026-12-03 section 3), else leaves it for later (the quote is not sent before)
-     * @param taxRate pricing plan section 3, a plate fee only: its own VAT percent, which Sales may set; null takes the
-     *               default plate fee's own rate, else the SKU's product class rate as before (D134 open)
+     * @param sku    the SKU a plate fee is for - one on the quote whose plates the fee rule requires a fee for (B2.5,
+     *               {@code PlateFeeRule}); null for shipping
+     * @param amount whole VND; for a plate fee, null - or the amount it was prefilled with, sent back - takes the
+     *               plates' cost and follows it while left so (SOAT-CODE-8 #2); a typed amount is kept, and below the
+     *               cost waits for the Sales Manager
+     * @param taxRate a plate fee only: its own VAT percent, which Sales may set; null takes the STANDARD rate of the
+     *               day (the default plate fees went with B2.5)
      */
     record Fee(com.stockflow.order.api.FeeKind kind, String sku, BigDecimal amount, BigDecimal taxRate) {
 

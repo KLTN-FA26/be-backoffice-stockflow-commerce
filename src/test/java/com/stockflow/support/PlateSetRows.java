@@ -77,6 +77,31 @@ public final class PlateSetRows {
     }
 
     /**
+     * A set made for every run (SCREEN, IN_USE from birth, kept by nobody) of SKU {@code customerSkuId}, in place of
+     * the SKU's live sets (retired REPLACED): a SKU whose plates have no keep-until day. Inside the caller's
+     * transaction.
+     */
+    public static UUID perRun(JdbcTemplate jdbc, UUID customerSkuId) {
+        retireLive(jdbc, customerSkuId);
+        UUID set = Identifiers.newId();
+        jdbc.update("""
+                INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                                origin_snapshot_id, status, entered_by, entered_at)
+                SELECT ?, 'SCREEN', 'PER_RUN', 2, 400000, 'PER_RUN', FALSE, c.design_snapshot_id, 'IN_USE',
+                       (SELECT u.id FROM identity.app_user u WHERE u.status = 'ACTIVE' ORDER BY u.created_at, u.id
+                         LIMIT 1), NOW()
+                  FROM product.customer_skus c WHERE c.id = ?""", set, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+                SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.id = ?""", set, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, changed_by, changed_at)
+                SELECT ?, s.id, 'CREATED', s.cost, s.entered_by, s.entered_at FROM ordering.plate_set s WHERE s.id = ?""",
+                Identifiers.newId(), set);
+        return set;
+    }
+
+    /**
      * A PARTIAL set of revision SKU {@code customerSkuId} on base {@code baseSetId} (its parent SKU's set, which the
      * revision is NOT added to), not made yet, in place of the set the SKU was born with (retired REPLACED, with its
      * history row): what the approval writes for a revision remaking part of its parent's plates
@@ -88,7 +113,7 @@ public final class PlateSetRows {
         UUID set = Identifiers.newId();
         jdbc.update("""
                 INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
-                                                origin_snapshot_id, based_on_set_id, status, entered_by, entered_at)
+                                                origin_snapshot_id, base_set_id, status, entered_by, entered_at)
                 SELECT ?, b.method_code, 'REUSABLE', 1, 600000, 'PARTIAL', FALSE, c.design_snapshot_id, b.id,
                        'NOT_MADE', b.entered_by, NOW()
                   FROM product.customer_skus c, ordering.plate_set b WHERE c.id = ? AND b.id = ?""",
@@ -100,6 +125,28 @@ public final class PlateSetRows {
                 INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, changed_by, changed_at)
                 SELECT ?, s.id, 'CREATED', s.cost, s.entered_by, s.entered_at FROM ordering.plate_set s WHERE s.id = ?""",
                 Identifiers.newId(), set);
+        return set;
+    }
+
+    /**
+     * SOAT-CODE-8 #3: a kept set of SKU {@code customerSkuId} the backfill wrote with no cost on record (NULL, never a
+     * placeholder), not made, in place of the SKU's live sets (retired REPLACED): what a quote needing its making is
+     * held back by until the coordinator enters the cost. Inside the caller's transaction.
+     */
+    public static UUID backfilledWithNoCost(JdbcTemplate jdbc, UUID customerSkuId) {
+        retireLive(jdbc, customerSkuId);
+        UUID set = Identifiers.newId();
+        jdbc.update("""
+                INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                                origin_snapshot_id, status, entered_at)
+                SELECT ?, 'FLEXO', 'REUSABLE', 4, NULL, 'BACKFILL', FALSE, c.design_snapshot_id, 'NOT_MADE', NOW()
+                  FROM product.customer_skus c WHERE c.id = ?""", set, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+                SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.id = ?""", set, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
+                VALUES (?, ?, 'CREATED', NOW())""", Identifiers.newId(), set);
         return set;
     }
 
@@ -131,27 +178,30 @@ public final class PlateSetRows {
     }
 
     /**
-     * A second kept FLEXO set of SKU {@code sku}, made at {@code producerId} on {@code madeOn} - what a SKU printed by two
-     * producers has (new plates made at the second). Its cause is a design's, so it needs no base. Inside the caller's
+     * A second kept FLEXO set of SKU {@code sku}, made at {@code producerId} on {@code madeOn} and paid for - what a SKU
+     * printed by two producers has (new plates made at the second). Written as a set from before the plate module
+     * ({@code BACKFILL}, born in use): its fee state is NONE, nothing owed (QUYET-DINH-16-12 C5) - a set made through
+     * {@link #made} keeps the OWED it was born with, as a making nobody carried does. Needs no base. Inside the caller's
      * transaction.
      */
     public static UUID keptAt(JdbcTemplate jdbc, String sku, UUID producerId, java.time.LocalDate madeOn) {
         UUID set = Identifiers.newId();
         jdbc.update("""
                 INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
-                                                origin_snapshot_id, status, entered_by, entered_at)
-                SELECT ?, 'FLEXO', 'REUSABLE', 4, 1500000, 'NEW_DESIGN', FALSE, c.design_snapshot_id, 'NOT_MADE',
+                                                origin_snapshot_id, status, holder_producer_id, made_on, entered_by,
+                                                entered_at)
+                SELECT ?, 'FLEXO', 'REUSABLE', 4, 1500000, 'BACKFILL', FALSE, c.design_snapshot_id, 'IN_USE', ?, ?,
                        (SELECT u.id FROM identity.app_user u WHERE u.status = 'ACTIVE' ORDER BY u.created_at, u.id
                          LIMIT 1), NOW()
-                  FROM product.customer_skus c WHERE c.sku = ?""", set, sku);
+                  FROM product.customer_skus c WHERE c.sku = ?""", set, producerId, madeOn, sku);
         jdbc.update("""
                 INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
                 SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.sku = ?""", set, sku);
         jdbc.update("""
-                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, changed_by, changed_at)
-                SELECT ?, s.id, 'CREATED', s.cost, s.entered_by, s.entered_at FROM ordering.plate_set s WHERE s.id = ?""",
-                Identifiers.newId(), set);
-        made(jdbc, set, producerId, madeOn);
+                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, holder_after, changed_by,
+                                                       changed_at)
+                SELECT ?, s.id, 'CREATED', s.cost, s.holder_producer_id, s.entered_by, s.entered_at
+                  FROM ordering.plate_set s WHERE s.id = ?""", Identifiers.newId(), set);
         return set;
     }
 
@@ -163,6 +213,17 @@ public final class PlateSetRows {
         jdbc.update("""
                 INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
                 SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.sku = ?""", setId, sku);
+    }
+
+    /**
+     * {@link #share}, in place of the SKU's own live sets (retired REPLACED): a revision that reuses its parent's set
+     * whole and prints with nothing else. Inside the caller's transaction.
+     */
+    public static void shareInstead(JdbcTemplate jdbc, UUID setId, UUID customerSkuId) {
+        retireLive(jdbc, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+                SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.id = ?""", setId, customerSkuId);
     }
 
     /**
@@ -180,16 +241,23 @@ public final class PlateSetRows {
     }
 
     /**
-     * B2.5: SKU {@code customerSkuId}'s plates made and usable - a kept FLEXO set in use at the first active producer
-     * since today, in place of the one it was born with: what a SKU produced before has, so a quote of it carries no
-     * plate fee (KE-HOACH 3.11.5: refused for a usable set). Inside the caller's transaction.
+     * B2.5: SKU {@code customerSkuId}'s plates made, paid for and usable - a kept FLEXO set in use at the first active
+     * producer since today, in place of the one it was born with: what a SKU produced before has, so a quote of it
+     * carries no plate fee (KE-HOACH 3.11.5: refused for a usable set). Its fee state is NONE ({@link #keptAt}).
+     * Inside the caller's transaction.
      */
     public static UUID usable(JdbcTemplate jdbc, UUID customerSkuId) {
-        UUID set = notMade(jdbc, customerSkuId);
+        return usable(jdbc, customerSkuId, java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")));
+    }
+
+    /** {@link #usable}, made on {@code madeOn} - long ago for plates past their idle months. */
+    public static UUID usable(JdbcTemplate jdbc, UUID customerSkuId, java.time.LocalDate madeOn) {
+        retireLive(jdbc, customerSkuId);
         UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE status = 'ACTIVE' ORDER BY code, id "
                 + "LIMIT 1", UUID.class);
-        made(jdbc, set, producer, java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")));
-        return set;
+        String sku = jdbc.queryForObject("SELECT sku FROM product.customer_skus WHERE id = ?", String.class,
+                customerSkuId);
+        return keptAt(jdbc, sku, producer, madeOn);
     }
 
     /** {@link #notMade} of the SKU named {@code sku}. */

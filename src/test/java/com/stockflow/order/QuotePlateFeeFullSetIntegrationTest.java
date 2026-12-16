@@ -63,6 +63,7 @@ class QuotePlateFeeFullSetIntegrationTest {
     @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired PlateSetService plateSets;
+    @Autowired com.stockflow.order.api.PlateCostsBorne borne;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
@@ -120,8 +121,9 @@ class QuotePlateFeeFullSetIntegrationTest {
         return jdbc.queryForObject("SELECT fee_order_id FROM ordering.plate_set WHERE id = ?", UUID.class, set);
     }
 
-    private UUID basedOn(UUID set) {
-        return jdbc.queryForObject("SELECT based_on_set_id FROM ordering.plate_set WHERE id = ?", UUID.class, set);
+    /** The base a PARTIAL set prints with (SOAT-CODE-9 BLOCKER-2: base_set_id, not based_on_set_id). */
+    private UUID baseOf(UUID set) {
+        return jdbc.queryForObject("SELECT base_set_id FROM ordering.plate_set WHERE id = ?", UUID.class, set);
     }
 
     private Quotes.Draft draft(String sku, List<Quotes.Fee> fees) {
@@ -151,6 +153,61 @@ class QuotePlateFeeFullSetIntegrationTest {
 
     private static ErrorCode code(Throwable e) {
         return ((BusinessException) e).errorCode();
+    }
+
+    /** The revision's order carries its PARTIAL set's fee; then its base is retired {@code kind}. */
+    private UUID carriedThenBaseRetired(World world, PlateRetiredKind kind) {
+        UUID orderId = converted(accepted(drafted(world.revisionSku(), List.of())));
+        assertThat(feeOrderOf(world.partial())).as("the customer paid the PARTIAL set").isEqualTo(orderId);
+        plateSets.retire(world.base(), version(world.base()), kind, "qa", coordinator);
+        return orderId;
+    }
+
+    private com.stockflow.order.api.PlateCostsBorne.PlateCostBorne borneRowOf(UUID set) {
+        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE status = 'ACTIVE' ORDER BY code, "
+                + "id LIMIT 1", UUID.class);
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer, today));
+        return borne.madeBetween(today, today).stream().filter(r -> r.plateSetId().equals(set)).findFirst()
+                .orElse(null);
+    }
+
+    @Test
+    @DisplayName("QUYET-DINH C3 MAJOR #4: a full set the customer owes over a PARTIAL set already paid for takes that "
+            + "order over - the customer pays once, the company bears the full set's excess")
+    void aCustomersFullSetOverAPaidPartialTakesItsOrderOver() {
+        World world = world();
+        UUID orderId = carriedThenBaseRetired(world, PlateRetiredKind.WORN);
+        PlateSetService.PlateSetView full = plateSets.fullSet(world.partial(), version(world.partial()),
+                PlateSetCause.REMAKE_WORN, FULL_SET_COST, null, coordinator);
+
+        assertThat(feeOrderOf(full.id())).as("taken over").isEqualTo(orderId);
+        assertThat(drafted(world.revisionSku(), List.of()).fees()).as("not charged again").isEmpty();
+        assertThat(borneRowOf(full.id())).satisfies(row -> {
+            assertThat(row.kind()).isEqualTo(com.stockflow.order.api.PlateCostsBorne.Kind.FULL_SET_EXCESS);
+            assertThat(row.amount()).isEqualByComparingTo(FULL_SET_COST.subtract(PARTIAL_COST));
+            assertThat(row.orderId()).isEqualTo(orderId);
+        });
+    }
+
+    @Test
+    @DisplayName("QUYET-DINH C3 MAJOR #4: the company's full set over a PARTIAL set already paid for - the fee stays on "
+            + "the replaced set, and the company bears only what the full set cost beyond it")
+    void theCompanysFullSetOverAPaidPartialBearsOnlyTheExcess() {
+        World world = world();
+        UUID orderId = carriedThenBaseRetired(world, PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP);
+        PlateSetService.PlateSetView full = plateSets.fullSet(world.partial(), version(world.partial()),
+                PlateSetCause.REMAKE_WORKSHOP, FULL_SET_COST, null, coordinator);
+
+        assertThat(feeOrderOf(full.id())).as("a set the company bears carries no fee").isNull();
+        assertThat(feeOrderOf(world.partial())).as("what the customer paid stays where it was paid").isEqualTo(orderId);
+        assertThat(drafted(world.revisionSku(), List.of()).fees()).as("not charged again").isEmpty();
+        assertThat(borneRowOf(full.id())).satisfies(row -> {
+            assertThat(row.kind()).isEqualTo(com.stockflow.order.api.PlateCostsBorne.Kind.FULL_SET_EXCESS);
+            assertThat(row.amount()).as("1,800,000 less the 600,000 the order paid")
+                    .isEqualByComparingTo(FULL_SET_COST.subtract(PARTIAL_COST));
+            assertThat(row.orderId()).isEqualTo(orderId);
+        });
     }
 
     @Test
@@ -208,8 +265,8 @@ class QuotePlateFeeFullSetIntegrationTest {
     }
 
     @Test
-    @DisplayName("A PARTIAL set moved onto its base's remake keeps its own making: the revision's fee is the same before "
-            + "and after, charged on the PARTIAL set, never on the remade base")
+    @DisplayName("SOAT-CODE-9 BLOCKER-1: a PARTIAL set moved onto its base's remake keeps its own making, and the "
+            + "remade base nobody paid for is charged with it on the revision's fee - both recorded on its order")
     void aPartialSetOnARemadeBaseKeepsItsOwnFee() {
         World world = world();
         Quotes.PlateFeeCheck before = drafted(world.revisionSku(), List.of()).priceCheck().plateFees().getFirst();
@@ -218,20 +275,21 @@ class QuotePlateFeeFullSetIntegrationTest {
 
         plateSets.retire(world.base(), version(world.base()), PlateRetiredKind.WORN, "Mòn", coordinator);
         PlateSetService.PlateSetView remade = plateSets.remake(world.base(), version(world.base()),
-                PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null, coordinator);
-        assertThat(basedOn(world.partial())).as("adopted").isEqualTo(remade.id());
+                PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null, null, null, coordinator);
+        assertThat(baseOf(world.partial())).as("adopted").isEqualTo(remade.id());
 
         Quotes.QuoteView draft = drafted(world.revisionSku(), List.of());
         Quotes.PlateFeeCheck after = draft.priceCheck().plateFees().getFirst();
+        BigDecimal both = PARTIAL_COST.add(new BigDecimal("1300000"));
         assertThat(after.decision()).isEqualTo(before.decision());
         assertThat(after.reason()).isEqualTo(before.reason());
-        assertThat(after.floorAmount()).isEqualByComparingTo(before.floorAmount());
+        assertThat(after.floorAmount()).as("its own plates and the base made again").isEqualByComparingTo(both);
         assertThat(draft.fees()).singleElement()
-                .satisfies(fee -> assertThat(fee.amount()).isEqualByComparingTo(PARTIAL_COST));
+                .satisfies(fee -> assertThat(fee.amount()).isEqualByComparingTo(both));
 
         UUID orderId = converted(accepted(draft));
         assertThat(feeOrderOf(world.partial())).as("the revision's own making").isEqualTo(orderId);
-        assertThat(feeOrderOf(remade.id())).as("the remade base is the parent's making, not this order's").isNull();
+        assertThat(feeOrderOf(remade.id())).as("the remade base, charged with it").isEqualTo(orderId);
         assertThat(drafted(world.revisionSku(), List.of()).priceCheck().plateFees().getFirst().reason())
                 .isEqualTo("FEE_CARRIED");
     }

@@ -463,7 +463,8 @@ class QuoteService implements Quotes {
                 reviseSupplement(quote, draft);   // flow audit 2026-12-03 §6.3
                 return;
             }
-            Quote.Offer offer = offer(quote.customerId(), quote.projectId(), draft);
+            Quote.Offer offer = offer(quote.customerId(), quote.projectId(), draft,
+                    PlateFeeScope.editing(quote.offer(), null, false));
             requireActiveSkus(quote.quoteNumber(), offer);
             quote.revise(offer);
         }, null);
@@ -486,6 +487,8 @@ class QuoteService implements Quotes {
         requireNewWorkFor(quote.customerId());
         requireActiveSkus(quote.quoteNumber(), quote.offer());
         Map<String, PlateFeeRule.Verdict> plateVerdicts = requirePlateFees(quote);
+        // SOAT-CODE-8 #2: a plate fee left as prefilled takes the plates' cost of now; a typed one is judged against it.
+        quote.followPlateCosts(plateFloors(plateVerdicts));
         // B2.3 (BR-Q15): a break with no cost to price it from may be drafted, never sent - told before the "not priced"
         // of the freight check, which would hide why the line has no price.
         QuoteFloorCheck.Result check = floorCheck(quote.offer());
@@ -566,7 +569,11 @@ class QuoteService implements Quotes {
         requireCustomerSkus(quote, "sent");
         requireNewWorkFor(quote.customerId());
         requireActiveSkus(quote.quoteNumber(), quote.offer());
-        Map<String, PlateFeeRule.Verdict> plateVerdicts = requirePlateFees(quote);
+        // SOAT-CODE-12 F4 (C5): the plate fees follow the makings still to charge - a prefilled fee their cost, a typed
+        // fee kept and judged against them; a fee with no making left, or a making now owed with no fee, is refused:
+        // the manager returns the quote to Sales.
+        quote.followPlateFeesAtApproval(plateFloors(plateVerdicts(quote.offer())));
+        Map<String, PlateFeeRule.Verdict> plateVerdicts = requirePlateFees(quote, true);
         // D1: measured again, the sheets locked - a break whose cost lapsed or was replaced by none refuses it here.
         QuoteFloorCheck.Result check = floorCheck(quote.offer(), true);
         requirePricingReady(quote, check, plateVerdicts);
@@ -1238,9 +1245,11 @@ class QuoteService implements Quotes {
         Map<String, PlateFeeRule.Verdict> verdicts = plateVerdicts(offer);
         List<PlateFeeCheck> checks = new ArrayList<>();
         for (PlateFeeRule.Verdict verdict : verdicts.values()) {
+            // SOAT-CODE-8 #2: a fee left as prefilled reads as the floor of now, which the send gives it.
             BigDecimal amount = offer.fees().stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind
                             .PLATE_FEE && fee.sku().code().equals(verdict.sku()) && fee.amount() != null)
-                    .map(fee -> fee.amount().amount()).findFirst().orElse(null);
+                    .map(fee -> fee.prefilled() && verdict.required() ? verdict.floor() : fee.amount().amount())
+                    .findFirst().orElse(null);
             boolean below = verdict.required() && amount != null && amount.compareTo(verdict.floor()) < 0;
             String zone = !verdict.required() || amount == null ? null
                     : (below ? com.stockflow.order.internal.domain.PriceZone.BELOW_FLOOR
@@ -1282,6 +1291,38 @@ class QuoteService implements Quotes {
      * the lines (new ids); nothing was accepted on a draft.
      */
     private Quote.Offer offer(UUID customerId, UUID projectId, Draft draft) {
+        return offer(customerId, projectId, draft, PlateFeeScope.NEW);
+    }
+
+    /**
+     * What a draft's plate fees are drawn against (B2.5): {@code own} the SKUs whose plate fee is the quote's own (null:
+     * every SKU; a supplement: the added ones, SOAT-CODE-8 #7), {@code previous} the plate fees of the draft before the
+     * edit, by SKU (a fee left at its prefilled amount stays prefilled and follows the plates' cost, #2), and
+     * {@code dropRefused} - a merge carrying the fees of the quote it joins drops one the rule now refuses instead of
+     * refusing the merge (#4).
+     */
+    private record PlateFeeScope(java.util.Set<String> own,
+                                 Map<String, com.stockflow.order.internal.domain.QuoteFee> previous,
+                                 boolean dropRefused) {
+
+        static final PlateFeeScope NEW = new PlateFeeScope(null, Map.of(), false);
+
+        static PlateFeeScope editing(Quote.Offer before, java.util.Set<String> own, boolean dropRefused) {
+            Map<String, com.stockflow.order.internal.domain.QuoteFee> previous = new java.util.HashMap<>();
+            before.fees().stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
+                    && fee.sku() != null).forEach(fee -> previous.put(fee.sku().code(), fee));
+            return new PlateFeeScope(own, previous, dropRefused);
+        }
+
+        /** Sales left the fee as it was prefilled: none typed, or the prefilled amount sent back unchanged. */
+        boolean untouched(String sku, com.stockflow.common.domain.Money amount) {
+            com.stockflow.order.internal.domain.QuoteFee before = previous.get(sku);
+            return amount == null || before != null && before.prefilled()
+                    && before.amount().amount().compareTo(amount.amount()) == 0;
+        }
+    }
+
+    private Quote.Offer offer(UUID customerId, UUID projectId, Draft draft, PlateFeeScope plateScope) {
         Objects.requireNonNull(draft, "draft");
         if (draft.lines() == null || draft.lines().isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A quote needs at least one line")
@@ -1347,7 +1388,8 @@ class QuoteService implements Quotes {
         BigDecimal derived = surcharged ? com.stockflow.order.internal.domain.FreightBudgetMath.fee(lines.stream()
                 .map(l -> new com.stockflow.order.internal.domain.FreightBudgetMath.Surcharge(l.quantity(),
                         l.shippingSurchargePerCarton())).toList()) : null;
-        List<com.stockflow.order.internal.domain.QuoteFee> fees = fees(draft.fees(), lines, classes, rates, derived);
+        List<com.stockflow.order.internal.domain.QuoteFee> fees = fees(draft.fees(), lines, classes, rates, derived,
+                plateScope);
         // VC-7: the address, snapshotted now from the customer's book; the province is the address's.
         com.stockflow.order.internal.domain.QuoteDeliveryAddress address = draft.deliveryAddressId() == null ? null
                 : QuoteShippingFeeEstimateService.deliveryAddress(customers, customerId, draft.deliveryAddressId());
@@ -1435,6 +1477,14 @@ class QuoteService implements Quotes {
      * plate fee still on; Sales edits the draft and takes the fee off (an edit that keeps it is refused as well).
      */
     private Map<String, PlateFeeRule.Verdict> requirePlateFees(Quote quote) {
+        return requirePlateFees(quote, false);
+    }
+
+    /**
+     * {@link #requirePlateFees(Quote)}; at an approval ({@code approving}) the refusals tell the Sales Manager to return
+     * the quote to Sales - only Sales edit it (SOAT-CODE-12 F4).
+     */
+    private Map<String, PlateFeeRule.Verdict> requirePlateFees(Quote quote, boolean approving) {
         Map<String, PlateFeeRule.Verdict> verdicts = plateVerdicts(quote.offer());
         java.util.Set<String> withFee = quote.offer().fees().stream()
                 .filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE)
@@ -1445,8 +1495,8 @@ class QuoteService implements Quotes {
         if (!missing.isEmpty()) {
             throw new BusinessException(ErrorCode.QUOTE_PLATE_FEE_MISSING, ("Quote %s: %s needs plates made and has "
                     + "no plate fee; edit the quote to add it").formatted(quote.quoteNumber(), missing), List.of(),
-                    Map.of("skus", missing), "refusal.quote.plateFeeMissing", quote.quoteNumber(),
-                    String.join(", ", missing));
+                    Map.of("skus", missing), approving ? "refusal.quote.plateFeeMissingReturn"
+                            : "refusal.quote.plateFeeMissing", quote.quoteNumber(), String.join(", ", missing));
         }
         List<String> charged = verdicts.values().stream().filter(PlateFeeRule.Verdict::refused)
                 .map(PlateFeeRule.Verdict::sku).filter(withFee::contains).sorted().toList();
@@ -1455,7 +1505,8 @@ class QuoteService implements Quotes {
             charged.forEach(sku -> reasons.put(sku, verdicts.get(sku).reason().name()));
             throw new BusinessException(ErrorCode.QUOTE_PLATE_FEE_REORDER, ("Quote %s: %s carries a plate fee it must "
                     + "not (%s); edit the quote to take it off").formatted(quote.quoteNumber(), charged, reasons),
-                    List.of(), Map.of("skus", charged, "reasons", reasons), "refusal.quote.plateFeeProduced",
+                    List.of(), Map.of("skus", charged, "reasons", reasons), approving
+                            ? "refusal.quote.plateFeeNoMakingLeft" : "refusal.quote.plateFeeProduced",
                     quote.quoteNumber(), String.join(", ", charged));
         }
         return verdicts;
@@ -1473,10 +1524,27 @@ class QuoteService implements Quotes {
         List<String> skus = offer.lines().stream().filter(line -> line.amendment() == null
                         || line.amendment().role() == QuoteLine.LineRole.ADD)
                 .map(line -> line.sku().code()).distinct().toList();
-        return skus.isEmpty() ? Map.of() : PlateFeeRule.decide(skus, plates.feeFacts(skus));
+        return skus.isEmpty() ? Map.of() : PlateFeeRule.decide(skus, plates.feeFacts(skus), plateFeeSkus(offer));
     }
 
-    /** B2.5: the plate charge of each plate fee {@code verdicts} require, by fee id - what the send takes (c.13). */
+    /** The SKUs whose plate fee line is on {@code offer}: a making shared on the quote stays on them (SOAT-CODE-8 #4). */
+    private static java.util.Set<String> plateFeeSkus(Quote.Offer offer) {
+        return offer.fees().stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
+                && fee.sku() != null).map(fee -> fee.sku().code()).collect(java.util.stream.Collectors.toSet());
+    }
+
+    /** The floor of each required plate fee, by SKU (SOAT-CODE-8 #2: what a prefilled fee follows). */
+    private static Map<String, BigDecimal> plateFloors(Map<String, PlateFeeRule.Verdict> verdicts) {
+        Map<String, BigDecimal> floors = new java.util.HashMap<>();
+        verdicts.values().stream().filter(PlateFeeRule.Verdict::required)
+                .forEach(verdict -> floors.put(verdict.sku(), verdict.floor()));
+        return floors;
+    }
+
+    /**
+     * B2.5: the plate charge of each plate fee {@code verdicts} require, by fee id - what the send takes (c.13), every
+     * making of it ({@code quote_fee_line_making}).
+     */
     private static Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> plateCharges(Quote.Offer offer,
             Map<String, PlateFeeRule.Verdict> verdicts) {
         Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> charges = new java.util.HashMap<>();
@@ -1486,9 +1554,10 @@ class QuoteService implements Quotes {
             }
             PlateFeeRule.Verdict verdict = verdicts.get(fee.sku().code());
             if (verdict != null && verdict.required()) {
-                com.stockflow.order.internal.domain.PlateSet set = verdict.set().set();
-                charges.put(fee.id(), new com.stockflow.order.internal.domain.QuoteFee.PlateCharge(set.id(),
-                        set.cause(), set.cost()));
+                // SOAT-CODE-9 #1: every making the SKU's fee pays for - its own plates, the bases it prints with.
+                charges.put(fee.id(), com.stockflow.order.internal.domain.QuoteFee.PlateCharge.of(verdict.makings()
+                        .stream().map(m -> new com.stockflow.order.internal.domain.QuoteFee.PlateCharge.Making(
+                                m.setId(), m.set().set().cause(), m.cost())).toList()));
             }
         }
         return charges;
@@ -1509,19 +1578,33 @@ class QuoteService implements Quotes {
                 continue;
             }
             if (fee.plate() != null) {
-                charged.put(fee.plate().setId(), fee.sku().code());
+                // SOAT-CODE-9 #1: each making it was sent with; a PER_RUN set is skipped by recordFees.
+                fee.plate().makings().forEach(m -> charged.put(m.setId(), fee.sku().code()));
             } else {
                 unsnapshotted.add(fee.sku().code());
             }
         }
         if (!unsnapshotted.isEmpty()) {
-            PlateFeeRule.decide(unsnapshotted, plates.feeFacts(unsnapshotted)).values().stream()
-                    .filter(PlateFeeRule.Verdict::recordedOnOrder)
-                    .forEach(verdict -> charged.putIfAbsent(verdict.setId(), verdict.sku()));
+            for (PlateFeeRule.Verdict verdict : PlateFeeRule.decide(unsnapshotted, plates.feeFacts(unsnapshotted))
+                    .values()) {
+                verdict.recordedSets().forEach(setId -> charged.putIfAbsent(setId, verdict.sku()));
+                if (verdict.refused()) {
+                    // SOAT-CODE-8 #6: a fee agreed before the rule is not refused now, so it may pay for a making
+                    // another order carries or the company bears - known, kept, and said here for the accountant.
+                    log.warn("Quote {} (sent before the plate fee rule) converts with a plate fee of {} the rule "
+                            + "refuses now ({})", quote.quoteNumber(), verdict.sku(), verdict.reason());
+                }
+            }
         }
-        if (!charged.isEmpty()) {
-            plates.recordFees(orderId, charged, by);
-        }
+        // C5, SOAT-CODE-12 F6: also with nothing charged - a making the order prints with and nobody pays is told.
+        plates.recordFees(orderId, charged, plateFeeOwners(quote.offer()), by);
+    }
+
+    /** The SKUs of {@code offer} whose plate fee is the quote's own: every SKU, an added one of a supplement (§6.1). */
+    private static List<String> plateFeeOwners(Quote.Offer offer) {
+        return offer.lines().stream().filter(line -> line.amendment() == null
+                        || line.amendment().role() == QuoteLine.LineRole.ADD)
+                .map(line -> line.sku().code()).distinct().sorted().toList();
     }
 
     /**
@@ -1536,10 +1619,16 @@ class QuoteService implements Quotes {
     private List<com.stockflow.order.internal.domain.QuoteFee> fees(List<Fee> given, List<QuoteLine> lines,
                                                                      Map<String, com.stockflow.product.api.TaxClass> classes,
                                                                      Map<String, BigDecimal> rates,
-                                                                     BigDecimal derivedShipping) {
+                                                                     BigDecimal derivedShipping, PlateFeeScope scope) {
         List<String> skus = lines.stream().map(line -> line.sku().code()).distinct().toList();
-        Map<String, PlateFeeRule.Verdict> verdicts = skus.isEmpty() || lines.getFirst().legacy() ? Map.of()
-                : PlateFeeRule.decide(skus, this.plates.feeFacts(skus));
+        // SOAT-CODE-8 #7: the rule decides over the SKUs whose plate fee is the quote's own, as the send does.
+        List<String> feeSkus = scope.own() == null ? skus : skus.stream().filter(scope.own()::contains).toList();
+        // SOAT-CODE-8 #4: a making two SKUs print with stays on the SKU whose fee line the draft carries.
+        java.util.Set<String> preferred = new java.util.HashSet<>(scope.previous().keySet());
+        given.stream().filter(fee -> fee != null && fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
+                && fee.sku() != null).forEach(fee -> preferred.add(new Sku(fee.sku()).code()));
+        Map<String, PlateFeeRule.Verdict> verdicts = feeSkus.isEmpty() || lines.getFirst().legacy() ? Map.of()
+                : PlateFeeRule.decide(feeSkus, this.plates.feeFacts(feeSkus), preferred);
         Map<String, com.stockflow.common.domain.Money> plates = new LinkedHashMap<>();
         Map<String, BigDecimal> plateRates = new java.util.HashMap<>();
         com.stockflow.common.domain.Money shipping = null;
@@ -1571,6 +1660,8 @@ class QuoteService implements Quotes {
             if (sku == null || !skus.contains(sku)) {
                 errors.add(FieldError.localized(field + ".sku", "a plate fee is for a SKU on the quote", "PLATE_FEE",
                         "refusal.quote.plateFeeSku"));
+            } else if (verdicts.containsKey(sku) && verdicts.get(sku).refused() && scope.dropRefused()) {
+                continue;   // SOAT-CODE-8 #4: a merge drops a fee the rule refuses, as Sales would without approval
             } else if (verdicts.containsKey(sku) && verdicts.get(sku).refused()) {
                 errors.add(FieldError.localized(field + ".sku", "%s has no plate fee to charge (%s, BR-Q24)"
                         .formatted(sku, verdicts.get(sku).reason()), "PLATE_FEE", "refusal.quote.plateFeeReorder",
@@ -1605,8 +1696,10 @@ class QuoteService implements Quotes {
             com.stockflow.common.domain.Money amount = plates.get(sku);
             BigDecimal rate = plateRates.get(sku);
             // KE-HOACH 3.11.5: what Sales left empty starts from the plates' cost, the fee's floor (accepted: Sales see
-            // what the plates cost, R5); Sales may raise it, or lower it and wait for the Sales Manager.
-            if (amount == null && verdict.prefill() != null) {
+            // what the plates cost, R5); Sales may raise it, or lower it and wait for the Sales Manager. SOAT-CODE-8 #2:
+            // left as prefilled - none typed, or the prefilled amount sent back - it follows the cost of now.
+            boolean prefilled = verdict.prefill() != null && scope.untouched(sku, amount);
+            if (prefilled) {
                 amount = new com.stockflow.common.domain.Money(verdict.prefill(), com.stockflow.common.domain.Money.VND);
             }
             // Pricing round 2 item 3: Sales typed -> the STANDARD rate of the day (the default plate fees and their
@@ -1616,7 +1709,8 @@ class QuoteService implements Quotes {
             }
             fees.add(new com.stockflow.order.internal.domain.QuoteFee(Identifiers.newId(),
                     com.stockflow.order.api.FeeKind.PLATE_FEE, new Sku(sku), amount, taxClass,
-                    rate != null ? rate : rates.get(com.stockflow.order.internal.domain.TaxRates.STANDARD)));
+                    rate != null ? rate : rates.get(com.stockflow.order.internal.domain.TaxRates.STANDARD), null,
+                    prefilled));
         }
         // Pricing plan section 4: each surcharged line's CARTON_SURCHARGE, at the line's class and rate.
         fees.addAll(Quote.Offer.derivedCartonSurcharges(lines));
@@ -1918,7 +2012,8 @@ class QuoteService implements Quotes {
         Draft draft = new Draft(validUntil, offer.terms(), lines, date, fees, offer.plannedDeliveryBatches(),
                 address == null ? offer.deliveryProvinceCode() : null,
                 address == null ? offer.deliveryProvinceName() : null, address, offer.originWarehouseId());
-        Quote.Offer merged = offer(quote.customerId(), quote.projectId(), draft);
+        Quote.Offer merged = offer(quote.customerId(), quote.projectId(), draft,
+                PlateFeeScope.editing(offer, null, true));
         requireActiveSkus(quote.quoteNumber(), merged);
         quote.revise(merged);
         quotes.save(quote);
@@ -2001,7 +2096,7 @@ class QuoteService implements Quotes {
                 offer.plannedDeliveryBatches(), offer.deliveryProvinceCode(), offer.deliveryProvinceName(), null,
                 offer.originWarehouseId(), removed);
         SupplementOffer drawn = supplementOffer(supplement.customerId(), supplement.projectId(), order, offer, draft,
-                supplement.quoteNumber());
+                supplement.quoteNumber(), true);
         supplement.reviseSupplement(drawn.offer(), drawn.removals());
         quotes.save(supplement);
         transition(supplement, supplement.revision(), from, QuoteStatus.DRAFT, "MERGED " + requestId, null, now,
@@ -2770,6 +2865,13 @@ class QuoteService implements Quotes {
     private SupplementOffer supplementOffer(UUID customerId, UUID projectId,
                                             com.stockflow.order.internal.domain.Order order, Quote.Offer current,
                                             Draft draft, String quoteNumber) {
+        return supplementOffer(customerId, projectId, order, current, draft, quoteNumber, false);
+    }
+
+    /** {@code merging}: a merge ask drawn in, whose plate fees the rule may now refuse (SOAT-CODE-8 #4). */
+    private SupplementOffer supplementOffer(UUID customerId, UUID projectId,
+                                            com.stockflow.order.internal.domain.Order order, Quote.Offer current,
+                                            Draft draft, String quoteNumber, boolean merging) {
         List<Line> asked = draft.lines();
         com.stockflow.order.internal.domain.SupplementRules.Plan plan =
                 com.stockflow.order.internal.domain.SupplementRules.plan(quoteNumber, order.lines(), asked.stream()
@@ -2847,7 +2949,8 @@ class QuoteService implements Quotes {
         String provinceName = address != null ? address.provinceName() : current.deliveryProvinceName();
         Quote.Offer built = offer(customerId, projectId, new Draft(
                 draft.validUntil() != null ? draft.validUntil() : current.validUntil(), draft.terms(), combined,
-                requested, fees, batches, provinceCode, provinceName, null, draft.originWarehouseId()));
+                requested, fees, batches, provinceCode, provinceName, null, draft.originWarehouseId()),
+                PlateFeeScope.editing(current, added, merging));
         List<QuoteLine> kept = new ArrayList<>(built.lines());
         for (int i = 0; i < kept.size(); i++) {
             QuoteLine line = kept.get(i);

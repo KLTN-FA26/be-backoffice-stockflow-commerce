@@ -60,7 +60,7 @@ class PlateSetRemakeCostPrefillIntegrationTest {
         assertThat(plateSets.get(set).remakeCostPrefill()).as("worn: its last making's cost")
                 .isEqualByComparingTo("1500000");
 
-        UUID remade = plateSets.remake(set, version(set), PlateSetCause.REMAKE_WORN, new BigDecimal("1800000"), false,
+        UUID remade = plateSets.remake(set, version(set), PlateSetCause.REMAKE_WORN, new BigDecimal("1800000"), false, null, null,
                 null, coordinator).id();
         assertThat(plateSets.get(set).remakeCostPrefill()).as("made again already").isNull();
         assertThat(plateSets.get(remade).remakeCostPrefill()).as("the new set, not made yet").isNull();

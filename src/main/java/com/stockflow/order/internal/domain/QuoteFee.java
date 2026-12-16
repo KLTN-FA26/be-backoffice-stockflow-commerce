@@ -7,6 +7,7 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.order.api.FeeKind;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -23,22 +24,53 @@ import java.util.UUID;
  *                quote is sent and kept as sent; null on a draft, on any other fee, and on a fee sent before the rule
  */
 public record QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxClass, BigDecimal taxRate,
-                       PlateCharge plate) {
+                       PlateCharge plate, boolean prefilled) {
 
     /**
-     * B2.5: what a plate fee is charged for when the quote is sent - the set, why it is made, and its cost, which is
-     * the fee's floor ({@code quote_fee_line.plate_floor}, no markup: KE-HOACH 3.11.5). Below it the fee waits for the
-     * Sales Manager, as a price below its floor does.
+     * B2.5: what a plate fee is charged for when the quote is sent - every making of a plate set the SKU's fee pays
+     * for (SOAT-CODE-9 #1: a revision may pay for its own plates and its parent's remade base), the first naming the
+     * line ({@code quote_fee_line.plate_set_id}, its cause), and what they cost together, which is the fee's floor
+     * ({@code quote_fee_line.plate_floor}, no markup: KE-HOACH 3.11.5). Below it the fee waits for the Sales Manager,
+     * as a price below its floor does.
      */
-    public record PlateCharge(UUID setId, PlateSetCause cause, BigDecimal cost) {
+    public record PlateCharge(UUID setId, PlateSetCause cause, BigDecimal cost, List<Making> makings) {
+
+        /** One making charged: the set, why it is made, what it costs ({@code quote_fee_line_making}). */
+        public record Making(UUID setId, PlateSetCause cause, BigDecimal cost) {
+
+            public Making {
+                Objects.requireNonNull(setId, "setId");
+                Objects.requireNonNull(cause, "cause");
+                Objects.requireNonNull(cost, "cost");
+                if (cost.signum() <= 0) {
+                    throw new IllegalArgumentException("A making charged costs above 0 (SOAT-CODE-8 #3)");
+                }
+            }
+        }
 
         public PlateCharge {
             Objects.requireNonNull(setId, "setId");
             Objects.requireNonNull(cause, "cause");
             Objects.requireNonNull(cost, "cost");
-            if (cost.signum() < 0) {
-                throw new IllegalArgumentException("A plate set's cost is never below 0");
+            makings = makings == null || makings.isEmpty() ? List.of(new Making(setId, cause, cost))
+                    : List.copyOf(makings);
+            if (!makings.getFirst().setId().equals(setId) || makings.getFirst().cause() != cause
+                    || makings.stream().map(Making::cost).reduce(BigDecimal.ZERO, BigDecimal::add).compareTo(cost) != 0
+                    || makings.stream().map(Making::setId).distinct().count() != makings.size()) {
+                throw new IllegalArgumentException("A plate charge names its first making and costs what they sum to");
             }
+        }
+
+        /** One making. */
+        public PlateCharge(UUID setId, PlateSetCause cause, BigDecimal cost) {
+            this(setId, cause, cost, List.of());
+        }
+
+        /** The makings, the first naming the charge. */
+        public static PlateCharge of(List<Making> makings) {
+            Making first = makings.getFirst();
+            return new PlateCharge(first.setId(), first.cause(),
+                    makings.stream().map(Making::cost).reduce(BigDecimal.ZERO, BigDecimal::add), makings);
         }
 
         /** The floor of the fee: the set's cost. */
@@ -54,12 +86,21 @@ public record QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxC
 
     /** A fee with no plate charge taken. */
     public QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxClass, BigDecimal taxRate) {
-        this(id, kind, sku, amount, taxClass, taxRate, null);
+        this(id, kind, sku, amount, taxClass, taxRate, null, false);
+    }
+
+    /** A fee Sales priced (not prefilled). */
+    public QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxClass, BigDecimal taxRate,
+                    PlateCharge plate) {
+        this(id, kind, sku, amount, taxClass, taxRate, plate, false);
     }
 
     public QuoteFee {
         if (plate != null && (kind != FeeKind.PLATE_FEE || amount == null)) {
             throw new IllegalArgumentException("Only a priced plate fee is charged for a plate set");
+        }
+        if (prefilled && (kind != FeeKind.PLATE_FEE || amount == null)) {
+            throw new IllegalArgumentException("Only a plate fee is prefilled, with an amount");
         }
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(kind, "kind");
@@ -94,7 +135,19 @@ public record QuoteFee(UUID id, FeeKind kind, Sku sku, Money amount, String taxC
 
     /** The same fee charged for {@code charge} (null: none taken - a draft again). */
     public QuoteFee withPlate(PlateCharge charge) {
-        return new QuoteFee(id, kind, sku, amount, taxClass, taxRate, charge);
+        return new QuoteFee(id, kind, sku, amount, taxClass, taxRate, charge, prefilled);
+    }
+
+    /**
+     * SOAT-CODE-8 #2: a plate fee Sales left as prefilled follows what the plates cost now - a cost the coordinator
+     * corrected reaches the draft, at its next edit or send. A fee Sales typed is kept, and judged against the new
+     * floor. Unchanged when it is not prefilled or already at {@code floor}.
+     */
+    public QuoteFee followingFloor(BigDecimal floor) {
+        if (!prefilled || floor == null || amount.amount().compareTo(floor) == 0) {
+            return this;
+        }
+        return new QuoteFee(id, kind, sku, new Money(floor, amount.currency()), taxClass, taxRate, plate, true);
     }
 
     /** Below its floor: waits for the Sales Manager's approval (B2.5). False with no plate charge taken. */

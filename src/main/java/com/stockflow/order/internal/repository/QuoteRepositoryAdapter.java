@@ -179,7 +179,10 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
             com.stockflow.order.internal.domain.QuoteFee.PlateCharge plate = fee.plate();
             row.applyPlate(plate == null ? null : plate.setId(), plate == null ? null : plate.cause().name(),
                     plate == null ? null : plate.cost(),
-                    plate == null ? null : plate.zone(fee.amount().amount()).name());
+                    plate == null ? null : plate.zone(fee.amount().amount()).name(),
+                    plate == null ? List.of() : plate.makings().stream().map(m -> new QuoteFeeLineJpaEntity.Making(
+                            m.setId(), m.cause().name(), m.cost())).toList());
+            row.applyPrefilled(fee.prefilled());
         }
         // §6: the order lines a supplement removes, written whole: a removal no longer on the draft goes.
         java.util.Set<UUID> kept = quote.removals().stream().map(QuoteLineRemoval::id).collect(Collectors.toSet());
@@ -612,7 +615,11 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                         f.getAmount() == null ? null : vnd(f.getAmount()), f.getTaxClass(), f.getTaxRate(),
                         f.getPlateSetId() == null ? null : new com.stockflow.order.internal.domain.QuoteFee.PlateCharge(
                                 f.getPlateSetId(), com.stockflow.order.internal.domain.PlateSetCause.valueOf(
-                                        f.getPlateCause()), f.getPlateCost())))
+                                        f.getPlateCause()), f.getPlateCost(), f.getMakings().stream()
+                                .map(m -> new com.stockflow.order.internal.domain.QuoteFee.PlateCharge.Making(
+                                        m.getPlateSetId(), com.stockflow.order.internal.domain.PlateSetCause.valueOf(
+                                                m.getPlateCause()), m.getPlateCost())).toList()),
+                        f.isAmountPrefilled()))
                 .toList();
         Quote quote = Quote.restore(e.getId(), e.getQuoteNumber(), e.getRequestId(), e.getCustomerId(), e.getStatus(),
                 e.getRevision(), new Quote.Offer(e.getValidUntil(), e.getTerms(), e.getRequestedDeliveryDate(), lines, fees,
