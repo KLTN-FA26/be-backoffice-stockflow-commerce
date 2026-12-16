@@ -54,6 +54,20 @@ class QuotePriceApprovalTest {
     }
 
     @Test
+    @DisplayName("SOAT-CODE-13 Q5: a plate fee below the plates' cost - 0 included - is below cost: the approval needs "
+            + "its reason, as a goods price below cost does; at the cost it is not")
+    void aPlateFeeBelowItsCostIsBelowCost() {
+        assertThat(QuotePriceApproval.of(List.of(goods(1, 1_200, 1_000), plate(0, 500)),
+                List.of(goods(1, 1_200, 1_000), plate(0, 500))).belowCost()).as("waived whole").isTrue();
+        assertThat(QuotePriceApproval.of(List.of(plate(499, 500)), List.of(plate(499, 500))).belowCost())
+                .as("one dong under").isTrue();
+        assertThat(QuotePriceApproval.of(List.of(plate(500, 500)), List.of(plate(500, 500))).belowCost())
+                .as("at the cost").isFalse();
+        assertThat(goods(1, 1_050, 1_000).belowCost()).as("a goods break below its floor only").isFalse();
+        assertThat(plate(0, 500).zone()).as("its zone stays as Sales read it").isEqualTo(PriceZone.BELOW_FLOOR);
+    }
+
+    @Test
     @DisplayName("Measured breaks that are not the submitted ones: nothing may be decided")
     void otherBreaksRefused() {
         List<QuotePriceReviews.Line> submitted = List.of(goods(1, 1_050, 1_000), goods(10, 1_040, 1_000));

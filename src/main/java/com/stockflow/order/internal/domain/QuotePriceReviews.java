@@ -60,6 +60,16 @@ public interface QuotePriceReviews {
             }
             return new Line(Kind.PLATE_FEE, lineNo, sku, null, price, cost, cost, null, null, null, null, zone);
         }
+
+        /**
+         * Whether the line is priced under its cost, so that approving it needs the reason written down (BR-Q15): a
+         * break BELOW_COST, or a plate fee below its floor - which is the plates' cost (KE-HOACH 3.11.5), so a fee of 0
+         * or under the cost gives part of the making away (QUYET-DINH-16-12 C6, SOAT-CODE-13 Q5). The SQL twin is
+         * {@code ordering.check_quote_price_review_below_cost}.
+         */
+        public boolean belowCost() {
+            return zone == PriceZone.BELOW_COST || (kind == Kind.PLATE_FEE && zone == PriceZone.BELOW_FLOOR);
+        }
     }
 
     /**

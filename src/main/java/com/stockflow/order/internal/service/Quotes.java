@@ -869,10 +869,20 @@ public interface Quotes {
      * B2.5: a plate fee of the review as submitted, for the Sales Manager - its amount against what the plates cost,
      * the floor (KE-HOACH 3.11.5).
      *
-     * @param zone {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}
+     * @param zone           {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}
+     * @param makings        SOAT-CODE-13 N3: the makings the fee charges in the figures shown - of now while the review
+     *                       waits (another order may have taken one over since), else those the quote holds
+     * @param makingsChanged while the review waits with the figures of now: whether those makings differ from the ones
+     *                       the quote was submitted with (a typed fee is kept as typed, so the manager weighs it); else
+     *                       null
      */
     record PlateFeeMargin(int lineNo, String sku, BigDecimal price, BigDecimal plateCost, String zone,
-                          BigDecimal submittedPlateCost, String submittedZone) {
+                          BigDecimal submittedPlateCost, String submittedZone, List<PlateMakingMargin> makings,
+                          Boolean makingsChanged) {
+    }
+
+    /** One making a plate fee charges, for the Sales Manager: the set, why it is made, what it costs (N3). */
+    record PlateMakingMargin(UUID plateSetId, String cause, BigDecimal cost) {
     }
 
     /**

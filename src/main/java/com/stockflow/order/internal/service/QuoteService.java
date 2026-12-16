@@ -641,16 +641,22 @@ class QuoteService implements Quotes {
         List<QuotePriceReviews.Line> shown = submitted;
         String figuresAt = "SUBMISSION";
         boolean ready = true;
+        // SOAT-CODE-13 N3: the makings each plate fee charges - those the quote holds (as submitted, or as approved),
+        // and while it waits those of now, beside whether they changed since the submission.
+        Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> chargesNow = null;
         if (review.outcome() == QuotePriceReviews.Outcome.PENDING) {
             Map<String, PlateFeeRule.Verdict> verdicts = plateVerdicts(quote.offer());
             QuoteFloorCheck.Result check = floorCheck(quote.offer(), false);
+            Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> charges =
+                    plateCharges(quote.offer(), verdicts);
             List<QuotePriceReviews.Line> now = check.notReady().isEmpty()
                     && verdicts.values().stream().noneMatch(PlateFeeRule.Verdict::notReady)
-                    ? measuredLines(quote.offer(), check, plateCharges(quote.offer(), verdicts), clock.instant())
+                    ? measuredLines(quote.offer(), check, charges, clock.instant())
                     : null;
             if (now != null && com.stockflow.order.internal.domain.QuotePriceApproval.sameBreaks(submitted, now)) {
                 shown = now;
                 figuresAt = "NOW";
+                chargesNow = charges;
             } else {
                 ready = false;
             }
@@ -672,18 +678,42 @@ class QuoteService implements Quotes {
                     margin, line.zone().name(), was == null ? null : was.unitCost(),
                     was == null ? null : was.floorPrice(), was == null ? null : was.zone().name());
         }).toList();
+        Map<String, com.stockflow.order.internal.domain.QuoteFee> feeBySku = new java.util.HashMap<>();
+        quote.offer().fees().stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
+                && fee.sku() != null).forEach(fee -> feeBySku.put(fee.sku().code(), fee));
+        Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> measuredNow = chargesNow;
         List<PlateFeeMargin> plateFees = shown.stream()
                 .filter(line -> line.kind() == QuotePriceReviews.Kind.PLATE_FEE).map(line -> {
                     QuotePriceReviews.Line was = before.get(
                             com.stockflow.order.internal.domain.QuotePriceApproval.Key.of(line));
+                    com.stockflow.order.internal.domain.QuoteFee fee = feeBySku.get(line.sku());
+                    List<com.stockflow.order.internal.domain.QuoteFee.PlateCharge.Making> held =
+                            fee == null || fee.plate() == null ? List.of() : fee.plate().makings();
+                    List<com.stockflow.order.internal.domain.QuoteFee.PlateCharge.Making> shownMakings = held;
+                    Boolean changed = null;
+                    if (measuredNow != null) {
+                        com.stockflow.order.internal.domain.QuoteFee.PlateCharge now =
+                                fee == null ? null : measuredNow.get(fee.id());
+                        shownMakings = now == null ? List.of() : now.makings();
+                        changed = !sameMakings(held, shownMakings);
+                    }
                     return new PlateFeeMargin(line.lineNo(), line.sku(), line.price(), line.unitCost(),
                             line.zone().name(), was == null ? null : was.unitCost(),
-                            was == null ? null : was.zone().name());
+                            was == null ? null : was.zone().name(), shownMakings.stream()
+                            .map(m -> new PlateMakingMargin(m.setId(), m.cause().name(), m.cost())).toList(),
+                            changed);
                 }).toList();
-        boolean belowCost = shown.stream().anyMatch(line -> line.zone()
-                == com.stockflow.order.internal.domain.PriceZone.BELOW_COST);
+        boolean belowCost = shown.stream().anyMatch(QuotePriceReviews.Line::belowCost);
         return new PriceReviewMargins(quote.id(), review.id(), review.revision(), review.outcome().name(), figuresAt,
                 ready, belowCost, review.dueAt(), rows, plateFees);
+    }
+
+    /** Whether two lists of makings name the same sets, causes and costs, in any order (SOAT-CODE-13 N3). */
+    private static boolean sameMakings(List<com.stockflow.order.internal.domain.QuoteFee.PlateCharge.Making> a,
+                                       List<com.stockflow.order.internal.domain.QuoteFee.PlateCharge.Making> b) {
+        java.util.function.Function<com.stockflow.order.internal.domain.QuoteFee.PlateCharge.Making, String> key =
+                m -> m.setId() + ":" + m.cause() + ":" + m.cost().stripTrailingZeros().toPlainString();
+        return a.stream().map(key).sorted().toList().equals(b.stream().map(key).sorted().toList());
     }
 
     @Override

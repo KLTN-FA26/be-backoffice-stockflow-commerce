@@ -22,10 +22,18 @@ public record QuotePriceReviewMarginsResponse(UUID quoteId, UUID reviewId, int r
     /**
      * B2.5: a plate fee - its amount against the plates' cost, its floor (KE-HOACH 3.11.5).
      *
-     * @param zone {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}
+     * @param zone           {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}
+     * @param makings        SOAT-CODE-13 N3: the makings the fee charges in the figures shown (of now while waiting)
+     * @param makingsChanged while waiting with the figures of now: whether those makings changed since the
+     *                       submission; else null
      */
     public record PlateFee(int lineNo, String sku, BigDecimal price, BigDecimal plateCost, String zone,
-                           BigDecimal submittedPlateCost, String submittedZone) {
+                           BigDecimal submittedPlateCost, String submittedZone, List<Making> makings,
+                           Boolean makingsChanged) {
+    }
+
+    /** One making a plate fee charges: the set, its cause, its cost (the manager's response only). */
+    public record Making(UUID plateSetId, String cause, BigDecimal cost) {
     }
 
     /**
