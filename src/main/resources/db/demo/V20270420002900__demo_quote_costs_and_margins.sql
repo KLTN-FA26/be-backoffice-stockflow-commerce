@@ -16,9 +16,11 @@
 --       - BMV: bảng 720 đ nhập ngày 44 cho 30 ngày, đã hết hạn từ ngày 14: SKU KHÔNG CÒN GIÁ VỐN; Sale hỏi giá vốn từ
 --         hai ngày trước cho một nháp 50 thùng, yêu cầu đang mở và QUÁ HẠN trong hàng đợi Kế toán;
 --   * báo giá (Nước Ép Xanh do demo.sales3, còn lại do demo.sales; giao một đợt từ Kho Hồ Chí Minh, phí vận chuyển
---     theo khoảng cách chọn tay vùng A, chia theo thùng; phí khuôn in lụa theo lần in, mỗi báo giá một dòng):
---       - QT-...-9701 Nước Ép Xanh, ĐÃ CHẤP NHẬN: 60 thùng, giá 20 thùng 1.080 đ / 50 thùng 1.000 đ - bậc tính tiền
---         rơi vào mốc giá vốn thứ hai (720 đ), vùng "đạt đề xuất";
+--     theo khoảng cách chọn tay vùng A, chia theo thùng, thành một dòng phí vận chuyển; phí khuôn: ly in lụa (MOC,
+--     LA) mỗi báo giá một dòng theo giá bộ khuôn, ly in flexo có khuôn giữ tại nhà in (NEX, BMV, CPS -
+--     V20270420002890) không phí khuôn):
+--       - QT-...-9701 Nước Ép Xanh, ĐÃ CHUYỂN THÀNH ĐƠN NHÁP (ngày 26): 60 thùng, giá 20 thùng 1.080 đ / 50 thùng
+--         1.000 đ - bậc tính tiền rơi vào mốc giá vốn thứ hai (720 đ), vùng "đạt đề xuất";
 --       - QT-...-9702 Bánh Mì Việt, HẾT HẠN sau khi gửi: 800 đ dưới sàn 828 đ, Trưởng kinh doanh duyệt có lý do;
 --       - QT-...-9703 Cà Phê Sáng, ĐÃ HUỶ sau khi gửi: 650 đ dưới giá vốn 690 đ, duyệt "dưới giá vốn" có lý do;
 --       - QT-...-9704 Quán cà phê Mộc, ĐÃ GỬI chờ khách: 1.000 đ, vùng "tuỳ quyết" (sàn 897 đ, đề xuất 1.092 đ);
@@ -27,9 +29,12 @@
 --       - QT-...-9707 Cà Phê Sáng, NHÁP gửi được ngay (giá trong khung, đã ước phí vận chuyển); giá vốn của SKU hết
 --         hạn sau 5 ngày;
 --       - QT-...-9708 Quán cà phê Mộc, NHÁP BÁO GIÁ LẠI từ QT-...-9501 (80 thùng, 1.200 đ), gửi được ngay;
---       - QT-...-9709 Bánh Mì Việt, NHÁP CHỜ GIÁ VỐN: dòng 50 thùng chưa có giá, gửi được khi Kế toán nhập giá vốn.
+--       - QT-...-9709 Bánh Mì Việt, NHÁP CHỜ GIÁ VỐN: dòng 50 thùng chưa có giá, gửi được khi Kế toán nhập giá vốn;
+--       - QT-...-9710 Quán trà Lá, ĐÃ CHUYỂN THÀNH ĐƠN NHÁP (gửi ngày 40, đơn ngày 38): 20 thùng 1.200 đ, phí khuôn;
+--       - QT-...-9711 Quán trà Lá, ĐÃ CHUYỂN THÀNH ĐƠN NHÁP (gửi ngày 3, đơn ngày 2): 30 thùng 1.150 đ, phí khuôn.
+--     Ba đơn nháp (SO-...-970001 .. 970003) cách nhau hơn một tháng: báo cáo biên theo đơn có số ở hai tháng.
 -- Không đụng: SKU LY-GIAY-DEMO-12OZ-TSM (luồng báo giá lại QT-20261202-9002), XANH và DO (khách demo của WF02,
--- các test và SQL kiểm tra dùng), LA và DO (bộ khuôn còn giá 1 đ giữ chỗ), ordering.plate_set*, cách in của thiết kế.
+-- các test và SQL kiểm tra dùng), ordering.plate_set*, cách in của thiết kế (V20270420002890 lo).
 --
 -- Nạp với mọi trigger bật, từng bước theo thứ tự ứng dụng ghi: báo giá sinh ra là nháp cùng dòng và bậc giá; khung
 -- và phí khuôn được chụp khi còn là nháp; lần xin duyệt mở trước, lần duyệt ghi số đo của nó rồi mới gửi; trạng thái
@@ -207,6 +212,10 @@ BEGIN
         VALUES (pg_temp.qc_did('quote-plate-fee:' || key), q, 'PLATE_FEE', sku_code, plate_cost, 'STANDARD', rate,
                 TRUE);
     END IF;
+    -- The shipping fee the system derives from the lines' surcharges (QuoteService.fees, VC-1), STANDARD rate.
+    INSERT INTO ordering.quote_fee_line (id, quote_id, kind, sku, amount, tax_class, tax_rate)
+    VALUES (pg_temp.qc_did('quote-shipping-fee:' || key), q, 'SHIPPING_FEE', NULL, surcharge * cartons, 'STANDARD',
+            rate);
     INSERT INTO ordering.quote_status_history (id, quote_id, revision, from_status, to_status, changed_at, changed_by)
     VALUES (pg_temp.qc_did('quote-history:draft:' || key), q, 1, NULL, 'DRAFT', created, owner);
     RETURN q;
@@ -517,18 +526,87 @@ BEGIN
 END
 $$;
 
+-- Sales convert an accepted quote (QuoteService.convert -> OrderServiceImpl.placeQuotedOrder): a DRAFT order holding
+-- nothing, numbered on the Vietnamese day, its lines what was accepted (pieces, price of one, cartons, delivery plan,
+-- surcharge, the quote's VAT rate), the quote's fee lines with their VAT, the total the lines and fees make; the
+-- addresses as the quote agreed the delivery one and the customer's default billing one; then the quote CONVERTED.
+-- A PER_RUN plate fee names no making an order carries (recordPlateFees skips it), so no plate set moves.
+CREATE FUNCTION pg_temp.qc_convert(key TEXT, at TIMESTAMPTZ, by_name TEXT, seq INTEGER) RETURNS VOID LANGUAGE plpgsql AS
+$$
+DECLARE
+    q ordering.quote%ROWTYPE;
+    o UUID := pg_temp.qc_did('order:' || key);
+    who UUID := pg_temp.qc_usr(by_name);
+    buyer customer.customer%ROWTYPE;
+    bill customer.address%ROWTYPE;
+    number TEXT;
+BEGIN
+    SELECT * INTO STRICT q FROM ordering.quote WHERE id = pg_temp.qc_did('quote:' || key) AND status = 'ACCEPTED';
+    SELECT * INTO STRICT buyer FROM customer.customer WHERE id = q.customer_id;
+    SELECT * INTO STRICT bill FROM customer.address WHERE customer_id = q.customer_id AND type = 'BILLING' AND is_default;
+    number := 'SO-' || to_char(pg_temp.qc_vn_day(at), 'YYYYMMDD') || '-' || seq;
+    INSERT INTO ordering.customer_order (id, order_number, customer_id, request_id, status, total_amount, tax_amount,
+                                         currency, placed_at, contact_name, contact_email, contact_phone,
+                                         shipping_recipient_name, shipping_phone, shipping_line1, shipping_line2,
+                                         shipping_ward_code, shipping_ward_name, shipping_province_code,
+                                         shipping_province_name, shipping_country_code, billing_recipient_name,
+                                         billing_phone, billing_line1, billing_line2, billing_ward_code,
+                                         billing_ward_name, billing_province_code, billing_province_name,
+                                         billing_country_code, version, created_at, created_by)
+    VALUES (o, number, q.customer_id, pg_temp.qc_did('order-request:' || key), 'DRAFT', 0, 0, 'VND', at,
+            buyer.full_name, buyer.email, buyer.phone, q.delivery_recipient_name, q.delivery_phone, q.delivery_line1,
+            q.delivery_line2, q.delivery_ward_code, q.delivery_ward_name, q.delivery_province_code,
+            q.delivery_province_name, q.delivery_country_code, bill.recipient_name, bill.phone, bill.line1, bill.line2,
+            bill.ward_code, bill.ward, bill.province_code, bill.province, bill.country, 0, at, who::text);
+    INSERT INTO ordering.order_line (id, order_id, sku, quantity, unit_price, currency, requested_delivery_date,
+                                     uom_conversion_id, cartons, units_per_carton, tax_rate, tax_amount, batch_cartons,
+                                     shipping_surcharge_per_carton)
+    SELECT pg_temp.qc_did('order-line:' || key || ':' || l.line_no), o, l.sku, l.accepted_cartons * l.units_per_carton,
+           l.accepted_unit_price, 'VND', q.requested_delivery_date, l.uom_conversion_id, l.accepted_cartons,
+           l.units_per_carton, l.tax_rate,
+           round(l.accepted_cartons * l.units_per_carton * l.accepted_unit_price * l.tax_rate / 100, 0),
+           l.batch_cartons, l.shipping_surcharge_per_carton
+      FROM ordering.quote_line l WHERE l.quote_id = q.id;
+    INSERT INTO ordering.order_fee_line (id, order_id, kind, sku, amount, tax_rate, tax_amount, currency)
+    SELECT pg_temp.qc_did('order-fee:' || f.kind || ':' || coalesce(f.sku, '') || ':' || key), o, f.kind, f.sku,
+           f.amount, f.tax_rate, round(f.amount * f.tax_rate / 100, 0), 'VND'
+      FROM ordering.quote_fee_line f WHERE f.quote_id = q.id;
+    UPDATE ordering.customer_order x
+       SET tax_amount = t.tax, total_amount = t.net + t.tax
+      FROM (SELECT sum(net) AS net, sum(tax) AS tax FROM (
+                SELECT l.quantity * l.unit_price AS net, l.tax_amount AS tax FROM ordering.order_line l
+                 WHERE l.order_id = o
+                UNION ALL
+                SELECT f.amount, f.tax_amount FROM ordering.order_fee_line f WHERE f.order_id = o) a) t
+     WHERE x.id = o;
+    INSERT INTO ordering.order_status_history (id, order_id, from_status, to_status, reason, actor_id, occurred_at,
+                                               created_at, created_by)
+    VALUES (pg_temp.qc_did('order-history:draft:' || key), o, NULL, 'DRAFT', 'Chuyển từ báo giá ' || q.quote_number,
+            who, at, at, who::text);
+    UPDATE ordering.quote SET status = 'CONVERTED', converted_order_id = o, converted_at = at, version = version + 1,
+                              last_modified_at = at, last_modified_by = who::text
+     WHERE id = q.id;
+    INSERT INTO ordering.quote_status_history (id, quote_id, revision, from_status, to_status, reason, changed_at,
+                                               changed_by)
+    VALUES (pg_temp.qc_did('quote-history:converted:' || key), q.id, q.revision, 'ACCEPTED', 'CONVERTED', number, at,
+            who);
+END
+$$;
+
 -- ---------------------------------------------------------------------------------------------
 -- 4. Sent quotes, one in every price zone, over the last weeks
 -- ---------------------------------------------------------------------------------------------
 
 -- 9701 Nước Ép Xanh, 60 cartons: the break from 50 is charged and read at 60, on the sheet's second break (720 đ,
--- SKU band 12 % / 35 %: floor 807, suggested 972) - AT_OR_ABOVE_SUGGESTED; accepted by the customer.
+-- SKU band 12 % / 35 %: floor 807, suggested 972) - AT_OR_ABOVE_SUGGESTED; accepted by the customer and converted
+-- into a DRAFT order. Its cup prints with kept plates (V20270420002890): no plate fee.
 SELECT pg_temp.qc_draft('S1', 9701, 'LY-GIAY-DEMO-12OZ-NEX', 'demo.sales3', pg_temp.qc_at(29, '09:00'),
                      pg_temp.qc_at(15, '17:00'), 60, ARRAY[[20, 1080], [50, 1000]],
-                     'Giá đã gồm in lụa theo mẫu đã duyệt; giao một đợt.');
+                     'Giá đã gồm in theo mẫu đã duyệt; giao một đợt.');
 SELECT pg_temp.qc_estimate('S1', 'ON_DEMAND', pg_temp.qc_at(29, '09:20'), 'demo.sales3');
 SELECT pg_temp.qc_send('S1', pg_temp.qc_at(29, '10:00'), 'demo.sales3');
 SELECT pg_temp.qc_accept('S1', pg_temp.qc_at(27, '15:30'));
+SELECT pg_temp.qc_convert('S1', pg_temp.qc_at(26, '10:00'), 'demo.sales3', 970002);
 
 -- 9702 Bánh Mì Việt, 40 cartons at 800 đ on the sheet then in force (720 đ, paper-cup band 15 % / 40 %: floor 828):
 -- BELOW_FLOOR, approved with a reason; the customer never answered and it expired.
@@ -563,9 +641,30 @@ SELECT pg_temp.qc_send('S3', pg_temp.qc_at(6, '09:30'), 'demo.sales');
 -- 9705 Cà Phê Sáng, 40 cartons at 1,050 đ (cost 690 đ: floor 794, suggested 966): AT_OR_ABOVE_SUGGESTED, waiting.
 SELECT pg_temp.qc_draft('S5', 9705, 'LY-GIAY-DEMO-12OZ-CPS', 'demo.sales', pg_temp.qc_at(2, '09:00'),
                      pg_temp.qc_at(-12, '17:00'), 40, ARRAY[[20, 1050]],
-                     'Giá đã gồm in lụa theo mẫu đã duyệt; giao một đợt.');
+                     'Giá đã gồm in flexo theo mẫu đã duyệt; giao một đợt.');
 SELECT pg_temp.qc_estimate('S5', 'ON_DEMAND', pg_temp.qc_at(2, '09:10'), 'demo.sales');
 SELECT pg_temp.qc_send('S5', pg_temp.qc_at(2, '09:30'), 'demo.sales');
+
+-- 9710 Quán trà Lá, 20 cartons at 1,200 đ (cost 800 đ, paper-cup band 15 % / 40 %: floor 920, suggested 1,120):
+-- AT_OR_ABOVE_SUGGESTED, its screen plate fee at the frames' cost; accepted and converted into a DRAFT order more than
+-- a month before 9711, so the margin report by orders has rows in two months.
+SELECT pg_temp.qc_draft('S6', 9710, 'LY-GIAY-DEMO-12OZ-LA', 'demo.sales', pg_temp.qc_at(40, '09:00'),
+                     pg_temp.qc_at(26, '17:00'), 20, ARRAY[[20, 1200]],
+                     'Giá đã gồm in lụa theo mẫu đã duyệt; giao một đợt.');
+SELECT pg_temp.qc_estimate('S6', 'ON_DEMAND', pg_temp.qc_at(40, '09:10'), 'demo.sales');
+SELECT pg_temp.qc_send('S6', pg_temp.qc_at(40, '09:30'), 'demo.sales');
+SELECT pg_temp.qc_accept('S6', pg_temp.qc_at(39, '16:00'));
+SELECT pg_temp.qc_convert('S6', pg_temp.qc_at(38, '10:00'), 'demo.sales', 970001);
+
+-- 9711 Quán trà Lá, 30 cartons at 1,150 đ: AT_OR_ABOVE_SUGGESTED, a plate fee again (screen plates are made for every
+-- run); accepted and converted into a DRAFT order two days before the build.
+SELECT pg_temp.qc_draft('S7', 9711, 'LY-GIAY-DEMO-12OZ-LA', 'demo.sales', pg_temp.qc_at(3, '09:00'),
+                     pg_temp.qc_at(-11, '17:00'), 30, ARRAY[[20, 1150]],
+                     'Giá đã gồm in lụa theo mẫu đã duyệt; giao một đợt.');
+SELECT pg_temp.qc_estimate('S7', 'ON_DEMAND', pg_temp.qc_at(3, '09:10'), 'demo.sales');
+SELECT pg_temp.qc_send('S7', pg_temp.qc_at(3, '09:30'), 'demo.sales');
+SELECT pg_temp.qc_accept('S7', pg_temp.qc_at(3, '15:00'));
+SELECT pg_temp.qc_convert('S7', pg_temp.qc_at(2, '10:00'), 'demo.sales', 970003);
 
 -- ---------------------------------------------------------------------------------------------
 -- 5. Drafts
@@ -582,7 +681,7 @@ SELECT pg_temp.qc_submit('P1', now() - INTERVAL '2 hours', 'demo.sales3', now() 
 -- 9707 Cà Phê Sáng, 50 cartons at 1,050 đ: inside the band, estimated, ready to send; the SKU's cost ends in 5 days.
 SELECT pg_temp.qc_draft('D1', 9707, 'LY-GIAY-DEMO-12OZ-CPS', 'demo.sales', now() - INTERVAL '1 day',
                      now() + INTERVAL '14 days', 50, ARRAY[[20, 1050]],
-                     'Giá đã gồm in lụa theo mẫu đã duyệt; giao một đợt.');
+                     'Giá đã gồm in flexo theo mẫu đã duyệt; giao một đợt.');
 SELECT pg_temp.qc_estimate('D1', 'ON_DEMAND', now() - INTERVAL '23 hours', 'demo.sales');
 
 -- 9708 Quán cà phê Mộc, drawn up again from QT-...-9501 (its 80 cartons from 20 at 1,200 đ: above the suggested
@@ -615,6 +714,7 @@ VALUES (pg_temp.qc_did('cost-request-source:BMV'), pg_temp.qc_did('cost-request:
 -- ---------------------------------------------------------------------------------------------
 -- The helpers go with this migration: Flyway may run the next one on the same connection.
 -- ---------------------------------------------------------------------------------------------
+DROP FUNCTION pg_temp.qc_convert(TEXT, TIMESTAMPTZ, TEXT, INTEGER);
 DROP FUNCTION pg_temp.qc_cancel(TEXT, TIMESTAMPTZ, TEXT, TEXT);
 DROP FUNCTION pg_temp.qc_expire(TEXT, TIMESTAMPTZ);
 DROP FUNCTION pg_temp.qc_accept(TEXT, TIMESTAMPTZ);
