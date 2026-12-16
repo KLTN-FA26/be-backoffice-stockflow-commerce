@@ -100,7 +100,7 @@ public class CostSheetService {
     /** The sheet's SKU band (layer c), if it has one. */
     public record OverrideView(UUID id, BigDecimal minMarkupPercent, BigDecimal targetMarkupPercent,
                                List<BreakPairView> breaks, String reason, UUID setBy, String setByName, Instant setAt,
-                               UUID keptFromOverrideId, UUID fromPriceReviewId, long version) {
+                               UUID keptFromOverrideId, long version) {
     }
 
     public record SourceSheetView(UUID id, String sku) {
@@ -312,7 +312,7 @@ public class CostSheetService {
     private static MarginPolicyChangeJpaEntity.Values bandLog(UUID sheetId, Integer minCartons, MarginPair pair,
                                                               String note) {
         return new MarginPolicyChangeJpaEntity.Values(MarginLayer.SKU.name(), null, sheetId, minCartons, "MARKUP",
-                null, null, pair.minPercent(), pair.targetPercent(), null, null, note, null);
+                null, null, pair.minPercent(), pair.targetPercent(), null, null, note);
     }
 
     /**
@@ -472,7 +472,7 @@ public class CostSheetService {
                 .toList();
         MarginPair pair = band.pair();
         return new OverrideView(band.id(), pair.minPercent(), pair.targetPercent(), pairs, band.reason(),
-                band.setBy(), MarginPolicyService.of(names, band.setBy()), band.setAt(), band.keptFromBandId(), band.fromPriceReviewId(),
+                band.setBy(), MarginPolicyService.of(names, band.setBy()), band.setAt(), band.keptFromBandId(),
                 band.version());
     }
 

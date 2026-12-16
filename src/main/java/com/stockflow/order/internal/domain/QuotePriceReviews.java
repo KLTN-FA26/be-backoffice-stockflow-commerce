@@ -10,7 +10,8 @@ import java.util.UUID;
 /**
  * Persistence port of the submissions of quotes' prices to the Sales Manager ({@code ordering.quote_price_review} and
  * its lines {@code quote_price_review_line}; ADR-0021, KE-HOACH 3.7, 3.8, THIET-KE c.10, c.11): one row per
- * submission, with every break as the approver saw it kept as it was - a cost or a policy changed since alters none.
+ * submission, with every break as it was submitted and, once approved, as it was measured again at the approval (D1) -
+ * a cost or a policy changed since alters neither.
  * Joins the caller's transaction; the quote's row lock serialises every write of one quote's reviews.
  */
 public interface QuotePriceReviews {
@@ -19,6 +20,12 @@ public interface QuotePriceReviews {
 
     /** What a review line is about: a goods break, or (B2.5) a plate fee. */
     enum Kind { GOODS, PLATE_FEE }
+
+    /**
+     * Which figures a review line holds (owner decision D1): those the quote was submitted with, or those measured again
+     * at the approval - the costs and policy of the approval day, the ones frozen on the quote.
+     */
+    enum Stage { SUBMITTED, APPROVED }
 
     /**
      * One break as submitted, per unit.
@@ -75,17 +82,27 @@ public interface QuotePriceReviews {
     /** The quote's latest review, whatever became of it. */
     Optional<Review> latest(UUID quoteId);
 
-    /** The lines of a review, in line order then break order. */
-    List<Line> lines(UUID reviewId);
+    /** The lines of a review at {@code stage}, in line order then break order. */
+    List<Line> lines(UUID reviewId, Stage stage);
 
     /**
-     * Closes a waiting review; {@code reason} is required for {@link Outcome#REJECTED} and for approving one below cost;
-     * {@code noteToSales}: Sales read the note.
+     * The figures a review was decided on: the approval's own once approved (D1), else those submitted - what Sales
+     * and the Sales Manager read of it.
      */
-    void close(UUID reviewId, Outcome outcome, UUID by, Instant at, String reason, boolean noteToSales);
-
-    /** Closes a waiting review, its note (if any) not shown to Sales. */
-    default void close(UUID reviewId, Outcome outcome, UUID by, Instant at, String reason) {
-        close(reviewId, outcome, by, at, reason, false);
+    default List<Line> decided(Review review) {
+        return lines(review.id(), review.outcome() == Outcome.APPROVED ? Stage.APPROVED : Stage.SUBMITTED);
     }
+
+    /**
+     * Approves a waiting review (D1): keeps {@code lines}, measured at the approval, as its APPROVED stage and closes it,
+     * {@code below_cost} saying whether one of them is below its cost - so the reason the database asks for
+     * ({@code ck_quote_price_review_below_cost_reason}) is asked by the figures of the approval day.
+     */
+    void approve(UUID reviewId, List<Line> lines, UUID by, Instant at, String reason, boolean noteToSales);
+
+    /**
+     * Closes a waiting review rejected or withdrawn; {@code reason} is required for {@link Outcome#REJECTED}. An approval
+     * goes through {@link #approve}, which keeps the figures it was decided on.
+     */
+    void close(UUID reviewId, Outcome outcome, UUID by, Instant at, String reason);
 }

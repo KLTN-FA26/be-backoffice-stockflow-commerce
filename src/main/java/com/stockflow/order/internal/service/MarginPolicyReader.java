@@ -121,6 +121,19 @@ public class MarginPolicyReader {
         return bandsOfSheets(active, types(skus), day);
     }
 
+    /**
+     * {@link #bandsOf}, read under the cost sheets' locks of {@code skus} (D1: a price approval decides on the costs of
+     * the moment it approves). Takes {@code cost-sheet:<sku>} in sorted order - the lock an entry, an extension and a
+     * parent's copy of a sheet take first ({@link CostSheetService#LOCK}) - so no new sheet of these SKUs replaces the
+     * one read before the caller commits; a sheet lapses by its date, read against {@code day}. The caller holds its
+     * quote's row lock already: quote, then sheets, never the reverse.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public CostBands bandsUnderLock(Collection<String> skus, LocalDate day) {
+        new java.util.TreeSet<>(skus).forEach(sku -> sheets.lockKey(CostSheetService.LOCK + sku));
+        return bandsOf(skus, day);
+    }
+
     /** The bands of sheets already read, with their SKUs' types. */
     @Transactional(readOnly = true)
     public CostBands bandsOfSheets(Collection<CostSheet> read, SkuTypes types, LocalDate day) {

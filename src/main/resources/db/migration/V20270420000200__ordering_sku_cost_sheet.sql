@@ -26,11 +26,8 @@
 -- Layer (c) of the margin policy is sku_margin_override: one markup pair for every break of a sheet in force, with a
 -- reason, and optionally a pair of its own per break (sku_margin_override_break). It is tied to the sheet, not to the
 -- SKU (P12): a new cost is looked at again; "keep as the previous sheet" copies it (kept_from_override_id). Once its
--- sheet is SUPERSEDED it stays as it was, for the record.
---
--- The SKU's own band set from a price review ("approve and keep as the SKU's band", KE-HOACH 3.10 c) names the review
--- and takes its reason (tg_sku_margin_override_from_review). That the review had no break below cost is checked by the
--- price review migration, which adds quote_price_review.below_cost.
+-- sheet is SUPERSEDED it stays as it was, for the record. Only the Sales Manager sets it, on the margin screen: a price
+-- review never does (owner decision D2, 16/12: each quote below its floor is reviewed each time).
 -- =============================================================================
 
 -- 1. The sheet -------------------------------------------------------------------------------------------------------
@@ -277,7 +274,6 @@ CREATE TABLE ordering.sku_margin_override (
     set_by                UUID         NOT NULL,
     set_at                TIMESTAMPTZ  NOT NULL,
     kept_from_override_id UUID,
-    from_price_review_id  UUID,
     version               BIGINT       NOT NULL DEFAULT 0,
     created_at            TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     created_by            VARCHAR(100),
@@ -288,24 +284,18 @@ CREATE TABLE ordering.sku_margin_override (
     CONSTRAINT ck_sku_margin_override_markup CHECK (min_markup_percent >= 0
         AND target_markup_percent >= min_markup_percent AND target_markup_percent <= 1000),
     CONSTRAINT ck_sku_margin_override_reason CHECK (btrim(reason) <> ''),
-    CONSTRAINT ck_sku_margin_override_origin CHECK (kept_from_override_id IS NULL OR from_price_review_id IS NULL),
     CONSTRAINT ck_sku_margin_override_kept_from CHECK (kept_from_override_id IS NULL OR kept_from_override_id <> id),
     CONSTRAINT fk_sku_margin_override_sheet FOREIGN KEY (cost_sheet_id) REFERENCES ordering.sku_cost_sheet (id)
         ON DELETE RESTRICT,
     CONSTRAINT fk_sku_margin_override_set_by FOREIGN KEY (set_by) REFERENCES identity.app_user (id),
     CONSTRAINT fk_sku_margin_override_kept_from FOREIGN KEY (kept_from_override_id)
-        REFERENCES ordering.sku_margin_override (id) ON DELETE RESTRICT,
-    CONSTRAINT fk_sku_margin_override_review FOREIGN KEY (from_price_review_id)
-        REFERENCES ordering.quote_price_review (id) ON DELETE RESTRICT
+        REFERENCES ordering.sku_margin_override (id) ON DELETE RESTRICT
 );
 CREATE INDEX ix_sku_margin_override_kept_from ON ordering.sku_margin_override (kept_from_override_id)
     WHERE kept_from_override_id IS NOT NULL;
-CREATE INDEX ix_sku_margin_override_review ON ordering.sku_margin_override (from_price_review_id)
-    WHERE from_price_review_id IS NOT NULL;
 
 COMMENT ON TABLE ordering.sku_margin_override IS 'ADR-0021 layer (c): the Sales Manager''s markup pair for every break of one cost sheet in force, with a reason (sales-margin-policies:UPDATE). Tied to the sheet, not the SKU; kept unchanged once the sheet is superseded.';
 COMMENT ON COLUMN ordering.sku_margin_override.kept_from_override_id IS '"Keep as the previous sheet": the band of the superseded sheet this one copies.';
-COMMENT ON COLUMN ordering.sku_margin_override.from_price_review_id IS '"Approve and keep as the SKU''s band": the approved price review it came from; reason is then that review''s reason.';
 
 CREATE TABLE ordering.sku_margin_override_break (
     override_id           UUID         NOT NULL,
@@ -381,25 +371,6 @@ $$;
 CREATE TRIGGER tg_sku_margin_override_break_sheet BEFORE INSERT OR UPDATE OR DELETE
     ON ordering.sku_margin_override_break
     FOR EACH ROW EXECUTE FUNCTION ordering.check_sku_margin_override_break();
-
--- A band set from a price review: the review was approved, and the band's reason is the review's (QuoteService writes
--- the approver's note there). At commit, as the review is closed in the same transaction.
-CREATE FUNCTION ordering.check_sku_margin_override_from_review() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    IF NEW.from_price_review_id IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM ordering.quote_price_review r
-             WHERE r.id = NEW.from_price_review_id AND r.outcome = 'APPROVED' AND r.reason = NEW.reason) THEN
-        RAISE EXCEPTION 'band %: a band from a price review needs the review approved and its reason', NEW.id
-            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_sku_margin_override_from_review';
-    END IF;
-    RETURN NULL;
-END
-$$;
-
-CREATE CONSTRAINT TRIGGER tg_sku_margin_override_from_review AFTER INSERT OR UPDATE ON ordering.sku_margin_override
-    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ordering.check_sku_margin_override_from_review();
 
 -- The origin check of a sheet reads its bands, so it is created once they exist.
 CREATE CONSTRAINT TRIGGER tg_sku_cost_sheet_origin AFTER INSERT ON ordering.sku_cost_sheet

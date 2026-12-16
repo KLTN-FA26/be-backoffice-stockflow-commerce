@@ -40,7 +40,6 @@ public class MarginPolicyChangeJpaEntity implements Persistable<UUID> {
     @Column(name = "value_before", updatable = false) private Integer valueBefore;
     @Column(name = "value_after", updatable = false) private Integer valueAfter;
     @Column(name = "note", updatable = false, length = 500) private String note;
-    @Column(name = "quote_price_review_id", updatable = false) private UUID quotePriceReviewId;
     @Column(name = "changed_by", nullable = false, updatable = false) private UUID changedBy;
     @Column(name = "changed_at", nullable = false, updatable = false) private Instant changedAt;
     @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;
@@ -54,7 +53,7 @@ public class MarginPolicyChangeJpaEntity implements Persistable<UUID> {
     /** What a log row says; the target and value columns not given stay null. */
     public record Values(String layer, UUID printProductTypeId, UUID costSheetId, Integer minCartons, String field,
                          BigDecimal minBefore, BigDecimal targetBefore, BigDecimal minAfter, BigDecimal targetAfter,
-                         Integer valueBefore, Integer valueAfter, String note, UUID quotePriceReviewId) {
+                         Integer valueBefore, Integer valueAfter, String note) {
     }
 
     public MarginPolicyChangeJpaEntity(UUID id, Values values, UUID changedBy, Instant changedAt) {
@@ -71,7 +70,6 @@ public class MarginPolicyChangeJpaEntity implements Persistable<UUID> {
         this.valueBefore = values.valueBefore();
         this.valueAfter = values.valueAfter();
         this.note = values.note();
-        this.quotePriceReviewId = values.quotePriceReviewId();
         this.changedBy = changedBy;
         this.changedAt = changedAt;
         this.createdAt = changedAt;
@@ -102,7 +100,6 @@ public class MarginPolicyChangeJpaEntity implements Persistable<UUID> {
     public Integer getValueBefore() { return valueBefore; }
     public Integer getValueAfter() { return valueAfter; }
     public String getNote() { return note; }
-    public UUID getQuotePriceReviewId() { return quotePriceReviewId; }
     public UUID getChangedBy() { return changedBy; }
     public Instant getChangedAt() { return changedAt; }
 }

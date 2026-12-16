@@ -100,12 +100,18 @@ class MarginReportHttpIntegrationTest {
         assertThat(first.path("customerName").asText()).isEqualTo("Cong ty Bien Http");
         assertThat(first.path("salesName").isNull()).isFalse();
         assertThat(first.path("belowCost").asBoolean()).isTrue();
-        // 450 x 48 = 21 600; 500 x 48 = 24 000; -2 400 / 21 600 = -11.11 %.
+        // 450 x 48 = 21 600; 500 x 48 = 24 000; -2 400 / 24 000 = -10.00 % on cost.
         assertThat(first.path("totals").path("revenue").decimalValue()).isEqualByComparingTo("21600");
         assertThat(first.path("totals").path("marginAmount").decimalValue()).isEqualByComparingTo("-2400");
-        assertThat(first.path("totals").path("marginPercent").decimalValue()).isEqualByComparingTo("-11.11");
+        assertThat(first.path("kind").asText()).isEqualTo("STANDARD");
+        assertThat(first.path("totals").path("marginOnCostPercent").decimalValue()).isEqualByComparingTo("-10.00");
+        assertThat(first.path("totals").has("marginPercent")).as("the base is in the name").isFalse();
         JsonNode tier = first.path("lines").get(0).path("tiers").get(0);
         assertThat(tier.path("zone").asText()).isEqualTo("BELOW_COST");
+        assertThat(tier.path("marginOnCostPercent").decimalValue()).isEqualByComparingTo("-10.00");
+        assertThat(first.path("lines").get(0).path("reversal").asBoolean()).isFalse();
+        assertThat(first.path("lines").get(0).path("marginOnCostPercent").decimalValue())
+                .isEqualByComparingTo("-10.00");
         assertThat(tier.path("approval").path("approvedBy").asText()).isEqualTo(world.manager.userId().toString());
         assertThat(tier.path("approval").path("reason").asText()).isEqualTo("Thanh ly");
         assertThat(first.path("lines").get(0).path("productTypeName").asText()).isNotBlank();
@@ -114,10 +120,10 @@ class MarginReportHttpIntegrationTest {
         JsonNode summary = json.readTree(mvc.asRole(Role.SALES_MANAGER, user(), get(BASE + "/summary?salesUserId="
                 + customer.sales().userId())).andExpect(status().isOk()).andReturn().getResponse()
                 .getContentAsString()).path("data");
-        // 24 000 + 24 000 + 21 600 = 69 600; 12 000 + 12 000 + 24 000 = 48 000; 21 600 / 69 600 = 31.03 %.
+        // 24 000 + 24 000 + 21 600 = 69 600; 12 000 + 12 000 + 24 000 = 48 000; 21 600 / 48 000 = 45.00 %.
         assertThat(summary.path("total").path("revenue").decimalValue()).isEqualByComparingTo("69600");
         assertThat(summary.path("total").path("cost").decimalValue()).isEqualByComparingTo("48000");
-        assertThat(summary.path("total").path("marginPercent").decimalValue()).isEqualByComparingTo("31.03");
+        assertThat(summary.path("total").path("marginOnCostPercent").decimalValue()).isEqualByComparingTo("45.00");
         assertThat(summary.path("bySales").get(0).path("salesUserId").asText())
                 .isEqualTo(customer.sales().userId().toString());
         assertThat(summary.path("byProductType").get(0).path("productTypeName").asText()).isNotBlank();

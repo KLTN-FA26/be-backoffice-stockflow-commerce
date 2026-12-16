@@ -351,7 +351,8 @@ class RequoteIntegrationTest {
 
     @Test
     @DisplayName("The demo customer's delivered order and converted quote drawn up again: 35 and 40 cartons at 1,300, "
-            + "the price of its latest signed contract, no plate fee, the source named")
+            + "the price of its latest signed contract, the plate fee exactly as the plate-fee rule decides, the source "
+            + "named")
     void demoOrderAndConvertedQuote() {
         CurrentUser manager = tsmSales();
         UUID order = DemoData.demoId("demo:history:order:O08");
@@ -369,7 +370,12 @@ class RequoteIntegrationTest {
             assertThat(line.cartons()).isEqualTo(35);
             assertThat(price(line)).isEqualByComparingTo("1300");
         });
-        assertThat(draft.fees()).noneMatch(f -> f.kind() == FeeKind.PLATE_FEE);
+        // Since B2.5 the fee follows the SKU's plate sets, not "produced before": the requote copies no fee line and the
+        // draft carries what the rule requires of the demo's backfilled set (THIET-KE c.13) - no more, no less.
+        List<String> required = quotes.get(manager, draft.id()).priceCheck().plateFees().stream()
+                .filter(check -> "REQUIRED".equals(check.decision())).map(Quotes.PlateFeeCheck::sku).toList();
+        assertThat(draft.fees()).filteredOn(f -> f.kind() == FeeKind.PLATE_FEE).extracting(Quotes.FeeView::sku)
+                .containsExactlyElementsOf(required);
         assertThat(fromOrder.openedCostRequests()).isEmpty();
         assertThat(fromOrder.belowFloorLines()).isEmpty();
         assertThat(jdbc.queryForObject("SELECT requoted_from_order_id FROM ordering.quote WHERE id = ?", UUID.class,

@@ -142,7 +142,18 @@ class QuoteResponseNoCostLeakTest {
                 .andExpect(status().isForbidden());
         String margins = body(http.asRole(Role.SALES_MANAGER, managerId, get("/api/v1/quotes/" + waiting.id()
                 + "/price-review/margins")).andExpect(status().isOk()));
-        assertThat(margins).contains("unitCost", "BELOW_COST", "\"belowCost\":true");
+        assertThat(margins).contains("unitCost", "submittedUnitCost", "BELOW_COST", "\"belowCost\":true",
+                "\"figuresAt\":\"NOW\"");
+
+        // D1: approved below cost on the approval day's figures - the review Sales read is the approval's, still blind.
+        CurrentUser manager = new CurrentUser(managerId, "manager-" + managerId, Set.of(Role.SALES_MANAGER), Set.of(),
+                DataScope.ALL, Set.of(), Set.of());
+        quotes.approvePrice(manager, waiting.id(), quotes.get(sales, waiting.id()).version(), "Thanh ly hang ton",
+                true);
+        String approved = body(http.asRole(Role.SALES_STAFF, salesId, get("/api/v1/quotes/" + waiting.id()))
+                .andExpect(status().isOk()));
+        assertThat(approved).contains("\"outcome\":\"APPROVED\"", "BELOW_FLOOR");
+        assertThat(approved).doesNotContain(NEVER_FOR_SALES.toArray(String[]::new));
     }
 
     private static String body(ResultActions result) throws Exception {

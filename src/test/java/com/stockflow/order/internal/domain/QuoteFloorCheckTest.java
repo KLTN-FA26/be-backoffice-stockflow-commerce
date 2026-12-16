@@ -195,4 +195,54 @@ class QuoteFloorCheckTest {
 
         assertThatThrownBy(() -> result.snapshots(NOW)).isInstanceOf(IllegalStateException.class);
     }
+
+    // ---- SOAT-CODE-6 #3: read where it is charged ----------------------------------------------------------------------
+
+    @ParameterizedTest(name = "starts {0}, break from {1}, {2} cartons of the SKU: read at {3}")
+    @CsvSource({
+            "'1,50', 1, 10, 10",     // the charged break, read at the SKU's cartons
+            "'1,50', 50, 10, 50",    // not charged: its own first carton
+            "'1,50', 1, 49, 49",     // one under the next break: still the first one charged
+            "'1,50', 1, 50, 1",      // at the next break: the first is no longer charged
+            "'1,50', 50, 50, 50",    // the next break charged at exactly its first carton
+            "'1,50', 50, 120, 120",  // above it
+            "'10,50', 10, 5, 10",    // below the MOQ nothing is charged: every break at its own first carton
+            "'10,50', 50, 5, 50"})
+    @DisplayName("measuredAt: the charged break at the SKU's cartons, every other at its first carton")
+    void measuredAt(String starts, int start, int skuCartons, int expected) {
+        List<Integer> breaks = java.util.Arrays.stream(starts.split(",")).map(Integer::valueOf).toList();
+
+        assertThat(QuoteFloorCheck.measuredAt(breaks, start, skuCartons)).isEqualTo(expected);
+    }
+
+    @ParameterizedTest(name = "{0} cartons: {1}")
+    @CsvSource({"99, DISCRETION", "100, BELOW_COST"})
+    @DisplayName("A cost that rises with cartons: the break is judged on the cost of the cartons it is charged at")
+    void judgedWhereCharged(int cartons, QuoteFloorCheck.Verdict verdict) {
+        CostSheet sheet = sheet("LY-1", TODAY.plusDays(30), brk(1, 1000), brk(100, 1200));
+
+        QuoteFloorCheck.TierCheck checked = QuoteFloorCheck.of(List.of(line(1, "LY-1", cartons, tier(1, 1150))),
+                bands(sheet)).tiers().getFirst();
+
+        assertThat(checked.measuredAt()).isEqualTo(cartons);
+        assertThat(checked.verdict()).isEqualTo(verdict);
+        assertThat(checked.snapshot(NOW).costBreakCartons()).isEqualTo(cartons < 100 ? 1 : 100);
+    }
+
+    @Test
+    @DisplayName("Two lines of one SKU: the charged break is picked and read at their cartons together")
+    void skuCartonsOverEveryLine() {
+        CostSheet sheet = sheet("LY-1", TODAY.plusDays(30), brk(1, 1000), brk(100, 1200));
+
+        QuoteFloorCheck.Result result = QuoteFloorCheck.of(List.of(line(1, "LY-1", 60, tier(1, 1150)),
+                line(2, "LY-1", 40, tier(1, 1150), tier(100, 1400))), bands(sheet));
+
+        assertThat(result.ofLine(1).getFirst().measuredAt()).isEqualTo(100);
+        assertThat(result.ofLine(1).getFirst().verdict()).isEqualTo(QuoteFloorCheck.Verdict.BELOW_COST);
+        assertThat(result.ofLine(2)).extracting(QuoteFloorCheck.TierCheck::measuredAt).as("from 100 is charged")
+                .containsExactly(1, 100);
+        assertThat(result.ofLine(2)).extracting(QuoteFloorCheck.TierCheck::verdict).containsExactly(
+                QuoteFloorCheck.Verdict.DISCRETION, QuoteFloorCheck.Verdict.DISCRETION);
+        assertThat(result.belowCost()).isTrue();
+    }
 }

@@ -102,7 +102,6 @@ CREATE TABLE ordering.margin_policy_change (
     value_before          INTEGER,
     value_after           INTEGER,
     note                  VARCHAR(500),
-    quote_price_review_id UUID,
     changed_by            UUID         NOT NULL,
     changed_at            TIMESTAMPTZ  NOT NULL,
     created_at            TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
@@ -133,7 +132,6 @@ CREATE TABLE ordering.margin_policy_change (
             AND value_before IS NOT NULL AND value_after IS NOT NULL)),
     CONSTRAINT ck_margin_policy_change_note CHECK ((note IS NULL OR btrim(note) <> '')
         AND (layer <> 'SKU' OR note IS NOT NULL)),
-    CONSTRAINT ck_margin_policy_change_review CHECK (quote_price_review_id IS NULL OR layer = 'SKU'),
     CONSTRAINT fk_margin_policy_change_by FOREIGN KEY (changed_by) REFERENCES identity.app_user (id)
 );
 CREATE INDEX ix_margin_policy_change_at ON ordering.margin_policy_change (changed_at DESC, id DESC);
@@ -147,4 +145,3 @@ CREATE TRIGGER tg_margin_policy_change_append_only BEFORE DELETE OR UPDATE
 COMMENT ON TABLE ordering.margin_policy_change IS 'ADR-0021: the history of the three margin layers and of the policy settings - who, when, before, after, why. Append-only; its ids name rows that may be gone, so no FK.';
 COMMENT ON COLUMN ordering.margin_policy_change.min_cartons IS 'SKU layer: the carton break whose own pair changed; null = the pair of every other break.';
 COMMENT ON COLUMN ordering.margin_policy_change.value_before IS 'A setting other than a pair; COST_DIGEST_TIME as minutes after midnight.';
-COMMENT ON COLUMN ordering.margin_policy_change.quote_price_review_id IS 'The price review the SKU band came from ("approve and keep as the SKU''s band"); no FK, as the log outlives it.';
