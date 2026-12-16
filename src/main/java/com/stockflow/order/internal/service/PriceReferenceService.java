@@ -116,6 +116,9 @@ public class PriceReferenceService {
         customerSkus.requireVisibleTo(skus, customerId);
         Map<String, UomConversion> cartons = cartonUnits(skus);
         CostBands bands = marginPolicies.bandsOf(skus, LocalDate.ofInstant(clock.instant(), BUSINESS_ZONE));
+        // SOAT-CODE-6 #3: the break a SKU's cartons over every line fall in is read there, as the send reads it.
+        Map<String, Integer> skuCartons = new HashMap<>();
+        lines.forEach(line -> skuCartons.merge(line.sku().strip(), line.cartons(), Math::addExact));
         List<TierResult> results = new ArrayList<>();
         int lineNo = 1;
         for (LineQuery line : lines) {
@@ -123,8 +126,10 @@ public class PriceReferenceService {
             int perCarton = cartons.get(sku).factor();
             List<TierQuery> tiers = line.tiers() == null || line.tiers().isEmpty()
                     ? List.of(new TierQuery(line.cartons(), line.cartonPrice())) : line.tiers();
+            List<Integer> starts = tiers.stream().map(TierQuery::cartons).toList();
             for (TierQuery tier : tiers) {
                 QuoteFloorCheck.TierCheck check = QuoteFloorCheck.check(null, lineNo, sku, perCarton, tier.cartons(),
+                        QuoteFloorCheck.measuredAt(starts, tier.cartons(), skuCartons.get(sku)),
                         unitPrice(tier.cartonPrice(), perCarton), bands);
                 BigDecimal pieces = BigDecimal.valueOf(perCarton);
                 results.add(new TierResult(lineNo, sku, tier.cartons(), perCarton, tier.cartonPrice(),

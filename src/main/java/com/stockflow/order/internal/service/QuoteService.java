@@ -1093,7 +1093,8 @@ class QuoteService implements Quotes {
             return new QuoteFloorCheck.Result(List.of());
         }
         List<String> skus = measured.stream().map(line -> line.sku().code()).distinct().toList();
-        return QuoteFloorCheck.of(measured, underLock ? marginPolicies.bandsUnderLock(skus, today())
+        // Every line, not only the measured: a KEEP line's cartons count in its SKU's charged break (SOAT-CODE-6 #3).
+        return QuoteFloorCheck.of(offer.lines(), underLock ? marginPolicies.bandsUnderLock(skus, today())
                 : marginPolicies.bandsOf(skus, today()));
     }
 

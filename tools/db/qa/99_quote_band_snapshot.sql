@@ -6,7 +6,8 @@
 --     the layer is PRODUCT_TYPE;
 --   - a quote becomes SENT only with a band on every break of a carton line, and with a break below its floor only
 --     with an approved price review of that revision (tg_quote_send_ready) - and then with exactly the figures that
---     approval measured (D1, V20270420002120);
+--     approval measured (D1, V20270420002120), each band read at the cost break of the quantity it is read at
+--     (SOAT-CODE-6 #3, V20270420002150);
 --   - once the quote is not a draft its breaks are frozen: no insert, update or delete (tg_quote_price_tier_band_frozen),
 --     a band-less break joining only a line inserted in the same transaction, not one merely rewritten (SOAT-CODE-6 #2);
 --   - c.11: where a quote drawn up again came from is one source, not itself, and never changes.
@@ -110,7 +111,7 @@ SELECT pg_temp.expect_fail_by('B6 a PRODUCT_TYPE layer naming no type', 'ck_quot
     replace(pg_temp.banded((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED'),
             '''DEFAULT''', '''PRODUCT_TYPE'''));
 SELECT pg_temp.expect_true('B7a the demo seed has a cost sheet of another SKU', (SELECT quote_literal(s.id) FROM ordering.sku_cost_sheet s, qa_ref WHERE s.sku <> qa_ref.sku ORDER BY s.id LIMIT 1) IS NOT NULL);
-SELECT pg_temp.expect_fail_by('B7 a band taken from another SKU''s cost sheet (SOAT-CODE-6 #4)', 'tg_quote_band_sheet_sku',
+SELECT pg_temp.expect_fail_by('B7 a band taken from another SKU''s cost sheet (SOAT-CODE-6 #4)', 'is the sheet of',
     replace(pg_temp.banded((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED'),
             (SELECT quote_literal(sheet_id) FROM qa_ref), (SELECT quote_literal(s.id) FROM ordering.sku_cost_sheet s, qa_ref WHERE s.sku <> qa_ref.sku ORDER BY s.id LIMIT 1)));
 
@@ -155,6 +156,17 @@ SELECT pg_temp.expect_fail_by('S4b sent with a band other than the one its appro
     UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %L WHERE id = %L $q$,
     pg_temp.reviewed('APPROVED', (SELECT cost - 1 FROM qa_ref)), pg_temp.approve(), (SELECT sales_id FROM qa_ref),
     md5('qa:qbs:quote')::uuid));
+-- SOAT-CODE-6 #3: the band names the sheet's largest cost break not above the cartons it is read at (20, the SKU's
+-- cartons, for the charged break from 20). A break of 10 cartons added to the sheet (the setting stands for the sheet
+-- being entered now) makes the band's break 1 the wrong one.
+SELECT pg_temp.expect_fail_by('S4c sent with a band read at a cost break other than its quantity''s',
+    'cost break other than', format($q$
+    SELECT set_config('stockflow.cost_sheets_born', ',' || %1$L, true);
+    INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost) VALUES (%1$L, 10, %2$s);
+    %3$s; %4$s;
+    UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %5$L WHERE id = %6$L $q$,
+    (SELECT sheet_id FROM qa_ref), (SELECT cost FROM qa_ref), pg_temp.reviewed('APPROVED', (SELECT cost FROM qa_ref)),
+    pg_temp.approve(), (SELECT sales_id FROM qa_ref), md5('qa:qbs:quote')::uuid));
 SELECT pg_temp.expect_ok('S4 sent below the floor once another person approved the revision, on the figures approved',
     format($q$ %s; %s;
     UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %L WHERE id = %L $q$,

@@ -15,9 +15,15 @@ import java.util.UUID;
  * the send decides by, what the quote shows while it is a draft, and what the price check answers the form. Replaces the
  * check against a reference price and a threshold under it (14 BR-10 as it was; the threshold is gone with B2.3).
  *
- * <p>Each break is read at its own first carton - its own cost break and its own pair ({@link CostBands#read}): a tier
- * from 50 cartons may cost less a unit than one from 10. A line not priced yet is read at its cartons, so the form can
- * say whether a cost is there to price it from. What is measured: the carton lines of the offer, except a KEEP line of a
+ * <p>Where a break is read (SOAT-CODE-6 #3; {@link #measuredAt}, the one statement of the rule): the cartons a quote
+ * proposes are fixed once it is sent (VC-16) and the customer is charged, on every line of a SKU, the price of the break
+ * those cartons fall in - the break with the largest first carton not above the SKU's cartons over all the quote's
+ * lines ({@link QuoteLine#priceFor}, {@link Quote#accept}). That break, the charged one, is read at the SKU's cartons:
+ * the cost break of the quantity actually sold, so a sheet whose cost rises with cartons cannot let a price under the
+ * cost of what is charged go out unreviewed. Every other break is read at its own first carton - its own cost break and
+ * its own pair ({@link CostBands#read}): it is never charged on this quote, and is shown as a price for that quantity.
+ * Below the MOQ no break is charged (the send refuses it) and each is read at its first carton. A line not priced yet is
+ * read at its cartons, so the form can say whether a cost is there to price it from. What is measured: the carton lines of the offer, except a KEEP line of a
  * supplement (the order line it continues was priced when it was sold) and a line drafted before 4B-2 (never sent).</p>
  *
  * <pre>
@@ -61,12 +67,14 @@ public final class QuoteFloorCheck {
      * One break as measured.
      *
      * @param cartons      where the break starts (the line's cartons for a line not priced yet)
+     * @param measuredAt   the cartons it was read at ({@link #measuredAt}): the SKU's cartons for the charged break,
+     *                     else {@code cartons}
      * @param unitPrice    its price of one unit; null for a line not priced yet
      * @param reading      the cost read and, with one, the band
      * @param ownBreakPair whether the pair is the SKU band's own for the cost break read (layer SKU_BREAK)
      */
-    public record TierCheck(UUID lineId, int lineNo, String sku, int unitsPerCarton, int cartons, BigDecimal unitPrice,
-                            CostBands.Reading reading, boolean ownBreakPair, Verdict verdict) {
+    public record TierCheck(UUID lineId, int lineNo, String sku, int unitsPerCarton, int cartons, int measuredAt,
+                            BigDecimal unitPrice, CostBands.Reading reading, boolean ownBreakPair, Verdict verdict) {
 
         public PriceBand band() {
             return reading.band();
@@ -149,9 +157,16 @@ public final class QuoteFloorCheck {
     private QuoteFloorCheck() {
     }
 
-    /** The lines of an offer measured against {@code bands}. */
+    /**
+     * The lines of an offer measured against {@code bands}. {@code lines} are every line of the offer - those not
+     * measured (a supplement's KEEP line) still count in their SKU's cartons, as they do in what the customer is charged.
+     */
     public static Result of(List<QuoteLine> lines, CostBands bands) {
         Objects.requireNonNull(bands, "bands");
+        Map<String, Integer> skuCartons = new java.util.HashMap<>();
+        for (QuoteLine line : lines) {
+            skuCartons.merge(line.sku().code(), line.quantity(), Math::addExact);
+        }
         List<TierCheck> checked = new ArrayList<>();
         for (QuoteLine line : lines) {
             if (!measured(line)) {
@@ -159,20 +174,48 @@ public final class QuoteFloorCheck {
             }
             String sku = line.sku().code();
             if (line.tiers().isEmpty()) {
-                checked.add(check(line, sku, line.quantity(), null, bands));
+                checked.add(check(line, sku, line.quantity(), line.quantity(), null, bands));
                 continue;
             }
+            List<Integer> starts = line.tiers().stream().map(PriceTier::minQuantity).toList();
+            int cartons = skuCartons.get(sku);
             for (PriceTier tier : line.tiers()) {
-                checked.add(check(line, sku, tier.minQuantity(), tier.unitPrice().amount(), bands));
+                checked.add(check(line, sku, tier.minQuantity(), measuredAt(starts, tier.minQuantity(), cartons),
+                        tier.unitPrice().amount(), bands));
             }
         }
         return new Result(checked);
     }
 
-    /** One break of {@code sku} from {@code cartons} cartons at {@code unitPrice} (null: not priced). */
+    /**
+     * SOAT-CODE-6 #3, the rule in one place: where the break from {@code start} cartons of a line whose breaks start at
+     * {@code starts} is read, when the quote carries {@code skuCartons} cartons of the SKU over all its lines. The
+     * charged break - the largest start not above {@code skuCartons}, the one {@link QuoteLine#priceFor} charges - is
+     * read at {@code skuCartons}; any other break, and every break below the MOQ, at its own start.
+     */
+    public static int measuredAt(List<Integer> starts, int start, int skuCartons) {
+        Integer charged = null;
+        for (int s : starts) {
+            if (s <= skuCartons && (charged == null || s > charged)) {
+                charged = s;
+            }
+        }
+        return charged != null && charged == start ? skuCartons : start;
+    }
+
+    /** One break of {@code sku} from {@code cartons} cartons at {@code unitPrice} (null: not priced), read there. */
     public static TierCheck check(UUID lineId, int lineNo, String sku, int unitsPerCarton, int cartons,
                                   BigDecimal unitPrice, CostBands bands) {
-        CostBands.Reading reading = bands.read(sku, cartons);
+        return check(lineId, lineNo, sku, unitsPerCarton, cartons, cartons, unitPrice, bands);
+    }
+
+    /**
+     * One break of {@code sku} from {@code cartons} cartons at {@code unitPrice} (null: not priced), read at
+     * {@code measuredAt} cartons ({@link #measuredAt}).
+     */
+    public static TierCheck check(UUID lineId, int lineNo, String sku, int unitsPerCarton, int cartons, int measuredAt,
+                                  BigDecimal unitPrice, CostBands bands) {
+        CostBands.Reading reading = bands.read(sku, measuredAt);
         boolean own = false;
         Verdict verdict;
         if (!reading.priced()) {
@@ -183,7 +226,8 @@ public final class QuoteFloorCheck {
                     && skuBand.breakPairs().containsKey(reading.cost().costBreak().minCartons());
             verdict = unitPrice == null ? Verdict.NOT_PRICED : Verdict.of(reading.band().zoneOf(unitPrice));
         }
-        return new TierCheck(lineId, lineNo, sku, unitsPerCarton, cartons, unitPrice, reading, own, verdict);
+        return new TierCheck(lineId, lineNo, sku, unitsPerCarton, cartons, measuredAt, unitPrice, reading, own,
+                verdict);
     }
 
     /** Whether the send measures {@code line}: a carton line, not a supplement's KEEP line. */
@@ -192,7 +236,8 @@ public final class QuoteFloorCheck {
                 || line.amendment().role() != QuoteLine.LineRole.KEEP);
     }
 
-    private static TierCheck check(QuoteLine line, String sku, int cartons, BigDecimal unitPrice, CostBands bands) {
-        return check(line.id(), line.lineNo(), sku, line.unitsPerCarton(), cartons, unitPrice, bands);
+    private static TierCheck check(QuoteLine line, String sku, int cartons, int measuredAt, BigDecimal unitPrice,
+                                   CostBands bands) {
+        return check(line.id(), line.lineNo(), sku, line.unitsPerCarton(), cartons, measuredAt, unitPrice, bands);
     }
 }
