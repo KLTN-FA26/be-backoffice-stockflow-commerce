@@ -584,7 +584,10 @@ public class PlateSetService implements PlateFees {
      * and the first one going into production makes it ({@link #markMade}). Locks: the SKUs of the old set and of those
      * PARTIAL sets, sorted, then their rows.</p>
      *
-     * @param companyBorne REMAKE_EXPIRED only: the company bears it (the quote was agreed before it expired)
+     * @param companyBorne REMAKE_EXPIRED only: the company bears it - only when a quote of a SKU of the set was sent
+     *        by its storage day and still stands (LUONG-NGHIEP-VU 4.3; SOAT-LUONG-A A2), and with a reason; worn or
+     *        expired plates are otherwise the customer's, and only Sales waive that, by a fee below the plates' cost
+     *        that the Sales Manager approves
      * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID}
      *         when the set is not in the state the cause names, was made again already, or every SKU of it was taken
      *         off sale; {@code PLATE_SET_INVALID}
@@ -628,6 +631,12 @@ public class PlateSetService implements PlateFees {
         Instant now = clock.instant();
         String why = note == null || note.isBlank() ? null : requireText(note, "note");
         boolean borne = cause == PlateSetCause.REMAKE_EXPIRED && companyBorne;
+        if (borne) {
+            // SOAT-LUONG-A A2: the coordinator does not waive the customer's remake; the company bears expired plates
+            // only when the quote was agreed before they expired (tg_plate_set_expired_borne, ck_plate_set_expired_borne).
+            LocalDate keepUntil = set.keepUntil(limitsOf(set.methodCode()), usage.usage(List.of(id)).get(id));
+            PlateSet.requireExpiryBorne(why, keepUntil != null && usage.quoteAgreedBy(id, keepUntil));
+        }
         if (cause == PlateSetCause.REMAKE_EXPIRED) {
             PlateSet retired = set.retired(PlateRetiredKind.REPLACED, why, by, now);
             save(retired);

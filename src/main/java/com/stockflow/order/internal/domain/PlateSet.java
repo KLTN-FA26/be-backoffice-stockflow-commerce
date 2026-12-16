@@ -372,6 +372,26 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
         return new BusinessException(ErrorCode.PLATE_SET_INVALID, reason, List.of(new FieldError(field, reason, code)));
     }
 
+    /**
+     * SOAT-LUONG-A A2 (LUONG-NGHIEP-VU 4.3, line 289): plates made again because they expired are the customer's; the
+     * company bears them only when a quote was agreed before they expired ({@code quoteAgreedBeforeExpiry}), and the
+     * one who records it says why. Anything else is a waiver, which is Sales' to ask and the Sales Manager's to approve
+     * on the quote - never a flag here. Twins: {@code ck_plate_set_expired_borne}, {@code tg_plate_set_expired_borne}.
+     *
+     * @throws BusinessException {@code PLATE_SET_INVALID} (field note) with no reason; {@code PLATE_SET_STATE_INVALID}
+     *         (reason {@code NO_QUOTE_BEFORE_EXPIRY}) with no such quote
+     */
+    public static void requireExpiryBorne(String reason, boolean quoteAgreedBeforeExpiry) {
+        if (reason == null || reason.isBlank()) {
+            throw invalid("note", "NotBlank", "Say why the company bears the remake of expired plates");
+        }
+        if (!quoteAgreedBeforeExpiry) {
+            throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "No quote of these plates was agreed before "
+                    + "they expired: the customer pays the remake (a waiver is the Sales Manager's, on the quote)",
+                    List.of(), Map.of("reason", "NO_QUOTE_BEFORE_EXPIRY"));
+        }
+    }
+
     /** A cost whole and above 0, as a plate set someone made states ({@code ck_plate_set_cost}). */
     public static BigDecimal requireCost(BigDecimal cost) {
         if (cost == null) {

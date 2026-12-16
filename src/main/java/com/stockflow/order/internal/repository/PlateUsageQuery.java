@@ -322,6 +322,21 @@ public class PlateUsageQuery {
                 setId));
     }
 
+    /**
+     * SOAT-LUONG-A A2 (LUONG-NGHIEP-VU 4.3, row "Khuôn hết hạn sau khi báo giá đã gửi"): a quote of a SKU of set
+     * {@code setId}, sent on or before {@code keepUntil} (Vietnam day) and standing - still SENT, accepted or converted:
+     * the one case the company bears the remake of expired plates. {@code tg_plate_set_expired_borne} is the twin.
+     */
+    public boolean quoteAgreedBy(UUID setId, java.time.LocalDate keepUntil) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM ordering.quote q
+                                 JOIN ordering.quote_line l ON l.quote_id = q.id
+                                 JOIN ordering.plate_set_sku p ON p.sku = l.sku AND p.plate_set_id = ?
+                                WHERE q.status IN ('SENT', 'ACCEPTED', 'CONVERTED') AND q.sent_at IS NOT NULL
+                                  AND (q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ?)""",
+                Boolean.class, setId, keepUntil));
+    }
+
     /** Some set already makes set {@code setId} again (a remake names it as its base; {@code uk_plate_set_one_remake}). */
     public boolean remade(UUID setId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""

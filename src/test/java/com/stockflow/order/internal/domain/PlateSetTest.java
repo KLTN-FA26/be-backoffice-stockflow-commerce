@@ -155,6 +155,17 @@ class PlateSetTest {
     }
 
     @Test
+    @DisplayName("SOAT-LUONG-A A2: the company bears expired plates made again only for a quote agreed before the "
+            + "expiry, and with a reason")
+    void expiryBorneByTheCompanyOnlyWithItsCase() {
+        assertThat(refusal(() -> PlateSet.requireExpiryBorne(null, true))).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+        assertThat(refusal(() -> PlateSet.requireExpiryBorne("  ", true))).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+        assertThat(refusal(() -> PlateSet.requireExpiryBorne("quote sent 01/12", false)))
+                .isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
+        PlateSet.requireExpiryBorne("quote sent 01/12, before the storage day", true);
+    }
+
+    @Test
     @DisplayName("a row that breaks a CHECK fails on load")
     void invariants() {
         assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "SCREEN", true, 2, BigDecimal.ONE,
