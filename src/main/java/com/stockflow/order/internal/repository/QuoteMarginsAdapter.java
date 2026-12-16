@@ -159,7 +159,10 @@ class QuoteMarginsAdapter implements QuoteMargins {
      * The CTEs every statement starts with:
      * <ul>
      *   <li>{@code head} - the quotes whose event (send, or conversion) falls in the period;</li>
-     *   <li>{@code own} - every banded break of their priced lines, with whether it is the one sold;</li>
+     *   <li>{@code own} - every banded break of their priced lines, with whether it is the one sold: the break its
+     *   cartons fall in. That is the break charged ({@code Quote.accept} picks it by the SKU's cartons over every line,
+     *   {@code V20270420002150}) because a quote holds a SKU on one line only (14 BR-22, {@code Quote},
+     *   {@code uk_quote_line_customer_sku}); its band was read at those cartons, so the cost is the one charged against;</li>
      *   <li>{@code reversed} - for a supplement, the applied break of each line in force before it that it changes or
      *   removes ({@code sign} -1);</li>
      *   <li>{@code tier} = both, {@code shown} = the breaks a row shows;</li>
