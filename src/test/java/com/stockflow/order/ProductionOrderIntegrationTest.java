@@ -1497,8 +1497,9 @@ class ProductionOrderIntegrationTest {
         return new TwoRuns(first, second);
     }
 
-    private UUID basedOn(UUID set) {
-        return jdbc.queryForObject("SELECT based_on_set_id FROM ordering.plate_set WHERE id = ?", UUID.class, set);
+    /** The base a PARTIAL set prints with (SOAT-CODE-9 BLOCKER-2: base_set_id, not based_on_set_id). */
+    private UUID baseOf(UUID set) {
+        return jdbc.queryForObject("SELECT base_set_id FROM ordering.plate_set WHERE id = ?", UUID.class, set);
     }
 
     private UUID lineSet(UUID productionOrderId) {
@@ -1545,7 +1546,7 @@ class ProductionOrderIntegrationTest {
                 com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null,
                 coordinator);
 
-        assertThat(basedOn(world.partial())).isEqualTo(remade.id());
+        assertThat(baseOf(world.partial())).isEqualTo(remade.id());
         assertThat(plateChanges(world.partial())).containsExactly("CREATED:-", "BASE_ADOPTED:-");
         assertThat(plateSet(remade.id())).containsEntry("status", "NOT_MADE").containsEntry("cause", "REMAKE_WORN")
                 .containsEntry("company_borne", false);
@@ -1582,7 +1583,7 @@ class ProductionOrderIntegrationTest {
                 com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORKSHOP, new BigDecimal("1300000"), true,
                 "Xưởng làm lại", coordinator);
         assertThat(plateSet(remade.id())).containsEntry("company_borne", true);
-        assertThat(basedOn(world.partial())).isEqualTo(remade.id());
+        assertThat(baseOf(world.partial())).isEqualTo(remade.id());
 
         ProductionOrder first = started(runs.first());
         assertThat(first.status()).isEqualTo(ProductionOrderStatus.IN_PRODUCTION);
@@ -1616,7 +1617,7 @@ class ProductionOrderIntegrationTest {
                 com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORKSHOP, new BigDecimal("1300000"), true,
                 null, coordinator);
 
-        assertThat(List.of(basedOn(world.partial()), basedOn(otherPartial))).containsOnly(remade.id());
+        assertThat(List.of(baseOf(world.partial()), baseOf(otherPartial))).containsOnly(remade.id());
         UUID orderId = confirmedOrder();
         choose(orderId, a);
         assertThat(started(accepted(sent(waived(drawUp(orderId, 1))))).status())
@@ -1743,7 +1744,7 @@ class ProductionOrderIntegrationTest {
                         () -> started(runs.first())));
 
         assertThat(outcomes).containsOnlyNulls();
-        assertThat(basedOn(world.partial())).isEqualTo(remade.get());
+        assertThat(baseOf(world.partial())).isEqualTo(remade.get());
         assertThat(reread(runs.first().id()).status()).isEqualTo(ProductionOrderStatus.IN_PRODUCTION);
         assertThat(plateSet(remade.get())).containsEntry("status", "IN_USE");
     }
@@ -1772,7 +1773,7 @@ class ProductionOrderIntegrationTest {
         assertThat(code(outcomes.get(1))).isIn(ErrorCode.OPTIMISTIC_LOCK, ErrorCode.PLATE_SET_STATE_INVALID);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.plate_set WHERE based_on_set_id = ?", Long.class,
                 world.partial())).as("no full set").isZero();
-        assertThat(plateSet(basedOn(world.partial()))).containsEntry("cause", "REMAKE_WORN");
+        assertThat(plateSet(baseOf(world.partial()))).containsEntry("cause", "REMAKE_WORN");
     }
 
     private static List<UUID> ids(List<ProductionOrder> productionOrders) {

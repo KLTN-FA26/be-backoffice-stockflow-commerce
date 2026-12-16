@@ -113,7 +113,10 @@ class CustomerPlateKeepIntegrationTest {
     @Test
     @DisplayName("No day to show: plates made for every run, plates not made yet, a retired set - 204")
     void noDayToShow() throws Exception {
-        String perRun = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
+        // An issued SKU carries kept plates, made (CustomerSkuRows.issue): replaced by plates made for every run.
+        CustomerSkuRows.Issued perRunSku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10);
+        String perRun = perRunSku.sku();
+        tx.executeWithoutResult(s -> PlateSetRows.perRun(jdbc, perRunSku.id()));
         http.asCustomer(account, get(path(perRun))).andExpect(status().isNoContent());
 
         String notMade = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();

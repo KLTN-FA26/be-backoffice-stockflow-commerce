@@ -109,6 +109,19 @@ CREATE FUNCTION pg_temp.retire(label TEXT, kind TEXT) RETURNS TEXT LANGUAGE sql 
          WHERE id = md5(%1$L)::uuid $f$, label, kind) END
 $$;
 
+-- Every live set of SKU sku_code retired REPLACED, with its history rows: a fresh start for a case of its own (one
+-- producer keeps one live set per SKU).
+CREATE FUNCTION pg_temp.retire_live(sku_code TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
+        SELECT gen_random_uuid(), s.id, 'RETIRED', NOW()
+          FROM ordering.plate_set s JOIN ordering.plate_set_sku p ON p.plate_set_id = s.id
+         WHERE p.sku = %1$L AND s.status <> 'RETIRED';
+        UPDATE ordering.plate_set s SET status = 'RETIRED', retired_kind = 'REPLACED', retired_at = NOW()
+          FROM ordering.plate_set_sku p
+         WHERE p.plate_set_id = s.id AND p.sku = %1$L AND s.status <> 'RETIRED' $f$, sku_code)
+$$;
+
 -- Set label made by the QA producer today, with its MADE history row.
 CREATE FUNCTION pg_temp.made(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$
@@ -260,7 +273,7 @@ SELECT pg_temp.expect_fail('PB23 the customer pays the full set of a base the wo
 SELECT pg_temp.expect_fail('PB24 a full set the company does not bear, as the workshop''s fault',
     'ck_plate_set_company_borne', pg_temp.retire('qb:q', 'REPLACED') || ';'
     || replace(pg_temp.remake('qb:f3', 'REMAKE_WORKSHOP', 'qb:q', 'LY-GIAY-DEMO-12OZ-XANH'),
-               '''REMAKE_WORKSHOP'' = ''REMAKE_WORKSHOP''', 'FALSE'));
+               '''REMAKE_WORKSHOP'' IN (''REMAKE_WORKSHOP'', ''REMAKE_PRODUCER'')', 'FALSE'));
 SELECT pg_temp.expect_ok('PB25 the full set of XANH, the company bearing it, replacing the PARTIAL set',
     pg_temp.retire('qb:q', 'REPLACED') || ';' || pg_temp.remake('qb:f', 'REMAKE_WORKSHOP', 'qb:q',
         'LY-GIAY-DEMO-12OZ-XANH'));
@@ -277,7 +290,8 @@ SELECT pg_temp.expect_true('PB27a the full set rests on the PARTIAL set it repla
 -- ---- a set made from a set built on a base keeps that base (SOAT-CODE-9 #2) ---------------------------------------------
 
 SELECT pg_temp.expect_ok('PB28 a base of DO in use, and the PARTIAL set of XANH on it, worn out',
-    pg_temp.set_of('qb:b5', 'LY-GIAY-DEMO-12OZ-DO') || ';' || pg_temp.made('qb:b5') || ';'
+    pg_temp.retire_live('LY-GIAY-DEMO-12OZ-DO') || ';' || pg_temp.retire_live('LY-GIAY-DEMO-12OZ-XANH') || ';'
+    || pg_temp.set_of('qb:b5', 'LY-GIAY-DEMO-12OZ-DO') || ';' || pg_temp.made('qb:b5') || ';'
     || pg_temp.set_of('qb:p5', 'LY-GIAY-DEMO-12OZ-XANH', 'qb:b5') || ';' || pg_temp.made('qb:p5') || ';'
     || pg_temp.retire('qb:p5', 'WORN'));
 SELECT pg_temp.expect_fail('PB29 its remake prints on no base, as if it were the whole set',
@@ -298,7 +312,8 @@ SELECT pg_temp.expect_true('PB33a every set built on DO''s base reads it in its 
 -- ---- a full set on an expired base: the customer's (SOAT-CODE-9 #5) ---------------------------------------------------
 
 SELECT pg_temp.expect_ok('PB34 a base of MOC in use, the PARTIAL set of the spare SKU on it, replaced',
-    pg_temp.set_of('qb:b6', 'LY-GIAY-DEMO-12OZ-MOC') || ';' || pg_temp.made('qb:b6') || ';'
+    pg_temp.retire_live('LY-GIAY-DEMO-12OZ-MOC') || ';' || pg_temp.retire_live((SELECT spare_sku FROM qb_ref)) || ';'
+    || pg_temp.set_of('qb:b6', 'LY-GIAY-DEMO-12OZ-MOC') || ';' || pg_temp.made('qb:b6') || ';'
     || pg_temp.set_of('qb:p6', (SELECT spare_sku FROM qb_ref), 'qb:b6') || ';' || pg_temp.retire('qb:p6', 'REPLACED'));
 SELECT pg_temp.expect_fail('PB35 the company bears the full set of a base still in use', 'tg_plate_set_remake_base',
     pg_temp.remake('qb:f6w', 'REMAKE_WORKSHOP', 'qb:p6', (SELECT spare_sku FROM qb_ref)));

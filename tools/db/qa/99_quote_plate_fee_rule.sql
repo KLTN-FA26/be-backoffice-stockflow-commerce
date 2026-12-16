@@ -235,15 +235,16 @@ SELECT pg_temp.expect_fail_by('K9 a making of a set the SKU does not print', 'ch
 SELECT pg_temp.expect_fail_by('K10 a making charged on a quote no longer a draft', 'tg_quote_fee_line_making_frozen',
     $q$ DELETE FROM ordering.quote_fee_line_making WHERE quote_fee_line_id = md5('qa-pf:q:fee')::uuid $q$);
 SELECT pg_temp.expect_fail_by('K11 a making of a fee that is not a plate fee', 'tg_quote_fee_line_making_frozen',
-    $q$ UPDATE ordering.quote_fee_line SET kind = 'SHIPPING', sku = NULL, plate_set_id = NULL, plate_cause = NULL,
-               plate_cost = NULL, plate_floor = NULL, price_zone = NULL WHERE id = md5('qa-pf:k:fee')::uuid;
+    $q$ UPDATE ordering.quote_fee_line SET kind = 'SHIPPING_FEE', sku = NULL, amount = 100000, plate_set_id = NULL,
+               plate_cause = NULL, plate_cost = NULL, plate_floor = NULL, price_zone = NULL
+         WHERE id = md5('qa-pf:k:fee')::uuid;
         INSERT INTO ordering.quote_fee_line_making (quote_fee_line_id, seq, plate_set_id, plate_cause, plate_cost)
         VALUES (md5('qa-pf:k:fee')::uuid, 5, md5('qa-pf:set')::uuid, 'NEW_DESIGN', 1) $q$);
 SELECT pg_temp.expect_fail_by('K12 a making at no cost', 'ck_quote_fee_line_making',
     $q$ UPDATE ordering.quote_fee_line_making SET plate_cost = 0 WHERE quote_fee_line_id = md5('qa-pf:k:fee')::uuid $q$);
 SELECT pg_temp.expect_fail_by('K13 a set charged twice on one line', 'uk_quote_fee_line_making_set',
     pg_temp.making('qa-pf:k', 1, 'qa-pf:set', 1500000));
-SELECT pg_temp.expect_fail_by('K14 a prefilled amount on a fee that is not a plate fee', 'ck_quote_fee_line_prefilled',
+SELECT pg_temp.expect_fail_by('K14 a fee marked prefilled with no amount', 'ck_quote_fee_line_prefilled',
     $q$ UPDATE ordering.quote_fee_line SET amount = NULL, amount_prefilled = TRUE, plate_set_id = NULL,
                plate_cause = NULL, plate_cost = NULL, plate_floor = NULL, price_zone = NULL
          WHERE id = md5('qa-pf:k:fee')::uuid $q$);

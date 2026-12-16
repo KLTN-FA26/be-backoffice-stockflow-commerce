@@ -84,20 +84,25 @@ class PlateSetExpiryNoticeIntegrationTest {
         LocalDate day = told.keepUntil().minusDays(noticeDays);
         // A set retired between the run's read and its claim: plate_set_expiry_notice refuses the claim. A trigger of
         // the test's own plays the retirement, for this set only, and goes again at the end.
-        jdbc.execute("""
-                CREATE OR REPLACE FUNCTION public.test_refuse_expiry_notice() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN RAISE EXCEPTION 'plate set retired meanwhile (test)'; END $$""");
-        jdbc.execute("CREATE TRIGGER test_refuse_expiry_notice BEFORE INSERT ON ordering.plate_set_expiry_notice "
-                + "FOR EACH ROW WHEN (NEW.plate_set_id = '" + refused.set() + "') EXECUTE FUNCTION "
-                + "public.test_refuse_expiry_notice()");
+        // Committed DDL (the pool does not auto-commit), so the job's own transactions meet it.
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("""
+                    CREATE OR REPLACE FUNCTION public.test_refuse_expiry_notice() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN RAISE EXCEPTION 'plate set retired meanwhile (test)'; END $$""");
+            jdbc.execute("CREATE TRIGGER test_refuse_expiry_notice BEFORE INSERT ON ordering.plate_set_expiry_notice "
+                    + "FOR EACH ROW WHEN (NEW.plate_set_id = '" + refused.set() + "'::uuid) EXECUTE FUNCTION "
+                    + "public.test_refuse_expiry_notice()");
+        });
         try {
             assertThat(announce(day, 10)).extracting(PlateSetExpiring::plateSetId).as("the other set is still told")
                     .contains(told.set()).doesNotContain(refused.set());
             assertThat(notices(told.set())).containsExactly(told.keepUntil());
             assertThat(notices(refused.set())).isEmpty();
         } finally {
-            jdbc.execute("DROP TRIGGER IF EXISTS test_refuse_expiry_notice ON ordering.plate_set_expiry_notice");
-            jdbc.execute("DROP FUNCTION IF EXISTS public.test_refuse_expiry_notice()");
+            tx.executeWithoutResult(s -> {
+                jdbc.execute("DROP TRIGGER IF EXISTS test_refuse_expiry_notice ON ordering.plate_set_expiry_notice");
+                jdbc.execute("DROP FUNCTION IF EXISTS public.test_refuse_expiry_notice()");
+            });
         }
         assertThat(announce(day, 11)).extracting(PlateSetExpiring::plateSetId).as("a rerun: only the one not told")
                 .contains(refused.set()).doesNotContain(told.set());

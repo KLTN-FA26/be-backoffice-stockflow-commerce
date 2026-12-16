@@ -77,6 +77,31 @@ public final class PlateSetRows {
     }
 
     /**
+     * A set made for every run (SCREEN, IN_USE from birth, kept by nobody) of SKU {@code customerSkuId}, in place of
+     * the SKU's live sets (retired REPLACED): a SKU whose plates have no keep-until day. Inside the caller's
+     * transaction.
+     */
+    public static UUID perRun(JdbcTemplate jdbc, UUID customerSkuId) {
+        retireLive(jdbc, customerSkuId);
+        UUID set = Identifiers.newId();
+        jdbc.update("""
+                INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                                origin_snapshot_id, status, entered_by, entered_at)
+                SELECT ?, 'SCREEN', 'PER_RUN', 2, 400000, 'PER_RUN', FALSE, c.design_snapshot_id, 'IN_USE',
+                       (SELECT u.id FROM identity.app_user u WHERE u.status = 'ACTIVE' ORDER BY u.created_at, u.id
+                         LIMIT 1), NOW()
+                  FROM product.customer_skus c WHERE c.id = ?""", set, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+                SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.id = ?""", set, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, changed_by, changed_at)
+                SELECT ?, s.id, 'CREATED', s.cost, s.entered_by, s.entered_at FROM ordering.plate_set s WHERE s.id = ?""",
+                Identifiers.newId(), set);
+        return set;
+    }
+
+    /**
      * A PARTIAL set of revision SKU {@code customerSkuId} on base {@code baseSetId} (its parent SKU's set, which the
      * revision is NOT added to), not made yet, in place of the set the SKU was born with (retired REPLACED, with its
      * history row): what the approval writes for a revision remaking part of its parent's plates
