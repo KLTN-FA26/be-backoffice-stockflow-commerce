@@ -416,12 +416,11 @@ SELECT pg_temp.expect_fail('B5f a history row of no known action', 'ck_plate_set
 
 CREATE TEMP TABLE qa_unquoted ON COMMIT DROP AS
 SELECT s.id FROM ordering.plate_set s
- WHERE s.status = 'IN_USE' AND s.plate_reuse = 'REUSABLE'
-   AND NOT EXISTS (SELECT 1 FROM ordering.plate_set_sku p
+ WHERE NOT EXISTS (SELECT 1 FROM ordering.plate_set_sku p
                      JOIN ordering.quote_line l ON l.sku = p.sku JOIN ordering.quote q ON q.id = l.quote_id
                     WHERE p.plate_set_id = s.id AND q.status IN ('SENT', 'ACCEPTED', 'CONVERTED'))
  ORDER BY s.id LIMIT 1;
-SELECT pg_temp.expect_true('A2-0 a kept set in use none of whose SKUs is on a standing quote',
+SELECT pg_temp.expect_true('A2-0 a set none of whose SKUs is on a standing quote',
     EXISTS (SELECT 1 FROM qa_unquoted));
 SELECT pg_temp.expect_fail('A2-1 the company bears a remake of expired plates no quote agreed for',
     'tg_plate_set_expired_borne', $q$

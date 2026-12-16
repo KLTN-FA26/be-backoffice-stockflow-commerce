@@ -216,19 +216,9 @@ class PlateFeeMakingsIntegrationTest {
     @DisplayName("8-#3: plates nobody entered a cost for are no cost, not 0 - the quote is held back until the "
             + "coordinator enters it, then the fee is that cost")
     void aCostNeverEnteredHoldsTheQuote() {
-        String sku = sku(false).sku();
-        UUID set = Identifiers.newId();
-        tx.executeWithoutResult(s -> {
-            jdbc.update("""
-                    INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause,
-                                                    company_borne, origin_snapshot_id, status, entered_at)
-                    SELECT ?, 'FLEXO', 'REUSABLE', 4, NULL, 'BACKFILL', FALSE, c.design_snapshot_id, 'NOT_MADE', NOW()
-                      FROM product.customer_skus c WHERE c.sku = ?""", set, sku);
-            PlateSetRows.share(jdbc, set, sku);
-            jdbc.update("""
-                    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
-                    VALUES (gen_random_uuid(), ?, 'CREATED', NOW())""", set);
-        });
+        CustomerSkuRows.Issued issued = sku(false);
+        String sku = issued.sku();
+        UUID set = tx.execute(s -> PlateSetRows.backfilledWithNoCost(jdbc, issued.id()));
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update(
                 "UPDATE ordering.plate_set SET cost = 0 WHERE id = ?", set))).as("never 0")
                 .hasMessageContaining("ck_plate_set_cost");

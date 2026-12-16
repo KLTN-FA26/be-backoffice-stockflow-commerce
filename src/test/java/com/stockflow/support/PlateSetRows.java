@@ -103,6 +103,28 @@ public final class PlateSetRows {
         return set;
     }
 
+    /**
+     * SOAT-CODE-8 #3: a kept set of SKU {@code customerSkuId} the backfill wrote with no cost on record (NULL, never a
+     * placeholder), not made, in place of the SKU's live sets (retired REPLACED): what a quote needing its making is
+     * held back by until the coordinator enters the cost. Inside the caller's transaction.
+     */
+    public static UUID backfilledWithNoCost(JdbcTemplate jdbc, UUID customerSkuId) {
+        retireLive(jdbc, customerSkuId);
+        UUID set = Identifiers.newId();
+        jdbc.update("""
+                INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                                origin_snapshot_id, status, entered_at)
+                SELECT ?, 'FLEXO', 'REUSABLE', 4, NULL, 'BACKFILL', FALSE, c.design_snapshot_id, 'NOT_MADE', NOW()
+                  FROM product.customer_skus c WHERE c.id = ?""", set, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+                SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.id = ?""", set, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_change (id, plate_set_id, action, changed_at)
+                VALUES (?, ?, 'CREATED', NOW())""", Identifiers.newId(), set);
+        return set;
+    }
+
     /** Every live set of SKU {@code customerSkuId} retired REPLACED, with its history row. */
     private static void retireLive(JdbcTemplate jdbc, UUID customerSkuId) {
         jdbc.update("""
