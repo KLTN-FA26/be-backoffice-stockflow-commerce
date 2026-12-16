@@ -153,8 +153,9 @@ VALUES (pg_temp.qc_did('band-change:NEX'), 'SKU', pg_temp.qc_did('sheet:NEX'), '
 
 -- A draft of one carton line of the customer's SKU, delivered in one batch to the customer's default shipping address
 -- from Kho Hồ Chí Minh, with its tiers (min cartons, price; none = not priced yet), the plate fee the plate-fee rule
--- requires prefilled at the set's cost (every demo SKU used here has a PER_RUN set), and the line's shipping surcharge
--- per carton: the distance fee of band A (chosen by hand: the demo addresses have no map point) shared by carton.
+-- requires prefilled at the set's cost and left so (amount_prefilled; every demo SKU used here has a PER_RUN set),
+-- and the line's shipping surcharge per carton: the distance fee of band A (chosen by hand: the demo addresses have
+-- no map point) shared by carton.
 CREATE FUNCTION pg_temp.qc_draft(key TEXT, seq INTEGER, sku_code TEXT, owner_name TEXT, created TIMESTAMPTZ,
                               valid_until TIMESTAMPTZ, cartons INTEGER, tiers INTEGER[][], terms TEXT,
                               requoted_from TEXT DEFAULT NULL) RETURNS UUID LANGUAGE plpgsql AS
@@ -202,8 +203,9 @@ BEGIN
     SELECT p.cost INTO plate_cost FROM ordering.plate_set p JOIN ordering.plate_set_sku k ON k.plate_set_id = p.id
      WHERE k.sku = sku_code AND p.plate_reuse = 'PER_RUN' AND p.status <> 'RETIRED';
     IF plate_cost IS NOT NULL THEN
-        INSERT INTO ordering.quote_fee_line (id, quote_id, kind, sku, amount, tax_class, tax_rate)
-        VALUES (pg_temp.qc_did('quote-plate-fee:' || key), q, 'PLATE_FEE', sku_code, plate_cost, 'STANDARD', rate);
+        INSERT INTO ordering.quote_fee_line (id, quote_id, kind, sku, amount, tax_class, tax_rate, amount_prefilled)
+        VALUES (pg_temp.qc_did('quote-plate-fee:' || key), q, 'PLATE_FEE', sku_code, plate_cost, 'STANDARD', rate,
+                TRUE);
     END IF;
     INSERT INTO ordering.quote_status_history (id, quote_id, revision, from_status, to_status, changed_at, changed_by)
     VALUES (pg_temp.qc_did('quote-history:draft:' || key), q, 1, NULL, 'DRAFT', created, owner);
@@ -344,6 +346,12 @@ BEGIN
       FROM ordering.plate_set_sku k JOIN ordering.plate_set p ON p.id = k.plate_set_id
      WHERE f.quote_id = q AND f.kind = 'PLATE_FEE' AND k.sku = f.sku AND p.plate_reuse = 'PER_RUN'
        AND p.status <> 'RETIRED';
+    -- The making each charged plate fee is for (QuoteService.recordPlateFees, V20270420002810): a PER_RUN set's run,
+    -- seq 0, the set and cause the line names, at its cost - the line's floor.
+    INSERT INTO ordering.quote_fee_line_making (quote_fee_line_id, seq, plate_set_id, plate_cause, plate_cost)
+    SELECT f.id, 0, f.plate_set_id, f.plate_cause, f.plate_cost
+      FROM ordering.quote_fee_line f
+     WHERE f.quote_id = q AND f.kind = 'PLATE_FEE' AND f.plate_set_id IS NOT NULL;
 END
 $$;
 
