@@ -189,9 +189,10 @@ DO $$
 DECLARE
     stray TEXT;
 BEGIN
-    -- Every live demo set has a cost; each of the four cups prints with one kept set carried by its first order.
+    -- Every live set of the demo cups has a cost; each of the four cups prints with one kept set carried by its first
+    -- order.
     SELECT k.sku INTO stray FROM ordering.plate_set p JOIN ordering.plate_set_sku k ON k.plate_set_id = p.id
-     WHERE p.status <> 'RETIRED' AND p.cost IS NULL LIMIT 1;
+     WHERE p.status <> 'RETIRED' AND p.cost IS NULL AND k.sku LIKE 'LY-GIAY-DEMO-12OZ-%' LIMIT 1;
     IF FOUND THEN
         RAISE EXCEPTION 'demo plate set of % has no cost', stray;
     END IF;
