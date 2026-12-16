@@ -4,8 +4,11 @@
 --   - quote_price_review_line: a goods break has its cartons, cost sheet, pair, layer and suggested price, a plate fee
 --     none of them and its cost as its floor; figures consistent and its zone the one its price falls in; one row per
 --     review, kind, line and break; append-only;
---   - quote_price_review.below_cost says whether a line is BELOW_COST (deferred trigger), and an approval of a review
---     below cost needs its reason; note_to_sales needs a note.
+--   - quote_price_review.below_cost says whether a line of the deciding figures is BELOW_COST - the approval's once
+--     approved, the submission's before (deferred trigger) - and an approval below cost needs its reason;
+--     note_to_sales needs a note;
+--   - D1 (V20270420002120): a line joins only a waiting review; APPROVED-stage lines only on an approved review, naming
+--     exactly the breaks submitted.
 -- Each refusal names the rule. Needs the demo seed. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
@@ -91,16 +94,26 @@ SELECT md5('qa:qprl:review')::uuid, md5('qa:qbs:quote')::uuid, 1, 'PENDING', NOW
        NOW() + interval '8 hours', FALSE, NOW()
   FROM qa_ref;
 
--- A goods line of the review: price, its zone.
-CREATE FUNCTION pg_temp.goods(price BIGINT, zone TEXT, extra TEXT DEFAULT '') RETURNS TEXT LANGUAGE sql AS $$
+-- A goods line of the review: price, its zone, the figures it holds (stage).
+CREATE FUNCTION pg_temp.goods(price BIGINT, zone TEXT, extra TEXT DEFAULT '', stage TEXT DEFAULT 'SUBMITTED')
+    RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$
-        INSERT INTO ordering.quote_price_review_line (id, review_id, kind, line_no, sku, min_cartons, price, unit_cost,
-            floor_price, suggested_price, min_markup_percent, target_markup_percent, band_layer, cost_sheet_id,
-            price_zone)
-        VALUES (gen_random_uuid(), %L, 'GOODS', 1, %L, 20, %s, %s, %s, %s, 10, 30, 'DEFAULT', %L, %L)%s$f$,
-        md5('qa:qprl:review')::uuid, sku, price, cost, ceil(cost * 1.10)::bigint, ceil(cost * 1.30)::bigint,
+        INSERT INTO ordering.quote_price_review_line (id, review_id, stage, kind, line_no, sku, min_cartons, price,
+            unit_cost, floor_price, suggested_price, min_markup_percent, target_markup_percent, band_layer,
+            cost_sheet_id, price_zone)
+        VALUES (gen_random_uuid(), %L, %L, 'GOODS', 1, %L, 20, %s, %s, %s, %s, 10, 30, 'DEFAULT', %L, %L)%s$f$,
+        md5('qa:qprl:review')::uuid, stage, sku, price, cost, ceil(cost * 1.10)::bigint, ceil(cost * 1.30)::bigint,
         sheet_id, zone, extra)
       FROM qa_ref
+$$;
+
+-- A plate fee line of the review: price 100 against a cost of 200, below its floor.
+CREATE FUNCTION pg_temp.plate(stage TEXT DEFAULT 'SUBMITTED') RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$
+        INSERT INTO ordering.quote_price_review_line (id, review_id, stage, kind, line_no, sku, price, unit_cost,
+            floor_price, price_zone)
+        VALUES (gen_random_uuid(), %L, %L, 'PLATE_FEE', 1, 'PLATE', 100, 200, 200, 'BELOW_FLOOR')$f$,
+        md5('qa:qprl:review')::uuid, stage)
 $$;
 
 \echo '--- the lines (ck_quote_price_review_line_*)'
@@ -109,16 +122,15 @@ SELECT pg_temp.expect_fail_by('L1 a zone the price does not fall in', 'ck_quote_
 SELECT pg_temp.expect_fail_by('L2 a goods line without its cost sheet', 'ck_quote_price_review_line_shape',
     replace(pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR'),
             (SELECT quote_literal(sheet_id) FROM qa_ref), 'NULL'));
-SELECT pg_temp.expect_fail_by('L3 a floor under the cost', 'ck_quote_price_review_line_figures', format($q$
-    INSERT INTO ordering.quote_price_review_line (id, review_id, kind, line_no, sku, price, unit_cost, floor_price,
-        price_zone)
-    VALUES (gen_random_uuid(), %L, 'PLATE_FEE', 1, 'PLATE', 100, 200, 150, 'BELOW_FLOOR') $q$,
-    md5('qa:qprl:review')::uuid));
+SELECT pg_temp.expect_fail_by('L3 a floor under the cost', 'ck_quote_price_review_line_figures',
+    replace(pg_temp.plate(), '200, 200,', '200, 150,'));
 SELECT pg_temp.expect_fail_by('L4 a plate fee with a pair', 'ck_quote_price_review_line_shape', format($q$
-    INSERT INTO ordering.quote_price_review_line (id, review_id, kind, line_no, sku, price, unit_cost, floor_price,
-        min_markup_percent, target_markup_percent, price_zone)
-    VALUES (gen_random_uuid(), %L, 'PLATE_FEE', 1, 'PLATE', 100, 200, 200, 10, 30, 'BELOW_FLOOR') $q$,
+    INSERT INTO ordering.quote_price_review_line (id, review_id, stage, kind, line_no, sku, price, unit_cost,
+        floor_price, min_markup_percent, target_markup_percent, price_zone)
+    VALUES (gen_random_uuid(), %L, 'SUBMITTED', 'PLATE_FEE', 1, 'PLATE', 100, 200, 200, 10, 30, 'BELOW_FLOOR') $q$,
     md5('qa:qprl:review')::uuid));
+SELECT pg_temp.expect_fail_by('L4b figures of a stage that does not exist', 'ck_quote_price_review_line_stage',
+    pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR', '', 'DRAFTED'));
 SELECT pg_temp.expect_fail_by('L5 a kind that does not exist', 'ck_quote_price_review_line_kind',
     replace(pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR'), '''GOODS''',
             '''FREIGHT'''));
@@ -129,11 +141,7 @@ SELECT pg_temp.expect_fail_by('L7 the same break twice', 'uk_quote_price_review_
 SELECT pg_temp.expect_fail_by('L8 a line rewritten', 'append-only', format($q$
     UPDATE ordering.quote_price_review_line SET price = price - 1 WHERE review_id = %L $q$,
     md5('qa:qprl:review')::uuid));
-SELECT pg_temp.expect_ok('L9 a plate fee whose cost is its floor', format($q$
-    INSERT INTO ordering.quote_price_review_line (id, review_id, kind, line_no, sku, price, unit_cost, floor_price,
-        price_zone)
-    VALUES (gen_random_uuid(), %L, 'PLATE_FEE', 1, 'PLATE', 100, 200, 200, 'BELOW_FLOOR') $q$,
-    md5('qa:qprl:review')::uuid));
+SELECT pg_temp.expect_ok('L9 a plate fee whose cost is its floor', pg_temp.plate());
 
 \echo '--- below_cost (tg_quote_price_review_below_cost)'
 SELECT pg_temp.expect_fail_by('C1 a line below cost on a review not flagged', 'below_cost must say',
@@ -150,10 +158,62 @@ SELECT pg_temp.expect_fail_by('C4 approved below cost without a reason', 'ck_quo
 SELECT pg_temp.expect_fail_by('C5 a note for Sales with no note', 'ck_quote_price_review_note_to_sales',
     format($q$ UPDATE ordering.quote_price_review SET note_to_sales = TRUE WHERE id = %L $q$,
            md5('qa:qprl:review')::uuid));
-SELECT pg_temp.expect_ok('C6 approved below cost with its reason, shown to Sales',
-    format($q$ UPDATE ordering.quote_price_review SET outcome = 'APPROVED', decided_at = NOW(), decided_by = %L,
-                      reason = 'Thanh ly hang ton', note_to_sales = TRUE WHERE id = %L $q$,
-           (SELECT manager_id FROM qa_ref), md5('qa:qprl:review')::uuid));
+SELECT pg_temp.expect_fail_by('C6 approval figures on a review still waiting',
+    'tg_quote_price_review_approval_lines',
+    pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR', '', 'APPROVED'));
+
+\echo '--- the figures of the approval day (D1, V20270420002120)'
+-- The submission: break 20 below its floor (L6), break 40 below its cost (C3), the plate fee (L9). The approval measures
+-- the same three again.
+CREATE FUNCTION pg_temp.approve(below_cost BOOLEAN, reason TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$ UPDATE ordering.quote_price_review SET outcome = 'APPROVED', decided_at = NOW(), decided_by = %L,
+                             below_cost = %L, reason = %L, note_to_sales = %L WHERE id = %L $f$,
+                  manager_id, below_cost, reason, reason IS NOT NULL, md5('qa:qprl:review')::uuid)
+      FROM qa_ref
+$$;
+SELECT pg_temp.expect_fail_by('D1 an approval measuring a break fewer than submitted',
+    'tg_quote_price_review_approval_lines',
+    pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR', '', 'APPROVED') || '; '
+    || pg_temp.plate('APPROVED') || '; ' || pg_temp.approve(FALSE, NULL));
+SELECT pg_temp.expect_fail_by('D2 an approval measuring a break never submitted',
+    'tg_quote_price_review_approval_lines',
+    pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR', '', 'APPROVED') || '; '
+    || replace(pg_temp.goods((SELECT cost FROM qa_ref), 'BELOW_FLOOR', '', 'APPROVED'), ', 20, ', ', 40, ') || '; '
+    || replace(pg_temp.goods((SELECT cost FROM qa_ref), 'BELOW_FLOOR', '', 'APPROVED'), ', 20, ', ', 60, ') || '; '
+    || pg_temp.plate('APPROVED') || '; ' || pg_temp.approve(FALSE, NULL));
+SELECT pg_temp.expect_fail_by('D3 the cost rose: a break below cost on the approval day, not flagged',
+    'below_cost must say',
+    pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR', '', 'APPROVED') || '; '
+    || replace(pg_temp.goods((SELECT cost - 1 FROM qa_ref), 'BELOW_COST', '', 'APPROVED'), ', 20, ', ', 40, ') || '; '
+    || pg_temp.plate('APPROVED') || '; ' || pg_temp.approve(FALSE, 'Khach lon'));
+SELECT pg_temp.expect_fail_by('D4 a break below cost on the approval day, approved without a reason',
+    'ck_quote_price_review_below_cost_reason',
+    pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR', '', 'APPROVED') || '; '
+    || replace(pg_temp.goods((SELECT cost - 1 FROM qa_ref), 'BELOW_COST', '', 'APPROVED'), ', 20, ', ', 40, ') || '; '
+    || pg_temp.plate('APPROVED') || '; ' || pg_temp.approve(TRUE, NULL));
+SELECT pg_temp.expect_fail_by('D5 the cost fell: nothing below cost on the approval day, still flagged',
+    'below_cost must say',
+    pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR', '', 'APPROVED') || '; '
+    || replace(pg_temp.goods((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED', '', 'APPROVED'),
+               ', 20, ', ', 40, ') || '; '
+    || pg_temp.plate('APPROVED') || '; ' || pg_temp.approve(TRUE, 'Khach lon'));
+SELECT pg_temp.expect_ok('D6 the cost fell: approved on the figures of the day, below cost no more, no reason needed',
+    pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR', '', 'APPROVED') || '; '
+    || replace(pg_temp.goods((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED', '', 'APPROVED'),
+               ', 20, ', ', 40, ') || '; '
+    || pg_temp.plate('APPROVED') || '; ' || pg_temp.approve(FALSE, NULL));
+SELECT pg_temp.expect_true('D7 the submission is kept beside it: still below cost as submitted',
+    (SELECT count(*) = 1 FROM ordering.quote_price_review_line
+      WHERE review_id = md5('qa:qprl:review')::uuid AND stage = 'SUBMITTED' AND price_zone = 'BELOW_COST'));
+SELECT pg_temp.expect_fail_by('D8 a line added to the approved review', 'tg_quote_price_review_line_waiting',
+    replace(pg_temp.goods((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED', '', 'APPROVED'),
+            ', 20, ', ', 80, '));
+SELECT pg_temp.expect_fail_by('D9 a submitted line added to the approved review', 'tg_quote_price_review_line_waiting',
+    replace(pg_temp.goods((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED'), ', 20, ',
+            ', 80, '));
+SELECT pg_temp.expect_fail_by('D10 the approved review flagged below cost afterwards', 'below_cost must say',
+    format($q$ UPDATE ordering.quote_price_review SET below_cost = TRUE WHERE id = %L $q$,
+           md5('qa:qprl:review')::uuid));
 
 ROLLBACK;
 \echo 'PASS 99_quote_price_review_line'

@@ -252,19 +252,21 @@ class QuoteController {
     }
 
     @GetMapping("/{quoteId}/price-review/margins")
-    @Operation(summary = "B2.3 (KE-HOACH 3.8): the quote's latest price review with each break's cost, floor (as "
-            + "submitted and now), suggested price, markup pair, layer and margin - for the Sales Manager only")
+    @Operation(summary = "B2.3 (KE-HOACH 3.8), D1: the quote's latest price review with each break's cost, floor, "
+            + "suggested price, markup pair, layer and margin - of now while it waits (what approving freezes), of the "
+            + "approval once approved - beside the submitted cost, floor and zone; for the Sales Manager only")
     @RequiresPermission(resource = OrderResources.QUOTE_PRICE_APPROVALS, action = Action.APPROVE)
     public ApiResponse<QuotePriceReviewMarginsResponse> priceReviewMargins(@PathVariable UUID quoteId,
                                                                           @AuthenticatedUser CurrentUser user) {
         Quotes.PriceReviewMargins m = quotes.priceReviewMargins(user, quoteId);
         return ApiResponse.ok(new QuotePriceReviewMarginsResponse(m.quoteId(), m.reviewId(), m.revision(),
-                m.outcome(), m.belowCost(), m.dueAt(), m.lines().stream().map(l ->
+                m.outcome(), m.figuresAt(), m.ready(), m.belowCost(), m.dueAt(), m.lines().stream().map(l ->
                 new QuotePriceReviewMarginsResponse.Line(l.lineNo(), l.sku(), l.minCartons(), l.price(), l.unitCost(),
-                        l.floorPrice(), l.floorNow(), l.suggestedPrice(), l.minMarkupPercent(),
-                        l.targetMarkupPercent(), l.layer(), l.marginOnPrice(), l.marginAmount(), l.zone())).toList(),
+                        l.floorPrice(), l.suggestedPrice(), l.minMarkupPercent(), l.targetMarkupPercent(), l.layer(),
+                        l.marginOnPrice(), l.marginAmount(), l.zone(), l.submittedUnitCost(),
+                        l.submittedFloorPrice(), l.submittedZone())).toList(),
                 m.plateFees().stream().map(p -> new QuotePriceReviewMarginsResponse.PlateFee(p.lineNo(), p.sku(),
-                        p.price(), p.plateCost(), p.zone())).toList()));
+                        p.price(), p.plateCost(), p.zone(), p.submittedPlateCost(), p.submittedZone())).toList()));
     }
 
     @PostMapping("/{quoteId}/price-rejection")

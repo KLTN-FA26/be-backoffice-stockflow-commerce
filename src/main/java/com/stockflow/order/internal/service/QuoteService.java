@@ -479,7 +479,9 @@ class QuoteService implements Quotes {
         // before it recreates the tiers.
         quote.takeBands(check.snapshots(now));
         // B2.5 (THIET-KE c.13): each plate fee with the set it is charged for, its cause and cost - the same moment.
-        quote.takePlateCharges(plateCharges(quote.offer(), plateVerdicts));
+        Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> charges =
+                plateCharges(quote.offer(), plateVerdicts);
+        quote.takePlateCharges(charges);
         quotes.save(quote);
         // BR-Q11: a break below its floor (or its cost) waits for the Sales Manager instead; so does a plate fee below
         // the plates' cost (KE-HOACH 3.11.5: a waiver is a price below the floor).
@@ -488,8 +490,7 @@ class QuoteService implements Quotes {
         if (check.needsApproval() || !platesBelow.isEmpty()) {
             quote.submitForPriceReview(user.userId(), now);
             quotes.save(quote);
-            List<QuotePriceReviews.Line> reviewed = new ArrayList<>(reviewLines(check, now));
-            reviewed.addAll(plateReviewLines(quote.offer()));
+            List<QuotePriceReviews.Line> reviewed = measuredLines(quote.offer(), check, charges, now);
             QuotePriceReviews.Review review = priceReviews.open(quote.id(), quote.revision(), reviewed,
                     user.userId(), now, now.plus(java.time.Duration.ofHours(
                             marginPolicies.company().priceReviewDueHours())));
@@ -518,6 +519,16 @@ class QuoteService implements Quotes {
      * 14 BR-10: checked again as a send is - the customer still active, every SKU still the customer's and quotable, the
      * plate fees right, the validity still ahead, no merge ask of the customer waiting (owner decision 2026-12-04, Q7) -
      * since any of it may have changed while the quote waited; then sent, as the Sales account that asked.
+     *
+     * <p>Owner decision D1 (QUYET-DINH-16-12): the prices are judged on the costs of the approval day. Under the quote's
+     * row lock, every break is measured again against the cost sheets read under their own locks
+     * ({@link MarginPolicyReader#bandsUnderLock}: quote, then {@code cost-sheet:<sku>} sorted) and the policy in force,
+     * every plate fee against its plate set now - one measurement, the one {@link #priceReviewMargins} shows. A break
+     * with no cost any more refuses the approval ({@code QUOTE_PRICING_NOT_READY}) and the review keeps waiting; one now
+     * below its cost needs the reason ({@code QUOTE_BELOW_COST_REASON_REQUIRED}) whatever was submitted; nothing below
+     * its floor any more is approved and sent all the same. What was measured is frozen on the quote and kept as the
+     * review's APPROVED stage; the submission stays as it was. Every write is in this one transaction, so a refusal
+     * after one of them (the validity passed while it waited) leaves nothing written.</p>
      */
     @Override
     @Auditable(action = AuditAction.APPROVE, resourceType = "quote-price", resourceId = "#quoteId")
@@ -532,9 +543,25 @@ class QuoteService implements Quotes {
                     + Quote.MAX_CANCELLATION_REASON + " characters")
                     .localized("refusal.quote.priceReviewNoteTooLong", Quote.MAX_CANCELLATION_REASON);
         }
-        // BR-Q15: a price under cost is approved only with the reason written down - the same column the database
-        // asks for (ck_quote_price_review_below_cost_reason).
-        if (review.belowCost() && text == null) {
+        // Owner decision 2026-12-04 (Q7): approving sends the quote; not without the goods a waiting merge ask adds.
+        requireNoMergeAskWaiting(quote, true);
+        requireCustomerSkus(quote, "sent");
+        requireNewWorkFor(quote.customerId());
+        requireActiveSkus(quote.quoteNumber(), quote.offer());
+        Map<String, PlateFeeRule.Verdict> plateVerdicts = requirePlateFees(quote);
+        // D1: measured again, the sheets locked - a break whose cost lapsed or was replaced by none refuses it here.
+        QuoteFloorCheck.Result check = floorCheck(quote.offer(), true);
+        requirePricingReady(quote, check, plateVerdicts);
+        Instant now = clock.instant();
+        Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> charges =
+                plateCharges(quote.offer(), plateVerdicts);
+        com.stockflow.order.internal.domain.QuotePriceApproval approval =
+                com.stockflow.order.internal.domain.QuotePriceApproval.of(
+                        priceReviews.lines(review.id(), QuotePriceReviews.Stage.SUBMITTED),
+                        measuredLines(quote.offer(), check, charges, now));
+        // BR-Q15: a price under cost on the approval day is approved only with the reason written down - the same
+        // column the database asks for (ck_quote_price_review_below_cost_reason), on the same figures.
+        if (approval.belowCost() && text == null) {
             throw new BusinessException(ErrorCode.QUOTE_BELOW_COST_REASON_REQUIRED,
                     "Quote %s has a price below cost: approving it needs a note saying why".formatted(
                             quote.quoteNumber()),
@@ -542,21 +569,14 @@ class QuoteService implements Quotes {
                             "QUOTE_BELOW_COST_REASON_REQUIRED", "refusal.quote.belowCostReasonRequired")), Map.of(),
                     "refusal.quote.belowCostReasonRequired");
         }
-        // Owner decision 2026-12-04 (Q7): approving sends the quote; not without the goods a waiting merge ask adds.
-        requireNoMergeAskWaiting(quote, true);
-        requireCustomerSkus(quote, "sent");
-        requireNewWorkFor(quote.customerId());
-        requireActiveSkus(quote.quoteNumber(), quote.offer());
-        Map<String, PlateFeeRule.Verdict> plateVerdicts = requirePlateFees(quote);
-        // B2.3: the Manager approves the prices as submitted - nothing is measured again - but a break whose cost has
-        // lapsed since has nothing left to stand on.
-        requirePricingReady(quote, floorCheck(quote.offer()), plateVerdicts);
-        Instant now = clock.instant();
         requireFreightReady(quote, now);
-        // The review is closed first: sending checks that an approved review of this revision stands behind every
-        // break below its floor (ordering.quote_send_ready).
-        priceReviews.close(review.id(), QuotePriceReviews.Outcome.APPROVED, user.userId(), now, text,
-                noteToSales && text != null);
+        // The bands of now are written while the quote is still a draft - the freeze triggers refuse them on a quote
+        // that is not - and flushed before the status moves (Hibernate writes the quote's row before its tiers).
+        quote.retakeBands(check.snapshots(now), charges);
+        quotes.save(quote);
+        // The review is approved next: sending checks that an approved review of this revision stands behind every
+        // break below its floor, with the very figures frozen on the quote (ordering.quote_send_ready).
+        priceReviews.approve(review.id(), approval.lines(), user.userId(), now, text, noteToSales && text != null);
         quote.approvePrice(review.submittedBy(), now);
         recordShippingSnapshot(quote);
         quotes.save(quote);
@@ -571,10 +591,18 @@ class QuoteService implements Quotes {
         events.publishEvent(new QuotePriceReviewDecided(quote.id(), quote.quoteNumber(), quote.revision(), review.id(),
                 QuotePriceReviews.Outcome.APPROVED.name(), review.submittedBy(), user.userId(),
                 noteToSales ? text : null));
-        log.info("Quote {} revision {}: prices approved, sent", quote.quoteNumber(), quote.revision());
+        log.info("Quote {} revision {}: prices approved on the costs of {}, sent", quote.quoteNumber(),
+                quote.revision(), today());
         return view(quote);
     }
 
+    /**
+     * The figures of the quote's latest review for the Sales Manager (KE-HOACH 3.8). While it waits, those of now -
+     * measured exactly as {@link #approvePrice} would measure them (D1), so what the approver reads is what approving
+     * freezes - beside those submitted; while a break has no cost to measure it by, the submission's, {@code ready}
+     * false (approving would be refused). Once approved, the figures it was approved on; rejected or withdrawn, the
+     * submission's.
+     */
     @Override
     public PriceReviewMargins priceReviewMargins(CurrentUser user, UUID quoteId) {
         ScopeGuards.requireBackOffice(user);
@@ -584,27 +612,53 @@ class QuoteService implements Quotes {
                 ErrorCode.QUOTE_PRICE_REVIEW_NOT_PENDING,
                 "Quote %s was never sent for its prices to be approved".formatted(quote.quoteNumber()))
                 .localized("refusal.quote.priceReviewNotPending", quote.quoteNumber()));
-        List<QuotePriceReviews.Line> lines = priceReviews.lines(review.id()).stream()
-                .filter(line -> line.kind() == QuotePriceReviews.Kind.GOODS).toList();
-        com.stockflow.order.internal.domain.CostBands now = marginPolicies.bandsOf(
-                lines.stream().map(QuotePriceReviews.Line::sku).distinct().toList(), today());
-        List<MarginLine> rows = lines.stream().map(line -> {
-            com.stockflow.order.internal.domain.CostBands.Reading reading = now.read(line.sku(), line.minCartons());
+        List<QuotePriceReviews.Line> submitted = priceReviews.lines(review.id(), QuotePriceReviews.Stage.SUBMITTED);
+        List<QuotePriceReviews.Line> shown = submitted;
+        String figuresAt = "SUBMISSION";
+        boolean ready = true;
+        if (review.outcome() == QuotePriceReviews.Outcome.PENDING) {
+            Map<String, PlateFeeRule.Verdict> verdicts = plateVerdicts(quote.offer());
+            QuoteFloorCheck.Result check = floorCheck(quote.offer(), false);
+            List<QuotePriceReviews.Line> now = check.notReady().isEmpty()
+                    && verdicts.values().stream().noneMatch(PlateFeeRule.Verdict::notReady)
+                    ? measuredLines(quote.offer(), check, plateCharges(quote.offer(), verdicts), clock.instant())
+                    : null;
+            if (now != null && com.stockflow.order.internal.domain.QuotePriceApproval.sameBreaks(submitted, now)) {
+                shown = now;
+                figuresAt = "NOW";
+            } else {
+                ready = false;
+            }
+        } else if (review.outcome() == QuotePriceReviews.Outcome.APPROVED) {
+            shown = priceReviews.lines(review.id(), QuotePriceReviews.Stage.APPROVED);
+            figuresAt = "APPROVAL";
+        }
+        Map<com.stockflow.order.internal.domain.QuotePriceApproval.Key, QuotePriceReviews.Line> before =
+                new java.util.HashMap<>();
+        submitted.forEach(line -> before.put(com.stockflow.order.internal.domain.QuotePriceApproval.Key.of(line), line));
+        List<MarginLine> rows = shown.stream().filter(line -> line.kind() == QuotePriceReviews.Kind.GOODS).map(line -> {
+            QuotePriceReviews.Line was = before.get(com.stockflow.order.internal.domain.QuotePriceApproval.Key.of(line));
             BigDecimal margin = line.price().subtract(line.unitCost());
             return new MarginLine(line.lineNo(), line.sku(), line.minCartons(), line.price(), line.unitCost(),
-                    line.floorPrice(), reading.priced() ? reading.band().floorUnitPrice() : null,
-                    line.suggestedPrice(), line.pair().minPercent(), line.pair().targetPercent(),
+                    line.floorPrice(), line.suggestedPrice(), line.pair().minPercent(), line.pair().targetPercent(),
                     line.bandLayer().name(),
                     line.price().signum() == 0 ? null : margin.multiply(BigDecimal.valueOf(100))
                             .divide(line.price(), 2, java.math.RoundingMode.HALF_UP),
-                    margin, line.zone().name());
+                    margin, line.zone().name(), was == null ? null : was.unitCost(),
+                    was == null ? null : was.floorPrice(), was == null ? null : was.zone().name());
         }).toList();
-        List<PlateFeeMargin> plateFees = priceReviews.lines(review.id()).stream()
-                .filter(line -> line.kind() == QuotePriceReviews.Kind.PLATE_FEE)
-                .map(line -> new PlateFeeMargin(line.lineNo(), line.sku(), line.price(), line.unitCost(),
-                        line.zone().name())).toList();
-        return new PriceReviewMargins(quote.id(), review.id(), review.revision(), review.outcome().name(),
-                review.belowCost(), review.dueAt(), rows, plateFees);
+        List<PlateFeeMargin> plateFees = shown.stream()
+                .filter(line -> line.kind() == QuotePriceReviews.Kind.PLATE_FEE).map(line -> {
+                    QuotePriceReviews.Line was = before.get(
+                            com.stockflow.order.internal.domain.QuotePriceApproval.Key.of(line));
+                    return new PlateFeeMargin(line.lineNo(), line.sku(), line.price(), line.unitCost(),
+                            line.zone().name(), was == null ? null : was.unitCost(),
+                            was == null ? null : was.zone().name());
+                }).toList();
+        boolean belowCost = shown.stream().anyMatch(line -> line.zone()
+                == com.stockflow.order.internal.domain.PriceZone.BELOW_COST);
+        return new PriceReviewMargins(quote.id(), review.id(), review.revision(), review.outcome().name(), figuresAt,
+                ready, belowCost, review.dueAt(), rows, plateFees);
     }
 
     @Override
@@ -1026,13 +1080,22 @@ class QuoteService implements Quotes {
      * picture of both, so two breaks of a quote are never measured against two policies.
      */
     private QuoteFloorCheck.Result floorCheck(Quote.Offer offer) {
+        return floorCheck(offer, false);
+    }
+
+    /**
+     * {@link #floorCheck(Quote.Offer)}, {@code underLock}: the cost sheets read under their {@code cost-sheet:<sku>}
+     * locks, for a decision that must stand on them until it commits (D1, {@link #approvePrice}).
+     */
+    private QuoteFloorCheck.Result floorCheck(Quote.Offer offer, boolean underLock) {
         List<com.stockflow.order.internal.domain.QuoteLine> measured = offer.lines().stream()
                 .filter(QuoteFloorCheck::measured).toList();
         if (measured.isEmpty()) {
             return new QuoteFloorCheck.Result(List.of());
         }
-        return QuoteFloorCheck.of(measured, marginPolicies.bandsOf(
-                measured.stream().map(line -> line.sku().code()).distinct().toList(), today()));
+        List<String> skus = measured.stream().map(line -> line.sku().code()).distinct().toList();
+        return QuoteFloorCheck.of(measured, underLock ? marginPolicies.bandsUnderLock(skus, today())
+                : marginPolicies.bandsOf(skus, today()));
     }
 
     /**
@@ -1065,26 +1128,26 @@ class QuoteService implements Quotes {
     }
 
     /**
-     * B2.5: the plate fees of a review (KE-HOACH 3.8, 3.11.5): each fee with its plate charge, at its floor (the set's
-     * cost) - at or above it, or below it. Numbered by its SKU's line.
+     * What a review holds of the quote, measured at {@code at} (KE-HOACH 3.8): every measured break against its band,
+     * then every plate fee against its plate charge (B2.5), at its floor - the set's cost - or below it, numbered by its
+     * SKU's line. The one measurement a submission opens with, an approval decides on (D1) and the margins endpoint
+     * shows.
      */
-    private static List<QuotePriceReviews.Line> plateReviewLines(Quote.Offer offer) {
-        List<QuotePriceReviews.Line> lines = new ArrayList<>();
+    private static List<QuotePriceReviews.Line> measuredLines(Quote.Offer offer, QuoteFloorCheck.Result check,
+            Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> charges, Instant at) {
+        List<QuotePriceReviews.Line> lines = new ArrayList<>(check.tiers().stream().map(t ->
+                QuotePriceReviews.Line.goods(t.lineNo(), t.sku(), t.cartons(), t.unitPrice(), t.snapshot(at)))
+                .toList());
         for (com.stockflow.order.internal.domain.QuoteFee fee : offer.fees()) {
-            if (fee.plate() == null) {
+            com.stockflow.order.internal.domain.QuoteFee.PlateCharge charge = charges.get(fee.id());
+            if (charge == null) {
                 continue;
             }
             offer.lines().stream().filter(line -> line.sku().equals(fee.sku())).findFirst().ifPresent(line ->
                     lines.add(QuotePriceReviews.Line.plateFee(line.lineNo(), fee.sku().code(),
-                            fee.amount().amount(), fee.plate().cost(), fee.plate().zone(fee.amount().amount()))));
+                            fee.amount().amount(), charge.cost(), charge.zone(fee.amount().amount()))));
         }
         return lines;
-    }
-
-    /** The breaks a review is opened with: every measured break, as sent (KE-HOACH 3.8). */
-    private static List<QuotePriceReviews.Line> reviewLines(QuoteFloorCheck.Result check, Instant at) {
-        return check.tiers().stream().map(t -> QuotePriceReviews.Line.goods(t.lineNo(), t.sku(), t.cartons(),
-                t.unitPrice(), t.snapshot(at))).toList();
     }
 
     /**
@@ -2216,7 +2279,7 @@ class QuoteService implements Quotes {
                 r.submittedAt(), r.submittedBy(), names.get(r.submittedBy()), r.dueAt(), r.decidedAt(),
                 r.decidedBy(), r.decidedBy() == null ? null : names.get(r.decidedBy()),
                 r.outcome() == QuotePriceReviews.Outcome.APPROVED && !r.noteToSales() ? null : r.reason(),
-                reviewView(priceReviews.lines(r.id())))).orElse(null);
+                reviewView(priceReviews.decided(r)))).orElse(null);
         // B2.3: the prices against their bands - worked out now on a draft, read from the bands it was sent with after.
         PriceCheckView priceCheck = forCustomer || offer.legacy() ? null : priceCheckView(quote, offer);
         UUID originWarehouseId = forCustomer ? null : offer.originWarehouseId();

@@ -798,20 +798,34 @@ public interface Quotes {
      * B2.3 (KE-HOACH 3.8): one break of the review as the Sales Manager weighs it - with its cost and margins, which Sales
      * never read ({@code sales-quote-price-approvals:APPROVE}).
      *
-     * @param floorNow       the floor of the break under the costs and policy in force now; null when it has no cost
-     *                       now
-     * @param marginOnPrice  {@code (price - cost) / price}, percent to two decimals
-     * @param marginAmount   {@code price - cost} per unit
+     * <p>The figures are those of {@link PriceReviewMargins#figuresAt}; the submitted ones stand beside them.</p>
+     *
+     * @param marginOnPrice       {@code (price - cost) / price}, percent to two decimals
+     * @param marginAmount        {@code price - cost} per unit
+     * @param submittedUnitCost   the cost the break was submitted with; null on a review submitted without the break
+     * @param submittedFloorPrice the floor it was submitted with
+     * @param submittedZone       the zone it was submitted in
      */
     record MarginLine(int lineNo, String sku, int minCartons, BigDecimal price, BigDecimal unitCost,
-                      BigDecimal floorPrice, BigDecimal floorNow, BigDecimal suggestedPrice,
+                      BigDecimal floorPrice, BigDecimal suggestedPrice,
                       BigDecimal minMarkupPercent, BigDecimal targetMarkupPercent, String layer,
-                      BigDecimal marginOnPrice, BigDecimal marginAmount, String zone) {
+                      BigDecimal marginOnPrice, BigDecimal marginAmount, String zone, BigDecimal submittedUnitCost,
+                      BigDecimal submittedFloorPrice, String submittedZone) {
     }
 
-    /** B2.3: the review of a quote with every break's cost and margin; {@code belowCost} when a break is under cost. */
-    record PriceReviewMargins(UUID quoteId, UUID reviewId, int revision, String outcome, boolean belowCost,
-                              Instant dueAt, List<MarginLine> lines, List<PlateFeeMargin> plateFees) {
+    /**
+     * B2.3, D1: the review of a quote with every break's cost and margin.
+     *
+     * @param figuresAt {@code NOW} (a waiting review: what approving would freeze), {@code APPROVAL} (what it was
+     *                  approved on) or {@code SUBMISSION} (rejected, withdrawn, or waiting with a break that has no
+     *                  cost now)
+     * @param ready     false while a waiting review has a break or a plate fee with no cost to measure it by now:
+     *                  approving is refused until it has one
+     * @param belowCost whether a break of the figures shown is under its cost: approving needs a note
+     */
+    record PriceReviewMargins(UUID quoteId, UUID reviewId, int revision, String outcome, String figuresAt,
+                              boolean ready, boolean belowCost, Instant dueAt, List<MarginLine> lines,
+                              List<PlateFeeMargin> plateFees) {
     }
 
     /**
@@ -820,7 +834,8 @@ public interface Quotes {
      *
      * @param zone {@code AT_OR_ABOVE_SUGGESTED} or {@code BELOW_FLOOR}
      */
-    record PlateFeeMargin(int lineNo, String sku, BigDecimal price, BigDecimal plateCost, String zone) {
+    record PlateFeeMargin(int lineNo, String sku, BigDecimal price, BigDecimal plateCost, String zone,
+                          BigDecimal submittedPlateCost, String submittedZone) {
     }
 
     /**
