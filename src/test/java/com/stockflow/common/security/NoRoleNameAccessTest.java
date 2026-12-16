@@ -68,6 +68,13 @@ class NoRoleNameAccessTest {
             new Allowed("assistant/internal/controller/dto/NextStepsResponse.java",
                     "\"PRODUCTION\", \"CARRIER\", \"SALES_MANAGER\"})",
                     "the rest of the same who-acts-next label list as the line above"),
+            new Allowed("order/internal/controller/dto/QuoteRequestProgressResponse.java",
+                    "@Schema(description = \"SALES, PRODUCTION_COORDINATOR, ACCOUNTANT, SALES_MANAGER or CUSTOMER (on the \"",
+                    "who holds a step of a quote request (QuoteRequestProgress.HolderRole), documented for the tracker "
+                            + "Sales read: a label that addresses nobody and grants nothing"),
+            new Allowed("order/internal/controller/dto/QuoteRequestProgressResponse.java",
+                    "CustomerHolder(@Schema(description = \"SALES, PRODUCTION_COORDINATOR or CUSTOMER\") String role)",
+                    "the same holder label on the customer's tracker: documentation of a value, no access"),
             new Allowed("order/internal/controller/dto/ShortfallCardResponse.java",
                     "allowableValues = {\"UNDER_THRESHOLD\", \"EXPIRED\", \"SALES\", \"CUSTOMER\"}",
                     "the shortfall card's choice source (who recorded the choice, GT-43), shown on the card: it is "

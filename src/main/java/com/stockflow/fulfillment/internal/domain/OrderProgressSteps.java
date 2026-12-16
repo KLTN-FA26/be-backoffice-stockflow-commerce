@@ -51,8 +51,12 @@ public final class OrderProgressSteps {
 
     public enum State { DONE, CURRENT, TODO, SKIPPED }
 
-    /** Who a waiting step waits for: a role, and the person when one is named (by id, or by name for a driver). */
-    public enum Role {
+    /**
+     * Who a waiting step waits for: the party - a team of the shop, the customer or the producer - and the person when
+     * one is named (by id, or by name for a driver). A label of who can move the step, shown to Sales and (as "your
+     * turn") to the customer; it grants nothing and is never compared with the caller's roles.
+     */
+    public enum Party {
         SALES, SALES_MANAGER, ACCOUNTANT, CUSTOMER, PRODUCTION_COORDINATOR, PRODUCER, WAREHOUSE, DRIVER
     }
 
@@ -81,10 +85,10 @@ public final class OrderProgressSteps {
     public static final String DELIVERY_FAILED = "DELIVERY_FAILED";
     public static final String DELIVERY_SHORTFALL = "DELIVERY_SHORTFALL";
 
-    public record Holder(Role role, UUID userId, String name) {
+    public record Holder(Party party, UUID userId, String name) {
 
-        static Holder of(Role role) {
-            return new Holder(role, null, null);
+        static Holder of(Party party) {
+            return new Holder(party, null, null);
         }
     }
 
@@ -171,8 +175,8 @@ public final class OrderProgressSteps {
 
         /** Its driver once the trip has one, else the warehouse that has still to give it one. */
         Holder holder() {
-            return driverUserId == null && driverName == null ? Holder.of(Role.WAREHOUSE)
-                    : new Holder(Role.DRIVER, driverUserId, driverName);
+            return driverUserId == null && driverName == null ? Holder.of(Party.WAREHOUSE)
+                    : new Holder(Party.DRIVER, driverUserId, driverName);
         }
     }
 
@@ -223,7 +227,7 @@ public final class OrderProgressSteps {
         return List.copyOf(steps);
     }
 
-    /** The customer's five stages of the ten steps: none of the shop's roles, people or reasons. */
+    /** The customer's five stages of the ten steps: none of the shop's parties, people or reasons. */
     public static List<CustomerStage> forCustomer(List<Step> steps) {
         return Stream.of(Stage.values()).map(stage -> stage(stage, stage.keys().stream()
                 .map(k -> steps.get(k.ordinal())).toList())).toList();
@@ -246,33 +250,33 @@ public final class OrderProgressSteps {
             return new CustomerStage(stage, State.TODO, null, expected, false);
         }
         boolean yours = members.stream().anyMatch(s -> s.state() == State.CURRENT && s.holder() != null
-                && s.holder().role() == Role.CUSTOMER);
+                && s.holder().party() == Party.CUSTOMER);
         Instant since = current.map(Step::at).filter(Objects::nonNull).orElse(lastDone);
         return new CustomerStage(stage, State.CURRENT, since, expected, yours);
     }
 
     static Step contract(OrderBatchProgress.Contract contract) {
         if (contract == null) {
-            return current(Key.CONTRACT, null, null, Holder.of(Role.SALES));
+            return current(Key.CONTRACT, null, null, Holder.of(Party.SALES));
         }
         if (contract.signedAt() != null) {
             return done(Key.CONTRACT, contract.signedAt());
         }
         if ("CUSTOMER_SIGNED".equals(contract.status())) {
             // The customer signed on the portal; the company's signer signs next (sales-contract-signatures:APPROVE).
-            return current(Key.CONTRACT, contract.customerSignedAt(), null, Holder.of(Role.SALES_MANAGER));
+            return current(Key.CONTRACT, contract.customerSignedAt(), null, Holder.of(Party.SALES_MANAGER));
         }
         if (contract.sentAt() != null) {
-            return current(Key.CONTRACT, contract.sentAt(), null, Holder.of(Role.CUSTOMER));
+            return current(Key.CONTRACT, contract.sentAt(), null, Holder.of(Party.CUSTOMER));
         }
         if (contract.creditReviewSince() != null) {
             // 15 BR-11: the draft is locked until accounting approves the credit its plan asks for.
-            return current(Key.CONTRACT, contract.creditReviewSince(), null, Holder.of(Role.ACCOUNTANT));
+            return current(Key.CONTRACT, contract.creditReviewSince(), null, Holder.of(Party.ACCOUNTANT));
         }
         if (contract.termsReviewSince() != null) {
-            return current(Key.CONTRACT, contract.termsReviewSince(), null, Holder.of(Role.SALES_MANAGER));
+            return current(Key.CONTRACT, contract.termsReviewSince(), null, Holder.of(Party.SALES_MANAGER));
         }
-        return current(Key.CONTRACT, null, null, Holder.of(Role.SALES));
+        return current(Key.CONTRACT, null, null, Holder.of(Party.SALES));
     }
 
     static Step payment(OrderBatchProgress.Payment payment, boolean signed) {
@@ -287,7 +291,7 @@ public final class OrderProgressSteps {
             return done(Key.PAYMENT, payment.paidInFullAt());
         }
         if (payment.anyDue()) {
-            return current(Key.PAYMENT, null, payment.nextDueDate(), Holder.of(Role.CUSTOMER));
+            return current(Key.PAYMENT, null, payment.nextDueDate(), Holder.of(Party.CUSTOMER));
         }
         return todo(Key.PAYMENT, payment.nextDueDate());
     }
@@ -315,20 +319,20 @@ public final class OrderProgressSteps {
             }
             if (!order.shippingWarehouseChosen()) {
                 // Nothing is held before Sales choose where it ships from; the coordinator is refused until then.
-                return current(Key.PRODUCTION, null, null, Holder.of(Role.SALES)).stuck(SHIPPING_WAREHOUSE_NOT_CHOSEN);
+                return current(Key.PRODUCTION, null, null, Holder.of(Party.SALES)).stuck(SHIPPING_WAREHOUSE_NOT_CHOSEN);
             }
-            return current(Key.PRODUCTION, null, null, Holder.of(Role.PRODUCTION_COORDINATOR));
+            return current(Key.PRODUCTION, null, null, Holder.of(Party.PRODUCTION_COORDINATOR));
         }
         if (closedShortUncovered(batch)) {
-            return current(Key.PRODUCTION, made.receivedInFullAt(), null, Holder.of(Role.PRODUCTION_COORDINATOR))
+            return current(Key.PRODUCTION, made.receivedInFullAt(), null, Holder.of(Party.PRODUCTION_COORDINATOR))
                     .stuck(PRODUCTION_CLOSED_SHORT);
         }
         if (made.drafts() > 0) {
-            return current(Key.PRODUCTION, null, made.needByDate(), Holder.of(Role.PRODUCTION_COORDINATOR));
+            return current(Key.PRODUCTION, null, made.needByDate(), Holder.of(Party.PRODUCTION_COORDINATOR));
         }
         if (made.atProducer() > 0) {
             return current(Key.PRODUCTION, made.sentAt(), made.expectedCompletionDate() != null
-                    ? made.expectedCompletionDate() : made.needByDate(), Holder.of(Role.PRODUCER));
+                    ? made.expectedCompletionDate() : made.needByDate(), Holder.of(Party.PRODUCER));
         }
         return done(Key.PRODUCTION, made.arrivedAt());
     }
@@ -342,7 +346,7 @@ public final class OrderProgressSteps {
             return done(Key.RECEIVING, made.receivedInFullAt());
         }
         if (made.atDock() > 0) {
-            return current(Key.RECEIVING, made.dockSince(), null, Holder.of(Role.WAREHOUSE));
+            return current(Key.RECEIVING, made.dockSince(), null, Holder.of(Party.WAREHOUSE));
         }
         return todo(Key.RECEIVING, made.productionOrders() == 0 || closedShortUncovered(batch) ? null
                 : made.expectedCompletionDate() != null ? made.expectedCompletionDate() : made.needByDate());
@@ -354,11 +358,11 @@ public final class OrderProgressSteps {
         }
         if (pick != null) {
             return current(Key.PICKING, pick.startedAt() != null ? pick.startedAt() : pick.createdAt(), null,
-                    new Holder(Role.WAREHOUSE, pick.assignee(), null));
+                    new Holder(Party.WAREHOUSE, pick.assignee(), null));
         }
         if (batch.releasedAt() != null) {
             // Released, and the warehouse has not made its pick task yet.
-            return current(Key.PICKING, batch.releasedAt(), null, Holder.of(Role.WAREHOUSE));
+            return current(Key.PICKING, batch.releasedAt(), null, Holder.of(Party.WAREHOUSE));
         }
         return todo(Key.PICKING, null);
     }
@@ -372,10 +376,10 @@ public final class OrderProgressSteps {
         }
         if (pick.packStatus() != null) {
             return current(Key.CARTON_CHECK, pick.packStartedAt(), null,
-                    new Holder(Role.WAREHOUSE, pick.packStartedBy(), null));
+                    new Holder(Party.WAREHOUSE, pick.packStartedBy(), null));
         }
         return current(Key.CARTON_CHECK, pick.pickedAt() != null ? pick.pickedAt() : pick.stagedAt(), null,
-                Holder.of(Role.WAREHOUSE));
+                Holder.of(Party.WAREHOUSE));
     }
 
     static Step vehicle(Pick pick, List<Leg> legs) {
@@ -383,7 +387,7 @@ public final class OrderProgressSteps {
             return done(Key.VEHICLE, latest(legs, l -> l.vehicleAt() != null ? l.vehicleAt() : l.leftAt()));
         }
         if (!legs.isEmpty() || pick != null && "COMPLETED".equals(pick.packStatus())) {
-            return current(Key.VEHICLE, pick == null ? null : pick.packedAt(), null, Holder.of(Role.WAREHOUSE));
+            return current(Key.VEHICLE, pick == null ? null : pick.packedAt(), null, Holder.of(Party.WAREHOUSE));
         }
         return todo(Key.VEHICLE, null);
     }
@@ -398,7 +402,7 @@ public final class OrderProgressSteps {
         }
         if (legs.stream().anyMatch(Leg::left)) {
             // Part of it left; the rest has no vehicle yet.
-            return current(Key.DEPARTED, latest(legs, Leg::leftAt), null, Holder.of(Role.WAREHOUSE));
+            return current(Key.DEPARTED, latest(legs, Leg::leftAt), null, Holder.of(Party.WAREHOUSE));
         }
         return todo(Key.DEPARTED, null);
     }
@@ -458,9 +462,9 @@ public final class OrderProgressSteps {
         if (decision.isPresent()) {
             FollowUp f = decision.get();
             if ("AWAITING_CUSTOMER".equals(f.stage())) {
-                return current(Key.DELIVERED, f.since(), batch.windowEnd(), Holder.of(Role.CUSTOMER));
+                return current(Key.DELIVERED, f.since(), batch.windowEnd(), Holder.of(Party.CUSTOMER));
             }
-            return current(Key.DELIVERED, f.since(), batch.windowEnd(), Holder.of(Role.SALES))
+            return current(Key.DELIVERED, f.since(), batch.windowEnd(), Holder.of(Party.SALES))
                     .stuck("SHORTFALL_CARD".equals(f.kind()) ? DELIVERY_SHORTFALL : DELIVERY_FAILED);
         }
         Optional<Leg> enRoute = all.stream().filter(Leg::enRoute).findFirst();
@@ -471,7 +475,7 @@ public final class OrderProgressSteps {
                 "AWAITING_RELEASE")).or(() -> first(followUps, "RELEASED"));
         if (work.isPresent()) {
             Holder holder = "RELEASED".equals(work.get().stage()) ? carryingAgain(followPicks, followLegs)
-                    : Holder.of(Role.WAREHOUSE);
+                    : Holder.of(Party.WAREHOUSE);
             return current(Key.DELIVERED, work.get().since(), batch.windowEnd(), holder);
         }
         Optional<Leg> behind = own.stream().filter(l -> !l.left()).findFirst();
@@ -481,10 +485,10 @@ public final class OrderProgressSteps {
         if (!own.isEmpty() && own.stream().allMatch(Leg::reachedAnOutcome)) {
             if (all.stream().anyMatch(Leg::failed)) {
                 return current(Key.DELIVERED, earliest(all.stream().filter(Leg::failed).toList(), Leg::outcomeAt),
-                        batch.windowEnd(), Holder.of(Role.SALES)).stuck(DELIVERY_FAILED);
+                        batch.windowEnd(), Holder.of(Party.SALES)).stuck(DELIVERY_FAILED);
             }
             // Its shipments arrived and the batch is not delivered in full: the rest of it is still to ship.
-            return current(Key.DELIVERED, latest(all, Leg::outcomeAt), batch.windowEnd(), Holder.of(Role.WAREHOUSE));
+            return current(Key.DELIVERED, latest(all, Leg::outcomeAt), batch.windowEnd(), Holder.of(Party.WAREHOUSE));
         }
         return todo(Key.DELIVERED, batch.windowEnd());
     }
@@ -493,13 +497,13 @@ public final class OrderProgressSteps {
     private static Holder carryingAgain(List<Pick> picks, List<Leg> legs) {
         Optional<Pick> picking = picks.stream().filter(p -> !p.picked()).findFirst();
         if (picking.isPresent()) {
-            return new Holder(Role.WAREHOUSE, picking.get().assignee(), null);
+            return new Holder(Party.WAREHOUSE, picking.get().assignee(), null);
         }
         Optional<Pick> checking = picks.stream().filter(p -> !"COMPLETED".equals(p.packStatus())).findFirst();
         if (checking.isPresent()) {
-            return new Holder(Role.WAREHOUSE, checking.get().packStartedBy(), null);
+            return new Holder(Party.WAREHOUSE, checking.get().packStartedBy(), null);
         }
-        return legs.stream().filter(l -> !l.left()).findFirst().map(Leg::holder).orElse(Holder.of(Role.WAREHOUSE));
+        return legs.stream().filter(l -> !l.left()).findFirst().map(Leg::holder).orElse(Holder.of(Party.WAREHOUSE));
     }
 
     /** A warehouse step a later one has passed is passed too, with no moment when its own fact is missing. */
@@ -543,10 +547,10 @@ public final class OrderProgressSteps {
      */
     private static void hold(List<Step> steps, OrderBatchProgress.Progress order) {
         String reason = "HOLD_" + order.holdReason();
-        Role lifter = switch (order.holdReason()) {
-            case "CREDIT" -> Role.ACCOUNTANT;
-            case "INVENTORY" -> Role.WAREHOUSE;
-            default -> Role.SALES;
+        Party lifter = switch (order.holdReason()) {
+            case "CREDIT" -> Party.ACCOUNTANT;
+            case "INVENTORY" -> Party.WAREHOUSE;
+            default -> Party.SALES;
         };
         for (Key key : HELD) {
             Step step = steps.get(key.ordinal());
@@ -554,12 +558,12 @@ public final class OrderProgressSteps {
                 continue;
             }
             boolean goingOn = key == Key.RECEIVING || key == Key.PRODUCTION && step.holder() != null
-                    && step.holder().role() == Role.PRODUCER;
+                    && step.holder().party() == Party.PRODUCER;
             if (goingOn) {
                 firstCurrent(steps).ifPresent(i -> steps.set(i, steps.get(i).stuck(reason)));
                 return;
             }
-            Holder holder = step.holder() != null && step.holder().role() == lifter ? step.holder()
+            Holder holder = step.holder() != null && step.holder().party() == lifter ? step.holder()
                     : Holder.of(lifter);
             steps.set(key.ordinal(), new Step(key, State.CURRENT, order.holdSince(), step.expectedAt(), holder,
                     reason));
