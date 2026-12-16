@@ -94,6 +94,15 @@ ALTER TABLE ordering.production_order_line ENABLE TRIGGER tg_production_order_li
 UPDATE ordering.production_order SET status = 'ACCEPTED', sample_approval_required = true,
        production_started_at = NULL, expected_completion_date = coalesce(expected_completion_date, CURRENT_DATE + 10)
  WHERE id = (SELECT id FROM qa_po);
+-- Not in production any more, its lines print with a live set of their SKU (the set an old line names may have been
+-- replaced since: V20270420002890), as the coordinator would choose before starting it again.
+UPDATE ordering.production_order_line l
+   SET plate_set_id = (SELECT s.id FROM ordering.plate_set_sku k JOIN ordering.plate_set s ON s.id = k.plate_set_id
+                        WHERE k.sku = l.sku AND s.status <> 'RETIRED'
+                        ORDER BY (s.holder_producer_id IS NOT DISTINCT FROM p.producer_id) DESC, s.id LIMIT 1)
+  FROM ordering.production_order p, ordering.plate_set r
+ WHERE p.id = l.production_order_id AND l.production_order_id = (SELECT id FROM qa_po)
+   AND r.id = l.plate_set_id AND r.status = 'RETIRED';
 UPDATE customer.customer SET user_id = (SELECT stranger FROM qa_ids)
  WHERE id = (SELECT customer_id FROM qa_po) AND user_id IS NULL;
 

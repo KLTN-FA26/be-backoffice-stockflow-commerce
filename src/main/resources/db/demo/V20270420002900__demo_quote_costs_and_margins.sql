@@ -13,6 +13,7 @@
 --       - CPS: giá giấy tăng, bảng 690 đ nhập ngày 25 cho 30 ngày, HẾT HẠN SAU 5 NGÀY (tin nhắc giá vốn sắp hết hạn,
 --         SKU có nháp đang chờ gửi); "Gia hạn" một chấm của Kế toán làm bảng mới tới hôm nay + 30 ngày;
 --       - MOC: xưởng giảm còn 780 đ, nhập ngày 20, dùng tới ngày -160;
+--       - LA: giữ 800 đ, nhập ngày 45, dùng tới ngày -150 (hai báo giá LA đã chuyển thành đơn dùng bảng này);
 --       - BMV: bảng 720 đ nhập ngày 44 cho 30 ngày, đã hết hạn từ ngày 14: SKU KHÔNG CÒN GIÁ VỐN; Sale hỏi giá vốn từ
 --         hai ngày trước cho một nháp 50 thùng, yêu cầu đang mở và QUÁ HẠN trong hàng đợi Kế toán;
 --   * báo giá (Nước Ép Xanh do demo.sales3, còn lại do demo.sales; giao một đợt từ Kho Hồ Chí Minh, phí vận chuyển
@@ -109,7 +110,9 @@ INSERT INTO c_sheet VALUES
     ('sheet:BMV', 'LY-GIAY-DEMO-12OZ-BMV', pg_temp.qc_at(44, '09:00'), pg_temp.qc_day(44), pg_temp.qc_day(14),
      ARRAY[[1, 720]], 'Giá tạm 30 ngày, chờ báo giá mới của xưởng'),
     ('sheet:MOC', 'LY-GIAY-DEMO-12OZ-MOC', pg_temp.qc_at(20, '09:00'), pg_temp.qc_day(20), pg_temp.qc_day(-160),
-     ARRAY[[1, 780]], 'Xưởng giảm giá cho khách đặt đều hằng tháng');
+     ARRAY[[1, 780]], 'Xưởng giảm giá cho khách đặt đều hằng tháng'),
+    ('sheet:LA', 'LY-GIAY-DEMO-12OZ-LA', pg_temp.qc_at(45, '09:00'), pg_temp.qc_day(45), pg_temp.qc_day(-150),
+     ARRAY[[1, 800]], 'Giá xưởng quý này, giữ như quý trước');
 
 INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until, origin,
                                      entered_by, entered_at, note, version, created_at, created_by)
