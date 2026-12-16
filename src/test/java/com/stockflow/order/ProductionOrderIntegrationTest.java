@@ -1598,7 +1598,7 @@ class ProductionOrderIntegrationTest {
         UUID orderId = confirmedOrder();
         carriedBy(kept, orderId);
         plateSetService.retire(kept, plateVersion(kept), com.stockflow.order.internal.domain.PlateRetiredKind.OTHER,
-                "Phim hỏng, làm lại", coordinator);
+                "Film damaged, made again", coordinator);
 
         var remade = plateSetService.remake(kept, plateVersion(kept),
                 com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1500000"), false, null,
@@ -1623,7 +1623,7 @@ class ProductionOrderIntegrationTest {
         UUID orderId = confirmedOrder();
         carriedBy(world.partial(), orderId);
         plateSetService.retire(world.partial(), plateVersion(world.partial()),
-                com.stockflow.order.internal.domain.PlateRetiredKind.OTHER, "File thiết kế lỗi", coordinator);
+                com.stockflow.order.internal.domain.PlateRetiredKind.OTHER, "Faulty design file", coordinator);
 
         var full = plateSetService.fullSet(world.partial(), plateVersion(world.partial()),
                 com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("2000000"), null,
@@ -1642,12 +1642,20 @@ class ProductionOrderIntegrationTest {
     void aRemakeTakesNoCancelledCarrierOver() {
         FeeRace race = feeRace();
         plateSetService.retire(race.set(), plateVersion(race.set()),
-                com.stockflow.order.internal.domain.PlateRetiredKind.OTHER, "Phim hỏng", coordinator);
+                com.stockflow.order.internal.domain.PlateRetiredKind.OTHER, "Film damaged", coordinator);
         var remade = plateSetService.remake(race.set(), plateVersion(race.set()),
                 com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1500000"), false, null,
                 null, null, coordinator);
         assertThat(remade.feeState()).isEqualTo(com.stockflow.order.internal.domain.PlateFeeState.OWED);
         assertThat(feeOrder(race.set())).as("left on the retired set, which is never made").isEqualTo(race.cancelled());
+    }
+
+    /** Sales cancel order {@code orderId}, as from the order screen. */
+    private void cancelOrder(UUID orderId) {
+        asSales(() -> {
+            orders.cancel(orderId, "customer changed their mind");
+            return null;
+        });
     }
 
     /** {@link #feeRace} with the carrier not cancelled yet: the cancellation is what the test races. */
@@ -1670,7 +1678,7 @@ class ProductionOrderIntegrationTest {
         started(race.other());
         assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
 
-        orders.cancel(race.cancelled(), "customer changed their mind");
+        cancelOrder(race.cancelled());
 
         assertThat(feeOrder(race.set())).as("the plates exist: the order owes them for good").isEqualTo(race.cancelled());
         assertThat(feeState(race.set())).isEqualTo("CARRIED");
@@ -1687,7 +1695,7 @@ class ProductionOrderIntegrationTest {
 
         List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
                 "plate-set:" + sku.sku(), List.of(() -> started(race.other()),
-                        () -> orders.cancel(race.cancelled(), "customer changed their mind")));
+                        () -> cancelOrder(race.cancelled())));
 
         assertThat(outcomes).containsOnlyNulls();
         assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
@@ -1705,7 +1713,7 @@ class ProductionOrderIntegrationTest {
         FeeRace race = carriedRace();
 
         List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
-                "plate-set:" + sku.sku(), List.of(() -> orders.cancel(race.cancelled(), "customer changed their mind"),
+                "plate-set:" + sku.sku(), List.of(() -> cancelOrder(race.cancelled()),
                         () -> started(race.other())));
 
         assertThat(outcomes).containsOnlyNulls();

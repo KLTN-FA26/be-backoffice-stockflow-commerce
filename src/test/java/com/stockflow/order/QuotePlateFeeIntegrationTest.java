@@ -281,9 +281,17 @@ class QuotePlateFeeIntegrationTest {
             assertThat(fee.plateCost()).isEqualByComparingTo(KEPT_COST);
             assertThat(fee.price()).isEqualByComparingTo(BigDecimal.ZERO);
             assertThat(fee.zone()).isEqualTo("BELOW_FLOOR");
+            assertThat(fee.makings()).as("SOAT-CODE-13 N3: the makings it charges now").singleElement()
+                    .satisfies(m -> assertThat(m.cost()).isEqualByComparingTo(KEPT_COST));
+            assertThat(fee.makingsChanged()).as("as submitted").isFalse();
         });
+        assertThat(margins.belowCost()).as("SOAT-CODE-13 Q5: a plate fee under its cost is below cost").isTrue();
+        assertThatThrownBy(() -> quotes.approvePrice(manager, waiting.id(), waiting.version(), null, false))
+                .as("Q5: approved only with the reason written down")
+                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.QUOTE_BELOW_COST_REASON_REQUIRED));
 
-        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), null, false);
+        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(),
+                "A large customer: the company bears the first plates", false);
         assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(jdbc.queryForObject("SELECT price_zone FROM ordering.quote_fee_line WHERE quote_id = ? AND kind = "
                 + "'PLATE_FEE'", String.class, approved.id())).isEqualTo("BELOW_FLOOR");
@@ -314,7 +322,7 @@ class QuotePlateFeeIntegrationTest {
                 Long.class, set), new BigDecimal("1800000"), "quote of the workshop", manager.userId());
 
         Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), quotes.get(manager, waiting.id())
-                .version(), null, false);
+                .version(), "A large customer", false);
         assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(approved.fees()).filteredOn(f -> prefilled.equals(f.sku())).singleElement()
                 .satisfies(f -> assertThat(f.amount()).isEqualByComparingTo("1800000"));

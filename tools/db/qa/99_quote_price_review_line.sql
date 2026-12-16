@@ -149,7 +149,7 @@ SELECT pg_temp.expect_fail_by('L8 a line rewritten', 'append-only', format($q$
     md5('qa:qprl:review')::uuid));
 SELECT pg_temp.expect_ok('L9 a plate fee whose cost is its floor', pg_temp.plate());
 SELECT pg_temp.expect_fail_by('L9a Q5: a plate fee below the plates'' cost on a review not flagged',
-    'below_cost must say', replace(pg_temp.plate('SUBMITTED', 0), '''PLATE''', '''PLATE-Q5'''));
+    'below_cost must say', replace(pg_temp.plate('SUBMITTED', 0), '''PLATE_FEE'', 1,', '''PLATE_FEE'', 2,'));
 -- Whether stmt passes every check up to commit; undone either way.
 CREATE FUNCTION pg_temp.passes(stmt TEXT) RETURNS BOOLEAN LANGUAGE plpgsql AS $$
 BEGIN
@@ -163,7 +163,7 @@ BEGIN
     END;
 END $$;
 SELECT pg_temp.expect_true('L9b Q5: the same with the review flagged below cost',
-    pg_temp.passes(replace(pg_temp.plate('SUBMITTED', 0), '''PLATE''', '''PLATE-Q5''')
+    pg_temp.passes(replace(pg_temp.plate('SUBMITTED', 0), '''PLATE_FEE'', 1,', '''PLATE_FEE'', 2,')
         || format('; UPDATE ordering.quote_price_review SET below_cost = TRUE WHERE id = %L',
                   md5('qa:qprl:review')::uuid)));
 
