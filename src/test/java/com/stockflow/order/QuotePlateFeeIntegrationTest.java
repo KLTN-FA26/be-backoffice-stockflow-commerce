@@ -69,6 +69,7 @@ class QuotePlateFeeIntegrationTest {
     private static final BigDecimal KEPT_COST = new BigDecimal("1500000");
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.api.QuoteMargins quoteMargins;
     @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired OrderService orders;
@@ -295,6 +296,19 @@ class QuotePlateFeeIntegrationTest {
         assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(jdbc.queryForObject("SELECT price_zone FROM ordering.quote_fee_line WHERE quote_id = ? AND kind = "
                 + "'PLATE_FEE'", String.class, approved.id())).isEqualTo("BELOW_FLOOR");
+
+        // SOAT-CODE-14 M4: the margin report counts the plate fee approved below the plates' cost as below cost.
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        List<com.stockflow.order.api.QuoteMargins.Row> belowCost = quoteMargins.all(new com.stockflow.order.api.QuoteMargins
+                .Filter(com.stockflow.order.api.QuoteMargins.Basis.QUOTES, today, today, null, customerId, null, null,
+                true), 100);
+        assertThat(belowCost).as("the 'below cost only' filter keeps it").singleElement().satisfies(row -> {
+            assertThat(row.quoteId()).isEqualTo(approved.id());
+            assertThat(row.belowCost()).isTrue();
+            assertThat(row.lines()).as("no goods break below cost")
+                    .allSatisfy(l -> assertThat(l.tiers()).noneMatch(t -> t.zone()
+                            == com.stockflow.order.api.QuoteMargins.Zone.BELOW_COST));
+        });
     }
 
     /** A draft of SKUs {@code waived} (its plate fee typed at 0, below the cost) and {@code prefilled} (left as offered). */

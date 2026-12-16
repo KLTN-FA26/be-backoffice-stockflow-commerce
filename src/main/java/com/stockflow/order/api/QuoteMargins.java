@@ -69,7 +69,8 @@ public interface QuoteMargins {
      *                           rows with one (a plate row: one of its SKUs banded with the type on the order); null: all
      * @param zone               only the rows with a break shown in this zone (a reversal does not count, a plate row
      *                           never matches); null: all
-     * @param belowCostOnly      only the rows with a break shown below cost (same reading)
+     * @param belowCostOnly      only the rows with a break shown below cost (same reading), or whose revision's price
+     *                           was approved below cost - a plate fee below the plates' cost too ({@link Row#belowCost})
      */
     record Filter(Basis basis, LocalDate from, LocalDate to, UUID salesUserId, UUID customerId,
                   UUID printProductTypeId, Zone zone, boolean belowCostOnly) {
@@ -198,9 +199,14 @@ public interface QuoteMargins {
             return new Figures(lines.isEmpty() ? 0 : 1, sum.lines(), sum.revenue(), sum.cost());
         }
 
+        /**
+         * A break shown below cost, or a price review of the revision approved below cost - which a plate fee approved
+         * below the plates' cost is too (SOAT-CODE-14 M4; a plate fee has no break here).
+         */
         public boolean belowCost() {
             return lines.stream().filter(l -> !l.reversal()).flatMap(l -> l.tiers().stream())
-                    .anyMatch(t -> t.zone() == Zone.BELOW_COST);
+                    .anyMatch(t -> t.zone() == Zone.BELOW_COST)
+                    || reviews.stream().anyMatch(r -> "APPROVED".equals(r.outcome()) && r.belowCost());
         }
     }
 
