@@ -51,9 +51,16 @@ END $$;
 -- ---- the demo seed ---------------------------------------------------------------------------------------------------
 
 SELECT pg_temp.expect_true('C0 the demo seed has customer SKUs', (SELECT count(*) > 0 FROM product.customer_skus));
-SELECT pg_temp.expect_true('C1 every ACTIVE customer SKU has one sheet in force today, from 1 carton', NOT EXISTS (
+-- A SKU with no cost in force waits for one: it has the Accountant's open request (the demo's Bánh Mì Việt cup,
+-- V20270420002900), and none other is without.
+SELECT pg_temp.expect_true('C1 every ACTIVE customer SKU has one sheet in force today, from 1 carton, or waits for one', NOT EXISTS (
     SELECT 1 FROM product.customer_skus c
      WHERE c.status = 'ACTIVE'
+       AND NOT EXISTS (SELECT 1 FROM ordering.cost_request r WHERE r.customer_sku_id = c.id AND r.status = 'OPEN'
+                          AND NOT EXISTS (SELECT 1 FROM ordering.sku_cost_sheet s
+                                           WHERE s.customer_sku_id = c.id
+                                             AND ordering.cost_sheet_valid(s.id,
+                                                     (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)))
        AND (SELECT count(*) FROM ordering.sku_cost_sheet s
              WHERE s.customer_sku_id = c.id
                AND ordering.cost_sheet_valid(s.id, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
