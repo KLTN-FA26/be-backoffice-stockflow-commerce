@@ -89,7 +89,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * prints with kept flexo plates its first order paid for (V20270420002890), so the draft carries no plate fee; its SKU
  * has a cost, so no cost request opens and the draft goes out at once; the customer accepts and Sales convert it.</p>
  *
- * <p>The third walk is a reorder of a screen-printed cup (Quán trà Lá, QT-20261129-9505): screen plates are made for
+ * <p>The third walk is a reorder of a screen-printed cup (Quán trà Lá's quote QT-...-9505, whose number carries the
+ * day the database was built, so it is found by its id): screen plates are made for
  * every run, so the draft carries a plate fee prefilled at the plates' cost and still goes out without review.</p>
  */
 @IntegrationTest
@@ -105,7 +106,8 @@ class QuoteToDeliveryHappyPathIntegrationTest {
     private static final String TEMPLATE = "STD";
     private static final String RECEIVING = "DNI-RCV01";
     private static final String TSM_QUOTE = "QT-20261202-9002";
-    private static final String LA_QUOTE = "QT-20261129-9505";
+    /** Quán trà Lá's quote of the WF-05 demo (V20261222000500, order key WF5-L): md5('demo:wf05:quote:WF5-L'). */
+    private static final String LA_QUOTE_KEY = "demo:wf05:quote:WF5-L";
     private static final String NEW_PLATES_COST = "1200000";
     private static final int CARTONS = 10;
     private static final String FULFILLMENT = "/api/v1/fulfillment";
@@ -473,7 +475,8 @@ class QuoteToDeliveryHappyPathIntegrationTest {
     @DisplayName("Demo reorder of a screen-printed cup: Sales requote Quán trà Lá's quote -> plate fee prefilled at the "
             + "plates' cost -> sent at once, no review")
     void aScreenPrintedReorderCarriesItsPlateFee() throws Exception {
-        UUID source = jdbc.queryForObject("SELECT id FROM ordering.quote WHERE quote_number = ?", UUID.class, LA_QUOTE);
+        UUID source = jdbc.queryForObject("SELECT id FROM ordering.quote WHERE id = md5(?)::uuid", UUID.class,
+                LA_QUOTE_KEY);
         UUID la = jdbc.queryForObject("SELECT customer_id FROM ordering.quote WHERE id = ?", UUID.class, source);
         String sku = jdbc.queryForObject("SELECT sku FROM ordering.quote_line WHERE quote_id = ?", String.class, source);
         var plates = jdbc.queryForMap("SELECT p.id, p.cost, p.cause FROM ordering.plate_set p JOIN ordering.plate_set_sku k ON "

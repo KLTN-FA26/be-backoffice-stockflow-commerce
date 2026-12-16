@@ -17,7 +17,8 @@
 --    conversion: that order paid the fee) and made by that order's first production order at its producer on the
 --    day it went into production (MADE). Every move with its history row, as PlateSetService writes them; no
 --    trigger is turned off for a plate set.
--- 3. Cà Phê Sáng moved to Nhà in Đồng Nai in November (PRD-20261119-9107): the company paid for the plates made there
+-- 3. Cà Phê Sáng moved to Nhà in Đồng Nai for its second order (O07 of the demo history): the company paid for the
+--    plates made there
 --    (REMAKE_PRODUCER of the kept set, company-borne), so the margin report's "borne by the company" has a row.
 -- 4. The cups still printed by screen keep their PER_RUN set and a plate fee on every order: XANH and MOC as they
 --    are, DO and LA with the cost the backfill could not find (NULL since V20270420002800) entered by the
@@ -25,8 +26,11 @@
 --
 -- What is left as it was: the production order lines already in production keep naming the retired PER_RUN set (a
 -- line's set is frozen once its order goes into production, tg_production_order_line_plate_set); the kept set's
--- MADE row names the production order that made it. The demo production dates are fixed (Aug - Dec 2026), so the
--- remake of CPS is dated 2026-11-22.
+-- MADE row names the production order that made it.
+--
+-- The demo history (V20261128000200) dates its orders back from the day the database is built, and their numbers
+-- carry that day (QT-<day>-9101, PRD-<day>-9107): a row of it is found by its id, md5('demo:history:<kind>:<key>'),
+-- never by a number, which is another one on every other day.
 -- =============================================================================
 
 -- ---------------------------------------------------------------------------------------------
@@ -66,14 +70,14 @@ BEGIN
         SELECT c.id AS customer_sku_id, c.sku, s.id AS snapshot_id, s.plate_count, s.confirmed_at,
                q.converted_order_id AS order_id, q.converted_at, q.sales_owner_id,
                po.id AS production_order_id, po.producer_id, po.production_started_at
-          FROM (VALUES ('LY-GIAY-DEMO-12OZ-TSM', 'QT-20260806-9101', 'PRD-20260814-9101'),
-                       ('LY-GIAY-DEMO-12OZ-BMV', 'QT-20260811-9103', 'PRD-20260819-9103'),
-                       ('LY-GIAY-DEMO-12OZ-CPS', 'QT-20261010-9106', 'PRD-20261018-9106'),
-                       ('LY-GIAY-DEMO-12OZ-NEX', 'QT-20260930-9105', 'PRD-20261008-9105')) v (sku, quote_no, po_code)
+          -- Each cup's first order of the demo history (h_order of V20261128000200: O01, O03, O06, O05).
+          FROM (VALUES ('LY-GIAY-DEMO-12OZ-TSM', 'O01'), ('LY-GIAY-DEMO-12OZ-BMV', 'O03'),
+                       ('LY-GIAY-DEMO-12OZ-CPS', 'O06'), ('LY-GIAY-DEMO-12OZ-NEX', 'O05')) v (sku, order_key)
           JOIN product.customer_skus c ON c.sku = v.sku
           JOIN design.design_snapshot s ON s.id = c.design_snapshot_id
-          JOIN ordering.quote q ON q.quote_number = v.quote_no AND q.status = 'CONVERTED'
-          JOIN ordering.production_order po ON po.code = v.po_code AND po.sales_order_id = q.converted_order_id
+          JOIN ordering.quote q ON q.id = md5('demo:history:quote:' || v.order_key)::uuid AND q.status = 'CONVERTED'
+          JOIN ordering.production_order po ON po.id = md5('demo:history:po:' || v.order_key)::uuid
+                                           AND po.sales_order_id = q.converted_order_id
          ORDER BY c.sku
     LOOP
         -- The backfilled set made for every run gives way to the kept one (PlateSetService.retire, REPLACED).
@@ -133,7 +137,8 @@ DECLARE
     remake UUID := md5('demo:plate-set:producer:LY-GIAY-DEMO-12OZ-CPS')::uuid;
     po ordering.production_order%ROWTYPE;
 BEGIN
-    SELECT * INTO STRICT po FROM ordering.production_order WHERE code = 'PRD-20261119-9107';
+    -- Cà Phê Sáng's second order (O07 of the demo history), printed at Nhà in Đồng Nai.
+    SELECT * INTO STRICT po FROM ordering.production_order WHERE id = md5('demo:history:po:O07')::uuid;
     -- Chosen when the production order was drawn up for the other producer (PlateSetService.remakeAtProducer).
     INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
                                     based_on_set_id, status, note, entered_by, entered_at, created_at, created_by)
