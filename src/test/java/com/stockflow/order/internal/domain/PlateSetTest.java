@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -263,21 +265,56 @@ class PlateSetTest {
     }
 
     @Test
-    @DisplayName("SOAT-CODE-14 M3: a made set whose order was cancelled keeping nothing becomes the company's - BORNE, no "
-            + "fee order; a set not made, or not carried, is not")
+    @DisplayName("SOAT-CODE-14 M3, SOAT-CODE-15 P1: a made set whose order was cancelled with a fee short of it becomes "
+            + "the company's for the difference - BORNE, no fee order; above 0 and at most its cost; a set not made, or "
+            + "not carried, is not")
     void aMadeSetIsBorneAfterItsOrdersCancellation() {
         UUID order = UUID.randomUUID();
         PlateSet made = kept().feeRecorded(order).made(PRODUCER_A, TODAY);
 
-        PlateSet borne = made.borneAfterCancellation();
+        PlateSet borne = made.borneAfterCancellation(new BigDecimal("1100000"));
         assertThat(borne.feeState()).isEqualTo(PlateFeeState.BORNE);
         assertThat(borne.companyBorne()).isTrue();
         assertThat(borne.feeOrderId()).isNull();
         assertThat(borne.madeOn()).isEqualTo(TODAY);
+        assertThat(made.borneAfterCancellation(new BigDecimal("1500000")).feeState()).isEqualTo(PlateFeeState.BORNE);
 
-        assertThatThrownBy(() -> kept().feeRecorded(order).borneAfterCancellation()).as("not made: given back instead")
+        assertThatThrownBy(() -> made.borneAfterCancellation(BigDecimal.ZERO)).as("nothing borne: the order stays")
                 .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(borne::borneAfterCancellation).as("not carried").isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> made.borneAfterCancellation(new BigDecimal("1500001"))).as("more than it cost")
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> kept().feeRecorded(order).borneAfterCancellation(BigDecimal.ONE))
+                .as("not made: given back instead").isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> borne.borneAfterCancellation(BigDecimal.ONE)).as("not carried")
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-15 P1: one cancellation fee over several sets covers the largest cost first, each in full "
+            + "before the next; the company bears the rest; a fee at or above them all leaves nothing borne")
+    void aCancellationFeeCoversTheLargestSetFirst() {
+        UUID order = UUID.randomUUID();
+        PlateSet big = withCost("3000000").feeRecorded(order).made(PRODUCER_A, TODAY);
+        PlateSet mid = withCost("1500000").feeRecorded(order).made(PRODUCER_A, TODAY);
+        PlateSet small = withCost("500000").feeRecorded(order).made(PRODUCER_A, TODAY);
+        List<PlateSet> made = List.of(small, big, mid);
+
+        assertThat(PlateSet.uncoveredByCancellationFee(made, new BigDecimal("3400000"))).as("big covered, mid in part")
+                .containsExactly(Map.entry(mid.id(), new BigDecimal("1100000")),
+                        Map.entry(small.id(), new BigDecimal("500000")));
+        assertThat(PlateSet.uncoveredByCancellationFee(made, BigDecimal.ZERO)).as("nothing kept: every set whole")
+                .containsExactly(Map.entry(big.id(), new BigDecimal("3000000")),
+                        Map.entry(mid.id(), new BigDecimal("1500000")),
+                        Map.entry(small.id(), new BigDecimal("500000")));
+        assertThat(PlateSet.uncoveredByCancellationFee(made, null)).hasSize(3);
+        assertThat(PlateSet.uncoveredByCancellationFee(made, new BigDecimal("5000000"))).as("fee = the plates' cost")
+                .isEmpty();
+        assertThat(PlateSet.uncoveredByCancellationFee(made, new BigDecimal("9000000"))).isEmpty();
+    }
+
+    private static PlateSet withCost(String cost) {
+        return PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal(cost), PlateSetCause.NEW_DESIGN,
+                false, UUID.randomUUID(), null, BY, NOW);
     }
 
     @Test

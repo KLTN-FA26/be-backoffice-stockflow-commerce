@@ -39,6 +39,6 @@ class PlateCostsBorneService implements PlateCostsBorne {
                 .map(PlateUsageQuery.BorneRow::plateSetId).distinct().toList());
         return rows.stream().map(row -> new PlateCostBorne(row.plateSetId(),
                 skus.getOrDefault(row.plateSetId(), List.of()).stream().map(PlateUsageQuery.SkuRef::sku).sorted()
-                        .toList(), row.madeOn(), Kind.valueOf(row.kind()), row.amount(), row.orderId())).toList();
+                        .toList(), row.datedOn(), Kind.valueOf(row.kind()), row.amount(), row.orderId())).toList();
     }
 }

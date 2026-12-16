@@ -7,6 +7,7 @@ import com.stockflow.common.api.FieldError;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -325,18 +326,52 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
     }
 
     /**
-     * SOAT-CODE-14 M3: the order carrying this making was cancelled after the plates were made, and its cancellation
-     * kept none of its money - the plate fee went back with the rest - so no customer pays for the making: the company
-     * bears it from now on (BORNE, shown in the borne report as {@code CARRIER_CANCELLED_AFTER_MADE}), and the plates
-     * stay usable with no fee for the next order. The order it was borne after is recorded on the row
-     * ({@code borne_after_order_id}); {@code tg_plate_set_transition} allows this move only then.
+     * SOAT-CODE-15 P1: what the company bears of each of {@code made} - the made sets a cancelled order carried - once
+     * the cancellation fee {@code feeKept} (what the customer is charged, no VAT in it; 0 with no settlement) has paid
+     * for what it can: the fee covers the sets largest cost first (then by id), each in full before the next, so as few
+     * sets as possible are left part-paid. A set the fee covers in full is missing from the result: its order stays the
+     * carrier. Read once, at the cancellation: a later change of the settlement does not rewrite it.
      *
-     * @throws IllegalStateException unless the set is made and carried by an order
+     * @return the amount above 0 the company bears, by set, in the order the fee was spread
      */
-    public PlateSet borneAfterCancellation() {
+    public static Map<UUID, BigDecimal> uncoveredByCancellationFee(List<PlateSet> made, BigDecimal feeKept) {
+        BigDecimal left = feeKept == null || feeKept.signum() < 0 ? BigDecimal.ZERO : feeKept;
+        Map<UUID, BigDecimal> borne = new LinkedHashMap<>();
+        List<PlateSet> largestFirst = made.stream()
+                .sorted(java.util.Comparator.comparing((PlateSet s) -> s.cost() == null ? BigDecimal.ZERO : s.cost())
+                        .reversed().thenComparing(PlateSet::id))
+                .toList();
+        for (PlateSet set : largestFirst) {
+            BigDecimal cost = set.cost() == null ? BigDecimal.ZERO : set.cost();
+            BigDecimal covered = cost.min(left);
+            left = left.subtract(covered);
+            if (cost.compareTo(covered) > 0) {
+                borne.put(set.id(), cost.subtract(covered));
+            }
+        }
+        return borne;
+    }
+
+    /**
+     * SOAT-CODE-14 M3, SOAT-CODE-15 P1: the order carrying this making was cancelled after the plates were made, and
+     * its cancellation fee did not cover them - the rest of the plate fee went back with the money - so the company
+     * bears {@code amount} of the making ({@link #uncoveredByCancellationFee}) from now on (BORNE, shown in the borne
+     * report and the margin report as {@code CARRIER_CANCELLED_AFTER_MADE}, dated by the cancellation), and the plates
+     * stay usable with no fee for the next order. The order, amount and moment are recorded on the row
+     * ({@code borne_after_order_id}, {@code borne_amount}, {@code borne_at}); {@code tg_plate_set_transition} allows
+     * this move only then, {@code ck_plate_set_borne_reason} keeps the amount above 0 and at most the cost.
+     *
+     * @throws IllegalStateException unless the set is made and carried by an order, and {@code amount} above 0 and at
+     *                               most its cost
+     */
+    public PlateSet borneAfterCancellation(BigDecimal amount) {
         if (feeState != PlateFeeState.CARRIED || madeOn == null) {
             throw new IllegalStateException("Plate set " + id + ": only a made set carried by an order is borne after "
                     + "its cancellation");
+        }
+        if (amount == null || amount.signum() <= 0 || cost == null || amount.compareTo(cost) > 0) {
+            throw new IllegalStateException("Plate set " + id + ": the company bears above 0 and at most what the "
+                    + "plates cost, not " + amount);
         }
         return new PlateSet(id, methodCode, perRun, plateCount, cost, cause, true, null, PlateFeeState.BORNE,
                 originSnapshotId, basedOnSetId, baseSetId, status, holderProducerId, madeOn, extendedUntil,
@@ -460,7 +495,8 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
      *
      * @param keepUntil      the set's keep-until day; null when nothing limits it by days (never expired: no claim)
      * @param agreedOn       the Vietnam day the quote was sent or the order agreed; null when not found
-     * @param batchToProduce an order: {@code ordering.order_has_batch_to_produce}; a quote: true
+     * @param batchToProduce an order: a batch left to produce that prints with the set
+     *                       ({@code ordering.order_has_batch_printing}, SOAT-CODE-15 P4); a quote: true
      */
     public record ExpiryClaim(LocalDate keepUntil, LocalDate agreedOn, boolean live, boolean printsWithSet,
                               boolean batchToProduce) {
