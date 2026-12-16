@@ -434,4 +434,86 @@ SELECT pg_temp.expect_fail('A2-2 the company bears a remake of expired plates wi
 SELECT pg_temp.expect_true('A2-3 no company-borne remake of expired plates without its reason',
     NOT EXISTS (SELECT 1 FROM ordering.plate_set WHERE company_borne AND cause = 'REMAKE_EXPIRED' AND note IS NULL));
 
+
+-- ---- A2, review round 2: the keep-until day decides, both sides of its edge (ordering.plate_set_keep_until) ---------
+-- A standing quote of a customer SKU, its Vietnam send day, and a kept method with an idle limit. Set E is a kept set
+-- of that SKU in use, made long ago and extended to a chosen day (the later of the two is its keep-until day); the
+-- company-borne remake of E is then judged by the trigger alone (the statement is undone after it, accepted or not).
+CREATE TEMP TABLE qa_quoted ON COMMIT DROP AS
+SELECT l.sku, (q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS sent_on,
+       (SELECT code FROM product.print_methods WHERE plate_reuse = 'REUSABLE' AND plate_idle_months IS NOT NULL
+         ORDER BY code LIMIT 1) AS method,
+       (SELECT plate_idle_months FROM product.print_methods WHERE plate_reuse = 'REUSABLE'
+           AND plate_idle_months IS NOT NULL ORDER BY code LIMIT 1) AS idle_months,
+       (SELECT id FROM ordering.producer ORDER BY code LIMIT 1) AS producer
+  FROM ordering.quote q JOIN ordering.quote_line l ON l.quote_id = q.id
+  JOIN product.customer_skus c ON c.sku = l.sku
+ WHERE q.status IN ('SENT', 'ACCEPTED', 'CONVERTED') AND q.sent_at IS NOT NULL
+ ORDER BY q.sent_at DESC, l.sku LIMIT 1;
+
+-- Set label of the quoted SKU, made on made_on (NULL: never made) at the QA producer, extended to extended (NULL: not
+-- extended), and retired REPLACED as a remake of it leaves it; triggers off.
+CREATE FUNCTION pg_temp.kept_in_use(label TEXT, made_on TEXT, extended TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$
+        ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        ALTER TABLE ordering.plate_set_sku DISABLE TRIGGER USER;
+        INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                        origin_snapshot_id, status, holder_producer_id, made_on, extended_until,
+                                        retired_kind, retired_at, entered_by, entered_at)
+        SELECT md5(%1$L)::uuid, q.method, 'REUSABLE', 2, 1500000, 'NEW_DESIGN', FALSE, c.design_snapshot_id, 'RETIRED',
+               CASE WHEN %2$s IS NULL THEN NULL ELSE q.producer END, %2$s, %3$s, 'REPLACED', NOW(),
+               (SELECT user_id FROM qa_ref), NOW()
+          FROM qa_quoted q JOIN product.customer_skus c ON c.sku = q.sku;
+        INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+        SELECT md5(%1$L)::uuid, c.id, c.sku FROM qa_quoted q JOIN product.customer_skus c ON c.sku = q.sku;
+        ALTER TABLE ordering.plate_set ENABLE TRIGGER USER;
+        ALTER TABLE ordering.plate_set_sku ENABLE TRIGGER USER $f$, label, made_on, extended)
+$$;
+
+-- The company-borne remake of set label, as the coordinator records it.
+CREATE FUNCTION pg_temp.borne_remake(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$
+        INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                        based_on_set_id, note, status, entered_by, entered_at)
+        SELECT md5(%1$L || ':r')::uuid, q.method, 'REUSABLE', 2, 1300000, 'REMAKE_EXPIRED', TRUE, md5(%1$L)::uuid,
+               'agreed before they expired', 'NOT_MADE', (SELECT user_id FROM qa_ref), NOW() FROM qa_quoted q $f$, label)
+$$;
+
+-- Whether tg_plate_set_expired_borne lets stmt through; every change undone.
+CREATE FUNCTION pg_temp.borne_allowed(stmt TEXT) RETURNS BOOLEAN LANGUAGE plpgsql AS $$
+DECLARE
+    refused_by TEXT;
+BEGIN
+    BEGIN
+        EXECUTE stmt;
+        RAISE EXCEPTION 'qa-sentinel';
+    EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS refused_by = CONSTRAINT_NAME;
+        IF SQLERRM = 'qa-sentinel' THEN
+            RETURN TRUE;
+        ELSIF refused_by = 'tg_plate_set_expired_borne' THEN
+            RETURN FALSE;
+        END IF;
+        RAISE EXCEPTION 'refused by something else: % [%]', SQLERRM, refused_by;
+    END;
+END $$;
+
+SELECT pg_temp.expect_true('A2-4 the demo seed has a standing quote of a customer SKU and a kept method with an idle limit',
+    EXISTS (SELECT 1 FROM qa_quoted WHERE method IS NOT NULL AND producer IS NOT NULL));
+SELECT pg_temp.expect_true('A2-5 kept until the very day the quote was sent: the company may bear it (edge inclusive)',
+    pg_temp.borne_allowed(pg_temp.kept_in_use('qa-ps:k5', '(q.sent_on - INTERVAL ''20 years'')::date', 'q.sent_on')
+        || ';' || pg_temp.borne_remake('qa-ps:k5')));
+SELECT pg_temp.expect_true('A2-6 kept until the day before the quote was sent: the customer''s',
+    NOT pg_temp.borne_allowed(pg_temp.kept_in_use('qa-ps:k6', '(q.sent_on - INTERVAL ''20 years'')::date',
+        'q.sent_on - 1') || ';' || pg_temp.borne_remake('qa-ps:k6')));
+SELECT pg_temp.expect_true('A2-7 kept by its idle limit to a day after the send: the company may bear it',
+    pg_temp.borne_allowed(pg_temp.kept_in_use('qa-ps:k7',
+        '((q.sent_on - make_interval(months => q.idle_months))::date + 1)', 'NULL') || ';' || pg_temp.borne_remake('qa-ps:k7')));
+SELECT pg_temp.expect_true('A2-8 kept by its idle limit to the day before the send: the customer''s',
+    NOT pg_temp.borne_allowed(pg_temp.kept_in_use('qa-ps:k8',
+        '((q.sent_on - make_interval(months => q.idle_months))::date - 1)', 'NULL') || ';' || pg_temp.borne_remake('qa-ps:k8')));
+SELECT pg_temp.expect_true('A2-9 a set never made has no keep-until day, so never the company''s',
+    NOT pg_temp.borne_allowed(pg_temp.kept_in_use('qa-ps:k9', 'NULL', 'NULL') || ';'
+        || pg_temp.borne_remake('qa-ps:k9')));
+
 ROLLBACK;
