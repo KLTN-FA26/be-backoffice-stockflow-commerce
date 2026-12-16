@@ -2314,7 +2314,9 @@ class QuoteService implements Quotes {
                 waiting, supplementView(quote, forCustomer, shown),
                 shippingFeeDetail(quote, offer, revision, forCustomer),
                 forCustomer ? 0 : quote.isSupplement() ? mergeAsksWaitingOn(quote) : waiting.size(),
-                forCustomer || !quote.isSupplement() ? List.of() : baseQuotePendingMergeAsks(quote));
+                forCustomer || !quote.isSupplement() ? List.of() : baseQuotePendingMergeAsks(quote),
+                forCustomer || quote.requotedFrom() == null ? null : new Quotes.RequotedFromView(
+                        quote.requotedFrom().quoteId(), quote.requotedFrom().orderId()));
     }
 
     /**
