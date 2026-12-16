@@ -213,6 +213,17 @@ public final class PlateSetRows {
     }
 
     /**
+     * {@link #share}, in place of the SKU's own live sets (retired REPLACED): a revision that reuses its parent's set
+     * whole and prints with nothing else. Inside the caller's transaction.
+     */
+    public static void shareInstead(JdbcTemplate jdbc, UUID setId, UUID customerSkuId) {
+        retireLive(jdbc, customerSkuId);
+        jdbc.update("""
+                INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+                SELECT ?, c.id, c.sku FROM product.customer_skus c WHERE c.id = ?""", setId, customerSkuId);
+    }
+
+    /**
      * Every customer order of SKU {@code sku} still open is cancelled, as Sales cancel an order before it is produced:
      * nothing more will be produced for it ({@code ordering.plate_set_still_needed}). Committed.
      */

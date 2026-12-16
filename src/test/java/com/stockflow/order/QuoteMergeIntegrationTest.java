@@ -16,6 +16,7 @@ import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.support.Await;
 import com.stockflow.support.CustomerSkuRows;
+import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SecuredIntegrationTest;
@@ -128,6 +129,38 @@ class QuoteMergeIntegrationTest {
         absorb(quote.id(), request, version).andExpect(status().isOk());
         assertThat(quotes.get(sales, quote.id()).version()).isEqualTo(merged.version());
         assertThat(decisions(request, "ABSORBED")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-8 #4: a SKU reusing the plates the quote already charges is merged in - the absorption "
+            + "succeeds and the quote keeps one plate fee, on the line that carried it")
+    void aMergedSkuSharingTheChargedPlatesKeepsOneFee() throws Exception {
+        // The rule charges the smallest SKU code of a shared set: the quote carries the larger one's fee, so the merge
+        // brings in the SKU the rule would prefer - the case that answered 400 before.
+        boolean cupFirst = cupSku.compareTo(mugSku) > 0;
+        String charged = cupFirst ? cupSku : mugSku;
+        String merged = cupFirst ? mugSku : cupSku;
+        UUID mergedDesign = cupFirst ? mug : cup;
+        UUID set = tx.execute(s -> PlateSetRows.notMade(jdbc, charged));
+        UUID mergedSkuId = jdbc.queryForObject("SELECT id FROM product.customer_skus WHERE sku = ?", UUID.class,
+                merged);
+        Quotes.QuoteView quote = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project,
+                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
+                        List.of(new Quotes.Line(charged, 10, List.of(new Quotes.Tier(1, new BigDecimal("3000"))))))));
+        assertThat(quote.fees()).singleElement().satisfies(fee -> assertThat(fee.sku()).isEqualTo(charged));
+        tx.executeWithoutResult(s -> PlateSetRows.shareInstead(jdbc, set, mergedSkuId));
+
+        UUID request = UUID.fromString(data(askMerge(quote, quote.version(), mergedDesign, 4, null)
+                .andExpect(status().isCreated())).path("id").asText());
+        absorb(quote.id(), request, quotes.get(sales, quote.id()).version()).andExpect(status().isOk());
+
+        Quotes.QuoteView after = quotes.get(sales, quote.id());
+        assertThat(cartons(after)).containsExactlyInAnyOrderEntriesOf(Map.of(charged, 10, merged, 4));
+        assertThat(after.fees()).filteredOn(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE)
+                .as("one making, one fee").singleElement()
+                .satisfies(fee -> assertThat(fee.sku()).isEqualTo(charged));
+        assertThat(after.priceCheck().plateFees()).filteredOn(check -> check.sku().equals(merged)).singleElement()
+                .satisfies(check -> assertThat(check.reason()).isEqualTo("SHARED_ON_QUOTE"));
     }
 
     @Test
