@@ -26,6 +26,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * B3.3, the margin report (THIET-KE k.7), over quotes made through the real flow against a real PostgreSQL. Every
@@ -363,14 +365,19 @@ class MarginReportIntegrationTest {
 
     /** Q1's order amended: A changed to 8 cartons at 1 500 (one break), B removed; accepted and converted. */
     private Quotes.QuoteView supplemented() {
+        return supplemented(8, List.of(new Quotes.Tier(1, new BigDecimal("1500"))));
+    }
+
+    /** Q1's order amended: A changed to {@code cartons} at {@code tiers}, B removed; accepted and converted. */
+    private Quotes.QuoteView supplemented(int cartons, List<Quotes.Tier> tiers) {
         UUID orderLineA = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ? AND sku = ?",
                 UUID.class, o1, a.sku());
         UUID orderLineB = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ? AND sku = ?",
                 UUID.class, o1, b.sku());
         Quotes.QuoteView opened = supplements.open(c1.sales(), q1.id(), UUID.randomUUID(), null);
         Quotes.QuoteView edited = quotes.edit(c1.sales(), opened.id(), opened.version(), new Quotes.Draft(
-                opened.validUntil(), opened.terms(), List.of(new Quotes.Line(a.sku(), 8,
-                List.of(new Quotes.Tier(1, new BigDecimal("1500"))), false, null, BigDecimal.ZERO, null, orderLineA)),
+                opened.validUntil(), opened.terms(), List.of(new Quotes.Line(a.sku(), cartons,
+                tiers, false, null, BigDecimal.ZERO, null, orderLineA)),
                 null, List.of(), null, null, null, null, DemoData.WAREHOUSE_HCM, List.of(orderLineB)));
         world.acceptedAsSent(c1, edited);
         assertThat(jdbc.queryForObject("SELECT status FROM ordering.quote WHERE id = ?", String.class, edited.id()))
@@ -473,6 +480,62 @@ class MarginReportIntegrationTest {
         assertThat(row.rowAt()).as("dated by its send").isEqualTo(row.sentAt());
         Row base = page.items().get(3);
         figures(base.totals().plus(row.totals()), 2, 5, 120_000, 64_000, 56_000, "87.50");
+    }
+
+    @Test
+    @DisplayName("Charged break: a supplement that takes the SKU over a break is read at the break it is charged at, "
+            + "with that break's cost read at the SKU's cartons - and a quote never holds a SKU on two lines")
+    void aSupplementOverABreakIsReadAtTheChargedBreak() {
+        // A to 12 cartons at 2 000 from 1 / 1 000 from 10. The customer is charged the break 12 cartons fall in, from
+        // 10 (Quote.accept, QuoteLine.priceFor), and its band was read at those 12 cartons (V20270420002150): A's cost
+        // break from 5, 800 (floor 960, suggested 1 200: DISCRETION). The break from 1 is read at its own first carton:
+        // cost 1 000, floor 1 200, 2 000 >= 1 500: AT_OR_ABOVE_SUGGESTED, offered, not charged.
+        Quotes.QuoteView supplement = supplemented(12, List.of(new Quotes.Tier(1, new BigDecimal("2000")),
+                new Quotes.Tier(10, new BigDecimal("1000"))));
+
+        Row quoted = margins.page(quotesOf(c1), 0, 20).items().getFirst();
+        assertThat(quoted.rowId()).isEqualTo(supplement.id());
+        Line offered = quoted.lines().getFirst();
+        assertThat(offered.reversal()).isFalse();
+        assertThat(offered.tiers()).extracting(Tier::minCartons, Tier::applied)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(1, false),
+                        org.assertj.core.groups.Tuple.tuple(10, true));
+        money(offered.tiers().get(0).unitCost(), 1000);
+        assertThat(offered.tiers().get(0).zone()).isEqualTo(Zone.AT_OR_ABOVE_SUGGESTED);
+        money(offered.tiers().get(1).unitCost(), 800);
+        money(offered.tiers().get(1).floorUnitPrice(), 960);
+        assertThat(offered.zone()).isEqualTo(Zone.DISCRETION);
+        money(offered.unitPrice(), 1000);
+        money(offered.unitCost(), 800);
+        // 12 x 10 x 1 000 = 120 000; x 800 = 96 000; 24 000 / 96 000 = 25.00 %.
+        figures(offered.figures(), 1, 1, 120_000, 96_000, 24_000, "25.00");
+
+        QuoteMargins.Filter orders = new QuoteMargins.Filter(Basis.ORDERS, today, today, c1.sales().userId(), null,
+                null, null, false);
+        Row sold = margins.page(orders, 0, 20).items().getFirst();
+        Line charged = sold.lines().getFirst();
+        assertThat(charged.tiers()).as("the break charged only").singleElement()
+                .satisfies(t -> assertThat(t.minCartons()).isEqualTo(10));
+        money(charged.unitPrice(), 1000);
+        figures(charged.figures(), 1, 1, 120_000, 96_000, 24_000, "25.00");
+        // The row: +120 000 / +96 000, Q1's A taken back -60 000 / -48 000, Q1's B -24 000 / -12 000 = 36 000 / 36 000.
+        figures(sold.totals(), 1, 3, 36_000, 36_000, 0, "0.00");
+        // With the order's own row: A 12 x 10 at 1 000 against 800, the deal in force. 24 000 / 96 000 = 25.00 %.
+        figures(margins.summary(orders).total(), 2, 5, 120_000, 96_000, 24_000, "25.00");
+
+        // Why a line's cartons are its SKU's cartons: one line per SKU per quote (14 BR-22, Quote; and in the database
+        // uk_quote_line_customer_sku), so the break the report picks by the line is the one charged by the SKU.
+        // Triggers off for the statement (as CustomerHistoryIntegrationTest does): only the unique index answers.
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            jdbc.update("""
+                INSERT INTO ordering.quote_line
+                SELECT (jsonb_populate_record(NULL::ordering.quote_line, to_jsonb(l) || jsonb_build_object(
+                           'id', ?::uuid, 'line_no', l.line_no + 50))).*
+                  FROM ordering.quote_line l WHERE l.quote_id = ? AND l.sku = ?""", Identifiers.newId(),
+                    supplement.id(), a.sku());
+        })).isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("uk_quote_line_customer_sku");
     }
 
     @Test
