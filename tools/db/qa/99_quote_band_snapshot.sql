@@ -95,7 +95,8 @@ SELECT pg_temp.expect_fail_by('B1 a band half written', 'ck_quote_price_tier_ban
     VALUES (%L, 20, 5000, %L, 1000) $q$, md5('qa:qbs:line')::uuid, (SELECT sheet_id FROM qa_ref)));
 SELECT pg_temp.expect_fail_by('B2 a floor that is not the cost marked up by the min', 'ck_quote_price_tier_floor',
     replace(pg_temp.banded((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED'),
-            'NOW())', 'NOW()); UPDATE ordering.quote_price_tier SET floor_unit_price = floor_unit_price + 1'));
+            'NOW())', 'NOW()); UPDATE ordering.quote_price_tier SET floor_unit_price = floor_unit_price + 1 '
+            || format('WHERE quote_line_id = %L', md5('qa:qbs:line')::uuid)));
 SELECT pg_temp.expect_fail_by('B3 a zone the price does not fall in', 'ck_quote_price_tier_zone',
     pg_temp.banded((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'DISCRETION'));
 SELECT pg_temp.expect_fail_by('B4 a cost break the sheet does not have', 'fk_quote_price_tier_cost_break', format($q$
