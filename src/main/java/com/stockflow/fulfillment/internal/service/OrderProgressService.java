@@ -172,7 +172,7 @@ public class OrderProgressService {
         }
         String name = holder.userId() != null && names.containsKey(holder.userId()) ? names.get(holder.userId())
                 : holder.name();
-        return new HolderView(holder.role().name(), name);
+        return new HolderView(holder.party().name(), name);
     }
 
     /** The warehouses the caller is limited to (scope WAREHOUSE), or null when they are not limited. */

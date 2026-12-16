@@ -4,7 +4,7 @@ import com.stockflow.fulfillment.internal.domain.OrderProgressSteps.CustomerStag
 import com.stockflow.fulfillment.internal.domain.OrderProgressSteps.Key;
 import com.stockflow.fulfillment.internal.domain.OrderProgressSteps.Leg;
 import com.stockflow.fulfillment.internal.domain.OrderProgressSteps.Pick;
-import com.stockflow.fulfillment.internal.domain.OrderProgressSteps.Role;
+import com.stockflow.fulfillment.internal.domain.OrderProgressSteps.Party;
 import com.stockflow.fulfillment.internal.domain.OrderProgressSteps.Stage;
 import com.stockflow.fulfillment.internal.domain.OrderProgressSteps.State;
 import com.stockflow.fulfillment.internal.domain.OrderProgressSteps.Step;
@@ -155,20 +155,20 @@ class OrderProgressStepsTest {
 
     // ---- the table -----------------------------------------------------------------------------------------------
 
-    /** What a step should read: its state, its holder's role (null for none) and its reason (null for none). */
-    private record Expect(State state, Role role, String reason) {
+    /** What a step should read: its state, its holder's party (null for none) and its reason (null for none). */
+    private record Expect(State state, Party party, String reason) {
     }
 
     private static Expect is(State state) {
         return new Expect(state, null, null);
     }
 
-    private static Expect current(Role role) {
-        return new Expect(State.CURRENT, role, null);
+    private static Expect current(Party party) {
+        return new Expect(State.CURRENT, party, null);
     }
 
-    private static Expect current(Role role, String reason) {
-        return new Expect(State.CURRENT, role, reason);
+    private static Expect current(Party party, String reason) {
+        return new Expect(State.CURRENT, party, reason);
     }
 
     private static Arguments row(String name, O order, B batch, List<Pick> picks, List<Leg> legs,
@@ -186,13 +186,13 @@ class OrderProgressStepsTest {
         rows.add(row("payment due on signing: the customer pays, production is not known yet",
                 O.confirmed().status("PENDING_PAYMENT", false).noWarehouse(), B.awaitingStock().payment(DUE_ON_SIGNING),
                 List.of(), List.of(),
-                Key.PAYMENT, current(Role.CUSTOMER), Key.PRODUCTION, is(State.TODO), Key.RECEIVING, is(State.TODO)));
+                Key.PAYMENT, current(Party.CUSTOMER), Key.PRODUCTION, is(State.TODO), Key.RECEIVING, is(State.TODO)));
         rows.add(row("confirmed, no shipping warehouse chosen: Sales choose it, not the coordinator",
                 O.confirmed().noWarehouse(), B.awaitingStock(), List.of(), List.of(),
-                Key.PRODUCTION, current(Role.SALES, OrderProgressSteps.SHIPPING_WAREHOUSE_NOT_CHOSEN)));
+                Key.PRODUCTION, current(Party.SALES, OrderProgressSteps.SHIPPING_WAREHOUSE_NOT_CHOSEN)));
         rows.add(row("confirmed, short at its warehouse: the coordinator draws one up",
                 O.confirmed(), B.awaitingStock().held(10), List.of(), List.of(),
-                Key.PRODUCTION, current(Role.PRODUCTION_COORDINATOR), Key.RECEIVING, is(State.TODO)));
+                Key.PRODUCTION, current(Party.PRODUCTION_COORDINATOR), Key.RECEIVING, is(State.TODO)));
         rows.add(row("stock covers it: production and receiving skipped",
                 O.confirmed(), B.awaitingStock().state("READY").held(40), List.of(), List.of(),
                 Key.PRODUCTION, is(State.SKIPPED), Key.RECEIVING, is(State.SKIPPED), Key.PICKING, is(State.TODO)));
@@ -200,33 +200,33 @@ class OrderProgressStepsTest {
         rows.add(row("two production orders, one received and one at its producer: the producer holds it",
                 O.confirmed().status("AWAITING_STOCK", true), B.awaitingStock().held(20)
                         .production(production(2, 0, 1, 0, 1, 0, null, null, null)), List.of(), List.of(),
-                Key.PRODUCTION, current(Role.PRODUCER), Key.RECEIVING, is(State.TODO)));
+                Key.PRODUCTION, current(Party.PRODUCER), Key.RECEIVING, is(State.TODO)));
         rows.add(row("one sent, one still a draft: the coordinator, who has a draft to send",
                 O.confirmed().status("AWAITING_STOCK", true),
                 B.awaitingStock().production(production(2, 1, 1, 0, 0, 0, null, null, null)), List.of(), List.of(),
-                Key.PRODUCTION, current(Role.PRODUCTION_COORDINATOR)));
+                Key.PRODUCTION, current(Party.PRODUCTION_COORDINATOR)));
         rows.add(row("one at the dock, the other received: production done, receiving the warehouse's",
                 O.confirmed().status("AWAITING_STOCK", true),
                 B.awaitingStock().held(20).production(production(2, 0, 0, 1, 1, 0, at(12), at(12), null)),
                 List.of(), List.of(),
-                Key.PRODUCTION, is(State.DONE), Key.RECEIVING, current(Role.WAREHOUSE)));
+                Key.PRODUCTION, is(State.DONE), Key.RECEIVING, current(Party.WAREHOUSE)));
         rows.add(row("several receipts: received in part, nothing at the dock - the producer still owes the rest",
                 O.confirmed().status("AWAITING_STOCK", true),
                 B.awaitingStock().held(20).production(production(1, 0, 1, 0, 0, 0, null, null, null)), List.of(),
                 List.of(),
-                Key.PRODUCTION, current(Role.PRODUCER), Key.RECEIVING, is(State.TODO)));
+                Key.PRODUCTION, current(Party.PRODUCER), Key.RECEIVING, is(State.TODO)));
         // #3: closed short.
         rows.add(row("closed short, nothing replaces it: the coordinator again, nothing received in full",
                 O.confirmed().status("AWAITING_STOCK", true),
                 B.awaitingStock().held(30).production(production(1, 0, 0, 0, 1, 1, at(10), null, at(11))),
                 List.of(), List.of(),
-                Key.PRODUCTION, current(Role.PRODUCTION_COORDINATOR, OrderProgressSteps.PRODUCTION_CLOSED_SHORT),
+                Key.PRODUCTION, current(Party.PRODUCTION_COORDINATOR, OrderProgressSteps.PRODUCTION_CLOSED_SHORT),
                 Key.RECEIVING, is(State.TODO)));
         rows.add(row("closed short and redrawn: the new one is at its producer",
                 O.confirmed().status("AWAITING_STOCK", true),
                 B.awaitingStock().held(30).production(production(2, 0, 1, 0, 1, 1, null, null, null)), List.of(),
                 List.of(),
-                Key.PRODUCTION, current(Role.PRODUCER), Key.RECEIVING, is(State.TODO)));
+                Key.PRODUCTION, current(Party.PRODUCER), Key.RECEIVING, is(State.TODO)));
         rows.add(row("closed short but the stock covers the rest: received",
                 O.confirmed(), B.awaitingStock().state("READY").held(40)
                         .production(production(1, 0, 0, 0, 1, 1, at(10), null, at(11))), List.of(), List.of(),
@@ -235,97 +235,97 @@ class OrderProgressStepsTest {
         rows.add(row("the customer signed on the portal: the company's signer signs next",
                 O.confirmed().status("PENDING_CONTRACT", false).contract(contract("CUSTOMER_SIGNED", at(0), at(1),
                         null, null, null)), B.awaitingStock().state(null), List.of(), List.of(),
-                Key.CONTRACT, current(Role.SALES_MANAGER), Key.PAYMENT, is(State.TODO)));
+                Key.CONTRACT, current(Party.SALES_MANAGER), Key.PAYMENT, is(State.TODO)));
         rows.add(row("a draft in credit review: accounting holds it",
                 O.confirmed().status("DRAFT", false).contract(contract("DRAFT", null, null, null, at(0), null)),
-                B.awaitingStock().state(null), List.of(), List.of(), Key.CONTRACT, current(Role.ACCOUNTANT)));
+                B.awaitingStock().state(null), List.of(), List.of(), Key.CONTRACT, current(Party.ACCOUNTANT)));
         rows.add(row("a draft whose terms wait for review: the Sales Manager",
                 O.confirmed().status("DRAFT", false).contract(contract("DRAFT", null, null, null, null, at(0))),
-                B.awaitingStock().state(null), List.of(), List.of(), Key.CONTRACT, current(Role.SALES_MANAGER)));
+                B.awaitingStock().state(null), List.of(), List.of(), Key.CONTRACT, current(Party.SALES_MANAGER)));
         rows.add(row("sent and not signed: the customer",
                 O.confirmed().status("PENDING_CONTRACT", false).contract(contract("SENT", at(0), null, null, null,
                         null)), B.awaitingStock().state(null), List.of(), List.of(), Key.CONTRACT,
-                current(Role.CUSTOMER)));
+                current(Party.CUSTOMER)));
         // Holds of each kind.
         rows.add(row("on hold for credit at signing: accounting holds what comes next",
                 O.confirmed().noWarehouse().hold("CREDIT"), B.awaitingStock(), List.of(), List.of(),
-                Key.PRODUCTION, current(Role.ACCOUNTANT, "HOLD_CREDIT"), Key.PICKING, is(State.TODO)));
+                Key.PRODUCTION, current(Party.ACCOUNTANT, "HOLD_CREDIT"), Key.PICKING, is(State.TODO)));
         rows.add(row("a short pick holds it for the warehouse, its picker named",
                 O.confirmed().hold("INVENTORY"), B.inDelivery().state("READY"),
                 List.of(pick("PICKING", null, false)), List.of(),
-                Key.PICKING, current(Role.WAREHOUSE, "HOLD_INVENTORY")));
+                Key.PICKING, current(Party.WAREHOUSE, "HOLD_INVENTORY")));
         rows.add(row("a shipment cancelled before dispatch: the check reopened waits for the warehouse",
                 O.confirmed().hold("INVENTORY"), B.inDelivery().state("READY"),
                 List.of(pick("PICKED", "IN_PROGRESS", false)), List.of(),
-                Key.CARTON_CHECK, current(Role.WAREHOUSE, "HOLD_INVENTORY"), Key.VEHICLE, is(State.TODO)));
+                Key.CARTON_CHECK, current(Party.WAREHOUSE, "HOLD_INVENTORY"), Key.VEHICLE, is(State.TODO)));
         rows.add(row("re-made after the cancellation: the new shipment on its vehicle",
                 O.confirmed().status("PACKED", true), B.inDelivery().state("READY"), List.of(CHECKED),
                 List.of(boarded(DRIVER_B, "Tài xế B")),
-                Key.CARTON_CHECK, is(State.DONE), Key.VEHICLE, is(State.DONE), Key.DEPARTED, current(Role.DRIVER)));
+                Key.CARTON_CHECK, is(State.DONE), Key.VEHICLE, is(State.DONE), Key.DEPARTED, current(Party.DRIVER)));
         rows.add(row("held for an address on its booked vehicle: Sales, not the driver",
                 O.confirmed().hold("ADDRESS"), B.inDelivery().state("READY"), List.of(CHECKED),
                 List.of(boarded(DRIVER_B, "Tài xế B")),
-                Key.DEPARTED, current(Role.SALES, "HOLD_ADDRESS")));
+                Key.DEPARTED, current(Party.SALES, "HOLD_ADDRESS")));
         rows.add(row("held while the producer makes the goods: the producer goes on",
                 O.confirmed().hold("CUSTOMER"), B.awaitingStock().production(production(1, 0, 1, 0, 0, 0, null,
                         null, null)), List.of(), List.of(),
-                Key.PRODUCTION, current(Role.PRODUCER, "HOLD_CUSTOMER")));
+                Key.PRODUCTION, current(Party.PRODUCER, "HOLD_CUSTOMER")));
         rows.add(row("held after its goods left: nothing of this batch is stopped",
                 O.confirmed().hold("OTHER"), B.inDelivery(), List.of(CHECKED),
                 List.of(onTheWay(DRIVER_A, "Tài xế A", false)),
-                Key.DELIVERED, current(Role.DRIVER)));
+                Key.DELIVERED, current(Party.DRIVER)));
         // #6: two vehicles.
         rows.add(row("on two vehicles, one delivered, the other not left: the other's driver at every later step",
                 O.confirmed().status("PARTIALLY_FULFILLED", true), B.inDelivery(), List.of(CHECKED),
                 List.of(delivered("DELIVERED"), boarded(DRIVER_B, "Tài xế B")),
-                Key.DEPARTED, current(Role.DRIVER), Key.IN_TRANSIT, current(Role.DRIVER),
-                Key.DELIVERED, current(Role.DRIVER)));
+                Key.DEPARTED, current(Party.DRIVER), Key.IN_TRANSIT, current(Party.DRIVER),
+                Key.DELIVERED, current(Party.DRIVER)));
         rows.add(row("on two vehicles, one delivered, the other on its way",
                 O.confirmed().status("SHIPPED", false), B.inDelivery(), List.of(CHECKED),
                 List.of(delivered("DELIVERED"), onTheWay(DRIVER_B, "Tài xế B", false)),
-                Key.DEPARTED, is(State.DONE), Key.IN_TRANSIT, is(State.DONE), Key.DELIVERED, current(Role.DRIVER)));
+                Key.DEPARTED, is(State.DONE), Key.IN_TRANSIT, is(State.DONE), Key.DELIVERED, current(Party.DRIVER)));
         // After a delivery that did not end the batch.
         rows.add(row("delivered with exceptions, the card waiting for Sales",
                 O.confirmed().status("SHIPPED", false), B.inDelivery().followUps(follow("SHORTFALL_CARD",
                         "AWAITING_SALES")), List.of(CHECKED), List.of(delivered("DELIVERED_WITH_EXCEPTIONS")),
-                Key.DELIVERED, current(Role.SALES, OrderProgressSteps.DELIVERY_SHORTFALL)));
+                Key.DELIVERED, current(Party.SALES, OrderProgressSteps.DELIVERY_SHORTFALL)));
         rows.add(row("a failed delivery with its case open: Sales decide",
                 O.confirmed().status("SHIPPED", false), B.inDelivery().followUps(follow("FAILURE_CASE",
                         "AWAITING_SALES")), List.of(CHECKED), List.of(delivered("DELIVERY_FAILED")),
-                Key.DELIVERED, current(Role.SALES, OrderProgressSteps.DELIVERY_FAILED)));
+                Key.DELIVERED, current(Party.SALES, OrderProgressSteps.DELIVERY_FAILED)));
         rows.add(row("goods kept for the customer: the customer names the day",
                 O.confirmed().status("SHIPPED", false), B.inDelivery().followUps(follow("FAILURE_CASE",
                         "AWAITING_CUSTOMER")), List.of(CHECKED), List.of(delivered("DELIVERY_FAILED")),
-                Key.DELIVERED, current(Role.CUSTOMER)));
+                Key.DELIVERED, current(Party.CUSTOMER)));
         rows.add(row("redelivery decided, the goods not received back: the warehouse, no failure reason",
                 O.confirmed().status("SHIPPED", false), B.inDelivery().followUps(follow("FAILURE_CASE",
                         "AWAITING_GOODS_BACK")), List.of(CHECKED), List.of(delivered("DELIVERY_FAILED")),
-                Key.DELIVERED, current(Role.WAREHOUSE)));
+                Key.DELIVERED, current(Party.WAREHOUSE)));
         rows.add(row("redelivery released, its pick being picked: the warehouse",
                 O.confirmed().status("SHIPPED", false), B.inDelivery().followUps(follow("FAILURE_CASE", "RELEASED")),
                 List.of(CHECKED, pick("PICKING", null, true)), List.of(delivered("RETURNED")),
-                Key.DELIVERED, current(Role.WAREHOUSE), Key.PICKING, is(State.DONE)));
+                Key.DELIVERED, current(Party.WAREHOUSE), Key.PICKING, is(State.DONE)));
         rows.add(row("redelivery handed over: its driver",
                 O.confirmed().status("SHIPPED", false), B.inDelivery().followUps(follow("FAILURE_CASE", "RELEASED")),
                 List.of(CHECKED, pick("PICKED", "COMPLETED", true)),
                 List.of(delivered("RETURNED"), onTheWay(DRIVER_B, "Tài xế B", true)),
-                Key.DELIVERED, current(Role.DRIVER), Key.DEPARTED, is(State.DONE)));
+                Key.DELIVERED, current(Party.DRIVER), Key.DEPARTED, is(State.DONE)));
         rows.add(row("make-up carried out, waiting for its release: the warehouse",
                 O.confirmed().status("PARTIALLY_FULFILLED", true), B.inDelivery().followUps(follow("SHORTFALL_CARD",
                         "AWAITING_RELEASE")), List.of(CHECKED), List.of(delivered("DELIVERED_WITH_EXCEPTIONS")),
-                Key.DELIVERED, current(Role.WAREHOUSE)));
+                Key.DELIVERED, current(Party.WAREHOUSE)));
         rows.add(row("make-up handed over: on its way with its driver",
                 O.confirmed().status("SHIPPED", false), B.inDelivery(),
                 List.of(CHECKED, pick("PICKED", "COMPLETED", true)),
                 List.of(delivered("DELIVERED_WITH_EXCEPTIONS"), onTheWay(DRIVER_B, "Tài xế B", true)),
-                Key.DELIVERED, current(Role.DRIVER)));
+                Key.DELIVERED, current(Party.DRIVER)));
         rows.add(row("a failure of before, with no case: Sales, as before",
                 O.confirmed().status("SHIPPED", false), B.inDelivery(), List.of(CHECKED),
                 List.of(delivered("DELIVERY_FAILED")),
-                Key.DELIVERED, current(Role.SALES, OrderProgressSteps.DELIVERY_FAILED)));
+                Key.DELIVERED, current(Party.SALES, OrderProgressSteps.DELIVERY_FAILED)));
         rows.add(row("shipments arrived, part of the batch still to ship: the warehouse",
                 O.confirmed().status("PARTIALLY_FULFILLED", true), B.inDelivery(), List.of(CHECKED),
-                List.of(delivered("DELIVERED")), Key.DELIVERED, current(Role.WAREHOUSE)));
+                List.of(delivered("DELIVERED")), Key.DELIVERED, current(Party.WAREHOUSE)));
         // Ends.
         rows.add(row("a cancelled order: nothing waits",
                 O.confirmed().status("CANCELLED", false), B.awaitingStock().state("CLOSED").alerts("PO_NEEDED"),
@@ -341,11 +341,11 @@ class OrderProgressStepsTest {
         rows.add(row("a later batch released and being picked while an earlier one was delivered",
                 O.confirmed().status("PARTIALLY_FULFILLED", true), B.inDelivery().state("READY"),
                 List.of(pick("PICKING", null, false)), List.of(),
-                Key.PRODUCTION, is(State.DONE), Key.RECEIVING, is(State.DONE), Key.PICKING, current(Role.WAREHOUSE),
+                Key.PRODUCTION, is(State.DONE), Key.RECEIVING, is(State.DONE), Key.PICKING, current(Party.WAREHOUSE),
                 Key.DELIVERED, is(State.TODO)));
         rows.add(row("a production alert goes on production",
                 O.confirmed(), B.awaitingStock().payment(DUE_ON_SIGNING).alerts("PO_NEEDED"), List.of(), List.of(),
-                Key.PAYMENT, current(Role.CUSTOMER), Key.PRODUCTION, current(Role.PRODUCTION_COORDINATOR,
+                Key.PAYMENT, current(Party.CUSTOMER), Key.PRODUCTION, current(Party.PRODUCTION_COORDINATOR,
                         "PO_NEEDED")));
         return rows.stream();
     }
@@ -364,8 +364,8 @@ class OrderProgressStepsTest {
         expected.forEach((key, expect) -> {
             Step step = step(steps, key);
             assertThat(step.state()).as(key + " state").isEqualTo(expect.state());
-            assertThat(step.holder() == null ? null : step.holder().role()).as(key + " holder")
-                    .isEqualTo(expect.role());
+            assertThat(step.holder() == null ? null : step.holder().party()).as(key + " holder")
+                    .isEqualTo(expect.party());
             assertThat(step.stuckReason()).as(key + " reason").isEqualTo(expect.reason());
         });
         assertThat(steps).filteredOn(s -> s.stuckReason() != null).hasSizeLessThanOrEqualTo(1);
@@ -431,7 +431,7 @@ class OrderProgressStepsTest {
                 UUID.randomUUID(), "DRAFT", null, null, false, false, null, List.of(whole));
         List<Step> steps = OrderProgressSteps.of(order, whole, List.of(), List.of());
         assertThat(step(steps, Key.CONTRACT).state()).isEqualTo(State.CURRENT);
-        assertThat(step(steps, Key.CONTRACT).holder().role()).isEqualTo(Role.SALES);
+        assertThat(step(steps, Key.CONTRACT).holder().party()).isEqualTo(Party.SALES);
         assertThat(steps.subList(1, 10)).allSatisfy(s -> assertThat(s.state()).isEqualTo(State.TODO));
     }
 
