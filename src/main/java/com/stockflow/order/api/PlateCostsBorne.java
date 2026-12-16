@@ -27,7 +27,12 @@ public interface PlateCostsBorne {
          * set cost, the company bears the rest - the customer never pays twice for one making. The full set took the
          * order over when it is the customer's; a full set the company bears leaves the fee on the replaced set.
          */
-        FULL_SET_EXCESS
+        FULL_SET_EXCESS,
+        /**
+         * The customer's making, carried by an order cancelled after the plates were made whose cancellation kept none
+         * of its money - the plate fee refunded with the rest (SOAT-CODE-14 M3). The plates serve the next order free.
+         */
+        CARRIER_CANCELLED_AFTER_MADE
     }
 
     /**
@@ -36,7 +41,8 @@ public interface PlateCostsBorne {
      * @param skus    the set's SKUs, in SKU order
      * @param madeOn  the Vietnam day it was made
      * @param amount  whole dong, above 0
-     * @param orderId the order that carried the PARTIAL set's fee, for {@link Kind#FULL_SET_EXCESS}; null otherwise
+     * @param orderId the order that carried the PARTIAL set's fee, for {@link Kind#FULL_SET_EXCESS}; the order cancelled,
+     *                for {@link Kind#CARRIER_CANCELLED_AFTER_MADE}; null otherwise
      */
     record PlateCostBorne(UUID plateSetId, List<String> skus, LocalDate madeOn, Kind kind, BigDecimal amount,
                           UUID orderId) {

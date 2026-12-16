@@ -261,4 +261,39 @@ class PlateSetTest {
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(madeThenRetired::feeReleased).isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    @DisplayName("SOAT-CODE-14 M3: a made set whose order was cancelled keeping nothing becomes the company's - BORNE, no "
+            + "fee order; a set not made, or not carried, is not")
+    void aMadeSetIsBorneAfterItsOrdersCancellation() {
+        UUID order = UUID.randomUUID();
+        PlateSet made = kept().feeRecorded(order).made(PRODUCER_A, TODAY);
+
+        PlateSet borne = made.borneAfterCancellation();
+        assertThat(borne.feeState()).isEqualTo(PlateFeeState.BORNE);
+        assertThat(borne.companyBorne()).isTrue();
+        assertThat(borne.feeOrderId()).isNull();
+        assertThat(borne.madeOn()).isEqualTo(TODAY);
+
+        assertThatThrownBy(() -> kept().feeRecorded(order).borneAfterCancellation()).as("not made: given back instead")
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(borne::borneAfterCancellation).as("not carried").isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-14 U3: a quote or order agreed by the keep-until day stands on expired plates while it has "
+            + "a batch to produce - an earlier batch run does not keep it out; agreed the day after, or nothing left to "
+            + "produce, it does not")
+    void anExpiryClaimStandsWhileABatchIsLeft() {
+        LocalDate until = TODAY.minusDays(1);
+        assertThat(new PlateSet.ExpiryClaim(until, until, true, true, true).stands()).as("agreed on the last day")
+                .isTrue();
+        assertThat(new PlateSet.ExpiryClaim(until, until.plusDays(1), true, true, true).stands()).isFalse();
+        assertThat(new PlateSet.ExpiryClaim(until, until, true, true, false).stands()).as("no batch left").isFalse();
+        assertThat(new PlateSet.ExpiryClaim(until, until, false, true, true).stands()).as("not live").isFalse();
+        assertThat(new PlateSet.ExpiryClaim(until, until, true, false, true).stands()).as("prints nothing with it")
+                .isFalse();
+        assertThat(new PlateSet.ExpiryClaim(null, until, true, true, true).stands()).as("no keep-until day").isFalse();
+        assertThat(new PlateSet.ExpiryClaim(until, null, true, true, true).stands()).as("not found").isFalse();
+    }
 }

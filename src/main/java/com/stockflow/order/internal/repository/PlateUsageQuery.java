@@ -1,6 +1,7 @@
 package com.stockflow.order.internal.repository;
 
 import com.stockflow.order.internal.domain.PlateLimits;
+import com.stockflow.order.internal.domain.PlateSet;
 import com.stockflow.order.internal.domain.PlateUsage;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -197,16 +198,44 @@ public class PlateUsageQuery {
     }
 
     /**
-     * SOAT-LUONG-A A2, SOAT-CODE-12 F3 (LUONG-NGHIEP-VU 4.3, row "Khuôn hết hạn sau khi báo giá đã gửi, hoặc sau khi
-     * khách chấp nhận"): quote {@code quoteId} - SENT or ACCEPTED - or order {@code orderId} - live, not yet in
-     * production, never the one that carried the set's making - stands on expired set {@code setId}: one of its SKUs
-     * prints with the set, and it was sent (the order: its quote sent, else the order placed) on or before the set's
-     * keep-until day, Vietnam day, inclusive. The one statement of the rule, {@code ordering.plate_set_expiry_standing},
-     * read here and by {@code tg_plate_set_expired_borne}.
+     * SOAT-LUONG-A A2, SOAT-CODE-12 F3, SOAT-CODE-14 U3 (LUONG-NGHIEP-VU 4.3, row "Khuôn hết hạn sau khi báo giá đã
+     * gửi, hoặc sau khi khách chấp nhận"): the facts {@link PlateSet.ExpiryClaim} judges, for quote {@code quoteId} or
+     * order {@code orderId} (exactly one non-null) standing on expired set {@code setId}. The SQL twin of the judgment is
+     * {@code ordering.plate_set_expiry_standing}, read by {@code tg_plate_set_expired_borne}; "a batch to produce" is
+     * {@code ordering.order_has_batch_to_produce} for both.
      */
-    public boolean expiryStanding(UUID setId, UUID quoteId, UUID orderId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT ordering.plate_set_expiry_standing(?, ?, ?)",
-                Boolean.class, setId, quoteId, orderId));
+    public PlateSet.ExpiryClaim expiryClaim(UUID setId, UUID quoteId, UUID orderId) {
+        String printing = """
+                WITH printing AS (
+                    SELECT p.sku FROM ordering.plate_set_sku p WHERE p.plate_set_id = ?
+                    UNION
+                    SELECT p.sku FROM ordering.plate_set b JOIN ordering.plate_set_sku p ON p.plate_set_id = b.id
+                     WHERE b.base_set_id = ? AND b.status <> 'RETIRED')
+                """;
+        LocalDate keepUntil = jdbc.queryForObject("SELECT ordering.plate_set_keep_until(?)", LocalDate.class, setId);
+        List<PlateSet.ExpiryClaim> found = quoteId != null
+                ? jdbc.query(printing + """
+                SELECT (q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, q.status IN ('SENT', 'ACCEPTED'),
+                       EXISTS (SELECT 1 FROM ordering.quote_line l JOIN printing p ON p.sku = l.sku
+                                WHERE l.quote_id = q.id), TRUE
+                  FROM ordering.quote q WHERE q.id = ?""", (rs, i) -> claim(keepUntil, rs), setId, setId, quoteId)
+                : jdbc.query(printing + """
+                SELECT coalesce((SELECT min((q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) FROM ordering.quote q
+                                  WHERE q.converted_order_id = o.id AND q.sent_at IS NOT NULL),
+                                (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date),
+                       o.status NOT IN ('DELIVERED', 'RETURNED', 'REFUNDED', 'PARTIALLY_REFUNDED', 'COMPLETED',
+                                        'CANCELLED', 'CLOSED'),
+                       EXISTS (SELECT 1 FROM ordering.order_line l JOIN printing p ON p.sku = l.sku
+                                WHERE l.order_id = o.id),
+                       ordering.order_has_batch_to_produce(o.id)
+                  FROM ordering.customer_order o WHERE o.id = ?""", (rs, i) -> claim(keepUntil, rs), setId, setId,
+                        orderId);
+        return found.isEmpty() ? new PlateSet.ExpiryClaim(keepUntil, null, false, false, false) : found.getFirst();
+    }
+
+    private static PlateSet.ExpiryClaim claim(LocalDate keepUntil, java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new PlateSet.ExpiryClaim(keepUntil, rs.getObject(1, LocalDate.class), rs.getBoolean(2),
+                rs.getBoolean(3), rs.getBoolean(4));
     }
 
     /** The customer order production order {@code productionOrderId} produces for, with its number; empty if none. */
@@ -264,17 +293,19 @@ public class PlateUsageQuery {
      * set replacing a PARTIAL set whose fee an order carries (FULL_SET_EXCESS): that order paid what the PARTIAL set
      * cost, the company bears the rest - whether the full set took the order over (the customer's cause, CARRIED by the
      * same order) or is the company's own (REMAKE_WORKSHOP: the fee stays on the replaced set, ck_plate_set_fee_order) -
-     * and nothing when the full set cost no more. A carried making (CARRIED) or one owing nothing (NONE: made for every
+     * and nothing when the full set cost no more; a set whose carrier was cancelled after it was made with nothing kept
+     * of its money (BORNE with {@code borne_reason}: CARRIER_CANCELLED_AFTER_MADE, that order named; SOAT-CODE-14 M3). A carried making (CARRIED) or one owing nothing (NONE: made for every
      * run, or before the rule) is never counted. A set with no cost entered bears nothing yet (C3, MAJOR #4).
      */
     public List<BorneRow> borne(LocalDate from, LocalDate to) {
         return jdbc.query("""
                 SELECT s.id, s.made_on,
                        CASE WHEN p.id IS NOT NULL THEN 'FULL_SET_EXCESS'
+                            WHEN s.borne_reason = 'CARRIER_CANCELLED_AFTER_MADE' THEN 'CARRIER_CANCELLED_AFTER_MADE'
                             WHEN s.fee_state = 'BORNE' THEN 'COMPANY_BORNE'
                             ELSE 'NO_ORDER_CARRIES' END AS kind,
                        CASE WHEN p.id IS NOT NULL THEN s.cost - p.cost ELSE s.cost END AS amount,
-                       p.fee_order_id
+                       coalesce(p.fee_order_id, s.borne_after_order_id)
                   FROM ordering.plate_set s
                   LEFT JOIN ordering.plate_set p ON p.id = s.based_on_set_id AND p.base_set_id IS NOT NULL
                        AND p.retired_kind = 'REPLACED' AND s.base_set_id IS NULL AND p.fee_state = 'CARRIED'

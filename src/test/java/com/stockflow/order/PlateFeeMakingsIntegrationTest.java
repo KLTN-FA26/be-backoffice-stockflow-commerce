@@ -348,9 +348,9 @@ class PlateFeeMakingsIntegrationTest {
     }
 
     @Test
-    @DisplayName("SOAT-CODE-12 F3: the order that pays for the plates' making never stands on their expiry; another "
-            + "order not yet in production does")
-    void theMakingsOwnOrderNeverQualifies() {
+    @DisplayName("SOAT-CODE-14 U3: the order that paid for the plates' making stands on their expiry only while it "
+            + "has a batch to produce - here nothing of it is produced yet, so it does; the same rule as another order")
+    void theMakingsOwnOrderStandsWhileItHasABatchToProduce() {
         CustomerSkuRows.Issued issued = sku(false);
         UUID set = tx.execute(s -> PlateSetRows.notMade(jdbc, issued.id()));
         UUID payer = converted(accepted(drafted(issued.sku(), List.of())));
@@ -362,12 +362,10 @@ class PlateFeeMakingsIntegrationTest {
                 UPDATE ordering.quote SET sent_at = NOW() - INTERVAL '3 days' WHERE converted_order_id IN (?, ?)""",
                 payer, other));
 
-        assertThatThrownBy(() -> plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED,
-                new BigDecimal("1200000"), true, null, payer, "agreed before they expired", coordinator))
-                .satisfies(e -> assertThat(((BusinessException) e).details().toString())
-                        .contains("NO_QUOTE_BEFORE_EXPIRY"));
+        assertThat(jdbc.queryForObject("SELECT ordering.plate_set_expiry_standing(?, NULL, ?)", Boolean.class, set,
+                other)).as("the SQL twin: another order stands too").isTrue();
         assertThat(plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED, new BigDecimal("1200000"),
-                true, null, other, "agreed before they expired", coordinator).borneForOrderId()).isEqualTo(other);
+                true, null, payer, "agreed before they expired", coordinator).borneForOrderId()).isEqualTo(payer);
     }
 
     @Test

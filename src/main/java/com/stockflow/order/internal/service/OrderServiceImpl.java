@@ -480,7 +480,14 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
 
         Order saved = repository.save(order);
-        settleContractMoney(order, command, now);
+        java.util.Optional<com.stockflow.payment.api.OrderSettlementResult> settled =
+                settleContractMoney(order, command, now);
+        if (plateSets != null) {
+            // SOAT-CODE-14 M3: plates made for the order end paid by it only if the cancellation kept some of its money;
+            // refunded in full (no settlement, or a fee of 0 to the customer), the company bears them, reported.
+            plateSets.settleMadeForCancelled(order.id().value(),
+                    settled.map(r -> r.fee() != null && r.fee().signum() > 0).orElse(false), command.cancelledBy());
+        }
         closeUndecidableCancellationRequest(order);
         events.publishEventsOf(order);
         // The code, not the reason text: the text carries the customer's note, and a line break in it
@@ -532,15 +539,16 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      * money collected paying the fee first, the rest to refund, a shortfall owed on a fee item. {@link Order#cancel} has
      * already refused a fee before mass printing (BR-11) or above the order's worth.
      */
-    private void settleContractMoney(Order order, CancelOrderCommand command, java.time.Instant at) {
+    private java.util.Optional<com.stockflow.payment.api.OrderSettlementResult> settleContractMoney(
+            Order order, CancelOrderCommand command, java.time.Instant at) {
         if (!order.paidByContract()) {
-            return;
+            return java.util.Optional.empty();
         }
         com.stockflow.order.api.CancellationFee fee = command.agreedFee();
         BigDecimal percent = command.retainedPercent() == null || command.retainedPercent().signum() == 0 ? null
                 : command.retainedPercent();
         // D50: whoever bears the fee, payment is told - the company bearing it settles as no fee for the customer.
-        paymentService.settleCancellation(new com.stockflow.payment.api.SettleCancellationCommand(order.id().value(),
+        return paymentService.settleCancellation(new com.stockflow.payment.api.SettleCancellationCommand(order.id().value(),
                 percent, fee == null ? null : fee.amount(), fee == null ? null : fee.reason(),
                 fee == null ? null : fee.detail(), command.cancelledBy(), at,
                 percent == null && fee == null ? null : paymentBearer(command.feeBearer())));

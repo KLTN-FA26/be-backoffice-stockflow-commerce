@@ -325,6 +325,25 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
     }
 
     /**
+     * SOAT-CODE-14 M3: the order carrying this making was cancelled after the plates were made, and its cancellation
+     * kept none of its money - the plate fee went back with the rest - so no customer pays for the making: the company
+     * bears it from now on (BORNE, shown in the borne report as {@code CARRIER_CANCELLED_AFTER_MADE}), and the plates
+     * stay usable with no fee for the next order. The order it was borne after is recorded on the row
+     * ({@code borne_after_order_id}); {@code tg_plate_set_transition} allows this move only then.
+     *
+     * @throws IllegalStateException unless the set is made and carried by an order
+     */
+    public PlateSet borneAfterCancellation() {
+        if (feeState != PlateFeeState.CARRIED || madeOn == null) {
+            throw new IllegalStateException("Plate set " + id + ": only a made set carried by an order is borne after "
+                    + "its cancellation");
+        }
+        return new PlateSet(id, methodCode, perRun, plateCount, cost, cause, true, null, PlateFeeState.BORNE,
+                originSnapshotId, basedOnSetId, baseSetId, status, holderProducerId, madeOn, extendedUntil,
+                extendedUnits, retiredKind, retiredReason, retiredBy, retiredAt, note, enteredBy, enteredAt, version);
+    }
+
+    /**
      * QUYET-DINH-16-12 C5: the customer still owes this making - no live order carries it, the company does not bear it,
      * it is not made for every run. The one reading of it ({@link PlateFeeRule}, the prefill, the borne report, the
      * notice); its SQL twin is {@code fee_state = 'OWED'} ({@code ordering.check_quote_plate_charges},
@@ -430,13 +449,35 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
      * @throws BusinessException {@code PLATE_SET_INVALID} (field note) with no reason; {@code PLATE_SET_STATE_INVALID}
      *         (reason {@code NO_QUOTE_BEFORE_EXPIRY}) when the quote or order named does not stand on the plates
      */
+    /**
+     * QUYET-DINH-16-12 C7 U3 (LUONG-NGHIEP-VU 4.3: plates that expire after the customer accepted are the company's):
+     * whether a quote or an order stands on expired plates, so the company may bear their remake for it. A quote: SENT
+     * or ACCEPTED ({@code live}), sent on or before the keep-until day. An order: live, agreed (its quote sent, else the
+     * order placed) on or before the keep-until day, and with a batch still to produce - an earlier batch produced before
+     * the plates expired does not keep it out, and the order that carried the making stands too, only in that case.
+     * Either way one of its SKUs prints with the set. The SQL twin is {@code ordering.plate_set_expiry_standing}
+     * ({@code tg_plate_set_expired_borne}).
+     *
+     * @param keepUntil      the set's keep-until day; null when nothing limits it by days (never expired: no claim)
+     * @param agreedOn       the Vietnam day the quote was sent or the order agreed; null when not found
+     * @param batchToProduce an order: {@code ordering.order_has_batch_to_produce}; a quote: true
+     */
+    public record ExpiryClaim(LocalDate keepUntil, LocalDate agreedOn, boolean live, boolean printsWithSet,
+                              boolean batchToProduce) {
+
+        public boolean stands() {
+            return keepUntil != null && agreedOn != null && live && printsWithSet && batchToProduce
+                    && !agreedOn.isAfter(keepUntil);
+        }
+    }
+
     public static void requireExpiryBorne(String reason, boolean standing) {
         if (reason == null || reason.isBlank()) {
             throw invalid("note", "NotBlank", "Say why the company bears the remake of expired plates");
         }
         if (!standing) {
             throw new BusinessException(ErrorCode.PLATE_SET_STATE_INVALID, "The quote or order named was not sent or "
-                    + "agreed for these plates by their keep-until day, or is in production already: the customer pays "
+                    + "agreed for these plates by their keep-until day, or has no batch left to produce: the customer pays "
                     + "the remake (a waiver is the Sales Manager's, on the quote)",
                     List.of(), Map.of("reason", "NO_QUOTE_BEFORE_EXPIRY"));
         }

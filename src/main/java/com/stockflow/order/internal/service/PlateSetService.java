@@ -611,9 +611,10 @@ public class PlateSetService implements PlateFees {
      *                        waive that, by a fee below the plates' cost that the Sales Manager approves
      * @param borneForQuoteId with {@code companyBorne}: the quote it is borne for, SENT or ACCEPTED, sent on or before
      *                        the keep-until day, of a SKU printing with the set; else null
-     * @param borneForOrderId with {@code companyBorne}, instead of a quote: the live order it is borne for, not yet in
-     *                        production, agreed on or before the keep-until day, of a SKU printing with the set (never
-     *                        the order that carried the set's making); else null
+     * @param borneForOrderId with {@code companyBorne}, instead of a quote: the live order it is borne for, with a batch
+     *                        still to produce (an earlier one may have run), agreed on or before the keep-until day, of
+     *                        a SKU printing with the set - the order that carried the set's making too, only then
+     *                        (SOAT-CODE-14 U3, {@link PlateSet.ExpiryClaim}); else null
      * @throws BusinessException {@code PLATE_SET_NOT_FOUND}; {@code OPTIMISTIC_LOCK}; {@code PLATE_SET_STATE_INVALID}
      *         when the set is not in the state the cause names, was made again already, every SKU of it was taken
      *         off sale, or the quote or order named does not stand on it (reason {@code NO_QUOTE_BEFORE_EXPIRY});
@@ -674,7 +675,7 @@ public class PlateSetService implements PlateFees {
                 throw invalid("borneForQuoteId", "OneOf", "Name the quote, or the order, the company bears the remake "
                         + "for");
             }
-            PlateSet.requireExpiryBorne(why, usage.expiryStanding(id, borneForQuoteId, borneForOrderId));
+            PlateSet.requireExpiryBorne(why, usage.expiryClaim(id, borneForQuoteId, borneForOrderId).stands());
         }
         if (cause == PlateSetCause.REMAKE_EXPIRED) {
             PlateSet retired = set.retired(PlateRetiredKind.REPLACED, why, by, now);
@@ -1224,6 +1225,40 @@ public class PlateSetService implements PlateFees {
         while (!locked.containsAll(carrying)) {
             locked.addAll(lockSets(carrying).keySet());
             carrying.addAll(usage.setsCarryingFeeOf(orderId));
+        }
+    }
+
+    /**
+     * SOAT-CODE-14 M3: order {@code orderId}, cancelled in this transaction under the plate locks
+     * {@link #lockCarriedBy} took, carried the making of plates made already. A making ends either paid by an order
+     * that kept the plate fee, or borne by the company and reported: with {@code feeKept} the cancellation kept money
+     * of the order (a cancellation fee the customer is charged), and the cancelled order stays the carrier; without
+     * it, everything collected is refunded - the plate fee with it - so each such set becomes BORNE
+     * ({@link PlateSet#borneAfterCancellation}, reason {@code CARRIER_CANCELLED_AFTER_MADE}), with a FEE_RELEASED row,
+     * and its plates serve the next order with no fee. A set not made is not touched here: it is given back, OWED
+     * (C5).
+     *
+     * <p>The settlement cannot tell the plate fee kept from given back: the cancellation fee is one lump (a percent of
+     * what was collected, or an amount agreed), not a share of any fee line. So the reading that never leaves a making
+     * "carried but refunded": borne whenever the customer is charged nothing.</p>
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void settleMadeForCancelled(UUID orderId, boolean feeKept, UUID by) {
+        if (feeKept) {
+            return;
+        }
+        Instant now = clock.instant();
+        for (PlateSet set : loaded(new ArrayList<>(new TreeSet<>(usage.setsCarryingFeeOf(orderId))))) {
+            if (set.feeState() != PlateFeeState.CARRIED || !orderId.equals(set.feeOrderId()) || set.madeOn() == null) {
+                continue;
+            }
+            PlateSet next = set.borneAfterCancellation();
+            PlateSetJpaEntity row = sets.findById(set.id()).orElseThrow();
+            row.bearAfterCancellation(orderId);
+            apply(row, next);
+            sets.flush();
+            record(set, next, PlateSetChangeAction.FEE_RELEASED, "Order cancelled after the plates were made, nothing "
+                    + "kept of its money: the company bears the making", null, by, now);
         }
     }
 

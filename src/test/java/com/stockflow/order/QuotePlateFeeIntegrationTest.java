@@ -455,8 +455,9 @@ class QuotePlateFeeIntegrationTest {
     }
 
     @Test
-    @DisplayName("The order carrying the fee cancelled once the plates were made: it keeps the making")
-    void aCancelledOrderKeepsAMakingAlreadyMade() {
+    @DisplayName("SOAT-CODE-14 M3: the order carrying the fee cancelled once the plates were made, keeping none of its "
+            + "money (nothing was collected): the company bears the making, and the next quote charges nothing")
+    void aCancelledOrderKeepingNothingLeavesAMakingAlreadyMadeToTheCompany() {
         String sku = newDesign();
         UUID set = setOf(sku);
         UUID orderId = converted(accepted(drafted(sku, List.of())));
@@ -471,7 +472,11 @@ class QuotePlateFeeIntegrationTest {
                 SELECT EXISTS (SELECT 1 FROM event_publication WHERE listener_id LIKE '%PlateFeeReleaseListener%'
                                   AND serialized_event LIKE ? AND completion_date IS NOT NULL)""", Boolean.class,
                 "%" + orderId + "%")));
-        assertThat(feeOrderOf(set)).as("the plates exist: the fee stays").isEqualTo(orderId);
-        assertThat(drafted(sku, List.of()).fees()).as("a usable set: no fee").isEmpty();
+        assertThat(feeOrderOf(set)).as("no order pays for it any more").isNull();
+        assertThat(jdbc.queryForObject("SELECT fee_state FROM ordering.plate_set WHERE id = ?", String.class, set))
+                .isEqualTo("BORNE");
+        Quotes.QuoteView next = drafted(sku, List.of());
+        assertThat(next.fees()).as("a usable set the company bears: no fee").isEmpty();
+        assertThat(next.priceCheck().plateFees().getFirst().reason()).isEqualTo("USABLE_SET");
     }
 }

@@ -1670,20 +1670,74 @@ class ProductionOrderIntegrationTest {
         return new FeeRace(kept, first, other);
     }
 
+    @Autowired com.stockflow.order.api.PlateCostsBorne borneCosts;
+
+    /** The set's reason the company bears it after an order, and that order. */
+    private Map<String, Object> borneAfter(UUID set) {
+        return jdbc.queryForMap("SELECT borne_reason, borne_after_order_id, company_borne FROM ordering.plate_set "
+                + "WHERE id = ?", set);
+    }
+
+    /** The test SKU's plate verdict for a quote now. */
+    private String verdictNow() {
+        Map<String, List<com.stockflow.order.internal.domain.PlateFeeRule.SetFacts>> facts =
+                plateSetService.feeFacts(List.of(sku.sku()));
+        return com.stockflow.order.internal.domain.PlateFeeRule.decide(List.of(sku.sku()), facts, Set.of())
+                .get(sku.sku()).reason().name();
+    }
+
     @Test
-    @DisplayName("QUYET-DINH-16-12 C6: an order cancelled after its plates were made keeps their making - the set "
-            + "stays CARRIED by the cancelled order, and the release after the cancellation leaves it")
-    void anOrderCancelledAfterItsPlatesWereMadeKeepsTheirMaking() {
+    @DisplayName("SOAT-CODE-14 M3: an order cancelled after its plates were made, keeping none of its money (no fee to "
+            + "the customer), leaves their making to the company - BORNE with its reason and order, in the borne "
+            + "report, the plates free for the next order")
+    void anOrderCancelledAfterItsPlatesWereMadeKeepingNothingLeavesThemToTheCompany() {
         FeeRace race = carriedRace();
         started(race.other());
         assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
 
         cancelOrder(race.cancelled());
 
-        assertThat(feeOrder(race.set())).as("the plates exist: the order owes them for good").isEqualTo(race.cancelled());
-        assertThat(feeState(race.set())).isEqualTo("CARRIED");
+        assertThat(feeOrder(race.set())).as("nothing kept of the order's money: no order pays").isNull();
+        assertThat(feeState(race.set())).isEqualTo("BORNE");
+        assertThat(borneAfter(race.set())).containsEntry("borne_reason", "CARRIER_CANCELLED_AFTER_MADE")
+                .containsEntry("borne_after_order_id", race.cancelled()).containsEntry("company_borne", true);
+        assertThat(feeChanges(race.set())).endsWith("FEE_RECORDED", "FEE_RELEASED");
         assertThat(plateSetService.releaseFees(race.cancelled())).isZero();
-        assertThat(feeOrder(race.set())).isEqualTo(race.cancelled());
+        assertThat(borneCosts.madeBetween(today.minusDays(1), today.plusDays(1)))
+                .filteredOn(b -> b.plateSetId().equals(race.set())).singleElement().satisfies(b -> {
+                    assertThat(b.kind()).isEqualTo(com.stockflow.order.api.PlateCostsBorne.Kind
+                            .CARRIER_CANCELLED_AFTER_MADE);
+                    assertThat(b.orderId()).isEqualTo(race.cancelled());
+                });
+        assertThat(verdictNow()).as("the next order pays nothing for them").isEqualTo("USABLE_SET");
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-14 M3: an order whose own production made its plates, cancelled with a fee the customer "
+            + "pays, stays their carrier - the making ends paid by it")
+    void anOrderCancelledWithAFeeAfterItsPlatesWereMadeStaysTheirCarrier() {
+        UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
+        UUID orderId = confirmedOrder();
+        choose(orderId, a);
+        ProductionOrder own = accepted(sent(waived(drawUp(orderId, 1))));
+        carriedBy(kept, orderId);
+        started(own);
+        assertThat(plateSet(kept)).containsEntry("status", "IN_USE");
+        com.stockflow.support.Await.until("printing started for the order", java.time.Duration.ofSeconds(20),
+                () -> Boolean.TRUE.equals(jdbc.queryForObject("SELECT printing_started_at IS NOT NULL FROM "
+                        + "ordering.customer_order WHERE id = ?", Boolean.class, orderId)));
+
+        asSales(() -> orders.cancel(orderId, new com.stockflow.order.api.CancelOrderCommand(
+                com.stockflow.order.api.CancellationReasonCode.CUSTOMER_REQUEST, null, null, sales.userId(),
+                new com.stockflow.order.api.CancellationFee(new BigDecimal("100000"), "Printing ran",
+                        "Plates made and the first batch printed", com.stockflow.order.api.CancellationFeeBearer
+                        .CUSTOMER))));
+
+        assertThat(feeOrder(kept)).as("the fee kept pays for the making").isEqualTo(orderId);
+        assertThat(feeState(kept)).isEqualTo("CARRIED");
+        assertThat(borneAfter(kept)).containsEntry("borne_reason", null).containsEntry("company_borne", false);
+        assertThat(borneCosts.madeBetween(today.minusDays(1), today.plusDays(1)))
+                .noneMatch(b -> b.plateSetId().equals(kept));
     }
 
     @Test
@@ -1699,10 +1753,11 @@ class ProductionOrderIntegrationTest {
 
         assertThat(outcomes).containsOnlyNulls();
         assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
-        assertThat(feeOrder(race.set())).as("made while it carried them: it owes them").isEqualTo(race.cancelled());
-        assertThat(feeState(race.set())).isEqualTo("CARRIED");
+        assertThat(feeOrder(race.set())).as("made while it carried them, then cancelled keeping nothing (SOAT-CODE-14 "
+                + "M3): the company bears them").isNull();
+        assertThat(feeState(race.set())).isEqualTo("BORNE");
         assertThat(plateChanges(race.set())).containsExactlyInAnyOrder("CREATED:-", "FEE_RECORDED:-",
-                "MADE:" + race.other().id());
+                "MADE:" + race.other().id(), "FEE_RELEASED:-");
     }
 
     @Test
@@ -1722,6 +1777,159 @@ class ProductionOrderIntegrationTest {
         assertThat(feeState(race.set())).isEqualTo("OWED");
         assertThat(plateChanges(race.set())).containsExactlyInAnyOrder("CREATED:-", "FEE_RECORDED:-",
                 "FEE_RELEASED:-", "MADE:" + race.other().id());
+    }
+
+    // ---- SOAT-CODE-14 M2: a supplement's application takes its plate locks once, sorted ------------------------------
+
+    @Autowired com.stockflow.order.internal.service.Quotes quotes;
+    @Autowired com.stockflow.order.internal.service.QuoteSupplementService supplements;
+    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
+
+    /** A supplement of a quoted order of another SKU, adding the test SKU, sent and waiting for the customer. */
+    private record SentSupplement(UUID orderId, UUID quoteId, long version, CurrentUser portal) {
+    }
+
+    private SentSupplement supplementAddingTheSku() {
+        customerService.addAddress(customerId, sales.userId(), true, new com.stockflow.customer.api.SaveAddressCommand(
+                "SHIPPING", "Nguyen Van A", "0901234567", "1 Le Loi", null, "26734", "Ben Nghe", "79", "Ho Chi Minh",
+                "VN", null, true, null));
+        com.stockflow.support.CustomerSkuRows.Issued other = com.stockflow.support.CustomerSkuRows.issue(jdbc, tx,
+                entityManager, customerId, PER_CARTON);
+        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.usable(jdbc, other.id()));
+        CurrentUser portal = new CurrentUser(customerUser, "portal-" + customerUser, Set.of(Role.CUSTOMER), Set.of(),
+                DataScope.ALL, Set.of(), Set.of());
+        com.stockflow.support.SendableQuotes sendable = new com.stockflow.support.SendableQuotes(quotes,
+                freightBudgets, customerService, jdbc, tx, entityManager);
+        List<com.stockflow.order.internal.service.Quotes.Tier> tiers =
+                List.of(new com.stockflow.order.internal.service.Quotes.Tier(2, new BigDecimal("3000")));
+        com.stockflow.order.internal.service.Quotes.QuoteView draft = quotes.create(sales,
+                com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+                        new com.stockflow.order.internal.service.Quotes.Draft(Instant.now().plus(
+                                java.time.Duration.ofDays(7)), null, List.of(new com.stockflow.order.internal.service
+                                .Quotes.Line(other.sku(), 3, tiers)), null, List.of())));
+        var sent = sendable.send(sales, draft.id(), quotes.get(sales, draft.id()).version());
+        var accepted = quotes.accept(portal, sent.id(), new com.stockflow.order.internal.service.Quotes.Acceptance(
+                quotes.get(portal, sent.id()).version(), Map.of()));
+        UUID orderId = quotes.convert(sales, accepted.id(), new com.stockflow.order.internal.service.Quotes
+                .Conversion(accepted.version(), null, null)).convertedOrder().orderId();
+        var opened = supplements.open(sales, accepted.id(), UUID.randomUUID(), null);
+        var edited = quotes.edit(sales, opened.id(), opened.version(), new com.stockflow.order.internal.service.Quotes
+                .Draft(opened.validUntil(), opened.terms(), List.of(new com.stockflow.order.internal.service.Quotes
+                .Line(sku.sku(), 3, tiers, false, null, BigDecimal.ZERO, null, null)), null, List.of(), null, null,
+                null, null, com.stockflow.support.DemoData.WAREHOUSE_HCM, List.of()));
+        var waiting = sendable.send(sales, edited.id(), quotes.get(sales, edited.id()).version());
+        return new SentSupplement(orderId, waiting.id(), quotes.get(portal, waiting.id()).version(), portal);
+    }
+
+    private void acceptSupplement(SentSupplement supplement) {
+        quotes.accept(supplement.portal(), supplement.quoteId(), new com.stockflow.order.internal.service.Quotes
+                .Acceptance(supplement.version(), Map.of()));
+    }
+
+    private int linesOf(UUID orderId, String code) {
+        return jdbc.queryForObject("SELECT count(*) FROM ordering.order_line WHERE order_id = ? AND sku = ?",
+                Integer.class, orderId, code);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-14 M2 race: a supplement adding a SKU applied while a production start makes the SKU's "
+            + "plates - the supplement first; both take the plate locks in one sorted order, no deadlock")
+    void aSupplementBeforeAProductionStartOverTheSameSku() throws Exception {
+        FeeRace race = carriedRace();
+        SentSupplement supplement = supplementAddingTheSku();
+
+        List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
+                "plate-set:" + sku.sku(), List.of(() -> acceptSupplement(supplement), () -> started(race.other())));
+
+        assertThat(outcomes).containsOnlyNulls();
+        assertThat(linesOf(supplement.orderId(), sku.sku())).isEqualTo(1);
+        assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
+        assertThat(feeOrder(race.set())).as("still the order that carried it").isEqualTo(race.cancelled());
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-14 M2 race: the production start first, the supplement's application second - no deadlock")
+    void aProductionStartBeforeASupplementOverTheSameSku() throws Exception {
+        FeeRace race = carriedRace();
+        SentSupplement supplement = supplementAddingTheSku();
+
+        List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
+                "plate-set:" + sku.sku(), List.of(() -> started(race.other()), () -> acceptSupplement(supplement)));
+
+        assertThat(outcomes).containsOnlyNulls();
+        assertThat(linesOf(supplement.orderId(), sku.sku())).isEqualTo(1);
+        assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
+    }
+
+    // ---- SOAT-CODE-14 U3: an order agreed before the plates expired stands on them while it has a batch to produce --
+
+    /**
+     * The test SKU's kept set, made five years ago and kept until yesterday (expired today), whose making a confirmed
+     * order - of two batches, or of {@code batches} - agreed three days ago carried; its shipping warehouse chosen.
+     */
+    private UUID[] expiredUnderAnOrder(int batches) {
+        UUID kept = keptSince(today.minusYears(5));
+        UUID orderId = batches == 2 ? confirmedOrder() : confirmedOrder(line -> List.of(new SalesContracts.Batch(
+                today.plusDays(21), today.plusDays(23), List.of(new SalesContracts.BatchLine(line, CARTONS)))));
+        choose(orderId, a);
+        carriedBy(kept, orderId);
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+                    VALUES (gen_random_uuid(), ?, 'EXTENDED', 'qa', ?, NOW())""", kept, coordinator);
+            jdbc.update("UPDATE ordering.plate_set SET extended_until = ? WHERE id = ?", today.minusDays(1), kept);
+            jdbc.update("UPDATE ordering.customer_order SET created_at = NOW() - INTERVAL '3 days' WHERE id = ?",
+                    orderId);
+        });
+        return new UUID[] {kept, orderId};
+    }
+
+    /** Batch {@code seq} of the order released, as a release from stock records it (its goods produced before). */
+    private void released(UUID orderId, int seq) {
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO ordering.delivery_batch_release (delivery_batch_id, order_id, seq, warehouse_id,
+                                                             released_at, released_by)
+                VALUES (?, ?, ?, ?, NOW(), ?)""", batchId(orderId, seq), orderId, seq, a.id(), coordinator));
+    }
+
+    private boolean standingInSql(UUID set, UUID orderId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT ordering.plate_set_expiry_standing(?, NULL, ?)",
+                Boolean.class, set, orderId));
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-14 U3: plates expired after the order was agreed, its first batch already out - the order "
+            + "still has a batch to produce, so the company may bear their remake for it (the order that carried "
+            + "the making, too); Java and SQL agree")
+    void anOrderWithABatchLeftStandsOnExpiredPlates() {
+        UUID[] world = expiredUnderAnOrder(2);
+        UUID kept = world[0];
+        UUID orderId = world[1];
+        released(orderId, 1);
+
+        assertThat(standingInSql(kept, orderId)).isTrue();
+        com.stockflow.order.internal.service.PlateSetService.PlateSetView remade = plateSetService.remake(kept,
+                plateVersion(kept), com.stockflow.order.internal.domain.PlateSetCause.REMAKE_EXPIRED, new BigDecimal("1200000"), true,
+                null, orderId, "agreed before they expired", coordinator);
+        assertThat(remade.companyBorne()).isTrue();
+        assertThat(remade.borneForOrderId()).isEqualTo(orderId);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-14 U3: every batch of the order out (its one batch released) - nothing left to produce, so "
+            + "it does not stand on the expired plates: the customer pays the remake; Java and SQL agree")
+    void anOrderWithNoBatchLeftDoesNotStandOnExpiredPlates() {
+        UUID[] world = expiredUnderAnOrder(1);
+        UUID kept = world[0];
+        UUID orderId = world[1];
+        released(orderId, 1);
+
+        assertThat(standingInSql(kept, orderId)).isFalse();
+        assertThatThrownBy(() -> plateSetService.remake(kept, plateVersion(kept),
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_EXPIRED, new BigDecimal("1200000"), true,
+                null, orderId, "agreed before they expired", coordinator))
+                .satisfies(e -> assertThat(((BusinessException) e).details().toString())
+                        .contains("NO_QUOTE_BEFORE_EXPIRY"));
     }
 
     // ---- D3: a PARTIAL set whose base was retired ----------------------------------------------------------------------
