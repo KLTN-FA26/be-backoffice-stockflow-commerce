@@ -1463,6 +1463,73 @@ class ProductionOrderIntegrationTest {
         assertThat(plateChanges(kept)).containsExactly("CREATED:-", "MADE:" + one.id(), "TRANSFERRED:" + two.id());
     }
 
+    /**
+     * Two orders of the test SKU printing with plates not made yet: the first carries their fee (as its quote's
+     * conversion records it) and is then cancelled, the second's production order is accepted. What the race between
+     * giving the fee back and the second's start needs.
+     */
+    private record FeeRace(UUID set, UUID cancelled, ProductionOrder other) {
+    }
+
+    private FeeRace feeRace() {
+        UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
+        UUID first = confirmedOrder();
+        choose(first, a);
+        UUID second = confirmedOrder();
+        choose(second, a);
+        ProductionOrder other = accepted(sent(waived(drawUp(second, 1))));
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE ordering.plate_set SET fee_order_id = ? WHERE id = ?", first, kept);
+            jdbc.update("""
+                    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+                    VALUES (gen_random_uuid(), ?, 'FEE_RECORDED', 'the quote''s conversion', ?,
+                            NOW() - INTERVAL '1 day')""", kept,
+                    coordinator);
+            jdbc.update("""
+                    UPDATE ordering.customer_order SET status = 'CANCELLED', cancellation_reason = 'test',
+                           cancellation_reason_code = 'OTHER' WHERE id = ?""", first);
+        });
+        return new FeeRace(kept, first, other);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-8 BLOCKER race: the fee given back first, the other order's start second - the plates are "
+            + "made with no order carrying them (UNPAID_MAKING next, borne by the company meanwhile); no deadlock")
+    void aFeeGivenBackBeforeTheOtherOrdersStart() throws Exception {
+        FeeRace race = feeRace();
+
+        List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
+                "plate-set:" + sku.sku(), List.of(() -> plateSetService.releaseFees(race.cancelled()),
+                        () -> started(race.other())));
+
+        assertThat(outcomes).containsOnlyNulls();
+        assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
+        assertThat(jdbc.queryForObject("SELECT fee_order_id FROM ordering.plate_set WHERE id = ?", UUID.class,
+                race.set())).as("nobody carries the making").isNull();
+        assertThat(plateChanges(race.set())).containsExactlyInAnyOrder("CREATED:-", "FEE_RECORDED:-",
+                "FEE_RELEASED:-", "MADE:" + race.other().id());
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-8 BLOCKER race: the other order's start first, the fee given back second - the plates exist, "
+            + "so the cancelled order keeps the making; no deadlock")
+    void theOtherOrdersStartBeforeTheFeeIsGivenBack() throws Exception {
+        FeeRace race = feeRace();
+        java.util.concurrent.atomic.AtomicInteger released = new java.util.concurrent.atomic.AtomicInteger(-1);
+
+        List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
+                "plate-set:" + sku.sku(), List.of(() -> started(race.other()),
+                        () -> released.set(plateSetService.releaseFees(race.cancelled()))));
+
+        assertThat(outcomes).containsOnlyNulls();
+        assertThat(released.get()).isZero();
+        assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
+        assertThat(jdbc.queryForObject("SELECT fee_order_id FROM ordering.plate_set WHERE id = ?", UUID.class,
+                race.set())).as("the making stays carried").isEqualTo(race.cancelled());
+        assertThat(plateChanges(race.set())).containsExactlyInAnyOrder("CREATED:-", "FEE_RECORDED:-",
+                "MADE:" + race.other().id());
+    }
+
     // ---- D3: a PARTIAL set whose base was retired ----------------------------------------------------------------------
 
     /** The parent SKU A of the test's customer, the set it prints with (its base), and the test's SKU B's PARTIAL set. */
