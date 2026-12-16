@@ -69,6 +69,7 @@ class QuotePlateFeeIntegrationTest {
     private static final BigDecimal KEPT_COST = new BigDecimal("1500000");
 
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.order.api.QuoteMargins quoteMargins;
     @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired OrderService orders;
@@ -281,12 +282,33 @@ class QuotePlateFeeIntegrationTest {
             assertThat(fee.plateCost()).isEqualByComparingTo(KEPT_COST);
             assertThat(fee.price()).isEqualByComparingTo(BigDecimal.ZERO);
             assertThat(fee.zone()).isEqualTo("BELOW_FLOOR");
+            assertThat(fee.makings()).as("SOAT-CODE-13 N3: the makings it charges now").singleElement()
+                    .satisfies(m -> assertThat(m.cost()).isEqualByComparingTo(KEPT_COST));
+            assertThat(fee.makingsChanged()).as("as submitted").isFalse();
         });
+        assertThat(margins.belowCost()).as("SOAT-CODE-13 Q5: a plate fee under its cost is below cost").isTrue();
+        assertThatThrownBy(() -> quotes.approvePrice(manager, waiting.id(), waiting.version(), null, false))
+                .as("Q5: approved only with the reason written down")
+                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.QUOTE_BELOW_COST_REASON_REQUIRED));
 
-        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), null, false);
+        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(),
+                "A large customer: the company bears the first plates", false);
         assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(jdbc.queryForObject("SELECT price_zone FROM ordering.quote_fee_line WHERE quote_id = ? AND kind = "
                 + "'PLATE_FEE'", String.class, approved.id())).isEqualTo("BELOW_FLOOR");
+
+        // SOAT-CODE-14 M4: the margin report counts the plate fee approved below the plates' cost as below cost.
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+        List<com.stockflow.order.api.QuoteMargins.Row> belowCost = quoteMargins.all(new com.stockflow.order.api.QuoteMargins
+                .Filter(com.stockflow.order.api.QuoteMargins.Basis.QUOTES, today, today, null, customerId, null, null,
+                true), 100);
+        assertThat(belowCost).as("the 'below cost only' filter keeps it").singleElement().satisfies(row -> {
+            assertThat(row.quoteId()).isEqualTo(approved.id());
+            assertThat(row.belowCost()).isTrue();
+            assertThat(row.lines()).as("no goods break below cost")
+                    .allSatisfy(l -> assertThat(l.tiers()).noneMatch(t -> t.zone()
+                            == com.stockflow.order.api.QuoteMargins.Zone.BELOW_COST));
+        });
     }
 
     /** A draft of SKUs {@code waived} (its plate fee typed at 0, below the cost) and {@code prefilled} (left as offered). */
@@ -314,7 +336,7 @@ class QuotePlateFeeIntegrationTest {
                 Long.class, set), new BigDecimal("1800000"), "quote of the workshop", manager.userId());
 
         Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), quotes.get(manager, waiting.id())
-                .version(), null, false);
+                .version(), "A large customer", false);
         assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(approved.fees()).filteredOn(f -> prefilled.equals(f.sku())).singleElement()
                 .satisfies(f -> assertThat(f.amount()).isEqualByComparingTo("1800000"));
@@ -447,8 +469,9 @@ class QuotePlateFeeIntegrationTest {
     }
 
     @Test
-    @DisplayName("The order carrying the fee cancelled once the plates were made: it keeps the making")
-    void aCancelledOrderKeepsAMakingAlreadyMade() {
+    @DisplayName("SOAT-CODE-14 M3: the order carrying the fee cancelled once the plates were made, keeping none of its "
+            + "money (nothing was collected): the company bears the making, and the next quote charges nothing")
+    void aCancelledOrderKeepingNothingLeavesAMakingAlreadyMadeToTheCompany() {
         String sku = newDesign();
         UUID set = setOf(sku);
         UUID orderId = converted(accepted(drafted(sku, List.of())));
@@ -463,7 +486,11 @@ class QuotePlateFeeIntegrationTest {
                 SELECT EXISTS (SELECT 1 FROM event_publication WHERE listener_id LIKE '%PlateFeeReleaseListener%'
                                   AND serialized_event LIKE ? AND completion_date IS NOT NULL)""", Boolean.class,
                 "%" + orderId + "%")));
-        assertThat(feeOrderOf(set)).as("the plates exist: the fee stays").isEqualTo(orderId);
-        assertThat(drafted(sku, List.of()).fees()).as("a usable set: no fee").isEmpty();
+        assertThat(feeOrderOf(set)).as("no order pays for it any more").isNull();
+        assertThat(jdbc.queryForObject("SELECT fee_state FROM ordering.plate_set WHERE id = ?", String.class, set))
+                .isEqualTo("BORNE");
+        Quotes.QuoteView next = drafted(sku, List.of());
+        assertThat(next.fees()).as("a usable set the company bears: no fee").isEmpty();
+        assertThat(next.priceCheck().plateFees().getFirst().reason()).isEqualTo("USABLE_SET");
     }
 }

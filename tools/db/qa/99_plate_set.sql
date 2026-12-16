@@ -626,4 +626,240 @@ SELECT pg_temp.expect_true('A2-11 F3: the quote standing, once expired (no longe
                UPDATE ordering.quote SET status = 'EXPIRED' WHERE id = (SELECT quote_id FROM qa_quoted);
                ALTER TABLE ordering.quote ENABLE TRIGGER USER; $s$ || pg_temp.borne_remake('qa-ps:k11')));
 
+
+-- ---- SOAT-CODE-13: a making follows the order that pays for it until the plates exist (V20270420002830) --------------
+
+-- An order of each kind with a line of a customer SKU: a DRAFT one (a supplement may still take its SKUs off) and one
+-- signed and running (neither DRAFT nor CANCELLED).
+CREATE TEMP TABLE qa_carrier ON COMMIT DROP AS
+SELECT kind, order_id, sku FROM (
+    SELECT CASE WHEN o.status = 'DRAFT' THEN 'draft' ELSE 'live' END AS kind, o.id AS order_id, l.sku,
+           row_number() OVER (PARTITION BY o.status = 'DRAFT' ORDER BY o.id, l.sku) AS n
+      FROM ordering.customer_order o JOIN ordering.order_line l ON l.order_id = o.id
+      JOIN product.customer_skus c ON c.sku = l.sku
+     WHERE o.status NOT IN ('CANCELLED', 'COMPLETED', 'CLOSED')) x
+ WHERE n = 1;
+-- 'loose': the DRAFT order again, with a customer SKU it prints nothing with (no line, no plate fee line).
+INSERT INTO qa_carrier
+SELECT 'loose', d.order_id, (SELECT c.sku FROM product.customer_skus c
+                              WHERE c.sku NOT IN (SELECT l.sku FROM ordering.order_line l WHERE l.order_id = d.order_id)
+                                AND c.sku NOT IN (SELECT f.sku FROM ordering.order_fee_line f
+                                                   WHERE f.order_id = d.order_id AND f.sku IS NOT NULL)
+                                AND c.design_snapshot_id IS NOT NULL
+                              ORDER BY c.sku LIMIT 1)
+  FROM qa_carrier d WHERE d.kind = 'draft';
+SELECT pg_temp.expect_true('N0 the demo seed has a DRAFT order and a running one, each with a line of a customer SKU',
+    (SELECT count(*) = 3 AND count(sku) = 3 FROM qa_carrier));
+
+-- Set label of the carrier's SKU, kept, not made, its making carried by that order (live sets of the SKU retired
+-- first, triggers off for that only).
+CREATE FUNCTION pg_temp.carried(label TEXT, carrier TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$
+        ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        UPDATE ordering.plate_set s SET status = 'RETIRED', retired_kind = 'REPLACED', retired_at = NOW()
+          FROM ordering.plate_set_sku p
+         WHERE p.plate_set_id = s.id AND p.sku = (SELECT sku FROM qa_carrier WHERE kind = %2$L) AND s.status <> 'RETIRED';
+        ALTER TABLE ordering.plate_set ENABLE TRIGGER USER;
+        INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                        origin_snapshot_id, status, entered_by, entered_at)
+        SELECT md5(%1$L)::uuid, 'FLEXO', 'REUSABLE', 2, 1500000, 'NEW_DESIGN', FALSE, c.design_snapshot_id, 'NOT_MADE',
+               (SELECT user_id FROM qa_ref), NOW()
+          FROM product.customer_skus c WHERE c.sku = (SELECT sku FROM qa_carrier WHERE kind = %2$L);
+        INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+        SELECT md5(%1$L)::uuid, c.id, c.sku FROM product.customer_skus c
+         WHERE c.sku = (SELECT sku FROM qa_carrier WHERE kind = %2$L);
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+        VALUES (gen_random_uuid(), md5(%1$L)::uuid, 'FEE_RECORDED', 'qa', (SELECT user_id FROM qa_ref), NOW());
+        UPDATE ordering.plate_set SET fee_state = 'CARRIED',
+               fee_order_id = (SELECT order_id FROM qa_carrier WHERE kind = %2$L)
+         WHERE id = md5(%1$L)::uuid $f$, label, carrier)
+$$;
+
+-- The making of set label given back to OWED, with its history row.
+CREATE FUNCTION pg_temp.given_back(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$;
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+        VALUES (gen_random_uuid(), md5(%1$L)::uuid, 'FEE_RELEASED', 'qa', (SELECT user_id FROM qa_ref),
+                NOW() + INTERVAL '1 second');
+        UPDATE ordering.plate_set SET fee_state = 'OWED', fee_order_id = NULL WHERE id = md5(%1$L)::uuid $f$, label)
+$$;
+
+SELECT pg_temp.expect_ok('N1-0 a never-made set carried by a DRAFT order', pg_temp.carried('qa-ps:n1a', 'draft'));
+SELECT pg_temp.expect_fail('N1-1 its making given back while the draft still prints with it',
+    'tg_plate_set_fee_given_back', pg_temp.carried('qa-ps:n1b', 'draft') || pg_temp.given_back('qa-ps:n1b'));
+SELECT pg_temp.expect_ok('N1-2 given back by a draft that prints nothing with it (a supplement took the SKU off)',
+    pg_temp.carried('qa-ps:n1c', 'loose') || pg_temp.given_back('qa-ps:n1c'));
+SELECT pg_temp.expect_fail('N1-3 a running order''s making given back, the order not cancelled',
+    'tg_plate_set_fee_order', pg_temp.carried('qa-ps:n1d', 'live') || pg_temp.given_back('qa-ps:n1d'));
+SELECT pg_temp.expect_fail('N1-4 C6: the plates made for the order, its making given back - that order owes it for good',
+    'tg_plate_set_fee_order', pg_temp.carried('qa-ps:n1e', 'draft') || format($f$;
+        UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
+               holder_producer_id = (SELECT producer_a FROM qa_ref)
+         WHERE id = md5('qa-ps:n1e')::uuid $f$) || pg_temp.given_back('qa-ps:n1e'));
+SELECT pg_temp.expect_fail('N4 the quote or order a borne set is borne for, rewritten', 'tg_plate_set_transition',
+    pg_temp.carried('qa-ps:n4', 'draft') || $f$;
+        UPDATE ordering.plate_set SET borne_for_order_id = (SELECT order_id FROM qa_carrier WHERE kind = 'live')
+         WHERE id = md5('qa-ps:n4')::uuid $f$);
+
+-- Set label, carried, retired OTHER before it was made.
+CREATE FUNCTION pg_temp.carried_retired(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT pg_temp.carried(label, 'live') || format($f$;
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+        VALUES (gen_random_uuid(), md5(%1$L)::uuid, 'RETIRED', 'qa', (SELECT user_id FROM qa_ref),
+                NOW() + INTERVAL '1 second');
+        UPDATE ordering.plate_set SET status = 'RETIRED', retired_kind = 'OTHER', retired_reason = 'film damaged',
+               retired_by = (SELECT user_id FROM qa_ref), retired_at = NOW()
+         WHERE id = md5(%1$L)::uuid $f$, label)
+$$;
+
+-- The customer's remake of set label, NOT_MADE, of the carrier's SKU.
+CREATE FUNCTION pg_temp.remade(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$;
+        INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                        based_on_set_id, status, entered_by, entered_at)
+        SELECT md5(%1$L || ':r')::uuid, 'FLEXO', 'REUSABLE', 2, 1300000, 'REMAKE_WORN', FALSE, md5(%1$L)::uuid,
+               'NOT_MADE', user_id, NOW() FROM qa_ref;
+        INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+        SELECT md5(%1$L || ':r')::uuid, c.id, c.sku FROM product.customer_skus c
+         WHERE c.sku = (SELECT sku FROM qa_carrier WHERE kind = 'live') $f$, label)
+$$;
+
+SELECT pg_temp.expect_fail('N2-1 made again in place of a never-made set a live order pays for, the making left behind',
+    'tg_plate_set_fee_taken_over', pg_temp.carried_retired('qa-ps:n2a') || pg_temp.remade('qa-ps:n2a'));
+SELECT pg_temp.expect_ok('N2-2 the remake carries that order, the retired set nothing',
+    pg_temp.carried_retired('qa-ps:n2b') || pg_temp.remade('qa-ps:n2b') || $f$;
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+        VALUES (gen_random_uuid(), md5('qa-ps:n2b:r')::uuid, 'FEE_RECORDED', 'qa', (SELECT user_id FROM qa_ref),
+                NOW() + INTERVAL '2 seconds');
+        UPDATE ordering.plate_set SET fee_state = 'CARRIED',
+               fee_order_id = (SELECT order_id FROM qa_carrier WHERE kind = 'live')
+         WHERE id = md5('qa-ps:n2b:r')::uuid $f$ || replace(pg_temp.given_back('qa-ps:n2b'), '1 second', '3 seconds'));
+SELECT pg_temp.expect_fail('N2-3 a retired never-made set''s making given back with no set made in its place',
+    'tg_plate_set_fee_order', pg_temp.carried_retired('qa-ps:n2c')
+        || replace(pg_temp.given_back('qa-ps:n2c'), '1 second', '3 seconds'));
+SELECT pg_temp.expect_fail('N2-4 given back to a remake carrying another order', 'tg_plate_set_fee_order',
+    pg_temp.carried_retired('qa-ps:n2d') || pg_temp.remade('qa-ps:n2d') || $f$;
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+        VALUES (gen_random_uuid(), md5('qa-ps:n2d:r')::uuid, 'FEE_RECORDED', 'qa', (SELECT user_id FROM qa_ref),
+                NOW() + INTERVAL '2 seconds');
+        UPDATE ordering.plate_set SET fee_state = 'CARRIED',
+               fee_order_id = (SELECT order_id FROM qa_carrier WHERE kind = 'draft')
+         WHERE id = md5('qa-ps:n2d:r')::uuid $f$ || replace(pg_temp.given_back('qa-ps:n2d'), '1 second', '3 seconds'));
+
+-- ---- SOAT-CODE-14 M3: the company bears a made set's making after its order's cancellation (V20270420002850) ------
+
+-- Set label carried by the carrier's order, made, with its MADE row (as PlateSetRows.made writes it).
+CREATE FUNCTION pg_temp.carried_made(label TEXT, carrier TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT pg_temp.carried(label, carrier) || format($f$;
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, holder_after, changed_by, changed_at)
+        VALUES (gen_random_uuid(), md5(%1$L)::uuid, 'MADE', (SELECT producer_a FROM qa_ref),
+                (SELECT user_id FROM qa_ref), NOW());
+        UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
+               holder_producer_id = (SELECT producer_a FROM qa_ref)
+         WHERE id = md5(%1$L)::uuid $f$, label)
+$$;
+
+-- The carrier's order cancelled (triggers off for that only).
+CREATE FUNCTION pg_temp.cancelled(carrier TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$;
+        ALTER TABLE ordering.customer_order DISABLE TRIGGER USER;
+        UPDATE ordering.customer_order SET status = 'CANCELLED', cancellation_reason = 'qa',
+               cancellation_reason_code = 'OTHER'
+         WHERE id = (SELECT order_id FROM qa_carrier WHERE kind = %1$L);
+        ALTER TABLE ordering.customer_order ENABLE TRIGGER USER $f$, carrier)
+$$;
+
+-- Set label's making borne by the company after its order, with the FEE_RELEASED row.
+CREATE FUNCTION pg_temp.borne_after(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$;
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+        VALUES (gen_random_uuid(), md5(%1$L)::uuid, 'FEE_RELEASED', 'qa', (SELECT user_id FROM qa_ref),
+                NOW() + INTERVAL '1 second');
+        UPDATE ordering.plate_set SET company_borne = TRUE, fee_state = 'BORNE', fee_order_id = NULL,
+               borne_reason = 'CARRIER_CANCELLED_AFTER_MADE', borne_after_order_id = fee_order_id
+         WHERE id = md5(%1$L)::uuid $f$, label)
+$$;
+
+SELECT pg_temp.expect_fail('M3-1 borne after an order that is not cancelled', 'tg_plate_set_borne_after',
+    pg_temp.carried_made('qa-ps:m3a', 'live') || pg_temp.borne_after('qa-ps:m3a'));
+SELECT pg_temp.expect_fail('M3-2 borne after a cancelled order, the plates never made (given back, OWED, instead)',
+    'tg_plate_set_borne_after', pg_temp.carried('qa-ps:m3b', 'draft') || pg_temp.cancelled('draft')
+        || pg_temp.borne_after('qa-ps:m3b'));
+SELECT pg_temp.expect_fail('M3-3 the company takes a making over with no reason recorded', 'tg_plate_set_transition',
+    pg_temp.carried_made('qa-ps:m3c', 'live') || pg_temp.cancelled('live') || $f$;
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+        VALUES (gen_random_uuid(), md5('qa-ps:m3c')::uuid, 'FEE_RELEASED', 'qa', (SELECT user_id FROM qa_ref),
+                NOW() + INTERVAL '1 second');
+        UPDATE ordering.plate_set SET company_borne = TRUE, fee_state = 'BORNE', fee_order_id = NULL
+         WHERE id = md5('qa-ps:m3c')::uuid $f$);
+SELECT pg_temp.expect_fail('M3-4 borne after another order than the one carrying it', 'tg_plate_set_borne_after',
+    pg_temp.carried_made('qa-ps:m3d', 'live') || pg_temp.cancelled('live')
+        || replace(pg_temp.borne_after('qa-ps:m3d'), 'borne_after_order_id = fee_order_id',
+                   'borne_after_order_id = (SELECT order_id FROM qa_carrier WHERE kind = ''draft'')'));
+SELECT pg_temp.expect_fail('M3-5 borne after the cancellation with no FEE_RELEASED row', 'tg_plate_set_change_recorded',
+    pg_temp.carried_made('qa-ps:m3e', 'live') || pg_temp.cancelled('live') || $f$;
+        UPDATE ordering.plate_set SET company_borne = TRUE, fee_state = 'BORNE', fee_order_id = NULL,
+               borne_reason = 'CARRIER_CANCELLED_AFTER_MADE', borne_after_order_id = fee_order_id
+         WHERE id = md5('qa-ps:m3e')::uuid $f$);
+SELECT pg_temp.expect_ok('M3-6 a made set whose order was cancelled keeping nothing: the company bears it',
+    pg_temp.carried_made('qa-ps:m3f', 'live') || pg_temp.cancelled('live') || pg_temp.borne_after('qa-ps:m3f'));
+SELECT pg_temp.expect_fail('M3-7 the reason the company bears it after its order, rewritten', 'tg_plate_set_transition',
+    $f$UPDATE ordering.plate_set SET borne_after_order_id = (SELECT order_id FROM qa_carrier WHERE kind = 'draft')
+        WHERE id = md5('qa-ps:m3f')::uuid$f$);
+SELECT pg_temp.expect_fail('M3-8 a reason without its order', 'ck_plate_set_borne_reason', $f$
+        ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        UPDATE ordering.plate_set SET borne_after_order_id = NULL WHERE id = md5('qa-ps:m3f')::uuid$f$);
+SELECT pg_temp.expect_fail('M3-9 a reason on a set the company does not bear', 'ck_plate_set_borne_reason',
+    pg_temp.carried_made('qa-ps:m3g', 'draft') || $f$;
+        SET CONSTRAINTS ALL IMMEDIATE;
+        SET CONSTRAINTS ALL DEFERRED;
+        ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        UPDATE ordering.plate_set SET borne_reason = 'CARRIER_CANCELLED_AFTER_MADE',
+               borne_after_order_id = (SELECT order_id FROM qa_carrier WHERE kind = 'live')
+         WHERE id = md5('qa-ps:m3g')::uuid$f$);
+
+-- ---- SOAT-CODE-14 U3: an order stands on expired plates while it has a batch to produce (V20270420002860) ---------
+
+-- An order with a live contract and a batch neither released nor in production; its batches still to produce.
+CREATE TEMP TABLE qa_open_batch ON COMMIT DROP AS
+SELECT c.order_id, o.shipping_warehouse_id, b.id AS batch_id, b.seq
+  FROM ordering.sales_contract c JOIN ordering.delivery_batch b ON b.contract_id = c.id
+  JOIN ordering.customer_order o ON o.id = c.order_id
+ WHERE c.status <> 'CANCELLED'
+   AND c.order_id = (SELECT x.order_id FROM ordering.sales_contract x JOIN ordering.delivery_batch y
+                        ON y.contract_id = x.id
+                      WHERE x.status <> 'CANCELLED'
+                        AND NOT EXISTS (SELECT 1 FROM ordering.delivery_batch_release r WHERE r.delivery_batch_id = y.id)
+                        AND NOT EXISTS (SELECT 1 FROM ordering.production_order po WHERE po.delivery_batch_id = y.id
+                                          AND po.production_started_at IS NOT NULL AND po.status <> 'CANCELLED')
+                      ORDER BY x.order_id LIMIT 1)
+   AND NOT EXISTS (SELECT 1 FROM ordering.delivery_batch_release r WHERE r.delivery_batch_id = b.id)
+   AND NOT EXISTS (SELECT 1 FROM ordering.production_order po WHERE po.delivery_batch_id = b.id
+                     AND po.production_started_at IS NOT NULL AND po.status <> 'CANCELLED');
+
+-- Batches of that order released, as releases record them (the handover rules, which are not the point, off).
+CREATE FUNCTION pg_temp.released(which TEXT) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    ALTER TABLE ordering.delivery_batch_release DISABLE TRIGGER USER;
+    EXECUTE format($f$
+        INSERT INTO ordering.delivery_batch_release (delivery_batch_id, order_id, seq, warehouse_id, released_at,
+                                                     released_by)
+        SELECT b.batch_id, b.order_id, b.seq,
+               coalesce(b.shipping_warehouse_id, (SELECT id FROM warehouse.warehouse ORDER BY id LIMIT 1)), NOW(),
+               (SELECT user_id FROM qa_ref)
+          FROM qa_open_batch b WHERE %s $f$, which);
+    ALTER TABLE ordering.delivery_batch_release ENABLE TRIGGER USER;
+END $$;
+
+SELECT pg_temp.expect_true('U3-0 the demo seed has an order with a batch neither released nor in production',
+    EXISTS (SELECT 1 FROM qa_open_batch));
+SELECT pg_temp.expect_true('U3-1 such a batch: one to produce',
+    ordering.order_has_batch_to_produce((SELECT DISTINCT order_id FROM qa_open_batch)));
+SELECT pg_temp.released('b.seq < (SELECT max(seq) FROM qa_open_batch)');
+SELECT pg_temp.expect_true('U3-2 every other batch released (earlier batches ran): the last is still to produce',
+    ordering.order_has_batch_to_produce((SELECT DISTINCT order_id FROM qa_open_batch)));
+SELECT pg_temp.released('b.seq = (SELECT max(seq) FROM qa_open_batch)');
+SELECT pg_temp.expect_true('U3-3 the last released too: none left to produce, so no standing on expired plates',
+    NOT ordering.order_has_batch_to_produce((SELECT DISTINCT order_id FROM qa_open_batch)));
+
 ROLLBACK;

@@ -204,7 +204,15 @@ class QuoteMarginsAdapter implements QuoteMargins {
             params.addValue("zone", filter.zone().name());
         }
         if (filter.belowCostOnly()) {
-            having.append(" AND bool_or(sign > 0 AND price_zone = 'BELOW_COST')");
+            // SOAT-CODE-14 M4: or a plate fee approved below the plates' cost - the revision's approved review says so
+            // (below_cost, check_quote_price_review_below_cost)
+            having.append(" ").append("""
+                     AND (bool_or(sign > 0 AND price_zone = 'BELOW_COST')
+                          OR EXISTS (SELECT 1 FROM ordering.quote_price_review r
+                                      WHERE r.outcome = 'APPROVED' AND r.below_cost
+                                        AND (r.quote_id, r.revision) IN (SELECT b.quote_id, b.revision FROM shown b
+                                                                          WHERE b.row_key = shown.row_key
+                                                                            AND b.sign > 0)))""");
         }
         if (filter.zone() != null || filter.belowCostOnly()) {
             plate.append(" AND FALSE");   // a plate row has no price, so no zone

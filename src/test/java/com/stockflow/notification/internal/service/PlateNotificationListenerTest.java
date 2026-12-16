@@ -166,6 +166,22 @@ class PlateNotificationListenerTest {
                 PlateNotificationListener.makingUnpaid(needs, ref).body());
     }
 
+    @Test
+    @DisplayName("SOAT-CODE-13 N1: a making given back because a supplement took its SKU off the order paying for it "
+            + "says which order no longer prints with the plates")
+    void makingDroppedBySupplement() {
+        UUID set = UUID.randomUUID();
+        PlateMakingUnpaid.OrderRef ref = new PlateMakingUnpaid.OrderRef(UUID.randomUUID(), "SO-2612-0006");
+        PlateMakingUnpaid dropped = new PlateMakingUnpaid(set, List.of("ACME-CUP-01"),
+                PlateMakingUnpaid.Cause.CARRIER_DROPPED, UUID.randomUUID(), "SO-2612-0005", List.of(ref), DAY);
+        assertThat(PlateNotificationListener.makingUnpaid(dropped, ref).body()).contains("SO-2612-0005")
+                .isNotEqualTo(PlateNotificationListener.makingUnpaid(new PlateMakingUnpaid(set, List.of("ACME-CUP-01"),
+                        PlateMakingUnpaid.Cause.CARRIER_CANCELLED, UUID.randomUUID(), "SO-2612-0005", List.of(ref),
+                        DAY), ref).body());
+        assertThat(PlateNotificationListener.makingUnpaid(dropped, ref).dedupeKey())
+                .isEqualTo("plate-making-unpaid:" + set + ":" + ref.orderId());
+    }
+
     private record Posted(Collection<UUID> recipients, InboxMessage message) {
     }
 

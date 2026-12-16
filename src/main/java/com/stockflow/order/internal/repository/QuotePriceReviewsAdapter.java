@@ -40,7 +40,7 @@ class QuotePriceReviewsAdapter implements QuotePriceReviews {
     @Override
     public Review open(UUID quoteId, int revision, List<Line> lines, UUID by, Instant at, Instant dueAt) {
         UUID id = Identifiers.newId();
-        boolean belowCost = lines.stream().anyMatch(line -> line.zone() == PriceZone.BELOW_COST);
+        boolean belowCost = lines.stream().anyMatch(Line::belowCost);
         jdbc.update("""
                 INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, submitted_at, submitted_by,
                     due_at, below_cost, note_to_sales, version, created_at, created_by)
@@ -78,7 +78,7 @@ class QuotePriceReviewsAdapter implements QuotePriceReviews {
         // The lines first, while the review still waits (tg_quote_price_review_line_stage lets lines into a waiting
         // review only); below_cost then says what they say, checked at commit (tg_quote_price_review_below_cost).
         insertLines(reviewId, Stage.APPROVED, lines, at);
-        boolean belowCost = lines.stream().anyMatch(line -> line.zone() == PriceZone.BELOW_COST);
+        boolean belowCost = lines.stream().anyMatch(Line::belowCost);
         decide(reviewId, Outcome.APPROVED, by, at, reason, noteToSales, belowCost);
     }
 

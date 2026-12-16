@@ -27,11 +27,15 @@ public class PlateSetJpaEntity extends BaseEntity {
     @Column(name = "plate_count", nullable = false, updatable = false) private short plateCount;
     @Column(name = "cost", precision = 19, scale = 0) private BigDecimal cost;
     @Column(name = "cause", nullable = false, updatable = false, length = 24) private String cause;
-    @Column(name = "company_borne", nullable = false, updatable = false) private boolean companyBorne;
+    // Written at birth, and once more only when an order cancelled after the plates were made leaves the making to the
+    // company (SOAT-CODE-14 M3, bearAfterCancellation; tg_plate_set_transition).
+    @Column(name = "company_borne", nullable = false) private boolean companyBorne;
     @Column(name = "fee_order_id") private UUID feeOrderId;
     @Column(name = "fee_state", nullable = false, length = 16) private String feeState;
     @Column(name = "borne_for_quote_id", updatable = false) private UUID borneForQuoteId;
     @Column(name = "borne_for_order_id", updatable = false) private UUID borneForOrderId;
+    @Column(name = "borne_reason", length = 32) private String borneReason;
+    @Column(name = "borne_after_order_id") private UUID borneAfterOrderId;
     @Column(name = "origin_snapshot_id", updatable = false) private UUID originSnapshotId;
     @Column(name = "based_on_set_id", updatable = false) private UUID basedOnSetId;
     @Column(name = "base_set_id") private UUID baseSetId;
@@ -97,6 +101,16 @@ public class PlateSetJpaEntity extends BaseEntity {
         this.borneForOrderId = orderId;
     }
 
+    /**
+     * SOAT-CODE-14 M3: the company bears this made set's making after order {@code orderId}, which carried it, was
+     * cancelled keeping none of its money - once ({@code ck_plate_set_borne_reason}, {@code tg_plate_set_transition}).
+     */
+    public void bearAfterCancellation(UUID orderId) {
+        this.companyBorne = true;
+        this.borneReason = "CARRIER_CANCELLED_AFTER_MADE";
+        this.borneAfterOrderId = orderId;
+    }
+
     /** A set built on a base prints with that base's remake from now on ({@code PlateSet.baseAdopted}). */
     public void adoptBase(UUID remadeBaseId) {
         this.baseSetId = remadeBaseId;
@@ -112,6 +126,8 @@ public class PlateSetJpaEntity extends BaseEntity {
     public String getFeeState() { return feeState; }
     public UUID getBorneForQuoteId() { return borneForQuoteId; }
     public UUID getBorneForOrderId() { return borneForOrderId; }
+    public String getBorneReason() { return borneReason; }
+    public UUID getBorneAfterOrderId() { return borneAfterOrderId; }
     public UUID getOriginSnapshotId() { return originSnapshotId; }
     public UUID getBasedOnSetId() { return basedOnSetId; }
     public UUID getBaseSetId() { return baseSetId; }

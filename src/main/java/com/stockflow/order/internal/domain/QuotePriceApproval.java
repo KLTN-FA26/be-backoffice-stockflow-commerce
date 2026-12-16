@@ -75,9 +75,12 @@ public final class QuotePriceApproval {
         return pairs.stream().map(Pair::now).toList();
     }
 
-    /** Whether a break is below its cost now: approving needs the reason written down (BR-Q15). */
+    /**
+     * Whether a break, or a plate fee, is below its cost now: approving needs the reason written down (BR-Q15;
+     * {@link QuotePriceReviews.Line#belowCost}).
+     */
     public boolean belowCost() {
-        return pairs.stream().anyMatch(pair -> pair.now().zone() == PriceZone.BELOW_COST);
+        return pairs.stream().anyMatch(pair -> pair.now().belowCost());
     }
 
     /** Whether anything is still below its floor now; false when a cost fell enough to lift every break above it. */

@@ -107,13 +107,15 @@ CREATE FUNCTION pg_temp.goods(price BIGINT, zone TEXT, extra TEXT DEFAULT '', st
       FROM qa_ref
 $$;
 
--- A plate fee line of the review: price 100 against a cost of 200, below its floor.
-CREATE FUNCTION pg_temp.plate(stage TEXT DEFAULT 'SUBMITTED') RETURNS TEXT LANGUAGE sql AS $$
+-- A plate fee line of the review against a cost of 200: at its cost by default; below it - below cost, SOAT-CODE-13 Q5,
+-- V20270420002840 - when price is under 200.
+CREATE FUNCTION pg_temp.plate(stage TEXT DEFAULT 'SUBMITTED', price BIGINT DEFAULT 200) RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$
         INSERT INTO ordering.quote_price_review_line (id, review_id, stage, kind, line_no, sku, price, unit_cost,
             floor_price, price_zone)
-        VALUES (gen_random_uuid(), %L, %L, 'PLATE_FEE', 1, 'PLATE', 100, 200, 200, 'BELOW_FLOOR')$f$,
-        md5('qa:qprl:review')::uuid, stage)
+        VALUES (gen_random_uuid(), %L, %L, 'PLATE_FEE', 1, 'PLATE', %s, 200, 200, %L)$f$,
+        md5('qa:qprl:review')::uuid, stage, price,
+        CASE WHEN price < 200 THEN 'BELOW_FLOOR' ELSE 'AT_OR_ABOVE_SUGGESTED' END)
 $$;
 
 \echo '--- the lines (ck_quote_price_review_line_*)'
@@ -127,7 +129,7 @@ SELECT pg_temp.expect_fail_by('L2b a goods line measured against another SKU''s 
     replace(pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR'),
             (SELECT quote_literal(sheet_id) FROM qa_ref), (SELECT quote_literal(s.id) FROM ordering.sku_cost_sheet s, qa_ref WHERE s.sku <> qa_ref.sku ORDER BY s.id LIMIT 1)));
 SELECT pg_temp.expect_fail_by('L3 a floor under the cost', 'ck_quote_price_review_line_figures',
-    replace(pg_temp.plate(), '200, 200,', '200, 150,'));
+    replace(pg_temp.plate(), '200, 200, 200,', '200, 200, 150,'));
 SELECT pg_temp.expect_fail_by('L4 a plate fee with a pair', 'ck_quote_price_review_line_shape', format($q$
     INSERT INTO ordering.quote_price_review_line (id, review_id, stage, kind, line_no, sku, price, unit_cost,
         floor_price, min_markup_percent, target_markup_percent, price_zone)
@@ -146,6 +148,24 @@ SELECT pg_temp.expect_fail_by('L8 a line rewritten', 'append-only', format($q$
     UPDATE ordering.quote_price_review_line SET price = price - 1 WHERE review_id = %L $q$,
     md5('qa:qprl:review')::uuid));
 SELECT pg_temp.expect_ok('L9 a plate fee whose cost is its floor', pg_temp.plate());
+SELECT pg_temp.expect_fail_by('L9a Q5: a plate fee below the plates'' cost on a review not flagged',
+    'below_cost must say', replace(pg_temp.plate('SUBMITTED', 0), '''PLATE_FEE'', 1,', '''PLATE_FEE'', 2,'));
+-- Whether stmt passes every check up to commit; undone either way.
+CREATE FUNCTION pg_temp.passes(stmt TEXT) RETURNS BOOLEAN LANGUAGE plpgsql AS $$
+BEGIN
+    BEGIN
+        EXECUTE stmt;
+        SET CONSTRAINTS ALL IMMEDIATE;
+        RAISE EXCEPTION 'qa-sentinel';
+    EXCEPTION WHEN OTHERS THEN
+        SET CONSTRAINTS ALL DEFERRED;
+        RETURN SQLERRM = 'qa-sentinel';
+    END;
+END $$;
+SELECT pg_temp.expect_true('L9b Q5: the same with the review flagged below cost',
+    pg_temp.passes(replace(pg_temp.plate('SUBMITTED', 0), '''PLATE_FEE'', 1,', '''PLATE_FEE'', 2,')
+        || format('; UPDATE ordering.quote_price_review SET below_cost = TRUE WHERE id = %L',
+                  md5('qa:qprl:review')::uuid)));
 
 \echo '--- below_cost (tg_quote_price_review_below_cost)'
 SELECT pg_temp.expect_fail_by('C1 a line below cost on a review not flagged', 'below_cost must say',

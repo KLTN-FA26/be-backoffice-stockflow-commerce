@@ -14,8 +14,8 @@ import java.util.UUID;
  * @param plateSetId           the set whose making is owed
  * @param skus                 the set's SKUs, in SKU order
  * @param cause                how the orders came to it
- * @param cancelledOrderId     CARRIER_CANCELLED only: the order that carried the making and was cancelled before
- *                             production; else null
+ * @param cancelledOrderId     CARRIER_CANCELLED or CARRIER_DROPPED only: the order that carried the making and was
+ *                             cancelled, or no longer prints with it, before production; else null
  * @param cancelledOrderNumber its number; else null
  * @param orders               the live orders printing with the set that carry no fee for it, in number order; never
  *                             empty
@@ -33,6 +33,11 @@ public record PlateMakingUnpaid(UUID plateSetId, List<String> skus, Cause cause,
     public enum Cause {
         /** The order carrying the making was cancelled before the plates were made: the fee was given back. */
         CARRIER_CANCELLED,
+        /**
+         * SOAT-CODE-13 N1: a supplement took off every SKU of the order carrying the making that prints with it, before
+         * the plates were made: the fee was given back.
+         */
+        CARRIER_DROPPED,
         /**
          * The order prints with a making decided owed after it was signed (a remake, a base made again, a full set), or
          * converted from a quote that did not charge it because another order carried it then.

@@ -104,10 +104,9 @@ class QuotePlateFeeFullSetIntegrationTest {
                 false);
         CustomerSkuRows.Issued revision = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10, "STANDARD",
                 false);
-        UUID producer = jdbc.queryForObject("SELECT id FROM ordering.producer WHERE status = 'ACTIVE' ORDER BY code, "
-                + "id LIMIT 1", UUID.class);
-        UUID base = tx.execute(s -> PlateSetRows.notMade(jdbc, parent.id()));
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, base, producer,
+        // The parent's plates made a month ago and paid for before (fee state NONE): the revision's first quote owes
+        // only its own PARTIAL making, not its base's (SOAT-CODE-9 #1 charges an unpaid base too).
+        UUID base = tx.execute(s -> PlateSetRows.usable(jdbc, parent.id(),
                 LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).minusMonths(1)));
         UUID partial = tx.execute(s -> PlateSetRows.partial(jdbc, revision.id(), base));
         return new World(revision.sku(), base, partial);
