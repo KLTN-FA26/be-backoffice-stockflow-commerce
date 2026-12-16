@@ -6,7 +6,8 @@
 --   - a quote becomes SENT only with a band on every break of a carton line, and with a break below its floor only
 --     with an approved price review of that revision (tg_quote_send_ready) - and then with exactly the figures that
 --     approval measured (D1, V20270420002120);
---   - once the quote is not a draft its breaks are frozen: no insert, update or delete (tg_quote_price_tier_band_frozen);
+--   - once the quote is not a draft its breaks are frozen: no insert, update or delete (tg_quote_price_tier_band_frozen),
+--     a band-less break joining only a line inserted in the same transaction, not one merely rewritten (SOAT-CODE-6 #2);
 --   - c.11: where a quote drawn up again came from is one source, not itself, and never changes.
 -- Each refusal names the rule. Needs the demo seed. Rolled back at the end.
 -- =============================================================================
@@ -166,6 +167,17 @@ SELECT pg_temp.expect_fail_by('F2 a sent break deleted', 'kept as sent', format(
 SELECT pg_temp.expect_fail_by('F3 a break added to a sent quote', 'kept as sent',
     replace(pg_temp.banded((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED'), ''', 20, ',
             ''', 40, '));
+-- SOAT-CODE-6 #2: the line of this script was inserted in this transaction and is noted so. Forgetting that note
+-- stands for a line inserted by an earlier transaction: rewriting it now (its xmin the current transaction, which the
+-- old check took for "born now") opens nothing.
+SELECT pg_temp.expect_true('F3b a line inserted in this transaction is noted as born in it',
+    position(',' || md5('qa:qbs:line')::uuid::text || ','
+             IN coalesce(current_setting('stockflow.quote_lines_born', true), '') || ',') > 0);
+SELECT set_config('stockflow.quote_lines_born', '', true);
+SELECT pg_temp.expect_fail_by('F3c a band-less break added after a sent line of before was rewritten', 'kept as sent',
+    format($q$ UPDATE ordering.quote_line SET line_no = line_no WHERE id = %1$L;
+               INSERT INTO ordering.quote_price_tier (quote_line_id, min_quantity, unit_price) VALUES (%1$L, 40, 5000) $q$,
+           md5('qa:qbs:line')::uuid));
 SELECT pg_temp.expect_ok('F4 back to a draft, its bands may be cleared', format($q$
     UPDATE ordering.quote SET status = 'DRAFT', revision = revision + 1,
         revision_cause = 'SALES_WITHDRAWN', revision_note = 'QA' WHERE id = %1$L;
