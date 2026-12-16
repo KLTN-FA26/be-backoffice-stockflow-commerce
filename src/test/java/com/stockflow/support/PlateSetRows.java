@@ -88,7 +88,7 @@ public final class PlateSetRows {
         UUID set = Identifiers.newId();
         jdbc.update("""
                 INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
-                                                origin_snapshot_id, based_on_set_id, status, entered_by, entered_at)
+                                                origin_snapshot_id, base_set_id, status, entered_by, entered_at)
                 SELECT ?, b.method_code, 'REUSABLE', 1, 600000, 'PARTIAL', FALSE, c.design_snapshot_id, b.id,
                        'NOT_MADE', b.entered_by, NOW()
                   FROM product.customer_skus c, ordering.plate_set b WHERE c.id = ? AND b.id = ?""",

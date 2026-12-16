@@ -22,8 +22,8 @@ import java.util.UUID;
 
 /**
  * What the plate sets read in SQL, inside {@code ordering} (KE-HOACH 3.11.3; THIET-KE c.12): their SKUs, what each
- * printed (the production orders not cancelled that went into production with a line of the set, or of a PARTIAL set
- * built on it - that run printed with this set's other plates too), and the page of a filtered list, where EXPIRED is
+ * printed (the production orders not cancelled that went into production with a line of the set, or of a set built
+ * on it ({@code base_set_id}) - that run printed with this set's other plates too), and the page of a filtered list, where EXPIRED is
  * worked out in the same statement from the methods' limits the caller passes (read from {@code product :: api}: no
  * cross-schema join). One statement per kind of fact, whatever the number of sets.
  *
@@ -72,7 +72,7 @@ public class PlateUsageQuery {
                    max((o.production_started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS last_used,
                    coalesce(sum(l.received_cartons::bigint * l.units_per_carton), 0) AS units
               FROM ordering.plate_set s
-              JOIN ordering.plate_set t ON t.id = s.id OR (t.based_on_set_id = s.id AND t.cause = 'PARTIAL')
+              JOIN ordering.plate_set t ON t.id = s.id OR t.base_set_id = s.id
               JOIN ordering.production_order_line l ON l.plate_set_id = t.id
               JOIN ordering.production_order o ON o.id = l.production_order_id
              WHERE o.production_started_at IS NOT NULL AND o.status <> 'CANCELLED'
@@ -129,13 +129,23 @@ public class PlateUsageQuery {
                 rs.getObject(3, UUID.class)), setId);
     }
 
-    /** The base of each PARTIAL set among {@code setIds}, by the PARTIAL set's id. */
+    /**
+     * The base of each set built on one among {@code setIds}, and of each base down the chain
+     * ({@code ordering.plate_set_printing}; SOAT-CODE-9 #2: a set made from a PARTIAL set prints on the same base), by
+     * the id of the set built on it.
+     */
     public Map<UUID, UUID> basesOf(Collection<UUID> setIds) {
         Map<UUID, UUID> found = new HashMap<>();
         if (setIds.isEmpty()) {
             return found;
         }
-        jdbc.query("SELECT id, based_on_set_id FROM ordering.plate_set WHERE id = ANY (?) AND cause = 'PARTIAL'",
+        jdbc.query("""
+                WITH RECURSIVE chain AS (
+                    SELECT s.id, s.base_set_id, 0 AS depth FROM ordering.plate_set s WHERE s.id = ANY (?)
+                    UNION
+                    SELECT b.id, b.base_set_id, c.depth + 1 FROM chain c JOIN ordering.plate_set b ON b.id = c.base_set_id
+                     WHERE c.depth < 20)
+                SELECT DISTINCT id, base_set_id FROM chain WHERE base_set_id IS NOT NULL""",
                 rs -> {
                     found.put(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class));
                 }, (Object) setIds.toArray(UUID[]::new));
@@ -143,7 +153,133 @@ public class PlateUsageQuery {
     }
 
     /**
-     * The live (not RETIRED) PARTIAL sets built on each of {@code baseIds}, by base, in id order: what adopts a base
+     * Every live set built on one of {@code setIds}, directly or through another (a revision of a revision), with each
+     * of {@code setIds} itself: what a set is still needed for and what its SKU's retirement locks (SOAT-CODE-9 #4).
+     */
+    public Set<UUID> builtOn(Collection<UUID> setIds) {
+        Set<UUID> found = new HashSet<>(setIds);
+        if (setIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query("""
+                WITH RECURSIVE built AS (
+                    SELECT s.id, 0 AS depth FROM ordering.plate_set s WHERE s.id = ANY (?)
+                    UNION
+                    SELECT p.id, b.depth + 1 FROM built b
+                      JOIN ordering.plate_set p ON p.base_set_id = b.id AND p.status <> 'RETIRED'
+                     WHERE b.depth < 20)
+                SELECT DISTINCT id FROM built""",
+                rs -> {
+                    found.add(rs.getObject(1, UUID.class));
+                }, (Object) setIds.toArray(UUID[]::new));
+        return found;
+    }
+
+    /**
+     * Those of {@code setIds} whose fee was given back - an order cancelled before the set was made - and that no order
+     * carries since (SOAT-CODE-8 #1): the latest fee row of the set's history is FEE_RELEASED.
+     */
+    public Set<UUID> feeReleased(Collection<UUID> setIds) {
+        Set<UUID> found = new HashSet<>();
+        if (setIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query("""
+                SELECT s.id FROM ordering.plate_set s
+                 WHERE s.id = ANY (?) AND s.fee_order_id IS NULL
+                   AND (SELECT c.action FROM ordering.plate_set_change c
+                         WHERE c.plate_set_id = s.id AND c.action IN ('FEE_RECORDED', 'FEE_RELEASED')
+                         ORDER BY c.changed_at DESC, c.id DESC LIMIT 1) = 'FEE_RELEASED'""",
+                rs -> {
+                    found.add(rs.getObject(1, UUID.class));
+                }, (Object) setIds.toArray(UUID[]::new));
+        return found;
+    }
+
+    /**
+     * The live orders other than {@code orderId} that print with set {@code setId} - an order line of one of its SKUs,
+     * or of a live set built on it - and do not carry its fee: whom the release of an order's plate fee concerns
+     * (SOAT-CODE-8 #1), with their numbers.
+     */
+    public List<OrderNeedingSet> ordersNeeding(UUID setId, UUID orderId) {
+        return jdbc.query("""
+                WITH RECURSIVE built AS (
+                    SELECT ?::uuid AS id, 0 AS depth
+                    UNION
+                    SELECT p.id, b.depth + 1 FROM built b
+                      JOIN ordering.plate_set p ON p.base_set_id = b.id AND p.status <> 'RETIRED'
+                     WHERE b.depth < 20)
+                SELECT DISTINCT o.id, o.order_number
+                  FROM built b JOIN ordering.plate_set_sku p ON p.plate_set_id = b.id
+                  JOIN ordering.order_line l ON l.sku = p.sku
+                  JOIN ordering.customer_order o ON o.id = l.order_id
+                 WHERE o.id <> ? AND o.status NOT IN ('DELIVERED', 'RETURNED', 'REFUNDED', 'PARTIALLY_REFUNDED',
+                                                      'COMPLETED', 'CANCELLED', 'CLOSED')
+                 ORDER BY o.order_number""",
+                (rs, i) -> new OrderNeedingSet(rs.getObject(1, UUID.class), rs.getString(2)), setId, orderId);
+    }
+
+    /** A plate set made whose making the company bears, whole or in part ({@code order :: api PlateCostsBorne}). */
+    public record BorneRow(UUID plateSetId, LocalDate madeOn, String kind, java.math.BigDecimal amount, UUID orderId) {
+    }
+
+    /**
+     * The kept sets made from {@code from} to {@code to} whose making the company bears: the company's own
+     * (COMPANY_BORNE); the customer's that no order carries (NO_ORDER_CARRIES; a backfill is not counted); a full set
+     * carrying the fee its PARTIAL set's order took, beyond what the PARTIAL set cost (FULL_SET_EXCESS). A set with no
+     * cost entered bears nothing yet.
+     */
+    public List<BorneRow> borne(LocalDate from, LocalDate to) {
+        return jdbc.query("""
+                SELECT s.id, s.made_on,
+                       CASE WHEN s.company_borne THEN 'COMPANY_BORNE'
+                            WHEN s.fee_order_id IS NULL THEN 'NO_ORDER_CARRIES'
+                            ELSE 'FULL_SET_EXCESS' END AS kind,
+                       CASE WHEN s.company_borne OR s.fee_order_id IS NULL THEN s.cost
+                            ELSE s.cost - p.cost END AS amount,
+                       CASE WHEN s.company_borne OR s.fee_order_id IS NULL THEN NULL ELSE s.fee_order_id END
+                  FROM ordering.plate_set s
+                  LEFT JOIN ordering.plate_set p ON p.id = s.based_on_set_id AND p.base_set_id IS NOT NULL
+                       AND p.retired_kind = 'REPLACED' AND s.base_set_id IS NULL
+                 WHERE s.plate_reuse = 'REUSABLE' AND s.status <> 'NOT_MADE' AND s.cause <> 'BACKFILL'
+                   AND s.cost IS NOT NULL AND s.made_on BETWEEN ? AND ?
+                   AND (s.company_borne OR s.fee_order_id IS NULL
+                        OR (p.id IS NOT NULL AND p.fee_order_id = s.fee_order_id AND s.cost > p.cost))
+                 ORDER BY s.made_on, s.id""",
+                (rs, i) -> new BorneRow(rs.getObject(1, UUID.class), rs.getObject(2, LocalDate.class),
+                        rs.getString(3), rs.getBigDecimal(4), rs.getObject(5, UUID.class)),
+                Date.valueOf(from), Date.valueOf(to));
+    }
+
+    /**
+     * Those of {@code skus} an open order still prints: a customer order not finished, or a production order not yet
+     * in production (the orders of {@code ordering.plate_set_still_needed}).
+     */
+    public Set<String> skusStillOrdered(Collection<String> skus) {
+        Set<String> found = new HashSet<>();
+        if (skus.isEmpty()) {
+            return found;
+        }
+        jdbc.query("""
+                SELECT l.sku FROM ordering.order_line l JOIN ordering.customer_order o ON o.id = l.order_id
+                 WHERE l.sku = ANY (?) AND o.status NOT IN ('DELIVERED', 'RETURNED', 'REFUNDED', 'PARTIALLY_REFUNDED',
+                                                            'COMPLETED', 'CANCELLED', 'CLOSED')
+                UNION
+                SELECT l.sku FROM ordering.production_order_line l
+                  JOIN ordering.production_order o ON o.id = l.production_order_id
+                 WHERE l.sku = ANY (?) AND o.production_started_at IS NULL AND o.status NOT IN ('CANCELLED', 'CLOSED')""",
+                rs -> {
+                    found.add(rs.getString(1));
+                }, (Object) skus.toArray(String[]::new), (Object) skus.toArray(String[]::new));
+        return found;
+    }
+
+    /** An order printing with a set whose fee was given back. */
+    public record OrderNeedingSet(UUID orderId, String orderNumber) {
+    }
+
+    /**
+     * The live (not RETIRED) sets built on each of {@code baseIds} ({@code base_set_id}), by base, in id order: what adopts a base
      * made again, or a full set (owner decision D3), and what the screen shows waiting on a retired set.
      */
     public Map<UUID, List<UUID>> livePartialsOn(Collection<UUID> baseIds) {
@@ -152,8 +288,8 @@ public class PlateUsageQuery {
             return found;
         }
         jdbc.query("""
-                SELECT based_on_set_id, id FROM ordering.plate_set
-                 WHERE based_on_set_id = ANY (?) AND cause = 'PARTIAL' AND status <> 'RETIRED' ORDER BY id""",
+                SELECT base_set_id, id FROM ordering.plate_set
+                 WHERE base_set_id = ANY (?) AND status <> 'RETIRED' ORDER BY id""",
                 rs -> {
                     found.computeIfAbsent(rs.getObject(1, UUID.class), k -> new ArrayList<>())
                             .add(rs.getObject(2, UUID.class));
@@ -289,7 +425,7 @@ public class PlateUsageQuery {
                   JOIN ordering.production_order o ON o.id = l.production_order_id
                   JOIN ordering.plate_set t ON t.id = l.plate_set_id
                   JOIN ordering.plate_set s ON s.id = ?
-                 WHERE t.id = s.id OR (t.based_on_set_id = s.id AND t.cause = 'PARTIAL'
+                 WHERE t.id = s.id OR (t.base_set_id = s.id
                        AND (o.production_started_at IS NULL
                             OR (o.production_started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= s.made_on))
                  ORDER BY coalesce(o.production_started_at, o.created_at) DESC, o.id DESC

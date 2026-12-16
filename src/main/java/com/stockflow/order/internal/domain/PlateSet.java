@@ -31,17 +31,21 @@ import java.util.UUID;
  * {@code tg_plate_set_insert}, {@code tg_plate_set_transition}, {@code tg_plate_set_change_recorded}.</p>
  *
  * @param perRun        plates made for every run: IN_USE from birth, kept by nobody, never expiring
- * @param cost          whole dong; above 0, except a backfilled kept set with no fee on record
+ * @param cost          whole dong, above 0; null only for a backfilled set nobody entered a cost for yet - "no cost",
+ *                      never read as 0 (SOAT-CODE-8 #3; {@code ck_plate_set_cost})
  * @param companyBorne  never charged to a customer (a workshop's or a change of producer's remake)
  * @param feeOrderId    the order carrying this making's plate fee (B2.5); null while none does
- * @param basedOnSetId  the parent's set a PARTIAL set completes, or the set a remake replaces
+ * @param basedOnSetId  the set a remake replaces; null unless a remake (SOAT-CODE-9 #2: one fact per column)
+ * @param baseSetId     the set whose other plates this one prints with: a PARTIAL set's base, kept by every set made
+ *                      from it (a remake, new plates at another producer) - a "partial" set ({@link #partial}); null for
+ *                      a whole set, a full set included
  * @param extendedUnits pieces added to the method's life by "Vẫn dùng được"
  * @param enteredBy     who drew it up; null only for a backfilled set
  */
 @SuppressWarnings("java:S107") // one component per column of ordering.plate_set
 public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCount, BigDecimal cost,
                        PlateSetCause cause, boolean companyBorne, UUID feeOrderId, UUID originSnapshotId,
-                       UUID basedOnSetId, PlateSetStatus status, UUID holderProducerId, LocalDate madeOn,
+                       UUID basedOnSetId, UUID baseSetId, PlateSetStatus status, UUID holderProducerId, LocalDate madeOn,
                        LocalDate extendedUntil, Long extendedUnits, PlateRetiredKind retiredKind,
                        String retiredReason, UUID retiredBy, Instant retiredAt, String note, UUID enteredBy,
                        Instant enteredAt, long version) {
@@ -60,7 +64,9 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
         Objects.requireNonNull(methodCode, "methodCode");
         Objects.requireNonNull(cause, "cause");
         Objects.requireNonNull(status, "status");
-        Objects.requireNonNull(cost, "cost");
+        if (cost == null && cause != PlateSetCause.BACKFILL) {
+            throw new IllegalStateException("Plate set " + id + ": only a backfilled set may have no cost entered");
+        }
         // The CHECKs of ordering.plate_set, so a row that breaks one fails on load rather than in a decision.
         if (perRun && (holderProducerId != null || madeOn != null || status == PlateSetStatus.NOT_MADE
                 || extendedUntil != null || extendedUnits != null || cause.remake())) {
@@ -72,8 +78,13 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
         if ((status == PlateSetStatus.RETIRED) != (retiredKind != null)) {
             throw new IllegalStateException("Plate set " + id + ": a retired set says why, and only a retired set");
         }
-        if ((basedOnSetId != null) != (cause == PlateSetCause.PARTIAL || cause.remake())) {
-            throw new IllegalStateException("Plate set " + id + ": a part made again or a remake names its set");
+        if ((basedOnSetId != null) != cause.remake()) {
+            throw new IllegalStateException("Plate set " + id + ": a remake, and only a remake, names the set it replaces");
+        }
+        if ((cause == PlateSetCause.PARTIAL && baseSetId == null)
+                || (baseSetId != null && cause != PlateSetCause.PARTIAL && !cause.remake())
+                || id.equals(baseSetId) || id.equals(basedOnSetId)) {
+            throw new IllegalStateException("Plate set " + id + ": a PARTIAL set, or a set made from one, names its base");
         }
     }
 
@@ -85,8 +96,22 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
      */
     @SuppressWarnings("java:S107") // one argument per fact of a new set
     public static PlateSet born(UUID id, String methodCode, boolean perRun, int plateCount, BigDecimal cost,
-                                PlateSetCause cause, boolean companyBorne, UUID originSnapshotId, UUID basedOnSetId,
+                                PlateSetCause cause, boolean companyBorne, UUID originSnapshotId, UUID builtOn,
                                 UUID by, Instant at) {
+        // The one set it names: a PARTIAL set's base, a remake's replaced set (a remake of a whole set has no base).
+        return born(id, methodCode, perRun, plateCount, cost, cause, companyBorne, originSnapshotId,
+                cause.remake() ? builtOn : null, cause == PlateSetCause.PARTIAL ? builtOn : null, by, at);
+    }
+
+    /**
+     * A new set, naming both facts (SOAT-CODE-9 #2): {@code basedOnSetId} the set a remake replaces,
+     * {@code baseSetId} the base whose other plates it prints with - a PARTIAL set's, or the one a set made from a
+     * PARTIAL set keeps.
+     */
+    @SuppressWarnings("java:S107") // one argument per fact of a new set
+    public static PlateSet born(UUID id, String methodCode, boolean perRun, int plateCount, BigDecimal cost,
+                                PlateSetCause cause, boolean companyBorne, UUID originSnapshotId, UUID basedOnSetId,
+                                UUID baseSetId, UUID by, Instant at) {
         if (cause == PlateSetCause.BACKFILL) {
             throw new IllegalArgumentException("Only V20270420000800 backfills a set");
         }
@@ -97,7 +122,7 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
             throw invalid("plateCount", "Range", "A plate set has 0 to 99 plates");
         }
         return new PlateSet(id, methodCode, perRun, plateCount, requireCost(cost), cause,
-                companyBorne || cause.alwaysCompanyBorne(), null, originSnapshotId, basedOnSetId,
+                companyBorne || cause.alwaysCompanyBorne(), null, originSnapshotId, basedOnSetId, baseSetId,
                 perRun ? PlateSetStatus.IN_USE : PlateSetStatus.NOT_MADE, null, null, null, null, null, null, null,
                 null, null, Objects.requireNonNull(by, "by"), at, 0);
     }
@@ -186,31 +211,34 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
      *         another producer, which leave the base live) of this set's base
      */
     public PlateSet baseAdopted(PlateSet remade) {
-        if (cause != PlateSetCause.PARTIAL || status == PlateSetStatus.RETIRED) {
-            throw new IllegalStateException("Plate set " + id + " is not a live PARTIAL set");
+        if (!partial() || status == PlateSetStatus.RETIRED) {
+            throw new IllegalStateException("Plate set " + id + " is not a live set built on a base");
         }
         if (!remade.cause().remake() || remade.cause() == PlateSetCause.REMAKE_PRODUCER
-                || !Objects.equals(remade.basedOnSetId(), basedOnSetId)) {
-            throw new IllegalStateException("Plate set " + remade.id() + " does not make base " + basedOnSetId
+                || !Objects.equals(remade.basedOnSetId(), baseSetId)) {
+            throw new IllegalStateException("Plate set " + remade.id() + " does not make base " + baseSetId
                     + " again");
         }
         return new PlateSet(id, methodCode, perRun, plateCount, cost, cause, companyBorne, feeOrderId,
-                originSnapshotId, remade.id(), status, holderProducerId, madeOn, extendedUntil, extendedUnits,
+                originSnapshotId, basedOnSetId, remade.id(), status, holderProducerId, madeOn, extendedUntil, extendedUnits,
                 retiredKind, retiredReason, retiredBy, retiredAt, note, enteredBy, enteredAt, version);
     }
 
     /**
      * The cost corrected: only before the plates are made, or for a set made for every run (the next runs' cost).
      *
+     * <p>A backfilled set nobody entered a cost for (null) is given its first one the same way (SOAT-CODE-8 #3).</p>
+     *
      * @throws BusinessException {@code PLATE_SET_STATE_INVALID} otherwise; {@code PLATE_SET_INVALID} (field
      *         {@code cost}) for a cost not whole, not above 0, or unchanged
      */
     public PlateSet costCorrected(BigDecimal newCost) {
-        if (!(status == PlateSetStatus.NOT_MADE || (perRun && status == PlateSetStatus.IN_USE))) {
+        if (!(status == PlateSetStatus.NOT_MADE || (perRun && status == PlateSetStatus.IN_USE)
+              || (cost == null && status == PlateSetStatus.IN_USE))) {
             throw state("given another cost once made");
         }
         BigDecimal checked = requireCost(newCost);
-        if (checked.compareTo(cost) == 0) {
+        if (cost != null && checked.compareTo(cost) == 0) {
             throw invalid("cost", "Changed", "The cost is already " + cost.toPlainString());
         }
         return with(status, holderProducerId, madeOn, checked, extendedUntil, extendedUnits, null, null, null, null);
@@ -219,7 +247,9 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
     /**
      * B2.5: order {@code orderId} carries this making's plate fee - recorded when the quote charging it becomes that
      * order, once ({@code tg_plate_set_fee_order}). Never on a set made for every run (each run is charged, nothing is
-     * recorded) nor on one the company bears ({@code ck_plate_set_fee_order}).
+     * recorded), on one the company bears ({@code ck_plate_set_fee_order}), nor on a retired one (SOAT-CODE-8 #5). A
+     * set made already that no order carries may still be carried by the order of a quote that charged it while it was
+     * not made: that order pays for the making once (SOAT-CODE-8 #1).
      *
      * @throws BusinessException {@code QUOTE_PLATE_FEE_REORDER} when another order carries it already
      */
@@ -228,6 +258,10 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
         if (perRun || companyBorne) {
             throw new IllegalStateException("Plate set " + id + ": a fee is recorded only on a kept set the customer "
                     + "pays for");
+        }
+        if (status == PlateSetStatus.RETIRED) {
+            // SOAT-CODE-8 #5: a retired set is never made (again); its remake carries the fee ({@code tg_plate_set_transition}).
+            throw new IllegalStateException("Plate set " + id + ": a retired set carries no new plate fee");
         }
         if (orderId.equals(feeOrderId)) {
             return this;
@@ -255,7 +289,7 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
 
     private PlateSet withFeeOrder(UUID orderId) {
         return new PlateSet(id, methodCode, perRun, plateCount, cost, cause, companyBorne, orderId, originSnapshotId,
-                basedOnSetId, status, holderProducerId, madeOn, extendedUntil, extendedUnits, retiredKind,
+                basedOnSetId, baseSetId, status, holderProducerId, madeOn, extendedUntil, extendedUnits, retiredKind,
                 retiredReason, retiredBy, retiredAt, note, enteredBy, enteredAt, version);
     }
 
@@ -301,6 +335,19 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
 
     public boolean live() {
         return status != PlateSetStatus.RETIRED;
+    }
+
+    /**
+     * Prints with the other plates of a base ({@link #baseSetId}): a PARTIAL set, or a set made from one - its remake,
+     * new plates at another producer - which completes the same base (SOAT-CODE-9 #2).
+     */
+    public boolean partial() {
+        return baseSetId != null;
+    }
+
+    /** Whether the Production Coordinator entered what making it costs (SOAT-CODE-8 #3); false only for a backfill. */
+    public boolean costEntered() {
+        return cost != null;
     }
 
     private void requireStatus(PlateSetStatus wanted, String move) {
@@ -350,7 +397,7 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
                           LocalDate keptUntil, Long moreUnits, PlateRetiredKind kind, String reason, UUID by,
                           Instant at) {
         return new PlateSet(id, methodCode, perRun, plateCount, newCost, cause, companyBorne, feeOrderId,
-                originSnapshotId, basedOnSetId, newStatus, holder, made, keptUntil, moreUnits,
+                originSnapshotId, basedOnSetId, baseSetId, newStatus, holder, made, keptUntil, moreUnits,
                 kind == null ? retiredKind : kind, kind == null ? retiredReason : reason,
                 kind == null ? retiredBy : by, kind == null ? retiredAt : at, note, enteredBy, enteredAt, version);
     }

@@ -13,9 +13,10 @@ import java.util.UUID;
 /**
  * {@code ordering.plate_set} (V20270420000800; KE-HOACH 3.11.3): the table mapping and nothing else. The rules are the
  * {@code PlateSet} aggregate's; {@link #apply} copies what a move changed - status, keeper, the day it was made, cost,
- * extension, retirement - and the columns a set never changes are not updatable. {@code based_on_set_id} is updatable
- * for one move only: a PARTIAL set adopting its base's remake ({@link #adoptBase}; owner decision D3,
- * {@code tg_plate_set_base_adopted}).
+ * extension, retirement - and the columns a set never changes are not updatable. {@code base_set_id} is updatable
+ * for one move only: a set built on a base adopting that base's remake ({@link #adoptBase}; owner decision D3,
+ * {@code tg_plate_set_base_adopted}); {@code based_on_set_id}, the set a remake replaces, never changes
+ * (V20270420002800, SOAT-CODE-9 #2). {@code cost} is null while nobody entered it (a backfill; SOAT-CODE-8 #3).
  */
 @Entity
 @Table(name = "plate_set", schema = "ordering")
@@ -24,12 +25,13 @@ public class PlateSetJpaEntity extends BaseEntity {
     @Column(name = "method_code", nullable = false, updatable = false, length = 32) private String methodCode;
     @Column(name = "plate_reuse", nullable = false, updatable = false, length = 16) private String plateReuse;
     @Column(name = "plate_count", nullable = false, updatable = false) private short plateCount;
-    @Column(name = "cost", nullable = false, precision = 19, scale = 0) private BigDecimal cost;
+    @Column(name = "cost", precision = 19, scale = 0) private BigDecimal cost;
     @Column(name = "cause", nullable = false, updatable = false, length = 24) private String cause;
     @Column(name = "company_borne", nullable = false, updatable = false) private boolean companyBorne;
     @Column(name = "fee_order_id") private UUID feeOrderId;
     @Column(name = "origin_snapshot_id", updatable = false) private UUID originSnapshotId;
-    @Column(name = "based_on_set_id") private UUID basedOnSetId;
+    @Column(name = "based_on_set_id", updatable = false) private UUID basedOnSetId;
+    @Column(name = "base_set_id") private UUID baseSetId;
     @Column(name = "status", nullable = false, length = 16) private String status;
     @Column(name = "holder_producer_id") private UUID holderProducerId;
     @Column(name = "made_on") private LocalDate madeOn;
@@ -48,8 +50,8 @@ public class PlateSetJpaEntity extends BaseEntity {
 
     @SuppressWarnings("java:S107") // one argument per column written once
     public PlateSetJpaEntity(UUID id, String methodCode, String plateReuse, int plateCount, String cause,
-                             boolean companyBorne, UUID originSnapshotId, UUID basedOnSetId, String note,
-                             UUID enteredBy, Instant enteredAt) {
+                             boolean companyBorne, UUID originSnapshotId, UUID basedOnSetId, UUID baseSetId,
+                             String note, UUID enteredBy, Instant enteredAt) {
         super(id);
         this.methodCode = methodCode;
         this.plateReuse = plateReuse;
@@ -58,6 +60,7 @@ public class PlateSetJpaEntity extends BaseEntity {
         this.companyBorne = companyBorne;
         this.originSnapshotId = originSnapshotId;
         this.basedOnSetId = basedOnSetId;
+        this.baseSetId = baseSetId;
         this.note = note;
         this.enteredBy = enteredBy;
         this.enteredAt = enteredAt;
@@ -81,9 +84,9 @@ public class PlateSetJpaEntity extends BaseEntity {
         this.retiredAt = retiredAt;
     }
 
-    /** A PARTIAL set prints with its base's remake from now on ({@code PlateSet.baseAdopted}). */
+    /** A set built on a base prints with that base's remake from now on ({@code PlateSet.baseAdopted}). */
     public void adoptBase(UUID remadeBaseId) {
-        this.basedOnSetId = remadeBaseId;
+        this.baseSetId = remadeBaseId;
     }
 
     public String getMethodCode() { return methodCode; }
@@ -95,6 +98,7 @@ public class PlateSetJpaEntity extends BaseEntity {
     public UUID getFeeOrderId() { return feeOrderId; }
     public UUID getOriginSnapshotId() { return originSnapshotId; }
     public UUID getBasedOnSetId() { return basedOnSetId; }
+    public UUID getBaseSetId() { return baseSetId; }
     public String getStatus() { return status; }
     public UUID getHolderProducerId() { return holderProducerId; }
     public LocalDate getMadeOn() { return madeOn; }

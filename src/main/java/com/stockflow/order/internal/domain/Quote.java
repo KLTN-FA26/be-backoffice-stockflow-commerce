@@ -691,6 +691,19 @@ public final class Quote {
     }
 
     /**
+     * SOAT-CODE-8 #2: each plate fee Sales left as prefilled takes what its plates cost now ({@code floorBySku}, the
+     * plate fee rule's floor), before the quote is sent - a cost the coordinator corrected since the draft was edited
+     * reaches the quote; a fee Sales typed is kept and judged against the new floor. On a DRAFT not waiting for review.
+     */
+    public void followPlateCosts(Map<String, java.math.BigDecimal> floorBySku) {
+        Objects.requireNonNull(floorBySku, "floorBySku");
+        requireStatus(QuoteStatus.DRAFT, "send");
+        requireNoPriceReview("sent");
+        offer = offer.withFees(offer.fees().stream().map(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
+                && fee.sku() != null ? fee.followingFloor(floorBySku.get(fee.sku().code())) : fee).toList());
+    }
+
+    /**
      * B2.3 (KE-HOACH 3.5): a line still unpriced takes its suggested price once its SKU has a cost - on a draft not
      * waiting for approval only; a line Sales priced is never touched.
      *

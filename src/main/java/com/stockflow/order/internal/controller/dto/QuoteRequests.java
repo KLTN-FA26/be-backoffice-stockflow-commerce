@@ -109,8 +109,8 @@ public final class QuoteRequests {
             @DecimalMin(value = "0", message = "amount is not negative")
             @Digits(integer = 15, fraction = 0, message = "amount is whole VND") BigDecimal amount,
             @Schema(description = "Pricing plan 2026-12-03 section 3: PLATE_FEE only - the plate fee's own VAT percent "
-                    + "(0 up to 100, two decimals). Omitted: the default plate fee's own rate, else the SKU's product "
-                    + "class rate. An omitted amount starts from the default plate fee of the SKU's product",
+                    + "(0 up to 100, two decimals). Omitted: the STANDARD rate of the day. An omitted amount starts "
+                    + "from the plates' cost when the fee is required (B2.5), and follows it while left so",
                     example = "10")
             @DecimalMin(value = "0", message = "taxRate is not negative")
             @DecimalMax(value = "100", inclusive = false, message = "taxRate is under 100")

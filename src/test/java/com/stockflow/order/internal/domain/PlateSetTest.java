@@ -158,10 +158,10 @@ class PlateSetTest {
     @DisplayName("a row that breaks a CHECK fails on load")
     void invariants() {
         assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "SCREEN", true, 2, BigDecimal.ONE,
-                PlateSetCause.PER_RUN, false, null, null, null, PlateSetStatus.IN_USE, PRODUCER_A, TODAY, null, null,
+                PlateSetCause.PER_RUN, false, null, null, null, null, PlateSetStatus.IN_USE, PRODUCER_A, TODAY, null, null,
                 null, null, null, null, null, BY, NOW, 0)).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "FLEXO", false, 2, BigDecimal.ONE,
-                PlateSetCause.PARTIAL, false, null, null, null, PlateSetStatus.NOT_MADE, null, null, null, null,
+                PlateSetCause.PARTIAL, false, null, null, null, null, PlateSetStatus.NOT_MADE, null, null, null, null,
                 null, null, null, null, null, BY, NOW, 0)).isInstanceOf(IllegalStateException.class);
     }
 
@@ -180,7 +180,8 @@ class PlateSetTest {
             PlateSet remade = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("900000"), cause,
                     cause == PlateSetCause.REMAKE_WORKSHOP, null, base.id(), BY, NOW);
             PlateSet adopted = partial.baseAdopted(remade);
-            assertThat(adopted.basedOnSetId()).isEqualTo(remade.id());
+            assertThat(adopted.baseSetId()).isEqualTo(remade.id());
+            assertThat(adopted.basedOnSetId()).as("a PARTIAL set replaces no set (9-#2)").isNull();
             assertThat(adopted.status()).isEqualTo(PlateSetStatus.IN_USE);
             assertThat(adopted.holderProducerId()).isEqualTo(PRODUCER_A);
             assertThat(adopted.cause()).isEqualTo(PlateSetCause.PARTIAL);

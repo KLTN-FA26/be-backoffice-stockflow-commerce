@@ -1,0 +1,50 @@
+package com.stockflow.order.api;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * What making plates cost the company itself (coordinator choices C1, C3 of 16/12/2026; SOAT-CODE-8 #1, SOAT-CODE-9
+ * #3): the plate sets made in a period whose making no customer pays, or pays only in part - for the margin report's
+ * "chi phí khuôn công ty chịu". Read only, from {@code ordering.plate_set} as it stands: a making counted as
+ * {@link Kind#NO_ORDER_CARRIES} today leaves the figure once an order carries its fee.
+ *
+ * <p>Costs are what the Production Coordinator entered: never shown to Sales Staff or a customer (R5). A set made
+ * before the plate-fee rule (a backfill) is not counted - nobody knows whether its making was paid.</p>
+ */
+public interface PlateCostsBorne {
+
+    /** Why the company bears it. */
+    enum Kind {
+        /** The set is the company's to make: the workshop's damage, another producer, an expired set's remake agreed. */
+        COMPANY_BORNE,
+        /** The customer's making, but no order carries its fee: given back by an order cancelled before production. */
+        NO_ORDER_CARRIES,
+        /**
+         * A full set ("làm đủ bộ") that took over the order carrying the fee of the PARTIAL set it replaces: that order
+         * pays what the PARTIAL set cost, the company the rest.
+         */
+        FULL_SET_EXCESS
+    }
+
+    /**
+     * One plate set made in the period, and what of its making the company bears.
+     *
+     * @param skus    the set's SKUs, in SKU order
+     * @param madeOn  the Vietnam day it was made
+     * @param amount  whole dong, above 0
+     * @param orderId the order carrying the fee, for {@link Kind#FULL_SET_EXCESS}; null otherwise
+     */
+    record PlateCostBorne(UUID plateSetId, List<String> skus, LocalDate madeOn, Kind kind, BigDecimal amount,
+                          UUID orderId) {
+
+        public PlateCostBorne {
+            skus = skus == null ? List.of() : List.copyOf(skus);
+        }
+    }
+
+    /** The sets made from {@code from} to {@code to} (Vietnam days, both included), by day then set. */
+    List<PlateCostBorne> madeBetween(LocalDate from, LocalDate to);
+}

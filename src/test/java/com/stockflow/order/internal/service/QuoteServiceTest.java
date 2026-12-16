@@ -913,12 +913,12 @@ class QuoteServiceTest {
                         UUID.nameUUIDFromBytes(("plate-set:" + sku).getBytes()), "FLEXO", false, 4,
                         BigDecimal.valueOf(made ? 1_500_000 : cost),
                         com.stockflow.order.internal.domain.PlateSetCause.NEW_DESIGN, false, null, UUID.randomUUID(),
-                        null, made ? com.stockflow.order.internal.domain.PlateSetStatus.IN_USE
+                        null, null, made ? com.stockflow.order.internal.domain.PlateSetStatus.IN_USE
                         : com.stockflow.order.internal.domain.PlateSetStatus.NOT_MADE,
                         made ? UUID.randomUUID() : null, made ? java.time.LocalDate.of(2026, 1, 5) : null, null, null,
                         null, null, null, null, null, UUID.randomUUID(), java.time.Instant.EPOCH, 0);
                 facts.put((String) sku, List.of(new com.stockflow.order.internal.domain.PlateFeeRule.SetFacts(set,
-                        false, true, null, false, false)));
+                        false, null, false, false, false, null)));
             }
             return facts;
         });

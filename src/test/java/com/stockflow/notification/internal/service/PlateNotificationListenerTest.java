@@ -1,5 +1,6 @@
 package com.stockflow.notification.internal.service;
 
+import com.stockflow.contracts.PlateFeeReleased;
 import com.stockflow.contracts.PlateSetExpiring;
 import com.stockflow.identity.api.SalesStaff;
 import com.stockflow.identity.api.StaffContact;
@@ -111,6 +112,34 @@ class PlateNotificationListenerTest {
                 .isEqualTo(PlateNotificationListener.dedupeKey(first, "sales"));
         assertThat(PlateNotificationListener.dedupeKey(extended, "sales"))
                 .isNotEqualTo(PlateNotificationListener.dedupeKey(first, "sales"));
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-8 BLOCKER: a plate fee given back - the Sales of each order still printing with the "
+            + "plates and the managers, at once, each once; no figure")
+    void feeReleased() {
+        UUID set = UUID.randomUUID();
+        UUID cancelled = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        when(audiences.ofOrder(other)).thenReturn(Optional.of(new SalesAudience(List.of(owner), false)));
+        when(salesStaff.activeSalesManagers()).thenReturn(List.of(manager));
+        listener.on(new PlateFeeReleased(set, List.of("ACME-CUP-01"), cancelled, "SO-2612-0001",
+                List.of(new PlateFeeReleased.OrderRef(other, "SO-2612-0002")), DAY));
+
+        List<Posted> posted = posted(2);
+        assertThat(posted.get(0).recipients()).containsExactly(owner);
+        assertThat(posted.get(0).message().title()).contains("ACME-CUP-01").contains("SO-2612-0001")
+                .contains("SO-2612-0002");
+        assertThat(posted.get(0).message().dedupeKey())
+                .isEqualTo("plate-fee-released:" + set + ":" + cancelled + ":" + other);
+        assertThat(posted.get(1).recipients()).containsExactly(manager);
+        assertThat(posted.get(1).message().dedupeKey()).isEqualTo("plate-fee-released:" + set + ":" + cancelled
+                + ":managers");
+        for (Posted p : posted) {
+            assertThat(p.message().category()).isEqualTo("PLATE");
+            assertThat(p.message().title() + p.message().body()).as("no figure: no cost to Sales")
+                    .doesNotContainPattern("\\d{3}[.,]?\\d{3}");
+        }
     }
 
     private record Posted(Collection<UUID> recipients, InboxMessage message) {

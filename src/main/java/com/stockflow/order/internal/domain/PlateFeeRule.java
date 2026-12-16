@@ -3,9 +3,10 @@ package com.stockflow.order.internal.domain;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,32 +17,36 @@ import java.util.TreeSet;
 import java.util.UUID;
 
 /**
- * Whether a quote's SKU carries a plate fee (KE-HOACH 3.11.5, 3.11.6; LUONG-NGHIEP-VU 4.3; owner decisions of
- * 15/12/2026): <b>the plate fee is charged once per making of a plate set</b>. It asks the SKU's plate sets, never the
- * SKU's order history (the rule it replaces counted "produced before").
+ * Whether a quote's SKU carries a plate fee, and for which makings (KE-HOACH 3.11.5, 3.11.6; LUONG-NGHIEP-VU 4.3; owner
+ * decisions of 15/12/2026 and D3; coordinator choices C1, C3): <b>the plate fee is charged once per making of a plate
+ * set, to whoever is quoted first for a SKU that prints with it</b>. It asks the SKU's plate sets, never the SKU's order
+ * history.
+ *
+ * <p>A SKU prints with the set an order of it would use ({@link #printing}) and, when that set is built on a base
+ * ({@link PlateSet#partial}), with the base's other plates too - and so on down the chain. Every set of that chain
+ * whose making nobody pays yet is a <b>making</b> of the SKU's fee (SOAT-CODE-9 #1): a revision quoted before its parent
+ * pays for the parent's remade base it prints with; a revision whose own PARTIAL set and base are both still to make
+ * pays for both. One fee line per SKU carries them all ({@link Verdict#makings}); its floor is their cost summed.</p>
  *
  * <ul>
- *   <li><b>Required</b> when an order of the SKU makes plates and no order still carries that making's fee: a set not
- *       made yet of a design (NEW_DESIGN, PARTIAL, a backfilled one), a customer's remake (REMAKE_EXPIRED,
- *       REMAKE_WORN), and every order of a PER_RUN method - each run is a making, never recorded on an order. Its floor
- *       is the set's cost: the Production Coordinator's figure, also what the line is prefilled with.</li>
- *   <li><b>Refused</b> when nothing is made for the customer: a usable set in use, a making an order carries already
- *       ({@code fee_order_id}), a making the company bears (the workshop's damage, another producer, an expired set
- *       remade after the quote was agreed), or a set another SKU of the same quote is charged for. A refused line is
- *       removed by Sales without any approval: dropping a fee charged elsewhere is not a price below its floor.</li>
+ *   <li><b>Required</b> when a making is unpaid: a set not made yet of a design (NEW_DESIGN, PARTIAL, a backfilled
+ *       one) or a customer's remake (REMAKE_EXPIRED, REMAKE_WORN; a full set replacing a PARTIAL set is a REMAKE_WORN)
+ *       that no order carries; a set made already whose fee was given back by an order cancelled before it was made and
+ *       that no order carries since (SOAT-CODE-8 #1: production was not stopped, the next quote pays); and every
+ *       order of a PER_RUN method - each run is a making, never recorded on an order.</li>
+ *   <li><b>Refused</b> when nothing is made for the customer: a usable set in use and every base of it, a making an
+ *       order carries already ({@code fee_order_id}), a making the company bears, or makings another SKU of the same
+ *       quote is charged for. A refused line is removed by Sales without any approval.</li>
  *   <li><b>Not ready</b> when the plates must be made again and the coordinator has not said what it costs (an expired
- *       or worn set with no remake yet), or the SKU has no plate set at all: the quote is drafted, never sent
- *       ({@code QUOTE_PRICING_NOT_READY}, reason {@code PLATE_REMAKE_COST_MISSING} / {@code PLATE_SET_MISSING}).</li>
+ *       or worn set with no remake yet, a base retired or expired with neither a remake nor a full set), when a making
+ *       has no cost entered (a backfill, SOAT-CODE-8 #3: never charged as 0), or the SKU has no plate set at all.</li>
  * </ul>
  *
  * <p>A making is carried by an order while {@code fee_order_id} names one, except an order cancelled before the set
  * was made: that making is not charged any more ({@code PlateFeeReleaseListener} clears the column after the
- * cancellation; this rule does not wait for it). An order cancelled once the set was made still carries it: the plates
- * exist.</p>
+ * cancellation; this rule does not wait for it). An order cancelled once the set was made still carries it.</p>
  *
- * <p>When several sets of the SKU are live, the one an order will make wins: a set not made yet before a set in use
- * (a remake is ordered because the set in use cannot print), a PER_RUN set before both (the method makes every run).
- * Pure: the service reads the facts ({@code PlateSetService.feeFacts}) and acts on the verdict.</p>
+ * <p>Pure: the service reads the facts ({@code PlateSetService.feeFacts}) and acts on the verdict.</p>
  */
 public final class PlateFeeRule {
 
@@ -64,42 +69,48 @@ public final class PlateFeeRule {
         FIRST_MAKING,
         /** REQUIRED: a method whose plates are made for every run. */
         PER_RUN,
-        /** REQUIRED: the customer's remake of an expired or worn set (REMAKE_EXPIRED, REMAKE_WORN). */
+        /** REQUIRED: the customer's remake of an expired or worn set (REMAKE_EXPIRED, REMAKE_WORN), a full set too. */
         REMAKE,
-        /** REFUSED: a set in use that is not expired prints the SKU. */
+        /** REQUIRED: a set made while no order carried its fee - given back by an order cancelled before production. */
+        UNPAID_MAKING,
+        /** REFUSED: a set in use that is not expired prints the SKU, on bases that can print. */
         USABLE_SET,
         /** REFUSED: an order carries this making's fee already. */
         FEE_CARRIED,
         /** REFUSED: the company bears this making. */
         COMPANY_BORNE,
-        /** REFUSED: another SKU of the same quote prints with this set and carries its fee. */
+        /** REFUSED: another SKU of the same quote prints with these sets and carries their fee. */
         SHARED_ON_QUOTE,
         /** NOT_READY: the plates must be made again and nobody entered the cost of it yet. */
         PLATE_REMAKE_COST_MISSING,
+        /** NOT_READY: a making the fee is for has no cost entered (a backfilled set): enter it first. */
+        PLATE_COST_MISSING,
         /** NOT_READY: the SKU has no plate set (none was written at its approval). */
         PLATE_SET_MISSING;
 
         public Decision decision() {
             return switch (this) {
-                case FIRST_MAKING, PER_RUN, REMAKE -> Decision.REQUIRED;
+                case FIRST_MAKING, PER_RUN, REMAKE, UNPAID_MAKING -> Decision.REQUIRED;
                 case USABLE_SET, FEE_CARRIED, COMPANY_BORNE, SHARED_ON_QUOTE -> Decision.REFUSED;
-                case PLATE_REMAKE_COST_MISSING, PLATE_SET_MISSING -> Decision.NOT_READY;
+                case PLATE_REMAKE_COST_MISSING, PLATE_COST_MISSING, PLATE_SET_MISSING -> Decision.NOT_READY;
             };
         }
     }
 
     /**
-     * One plate set of a SKU, with what is worked out when it is read.
+     * One plate set, with what is worked out when it is read.
      *
      * @param expired           {@link PlateSet#expired} today (false unless a kept set in use)
-     * @param baseLive          for a PARTIAL set: its base set is neither retired nor expired (a PARTIAL set prints with
-     *                          its base's other plates); true for any other set
      * @param keepUntil         {@link PlateSet#keepUntil}; null when nothing limits it by days
      * @param remade            a remake of this set exists (it is never made again twice)
      * @param feeOrderCancelled the order {@code fee_order_id} names is CANCELLED
+     * @param feeReleased       its fee was given back (an order cancelled before it was made) and no order took it
+     *                          since: made meanwhile, the making is still unpaid (SOAT-CODE-8 #1)
+     * @param base              the facts of its base ({@link PlateSet#baseSetId}); null for a whole set, or a base the
+     *                          reader did not find
      */
-    public record SetFacts(PlateSet set, boolean expired, boolean baseLive, LocalDate keepUntil, boolean remade,
-                           boolean feeOrderCancelled) {
+    public record SetFacts(PlateSet set, boolean expired, LocalDate keepUntil, boolean remade,
+                           boolean feeOrderCancelled, boolean feeReleased, SetFacts base) {
 
         public SetFacts {
             Objects.requireNonNull(set, "set");
@@ -114,26 +125,77 @@ public final class PlateFeeRule {
                     && !(feeOrderCancelled && set.status() == PlateSetStatus.NOT_MADE);
         }
 
-        /** In use, kept, and able to print: not expired, and for a PARTIAL set its base live too. */
+        /** Its base and theirs, nearest first (none for a whole set); stops at a loop, which the database refuses. */
+        public List<SetFacts> bases() {
+            List<SetFacts> chain = new ArrayList<>();
+            Set<UUID> seen = new java.util.HashSet<>(List.of(set.id()));
+            for (SetFacts b = base; b != null && seen.add(b.set().id()); b = b.base()) {
+                chain.add(b);
+            }
+            return chain;
+        }
+
+        /** In use, kept, not expired, and every base of it in use and not expired. */
         boolean usable() {
-            return set.status() == PlateSetStatus.IN_USE && !set.perRun() && !expired && baseLive;
+            return set.status() == PlateSetStatus.IN_USE && !set.perRun() && !expired
+                    && bases().stream().allMatch(b -> b.set().status() == PlateSetStatus.IN_USE && !b.expired());
+        }
+
+        /** Whether the base this set is built on was not found (it should always be). */
+        boolean baseMissing() {
+            return set.partial() && base == null;
+        }
+    }
+
+    /** One making a fee is charged for: the set, and why it is made for the customer. */
+    public record Making(SetFacts set, Reason reason) {
+
+        public Making {
+            Objects.requireNonNull(set, "set");
+            if (reason.decision() != Decision.REQUIRED) {
+                throw new IllegalArgumentException("A making is charged for a required reason, not " + reason);
+            }
+            Objects.requireNonNull(set.set().cost(), "A making charged has its cost");
+        }
+
+        public UUID setId() {
+            return set.set().id();
+        }
+
+        public BigDecimal cost() {
+            return set.set().cost();
+        }
+
+        /** Recorded on the order that carries it: a kept set (a PER_RUN set's every run is charged, nothing recorded). */
+        public boolean recordedOnOrder() {
+            return !set.set().perRun();
         }
     }
 
     /**
      * The verdict for one SKU.
      *
-     * @param set the making the verdict is about (the set the fee is for, refused for, or to be made again); null only
-     *            for PLATE_SET_MISSING
+     * @param set     the set the verdict is about (the one the SKU prints with, or the link that is not ready); null
+     *                only for PLATE_SET_MISSING
+     * @param makings what the fee is charged for, nearest first: empty unless required
      */
-    public record Verdict(String sku, Reason reason, SetFacts set) {
+    public record Verdict(String sku, Reason reason, SetFacts set, List<Making> makings) {
 
         public Verdict {
             Objects.requireNonNull(sku, "sku");
             Objects.requireNonNull(reason, "reason");
+            makings = List.copyOf(makings);
             if (set == null && reason != Reason.PLATE_SET_MISSING) {
                 throw new IllegalArgumentException("Only a SKU with no plate set has a verdict about no set");
             }
+            if (makings.isEmpty() == (reason.decision() == Decision.REQUIRED)) {
+                throw new IllegalArgumentException("A verdict is required exactly when it charges a making");
+            }
+        }
+
+        /** A verdict charging nothing. */
+        public Verdict(String sku, Reason reason, SetFacts set) {
+            this(sku, reason, set, List.of());
         }
 
         public Decision decision() {
@@ -152,87 +214,148 @@ public final class PlateFeeRule {
             return decision() == Decision.NOT_READY;
         }
 
-        /** The fee's floor - the set's cost (no markup, KE-HOACH 3.11.5); null unless required. */
+        /** The fee's floor - what the makings cost, summed (no markup, KE-HOACH 3.11.5); null unless required. */
         public BigDecimal floor() {
-            return required() ? set.set().cost() : null;
+            return required() ? makings.stream().map(Making::cost).reduce(BigDecimal.ZERO, BigDecimal::add) : null;
         }
 
-        /** What the line starts from when Sales leave it empty: the floor. */
+        /** What the line starts from when Sales leave it untouched: the floor. */
         public BigDecimal prefill() {
             return floor();
         }
 
-        /** The set the fee is charged for; null unless required. */
+        /** The first making's set (the line's {@code plate_set_id}); null unless required. */
         public UUID setId() {
-            return required() ? set.set().id() : null;
+            return required() ? makings.getFirst().setId() : null;
         }
 
-        /** Whether the fee is recorded on the order that carries it (not for a PER_RUN set: every run is charged). */
-        public boolean recordedOnOrder() {
-            return required() && !set.set().perRun();
+        /** The sets the order carrying the fee records ({@code fee_order_id}): the kept ones among the makings. */
+        public List<UUID> recordedSets() {
+            return makings.stream().filter(Making::recordedOnOrder).map(Making::setId).toList();
         }
     }
 
-    /**
-     * The verdict of each of {@code skus} (in the order of the quote's lines), from every plate set of each, retired
-     * ones included. A set shared by two SKUs of the quote is charged on the first of them in code order.
-     */
+    /** {@link #decide(Collection, Map, Collection)} preferring no SKU. */
     public static Map<String, Verdict> decide(Collection<String> skus, Map<String, List<SetFacts>> setsBySku) {
-        Map<String, Verdict> verdicts = new LinkedHashMap<>();
-        Set<UUID> charged = new HashSet<>();
+        return decide(skus, setsBySku, Set.of());
+    }
+
+    /**
+     * The verdict of each of {@code skus} (in the order given), from every plate set of each, retired ones included.
+     * A kept making two SKUs of the quote print with is charged once: on a SKU of {@code preferred} - those whose plate
+     * fee line is on the quote already (SOAT-CODE-8 #4: a merged quote keeps the line it brought) - else on the first
+     * in code order. A SKU left with no making is refused SHARED_ON_QUOTE.
+     */
+    public static Map<String, Verdict> decide(Collection<String> skus, Map<String, List<SetFacts>> setsBySku,
+                                              Collection<String> preferred) {
+        Map<String, Verdict> own = new HashMap<>();
         for (String sku : new TreeSet<>(skus)) {
-            Verdict verdict = decide(sku, setsBySku.getOrDefault(sku, List.of()));
-            if (verdict.required() && !verdict.set().set().perRun() && !charged.add(verdict.set().set().id())) {
-                verdict = new Verdict(sku, Reason.SHARED_ON_QUOTE, verdict.set());
-            }
-            verdicts.put(sku, verdict);
+            own.put(sku, decide(sku, setsBySku.getOrDefault(sku, List.of())));
         }
-        Map<String, Verdict> inQuoteOrder = new LinkedHashMap<>();
-        skus.forEach(sku -> inQuoteOrder.put(sku, verdicts.get(sku)));
-        return inQuoteOrder;
+        List<String> order = new ArrayList<>(new TreeSet<>(skus));
+        order.sort(Comparator.comparing((String sku) -> !preferred.contains(sku)));   // stable: code order within
+        Map<UUID, String> chargedOn = new HashMap<>();
+        Map<String, Verdict> verdicts = new HashMap<>();
+        for (String sku : order) {
+            Verdict verdict = own.get(sku);
+            if (!verdict.required()) {
+                verdicts.put(sku, verdict);
+                continue;
+            }
+            List<Making> left = verdict.makings().stream()
+                    .filter(m -> !m.recordedOnOrder() || chargedOn.putIfAbsent(m.setId(), sku) == null)
+                    .toList();
+            verdicts.put(sku, left.isEmpty() ? new Verdict(sku, Reason.SHARED_ON_QUOTE, verdict.set())
+                    : new Verdict(sku, left.getFirst().reason(), verdict.set(), left));
+        }
+        Map<String, Verdict> inGivenOrder = new LinkedHashMap<>();
+        skus.forEach(sku -> inGivenOrder.put(sku, verdicts.get(sku)));
+        return inGivenOrder;
     }
 
     /** The verdict of one SKU from its plate sets. */
     public static Verdict decide(String sku, List<SetFacts> sets) {
+        if (sets.isEmpty()) {
+            return new Verdict(sku, Reason.PLATE_SET_MISSING, null);
+        }
+        Optional<SetFacts> printing = printing(sets);
+        if (printing.isEmpty()) {
+            SetFacts retired = sets.stream().filter(s -> !s.set().live() && !s.remade())
+                    .max(Comparator.comparing((SetFacts s) -> s.set().retiredAt(),
+                            Comparator.nullsFirst(Comparator.<Instant>naturalOrder())))
+                    .orElse(sets.getFirst());
+            // The workshop's damage is made good by the company: never a plate fee, whenever it is remade.
+            return new Verdict(sku, retired.set().retiredKind() == PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP
+                    ? Reason.COMPANY_BORNE : Reason.PLATE_REMAKE_COST_MISSING, retired);
+        }
+        SetFacts own = printing.get();
+        List<Making> makings = new ArrayList<>();
+        Reason refusal = null;
+        List<SetFacts> chain = new ArrayList<>(List.of(own));
+        chain.addAll(own.bases());
+        for (SetFacts link : chain) {
+            Link judged = judge(link);
+            if (judged.reason().decision() == Decision.NOT_READY) {
+                return new Verdict(sku, judged.reason(), link);
+            }
+            if (judged.reason().decision() == Decision.REQUIRED) {
+                makings.add(new Making(link, judged.reason()));
+            } else if (refusal == null) {
+                refusal = judged.reason();
+            }
+            if (link.baseMissing()) {
+                return new Verdict(sku, Reason.PLATE_REMAKE_COST_MISSING, link);
+            }
+        }
+        return makings.isEmpty() ? new Verdict(sku, refusal, own)
+                : new Verdict(sku, makings.getFirst().reason(), own, makings);
+    }
+
+    /**
+     * The set an order of the SKU prints with, among its live sets: one made for every run (the method makes every
+     * run), else one not made yet (a remake is ordered because the set in use cannot print), else a usable one in use,
+     * else one in use (expired, or on a base that cannot print); empty when every set is retired.
+     */
+    public static Optional<SetFacts> printing(List<SetFacts> sets) {
         List<SetFacts> live = sets.stream().filter(s -> s.set().live()).toList();
-        Optional<SetFacts> perRun = live.stream().filter(s -> s.set().perRun()).findFirst();
-        if (perRun.isPresent()) {
-            return new Verdict(sku, Reason.PER_RUN, perRun.get());
+        return live.stream().filter(s -> s.set().perRun()).findFirst()
+                .or(() -> live.stream().filter(s -> s.set().status() == PlateSetStatus.NOT_MADE).findFirst())
+                .or(() -> live.stream().filter(SetFacts::usable).findFirst())
+                .or(() -> live.stream().filter(s -> s.set().status() == PlateSetStatus.IN_USE).findFirst());
+    }
+
+    private record Link(Reason reason) {
+    }
+
+    /** One link of the chain a SKU prints with: a making to charge, nothing to charge (why), or not ready (why). */
+    private static Link judge(SetFacts link) {
+        PlateSet set = link.set();
+        if (set.status() == PlateSetStatus.RETIRED) {
+            // A base retired and neither made again (it would have been adopted) nor replaced by a full set.
+            return new Link(Reason.PLATE_REMAKE_COST_MISSING);
         }
-        Optional<SetFacts> notMade = live.stream().filter(s -> s.set().status() == PlateSetStatus.NOT_MADE)
-                .findFirst();
-        if (notMade.isPresent()) {
-            SetFacts making = notMade.get();
-            if (making.set().companyBorne()) {
-                return new Verdict(sku, Reason.COMPANY_BORNE, making);
+        if (set.perRun()) {
+            return new Link(set.costEntered() ? Reason.PER_RUN : Reason.PLATE_COST_MISSING);
+        }
+        if (set.status() == PlateSetStatus.NOT_MADE) {
+            if (set.companyBorne()) {
+                return new Link(Reason.COMPANY_BORNE);
             }
-            if (making.feeCarried()) {
-                return new Verdict(sku, Reason.FEE_CARRIED, making);
+            if (link.feeCarried()) {
+                return new Link(Reason.FEE_CARRIED);
             }
-            return new Verdict(sku, making.set().cause().remake() ? Reason.REMAKE : Reason.FIRST_MAKING, making);
-        }
-        Optional<SetFacts> usable = live.stream().filter(SetFacts::usable).findFirst();
-        if (usable.isPresent()) {
-            return new Verdict(sku, Reason.USABLE_SET, usable.get());
-        }
-        Optional<SetFacts> worn = live.stream().filter(s -> s.set().status() == PlateSetStatus.IN_USE).findFirst();
-        if (worn.isPresent()) {
-            // Expired, or a PARTIAL set whose base cannot print: made again first, at a cost nobody entered yet.
-            return new Verdict(sku, Reason.PLATE_REMAKE_COST_MISSING, worn.get());
-        }
-        Optional<SetFacts> lastRetired = sets.stream().filter(s -> !s.set().live() && !s.remade())
-                .max(Comparator.comparing((SetFacts s) -> s.set().retiredAt(),
-                        Comparator.nullsFirst(Comparator.<Instant>naturalOrder())));
-        if (lastRetired.isPresent()) {
-            SetFacts retired = lastRetired.get();
-            PlateRetiredKind kind = retired.set().retiredKind();
-            if (kind == PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP) {
-                // The workshop's damage is made good by the company: never a plate fee, whenever it is remade.
-                return new Verdict(sku, Reason.COMPANY_BORNE, retired);
+            if (!set.costEntered()) {
+                return new Link(Reason.PLATE_COST_MISSING);
             }
-            return new Verdict(sku, Reason.PLATE_REMAKE_COST_MISSING, retired);
+            return new Link(set.cause().remake() ? Reason.REMAKE : Reason.FIRST_MAKING);
         }
-        return sets.isEmpty() ? new Verdict(sku, Reason.PLATE_SET_MISSING, null)
-                : new Verdict(sku, Reason.PLATE_REMAKE_COST_MISSING, sets.getFirst());
+        // IN_USE, kept.
+        if (link.expired()) {
+            return new Link(Reason.PLATE_REMAKE_COST_MISSING);
+        }
+        if (link.feeReleased() && set.feeOrderId() == null && !set.companyBorne()) {
+            return new Link(set.costEntered() ? Reason.UNPAID_MAKING : Reason.PLATE_COST_MISSING);
+        }
+        return new Link(Reason.USABLE_SET);
     }
 }

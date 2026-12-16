@@ -1,6 +1,7 @@
 package com.stockflow.notification.internal.service;
 
 import com.stockflow.common.logging.LogSafe;
+import com.stockflow.contracts.PlateFeeReleased;
 import com.stockflow.contracts.PlateSetExpiring;
 import com.stockflow.identity.api.StaffContact;
 import com.stockflow.notification.api.Inbox;
@@ -35,6 +36,13 @@ import java.util.UUID;
  * system text, never a customer's name. One message per person per set and period
  * ({@code plate-set-expiring:<set>:<keepUntil>:<role>}): a redelivered event, or the same period announced again,
  * tells nobody twice; an extension gives a new last day, a new period, told again.</p>
+ *
+ * <p><b>A plate fee given back</b> (SOAT-CODE-8 BLOCKER, coordinator choice C1; {@link PlateFeeReleased}): an order
+ * cancelled before production gave back the fee of a making other live orders print with. At once, the Sales of each
+ * of those orders and the Sales Managers are told: the plates are made (or will be) with no order paying for them, the
+ * next quote or supplement of these SKUs carries the fee again, and until then the company bears it. No cost, no
+ * figure. One message per person, set, cancelled order and order told
+ * ({@code plate-fee-released:<set>:<cancelled order>:<order|managers>}): a redelivered event tells nobody twice.</p>
  */
 @Component
 class PlateNotificationListener {
@@ -78,6 +86,21 @@ class PlateNotificationListener {
                 what + " (Sales)");
     }
 
+    @ApplicationModuleListener
+    public void on(PlateFeeReleased event) {
+        String what = "Plate fee of set " + event.plateSetId() + " given back by order " + event.cancelledOrderId();
+        for (PlateFeeReleased.OrderRef order : event.ordersNeeding()) {
+            SalesAudience audience = sales.audiences().ofOrder(order.orderId()).orElse(null);
+            if (audience == null || audience.userIds().isEmpty()) {
+                log.warn("{}: nobody looks after order {}", what, order.orderId());
+                continue;
+            }
+            post(audience.userIds(), SalesNotices.marked(feeReleased(event, order), audience.needsAssignment()),
+                    what + " (Sales of " + order.orderId() + ")");
+        }
+        post(sales.managers(), feeReleasedManagers(event), what + " (managers)");
+    }
+
     private void post(List<UUID> recipients, InboxMessage message, String what) {
         if (recipients.isEmpty()) {
             log.warn("{}: nobody is to be told", what);
@@ -104,6 +127,27 @@ class PlateNotificationListener {
                 event.plateSetId().toString(), dedupeKey(event, "sales"));
     }
 
+    /** Sales of an order printing with the plates: which plates, which cancelled order, what to do. No figure. */
+    static InboxMessage feeReleased(PlateFeeReleased event, PlateFeeReleased.OrderRef order) {
+        return new InboxMessage(CATEGORY, InboxSeverity.WARN, texts().getString("inbox.plate.feeReleased.sales.title")
+                .formatted(skus(event.skus()), LogSafe.text(event.cancelledOrderNumber()),
+                        LogSafe.text(order.orderNumber())),
+                texts().getString("inbox.plate.feeReleased.body"), "/admin/orders/" + order.orderId(), "PLATE_SET",
+                event.plateSetId().toString(), "plate-fee-released:%s:%s:%s".formatted(event.plateSetId(),
+                        event.cancelledOrderId(), order.orderId()));
+    }
+
+    /** The Sales Managers: the same, with every order printing with the plates. */
+    static InboxMessage feeReleasedManagers(PlateFeeReleased event) {
+        String orders = String.join(", ", event.ordersNeeding().stream()
+                .map(o -> LogSafe.text(o.orderNumber())).toList());
+        return new InboxMessage(CATEGORY, InboxSeverity.WARN, texts().getString("inbox.plate.feeReleased.manager.title")
+                .formatted(skus(event.skus()), LogSafe.text(event.cancelledOrderNumber()), orders),
+                texts().getString("inbox.plate.feeReleased.body"), PLATES_LINK + "/" + event.plateSetId(), "PLATE_SET",
+                event.plateSetId().toString(), "plate-fee-released:%s:%s:managers".formatted(event.plateSetId(),
+                        event.cancelledOrderId()));
+    }
+
     static String dedupeKey(PlateSetExpiring event, String role) {
         return "plate-set-expiring:%s:%s:%s".formatted(event.plateSetId(), event.keepUntil(), role);
     }
@@ -114,12 +158,16 @@ class PlateNotificationListener {
 
     /** The SKUs, kept short enough for a title. */
     private static String skus(PlateSetExpiring event) {
-        if (event.skus().isEmpty()) {
+        return skus(event.skus());
+    }
+
+    private static String skus(List<String> skus) {
+        if (skus.isEmpty()) {
             return "-";
         }
-        String first = LogSafe.text(event.skus().get(0));
-        return event.skus().size() == 1 ? first
-                : texts().getString("inbox.plate.expiring.skus").formatted(first, event.skus().size() - 1);
+        String first = LogSafe.text(skus.get(0));
+        return skus.size() == 1 ? first
+                : texts().getString("inbox.plate.expiring.skus").formatted(first, skus.size() - 1);
     }
 
     private static ResourceBundle texts() {
