@@ -211,6 +211,58 @@ class CustomerHistoryIntegrationTest {
         assertThat(banded.skus().getFirst().sales().get(1).costAtTheTime()).isNull();
     }
 
+    @Test
+    @DisplayName("SOAT-CODE-11 #1: an order amended by a supplement applied is one sale, at the line in force - the "
+            + "supplement's price and cost - and the Sales card still counts the order once")
+    void anAppliedSupplementIsOneSale() {
+        UUID base = DemoData.demoId("demo:history:quote:O08");
+        UUID baseLine = DemoData.demoId("demo:history:quote-line:O08");
+        UUID supplement = Identifiers.newId();
+        UUID line = Identifiers.newId();
+        com.stockflow.common.security.CurrentUser sales = SalesOwners.caller(tsmSales, Role.SALES_STAFF);
+        Object[] found = tx.execute(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            // The supplement BS1 of O08's quote, applied: CONVERTED into the order it amends, the cup priced again
+            // at 1,400 (an ADD line: ck_quote_line_role_shape's before-columns are not this test's subject).
+            jdbc.update("""
+                    INSERT INTO ordering.quote
+                    SELECT (jsonb_populate_record(NULL::ordering.quote, to_jsonb(q) || jsonb_build_object(
+                               'id', ?::uuid, 'quote_number', q.quote_number || '-BS1', 'request_id', ?::uuid,
+                               'kind', 'SUPPLEMENT', 'base_quote_id', q.id, 'amends_order_id', q.converted_order_id,
+                               'supplement_no', 1, 'converted_at', NOW()))).*
+                      FROM ordering.quote q WHERE q.id = ?""", supplement, Identifiers.newId(), base);
+            jdbc.update("""
+                    INSERT INTO ordering.quote_line
+                    SELECT (jsonb_populate_record(NULL::ordering.quote_line, to_jsonb(l) || jsonb_build_object(
+                               'id', ?::uuid, 'quote_id', ?::uuid, 'line_role', 'ADD',
+                               'accepted_unit_price', 1400))).*
+                      FROM ordering.quote_line l WHERE l.id = ?""", line, supplement, baseLine);
+            // From 20 cartons at 1,400, sent with a cost of 760 (markup 15 / 40: floor 874, suggested 1,064).
+            jdbc.update("""
+                    INSERT INTO ordering.quote_price_tier (quote_line_id, min_quantity, unit_price, cost_sheet_id,
+                        cost_break_cartons, unit_cost, min_markup_percent, target_markup_percent, floor_unit_price,
+                        suggested_unit_price, suggested_price_step, band_layer, price_zone, band_snapshot_at)
+                    VALUES (?, 20, 1400, ?, 1, 760, 15, 40, 874, 1064, 1, 'DEFAULT', 'AT_OR_ABOVE_SUGGESTED', NOW())""",
+                    line, Identifiers.newId());
+            Object[] read = {history.margins(sales, TSM, List.of(TSM_SKU)), history.summary(sales, TSM,
+                    List.of(TSM_SKU))};
+            s.setRollbackOnly();
+            return read;
+        });
+        CustomerSalesHistoryService.Margins margins = (CustomerSalesHistoryService.Margins) found[0];
+        List<CustomerSalesHistoryService.Sale> sales08 = margins.skus().getFirst().sales();
+        assertThat(sales08).hasSize(3);
+        assertThat(sales08).filteredOn(sale -> sale.orderNumber().equals(orderNumber(103, 8))).singleElement()
+                .satisfies(sale -> {
+                    assertThat(sale.unitPrice()).isEqualByComparingTo("1400");
+                    assertThat(sale.costAtTheTime()).isEqualByComparingTo("760");
+                    assertThat(sale.marginOnPrice()).isEqualByComparingTo("45.71");
+                });
+        CustomerSalesHistoryService.Summary summary = (CustomerSalesHistoryService.Summary) found[1];
+        assertThat(summary.completedOrders()).isEqualTo(3);
+        assertThat(summary.revenue12m()).isEqualByComparingTo("138000000");
+    }
+
     /** The band columns of one break, markup 15 / 40 % at step 1 (the checks hold: floor and suggested worked out). */
     private void band(UUID line, int minQuantity, long cost, long floor, long suggested, String zone) {
         assertThat(jdbc.update("""
@@ -265,7 +317,7 @@ class CustomerHistoryIntegrationTest {
         });
         failureCase(order, "OPEN");
         failureCase(order, "CANCELLED");
-        for (String state : List.of("REQUESTED", "AWAITING_RETURN", "REJECTED")) {
+        for (String state : List.of("REQUESTED", "AWAITING_RETURN", "REJECTED", "CANCELLED", "EXPIRED")) {
             returnRequest(order, state);
         }
 
@@ -298,7 +350,9 @@ class CustomerHistoryIntegrationTest {
 
     private void returnRequest(UUID orderId, String state) {
         UUID id = Identifiers.newId();
-        boolean decided = !"REQUESTED".equals(state);
+        boolean decided = List.of("AWAITING_RETURN", "REJECTED", "EXPIRED").contains(state);
+        // ck_return_request_cancelled: cancelled (by the customer, before a decision) with who and why.
+        boolean cancelled = "CANCELLED".equals(state);
         // ck_return_request_closed: closed exactly when it ended.
         boolean closed = List.of("RESOLVED", "REJECTED", "CANCELLED", "EXPIRED").contains(state);
         // ck_return_request_goods_required: a return whose goods come back (or came back) requires them.
@@ -309,16 +363,18 @@ class CustomerHistoryIntegrationTest {
             jdbc.update("""
                     INSERT INTO ordering.return_request (id, rma_number, order_id, customer_id, status, reason_code,
                         requested_at, order_number, request_id, channel, requested_by, return_required,
-                        return_deadline, decided_by, decided_at, rejection_reason, closed_at)
+                        return_deadline, decided_by, decided_at, rejection_reason, closed_at, cancelled_by,
+                        cancellation_reason)
                     SELECT ?, ?, o.id, o.customer_id, ?, 'PRINT_DEFECT', NOW(), o.order_number, ?, 'PORTAL', ?,
-                           ?, ?, ?, ?, ?, ?
+                           ?, ?, ?, ?, ?, ?, ?, ?
                       FROM ordering.customer_order o WHERE o.id = ?""", id,
                     "RMA-HIS-" + id.toString().substring(24).toUpperCase(), state, UUID.randomUUID(), tsmSales,
                     goodsBack ? Boolean.TRUE : ("REJECTED".equals(state) ? Boolean.FALSE : null),
                     goodsBack ? Timestamp.from(Instant.now().plusSeconds(14 * 86_400L)) : null,
                     decided ? tsmSales : null,
                     decided ? Timestamp.from(Instant.now()) : null, "REJECTED".equals(state) ? "Loi do van chuyen" : null,
-                    closed ? Timestamp.from(Instant.now()) : null, orderId);
+                    closed ? Timestamp.from(Instant.now()) : null, cancelled ? tsmSales : null,
+                    cancelled ? "Khach doi y" : null, orderId);
         });
     }
 
