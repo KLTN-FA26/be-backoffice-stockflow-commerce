@@ -253,6 +253,12 @@ public final class OrderResources {
     public static final String COST_REQUESTS = "sales-cost-requests";
 
     /**
+     * The margins card of a customer's sales history (review SOAT-LUONG-A A1): READ for the Sales Manager and the
+     * administrator. Seeded by V20270420002410; declared by {@code CustomerHistoryController}.
+     */
+    public static final String CUSTOMER_HISTORY_MARGINS = "sales-customer-history-margins";
+
+    /**
      * Plate sets (ADR-0021, KE-HOACH 3.11): VIEW_PAGE and READ for the Sales Manager, the Accountant, the Production
      * Coordinator and the administrator; UPDATE - extend, enter a remake cost, retire, move, correct a cost - for the
      * Production Coordinator and the administrator. Seeded by V20270420000400; declared by

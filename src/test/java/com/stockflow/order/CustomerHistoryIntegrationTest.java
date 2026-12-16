@@ -198,7 +198,7 @@ class CustomerHistoryIntegrationTest {
             jdbc.execute("SET LOCAL session_replication_role = replica");
             band(line, 20, 733, 843, 1027, "AT_OR_ABOVE_SUGGESTED");
             band(line, 50, 800, 920, 1120, "AT_OR_ABOVE_SUGGESTED");
-            // The service itself (the controller asked sales-cost-sheets:READ), called as the customer's salesperson.
+            // The service itself (the controller asked sales-customer-history-margins:READ), called as the customer's salesperson.
             CustomerSalesHistoryService.Margins found = history.margins(SalesOwners.caller(tsmSales,
                     Role.SALES_STAFF), TSM, List.of(TSM_SKU));
             s.setRollbackOnly();
@@ -275,13 +275,22 @@ class CustomerHistoryIntegrationTest {
     }
 
     @Test
-    @DisplayName("Who reads what: Sales Staff never the margins (403); a portal customer neither card (403); a "
-            + "salesperson not looking after the customer 409 CUSTOMER_OWNED_BY_OTHER_SALES; an unknown customer 404")
+    @DisplayName("Who reads what: Sales Staff never the margins (403); the Accountant and the coordinator neither card "
+            + "(403, they read unit costs but have no customer history); the Sales Manager both; a portal customer "
+            + "neither card (403); a salesperson not looking after the customer 409 CUSTOMER_OWNED_BY_OTHER_SALES; an "
+            + "unknown customer 404")
     void audiences() throws Exception {
         UUID stranger = new SalesOwners(context).salesperson();
         UUID portal = tx.execute(s -> ReferenceRows.user(entityManager));
+        UUID staff = tx.execute(s -> ReferenceRows.user(entityManager));
 
         http.asRole(Role.SALES_STAFF, tsmSales, get(HISTORY + TSM + "/margins")).andExpect(status().isForbidden());
+        for (Role costReader : List.of(Role.ACCOUNTANT, Role.PRODUCTION_COORDINATOR)) {
+            http.asRole(costReader, staff, get(HISTORY + TSM + "/margins")).andExpect(status().isForbidden());
+            http.asRole(costReader, staff, get(HISTORY + TSM)).andExpect(status().isForbidden());
+        }
+        http.asRole(Role.SALES_MANAGER, staff, get(HISTORY + TSM + "/margins")).andExpect(status().isOk());
+        http.asRole(Role.SALES_MANAGER, staff, get(HISTORY + TSM)).andExpect(status().isOk());
         http.asCustomer(portal, get(HISTORY + TSM)).andExpect(status().isForbidden());
         http.asCustomer(portal, get(HISTORY + TSM + "/margins")).andExpect(status().isForbidden());
         if (!stranger.equals(tsmSales) && jdbc.queryForObject("SELECT sales_owner_state = 'ASSIGNED' FROM "

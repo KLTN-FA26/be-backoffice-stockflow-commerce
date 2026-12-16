@@ -9,7 +9,7 @@ import java.util.UUID;
 /**
  * The customer history card (B3.2; THIET-KE k.5; BR-Q27), one type per audience so an answer cannot carry what its
  * reader may not see: {@link Summary} is Sales' and has no cost or margin field at all; {@link Margins} is the Sales
- * Manager's and the Accountant's ({@code sales-cost-sheets:READ}).
+ * Manager's ({@code sales-customer-history-margins:READ}).
  */
 public final class CustomerHistoryResponses {
 
