@@ -4,6 +4,8 @@ import com.stockflow.common.api.PageResponse;
 import com.stockflow.common.audit.AuditAction;
 import com.stockflow.common.audit.Auditable;
 import com.stockflow.common.domain.BusinessCalendar;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.export.ExportFile;
 import com.stockflow.common.export.ExportLabels;
 import com.stockflow.common.export.XlsxTable;
@@ -124,8 +126,10 @@ public class MarginReportService {
 
     /**
      * The report as XLSX: a sheet of lines (each at the price it is sold at, with the approval of a price below the
-     * floor) ending on the total, and a sheet of the price breaks shown. Audited as an EXPORT: it takes the company's
-     * costs and margins out of the building.
+     * floor; a reversal negative; a plate set the company bore its own line) ending on the total, and a sheet of the
+     * price breaks shown. Its size is counted first ({@link QuoteMargins#size}): above {@value XlsxTable#MAX_ROWS} lines
+     * or breaks it is refused ({@code EXPORT_TOO_LARGE}) before a single row is read. Audited as an EXPORT: it takes the
+     * company's costs and margins out of the building.
      */
     @Auditable(action = AuditAction.EXPORT, resourceType = "margin-report",
             details = "{basis: #query.basis(), from: #query.from(), to: #query.to(), salesUserId: #query.salesUserId(), "
@@ -134,7 +138,14 @@ public class MarginReportService {
     public ExportFile export(Query query) {
         Instant now = clock.instant();
         ReportPeriod period = period(query);
-        List<Row> rows = margins.all(filter(query, period), XlsxTable.MAX_ROWS + 1);
+        QuoteMargins.Filter filter = filter(query, period);
+        QuoteMargins.Size size = margins.size(filter);
+        if (size.lines() + size.plateRows() + 1 > XlsxTable.MAX_ROWS || size.tiers() > XlsxTable.MAX_ROWS) {
+            throw new BusinessException(ErrorCode.EXPORT_TOO_LARGE, "The margin report would have %d lines and %d "
+                    .formatted(size.lines() + size.plateRows() + 1, size.tiers()) + "price breaks, above "
+                    + XlsxTable.MAX_ROWS).localized("refusal.export.tooLarge", XlsxTable.MAX_ROWS);
+        }
+        List<Row> rows = margins.all(filter, XlsxTable.MAX_ROWS);
         Names names = names(rows, Set.of(), Set.of());
         boolean orders = query.basis() == Basis.ORDERS;
 
@@ -143,11 +154,13 @@ public class MarginReportService {
         Figures total = Figures.NONE;
         BigDecimal plateTotal = orders ? BigDecimal.ZERO : null;
         for (Row row : rows) {
-            boolean first = true;
+            if (row.kind() == QuoteMargins.RowKind.PLATE) {
+                lines.add(ExportLine.plate(row, names, label("kind.PLATE", "Plate set borne by the company")));
+            }
             for (Line line : row.lines()) {
                 Tier sold = line.tiers().stream().filter(Tier::applied).findFirst().orElseThrow();
-                lines.add(new ExportLine(row, line, sold, names, first ? row.plateCostBorneByCompany() : null));
-                first = false;
+                lines.add(new ExportLine(row, line, sold, names, line.reversal() ? label("reversal", "Taken back")
+                        : null));
                 for (Tier tier : line.tiers()) {
                     tiers.add(new ExportTier(row, line, tier, names));
                 }
@@ -193,8 +206,9 @@ public class MarginReportService {
                 new Column<>(label("column.status", "Status"), Kind.TEXT, ExportLine::status),
                 new Column<>(label("column.customer", "Customer"), Kind.TEXT, ExportLine::customer),
                 new Column<>(label("column.sales", "Salesperson"), Kind.TEXT, ExportLine::sales),
-                new Column<>(orders ? label("column.converted-at", "Converted at") : label("column.sent-at",
+                new Column<>(orders ? label("column.event-at", "Converted or made at") : label("column.sent-at",
                         "Sent at"), Kind.DATETIME, ExportLine::at),
+                new Column<>(label("column.note", "Note"), Kind.TEXT, ExportLine::note),
                 new Column<>(label("column.sku", "SKU"), Kind.TEXT, ExportLine::sku),
                 new Column<>(label("column.type", "Print product type"), Kind.TEXT, ExportLine::type),
                 new Column<>(label("column.cartons", "Cartons"), Kind.INTEGER, ExportLine::cartons),
@@ -205,7 +219,8 @@ public class MarginReportService {
                 new Column<>(label("column.revenue", "Revenue"), Kind.MONEY, ExportLine::revenue),
                 new Column<>(label("column.cost", "Cost"), Kind.MONEY, ExportLine::cost),
                 new Column<>(label("column.margin", "Margin"), Kind.MONEY, ExportLine::margin),
-                new Column<>(label("column.margin-percent", "Margin %"), Kind.DECIMAL, ExportLine::marginPercent),
+                new Column<>(label("column.margin-on-cost", "Margin on cost %"), Kind.DECIMAL,
+                        ExportLine::marginOnCostPercent),
                 new Column<>(label("column.approved-by", "Approved below floor by"), Kind.TEXT,
                         ExportLine::approvedBy),
                 new Column<>(label("column.approval-reason", "Approval reason"), Kind.TEXT,
@@ -223,13 +238,15 @@ public class MarginReportService {
                 new Column<>(label("column.unit-cost", "Unit cost when sent"), Kind.MONEY, ExportTier::unitCost),
                 new Column<>(label("column.floor", "Floor"), Kind.MONEY, ExportTier::floor),
                 new Column<>(label("column.suggested", "Suggested"), Kind.MONEY, ExportTier::suggested),
-                new Column<>(label("column.min-markup", "Minimum markup %"), Kind.DECIMAL, ExportTier::minMarkup),
-                new Column<>(label("column.target-markup", "Target markup %"), Kind.DECIMAL,
+                new Column<>(label("column.min-markup", "Minimum margin on cost %"), Kind.DECIMAL,
+                        ExportTier::minMarkup),
+                new Column<>(label("column.target-markup", "Target margin on cost %"), Kind.DECIMAL,
                         ExportTier::targetMarkup),
                 new Column<>(label("column.layer", "Band from"), Kind.TEXT, ExportTier::layer),
                 new Column<>(label("column.zone", "Zone"), Kind.TEXT, ExportTier::zone),
                 new Column<>(label("column.unit-margin", "Margin per unit"), Kind.MONEY, ExportTier::margin),
-                new Column<>(label("column.margin-percent", "Margin %"), Kind.DECIMAL, ExportTier::marginPercent),
+                new Column<>(label("column.margin-on-cost", "Margin on cost %"), Kind.DECIMAL,
+                        ExportTier::marginOnCostPercent),
                 new Column<>(label("column.approved-by", "Approved below floor by"), Kind.TEXT,
                         ExportTier::approvedBy),
                 new Column<>(label("column.approved-at", "Approved at"), Kind.DATETIME, ExportTier::approvedAt),
@@ -295,27 +312,33 @@ public class MarginReportService {
         return messages.get("export.margins." + key, fallback, arguments);
     }
 
-    /** One line of the lines sheet; the total line has no row. */
+    /** One line of the lines sheet: a goods line, a plate set's line, or the total. */
     private record ExportLine(String quoteNumber, String orderNumber, String status, String customer, String sales,
-                              Instant at, String sku, String type, Integer cartons, Long units, BigDecimal unitPrice,
-                              BigDecimal unitCost, String zone, BigDecimal revenue, BigDecimal cost, BigDecimal margin,
-                              BigDecimal marginPercent, String approvedBy, String approvalReason,
-                              BigDecimal plateCost) {
+                              Instant at, String note, String sku, String type, Integer cartons, Long units,
+                              BigDecimal unitPrice, BigDecimal unitCost, String zone, BigDecimal revenue,
+                              BigDecimal cost, BigDecimal margin, BigDecimal marginOnCostPercent, String approvedBy,
+                              String approvalReason, BigDecimal plateCost) {
 
-        ExportLine(Row row, Line line, Tier sold, Names names, BigDecimal plateCost) {
-            this(line.quoteNumber(), row.orderNumber(), row.rowId().equals(row.orderId()) ? row.orderStatus()
-                            : row.quoteStatus(), names.customer(row.customerId()), names.user(row.salesUserId()),
-                    row.rowAt(), line.sku(), names.type(line.printProductTypeId()), line.cartons(), line.units(),
-                    line.unitPrice(), line.unitCost(), line.zone().name(), line.revenue(), line.cost(),
-                    line.figures().marginAmount(), line.figures().marginPercent(),
+        ExportLine(Row row, Line line, Tier sold, Names names, String note) {
+            this(line.quoteNumber(), row.orderNumber(), row.quoteStatus(), names.customer(row.customerId()),
+                    names.user(row.salesUserId()), row.rowAt(), note, line.sku(),
+                    names.type(line.printProductTypeId()), line.cartons(), line.units(), line.unitPrice(),
+                    line.unitCost(), line.zone().name(), line.revenue(), line.cost(), line.figures().marginAmount(),
+                    line.figures().marginOnCostPercent(),
                     sold.approval() == null ? null : names.user(sold.approval().approvedBy()),
-                    sold.approval() == null ? null : sold.approval().reason(), plateCost);
+                    sold.approval() == null ? null : sold.approval().reason(), null);
+        }
+
+        static ExportLine plate(Row row, Names names, String note) {
+            return new ExportLine(row.quoteNumber(), row.orderNumber(), row.orderStatus(),
+                    names.customer(row.customerId()), names.user(row.salesUserId()), row.rowAt(), note, null, null,
+                    null, null, null, null, null, null, null, null, null, null, null, row.plateCostBorneByCompany());
         }
 
         static ExportLine total(String label, Figures total, BigDecimal plateCost) {
             return new ExportLine(label, null, null, null, null, null, null, null, null, null, null, null, null,
-                    total.revenue(), total.cost(), total.marginAmount(), total.marginPercent(), null, null,
-                    plateCost);
+                    null, total.revenue(), total.cost(), total.marginAmount(), total.marginOnCostPercent(), null,
+                    null, plateCost);
         }
     }
 
@@ -323,14 +346,15 @@ public class MarginReportService {
     private record ExportTier(String quoteNumber, String sku, int minCartons, String applied, BigDecimal unitPrice,
                               BigDecimal unitCost, BigDecimal floor, BigDecimal suggested, BigDecimal minMarkup,
                               BigDecimal targetMarkup, String layer, String zone, BigDecimal margin,
-                              BigDecimal marginPercent, String approvedBy, Instant approvedAt,
+                              BigDecimal marginOnCostPercent, String approvedBy, Instant approvedAt,
                               String approvalReason) {
 
         ExportTier(Row row, Line line, Tier tier, Names names) {
             this(line.quoteNumber(), line.sku(), tier.minCartons(), tier.applied() ? "x" : null, tier.unitPrice(),
                     tier.unitCost(), tier.floorUnitPrice(), tier.suggestedUnitPrice(), tier.minMarkupPercent(),
                     tier.targetMarkupPercent(), tier.layer(), tier.zone().name(), tier.marginAmount(),
-                    tier.marginPercent(), tier.approval() == null ? null : names.user(tier.approval().approvedBy()),
+                    tier.marginOnCostPercent(),
+                    tier.approval() == null ? null : names.user(tier.approval().approvedBy()),
                     tier.approval() == null ? null : tier.approval().approvedAt(),
                     tier.approval() == null ? null : tier.approval().reason());
         }
