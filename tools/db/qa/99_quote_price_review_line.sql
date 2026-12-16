@@ -2,7 +2,7 @@
 -- Adversarial checks + happy paths: what the Sales Manager saw when a quote was sent for review (B2.3,
 -- V20270420001100; THIET-KE c.10, KE-HOACH 3.8, BR-Q15):
 --   - quote_price_review_line: a goods break has its cartons, cost sheet, pair, layer and suggested price, a plate fee
---     none of them and its cost as its floor; figures consistent and its zone the one its price falls in; one row per
+--     none of them and its cost as its floor; its cost sheet the sheet of its SKU; figures consistent and its zone the one its price falls in; one row per
 --     review, kind, line and break; append-only;
 --   - quote_price_review.below_cost says whether a line of the deciding figures is BELOW_COST - the approval's once
 --     approved, the submission's before (deferred trigger) - and an approval below cost needs its reason;
@@ -122,6 +122,10 @@ SELECT pg_temp.expect_fail_by('L1 a zone the price does not fall in', 'ck_quote_
 SELECT pg_temp.expect_fail_by('L2 a goods line without its cost sheet', 'ck_quote_price_review_line_shape',
     replace(pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR'),
             (SELECT quote_literal(sheet_id) FROM qa_ref), 'NULL'));
+SELECT pg_temp.expect_fail_by('L2b a goods line measured against another SKU''s cost sheet (SOAT-CODE-6 #4)',
+    'tg_quote_band_sheet_sku',
+    replace(pg_temp.goods((SELECT ceil(cost * 1.10)::bigint - 1 FROM qa_ref), 'BELOW_FLOOR'),
+            (SELECT quote_literal(sheet_id) FROM qa_ref), (SELECT quote_literal(s.id) FROM ordering.sku_cost_sheet s, qa_ref WHERE s.sku <> qa_ref.sku ORDER BY s.id LIMIT 1)));
 SELECT pg_temp.expect_fail_by('L3 a floor under the cost', 'ck_quote_price_review_line_figures',
     replace(pg_temp.plate(), '200, 200,', '200, 150,'));
 SELECT pg_temp.expect_fail_by('L4 a plate fee with a pair', 'ck_quote_price_review_line_shape', format($q$
