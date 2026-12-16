@@ -1259,6 +1259,29 @@ public class PlateSetService implements PlateFees {
         return found;
     }
 
+    /** {@inheritDoc} */
+    @Override
+    @Transactional(readOnly = true)
+    public String keeperOf(UUID orderId, String removed, Collection<String> kept) {
+        if (orderId == null || removed == null) {
+            return null;
+        }
+        Set<UUID> carried = new java.util.HashSet<>();
+        loaded(usage.setsCarryingFeeOf(orderId)).stream()
+                .filter(s -> s.status() != PlateSetStatus.RETIRED || s.madeOn() != null)
+                .forEach(s -> carried.add(s.id()));
+        carried.retainAll(usage.printedBy(List.of(removed)));
+        if (carried.isEmpty()) {
+            return null;
+        }
+        for (String sku : new TreeSet<>(kept)) {
+            if (!sku.equals(removed) && usage.printedBy(List.of(sku)).stream().anyMatch(carried::contains)) {
+                return sku;
+            }
+        }
+        return null;
+    }
+
     /**
      * {@inheritDoc}
      *

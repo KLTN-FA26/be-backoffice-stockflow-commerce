@@ -33,7 +33,10 @@ interface PlateFees {
     enum Removal {
         /** The order carries no making of the SKU's plates that it would keep: the line goes with the SKU. */
         DROP,
-        /** A making the line pays for still prints a SKU the order keeps: the line stays, the making carried. */
+        /**
+         * A making the line pays for still prints a SKU the order keeps: the fee stays, the making carried - the line
+         * moves to that SKU ({@link #keeperOf}), as a plate fee is a SKU's on the quote (14 BR-17).
+         */
         KEEP,
         /** A making the line pays for is made already and the order prints nothing else with it: refused. */
         MADE
@@ -45,6 +48,12 @@ interface PlateFees {
      * the change). A SKU whose sets the order carries no making of is DROP.
      */
     Map<String, Removal> feesOnRemoval(UUID orderId, Collection<String> removed, Collection<String> kept);
+
+    /**
+     * For a {@link Removal#KEEP} SKU: the first SKU of {@code kept}, in code order, that prints with a making order
+     * {@code orderId} carries and {@code removed} prints with - the SKU the fee line moves to. Null when there is none.
+     */
+    String keeperOf(UUID orderId, String removed, Collection<String> kept);
 
     /**
      * The supplement is applied (SOAT-CODE-13 N1): under the plate locks of {@code removed}, after the order, every set

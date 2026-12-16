@@ -527,7 +527,7 @@ class PlateFeeMakingsIntegrationTest {
 
     @Test
     @DisplayName("SOAT-CODE-13 N1: a supplement taking off the SKU whose fee line pays for plates another SKU of the "
-            + "order prints with too keeps the fee - the making stays carried, the line whole")
+            + "order prints with too keeps the fee - the making stays carried, the line moved whole to that SKU")
     void aSharedSetKeepsItsFeeWhenOneSkuGoes() {
         String first = newDesign();
         UUID set = liveSetOf(first);
@@ -538,14 +538,20 @@ class PlateFeeMakingsIntegrationTest {
         List<String> feeSkus = plateFeeSkusOf(orderId);
         assertThat(feeSkus).as("one making, one fee line").hasSize(1);
         String charged = feeSkus.getFirst();
+        String keeper = charged.equals(first) ? second.sku() : first;
 
         Quotes.QuoteView off = supplement(orderId, List.of(), List.of(lineOf(orderId, charged)));
-        assertThat(off.fees()).as("the fee stays").filteredOn(f -> charged.equals(f.sku())).singleElement()
-                .satisfies(f -> assertThat(f.amount()).isEqualByComparingTo(KEPT_COST));
+        assertThat(off.fees()).as("the fee stays, on the SKU still printing with the plates")
+                .filteredOn(f -> "PLATE_FEE".equals(f.kind().name())).singleElement()
+                .satisfies(f -> {
+                    assertThat(f.sku()).isEqualTo(keeper);
+                    assertThat(f.amount()).isEqualByComparingTo(KEPT_COST);
+                });
         accepted(off);
 
         assertThat(feeOrderOf(set)).as("still carried by the order printing with it").isEqualTo(orderId);
-        assertThat(plateFeeSkusOf(orderId)).containsExactly(charged);
+        assertThat(feeStateOf(set)).isEqualTo("CARRIED");
+        assertThat(plateFeeSkusOf(orderId)).containsExactly(keeper);
     }
 
     private UUID quoteOf(UUID orderId) {

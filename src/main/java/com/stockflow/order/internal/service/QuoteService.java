@@ -3003,8 +3003,8 @@ class QuoteService implements Quotes {
         Map<String, com.stockflow.product.api.TaxClass> classes = products.taxClassesOf(order.fees().stream()
                 .filter(fee -> fee.sku() != null).map(fee -> fee.sku().code()).toList());
         // QUYET-DINH-16-12 C6 (SOAT-CODE-13 N1): the plate fee line of a SKU no longer on the order goes only when the
-        // order keeps no making it pays for: one a SKU the order keeps still prints with keeps the line whole (the
-        // fee stays); one made already for the order refuses the supplement - the order owes it for good; one not made
+        // order keeps no making it pays for: one a SKU the order keeps still prints with keeps the fee whole, moved to
+        // that SKU (the fee stays); one made already for the order refuses the supplement - the order owes it for good; one not made
         // is given back when the supplement is applied (SupplementApplication).
         java.util.Set<String> onLines = new java.util.HashSet<>();
         built.lines().forEach(l -> onLines.add(l.sku().code()));
@@ -3018,14 +3018,41 @@ class QuoteService implements Quotes {
                 throw PlateSetService.platesMade(quoteNumber, sku, null);
             }
         }
+        Map<String, com.stockflow.order.internal.domain.OrderFee> moved = new java.util.TreeMap<>();
         for (com.stockflow.order.internal.domain.OrderFee fee : order.fees()) {
             if (fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE && fee.sku() != null
-                    && (onLines.contains(fee.sku().code())
-                        || removal.get(fee.sku().code()) == PlateFees.Removal.KEEP)) {
+                    && onLines.contains(fee.sku().code())) {
                 com.stockflow.product.api.TaxClass taxClass = classes.get(fee.sku().code());
                 carried.add(new com.stockflow.order.internal.domain.QuoteFee(Identifiers.newId(), fee.kind(),
                         fee.sku(), fee.amount(), fee.taxRate() == null ? null : taxClass == null
                         ? com.stockflow.order.internal.domain.TaxRates.STANDARD : taxClass.name(), fee.taxRate()));
+            } else if (fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE && fee.sku() != null
+                    && removal.get(fee.sku().code()) == PlateFees.Removal.KEEP) {
+                moved.put(fee.sku().code(), fee);
+            }
+        }
+        // The fee stays with a making the order still prints with, but a plate fee is a SKU's on the quote (14 BR-17,
+        // check_quote_plate_fee): it moves to the kept SKU printing with that making, at that SKU's line's VAT -
+        // added to the SKU's own plate fee line when it has one (one plate fee per SKU).
+        for (Map.Entry<String, com.stockflow.order.internal.domain.OrderFee> entry : moved.entrySet()) {
+            String keeper = plates.keeperOf(order.id().value(), entry.getKey(), onLines);
+            QuoteLine line = keeper == null ? null : built.lines().stream()
+                    .filter(l -> l.sku().code().equals(keeper)).findFirst().orElse(null);
+            if (line == null) {
+                throw new IllegalStateException("No SKU kept on order " + order.id().value() + " prints with the "
+                        + "making the plate fee of " + entry.getKey() + " pays for");
+            }
+            com.stockflow.order.internal.domain.QuoteFee own = carried.stream()
+                    .filter(f -> f.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
+                            && f.sku().code().equals(keeper)).findFirst().orElse(null);
+            if (own != null) {
+                carried.set(carried.indexOf(own), new com.stockflow.order.internal.domain.QuoteFee(own.id(),
+                        own.kind(), own.sku(), own.amount().plus(entry.getValue().amount()), own.taxClass(),
+                        own.taxRate()));
+            } else {
+                carried.add(new com.stockflow.order.internal.domain.QuoteFee(Identifiers.newId(),
+                        com.stockflow.order.api.FeeKind.PLATE_FEE, line.sku(), entry.getValue().amount(),
+                        line.taxClass(), line.taxRate()));
             }
         }
         java.util.Set<String> feesKept = new java.util.HashSet<>();
