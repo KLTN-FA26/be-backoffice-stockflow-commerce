@@ -83,7 +83,7 @@ final class QuoteWebMapper {
                 address(q.deliveryAddress()), q.originWarehouseId(), q.originWarehouseName(), q.shippingFeeDerived(),
                 freight(q.freight()), q.projectId(), q.projectName(), q.noProject(), q.revising(), q.revisionCause(),
                 q.revisionNote(), q.pendingMergeAsks(), q.supplement(), shippingFeeDetail(q.shippingFeeDetail()),
-                q.pendingMergeAskCount(), q.baseQuotePendingMergeAsks());
+                q.pendingMergeAskCount(), q.baseQuotePendingMergeAsks(), q.requotedFrom());
     }
 
     private static QuoteResponse.ShippingFeeDetail shippingFeeDetail(Quotes.ShippingFeeDetail d) {

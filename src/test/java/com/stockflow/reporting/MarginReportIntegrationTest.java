@@ -379,9 +379,10 @@ class MarginReportIntegrationTest {
     }
 
     /**
-     * The supplement's row: A 8 x 10 at 1 500 (cost 1 000) = +120 000 / +80 000; Q1's A taken back, 6 x 10 at 1 000
-     * (cost 800) = -60 000 / -48 000; Q1's B taken back, 2 x 12 at 1 000 (cost 500) = -24 000 / -12 000. Row:
-     * 36 000 / 20 000 / 16 000, 80.00 % on cost.
+     * The supplement's row: A 8 x 10 at 1 500 - its only break, from 1 carton, read at the 8 cartons it is charged at
+     * (SOAT-CODE-6 #3, V20270420002150), so at A's cost break from 5: cost 800 - = +120 000 / +64 000; Q1's A taken
+     * back, 6 x 10 at 1 000 (cost 800) = -60 000 / -48 000; Q1's B taken back, 2 x 12 at 1 000 (cost 500) = -24 000 /
+     * -12 000. Row: 36 000 / 4 000 / 32 000, 800.00 % on cost.
      */
     private void supplementRow(Row row, Quotes.QuoteView supplement) {
         assertThat(row.kind()).isEqualTo(QuoteMargins.RowKind.SUPPLEMENT);
@@ -393,8 +394,8 @@ class MarginReportIntegrationTest {
         assertThat(changed.role()).isEqualTo("CHANGE");
         assertThat(changed.cartons()).isEqualTo(8);
         money(changed.unitPrice(), 1500);
-        money(changed.unitCost(), 1000);
-        figures(changed.figures(), 1, 1, 120_000, 80_000, 40_000, "50.00");
+        money(changed.unitCost(), 800);
+        figures(changed.figures(), 1, 1, 120_000, 64_000, 56_000, "87.50");
         Line backA = row.lines().get(1);
         assertThat(backA.quoteNumber()).as("the line taken back is Q1's").isEqualTo(q1.quoteNumber());
         assertThat(backA.sku()).isEqualTo(a.sku());
@@ -407,7 +408,7 @@ class MarginReportIntegrationTest {
         Line backB = row.lines().get(2);
         assertThat(backB.sku()).isEqualTo(b.sku());
         figures(backB.figures(), 1, 1, -24_000, -12_000, -12_000, "100.00");
-        figures(row.totals(), 1, 3, 36_000, 20_000, 16_000, "80.00");
+        figures(row.totals(), 1, 3, 36_000, 4_000, 32_000, "800.00");
         assertThat(row.belowCost()).isFalse();
     }
 
@@ -430,9 +431,9 @@ class MarginReportIntegrationTest {
         assertThat(order.lines()).as("the conversion's row is as it was: a past period does not move")
                 .isEqualTo(before.lines());
         assertThat(order.rowAt()).isEqualTo(before.rowAt());
-        // 84 000 + 36 000 = 120 000 = A 8 x 10 x 1 500, the only SKU the order still carries; 80 000 = 8 x 10 x 1 000.
+        // 84 000 + 36 000 = 120 000 = A 8 x 10 x 1 500, the only SKU the order still carries; 64 000 = 8 x 10 x 800.
         QuoteMargins.Summary summary = margins.summary(orders);
-        figures(summary.total(), 2, 5, 120_000, 80_000, 40_000, "50.00");
+        figures(summary.total(), 2, 5, 120_000, 64_000, 56_000, "87.50");
         assertThat(page.items().stream().map(Row::totals).reduce(Figures.NONE, Figures::plus))
                 .isEqualTo(summary.total());
         // B: +24 000 on the order's row, -24 000 on the supplement's: counted once in the period, at nothing in force.
@@ -471,7 +472,7 @@ class MarginReportIntegrationTest {
         supplementRow(row, supplement);
         assertThat(row.rowAt()).as("dated by its send").isEqualTo(row.sentAt());
         Row base = page.items().get(3);
-        figures(base.totals().plus(row.totals()), 2, 5, 120_000, 80_000, 40_000, "50.00");
+        figures(base.totals().plus(row.totals()), 2, 5, 120_000, 64_000, 56_000, "87.50");
     }
 
     @Test

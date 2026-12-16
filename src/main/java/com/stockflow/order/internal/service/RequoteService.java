@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -156,6 +157,13 @@ public class RequoteService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                     "Name a request id and exactly one source: fromQuoteId or fromOrderId");
         }
+        // A retry first (SOAT-CODE-11 #2): the request id's draft is answered as it is, whatever became of the source
+        // since - cancelled, a SKU blocked - so a client whose answer was lost still learns its draft.
+        quotes.lockRequest(command.requestId());
+        Optional<Quote> earlier = quotes.findByRequestId(command.requestId());
+        if (earlier.isPresent()) {
+            return replay(user, command, earlier.get());
+        }
         Source source = command.fromQuoteId() != null ? fromQuote(command.fromQuoteId())
                 : fromOrder(command.fromOrderId());
         if (command.customerId() != null && !command.customerId().equals(source.customerId())) {
@@ -168,8 +176,6 @@ public class RequoteService {
         List<String> skus = source.lines().stream().map(Carried::sku).distinct().toList();
         requireSellable(source.customerId(), skus);
 
-        quotes.lockRequest(command.requestId());
-        boolean replayed = quotes.findByRequestId(command.requestId()).isPresent();
         LocalDate today = BusinessCalendar.date(clock.instant());
         CostBands bands = marginPolicies.bandsOf(skus, today);
         Map<String, CustomerSalesHistory.LastSold> lastSold = history.lastSold(source.customerId(), skus);
@@ -205,9 +211,6 @@ public class RequoteService {
                 stillShipping(source.customerId(), template), stillInUse(template));
         Quotes.QuoteView created = quoteService.requote(user, new Quotes.Create(command.requestId(),
                 source.customerId(), source.projectId(), draft), source.from());
-        if (replayed) {
-            return new Requoted(created, List.of(), List.copyOf(belowFloor), true);
-        }
         List<OpenedCostRequest> opened = new ArrayList<>();
         // One ask per SKU, in SKU order: the cost-sheet locks taken sorted, as every writer of pricing requests does.
         unpriced.forEach((sku, cartons) -> {
@@ -219,21 +222,76 @@ public class RequoteService {
         return new Requoted(created, List.copyOf(opened), List.copyOf(belowFloor), false);
     }
 
-    /** A quote ACCEPTED or CONVERTED of the carton era (BR-Q23): its lines at the cartons accepted. */
+    /**
+     * The draft a request id already drew up, answered again: it must name the same source (and the customer asked, if
+     * any), else {@code IDEMPOTENCY_KEY_REUSED} as any draft's request id reused. Nothing is opened again; the lines
+     * below the floor are the draft's own, as its price check reads them now (Sales may have edited it since).
+     */
+    private Requoted replay(CurrentUser user, Command command, Quote earlier) {
+        Quote.RequotedFrom asked = command.fromQuoteId() != null ? Quote.RequotedFrom.quote(command.fromQuoteId())
+                : Quote.RequotedFrom.order(command.fromOrderId());
+        if (!asked.equals(earlier.requotedFrom())
+                || (command.customerId() != null && !command.customerId().equals(earlier.customerId()))) {
+            throw new BusinessException(ErrorCode.IDEMPOTENCY_KEY_REUSED);
+        }
+        Quotes.QuoteView view = quoteService.get(user, earlier.id());
+        List<BelowFloorLine> belowFloor = new ArrayList<>();
+        if (view.priceCheck() != null) {
+            for (Quotes.PriceCheckLine line : view.priceCheck().lines()) {
+                for (Quotes.PriceCheckTier tier : line.tiers()) {
+                    if ("BELOW_FLOOR".equals(tier.verdict())) {
+                        belowFloor.add(new BelowFloorLine(line.lineNo(), line.sku(), line.cartons(), tier.unitPrice(),
+                                tier.floorUnitPrice(), tier.suggestedUnitPrice()));
+                    }
+                }
+            }
+        }
+        return new Requoted(view, List.of(), List.copyOf(belowFloor), true);
+    }
+
+    /**
+     * A quote ACCEPTED or CONVERTED of the carton era (BR-Q23), drawn up from the lines in force (SOAT-CODE-11 #3):
+     * <ul>
+     *   <li>an ACCEPTED standard quote (no order yet): its own lines at the cartons accepted;</li>
+     *   <li>a CONVERTED standard quote that is still its order's latest: the same, with its delivery batches;</li>
+     *   <li>a CONVERTED quote whose order was amended since, or a CONVERTED supplement itself: the order's lines in
+     *       force ({@code Order.amend} rewrote them), terms and project from the order's standard quote - what the
+     *       customer agreed last, never the lines as they were before the amendment;</li>
+     *   <li>a supplement not applied (not CONVERTED): NOT_ACCEPTED, naming its base quote.</li>
+     * </ul>
+     */
     private Source fromQuote(UUID quoteId) {
         Quote quote = quotes.findById(quoteId).orElseThrow(() -> new NotFoundException("quote", quoteId));
         if (quote.status() == QuoteStatus.CANCELLED) {
             throw refused(Refusal.CANCELLED, "Quote " + quote.quoteNumber() + " is cancelled", Map.of());
         }
-        if (quote.isSupplement() || (quote.status() != QuoteStatus.ACCEPTED
-                && quote.status() != QuoteStatus.CONVERTED)) {
+        if (quote.isSupplement() && quote.status() != QuoteStatus.CONVERTED) {
+            String base = quotes.findById(quote.supplement().baseQuoteId()).map(Quote::quoteNumber)
+                    .orElse(String.valueOf(quote.supplement().baseQuoteId()));
+            throw refused(Refusal.NOT_ACCEPTED, "Supplementary quote " + quote.quoteNumber() + " is "
+                    + quote.status() + ", not applied to its order; draw up again from quote " + base
+                    + " or from the order", Map.of("baseQuoteId", quote.supplement().baseQuoteId()));
+        }
+        if (quote.status() != QuoteStatus.ACCEPTED && quote.status() != QuoteStatus.CONVERTED) {
             throw refused(Refusal.NOT_ACCEPTED, "Quote " + quote.quoteNumber() + " is " + quote.status()
-                    + (quote.isSupplement() ? " (a supplement)" : "") + "; only an accepted quote is drawn up again",
-                    Map.of());
+                    + "; only an accepted quote is drawn up again", Map.of());
         }
         if (quote.offer().legacy()) {
             throw refused(Refusal.SKU_INACTIVE, "Quote " + quote.quoteNumber() + " was drawn up on blanks, not on the "
                     + "customer's own SKUs", Map.of());
+        }
+        if (quote.status() == QuoteStatus.CONVERTED && quote.convertedOrderId() != null) {
+            RequoteSourceQueries.OrderSource order = orders.order(quote.convertedOrderId()).orElse(null);
+            if (order != null && (quote.isSupplement() || !quote.id().equals(order.latestQuoteId()))) {
+                // Amended since, or the amendment itself: the order's lines are what the customer agreed last.
+                requireCartonLines(order);
+                Quote standard = quote.isSupplement() ? quotes.findById(quote.supplement().baseQuoteId())
+                        .orElse(null) : quote;
+                Quote template = standard != null ? standard : quote;
+                UUID project = quote.projectId() != null ? quote.projectId() : template.projectId();
+                return new Source(Quote.RequotedFrom.quote(quote.id()), quote.customerId(), project,
+                        inForce(order), template);
+            }
         }
         List<Carried> lines = new ArrayList<>();
         for (QuoteLine line : quote.offer().lines()) {
@@ -248,22 +306,30 @@ public class RequoteService {
         return new Source(Quote.RequotedFrom.quote(quote.id()), quote.customerId(), quote.projectId(), lines, quote);
     }
 
-    /** An order not CANCELLED (BR-Q23): its lines as ordered; the quote it came from names the project. */
+    /** An order not CANCELLED (BR-Q23): its lines in force; the standard quote it came from names the project. */
     private Source fromOrder(UUID orderId) {
         RequoteSourceQueries.OrderSource order = orders.order(orderId)
                 .orElseThrow(() -> new NotFoundException("order", orderId));
         if ("CANCELLED".equals(order.status())) {
             throw refused(Refusal.CANCELLED, "Order " + order.orderNumber() + " is cancelled", Map.of());
         }
+        requireCartonLines(order);
+        Quote quote = order.quoteId() == null ? null : quotes.findById(order.quoteId()).orElse(null);
+        return new Source(Quote.RequotedFrom.order(order.orderId()), order.customerId(),
+                quote == null ? null : quote.projectId(), inForce(order), quote);
+    }
+
+    private static void requireCartonLines(RequoteSourceQueries.OrderSource order) {
         if (order.lines().isEmpty() || order.lines().stream().anyMatch(line -> line.cartons() == null)) {
             throw refused(Refusal.SKU_INACTIVE, "Order " + order.orderNumber() + " was placed on blanks, not by the "
                     + "carton of the customer's own SKUs", Map.of());
         }
-        Quote quote = order.quoteId() == null ? null : quotes.findById(order.quoteId()).orElse(null);
-        List<Carried> lines = order.lines().stream().map(line -> new Carried(new Sku(line.sku()).code(),
-                line.cartons(), line.unitPrice(), null)).toList();
-        return new Source(Quote.RequotedFrom.order(order.orderId()), order.customerId(),
-                quote == null ? null : quote.projectId(), lines, quote);
+    }
+
+    /** The order's lines in force, as ordered (no delivery split: the batches belong to the order's own plan). */
+    private static List<Carried> inForce(RequoteSourceQueries.OrderSource order) {
+        return order.lines().stream().map(line -> new Carried(new Sku(line.sku()).code(), line.cartons(),
+                line.unitPrice(), null)).toList();
     }
 
     /**

@@ -446,6 +446,13 @@ public interface Quotes {
                                     List<java.time.LocalDate> desiredDeliveryDates) {
     }
 
+    /**
+     * B3.1: the quote or order a draft was drawn up again from ("Báo giá lại", {@code quote.requoted_from_*}) - exactly
+     * one of the two; null on a quote drawn up afresh and on the customer's copy.
+     */
+    record RequotedFromView(UUID quoteId, UUID orderId) {
+    }
+
     record QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
                      Instant validUntil, String terms,
                      java.time.LocalDate requestedDeliveryDate, boolean legacy, List<LineView> lines,
@@ -463,12 +470,40 @@ public interface Quotes {
                      boolean noProject, boolean revising, String revisionCause, String revisionNote,
                      List<PendingMergeAsk> pendingMergeAsks, SupplementView supplement,
                      ShippingFeeDetail shippingFeeDetail, int pendingMergeAskCount,
-                     List<BaseQuotePendingMergeAsk> baseQuotePendingMergeAsks) {
+                     List<BaseQuotePendingMergeAsk> baseQuotePendingMergeAsks, RequotedFromView requotedFrom) {
 
         public QuoteView {
             pendingMergeAsks = pendingMergeAsks == null ? List.of() : List.copyOf(pendingMergeAsks);
             baseQuotePendingMergeAsks = baseQuotePendingMergeAsks == null ? List.of()
                     : List.copyOf(baseQuotePendingMergeAsks);
+        }
+
+        /** Without where it was drawn up again from (B3.1): a quote drawn up afresh, or a test. */
+        public QuoteView(UUID id, String quoteNumber, UUID customerId, QuoteStatus status, int revision,
+                         Instant validUntil, String terms, java.time.LocalDate requestedDeliveryDate, boolean legacy,
+                         List<LineView> lines, List<FeeView> fees, boolean priced, Totals proposed, Totals accepted,
+                         BigDecimal proposedTotal, BigDecimal acceptedTotal, Instant sentAt, UUID sentBy,
+                         Instant respondedAt, UUID respondedBy, String customerFeedback, String cancellationReason,
+                         ConvertedOrder convertedOrder, Instant convertedAt, List<Transition> history,
+                         Instant createdAt, String createdBy, long version, String customerName, String customerCode,
+                         String sentByName, String respondedByName, boolean priceReviewPending,
+                         PriceReviewView priceReview, PriceCheckView priceCheck, Integer plannedDeliveryBatches,
+                         String deliveryProvinceCode, String deliveryProvinceName, UUID deliveryAddressId,
+                         DeliveryAddressView deliveryAddress, UUID originWarehouseId, String originWarehouseName,
+                         boolean shippingFeeDerived, FreightView freight, UUID projectId, String projectName,
+                         boolean noProject, boolean revising, String revisionCause, String revisionNote,
+                         List<PendingMergeAsk> pendingMergeAsks, SupplementView supplement,
+                         ShippingFeeDetail shippingFeeDetail, int pendingMergeAskCount,
+                         List<BaseQuotePendingMergeAsk> baseQuotePendingMergeAsks) {
+            this(id, quoteNumber, customerId, status, revision, validUntil, terms, requestedDeliveryDate, legacy, lines,
+                    fees, priced, proposed, accepted, proposedTotal, acceptedTotal, sentAt, sentBy, respondedAt,
+                    respondedBy, customerFeedback, cancellationReason, convertedOrder, convertedAt, history, createdAt,
+                    createdBy, version, customerName, customerCode, sentByName, respondedByName, priceReviewPending,
+                    priceReview, priceCheck, plannedDeliveryBatches, deliveryProvinceCode, deliveryProvinceName,
+                    deliveryAddressId, deliveryAddress, originWarehouseId, originWarehouseName, shippingFeeDerived,
+                    freight, projectId, projectName, noProject, revising, revisionCause, revisionNote,
+                    pendingMergeAsks, supplement, shippingFeeDetail, pendingMergeAskCount, baseQuotePendingMergeAsks,
+                    null);
         }
 
         /** Without the asks waiting on a supplement's base quote (audit Q2): a standard quote, or a test. */

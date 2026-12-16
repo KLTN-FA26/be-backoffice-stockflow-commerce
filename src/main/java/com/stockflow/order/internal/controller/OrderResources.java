@@ -253,6 +253,21 @@ public final class OrderResources {
     public static final String COST_REQUESTS = "sales-cost-requests";
 
     /**
+     * A customer's sales history, the short card with no cost (owner's table LUONG-NGHIEP-VU §6, decision 16/12/2026):
+     * READ for Sales Staff (the customers they act for, checked by the service), the Sales Manager, the Accountant and
+     * the administrator; never the Production Coordinator nor the customer. Seeded by V20270420002410; declared by
+     * {@code CustomerHistoryController}.
+     */
+    public static final String CUSTOMER_HISTORY = "sales-customer-history";
+
+    /**
+     * The margins card of a customer's sales history (review SOAT-LUONG-A A1, decision 16/12/2026): READ for the Sales
+     * Manager, the Accountant and the administrator, who read every customer. Seeded by V20270420002410; declared by
+     * {@code CustomerHistoryMarginsController}.
+     */
+    public static final String CUSTOMER_HISTORY_MARGINS = "sales-customer-history-margins";
+
+    /**
      * Plate sets (ADR-0021, KE-HOACH 3.11): VIEW_PAGE and READ for the Sales Manager, the Accountant, the Production
      * Coordinator and the administrator; UPDATE - extend, enter a remake cost, retire, move, correct a cost - for the
      * Production Coordinator and the administrator. Seeded by V20270420000400; declared by

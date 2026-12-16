@@ -204,6 +204,44 @@ class RequoteIntegrationTest {
         });
         assertThat(check.lines().get(1).tiers()).extracting(Quotes.PriceCheckTier::verdict)
                 .doesNotContain("BELOW_FLOOR");
+
+        // SOAT-CODE-11 #2: a replay names the draft's own lines below the floor, as its price check reads them.
+        RequoteService.Requoted replay = requotes.requote(sales, new RequoteService.Command(source.id(), null,
+                requestIdOf(done.quote().id()), null));
+        assertThat(replay.replayed()).isTrue();
+        assertThat(replay.belowFloorLines()).singleElement().satisfies(line -> {
+            assertThat(line.lineNo()).isEqualTo(1);
+            assertThat(line.unitPrice()).isEqualByComparingTo("3000");
+            assertThat(line.floorUnitPrice()).isEqualByComparingTo(floor);
+        });
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-11 #2: a retry with the same request id answers its draft although the source changed "
+            + "since (a SKU blocked); the same id with another source is IDEMPOTENCY_KEY_REUSED")
+    void aRetryIsAnsweredFirst() {
+        Quotes.QuoteView source = accepted();
+        UUID key = UUID.randomUUID();
+        RequoteService.Requoted first = requotes.requote(sales, new RequoteService.Command(source.id(), null, key,
+                null));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE product.customer_skus SET status = 'BLOCKED' WHERE sku = ?",
+                b.sku()));
+
+        RequoteService.Requoted retry = requotes.requote(sales, new RequoteService.Command(source.id(), null, key,
+                customer));
+
+        assertThat(retry.replayed()).isTrue();
+        assertThat(retry.quote().id()).isEqualTo(first.quote().id());
+        assertThat(retry.openedCostRequests()).isEmpty();
+        assertThat(catchThrowable(() -> requotes.requote(sales, new RequoteService.Command(null,
+                Identifiers.newId(), key, null)))).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.IDEMPOTENCY_KEY_REUSED));
+        // Without the retry, the changed source is refused as before.
+        assertRefused(catchThrowable(() -> requote(source.id())), "SKU_INACTIVE");
+    }
+
+    private UUID requestIdOf(UUID quoteId) {
+        return jdbc.queryForObject("SELECT request_id FROM ordering.quote WHERE id = ?", UUID.class, quoteId);
     }
 
     @Test
@@ -420,6 +458,71 @@ class RequoteIntegrationTest {
                     assertThat(check.decision()).isEqualTo("REFUSED");
                     assertThat(check.reason()).isEqualTo("USABLE_SET");
                 });
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-11 #3: an order amended by a supplement is drawn up again from its lines in force - from "
+            + "its base quote, from the supplement itself, or from the order; a supplement not applied is refused "
+            + "naming its base")
+    void anAmendedOrderIsDrawnUpFromItsLinesInForce() {
+        CurrentUser seller = tsmSales();
+        UUID order = DemoData.demoId("demo:history:order:O08");
+        UUID base = DemoData.demoId("demo:history:quote:O08");
+        UUID applied = Identifiers.newId();
+        UUID pending = Identifiers.newId();
+        List<RequoteService.Requoted> drawn = new java.util.ArrayList<>();
+        Throwable[] refusal = new Throwable[1];
+        tx.executeWithoutResult(s -> {
+            jdbc.execute("SET LOCAL session_replication_role = replica");
+            // BS1 applied: CONVERTED into O08, whose line it rewrote to 45 cartons at 1,400 (Order.amend).
+            supplement(applied, base, 1, "CONVERTED");
+            jdbc.update("UPDATE ordering.order_line SET cartons = 45, quantity = 45000, unit_price = 1400, "
+                    + "tax_amount = 6300000 WHERE order_id = ?", order);
+            // BS2 accepted but not applied (a supplement is applied with its acceptance; a row the flow never leaves).
+            supplement(pending, base, 2, "ACCEPTED");
+            for (RequoteService.Command command : List.of(
+                    new RequoteService.Command(base, null, UUID.randomUUID(), TSM),
+                    new RequoteService.Command(applied, null, UUID.randomUUID(), TSM),
+                    new RequoteService.Command(null, order, UUID.randomUUID(), TSM))) {
+                drawn.add(requotes.requote(seller, command));
+            }
+            refusal[0] = catchThrowable(() -> requotes.requote(seller, new RequoteService.Command(pending, null,
+                    UUID.randomUUID(), TSM)));
+            s.setRollbackOnly();
+        });
+        assertThat(drawn).allSatisfy(done -> assertThat(done.quote().lines()).singleElement().satisfies(line -> {
+            assertThat(line.sku()).isEqualTo(TSM_SKU);
+            assertThat(line.cartons()).isEqualTo(45);
+            assertThat(price(line)).isEqualByComparingTo("1400");
+        }));
+        assertThat(drawn.get(1).quote().requotedFrom()).isEqualTo(new Quotes.RequotedFromView(applied, null));
+        assertThat(drawn.get(2).quote().requotedFrom()).isEqualTo(new Quotes.RequotedFromView(null, order));
+        assertRefused(refusal[0], "NOT_ACCEPTED");
+        assertThat(((BusinessException) refusal[0]).details()).containsEntry("baseQuoteId", base);
+    }
+
+    /** A supplement of {@code base} in {@code status}, its line the base's cup at 45 cartons and 1,400
+     * (written as an ADD line: a CHANGE line's before-columns are not this test's subject). */
+    private void supplement(UUID id, UUID base, int number, String status) {
+        boolean converted = "CONVERTED".equals(status);
+        jdbc.update("""
+                INSERT INTO ordering.quote
+                SELECT (jsonb_populate_record(NULL::ordering.quote, to_jsonb(q) || jsonb_build_object(
+                           'id', ?::uuid, 'quote_number', q.quote_number || '-BS' || ?, 'request_id', ?::uuid,
+                           'kind', 'SUPPLEMENT', 'base_quote_id', q.id, 'amends_order_id', q.converted_order_id,
+                           'supplement_no', ?, 'status', ?, 'converted_at', CASE WHEN ? THEN NOW() END,
+                           'converted_order_id', CASE WHEN ? THEN q.converted_order_id END,
+                           'requoted_from_quote_id', NULL, 'requoted_from_order_id', NULL))).*
+                  FROM ordering.quote q WHERE q.id = ?""", id, number, Identifiers.newId(), number, status, converted,
+                converted, base);
+        jdbc.update("""
+                INSERT INTO ordering.quote_line
+                SELECT (jsonb_populate_record(NULL::ordering.quote_line, to_jsonb(l) || jsonb_build_object(
+                           'id', ?::uuid, 'quote_id', ?::uuid, 'line_role', 'ADD', 'cartons', 45,
+                           'accepted_cartons', 45, 'accepted_unit_price', 1400))).*
+                  FROM ordering.quote_line l WHERE l.quote_id = ?""", Identifiers.newId(), id, base);
+        jdbc.update("INSERT INTO ordering.quote_price_tier (quote_line_id, min_quantity, unit_price) "
+                + "SELECT l.id, 20, 1400 FROM ordering.quote_line l WHERE l.quote_id = ?", id);
     }
 
     /** The salesperson looking after Trà Sữa Mây in the demo (any one when it has no owner). */
