@@ -131,7 +131,7 @@ class ShipmentController {
             + " SHIPMENT_STATE_CONFLICT")
     @RequiresPermission(resource = FulfillmentResources.DELIVERY_OUTCOMES, action = Action.UPDATE)
     @Auditable(action = AuditAction.TRANSITION, resourceType = "shipment", resourceId = "#shipmentId",
-            details = "{result: #request.result(), outcome: #request.outcome(), onBehalf: true}")
+            details = "{result: #request.result(), failureReason: #request.failureReason(), onBehalf: true}")
     public ApiResponse<ShipmentResponse> recordOutcome(@PathVariable UUID shipmentId,
             @Valid @RequestBody OnBehalfDeliveryRequest request, @AuthenticatedUser CurrentUser actor) {
         // 09 BR-02, WF-05 Q-7: every outcome takes APPROVE as well - required by the services, for every caller.
