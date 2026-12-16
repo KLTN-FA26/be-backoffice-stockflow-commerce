@@ -130,7 +130,7 @@ BEGIN
                          OR (s.status = 'IN_USE' AND s.fee_order_id IS NULL
                              AND (SELECT c.action FROM ordering.plate_set_change c
                                    WHERE c.plate_set_id = s.id AND c.action IN ('FEE_RECORDED', 'FEE_RELEASED')
-                                   ORDER BY c.changed_at DESC, c.id DESC LIMIT 1) = 'FEE_RELEASED')))
+                                   ORDER BY c.changed_at DESC, c.id DESC LIMIT 1) IS NOT DISTINCT FROM 'FEE_RELEASED')))
             OR (s.plate_reuse = 'PER_RUN' AND s.status = 'RETIRED'))
      ORDER BY f.sku LIMIT 1;
     IF FOUND THEN
