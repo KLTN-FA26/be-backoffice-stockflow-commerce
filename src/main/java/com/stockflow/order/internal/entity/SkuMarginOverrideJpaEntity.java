@@ -68,7 +68,6 @@ public class SkuMarginOverrideJpaEntity extends BaseEntity {
     @Column(name = "set_by", nullable = false) private UUID setBy;
     @Column(name = "set_at", nullable = false) private Instant setAt;
     @Column(name = "kept_from_override_id") private UUID keptFromOverrideId;
-    @Column(name = "from_price_review_id") private UUID fromPriceReviewId;
 
     @ElementCollection(fetch = FetchType.LAZY)
     @CollectionTable(name = "sku_margin_override_break", schema = "ordering",
@@ -85,14 +84,13 @@ public class SkuMarginOverrideJpaEntity extends BaseEntity {
 
     /** The band's values as the Sales Manager saved them; the version moves at flush. */
     public void apply(BigDecimal minMarkupPercent, BigDecimal targetMarkupPercent, List<BreakPair> breaks,
-                      String reason, UUID setBy, Instant setAt, UUID keptFromOverrideId, UUID fromPriceReviewId) {
+                      String reason, UUID setBy, Instant setAt, UUID keptFromOverrideId) {
         this.minMarkupPercent = minMarkupPercent;
         this.targetMarkupPercent = targetMarkupPercent;
         this.reason = reason;
         this.setBy = setBy;
         this.setAt = setAt;
         this.keptFromOverrideId = keptFromOverrideId;
-        this.fromPriceReviewId = fromPriceReviewId;
         this.breaks.clear();
         this.breaks.addAll(breaks);
     }
@@ -104,6 +102,5 @@ public class SkuMarginOverrideJpaEntity extends BaseEntity {
     public UUID getSetBy() { return setBy; }
     public Instant getSetAt() { return setAt; }
     public UUID getKeptFromOverrideId() { return keptFromOverrideId; }
-    public UUID getFromPriceReviewId() { return fromPriceReviewId; }
     public List<BreakPair> getBreaks() { return Collections.unmodifiableList(breaks); }
 }

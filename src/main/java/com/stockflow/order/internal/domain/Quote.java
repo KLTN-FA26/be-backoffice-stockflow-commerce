@@ -704,6 +704,23 @@ public final class Quote {
     }
 
     /**
+     * Owner decision D1: the bands and plate charges measured again at the approval, in place of those taken at the
+     * submission - while the quote still waits for review, a DRAFT, and stored before {@link #approvePrice} moves its
+     * status (the freeze triggers refuse them on a quote that is not a draft). Only the bands move: the breaks, their
+     * prices and the fees' amounts are what was submitted.
+     */
+    public void retakeBands(Map<UUID, Map<Integer, BandSnapshot>> byLine, Map<UUID, QuoteFee.PlateCharge> byFee) {
+        Objects.requireNonNull(byLine, "byLine");
+        Objects.requireNonNull(byFee, "byFee");
+        requireStatus(QuoteStatus.DRAFT, "approve");
+        requirePriceReview();
+        for (QuoteLine line : offer.lines()) {
+            line.takeBands(byLine.getOrDefault(line.id(), Map.of()));
+        }
+        offer = offer.withFees(offer.fees().stream().map(fee -> fee.withPlate(byFee.get(fee.id()))).toList());
+    }
+
+    /**
      * B2.3 (KE-HOACH 3.5): a line still unpriced takes its suggested price once its SKU has a cost - on a draft not
      * waiting for approval only; a line Sales priced is never touched.
      *

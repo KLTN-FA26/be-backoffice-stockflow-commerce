@@ -48,8 +48,7 @@ public final class CostSheetPersistenceMapper {
         }
         return new SkuMarginBand(row.getId(), row.getCostSheetId(),
                 new MarginPair(row.getMinMarkupPercent(), row.getTargetMarkupPercent()), breaks, row.getReason(),
-                row.getSetBy(), row.getSetAt(), row.getKeptFromOverrideId(), row.getFromPriceReviewId(),
-                row.getVersion());
+                row.getSetBy(), row.getSetAt(), row.getKeptFromOverrideId(), row.getVersion());
     }
 
     /** The band's values onto its row (new or loaded). */
@@ -60,7 +59,7 @@ public final class CostSheetPersistenceMapper {
                         e.getValue().minPercent(), e.getValue().targetPercent()))
                 .toList();
         row.apply(band.pair().minPercent(), band.pair().targetPercent(), breaks, band.reason(), band.setBy(),
-                band.setAt(), band.keptFromBandId(), band.fromPriceReviewId());
+                band.setAt(), band.keptFromBandId());
     }
 
     public static PricingPolicy toDomain(PricingPolicyJpaEntity row) {

@@ -23,11 +23,9 @@ import java.util.UUID;
  * @param pair             the pair of every break without one of its own
  * @param breakPairs       pairs of their own, by the break's carton count
  * @param keptFromBandId   "keep as the previous sheet": the band of the superseded sheet it copies, or null
- * @param fromPriceReviewId "approve and keep as the SKU's band" (B2.3): the price review, or null
  */
 public record SkuMarginBand(UUID id, UUID costSheetId, MarginPair pair, Map<Integer, MarginPair> breakPairs,
-                            String reason, UUID setBy, Instant setAt, UUID keptFromBandId, UUID fromPriceReviewId,
-                            long version) {
+                            String reason, UUID setBy, Instant setAt, UUID keptFromBandId, long version) {
 
     public SkuMarginBand {
         Objects.requireNonNull(costSheetId, "costSheetId");
@@ -58,7 +56,7 @@ public record SkuMarginBand(UUID id, UUID costSheetId, MarginPair pair, Map<Inte
             }
         }
         return new SkuMarginBand(id, sheet.id(), pair, own, why, Objects.requireNonNull(setBy, "setBy"),
-                Objects.requireNonNull(setAt, "setAt"), keptFromBandId, null, version);
+                Objects.requireNonNull(setAt, "setAt"), keptFromBandId, version);
     }
 
     /**
@@ -83,15 +81,6 @@ public record SkuMarginBand(UUID id, UUID costSheetId, MarginPair pair, Map<Inte
             }
         });
         return set(newId, newer, pair, kept, reason, setBy, setAt, id, 0);
-    }
-
-    /**
-     * This band as set from the approved price review {@code reviewId} ("approve and keep as the SKU's band", B2.3):
-     * it then copies no other band ({@code ck_sku_margin_override_origin}).
-     */
-    public SkuMarginBand fromPriceReview(UUID reviewId) {
-        return new SkuMarginBand(id, costSheetId, pair, breakPairs, reason, setBy, setAt, null,
-                Objects.requireNonNull(reviewId, "reviewId"), version);
     }
 
     /** The pair a break of {@code minCartons} cartons takes from this band: its own, else the band's. */

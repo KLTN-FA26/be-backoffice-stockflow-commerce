@@ -160,7 +160,7 @@ final class MarginQuotes {
         Quotes.QuoteView drafted = drafted(customer, lines);
         Quotes.QuoteView waiting = sendable().send(customer.sales(), drafted.id(), drafted.version());
         assertThat(waiting.priceReviewPending()).isTrue();
-        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), note, true, null);
+        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), note, true);
         assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
         return approved;
     }

@@ -229,26 +229,18 @@ public final class QuoteRequests {
     }
 
     /**
-     * B2.3 (KE-HOACH 3.8, 3.10 c): approving a quote's prices. {@code note} is required when a price is below cost or
-     * {@code setSkuBand} is given; {@code noteToSales} shows it to Sales; {@code setSkuBand} keeps the approved prices as
-     * the SKUs' bands, with the target typed (null keeps each break's).
+     * B2.3 (KE-HOACH 3.8): approving a quote's prices, which are measured again against the costs of the approval's
+     * moment (owner decision D1, 16/12). {@code note} is required when a price is below cost then; {@code noteToSales}
+     * shows it to Sales. Approving is for this quote alone: no price ever becomes a SKU's band from it (D2).
      */
     public record PriceApproval(@NotNull(message = "version is required") Long version,
                                 @Size(max = 500, message = "note is at most 500 characters") String note,
-                                Boolean noteToSales, @Valid SetSkuBand setSkuBand) {
+                                Boolean noteToSales) {
 
         /** Approving with an optional note Sales do not read. */
         public PriceApproval(Long version, String note) {
-            this(version, note, null, null);
+            this(version, note, null);
         }
-    }
-
-    /** B2.3: the target markup the SKU's band is given; null keeps each break's. */
-    public record SetSkuBand(@DecimalMin(value = "0", message = "targetMarkupPercent is at least 0")
-                             @DecimalMax(value = "1000", message = "targetMarkupPercent is at most 1000")
-                             @Digits(integer = 4, fraction = 2,
-                                     message = "targetMarkupPercent has at most two decimals")
-                             BigDecimal targetMarkupPercent) {
     }
 
     /** 14 BR-10: rejecting a quote's prices says why. */

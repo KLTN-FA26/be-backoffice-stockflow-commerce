@@ -282,7 +282,7 @@ class QuotePlateFeeIntegrationTest {
             assertThat(fee.zone()).isEqualTo("BELOW_FLOOR");
         });
 
-        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), null, false, null);
+        Quotes.QuoteView approved = quotes.approvePrice(manager, waiting.id(), waiting.version(), null, false);
         assertThat(approved.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(jdbc.queryForObject("SELECT price_zone FROM ordering.quote_fee_line WHERE quote_id = ? AND kind = "
                 + "'PLATE_FEE'", String.class, approved.id())).isEqualTo("BELOW_FLOOR");

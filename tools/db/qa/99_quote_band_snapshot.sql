@@ -2,10 +2,14 @@
 -- Adversarial checks + happy paths: the band each price break of a quote is sent with (B2.3, V20270420001000;
 -- ADR-0021, KE-HOACH 3.7, BR-Q11, BR-Q12):
 --   - the eleven band columns are all set or none, consistent with each other (floor, suggested price, step, zone),
---     naming a break of the sheet, a known layer and its type when the layer is PRODUCT_TYPE;
+--     naming a break of the sheet - a sheet of the line's own SKU (SOAT-CODE-6 #4) - a known layer and its type when
+--     the layer is PRODUCT_TYPE;
 --   - a quote becomes SENT only with a band on every break of a carton line, and with a break below its floor only
---     with an approved price review of that revision (tg_quote_send_ready);
---   - once the quote is not a draft its breaks are frozen: no insert, update or delete (tg_quote_price_tier_band_frozen);
+--     with an approved price review of that revision (tg_quote_send_ready) - and then with exactly the figures that
+--     approval measured (D1, V20270420002120), each band read at the cost break of the quantity it is read at
+--     (SOAT-CODE-6 #3, V20270420002150);
+--   - once the quote is not a draft its breaks are frozen: no insert, update or delete (tg_quote_price_tier_band_frozen),
+--     a band-less break joining only a line inserted in the same transaction, not one merely rewritten (SOAT-CODE-6 #2);
 --   - c.11: where a quote drawn up again came from is one source, not itself, and never changes.
 -- Each refusal names the rule. Needs the demo seed. Rolled back at the end.
 -- =============================================================================
@@ -106,6 +110,10 @@ SELECT pg_temp.expect_fail_by('B5 a layer that does not exist', 'ck_quote_price_
 SELECT pg_temp.expect_fail_by('B6 a PRODUCT_TYPE layer naming no type', 'ck_quote_price_tier_layer_type',
     replace(pg_temp.banded((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED'),
             '''DEFAULT''', '''PRODUCT_TYPE'''));
+SELECT pg_temp.expect_true('B7a the demo seed has a cost sheet of another SKU', (SELECT quote_literal(s.id) FROM ordering.sku_cost_sheet s, qa_ref WHERE s.sku <> qa_ref.sku ORDER BY s.id LIMIT 1) IS NOT NULL);
+SELECT pg_temp.expect_fail_by('B7 a band taken from another SKU''s cost sheet (SOAT-CODE-6 #4)', 'is the sheet of',
+    replace(pg_temp.banded((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED'),
+            (SELECT quote_literal(sheet_id) FROM qa_ref), (SELECT quote_literal(s.id) FROM ordering.sku_cost_sheet s, qa_ref WHERE s.sku <> qa_ref.sku ORDER BY s.id LIMIT 1)));
 
 \echo '--- sent only with its bands (tg_quote_send_ready)'
 INSERT INTO ordering.quote_price_tier (quote_line_id, min_quantity, unit_price)
@@ -119,13 +127,51 @@ SELECT pg_temp.expect_ok('S2 a draft takes its band below the floor',
 SELECT pg_temp.expect_fail_by('S3 sent below the floor with no approved review', 'no approved price review', format($q$
     UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %L WHERE id = %L $q$,
     (SELECT sales_id FROM qa_ref), md5('qa:qbs:quote')::uuid));
-SELECT pg_temp.expect_ok('S4 sent below the floor once another person approved the revision', format($q$
-    INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, submitted_at, submitted_by, due_at,
-        below_cost, decided_at, decided_by, reason, created_at)
-    VALUES (md5('qa:qbs:review')::uuid, %1$L, 1, 'APPROVED', NOW() - interval '1 hour', %2$L, NOW() + interval '7 hours',
-        FALSE, NOW(), %3$L, 'Khach lon', NOW());
-    UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %2$L WHERE id = %1$L $q$,
-    md5('qa:qbs:quote')::uuid, (SELECT sales_id FROM qa_ref), (SELECT manager_id FROM qa_ref)));
+-- D1: the review waits, submitted with the break as banded; the approval measures it again (`cost` the cost it
+-- measures, the tier's own cost when the figures agree).
+INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, submitted_at, submitted_by, due_at, below_cost,
+                                         created_at)
+SELECT md5('qa:qbs:review')::uuid, md5('qa:qbs:quote')::uuid, 1, 'PENDING', NOW() - interval '1 hour', sales_id,
+       NOW() + interval '7 hours', FALSE, NOW()
+  FROM qa_ref;
+CREATE FUNCTION pg_temp.reviewed(stage TEXT, line_cost BIGINT) RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$
+        INSERT INTO ordering.quote_price_review_line (id, review_id, stage, kind, line_no, sku, min_cartons, price,
+            unit_cost, floor_price, suggested_price, min_markup_percent, target_markup_percent, band_layer,
+            cost_sheet_id, price_zone)
+        VALUES (gen_random_uuid(), %L, %L, 'GOODS', 1, %L, 20, %s, %s, %s, %s, 10, 30, 'DEFAULT', %L,
+                ordering.price_zone_of(%4$s, %5$s, %6$s, %7$s))$f$,
+        md5('qa:qbs:review')::uuid, stage, sku, ceil(cost * 1.10)::bigint - 1, line_cost,
+        ceil(line_cost * 1.10)::bigint, ceil(line_cost * 1.30)::bigint, sheet_id)
+      FROM qa_ref
+$$;
+SELECT pg_temp.expect_ok('S4a the break as submitted', pg_temp.reviewed('SUBMITTED', (SELECT cost FROM qa_ref)));
+CREATE FUNCTION pg_temp.approve() RETURNS TEXT LANGUAGE sql AS $$
+    SELECT format($f$ UPDATE ordering.quote_price_review SET outcome = 'APPROVED', decided_at = NOW(), decided_by = %L,
+                             reason = 'Khach lon' WHERE id = %L $f$, manager_id, md5('qa:qbs:review')::uuid)
+      FROM qa_ref
+$$;
+SELECT pg_temp.expect_fail_by('S4b sent with a band other than the one its approval measured (D1)',
+    'other than those its price review approved', format($q$ %s; %s;
+    UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %L WHERE id = %L $q$,
+    pg_temp.reviewed('APPROVED', (SELECT cost - 1 FROM qa_ref)), pg_temp.approve(), (SELECT sales_id FROM qa_ref),
+    md5('qa:qbs:quote')::uuid));
+-- SOAT-CODE-6 #3: the band names the sheet's largest cost break not above the cartons it is read at (20, the SKU's
+-- cartons, for the charged break from 20). A break of 10 cartons added to the sheet (the setting stands for the sheet
+-- being entered now) makes the band's break 1 the wrong one.
+SELECT pg_temp.expect_fail_by('S4c sent with a band read at a cost break other than its quantity''s',
+    'cost break other than', format($q$
+    SELECT set_config('stockflow.cost_sheets_born', ',' || %1$L, true);
+    INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost) VALUES (%1$L, 10, %2$s);
+    %3$s; %4$s;
+    UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %5$L WHERE id = %6$L $q$,
+    (SELECT sheet_id FROM qa_ref), (SELECT cost FROM qa_ref), pg_temp.reviewed('APPROVED', (SELECT cost FROM qa_ref)),
+    pg_temp.approve(), (SELECT sales_id FROM qa_ref), md5('qa:qbs:quote')::uuid));
+SELECT pg_temp.expect_ok('S4 sent below the floor once another person approved the revision, on the figures approved',
+    format($q$ %s; %s;
+    UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = %L WHERE id = %L $q$,
+    pg_temp.reviewed('APPROVED', (SELECT cost FROM qa_ref)), pg_temp.approve(), (SELECT sales_id FROM qa_ref),
+    md5('qa:qbs:quote')::uuid));
 
 \echo '--- frozen once sent (tg_quote_price_tier_band_frozen)'
 SELECT pg_temp.expect_fail_by('F1 a sent break repriced', 'kept as sent', format($q$
@@ -138,6 +184,17 @@ SELECT pg_temp.expect_fail_by('F2 a sent break deleted', 'kept as sent', format(
 SELECT pg_temp.expect_fail_by('F3 a break added to a sent quote', 'kept as sent',
     replace(pg_temp.banded((SELECT ceil(cost * 1.30)::bigint FROM qa_ref), 'AT_OR_ABOVE_SUGGESTED'), ''', 20, ',
             ''', 40, '));
+-- SOAT-CODE-6 #2: the line of this script was inserted in this transaction and is noted so. Forgetting that note
+-- stands for a line inserted by an earlier transaction: rewriting it now (its xmin the current transaction, which the
+-- old check took for "born now") opens nothing.
+SELECT pg_temp.expect_true('F3b a line inserted in this transaction is noted as born in it',
+    position(',' || md5('qa:qbs:line')::uuid::text || ','
+             IN coalesce(current_setting('stockflow.quote_lines_born', true), '') || ',') > 0);
+SELECT set_config('stockflow.quote_lines_born', '', true);
+SELECT pg_temp.expect_fail_by('F3c a band-less break added after a sent line of before was rewritten', 'kept as sent',
+    format($q$ UPDATE ordering.quote_line SET line_no = line_no WHERE id = %1$L;
+               INSERT INTO ordering.quote_price_tier (quote_line_id, min_quantity, unit_price) VALUES (%1$L, 40, 5000) $q$,
+           md5('qa:qbs:line')::uuid));
 SELECT pg_temp.expect_ok('F4 back to a draft, its bands may be cleared', format($q$
     UPDATE ordering.quote SET status = 'DRAFT', revision = revision + 1,
         revision_cause = 'SALES_WITHDRAWN', revision_note = 'QA' WHERE id = %1$L;
