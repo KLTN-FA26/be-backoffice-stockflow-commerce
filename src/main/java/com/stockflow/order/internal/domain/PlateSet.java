@@ -495,7 +495,8 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
      *
      * @param keepUntil      the set's keep-until day; null when nothing limits it by days (never expired: no claim)
      * @param agreedOn       the Vietnam day the quote was sent or the order agreed; null when not found
-     * @param batchToProduce an order: {@code ordering.order_has_batch_to_produce}; a quote: true
+     * @param batchToProduce an order: a batch left to produce that prints with the set
+     *                       ({@code ordering.order_has_batch_printing}, SOAT-CODE-15 P4); a quote: true
      */
     public record ExpiryClaim(LocalDate keepUntil, LocalDate agreedOn, boolean live, boolean printsWithSet,
                               boolean batchToProduce) {

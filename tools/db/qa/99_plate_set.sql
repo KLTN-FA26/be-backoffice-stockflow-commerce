@@ -878,15 +878,38 @@ BEGIN
     ALTER TABLE ordering.delivery_batch_release ENABLE TRIGGER USER;
 END $$;
 
-SELECT pg_temp.expect_true('U3-0 the demo seed has an order with a batch neither released nor in production',
-    EXISTS (SELECT 1 FROM qa_open_batch));
-SELECT pg_temp.expect_true('U3-1 such a batch: one to produce',
-    ordering.order_has_batch_to_produce((SELECT DISTINCT order_id FROM qa_open_batch)));
+-- A set a SKU of the last open batch prints with; a set no SKU of the order prints with (SOAT-CODE-15 P4).
+CREATE TEMP TABLE qa_u3_sets ON COMMIT DROP AS
+SELECT (SELECT p.plate_set_id FROM ordering.plate_set_sku p
+          JOIN ordering.order_line ol ON ol.sku = p.sku
+          JOIN ordering.delivery_batch_line bl ON bl.order_line_id = ol.id
+         WHERE bl.delivery_batch_id = (SELECT batch_id FROM qa_open_batch ORDER BY seq DESC LIMIT 1)
+         ORDER BY p.plate_set_id LIMIT 1) AS printing,
+       (SELECT s.id FROM ordering.plate_set s
+         WHERE NOT EXISTS (SELECT 1 FROM ordering.plate_set_sku p JOIN ordering.order_line ol ON ol.sku = p.sku
+                            WHERE ol.order_id = (SELECT DISTINCT order_id FROM qa_open_batch)
+                              AND (p.plate_set_id = s.id
+                                   OR p.plate_set_id IN (SELECT b.id FROM ordering.plate_set b
+                                                          WHERE b.base_set_id = s.id)))
+         ORDER BY s.id LIMIT 1) AS other;
+
+SELECT pg_temp.expect_true('U3-0 the demo seed has an order with a batch neither released nor in production, a set '
+    || 'its last batch prints with and a set it never prints with',
+    EXISTS (SELECT 1 FROM qa_open_batch)
+    AND (SELECT printing IS NOT NULL AND other IS NOT NULL FROM qa_u3_sets));
+SELECT pg_temp.expect_true('U3-1 such a batch: one to produce with the set it prints with',
+    ordering.order_has_batch_printing((SELECT DISTINCT order_id FROM qa_open_batch),
+                                      (SELECT printing FROM qa_u3_sets)));
+SELECT pg_temp.expect_true('P4-1 the same batches, a set none of them prints with: no batch to produce with it',
+    NOT ordering.order_has_batch_printing((SELECT DISTINCT order_id FROM qa_open_batch),
+                                          (SELECT other FROM qa_u3_sets)));
 SELECT pg_temp.released('b.seq < (SELECT max(seq) FROM qa_open_batch)');
 SELECT pg_temp.expect_true('U3-2 every other batch released (earlier batches ran): the last is still to produce',
-    ordering.order_has_batch_to_produce((SELECT DISTINCT order_id FROM qa_open_batch)));
+    ordering.order_has_batch_printing((SELECT DISTINCT order_id FROM qa_open_batch),
+                                      (SELECT printing FROM qa_u3_sets)));
 SELECT pg_temp.released('b.seq = (SELECT max(seq) FROM qa_open_batch)');
 SELECT pg_temp.expect_true('U3-3 the last released too: none left to produce, so no standing on expired plates',
-    NOT ordering.order_has_batch_to_produce((SELECT DISTINCT order_id FROM qa_open_batch)));
+    NOT ordering.order_has_batch_printing((SELECT DISTINCT order_id FROM qa_open_batch),
+                                          (SELECT printing FROM qa_u3_sets)));
 
 ROLLBACK;

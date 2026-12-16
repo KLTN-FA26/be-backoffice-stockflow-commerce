@@ -202,7 +202,8 @@ public class PlateUsageQuery {
      * gửi, hoặc sau khi khách chấp nhận"): the facts {@link PlateSet.ExpiryClaim} judges, for quote {@code quoteId} or
      * order {@code orderId} (exactly one non-null) standing on expired set {@code setId}. The SQL twin of the judgment is
      * {@code ordering.plate_set_expiry_standing}, read by {@code tg_plate_set_expired_borne}; "a batch to produce" is
-     * {@code ordering.order_has_batch_to_produce} for both.
+     * {@code ordering.order_has_batch_printing} for both: a batch left to produce that prints with the set (SOAT-CODE-15
+     * P4).
      */
     public PlateSet.ExpiryClaim expiryClaim(UUID setId, UUID quoteId, UUID orderId) {
         String printing = """
@@ -227,9 +228,9 @@ public class PlateUsageQuery {
                                         'CANCELLED', 'CLOSED'),
                        EXISTS (SELECT 1 FROM ordering.order_line l JOIN printing p ON p.sku = l.sku
                                 WHERE l.order_id = o.id),
-                       ordering.order_has_batch_to_produce(o.id)
+                       ordering.order_has_batch_printing(o.id, ?)
                   FROM ordering.customer_order o WHERE o.id = ?""", (rs, i) -> claim(keepUntil, rs), setId, setId,
-                        orderId);
+                        setId, orderId);
         return found.isEmpty() ? new PlateSet.ExpiryClaim(keepUntil, null, false, false, false) : found.getFirst();
     }
 
