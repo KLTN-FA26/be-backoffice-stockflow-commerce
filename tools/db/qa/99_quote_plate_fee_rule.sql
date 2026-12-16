@@ -198,26 +198,30 @@ SELECT pg_temp.expect_fail_by('K4 a making at another cost than the set''s', 'ch
 SELECT pg_temp.expect_fail_by('K5 a making the company bears', 'charges a making it must not',
     $q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
         ALTER TABLE ordering.plate_set DROP CONSTRAINT ck_plate_set_company_borne;
-        UPDATE ordering.plate_set SET company_borne = TRUE WHERE id = md5('qa-pf:set')::uuid;
+        UPDATE ordering.plate_set SET company_borne = TRUE, fee_state = 'BORNE' WHERE id = md5('qa-pf:set')::uuid;
     $q$ || pg_temp.send('qa-pf:k'));
-SELECT pg_temp.expect_fail_by('K6 a kept set already made, its fee never given back', 'charges a making it must not',
+SELECT pg_temp.expect_fail_by('K6 a kept set already made and paid for (fee state NONE)', 'charges a making it must not',
     $q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE, fee_state = 'NONE',
+               holder_producer_id = (SELECT id FROM ordering.producer ORDER BY code LIMIT 1)
+         WHERE id = md5('qa-pf:set')::uuid;
+    $q$ || pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_fail_by('K6a C5: a making another order carries (fee state CARRIED), whatever that order became',
+    'charges a making it must not',
+    $q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        UPDATE ordering.plate_set SET fee_state = 'CARRIED',
+               fee_order_id = (SELECT id FROM ordering.customer_order ORDER BY id LIMIT 1)
+         WHERE id = md5('qa-pf:set')::uuid;
+    $q$ || pg_temp.send('qa-pf:k'));
+SELECT pg_temp.expect_ok_undone('K7 C5, SOAT-CODE-12 F1: a kept set made while its making was owed - charged, no history '
+    || 'read', $q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
         UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
                holder_producer_id = (SELECT id FROM ordering.producer ORDER BY code LIMIT 1)
          WHERE id = md5('qa-pf:set')::uuid;
     $q$ || pg_temp.send('qa-pf:k'));
-SELECT pg_temp.expect_ok_undone('K7 a kept set made while its fee was given back (8-BLOCKER): charged again',
-    format($q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
-        UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
-               holder_producer_id = (SELECT id FROM ordering.producer ORDER BY code LIMIT 1)
-         WHERE id = md5('qa-pf:set')::uuid;
-        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
-        VALUES (gen_random_uuid(), md5('qa-pf:set')::uuid, 'FEE_RECORDED', 'qa', %1$L, NOW() - INTERVAL '2 hours'),
-               (gen_random_uuid(), md5('qa-pf:set')::uuid, 'FEE_RELEASED', 'qa', %1$L, NOW() - INTERVAL '1 hour');
-    $q$, (SELECT user_id FROM qa_ref)) || pg_temp.send('qa-pf:k'));
 SELECT pg_temp.expect_fail_by('K8 a making of a set made for every run, retired', 'charges a making it must not',
     $q$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
-        UPDATE ordering.plate_set SET plate_reuse = 'PER_RUN', cause = 'PER_RUN', status = 'RETIRED',
+        UPDATE ordering.plate_set SET plate_reuse = 'PER_RUN', cause = 'PER_RUN', status = 'RETIRED', fee_state = 'NONE',
                retired_kind = 'REPLACED', retired_at = NOW() WHERE id = md5('qa-pf:set')::uuid;
         UPDATE ordering.quote_fee_line SET plate_cause = 'PER_RUN' WHERE id = md5('qa-pf:k:fee')::uuid;
         UPDATE ordering.quote_fee_line_making SET plate_cause = 'PER_RUN'
@@ -249,6 +253,12 @@ SELECT pg_temp.expect_fail_by('K14 a fee marked prefilled with no amount', 'ck_q
                plate_cause = NULL, plate_cost = NULL, plate_floor = NULL, price_zone = NULL
          WHERE id = md5('qa-pf:k:fee')::uuid $q$);
 
+SELECT pg_temp.expect_true('K15 SOAT-CODE-12 F10: no charged plate fee is left unreadable - every charge names its '
+    || 'makings, none at 0', NOT EXISTS (SELECT 1 FROM ordering.quote_fee_line f
+     WHERE f.plate_set_id IS NOT NULL AND f.quote_id NOT IN (md5('qa-pf:q')::uuid, md5('qa-pf:k')::uuid)
+       AND (f.plate_cost = 0
+            OR NOT EXISTS (SELECT 1 FROM ordering.quote_fee_line_making m WHERE m.quote_fee_line_id = f.id))));
+
 \echo '--- kept as sent (tg_quote_fee_line_plate_frozen)'
 SELECT pg_temp.expect_fail_by('F1 a charged fee repriced once sent', 'tg_quote_fee_line_plate_frozen', $q$
     UPDATE ordering.quote_fee_line SET amount = 2000000 WHERE id = md5('qa-pf:q:fee')::uuid $q$);
@@ -268,12 +278,12 @@ $$;
 SELECT pg_temp.expect_fail_by('R1 converted, its order carrying no plate fee', 'tg_quote_plate_fee_recorded',
     pg_temp.convert('qa-pf:q'));
 SELECT pg_temp.expect_ok('R2 converted, its order carrying the making', format($q$
-    UPDATE ordering.plate_set SET fee_order_id = %1$L WHERE id = md5('qa-pf:set')::uuid;
+    UPDATE ordering.plate_set SET fee_order_id = %1$L, fee_state = 'CARRIED' WHERE id = md5('qa-pf:set')::uuid;
     INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
     VALUES (gen_random_uuid(), md5('qa-pf:set')::uuid, 'FEE_RECORDED', 'QA', %2$L, NOW());
     %3$s $q$, (SELECT order_id FROM qa_ref), (SELECT user_id FROM qa_ref), pg_temp.convert('qa-pf:q')));
-SELECT pg_temp.expect_true('R3 the set names the order', (SELECT fee_order_id = (SELECT order_id FROM qa_ref)
-    FROM ordering.plate_set WHERE id = md5('qa-pf:set')::uuid));
+SELECT pg_temp.expect_true('R3 the set names the order, carried', (SELECT fee_order_id = (SELECT order_id FROM qa_ref)
+    AND fee_state = 'CARRIED' FROM ordering.plate_set WHERE id = md5('qa-pf:set')::uuid));
 
 \echo '--- the making carried: another quote may not charge it again'
 SELECT pg_temp.expect_fail_by('O1 another quote charging a making an order carries', 'tg_quote_plate_fee_once',

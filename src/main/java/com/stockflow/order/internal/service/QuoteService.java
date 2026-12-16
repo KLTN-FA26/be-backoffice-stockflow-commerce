@@ -1583,9 +1583,15 @@ class QuoteService implements Quotes {
                 }
             }
         }
-        if (!charged.isEmpty()) {
-            plates.recordFees(orderId, charged, by);
-        }
+        // C5, SOAT-CODE-12 F6: also with nothing charged - a making the order prints with and nobody pays is told.
+        plates.recordFees(orderId, charged, plateFeeOwners(quote.offer()), by);
+    }
+
+    /** The SKUs of {@code offer} whose plate fee is the quote's own: every SKU, an added one of a supplement (§6.1). */
+    private static List<String> plateFeeOwners(Quote.Offer offer) {
+        return offer.lines().stream().filter(line -> line.amendment() == null
+                        || line.amendment().role() == QuoteLine.LineRole.ADD)
+                .map(line -> line.sku().code()).distinct().sorted().toList();
     }
 
     /**

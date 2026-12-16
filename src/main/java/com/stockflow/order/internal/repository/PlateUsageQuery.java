@@ -175,25 +175,47 @@ public class PlateUsageQuery {
         return found;
     }
 
-    /**
-     * Those of {@code setIds} whose fee was given back - an order cancelled before the set was made - and that no order
-     * carries since (SOAT-CODE-8 #1): the latest fee row of the set's history is FEE_RELEASED.
-     */
-    public Set<UUID> feeReleased(Collection<UUID> setIds) {
-        Set<UUID> found = new HashSet<>();
+    /** The quote or order a company-borne remake of expired plates is borne for (SOAT-CODE-12 F3). */
+    public record BorneFor(UUID quoteId, UUID orderId) {
+        public static final BorneFor NONE = new BorneFor(null, null);
+    }
+
+    /** What each of {@code setIds} is borne for, when it names a quote or an order. */
+    public Map<UUID, BorneFor> borneFor(Collection<UUID> setIds) {
+        Map<UUID, BorneFor> found = new HashMap<>();
         if (setIds.isEmpty()) {
             return found;
         }
         jdbc.query("""
-                SELECT s.id FROM ordering.plate_set s
-                 WHERE s.id = ANY (?) AND s.fee_order_id IS NULL
-                   AND (SELECT c.action FROM ordering.plate_set_change c
-                         WHERE c.plate_set_id = s.id AND c.action IN ('FEE_RECORDED', 'FEE_RELEASED')
-                         ORDER BY c.changed_at DESC, c.id DESC LIMIT 1) = 'FEE_RELEASED'""",
+                SELECT id, borne_for_quote_id, borne_for_order_id FROM ordering.plate_set
+                 WHERE id = ANY (?) AND (borne_for_quote_id IS NOT NULL OR borne_for_order_id IS NOT NULL)""",
                 rs -> {
-                    found.add(rs.getObject(1, UUID.class));
+                    found.put(rs.getObject(1, UUID.class), new BorneFor(rs.getObject(2, UUID.class),
+                            rs.getObject(3, UUID.class)));
                 }, (Object) setIds.toArray(UUID[]::new));
         return found;
+    }
+
+    /**
+     * SOAT-LUONG-A A2, SOAT-CODE-12 F3 (LUONG-NGHIEP-VU 4.3, row "Khuôn hết hạn sau khi báo giá đã gửi, hoặc sau khi
+     * khách chấp nhận"): quote {@code quoteId} - SENT or ACCEPTED - or order {@code orderId} - live, not yet in
+     * production, never the one that carried the set's making - stands on expired set {@code setId}: one of its SKUs
+     * prints with the set, and it was sent (the order: its quote sent, else the order placed) on or before the set's
+     * keep-until day, Vietnam day, inclusive. The one statement of the rule, {@code ordering.plate_set_expiry_standing},
+     * read here and by {@code tg_plate_set_expired_borne}.
+     */
+    public boolean expiryStanding(UUID setId, UUID quoteId, UUID orderId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT ordering.plate_set_expiry_standing(?, ?, ?)",
+                Boolean.class, setId, quoteId, orderId));
+    }
+
+    /** The customer order production order {@code productionOrderId} produces for, with its number; empty if none. */
+    public java.util.Optional<OrderNeedingSet> orderOfProductionOrder(UUID productionOrderId) {
+        return jdbc.query("""
+                SELECT o.id, o.order_number FROM ordering.production_order p
+                  JOIN ordering.customer_order o ON o.id = p.sales_order_id
+                 WHERE p.id = ?""", (rs, i) -> new OrderNeedingSet(rs.getObject(1, UUID.class), rs.getString(2)),
+                productionOrderId).stream().findFirst();
     }
 
     /**
@@ -213,7 +235,7 @@ public class PlateUsageQuery {
                   FROM built b JOIN ordering.plate_set_sku p ON p.plate_set_id = b.id
                   JOIN ordering.order_line l ON l.sku = p.sku
                   JOIN ordering.customer_order o ON o.id = l.order_id
-                 WHERE o.id <> ? AND o.status NOT IN ('DELIVERED', 'RETURNED', 'REFUNDED', 'PARTIALLY_REFUNDED',
+                 WHERE o.id IS DISTINCT FROM ?::uuid AND o.status NOT IN ('DELIVERED', 'RETURNED', 'REFUNDED', 'PARTIALLY_REFUNDED',
                                                       'COMPLETED', 'CANCELLED', 'CLOSED')
                  ORDER BY o.order_number""",
                 (rs, i) -> new OrderNeedingSet(rs.getObject(1, UUID.class), rs.getString(2)), setId, orderId);
@@ -224,30 +246,32 @@ public class PlateUsageQuery {
     }
 
     /**
-     * The kept sets made from {@code from} to {@code to} whose making the company bears: the company's own
-     * (COMPANY_BORNE); the customer's that no order carries (NO_ORDER_CARRIES; a backfill is not counted); a full set
-     * replacing a PARTIAL set whose fee an order carries (FULL_SET_EXCESS): that order paid what the PARTIAL set cost,
-     * the company bears the rest - whether the full set took the order over (the customer's cause) or is the company's
-     * own (REMAKE_WORKSHOP: the fee stays on the replaced set, ck_plate_set_fee_order) - and nothing when the full set
-     * cost no more. A set with no cost entered bears nothing yet (QUYET-DINH-16-12 C3, MAJOR #4).
+     * The kept sets made from {@code from} to {@code to} whose making the company bears, read from the set's stored fee
+     * state (QUYET-DINH-16-12 C5; SOAT-CODE-12 F9): the company's own (BORNE: COMPANY_BORNE); the customer's that no
+     * order carries (OWED: NO_ORDER_CARRIES - counted until an order carries it, and gone from the report then); a full
+     * set replacing a PARTIAL set whose fee an order carries (FULL_SET_EXCESS): that order paid what the PARTIAL set
+     * cost, the company bears the rest - whether the full set took the order over (the customer's cause, CARRIED by the
+     * same order) or is the company's own (REMAKE_WORKSHOP: the fee stays on the replaced set, ck_plate_set_fee_order) -
+     * and nothing when the full set cost no more. A carried making (CARRIED) or one owing nothing (NONE: made for every
+     * run, or before the rule) is never counted. A set with no cost entered bears nothing yet (C3, MAJOR #4).
      */
     public List<BorneRow> borne(LocalDate from, LocalDate to) {
         return jdbc.query("""
                 SELECT s.id, s.made_on,
                        CASE WHEN p.id IS NOT NULL THEN 'FULL_SET_EXCESS'
-                            WHEN s.company_borne THEN 'COMPANY_BORNE'
+                            WHEN s.fee_state = 'BORNE' THEN 'COMPANY_BORNE'
                             ELSE 'NO_ORDER_CARRIES' END AS kind,
                        CASE WHEN p.id IS NOT NULL THEN s.cost - p.cost ELSE s.cost END AS amount,
                        p.fee_order_id
                   FROM ordering.plate_set s
                   LEFT JOIN ordering.plate_set p ON p.id = s.based_on_set_id AND p.base_set_id IS NOT NULL
-                       AND p.retired_kind = 'REPLACED' AND s.base_set_id IS NULL AND p.fee_order_id IS NOT NULL
+                       AND p.retired_kind = 'REPLACED' AND s.base_set_id IS NULL AND p.fee_state = 'CARRIED'
                        AND p.cost IS NOT NULL
-                       AND (s.company_borne OR s.fee_order_id = p.fee_order_id)
-                 WHERE s.plate_reuse = 'REUSABLE' AND s.status <> 'NOT_MADE' AND s.cause <> 'BACKFILL'
+                       AND (s.fee_state = 'BORNE' OR s.fee_order_id = p.fee_order_id)
+                 WHERE s.plate_reuse = 'REUSABLE' AND s.status <> 'NOT_MADE'
                    AND s.cost IS NOT NULL AND s.made_on BETWEEN ? AND ?
                    AND CASE WHEN p.id IS NOT NULL THEN s.cost > p.cost
-                            ELSE s.company_borne OR s.fee_order_id IS NULL END
+                            ELSE s.fee_state IN ('BORNE', 'OWED') END
                  ORDER BY s.made_on, s.id""",
                 (rs, i) -> new BorneRow(rs.getObject(1, UUID.class), rs.getObject(2, LocalDate.class),
                         rs.getString(3), rs.getBigDecimal(4), rs.getObject(5, UUID.class)),
@@ -323,21 +347,6 @@ public class PlateUsageQuery {
     public boolean stillNeeded(UUID setId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT ordering.plate_set_still_needed(?)", Boolean.class,
                 setId));
-    }
-
-    /**
-     * SOAT-LUONG-A A2 (LUONG-NGHIEP-VU 4.3, row "Khuôn hết hạn sau khi báo giá đã gửi"): a quote of a SKU of set
-     * {@code setId}, sent on or before {@code keepUntil} (Vietnam day) and standing - still SENT, accepted or converted:
-     * the one case the company bears the remake of expired plates. {@code tg_plate_set_expired_borne} is the twin.
-     */
-    public boolean quoteAgreedBy(UUID setId, java.time.LocalDate keepUntil) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM ordering.quote q
-                                 JOIN ordering.quote_line l ON l.quote_id = q.id
-                                 JOIN ordering.plate_set_sku p ON p.sku = l.sku AND p.plate_set_id = ?
-                                WHERE q.status IN ('SENT', 'ACCEPTED', 'CONVERTED') AND q.sent_at IS NOT NULL
-                                  AND (q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ?)""",
-                Boolean.class, setId, keepUntil));
     }
 
     /** Some set already makes set {@code setId} again (a remake names it as its base; {@code uk_plate_set_one_remake}). */

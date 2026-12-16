@@ -22,19 +22,37 @@
 -- 3. ordering.plate_set_printing(set): the set and the chain of bases it prints with (a PARTIAL set may rest on a
 --    PARTIAL set). Every rule below that asks "does this line print with plates that exist" walks it.
 --
+-- 4. Who pays for a making is a stored fact of the set, plate_set.fee_state (QUYET-DINH-16-12 C5; SOAT-CODE-12 F1, F5,
+--    F6), no longer inferred from a FEE_RELEASED history row an after-commit listener wrote:
+--      NONE     nothing to charge: plates made for every run (charged per run), or a set made before the rule.
+--      OWED     the customer's, and no live order carries it - made yet or not; the next quote charges it.
+--      CARRIED  an order carries it (fee_order_id).
+--      BORNE    the company bears it (company_borne).
+--    Moves only OWED -> CARRIED (the conversion of the quote charging it, FEE_RECORDED) and CARRIED -> OWED (its order
+--    cancelled before the set was made, FEE_RELEASED), under the plate locks. Rows: the company's BORNE, a set with a
+--    fee order CARRIED, plates made for every run NONE, a backfilled set in use NONE (made before the rule), every
+--    other set OWED - one not made that no order carries, and one made while no order carried it (given back, or made
+--    by an order signed before it was decided: SOAT-CODE-12 F1).
+--
 -- The rules, functions replaced (the last body of each, from V20270420000800 / 1500 / 2600, changed only where said):
 --   ck_plate_set_cost                    cost above 0, or NULL for a backfilled set.
 --   ck_plate_set_based_on                a remake, and only a remake, names the set it replaces.
 --   ck_plate_set_base                    a PARTIAL set names its base; a remake may; nothing else.
+--   ck_plate_set_fee_state (new)         CARRIED exactly with a fee order, BORNE exactly when the company's, NONE
+--                                        never on a kept set not made, plates made for every run NONE or BORNE.
+--   tg_plate_set_fee_state_born (new)    a set written with no fee state is born with the one its facts give.
 --   tg_plate_set_transition              based_on_set_id never changes; base_set_id only from one base to another;
---                                        a backfilled set's first cost may be entered while it is not retired.
+--                                        a backfilled set's first cost may be entered while it is not retired; the
+--                                        fee state moves only OWED <-> CARRIED.
 --   tg_plate_set_base_adopted            on base_set_id: a live set built on a base moves only from a RETIRED base to
 --                                        that base's remake, sharing no SKU with it.
 --   tg_plate_set_change_recorded         BASE_ADOPTED when base_set_id changes.
 --   tg_plate_set_partial_follows_remake  no live set rests on a base that was made again.
---   tg_plate_set_remake_keeps_base (new) a remake of a set built on a base keeps that base, except the full set
+--   tg_plate_set_remake_keeps_base (new) a remake of a set built on a base keeps that base, or the base in force
+--                                        - the end of its remake chain (SOAT-CODE-12 F7) - except the full set
 --                                        (named to fire after tg_plate_set_remake_base, which says first why a
---                                        remake may not build on a set at all).
+--                                        remake may not build on a set at all); a full set replaces a PARTIAL set
+--                                        retired REPLACED by it, or one retired for its own plates (F7).
 --   tg_plate_set_remake_base             the full set: its PARTIAL set's base retired (as before) or expired (still
 --                                        IN_USE: the expiry itself is Java's, as for sending) - then REMAKE_WORN only,
 --                                        the end of storage being the customer's (SOAT-CODE-9 #5).
@@ -91,9 +109,51 @@ ALTER TABLE ordering.plate_set
 CREATE INDEX ix_plate_set_base ON ordering.plate_set (base_set_id) WHERE base_set_id IS NOT NULL;
 
 COMMENT ON COLUMN ordering.plate_set.based_on_set_id IS 'A remake only: the set it makes again (SOAT-CODE-9 #2). Never changes.';
+-- 2b. Who pays for a making (C5) ------------------------------------------------------------------------------------------
+
+ALTER TABLE ordering.plate_set ADD COLUMN fee_state VARCHAR(16);
+
+UPDATE ordering.plate_set s
+   SET fee_state = CASE WHEN s.company_borne THEN 'BORNE'
+                        WHEN s.fee_order_id IS NOT NULL THEN 'CARRIED'
+                        WHEN s.plate_reuse = 'PER_RUN' THEN 'NONE'
+                        WHEN s.cause = 'BACKFILL' AND s.status <> 'NOT_MADE' THEN 'NONE'
+                        ELSE 'OWED' END,
+       last_modified_by = 'flyway';
+
+ALTER TABLE ordering.plate_set
+    ALTER COLUMN fee_state SET NOT NULL,
+    ADD CONSTRAINT ck_plate_set_fee_state CHECK (fee_state IN ('NONE', 'OWED', 'CARRIED', 'BORNE')
+        AND (fee_state = 'CARRIED') = (fee_order_id IS NOT NULL)
+        AND (fee_state = 'BORNE') = company_borne
+        AND (fee_state <> 'NONE' OR plate_reuse = 'PER_RUN' OR status <> 'NOT_MADE')
+        AND (plate_reuse <> 'PER_RUN' OR fee_state IN ('NONE', 'BORNE')));
+
+COMMENT ON COLUMN ordering.plate_set.fee_state IS 'QUYET-DINH-16-12 C5: who pays for this making. NONE nothing to charge (made for every run, or before the rule); OWED the customer''s and no live order carries it - the next quote charges it, the margin report counts it as the company''s until then; CARRIED an order carries it (fee_order_id); BORNE the company''s. Moves only OWED <-> CARRIED (tg_plate_set_transition), under the plate locks.';
+
 COMMENT ON COLUMN ordering.plate_set.base_set_id IS 'The set whose other plates this one prints with: a PARTIAL set''s base (its parent SKU''s set), kept by every set made from it - a remake, new plates at another producer. NULL for a whole set, the full set included. Changes only to that base''s remake (owner decision D3, tg_plate_set_base_adopted).';
 
 ALTER TABLE ordering.plate_set ENABLE TRIGGER USER;
+
+-- 2c. A set written with no fee state is born with the one its facts give ---------------------------------------------
+
+CREATE FUNCTION ordering.fill_plate_set_fee_state() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    -- PlateSet.born writes it; a row written by hand (a seed, a fixture) gets the same: the company's, carried, made
+    -- for every run, or in use already (made before the rule) owe nothing to anybody else; a set not made is owed.
+    NEW.fee_state := CASE WHEN NEW.company_borne THEN 'BORNE'
+                          WHEN NEW.fee_order_id IS NOT NULL THEN 'CARRIED'
+                          WHEN NEW.plate_reuse = 'PER_RUN' OR NEW.status <> 'NOT_MADE' THEN 'NONE'
+                          ELSE 'OWED' END;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER tg_plate_set_fee_state_born BEFORE INSERT ON ordering.plate_set
+    FOR EACH ROW WHEN (NEW.fee_state IS NULL)
+    EXECUTE FUNCTION ordering.fill_plate_set_fee_state();
 
 -- 3. What a set prints with ----------------------------------------------------------------------------------------------
 
@@ -159,6 +219,13 @@ BEGIN
        AND NOT (OLD.status = 'IN_USE' AND NEW.status = 'IN_USE' AND OLD.plate_reuse = 'REUSABLE') THEN
         RAISE EXCEPTION 'plate set %: only a kept set in use is extended', NEW.id
             USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_plate_set_transition';
+    END IF;
+    -- C5: who pays for a making moves only with its carrier - OWED -> CARRIED when the order charging it is made,
+    -- CARRIED -> OWED when that order is cancelled before the set is made (the rules on fee_order_id below say when).
+    IF NEW.fee_state IS DISTINCT FROM OLD.fee_state
+       AND (OLD.fee_state, NEW.fee_state) NOT IN (('OWED', 'CARRIED'), ('CARRIED', 'OWED')) THEN
+        RAISE EXCEPTION 'plate set %: its fee moves only between owed and carried, not % -> %', NEW.id, OLD.fee_state,
+            NEW.fee_state USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_plate_set_fee_state';
     END IF;
     IF NEW.fee_order_id IS DISTINCT FROM OLD.fee_order_id THEN
         IF OLD.fee_order_id IS NOT NULL AND NEW.fee_order_id IS NOT NULL THEN
@@ -321,18 +388,35 @@ CREATE FUNCTION ordering.check_plate_set_base_kept() RETURNS trigger
 DECLARE
     replaced ordering.plate_set;
     full_set BOOLEAN;
+    in_force UUID;
+    next_remake UUID;
+    depth INTEGER := 0;
 BEGIN
     SELECT * INTO replaced FROM ordering.plate_set WHERE id = NEW.based_on_set_id;
-    -- The full set ("làm đủ bộ", D3): REMAKE_WORN / REMAKE_WORKSHOP of a set built on a base, retired REPLACED by it.
+    -- The full set ("làm đủ bộ", D3): REMAKE_WORN / REMAKE_WORKSHOP of a set built on a base, retired REPLACED by it;
+    -- or, SOAT-CODE-12 F7, of one retired for its own plates (worn, damaged, another reason) - it prints on no base.
     full_set := NEW.cause IN ('REMAKE_WORN', 'REMAKE_WORKSHOP') AND replaced.base_set_id IS NOT NULL
-        AND replaced.retired_kind = 'REPLACED';
+        AND (replaced.retired_kind = 'REPLACED'
+             OR (replaced.retired_kind IN ('WORN', 'DAMAGED_OR_LOST_BY_WORKSHOP', 'OTHER') AND NEW.base_set_id IS NULL));
     IF full_set AND NEW.base_set_id IS NOT NULL THEN
         RAISE EXCEPTION 'plate set %: a full set prints with plates of its own, on no base', NEW.id
             USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_plate_set_remake_keeps_base';
     END IF;
-    IF NOT full_set AND NEW.base_set_id IS DISTINCT FROM replaced.base_set_id THEN
-        RAISE EXCEPTION 'plate set %: made from set %, it prints on that set''s base % (SOAT-CODE-9 #2)', NEW.id,
-            replaced.id, coalesce(replaced.base_set_id::text, '(none)')
+    -- SOAT-CODE-12 F7: the base in force - the replaced set's base, or the end of that base's remake chain when it was
+    -- made again after the replaced set was retired (a retired set adopts nothing).
+    in_force := replaced.base_set_id;
+    LOOP
+        EXIT WHEN in_force IS NULL OR depth >= 20;
+        SELECT r.id INTO next_remake FROM ordering.plate_set r
+         WHERE r.based_on_set_id = in_force AND r.cause IN ('REMAKE_EXPIRED', 'REMAKE_WORN', 'REMAKE_WORKSHOP');
+        EXIT WHEN NOT FOUND;
+        in_force := next_remake;
+        depth := depth + 1;
+    END LOOP;
+    IF NOT full_set AND NEW.base_set_id IS DISTINCT FROM replaced.base_set_id
+       AND NEW.base_set_id IS DISTINCT FROM in_force THEN
+        RAISE EXCEPTION 'plate set %: made from set %, it prints on that set''s base %, or the base in force % (SOAT-CODE-9 #2, SOAT-CODE-12 F7)',
+            NEW.id, replaced.id, coalesce(replaced.base_set_id::text, '(none)'), coalesce(in_force::text, '(none)')
             USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_plate_set_remake_keeps_base';
     END IF;
     RETURN NEW;

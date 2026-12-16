@@ -29,6 +29,9 @@ public class PlateSetJpaEntity extends BaseEntity {
     @Column(name = "cause", nullable = false, updatable = false, length = 24) private String cause;
     @Column(name = "company_borne", nullable = false, updatable = false) private boolean companyBorne;
     @Column(name = "fee_order_id") private UUID feeOrderId;
+    @Column(name = "fee_state", nullable = false, length = 16) private String feeState;
+    @Column(name = "borne_for_quote_id", updatable = false) private UUID borneForQuoteId;
+    @Column(name = "borne_for_order_id", updatable = false) private UUID borneForOrderId;
     @Column(name = "origin_snapshot_id", updatable = false) private UUID originSnapshotId;
     @Column(name = "based_on_set_id", updatable = false) private UUID basedOnSetId;
     @Column(name = "base_set_id") private UUID baseSetId;
@@ -68,12 +71,13 @@ public class PlateSetJpaEntity extends BaseEntity {
 
     /** What a move of the set changed. */
     @SuppressWarnings("java:S107") // one argument per column a move changes
-    public void apply(String status, BigDecimal cost, UUID feeOrderId, UUID holderProducerId, LocalDate madeOn,
-                      LocalDate extendedUntil, Long extendedUnits, String retiredKind, String retiredReason,
-                      UUID retiredBy, Instant retiredAt) {
+    public void apply(String status, BigDecimal cost, UUID feeOrderId, String feeState, UUID holderProducerId,
+                      LocalDate madeOn, LocalDate extendedUntil, Long extendedUnits, String retiredKind,
+                      String retiredReason, UUID retiredBy, Instant retiredAt) {
         this.status = status;
         this.cost = cost;
         this.feeOrderId = feeOrderId;
+        this.feeState = feeState;
         this.holderProducerId = holderProducerId;
         this.madeOn = madeOn;
         this.extendedUntil = extendedUntil;
@@ -82,6 +86,15 @@ public class PlateSetJpaEntity extends BaseEntity {
         this.retiredReason = retiredReason;
         this.retiredBy = retiredBy;
         this.retiredAt = retiredAt;
+    }
+
+    /**
+     * SOAT-CODE-12 F3: the quote, or the order, a company-borne remake of expired plates is borne for - written once, at
+     * birth ({@code ck_plate_set_expiry_standing}, {@code tg_plate_set_expired_borne}).
+     */
+    public void bearFor(UUID quoteId, UUID orderId) {
+        this.borneForQuoteId = quoteId;
+        this.borneForOrderId = orderId;
     }
 
     /** A set built on a base prints with that base's remake from now on ({@code PlateSet.baseAdopted}). */
@@ -96,6 +109,9 @@ public class PlateSetJpaEntity extends BaseEntity {
     public String getCause() { return cause; }
     public boolean isCompanyBorne() { return companyBorne; }
     public UUID getFeeOrderId() { return feeOrderId; }
+    public String getFeeState() { return feeState; }
+    public UUID getBorneForQuoteId() { return borneForQuoteId; }
+    public UUID getBorneForOrderId() { return borneForOrderId; }
     public UUID getOriginSnapshotId() { return originSnapshotId; }
     public UUID getBasedOnSetId() { return basedOnSetId; }
     public UUID getBaseSetId() { return baseSetId; }

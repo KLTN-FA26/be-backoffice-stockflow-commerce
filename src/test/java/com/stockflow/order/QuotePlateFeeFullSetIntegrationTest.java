@@ -275,7 +275,7 @@ class QuotePlateFeeFullSetIntegrationTest {
 
         plateSets.retire(world.base(), version(world.base()), PlateRetiredKind.WORN, "Mòn", coordinator);
         PlateSetService.PlateSetView remade = plateSets.remake(world.base(), version(world.base()),
-                PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null, coordinator);
+                PlateSetCause.REMAKE_WORN, new BigDecimal("1300000"), false, null, null, null, coordinator);
         assertThat(baseOf(world.partial())).as("adopted").isEqualTo(remade.id());
 
         Quotes.QuoteView draft = drafted(world.revisionSku(), List.of());

@@ -7,7 +7,9 @@
 --    plate_set_id / plate_cause name). A revision printing on a base pays for its own plates and for a base made
 --    again that nobody pays yet; one fee line per SKU carries them, its plate_cost (the floor) their sum. Written while
 --    the quote is a DRAFT, kept as sent (tg_quote_fee_line_making_frozen). The charged lines sent before this file get
---    their one making from the line's columns.
+--    their one making from the line's columns. A charged line whose floor was 0 (a backfilled set's 0-dong placeholder,
+--    which V20270420002800 turned into "no cost") has no making to name: its charge is cleared, the line kept as a fee
+--    of the amount agreed, as a fee sent before the rule is (SOAT-CODE-12 F10: no charged line left unreadable).
 --
 -- 2. quote_fee_line.amount_prefilled: Sales left the plate fee at the amount the system prefilled - it follows the
 --    plates' cost when the coordinator corrects it (SOAT-CODE-8 #2); a fee Sales typed is kept and judged against the
@@ -16,8 +18,8 @@
 -- 3. At sending (quote_send_ready's BR-Q24 block, now ordering.check_quote_plate_charges): each charged line's makings
 --    sum to its floor and begin with the set it names; each making's set is one a SKU of the line prints with (its
 --    set, or a base down the chain: ordering.plate_set_printing), not the company's to bear, at the cost the
---    coordinator entered (never a placeholder: SOAT-CODE-8 #3), and unpaid - a kept set NOT_MADE whose fee order is
---    none or cancelled, or made while no order carried its fee (its last fee row FEE_RELEASED: SOAT-CODE-8 #1); a
+--    coordinator entered (never a placeholder: SOAT-CODE-8 #3), and owed - a kept set not retired whose fee state is
+--    OWED (V20270420002800, QUYET-DINH-16-12 C5: the stored fact, the twin of PlateSet.feeOwed; no history is read); a
 --    PER_RUN set not retired. A kept set is charged once on the quote.
 --    The block is swapped inside the function as it stands when this file runs (pg_get_functiondef), not rewritten:
 --    another lane's later body of quote_send_ready keeps its own blocks. The swap fails loudly if the block is not
@@ -54,6 +56,13 @@ INSERT INTO ordering.quote_fee_line_making (quote_fee_line_id, seq, plate_set_id
 SELECT f.id, 0, f.plate_set_id, f.plate_cause, f.plate_cost
   FROM ordering.quote_fee_line f
  WHERE f.plate_set_id IS NOT NULL AND f.plate_cost > 0;
+
+-- SOAT-CODE-12 F10: a charge at a floor of 0 names no making - cleared, the fee kept as agreed (frozen rules off).
+ALTER TABLE ordering.quote_fee_line DISABLE TRIGGER USER;
+UPDATE ordering.quote_fee_line
+   SET plate_set_id = NULL, plate_cause = NULL, plate_cost = NULL, plate_floor = NULL, price_zone = NULL
+ WHERE plate_set_id IS NOT NULL AND plate_cost = 0;
+ALTER TABLE ordering.quote_fee_line ENABLE TRIGGER USER;
 
 CREATE FUNCTION ordering.check_quote_fee_line_making() RETURNS trigger
     LANGUAGE plpgsql
@@ -94,6 +103,8 @@ ALTER TABLE ordering.quote_fee_line
 COMMENT ON COLUMN ordering.quote_fee_line.amount_prefilled IS 'SOAT-CODE-8 #2: Sales left the plate fee at the amount the system prefilled (the plates'' cost): it follows a corrected cost at the next edit or send. False for a fee Sales typed, which is kept and judged against the new floor.';
 
 -- 3. What a quote's plate charges may name, at sending ------------------------------------------------------------------
+-- (Every making a SQL reader charges is read from plate_set.fee_state - here, and PlateUsageQuery.borne for the margin
+-- report: one stored fact, no second derivation.)
 
 CREATE FUNCTION ordering.check_quote_plate_charges(quote_id UUID, number VARCHAR) RETURNS void
     LANGUAGE plpgsql
@@ -118,20 +129,14 @@ BEGIN
     SELECT f.sku INTO fee_sku FROM ordering.quote_fee_line f
       JOIN ordering.quote_fee_line_making m ON m.quote_fee_line_id = f.id
       JOIN ordering.plate_set s ON s.id = m.plate_set_id
-      LEFT JOIN ordering.customer_order o ON o.id = s.fee_order_id
      WHERE f.quote_id = check_quote_plate_charges.quote_id AND f.kind = 'PLATE_FEE'
        AND (NOT EXISTS (SELECT 1 FROM ordering.plate_set_sku p
                           CROSS JOIN LATERAL ordering.plate_set_printing(p.plate_set_id) c
                          WHERE p.sku = f.sku AND c.id = s.id)
             OR s.company_borne
             OR s.cost IS NULL OR s.cost <> m.plate_cost
-            OR (s.plate_reuse = 'REUSABLE'
-                AND NOT ((s.status = 'NOT_MADE' AND (s.fee_order_id IS NULL OR o.status = 'CANCELLED'))
-                         OR (s.status = 'IN_USE' AND s.fee_order_id IS NULL
-                             AND (SELECT c.action FROM ordering.plate_set_change c
-                                   WHERE c.plate_set_id = s.id AND c.action IN ('FEE_RECORDED', 'FEE_RELEASED')
-                                   ORDER BY c.changed_at DESC, c.id DESC LIMIT 1) IS NOT DISTINCT FROM 'FEE_RELEASED')))
-            OR (s.plate_reuse = 'PER_RUN' AND s.status = 'RETIRED'))
+            OR s.status = 'RETIRED'
+            OR (s.plate_reuse = 'REUSABLE' AND s.fee_state <> 'OWED'))
      ORDER BY f.sku LIMIT 1;
     IF FOUND THEN
         RAISE EXCEPTION 'quote %: the plate fee of % charges a making it must not (BR-Q24)', number, fee_sku
@@ -153,7 +158,7 @@ BEGIN
 END
 $$;
 
-COMMENT ON FUNCTION ordering.check_quote_plate_charges(UUID, VARCHAR) IS 'B2.5, SOAT-CODE-8 #1/#3, SOAT-CODE-9 #1: at sending, each plate fee charged is the sum of its makings; each making a set a SKU of the line prints with (down the chain of bases), the customer''s, at the cost entered, unpaid (NOT_MADE with no live fee order, or made while its fee was given back); a kept set charged once on the quote.';
+COMMENT ON FUNCTION ordering.check_quote_plate_charges(UUID, VARCHAR) IS 'B2.5, SOAT-CODE-8 #1/#3, SOAT-CODE-9 #1, QUYET-DINH-16-12 C5: at sending, each plate fee charged is the sum of its makings; each making a set not retired a SKU of the line prints with (down the chain of bases), the customer''s, at the cost entered, owed (fee_state OWED, made yet or not); a kept set charged once on the quote.';
 
 DO $swap$
 DECLARE

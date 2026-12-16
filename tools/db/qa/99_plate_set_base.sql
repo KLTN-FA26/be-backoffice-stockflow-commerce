@@ -294,8 +294,35 @@ SELECT pg_temp.expect_ok('PB28 a base of DO in use, and the PARTIAL set of XANH 
     || pg_temp.set_of('qb:b5', 'LY-GIAY-DEMO-12OZ-DO') || ';' || pg_temp.made('qb:b5') || ';'
     || pg_temp.set_of('qb:p5', 'LY-GIAY-DEMO-12OZ-XANH', 'qb:b5') || ';' || pg_temp.made('qb:p5') || ';'
     || pg_temp.retire('qb:p5', 'WORN'));
-SELECT pg_temp.expect_fail('PB29 its remake prints on no base, as if it were the whole set',
-    'tg_plate_set_remake_keeps_base', pg_temp.remake('qb:p5r0', 'REMAKE_WORN', 'qb:p5', 'LY-GIAY-DEMO-12OZ-XANH'));
+-- Whether stmt is accepted, deferred checks included; every change undone.
+CREATE FUNCTION pg_temp.accepted(stmt TEXT) RETURNS BOOLEAN LANGUAGE plpgsql AS $$
+DECLARE
+    ok BOOLEAN := FALSE;
+BEGIN
+    BEGIN
+        EXECUTE stmt;
+        SET CONSTRAINTS ALL IMMEDIATE;
+        ok := TRUE;
+        RAISE EXCEPTION 'qa-undo';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM <> 'qa-undo' THEN
+            RAISE NOTICE 'refused: %', SQLERRM;
+        END IF;
+    END;
+    SET CONSTRAINTS ALL DEFERRED;
+    RETURN ok;
+END $$;
+
+SELECT pg_temp.expect_true('PB29 SOAT-CODE-12 F7: its remake on no base is the full set, its own plates whole',
+    pg_temp.accepted(pg_temp.remake('qb:p5r0', 'REMAKE_WORN', 'qb:p5', 'LY-GIAY-DEMO-12OZ-XANH')));
+SELECT pg_temp.expect_true('PB29a F7: the base made again after the PARTIAL set wore out - its remake is born on the '
+    || 'base in force', pg_temp.accepted(pg_temp.retire('qb:b5', 'WORN') || ';'
+        || pg_temp.remake('qb:b5r', 'REMAKE_WORN', 'qb:b5', 'LY-GIAY-DEMO-12OZ-DO') || ';'
+        || pg_temp.remake('qb:p5r9', 'REMAKE_WORN', 'qb:p5', 'LY-GIAY-DEMO-12OZ-XANH', 'qb:b5r')));
+SELECT pg_temp.expect_fail('PB29b F7: never on a set that is not the base, nor its chain of remakes',
+    'tg_plate_set_remake_keeps_base', pg_temp.retire('qb:b5', 'WORN') || ';'
+        || pg_temp.remake('qb:b5r', 'REMAKE_WORN', 'qb:b5', 'LY-GIAY-DEMO-12OZ-DO') || ';'
+        || pg_temp.remake('qb:p5r8', 'REMAKE_WORN', 'qb:p5', 'LY-GIAY-DEMO-12OZ-XANH', 'qb:pb'));
 SELECT pg_temp.expect_fail('PB30 its remake prints on another base', 'tg_plate_set_remake_keeps_base',
     pg_temp.remake('qb:p5r1', 'REMAKE_WORN', 'qb:p5', 'LY-GIAY-DEMO-12OZ-XANH', 'qb:pb'));
 SELECT pg_temp.expect_ok('PB31 its remake keeps the base', pg_temp.remake('qb:p5r', 'REMAKE_WORN', 'qb:p5',

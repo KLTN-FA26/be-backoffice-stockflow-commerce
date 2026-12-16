@@ -900,8 +900,8 @@ class QuoteServiceTest {
     }
 
     /**
-     * B2.5: plate sets for every SKU asked - {@code cost} null: a set in use, usable (no plate fee); else a new design's
-     * set not made yet, of that cost (a plate fee required, prefilled with the cost).
+     * B2.5: plate sets for every SKU asked - {@code cost} null: a set in use and paid for, usable (no plate fee); else a
+     * new design's set not made yet and owed, of that cost (a plate fee required, prefilled with the cost).
      */
     static void plateSets(PlateFees plates, Long cost) {
         org.mockito.Mockito.when(plates.feeFacts(org.mockito.ArgumentMatchers.anyCollection())).thenAnswer(call -> {
@@ -912,13 +912,15 @@ class QuoteServiceTest {
                 com.stockflow.order.internal.domain.PlateSet set = new com.stockflow.order.internal.domain.PlateSet(
                         UUID.nameUUIDFromBytes(("plate-set:" + sku).getBytes()), "FLEXO", false, 4,
                         BigDecimal.valueOf(made ? 1_500_000 : cost),
-                        com.stockflow.order.internal.domain.PlateSetCause.NEW_DESIGN, false, null, UUID.randomUUID(),
+                        com.stockflow.order.internal.domain.PlateSetCause.NEW_DESIGN, false, null,
+                        made ? com.stockflow.order.internal.domain.PlateFeeState.NONE
+                        : com.stockflow.order.internal.domain.PlateFeeState.OWED, UUID.randomUUID(),
                         null, null, made ? com.stockflow.order.internal.domain.PlateSetStatus.IN_USE
                         : com.stockflow.order.internal.domain.PlateSetStatus.NOT_MADE,
                         made ? UUID.randomUUID() : null, made ? java.time.LocalDate.of(2026, 1, 5) : null, null, null,
                         null, null, null, null, null, UUID.randomUUID(), java.time.Instant.EPOCH, 0);
                 facts.put((String) sku, List.of(new com.stockflow.order.internal.domain.PlateFeeRule.SetFacts(set,
-                        false, null, false, false, false, null)));
+                        false, null, false, null)));
             }
             return facts;
         });

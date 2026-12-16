@@ -392,7 +392,8 @@ SELECT pg_temp.expect_fail('P50 a second setting row', 'ck_plate_setting_single'
 -- ---- its insert, so no deferred event is pending - and only the CHECK speaks; CHECKs are tried in name order) ------
 
 CREATE FUNCTION pg_temp.bare(label TEXT, assignments TEXT) RETURNS TEXT LANGUAGE sql AS $$
-    SELECT 'ALTER TABLE ordering.plate_set DISABLE TRIGGER USER; ' || pg_temp.kept(label, 'LY-GIAY-DEMO-12OZ-XANH')
+    SELECT 'ALTER TABLE ordering.plate_set DISABLE TRIGGER USER; '
+        || pg_temp.kept(label, 'LY-GIAY-DEMO-12OZ-XANH', ', fee_state', $v$, 'OWED'$v$)
         || format($f$; UPDATE ordering.plate_set SET %s WHERE id = md5(%L)::uuid $f$, assignments, label)
 $$;
 
@@ -400,7 +401,7 @@ SELECT pg_temp.expect_fail('B5a a set made for every run carrying a fee order', 
     pg_temp.bare('qa-ps:b5a', $a$plate_reuse = 'PER_RUN', cause = 'PER_RUN',
                  fee_order_id = (SELECT id FROM ordering.customer_order ORDER BY id LIMIT 1)$a$));
 SELECT pg_temp.expect_fail('B5b a set made for every run, not made', 'ck_plate_set_status',
-    pg_temp.bare('qa-ps:b5b', $a$plate_reuse = 'PER_RUN', cause = 'PER_RUN'$a$));
+    pg_temp.bare('qa-ps:b5b', $a$plate_reuse = 'PER_RUN', cause = 'PER_RUN', fee_state = 'NONE'$a$));
 SELECT pg_temp.expect_fail('B5c an extension of no units', 'ck_plate_set_extension',
     pg_temp.bare('qa-ps:b5c', 'extended_units = 0'));
 SELECT pg_temp.expect_fail('B5d a set of 100 plates', 'ck_plate_set_plate_count',
@@ -412,7 +413,78 @@ SELECT pg_temp.expect_fail('B5f a history row of no known action', 'ck_plate_set
 -- ck_plate_set_reuse cannot be attacked alone: any reuse but the two breaks ck_plate_set_holder, tried before it.
 -- tg_plate_set_unique_live (the UPDATE path) is attacked by P30: a set MADE at the producer keeping another.
 
--- ---- SOAT-LUONG-A A2: the company bears expired plates made again only for a quote agreed before ----------------------
+-- ---- QUYET-DINH-16-12 C5: who pays for a making is the set's stored fee state (ck_plate_set_fee_state,
+-- ---- tg_plate_set_fee_state_born, tg_plate_set_fee_state in tg_plate_set_transition) ---------------------------------
+
+SELECT pg_temp.expect_fail('FS1 carried with no fee order', 'ck_plate_set_fee_state',
+    pg_temp.bare('qa-ps:fs1', $a$fee_state = 'CARRIED'$a$));
+SELECT pg_temp.expect_fail('FS2 a fee order on a making still owed', 'ck_plate_set_fee_state',
+    pg_temp.bare('qa-ps:fs2', $a$fee_order_id = (SELECT id FROM ordering.customer_order ORDER BY id LIMIT 1)$a$));
+SELECT pg_temp.expect_fail('FS3 the company''s with company_borne false', 'ck_plate_set_fee_state',
+    pg_temp.bare('qa-ps:fs3', $a$fee_state = 'BORNE'$a$));
+SELECT pg_temp.expect_fail('FS4 nothing to charge on a kept set not made', 'ck_plate_set_fee_state',
+    pg_temp.bare('qa-ps:fs4', $a$fee_state = 'NONE'$a$));
+SELECT pg_temp.expect_fail('FS5 plates made for every run owed as a making', 'ck_plate_set_fee_state',
+    pg_temp.bare('qa-ps:fs5', $a$plate_reuse = 'PER_RUN', cause = 'PER_RUN', status = 'IN_USE'$a$));
+SELECT pg_temp.expect_fail('FS5a a fee state of no known kind', 'ck_plate_set_fee_state',
+    pg_temp.bare('qa-ps:fs5a', $a$fee_state = 'WAIVED'$a$));
+
+-- A set of XANH written by hand, every live one of the SKU retired first (triggers off for that, before any insert).
+CREATE FUNCTION pg_temp.fresh_xanh(label TEXT, extra_cols TEXT DEFAULT '', extra_values TEXT DEFAULT '')
+    RETURNS TEXT LANGUAGE sql AS $$
+    SELECT $f$ ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
+        UPDATE ordering.plate_set s SET status = 'RETIRED', retired_kind = 'REPLACED', retired_at = NOW()
+          FROM ordering.plate_set_sku p
+         WHERE p.plate_set_id = s.id AND p.sku = 'LY-GIAY-DEMO-12OZ-XANH' AND s.status <> 'RETIRED';
+        ALTER TABLE ordering.plate_set ENABLE TRIGGER USER; $f$
+        || pg_temp.kept(label, 'LY-GIAY-DEMO-12OZ-XANH', extra_cols, extra_values)
+$$;
+
+-- The fee state of set label once stmt ran; every change undone.
+CREATE FUNCTION pg_temp.fee_state_after(stmt TEXT, label TEXT) RETURNS TEXT LANGUAGE plpgsql AS $$
+DECLARE
+    state TEXT;
+BEGIN
+    BEGIN
+        EXECUTE stmt;
+        SET CONSTRAINTS ALL IMMEDIATE;
+        SELECT fee_state INTO state FROM ordering.plate_set WHERE id = md5(label)::uuid;
+        RAISE EXCEPTION 'qa-undo';
+    EXCEPTION WHEN OTHERS THEN
+        IF SQLERRM <> 'qa-undo' THEN
+            RAISE;
+        END IF;
+    END;
+    SET CONSTRAINTS ALL DEFERRED;
+    RETURN state;
+END $$;
+
+SELECT pg_temp.expect_true('FS6 a kept set written by hand, not made, is born owed',
+    pg_temp.fee_state_after(pg_temp.fresh_xanh('qa-ps:fs6'), 'qa-ps:fs6') = 'OWED');
+SELECT pg_temp.expect_true('FS6a a set from before the module, written in use, is born owing nothing',
+    pg_temp.fee_state_after(replace(replace(pg_temp.fresh_xanh('qa-ps:fs6a', ', holder_producer_id, made_on',
+        ', (SELECT id FROM ordering.producer ORDER BY code LIMIT 1), CURRENT_DATE'), '''NEW_DESIGN''', '''BACKFILL'''),
+        '''NOT_MADE''', '''IN_USE'''), 'qa-ps:fs6a') = 'NONE');
+SELECT pg_temp.expect_true('FS6b PlateSet.born''s own state is kept, not refilled',
+    pg_temp.fee_state_after(pg_temp.fresh_xanh('qa-ps:fs6b', ', fee_state', $v$, 'OWED'$v$), 'qa-ps:fs6b') = 'OWED');
+SELECT pg_temp.expect_true('FS7 owed -> carried, with its fee order and history row',
+    pg_temp.fee_state_after(pg_temp.fresh_xanh('qa-ps:fs7') || format($f$;
+        INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+        VALUES (gen_random_uuid(), md5('qa-ps:fs7')::uuid, 'FEE_RECORDED', 'qa', %L, NOW());
+        UPDATE ordering.plate_set SET fee_state = 'CARRIED',
+               fee_order_id = (SELECT id FROM ordering.customer_order ORDER BY id LIMIT 1)
+         WHERE id = md5('qa-ps:fs7')::uuid $f$, (SELECT user_id FROM qa_ref)), 'qa-ps:fs7') = 'CARRIED');
+SELECT pg_temp.expect_fail('FS8 owed -> nothing to charge: a making never stops being owed but by an order',
+    'tg_plate_set_fee_state', pg_temp.fresh_xanh('qa-ps:fs8') || $f$;
+        UPDATE ordering.plate_set SET status = 'IN_USE', made_on = CURRENT_DATE,
+               holder_producer_id = (SELECT id FROM ordering.producer ORDER BY code LIMIT 1)
+         WHERE id = md5('qa-ps:fs8')::uuid;
+        UPDATE ordering.plate_set SET fee_state = 'NONE' WHERE id = md5('qa-ps:fs8')::uuid $f$);
+SELECT pg_temp.expect_fail('FS9 owed -> the company''s after birth', 'tg_plate_set_fee_state',
+    pg_temp.fresh_xanh('qa-ps:fs9') || $f$;
+        UPDATE ordering.plate_set SET fee_state = 'BORNE' WHERE id = md5('qa-ps:fs9')::uuid $f$);
+
+-- ---- SOAT-LUONG-A A2, SOAT-CODE-12 F3: the company bears expired plates made again only for the quote or order named --
 
 CREATE TEMP TABLE qa_unquoted ON COMMIT DROP AS
 SELECT s.id FROM ordering.plate_set s
@@ -422,7 +494,7 @@ SELECT s.id FROM ordering.plate_set s
  ORDER BY s.id LIMIT 1;
 SELECT pg_temp.expect_true('A2-0 a set none of whose SKUs is on a standing quote',
     EXISTS (SELECT 1 FROM qa_unquoted));
-SELECT pg_temp.expect_fail('A2-1 the company bears a remake of expired plates no quote agreed for',
+SELECT pg_temp.expect_fail('A2-1 the company bears a remake of expired plates naming no quote or order',
     'tg_plate_set_expired_borne', $q$
     INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
                                     based_on_set_id, note, status, entered_by, entered_at)
@@ -433,14 +505,40 @@ SELECT pg_temp.expect_fail('A2-2 the company bears a remake of expired plates wi
         origin_snapshot_id = NULL, based_on_set_id = (SELECT id FROM qa_unquoted), note = NULL$a$));
 SELECT pg_temp.expect_true('A2-3 no company-borne remake of expired plates without its reason',
     NOT EXISTS (SELECT 1 FROM ordering.plate_set WHERE company_borne AND cause = 'REMAKE_EXPIRED' AND note IS NULL));
+SELECT pg_temp.expect_fail('A2-3a a company-borne remake of expired plates naming both a quote and an order',
+    'ck_plate_set_expiry_standing', pg_temp.bare('qa-ps:eb3', $a$cause = 'REMAKE_EXPIRED', company_borne = TRUE,
+        fee_state = 'BORNE', origin_snapshot_id = NULL, based_on_set_id = (SELECT id FROM qa_unquoted),
+        note = 'qa', borne_for_quote_id = (SELECT id FROM ordering.quote ORDER BY id LIMIT 1),
+        borne_for_order_id = (SELECT id FROM ordering.customer_order ORDER BY id LIMIT 1)$a$));
+SELECT pg_temp.expect_fail('A2-3b a set the customer pays for naming a quote it is borne for',
+    'ck_plate_set_expiry_standing', pg_temp.bare('qa-ps:eb4',
+        $a$borne_for_quote_id = (SELECT id FROM ordering.quote ORDER BY id LIMIT 1)$a$));
+SELECT pg_temp.expect_fail('A2-3c the company bears the workshop''s remake naming an order',
+    'ck_plate_set_expiry_standing', pg_temp.bare('qa-ps:eb5', $a$cause = 'REMAKE_WORKSHOP', company_borne = TRUE,
+        fee_state = 'BORNE', origin_snapshot_id = NULL, based_on_set_id = (SELECT id FROM qa_unquoted),
+        borne_for_order_id = (SELECT id FROM ordering.customer_order ORDER BY id LIMIT 1)$a$));
 
 
--- ---- A2, review round 2: the keep-until day decides, both sides of its edge (ordering.plate_set_keep_until) ---------
--- A customer SKU on a standing quote, the first Vietnam day such a quote was sent, and a kept method with an idle limit. Set E is a kept set
--- of that SKU in use, made long ago and extended to a chosen day (the later of the two is its keep-until day); the
--- company-borne remake of E is then judged by the trigger alone (the statement is undone after it, accepted or not).
+-- ---- A2 / F3: the keep-until day decides, both sides of its edge (ordering.plate_set_expiry_standing) ----------------
+-- A quote standing (SENT or ACCEPTED) with a customer SKU, the Vietnam day it was sent, and a kept method with an idle
+-- limit. Set E is a kept set of that SKU, made long ago and extended to a chosen day (the later of the two is its
+-- keep-until day); the company-borne remake of E naming that quote is then judged by the trigger alone (the statement
+-- is undone after it, accepted or not).
+-- The demo seed's quotes of customer SKUs are all converted: the first one is put back to SENT (its order forgotten,
+-- triggers off) so a quote stands - what a quote sent and not yet converted is.
+ALTER TABLE ordering.quote DISABLE TRIGGER USER;
+UPDATE ordering.quote SET status = 'SENT', converted_order_id = NULL, converted_at = NULL
+ WHERE id = (SELECT q.id FROM ordering.quote q JOIN ordering.quote_line l ON l.quote_id = q.id
+               JOIN product.customer_skus c ON c.sku = l.sku
+              WHERE q.sent_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ordering.quote x
+                     WHERE x.status IN ('SENT', 'ACCEPTED') AND x.sent_at IS NOT NULL
+                       AND EXISTS (SELECT 1 FROM ordering.quote_line y JOIN product.customer_skus z ON z.sku = y.sku
+                                    WHERE y.quote_id = x.id))
+              ORDER BY q.id LIMIT 1);
+ALTER TABLE ordering.quote ENABLE TRIGGER USER;
+
 CREATE TEMP TABLE qa_quoted ON COMMIT DROP AS
-SELECT l.sku, min((q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS sent_on,
+SELECT l.sku, q.id AS quote_id, (q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS sent_on,
        (SELECT code FROM product.print_methods WHERE plate_reuse = 'REUSABLE' AND plate_idle_months IS NOT NULL
          ORDER BY code LIMIT 1) AS method,
        (SELECT plate_idle_months FROM product.print_methods WHERE plate_reuse = 'REUSABLE'
@@ -448,8 +546,8 @@ SELECT l.sku, min((q.sent_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) AS sent_on,
        (SELECT id FROM ordering.producer ORDER BY code LIMIT 1) AS producer
   FROM ordering.quote q JOIN ordering.quote_line l ON l.quote_id = q.id
   JOIN product.customer_skus c ON c.sku = l.sku
- WHERE q.status IN ('SENT', 'ACCEPTED', 'CONVERTED') AND q.sent_at IS NOT NULL
- GROUP BY l.sku ORDER BY l.sku LIMIT 1;
+ WHERE q.status IN ('SENT', 'ACCEPTED') AND q.sent_at IS NOT NULL
+ ORDER BY l.sku, q.id LIMIT 1;
 
 -- Set label of the quoted SKU, made on made_on (NULL: never made) at the QA producer, extended to extended (NULL: not
 -- extended), and retired REPLACED as a remake of it leaves it; triggers off.
@@ -458,9 +556,10 @@ CREATE FUNCTION pg_temp.kept_in_use(label TEXT, made_on TEXT, extended TEXT) RET
         ALTER TABLE ordering.plate_set DISABLE TRIGGER USER;
         ALTER TABLE ordering.plate_set_sku DISABLE TRIGGER USER;
         INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
-                                        origin_snapshot_id, status, holder_producer_id, made_on, extended_until,
-                                        retired_kind, retired_at, entered_by, entered_at)
-        SELECT md5(%1$L)::uuid, q.method, 'REUSABLE', 2, 1500000, 'NEW_DESIGN', FALSE, c.design_snapshot_id, 'RETIRED',
+                                        fee_state, origin_snapshot_id, status, holder_producer_id, made_on,
+                                        extended_until, retired_kind, retired_at, entered_by, entered_at)
+        SELECT md5(%1$L)::uuid, q.method, 'REUSABLE', 2, 1500000, 'NEW_DESIGN', FALSE, 'NONE', c.design_snapshot_id,
+               'RETIRED',
                CASE WHEN %2$s IS NULL THEN NULL ELSE q.producer END, %2$s, %3$s, 'REPLACED', NOW(),
                (SELECT user_id FROM qa_ref), NOW()
           FROM qa_quoted q JOIN product.customer_skus c ON c.sku = q.sku;
@@ -470,13 +569,14 @@ CREATE FUNCTION pg_temp.kept_in_use(label TEXT, made_on TEXT, extended TEXT) RET
         ALTER TABLE ordering.plate_set_sku ENABLE TRIGGER USER $f$, label, made_on, extended)
 $$;
 
--- The company-borne remake of set label, as the coordinator records it.
-CREATE FUNCTION pg_temp.borne_remake(label TEXT) RETURNS TEXT LANGUAGE sql AS $$
+-- The company-borne remake of set label, as the coordinator records it, for the quote quote_sql names.
+CREATE FUNCTION pg_temp.borne_remake(label TEXT, quote_sql TEXT DEFAULT 'q.quote_id') RETURNS TEXT LANGUAGE sql AS $$
     SELECT format($f$
         INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
-                                        based_on_set_id, note, status, entered_by, entered_at)
+                                        based_on_set_id, note, borne_for_quote_id, status, entered_by, entered_at)
         SELECT md5(%1$L || ':r')::uuid, q.method, 'REUSABLE', 2, 1300000, 'REMAKE_EXPIRED', TRUE, md5(%1$L)::uuid,
-               'agreed before they expired', 'NOT_MADE', (SELECT user_id FROM qa_ref), NOW() FROM qa_quoted q $f$, label)
+               'agreed before they expired', %2$s, 'NOT_MADE', (SELECT user_id FROM qa_ref), NOW()
+          FROM qa_quoted q $f$, label, quote_sql)
 $$;
 
 -- Whether tg_plate_set_expired_borne lets stmt through; every change undone.
@@ -515,5 +615,15 @@ SELECT pg_temp.expect_true('A2-8 kept by its idle limit to the day before the se
 SELECT pg_temp.expect_true('A2-9 a set never made has no keep-until day, so never the company''s',
     NOT pg_temp.borne_allowed(pg_temp.kept_in_use('qa-ps:k9', 'NULL', 'NULL') || ';'
         || pg_temp.borne_remake('qa-ps:k9')));
+SELECT pg_temp.expect_true('A2-10 F3: a quote of another SKU, sent in time, does not stand on the plates',
+    NOT pg_temp.borne_allowed(pg_temp.kept_in_use('qa-ps:k10', '(q.sent_on - INTERVAL ''20 years'')::date', 'q.sent_on')
+        || ';' || pg_temp.borne_remake('qa-ps:k10', $s$(SELECT x.id FROM ordering.quote x
+            WHERE NOT EXISTS (SELECT 1 FROM ordering.quote_line l WHERE l.quote_id = x.id AND l.sku = q.sku)
+            ORDER BY x.id LIMIT 1)$s$)));
+SELECT pg_temp.expect_true('A2-11 F3: the quote standing, once expired (no longer SENT or ACCEPTED), no longer does',
+    NOT pg_temp.borne_allowed(pg_temp.kept_in_use('qa-ps:k11', '(q.sent_on - INTERVAL ''20 years'')::date', 'q.sent_on')
+        || $s$; ALTER TABLE ordering.quote DISABLE TRIGGER USER;
+               UPDATE ordering.quote SET status = 'EXPIRED' WHERE id = (SELECT quote_id FROM qa_quoted);
+               ALTER TABLE ordering.quote ENABLE TRIGGER USER; $s$ || pg_temp.borne_remake('qa-ps:k11')));
 
 ROLLBACK;

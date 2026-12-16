@@ -65,8 +65,13 @@ class PlateSetController {
                          @NotNull(message = "cause is required")
                          @Schema(description = "REMAKE_EXPIRED, REMAKE_WORN or REMAKE_WORKSHOP") PlateSetCause cause,
                          @NotNull(message = "cost is required") BigDecimal cost,
-                         @Schema(description = "REMAKE_EXPIRED only: the company bears it (quote agreed before it "
-                                 + "expired)") boolean companyBorne,
+                         @Schema(description = "REMAKE_EXPIRED only: the company bears it, for the quote or order "
+                                 + "named (agreed before the plates expired)") boolean companyBorne,
+                         @Schema(description = "With companyBorne: the quote (SENT or ACCEPTED, sent by the keep-until "
+                                 + "day) it is borne for; else null") UUID borneForQuoteId,
+                         @Schema(description = "With companyBorne, instead of a quote: the order (not yet in "
+                                 + "production, agreed by the keep-until day) it is borne for; else null")
+                         UUID borneForOrderId,
                          @Size(max = 500, message = "note is at most 500 characters") String note) {
     }
 
@@ -158,7 +163,8 @@ class PlateSetController {
                                             @AuthenticatedUser CurrentUser user) {
         ScopeGuards.requireBackOffice(user);
         return ApiResponse.ok(plateSets.remake(id, request.version(), request.cause(), request.cost(),
-                request.companyBorne(), request.note(), user.userId()));
+                request.companyBorne(), request.borneForQuoteId(), request.borneForOrderId(), request.note(),
+                user.userId()));
     }
 
     @PostMapping(BASE + "/{id}/full-set")

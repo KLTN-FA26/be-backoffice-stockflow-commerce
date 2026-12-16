@@ -71,6 +71,7 @@ class PlateFeeMakingsIntegrationTest {
     @Autowired OrderService orders;
     @Autowired PlateSetService plateSets;
     @Autowired PlateCostsBorne borne;
+    @Autowired com.stockflow.order.internal.service.QuoteSupplementService supplements;
     @Autowired JdbcTemplate jdbc;
     @Autowired EntityManager entityManager;
     @Autowired TransactionTemplate tx;
@@ -184,10 +185,10 @@ class PlateFeeMakingsIntegrationTest {
         Await.until("the making given back", ASYNC, () -> feeOrderOf(set) == null);
         Await.until("the orders still printing with the plates told", ASYNC, () -> jdbc.queryForObject("""
                 SELECT count(DISTINCT dedupe_key) FROM notification.user_notification WHERE dedupe_key IN (?, ?)""",
-                Integer.class, "plate-fee-released:" + set + ":" + carrying + ":" + stillPrinting,
-                "plate-fee-released:" + set + ":" + carrying + ":managers") == 2);
+                Integer.class, "plate-making-unpaid:" + set + ":" + stillPrinting,
+                "plate-making-unpaid:" + set + ":" + stillPrinting + ":managers") == 2);
         assertThat(jdbc.queryForList("SELECT title || coalesce(body, '') FROM notification.user_notification "
-                + "WHERE dedupe_key LIKE ?", String.class, "plate-fee-released:" + set + "%"))
+                + "WHERE dedupe_key LIKE ?", String.class, "plate-making-unpaid:" + set + "%"))
                 .as("no plate cost in what Sales read").allSatisfy(text -> assertThat(text).doesNotContain("1500000")
                         .doesNotContain("1.500.000"));
 
@@ -277,7 +278,7 @@ class PlateFeeMakingsIntegrationTest {
         UUID partial = tx.execute(s -> PlateSetRows.partial(jdbc, revision.id(), base));
         plateSets.retire(base, versionOf(base), PlateRetiredKind.WORN, "worn out", coordinator);
         UUID remade = plateSets.remake(base, versionOf(base), PlateSetCause.REMAKE_WORN, new BigDecimal("1000000"),
-                false, null, coordinator).id();
+                false, null, null, null, coordinator).id();
         assertThat(jdbc.queryForObject("SELECT base_set_id FROM ordering.plate_set WHERE id = ?", UUID.class, partial))
                 .as("the revision prints on the new base").isEqualTo(remade);
 
@@ -297,26 +298,133 @@ class PlateFeeMakingsIntegrationTest {
         assertThat(parentQuote.priceCheck().plateFees().getFirst().reason()).isEqualTo("FEE_CARRIED");
     }
 
+    /**
+     * A SKU whose kept set (made and paid for long ago, NONE) is in use until it is extended to {@code keptUntil}; its
+     * last Vietnam day is the keep-until day. In the caller's transaction for the extension (its EXTENDED row with it).
+     */
+    private void keepUntil(UUID set, LocalDate keptUntil) {
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+                    VALUES (?, ?, 'EXTENDED', 'qa', ?, NOW())""", Identifiers.newId(), set, coordinator);
+            jdbc.update("UPDATE ordering.plate_set SET extended_until = ? WHERE id = ?", keptUntil, set);
+        });
+    }
+
     @Test
-    @DisplayName("A2: the coordinator cannot make the company bear expired plates by a flag - a reason and a quote "
-            + "agreed before they expired are required")
-    void theCompanyBearsExpiredPlatesOnlyForAQuoteAgreedBefore() {
+    @DisplayName("A2 / SOAT-CODE-12 F3: the company bears expired plates only for the quote or order named, standing on "
+            + "them by their keep-until day (inclusive) - never by a flag, never a quote sent the day after")
+    void theCompanyBearsExpiredPlatesOnlyForTheQuoteNamed() {
         CustomerSkuRows.Issued issued = sku(false);
-        UUID set = tx.execute(s -> PlateSetRows.notMade(jdbc, issued.id()));
-        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer(), LocalDate.now(VIETNAM).minusYears(5)));
+        UUID set = tx.execute(s -> PlateSetRows.usable(jdbc, issued.id(), LocalDate.now(VIETNAM).minusYears(5)));
+        LocalDate sentOn = LocalDate.now(VIETNAM).minusDays(10);
+        keepUntil(set, sentOn.plusDays(30));
+        Quotes.QuoteView draft = drafted(issued.sku(), List.of());
+        Quotes.QuoteView standing = sendable().send(sales, draft.id(), quotes.get(sales, draft.id()).version());
+        assertThat(standing.status()).isEqualTo(QuoteStatus.SENT);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.quote SET sent_at = ? WHERE id = ?",
+                sentOn.atTime(10, 0).atZone(VIETNAM).toInstant().atOffset(java.time.ZoneOffset.UTC), standing.id()));
+
+        keepUntil(set, sentOn.minusDays(1));
         assertThatThrownBy(() -> plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED,
-                new BigDecimal("1200000"), true, null, coordinator))
-                .extracting(PlateFeeMakingsIntegrationTest::code).isEqualTo(ErrorCode.PLATE_SET_INVALID);
+                new BigDecimal("1200000"), true, null, null, "agreed before they expired", coordinator))
+                .as("naming nothing").extracting(PlateFeeMakingsIntegrationTest::code)
+                .isEqualTo(ErrorCode.PLATE_SET_INVALID);
         assertThatThrownBy(() -> plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED,
-                new BigDecimal("1200000"), true, "the customer is a good one", coordinator))
-                .satisfies(e -> {
+                new BigDecimal("1200000"), true, standing.id(), null, "agreed before they expired", coordinator))
+                .as("sent the day after the plates' last day").satisfies(e -> {
                     assertThat(code(e)).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID);
                     assertThat(((BusinessException) e).details().toString()).contains("NO_QUOTE_BEFORE_EXPIRY");
                 });
-        UUID remade = plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED, new BigDecimal("1200000"),
-                false, null, coordinator).id();
-        Quotes.QuoteView quote = drafted(issued.sku(), List.of());
-        assertThat(quote.priceCheck().plateFees().getFirst().reason()).as("the customer's remake").isEqualTo("REMAKE");
-        assertThat(feeOrderOf(remade)).isNull();
+
+        keepUntil(set, sentOn);
+        PlateSetService.PlateSetView remade = plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED,
+                new BigDecimal("1200000"), true, standing.id(), null, "agreed before they expired", coordinator);
+        assertThat(remade.companyBorne()).isTrue();
+        assertThat(remade.borneForQuoteId()).as("the quote it is borne for, stored").isEqualTo(standing.id());
+        assertThat(remade.feeState()).isEqualTo(com.stockflow.order.internal.domain.PlateFeeState.BORNE);
+        assertThat(drafted(issued.sku(), List.of()).priceCheck().plateFees().getFirst().reason())
+                .isEqualTo("COMPANY_BORNE");
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-12 F3: the order that pays for the plates' making never stands on their expiry; another "
+            + "order not yet in production does")
+    void theMakingsOwnOrderNeverQualifies() {
+        CustomerSkuRows.Issued issued = sku(false);
+        UUID set = tx.execute(s -> PlateSetRows.notMade(jdbc, issued.id()));
+        UUID payer = converted(accepted(drafted(issued.sku(), List.of())));
+        UUID other = converted(accepted(drafted(issued.sku(), List.of())));
+        assertThat(feeOrderOf(set)).isEqualTo(payer);
+        tx.executeWithoutResult(s -> PlateSetRows.made(jdbc, set, producer(), LocalDate.now(VIETNAM).minusYears(5)));
+        keepUntil(set, LocalDate.now(VIETNAM).minusDays(1));
+        tx.executeWithoutResult(s -> jdbc.update("""
+                UPDATE ordering.quote SET sent_at = NOW() - INTERVAL '3 days' WHERE converted_order_id IN (?, ?)""",
+                payer, other));
+
+        assertThatThrownBy(() -> plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED,
+                new BigDecimal("1200000"), true, null, payer, "agreed before they expired", coordinator))
+                .satisfies(e -> assertThat(((BusinessException) e).details().toString())
+                        .contains("NO_QUOTE_BEFORE_EXPIRY"));
+        assertThat(plateSets.remake(set, versionOf(set), PlateSetCause.REMAKE_EXPIRED, new BigDecimal("1200000"),
+                true, null, other, "agreed before they expired", coordinator).borneForOrderId()).isEqualTo(other);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-12 F6 (C5): an order whose plates' carrier was cancelled before the cancellation was "
+            + "settled - its conversion gives the fee back under the plate locks and tells its Sales")
+    void aConversionAfterTheCarrierWasCancelledTellsItsSales() {
+        String sku = newDesign();
+        UUID set = liveSetOf(sku);
+        UUID carrying = converted(accepted(drafted(sku, List.of())));
+        assertThat(feeOrderOf(set)).isEqualTo(carrying);
+        Quotes.QuoteView second = accepted(drafted(sku, List.of()));
+        assertThat(quotes.get(sales, second.id()).fees()).as("the making carried: no fee").isEmpty();
+        // Cancelled with no event yet: the after-commit listener has not run.
+        tx.executeWithoutResult(s -> jdbc.update("""
+                UPDATE ordering.customer_order SET status = 'CANCELLED', cancellation_reason = 'test',
+                       cancellation_reason_code = 'OTHER' WHERE id = ?""", carrying));
+
+        UUID needing = converted(quotes.get(sales, second.id()));
+        assertThat(feeOrderOf(set)).as("given back by the conversion").isNull();
+        assertThat(jdbc.queryForObject("SELECT fee_state FROM ordering.plate_set WHERE id = ?", String.class, set))
+                .isEqualTo("OWED");
+        Await.until("the order printing with the owed making told", ASYNC, () -> jdbc.queryForObject("""
+                SELECT count(*) FROM notification.user_notification WHERE dedupe_key = ?""", Integer.class,
+                "plate-making-unpaid:" + set + ":" + needing + ":managers") > 0);
+        assertThat(plateSets.releaseFees(carrying)).as("the listener, later, finds nothing to give back").isZero();
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-12 F2: a supplement adding a SKU records every making its plate fee charges - the "
+            + "revision's own plates and its base made again")
+    void aSupplementRecordsEveryMakingItCharges() {
+        CustomerSkuRows.Issued parent = sku(true);
+        UUID base = liveSetOf(parent.sku());
+        CustomerSkuRows.Issued revision = sku(false);
+        UUID partial = tx.execute(s -> PlateSetRows.partial(jdbc, revision.id(), base));
+        plateSets.retire(base, versionOf(base), PlateRetiredKind.WORN, "worn out", coordinator);
+        UUID remade = plateSets.remake(base, versionOf(base), PlateSetCause.REMAKE_WORN, new BigDecimal("1000000"),
+                false, null, null, null, coordinator).id();
+        // An order of another SKU: the parent's own quote would charge the base made again.
+        UUID orderId = converted(accepted(drafted(newDesign(), List.of())));
+
+        Quotes.QuoteView opened = supplements.open(sales, quotes.get(sales, quoteOf(orderId)).id(), UUID.randomUUID(),
+                null);
+        Quotes.QuoteView edited = quotes.edit(sales, opened.id(), opened.version(), new Quotes.Draft(
+                opened.validUntil(), opened.terms(), List.of(new Quotes.Line(revision.sku(), 3,
+                List.of(new Quotes.Tier(2, new BigDecimal("3000"))), false, null, BigDecimal.ZERO, null, null)), null,
+                List.of(), null, null, null, null, com.stockflow.support.DemoData.WAREHOUSE_HCM, List.of()));
+        assertThat(edited.fees()).filteredOn(f -> revision.sku().equals(f.sku())).singleElement()
+                .satisfies(f -> assertThat(f.amount()).isEqualByComparingTo("1600000"));
+        accepted(edited);
+
+        assertThat(feeOrderOf(partial)).isEqualTo(orderId);
+        assertThat(feeOrderOf(remade)).as("the base's making recorded too").isEqualTo(orderId);
+    }
+
+    private UUID quoteOf(UUID orderId) {
+        return jdbc.queryForObject("SELECT id FROM ordering.quote WHERE converted_order_id = ? AND kind <> 'SUPPLEMENT' "
+                + "ORDER BY created_at LIMIT 1", UUID.class, orderId);
     }
 }

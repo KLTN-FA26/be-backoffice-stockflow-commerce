@@ -89,15 +89,21 @@ class SupplementApplication {
                 contract == null ? null : contract.id(), contract == null ? null : contract.revision(), before, after,
                 at, by), summary(supplement));
         Order saved = orders.save(order);
-        // B2.5 (KE-HOACH 3.11.5): the order now carries the fee of each making an added SKU's plate fee charges, as the
-        // supplement was sent with it - after the order's lock, as a conversion records it.
+        // B2.5 (KE-HOACH 3.11.5): the order now carries the fee of every making an added SKU's plate fee charges, as
+        // the supplement was sent with it (SOAT-CODE-12 F2: a revision may pay for its own plates and its base's remake)
+        // - after the order's lock, as a conversion records it. A making an added SKU prints with and nobody pays for
+        // is told (C5).
         Map<UUID, String> charged = new java.util.TreeMap<>();
+        java.util.Set<String> added = new java.util.TreeSet<>();
         for (QuoteFee fee : supplement.offer().fees()) {
             if (fee.plate() != null) {
-                charged.put(fee.plate().setId(), fee.sku().code());
+                fee.plate().makings().forEach(m -> charged.put(m.setId(), fee.sku().code()));
             }
         }
-        plates.recordFees(saved.id().value(), charged, by);
+        supplement.offer().lines().stream().filter(line -> line.amendment() != null
+                        && line.amendment().role() == com.stockflow.order.internal.domain.QuoteLine.LineRole.ADD)
+                .forEach(line -> added.add(line.sku().code()));
+        plates.recordFees(saved.id().value(), charged, added, by);
         if (contract != null) {
             contractSteps.redoAfterAmendment(contract, saved, at);
         }

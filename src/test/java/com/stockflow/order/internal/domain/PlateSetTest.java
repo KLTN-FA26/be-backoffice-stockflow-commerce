@@ -169,10 +169,10 @@ class PlateSetTest {
     @DisplayName("a row that breaks a CHECK fails on load")
     void invariants() {
         assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "SCREEN", true, 2, BigDecimal.ONE,
-                PlateSetCause.PER_RUN, false, null, null, null, null, PlateSetStatus.IN_USE, PRODUCER_A, TODAY, null, null,
+                PlateSetCause.PER_RUN, false, null, PlateFeeState.NONE, null, null, null, PlateSetStatus.IN_USE, PRODUCER_A, TODAY, null, null,
                 null, null, null, null, null, BY, NOW, 0)).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> new PlateSet(UUID.randomUUID(), "FLEXO", false, 2, BigDecimal.ONE,
-                PlateSetCause.PARTIAL, false, null, null, null, null, PlateSetStatus.NOT_MADE, null, null, null, null,
+                PlateSetCause.PARTIAL, false, null, PlateFeeState.OWED, null, null, null, PlateSetStatus.NOT_MADE, null, null, null, null,
                 null, null, null, null, null, BY, NOW, 0)).isInstanceOf(IllegalStateException.class);
     }
 

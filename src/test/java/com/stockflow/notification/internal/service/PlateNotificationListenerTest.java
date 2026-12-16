@@ -1,6 +1,6 @@
 package com.stockflow.notification.internal.service;
 
-import com.stockflow.contracts.PlateFeeReleased;
+import com.stockflow.contracts.PlateMakingUnpaid;
 import com.stockflow.contracts.PlateSetExpiring;
 import com.stockflow.identity.api.SalesStaff;
 import com.stockflow.identity.api.StaffContact;
@@ -115,31 +115,55 @@ class PlateNotificationListenerTest {
     }
 
     @Test
-    @DisplayName("SOAT-CODE-8 BLOCKER: a plate fee given back - the Sales of each order still printing with the "
-            + "plates and the managers, at once, each once; no figure")
-    void feeReleased() {
+    @DisplayName("SOAT-CODE-8 BLOCKER, C5: a making nobody pays for - the Sales of each order printing with the plates "
+            + "and the managers, at once, each once per order and making; no figure")
+    void makingUnpaid() {
         UUID set = UUID.randomUUID();
         UUID cancelled = UUID.randomUUID();
         UUID other = UUID.randomUUID();
+        UUID third = UUID.randomUUID();
         when(audiences.ofOrder(other)).thenReturn(Optional.of(new SalesAudience(List.of(owner), false)));
+        when(audiences.ofOrder(third)).thenReturn(Optional.empty());
         when(salesStaff.activeSalesManagers()).thenReturn(List.of(manager));
-        listener.on(new PlateFeeReleased(set, List.of("ACME-CUP-01"), cancelled, "SO-2612-0001",
-                List.of(new PlateFeeReleased.OrderRef(other, "SO-2612-0002")), DAY));
+        listener.on(new PlateMakingUnpaid(set, List.of("ACME-CUP-01"), PlateMakingUnpaid.Cause.CARRIER_CANCELLED,
+                cancelled, "SO-2612-0001", List.of(new PlateMakingUnpaid.OrderRef(other, "SO-2612-0002"),
+                new PlateMakingUnpaid.OrderRef(third, "SO-2612-0003")), DAY));
 
-        List<Posted> posted = posted(2);
+        List<Posted> posted = posted(3);
         assertThat(posted.get(0).recipients()).containsExactly(owner);
-        assertThat(posted.get(0).message().title()).contains("ACME-CUP-01").contains("SO-2612-0001")
-                .contains("SO-2612-0002");
-        assertThat(posted.get(0).message().dedupeKey())
-                .isEqualTo("plate-fee-released:" + set + ":" + cancelled + ":" + other);
+        assertThat(posted.get(0).message().title()).contains("ACME-CUP-01").contains("SO-2612-0002");
+        assertThat(posted.get(0).message().body()).as("why: the order that paid was cancelled").contains("SO-2612-0001");
+        assertThat(posted.get(0).message().dedupeKey()).isEqualTo("plate-making-unpaid:" + set + ":" + other);
         assertThat(posted.get(1).recipients()).containsExactly(manager);
-        assertThat(posted.get(1).message().dedupeKey()).isEqualTo("plate-fee-released:" + set + ":" + cancelled
+        assertThat(posted.get(1).message().dedupeKey()).isEqualTo("plate-making-unpaid:" + set + ":" + other
+                + ":managers");
+        assertThat(posted.get(2).recipients()).as("an order nobody looks after: the managers still hear of it")
+                .containsExactly(manager);
+        assertThat(posted.get(2).message().dedupeKey()).isEqualTo("plate-making-unpaid:" + set + ":" + third
                 + ":managers");
         for (Posted p : posted) {
             assertThat(p.message().category()).isEqualTo("PLATE");
             assertThat(p.message().title() + p.message().body()).as("no figure: no cost to Sales")
                     .doesNotContainPattern("\\d{3}[.,]?\\d{3}");
         }
+    }
+
+    @Test
+    @DisplayName("C5: the same order told of the same making by another path gets the same key - told once")
+    void oneNoticePerOrderAndMaking() {
+        UUID set = UUID.randomUUID();
+        UUID order = UUID.randomUUID();
+        PlateMakingUnpaid.OrderRef ref = new PlateMakingUnpaid.OrderRef(order, "SO-2612-0004");
+        PlateMakingUnpaid needs = new PlateMakingUnpaid(set, List.of("ACME-CUP-01"),
+                PlateMakingUnpaid.Cause.ORDER_NEEDS_IT, null, null, List.of(ref), DAY);
+        PlateMakingUnpaid made = new PlateMakingUnpaid(set, List.of("ACME-CUP-01"),
+                PlateMakingUnpaid.Cause.ORDER_MADE_IT, null, null, List.of(ref), DAY.plusDays(3));
+        assertThat(PlateNotificationListener.makingUnpaid(made, ref).dedupeKey())
+                .isEqualTo(PlateNotificationListener.makingUnpaid(needs, ref).dedupeKey());
+        assertThat(PlateNotificationListener.makingUnpaidManagers(made, ref).dedupeKey())
+                .isEqualTo(PlateNotificationListener.makingUnpaidManagers(needs, ref).dedupeKey());
+        assertThat(PlateNotificationListener.makingUnpaid(made, ref).body()).isNotEqualTo(
+                PlateNotificationListener.makingUnpaid(needs, ref).body());
     }
 
     private record Posted(Collection<UUID> recipients, InboxMessage message) {

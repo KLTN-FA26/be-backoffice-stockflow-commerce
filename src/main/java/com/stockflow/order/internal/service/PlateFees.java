@@ -19,7 +19,9 @@ interface PlateFees {
 
     /**
      * Order {@code orderId} carries the fee of each set of {@code charged} (set id to the SKU charged on it), under the
-     * plate locks, after the order; refused 409 {@code QUOTE_PLATE_FEE_REORDER} when another order carries one.
+     * plate locks, after the order; refused 409 {@code QUOTE_PLATE_FEE_REORDER} when another order carries one. A making
+     * {@code skus} print with that is still owed afterwards is told to the order's Sales and the Sales Managers
+     * (QUYET-DINH-16-12 C5).
      */
-    void recordFees(UUID orderId, Map<UUID, String> charged, UUID by);
+    void recordFees(UUID orderId, Map<UUID, String> charged, Collection<String> skus, UUID by);
 }

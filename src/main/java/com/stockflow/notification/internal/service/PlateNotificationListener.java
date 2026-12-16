@@ -1,7 +1,7 @@
 package com.stockflow.notification.internal.service;
 
 import com.stockflow.common.logging.LogSafe;
-import com.stockflow.contracts.PlateFeeReleased;
+import com.stockflow.contracts.PlateMakingUnpaid;
 import com.stockflow.contracts.PlateSetExpiring;
 import com.stockflow.identity.api.StaffContact;
 import com.stockflow.notification.api.Inbox;
@@ -37,12 +37,14 @@ import java.util.UUID;
  * ({@code plate-set-expiring:<set>:<keepUntil>:<role>}): a redelivered event, or the same period announced again,
  * tells nobody twice; an extension gives a new last day, a new period, told again.</p>
  *
- * <p><b>A plate fee given back</b> (SOAT-CODE-8 BLOCKER, coordinator choice C1; {@link PlateFeeReleased}): an order
- * cancelled before production gave back the fee of a making other live orders print with. At once, the Sales of each
- * of those orders and the Sales Managers are told: the plates are made (or will be) with no order paying for them, the
- * next quote or supplement of these SKUs carries the fee again, and until then the company bears it. No cost, no
- * figure. One message per person, set, cancelled order and order told
- * ({@code plate-fee-released:<set>:<cancelled order>:<order|managers>}): a redelivered event tells nobody twice.</p>
+ * <p><b>A making nobody pays for</b> (QUYET-DINH-16-12 C5; SOAT-CODE-8 BLOCKER, SOAT-CODE-12 F1, F5, F6;
+ * {@link PlateMakingUnpaid}): live orders print with, or made, plates whose making the customer still owes and none of
+ * them carries - its order was cancelled before production, the making was decided after they were signed, or they
+ * were converted while another order carried it. At once, the Sales of each order and the Sales Managers are told: the
+ * plates are made (or will be) with no order paying for them, the next quote or supplement of these SKUs carries the
+ * fee, and until then the company bears it. No cost, no figure. One message per person, making and order
+ * ({@code plate-making-unpaid:<set>:<order>[:managers]}): whichever way the order came to it, and however often, it is
+ * told once.</p>
  */
 @Component
 class PlateNotificationListener {
@@ -87,18 +89,19 @@ class PlateNotificationListener {
     }
 
     @ApplicationModuleListener
-    public void on(PlateFeeReleased event) {
-        String what = "Plate fee of set " + event.plateSetId() + " given back by order " + event.cancelledOrderId();
-        for (PlateFeeReleased.OrderRef order : event.ordersNeeding()) {
+    public void on(PlateMakingUnpaid event) {
+        String what = "Making of plate set " + event.plateSetId() + " owed (" + event.cause() + ")";
+        List<UUID> managers = sales.managers();
+        for (PlateMakingUnpaid.OrderRef order : event.orders()) {
             SalesAudience audience = sales.audiences().ofOrder(order.orderId()).orElse(null);
             if (audience == null || audience.userIds().isEmpty()) {
                 log.warn("{}: nobody looks after order {}", what, order.orderId());
-                continue;
+            } else {
+                post(audience.userIds(), SalesNotices.marked(makingUnpaid(event, order), audience.needsAssignment()),
+                        what + " (Sales of " + order.orderId() + ")");
             }
-            post(audience.userIds(), SalesNotices.marked(feeReleased(event, order), audience.needsAssignment()),
-                    what + " (Sales of " + order.orderId() + ")");
+            post(managers, makingUnpaidManagers(event, order), what + " (managers, " + order.orderId() + ")");
         }
-        post(sales.managers(), feeReleasedManagers(event), what + " (managers)");
     }
 
     private void post(List<UUID> recipients, InboxMessage message, String what) {
@@ -127,25 +130,31 @@ class PlateNotificationListener {
                 event.plateSetId().toString(), dedupeKey(event, "sales"));
     }
 
-    /** Sales of an order printing with the plates: which plates, which cancelled order, what to do. No figure. */
-    static InboxMessage feeReleased(PlateFeeReleased event, PlateFeeReleased.OrderRef order) {
-        return new InboxMessage(CATEGORY, InboxSeverity.WARN, texts().getString("inbox.plate.feeReleased.sales.title")
-                .formatted(skus(event.skus()), LogSafe.text(event.cancelledOrderNumber()),
-                        LogSafe.text(order.orderNumber())),
-                texts().getString("inbox.plate.feeReleased.body"), "/admin/orders/" + order.orderId(), "PLATE_SET",
-                event.plateSetId().toString(), "plate-fee-released:%s:%s:%s".formatted(event.plateSetId(),
-                        event.cancelledOrderId(), order.orderId()));
+    /** Sales of an order printing with the plates: which plates, which order, why, what to do. No figure. */
+    static InboxMessage makingUnpaid(PlateMakingUnpaid event, PlateMakingUnpaid.OrderRef order) {
+        return new InboxMessage(CATEGORY, InboxSeverity.WARN, texts().getString("inbox.plate.makingUnpaid.sales.title")
+                .formatted(skus(event.skus()), LogSafe.text(order.orderNumber())), body(event),
+                "/admin/orders/" + order.orderId(), "PLATE_SET", event.plateSetId().toString(),
+                "plate-making-unpaid:%s:%s".formatted(event.plateSetId(), order.orderId()));
     }
 
-    /** The Sales Managers: the same, with every order printing with the plates. */
-    static InboxMessage feeReleasedManagers(PlateFeeReleased event) {
-        String orders = String.join(", ", event.ordersNeeding().stream()
-                .map(o -> LogSafe.text(o.orderNumber())).toList());
-        return new InboxMessage(CATEGORY, InboxSeverity.WARN, texts().getString("inbox.plate.feeReleased.manager.title")
-                .formatted(skus(event.skus()), LogSafe.text(event.cancelledOrderNumber()), orders),
-                texts().getString("inbox.plate.feeReleased.body"), PLATES_LINK + "/" + event.plateSetId(), "PLATE_SET",
-                event.plateSetId().toString(), "plate-fee-released:%s:%s:managers".formatted(event.plateSetId(),
-                        event.cancelledOrderId()));
+    /** The Sales Managers: the same, for each order, opening the plate set. */
+    static InboxMessage makingUnpaidManagers(PlateMakingUnpaid event, PlateMakingUnpaid.OrderRef order) {
+        return new InboxMessage(CATEGORY, InboxSeverity.WARN, texts().getString("inbox.plate.makingUnpaid.manager.title")
+                .formatted(skus(event.skus()), LogSafe.text(order.orderNumber())), body(event),
+                PLATES_LINK + "/" + event.plateSetId(), "PLATE_SET", event.plateSetId().toString(),
+                "plate-making-unpaid:%s:%s:managers".formatted(event.plateSetId(), order.orderId()));
+    }
+
+    /** Why the making is owed, then what Sales do about it. */
+    private static String body(PlateMakingUnpaid event) {
+        String why = switch (event.cause()) {
+            case CARRIER_CANCELLED -> texts().getString("inbox.plate.makingUnpaid.cause.carrierCancelled")
+                    .formatted(LogSafe.text(event.cancelledOrderNumber()));
+            case ORDER_NEEDS_IT -> texts().getString("inbox.plate.makingUnpaid.cause.orderNeedsIt");
+            case ORDER_MADE_IT -> texts().getString("inbox.plate.makingUnpaid.cause.orderMadeIt");
+        };
+        return why + " " + texts().getString("inbox.plate.makingUnpaid.body");
     }
 
     static String dedupeKey(PlateSetExpiring event, String role) {

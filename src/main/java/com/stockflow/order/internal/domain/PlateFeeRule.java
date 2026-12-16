@@ -29,22 +29,24 @@ import java.util.UUID;
  * pays for both. One fee line per SKU carries them all ({@link Verdict#makings}); its floor is their cost summed.</p>
  *
  * <ul>
- *   <li><b>Required</b> when a making is unpaid: a set not made yet of a design (NEW_DESIGN, PARTIAL, a backfilled
- *       one) or a customer's remake (REMAKE_EXPIRED, REMAKE_WORN; a full set replacing a PARTIAL set is a REMAKE_WORN)
- *       that no order carries; a set made already whose fee was given back by an order cancelled before it was made and
- *       that no order carries since (SOAT-CODE-8 #1: production was not stopped, the next quote pays); and every
- *       order of a PER_RUN method - each run is a making, never recorded on an order.</li>
- *   <li><b>Refused</b> when nothing is made for the customer: a usable set in use and every base of it, a making an
- *       order carries already ({@code fee_order_id}), a making the company bears, or makings another SKU of the same
- *       quote is charged for. A refused line is removed by Sales without any approval.</li>
+ *   <li><b>Required</b> when a making is owed ({@link PlateSet#feeOwed}, QUYET-DINH-16-12 C5): a set not made yet of
+ *       a design (NEW_DESIGN, PARTIAL, a backfilled one) or a customer's remake (REMAKE_EXPIRED, REMAKE_WORN; a full
+ *       set replacing a PARTIAL set is a REMAKE_WORN) that no order carries; a set made while no order carried it - its
+ *       order cancelled before production, or an order signed before the making was decided (SOAT-CODE-12 F1, F5, F6:
+ *       production is not stopped, the next quote pays); and every order of a PER_RUN method - each run is a making,
+ *       never recorded on an order.</li>
+ *   <li><b>Refused</b> when nothing is owed: a usable set in use and every base of it whose making is paid, made
+ *       before the rule or the company's, a making an order carries already, a making the company bears, or makings
+ *       another SKU of the same quote is charged for. A refused line is removed by Sales without any approval.</li>
  *   <li><b>Not ready</b> when the plates must be made again and the coordinator has not said what it costs (an expired
  *       or worn set with no remake yet, a base retired or expired with neither a remake nor a full set), when a making
  *       has no cost entered (a backfill, SOAT-CODE-8 #3: never charged as 0), or the SKU has no plate set at all.</li>
  * </ul>
  *
- * <p>A making is carried by an order while {@code fee_order_id} names one, except an order cancelled before the set
- * was made: that making is not charged any more ({@code PlateFeeReleaseListener} clears the column after the
- * cancellation; this rule does not wait for it). An order cancelled once the set was made still carries it.</p>
+ * <p>Who pays for a making is the set's stored {@link PlateFeeState}, read as it is: nothing here works it out from
+ * the set's history or from its fee order's status. A fee order cancelled before the set was made is given back under
+ * the plate locks - by {@code PlateFeeReleaseListener} after the cancellation, or first by whichever path touches the
+ * set before it (a production start, a conversion, a remake, a full set) - and only then is the making owed again.</p>
  *
  * <p>Pure: the service reads the facts ({@code PlateSetService.feeFacts}) and acts on the verdict.</p>
  */
@@ -71,7 +73,10 @@ public final class PlateFeeRule {
         PER_RUN,
         /** REQUIRED: the customer's remake of an expired or worn set (REMAKE_EXPIRED, REMAKE_WORN), a full set too. */
         REMAKE,
-        /** REQUIRED: a set made while no order carried its fee - given back by an order cancelled before production. */
+        /**
+         * REQUIRED: a set made while its making was owed - its order cancelled before production, or an order signed
+         * before the making was decided printed with it (C5).
+         */
         UNPAID_MAKING,
         /** REFUSED: a set in use that is not expired prints the SKU, on bases that can print. */
         USABLE_SET,
@@ -103,26 +108,13 @@ public final class PlateFeeRule {
      * @param expired           {@link PlateSet#expired} today (false unless a kept set in use)
      * @param keepUntil         {@link PlateSet#keepUntil}; null when nothing limits it by days
      * @param remade            a remake of this set exists (it is never made again twice)
-     * @param feeOrderCancelled the order {@code fee_order_id} names is CANCELLED
-     * @param feeReleased       its fee was given back (an order cancelled before it was made) and no order took it
-     *                          since: made meanwhile, the making is still unpaid (SOAT-CODE-8 #1)
      * @param base              the facts of its base ({@link PlateSet#baseSetId}); null for a whole set, or a base the
      *                          reader did not find
      */
-    public record SetFacts(PlateSet set, boolean expired, LocalDate keepUntil, boolean remade,
-                           boolean feeOrderCancelled, boolean feeReleased, SetFacts base) {
+    public record SetFacts(PlateSet set, boolean expired, LocalDate keepUntil, boolean remade, SetFacts base) {
 
         public SetFacts {
             Objects.requireNonNull(set, "set");
-        }
-
-        /**
-         * An order still carries this making's fee: one is recorded, and it was not cancelled before the set was
-         * made (KE-HOACH 3.11.5 "Đơn mang phí").
-         */
-        public boolean feeCarried() {
-            return set.feeOrderId() != null
-                    && !(feeOrderCancelled && set.status() == PlateSetStatus.NOT_MADE);
         }
 
         /** Its base and theirs, nearest first (none for a whole set); stops at a loop, which the database refuses. */
@@ -338,22 +330,20 @@ public final class PlateFeeRule {
             return new Link(set.costEntered() ? Reason.PER_RUN : Reason.PLATE_COST_MISSING);
         }
         if (set.status() == PlateSetStatus.NOT_MADE) {
-            if (set.companyBorne()) {
-                return new Link(Reason.COMPANY_BORNE);
-            }
-            if (link.feeCarried()) {
-                return new Link(Reason.FEE_CARRIED);
-            }
-            if (!set.costEntered()) {
-                return new Link(Reason.PLATE_COST_MISSING);
-            }
-            return new Link(set.cause().remake() ? Reason.REMAKE : Reason.FIRST_MAKING);
+            return switch (set.feeState()) {
+                case BORNE -> new Link(Reason.COMPANY_BORNE);
+                case CARRIED -> new Link(Reason.FEE_CARRIED);
+                case OWED -> new Link(!set.costEntered() ? Reason.PLATE_COST_MISSING
+                        : set.cause().remake() ? Reason.REMAKE : Reason.FIRST_MAKING);
+                // ck_plate_set_fee_state: a kept set not made is never NONE.
+                case NONE -> throw new IllegalStateException("Plate set " + set.id() + " not made owes nothing");
+            };
         }
         // IN_USE, kept.
         if (link.expired()) {
             return new Link(Reason.PLATE_REMAKE_COST_MISSING);
         }
-        if (link.feeReleased() && set.feeOrderId() == null && !set.companyBorne()) {
+        if (set.feeOwed()) {
             return new Link(set.costEntered() ? Reason.UNPAID_MAKING : Reason.PLATE_COST_MISSING);
         }
         return new Link(Reason.USABLE_SET);
