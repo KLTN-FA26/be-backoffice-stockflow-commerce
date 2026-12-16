@@ -32,9 +32,9 @@ import java.util.UUID;
  *
  * <p><b>Two audiences, two answers.</b> {@link #summary} is what Sales may read - orders, revenue, dates, what is
  * overdue, failed deliveries, returns and the price each SKU was last sold at - and carries no cost and no margin: its
- * type has no such field at all. {@link #margins} is the Sales Manager's ({@code sales-customer-history-margins:READ},
- * owner's table LUONG-NGHIEP-VU §6; not {@code sales-cost-sheets:READ}: a unit cost is not a deal's margin, and the
- * Accountant and the coordinator have no customer history): each sale's price beside the cost its break was sent with.</p>
+ * type has no such field at all. {@link #margins} is the Sales Manager's and the Accountant's
+ * ({@code sales-customer-history-margins:READ}, owner's table LUONG-NGHIEP-VU §6 and decision 16/12/2026; not
+ * {@code sales-cost-sheets:READ}: a unit cost is not a deal's margin, and the coordinator has no customer history): each sale's price beside the cost its break was sent with.</p>
  *
  * <p><b>Scope.</b> Back office only. Whoever reads the margins card reads every customer; anyone else only a customer
  * they act for (14 BR-25), as the quote request progress does - 409 {@code CUSTOMER_OWNED_BY_OTHER_SALES} otherwise.</p>

@@ -275,22 +275,25 @@ class CustomerHistoryIntegrationTest {
     }
 
     @Test
-    @DisplayName("Who reads what: Sales Staff never the margins (403); the Accountant and the coordinator neither card "
-            + "(403, they read unit costs but have no customer history); the Sales Manager both; a portal customer "
-            + "neither card (403); a salesperson not looking after the customer 409 CUSTOMER_OWNED_BY_OTHER_SALES; an "
-            + "unknown customer 404")
+    @DisplayName("Who reads what: Sales Staff never the margins (403); the coordinator neither card (403, unit costs "
+            + "are not customer history); the Sales Manager and the Accountant both, for a customer they do not look "
+            + "after; a portal customer neither card (403); a salesperson not looking after the customer 409 "
+            + "CUSTOMER_OWNED_BY_OTHER_SALES; an unknown customer 404")
     void audiences() throws Exception {
         UUID stranger = new SalesOwners(context).salesperson();
         UUID portal = tx.execute(s -> ReferenceRows.user(entityManager));
         UUID staff = tx.execute(s -> ReferenceRows.user(entityManager));
 
         http.asRole(Role.SALES_STAFF, tsmSales, get(HISTORY + TSM + "/margins")).andExpect(status().isForbidden());
-        for (Role costReader : List.of(Role.ACCOUNTANT, Role.PRODUCTION_COORDINATOR)) {
-            http.asRole(costReader, staff, get(HISTORY + TSM + "/margins")).andExpect(status().isForbidden());
-            http.asRole(costReader, staff, get(HISTORY + TSM)).andExpect(status().isForbidden());
+        http.asRole(Role.PRODUCTION_COORDINATOR, staff, get(HISTORY + TSM + "/margins"))
+                .andExpect(status().isForbidden());
+        http.asRole(Role.PRODUCTION_COORDINATOR, staff, get(HISTORY + TSM)).andExpect(status().isForbidden());
+        for (Role everyCustomer : List.of(Role.SALES_MANAGER, Role.ACCOUNTANT)) {
+            http.asRole(everyCustomer, staff, get(HISTORY + TSM + "/margins")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.skus").isArray());
+            http.asRole(everyCustomer, staff, get(HISTORY + TSM)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.completedOrders").exists());
         }
-        http.asRole(Role.SALES_MANAGER, staff, get(HISTORY + TSM + "/margins")).andExpect(status().isOk());
-        http.asRole(Role.SALES_MANAGER, staff, get(HISTORY + TSM)).andExpect(status().isOk());
         http.asCustomer(portal, get(HISTORY + TSM)).andExpect(status().isForbidden());
         http.asCustomer(portal, get(HISTORY + TSM + "/margins")).andExpect(status().isForbidden());
         if (!stranger.equals(tsmSales) && jdbc.queryForObject("SELECT sales_owner_state = 'ASSIGNED' FROM "

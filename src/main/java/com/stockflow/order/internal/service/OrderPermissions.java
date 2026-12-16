@@ -19,8 +19,9 @@ public final class OrderPermissions {
 
     /**
      * The margins card of a customer's sales history: unit price, cost at the time and margin of each sale. READ for the
-     * Sales Manager and the administrator only (V20270420002410, review SOAT-LUONG-A A1): a unit cost is not a deal's
-     * margin, so the holders of {@link #COST_SHEETS} do not read it. Its holders read every customer's history.
+     * Sales Manager, the Accountant and the administrator (V20270420002410, review SOAT-LUONG-A A1, owner decision
+     * 16/12/2026): a unit cost is not a deal's
+     * margin, so holding {@link #COST_SHEETS} (the coordinator) does not open it. Its holders read every customer's history.
      */
     public static final String CUSTOMER_HISTORY_MARGINS = "sales-customer-history-margins";
 
