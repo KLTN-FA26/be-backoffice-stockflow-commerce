@@ -730,7 +730,7 @@ class DemoOrder:
         status = quote["status"]
         if status == "DRAFT":
             if quote.get("priceReviewPending"):
-                return "approve_prices", "priced below the rule's threshold of its reference price (or with none)"
+                return "approve_prices", "a price break below its floor or its cost, or a plate fee below the plates' cost"
             return "send_quote", ""
         if status == "SENT":
             return "accept_quote", ""
