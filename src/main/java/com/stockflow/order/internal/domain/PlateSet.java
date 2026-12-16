@@ -292,15 +292,34 @@ public record PlateSet(UUID id, String methodCode, boolean perRun, int plateCoun
     }
 
     /**
-     * B2.5: the order carrying the fee was cancelled before the set was made, so the making is not charged any more:
-     * the next quote of its SKU carries the fee again ({@code tg_plate_set_fee_order} allows it only then). CARRIED
-     * becomes OWED (C5).
+     * B2.5: the order carrying the fee no longer pays for this making while it is not made - cancelled, or, still a
+     * draft, a supplement took off every SKU of it printing with the set (QUYET-DINH-16-12 C6, SOAT-CODE-13 N1) - so
+     * the next quote of its SKU carries the fee again ({@code tg_plate_set_fee_order} allows it only then; once the
+     * plates exist, the order owes them for good). CARRIED becomes OWED (C5).
      *
      * @throws IllegalStateException unless the set is NOT_MADE with a fee order
      */
     public PlateSet feeReleased() {
         if (feeState != PlateFeeState.CARRIED || status != PlateSetStatus.NOT_MADE) {
             throw new IllegalStateException("Plate set " + id + ": only a set not made yet gives its fee back");
+        }
+        return withFee(null, PlateFeeState.OWED);
+    }
+
+    /**
+     * SOAT-CODE-13 N2: this set, retired before it was ever made, was made again as {@code successor}, which carries
+     * the same order now - the customer pays once for one making, so this set carries nothing any more
+     * ({@code tg_plate_set_fee_order}: a retired set never made gives its fee only to the set made in its place).
+     *
+     * @throws IllegalStateException unless this set is retired, never made, with a fee order, and {@code successor}
+     *                               was made in its place and carries that order
+     */
+    public PlateSet feeHandedOver(PlateSet successor) {
+        Objects.requireNonNull(successor, "successor");
+        if (feeState != PlateFeeState.CARRIED || status != PlateSetStatus.RETIRED || madeOn != null
+                || !id.equals(successor.basedOnSetId()) || !feeOrderId.equals(successor.feeOrderId())) {
+            throw new IllegalStateException("Plate set " + id + ": only a retired set never made hands its fee to the "
+                    + "set made in its place, carrying the same order");
         }
         return withFee(null, PlateFeeState.OWED);
     }

@@ -1567,6 +1567,155 @@ class ProductionOrderIntegrationTest {
                 "FEE_RELEASED:-", "MADE:" + race.other().id());
     }
 
+    // ---- QUYET-DINH-16-12 C6: a making follows the order that pays for it until the plates exist ----------------------
+
+    /** Order {@code orderId} carries set {@code set}'s making, as its quote's conversion records it. Committed. */
+    private void carriedBy(UUID set, UUID orderId) {
+        tx.executeWithoutResult(s -> {
+            jdbc.update("UPDATE ordering.plate_set SET fee_order_id = ?, fee_state = 'CARRIED' WHERE id = ?", orderId,
+                    set);
+            jdbc.update("""
+                    INSERT INTO ordering.plate_set_change (id, plate_set_id, action, note, changed_by, changed_at)
+                    VALUES (gen_random_uuid(), ?, 'FEE_RECORDED', 'the quote''s conversion', ?,
+                            NOW() - INTERVAL '1 day')""", set, coordinator);
+        });
+    }
+
+    private UUID feeOrder(UUID set) {
+        return jdbc.queryForObject("SELECT fee_order_id FROM ordering.plate_set WHERE id = ?", UUID.class, set);
+    }
+
+    private List<String> feeChanges(UUID set) {
+        return jdbc.queryForList("SELECT action FROM ordering.plate_set_change WHERE plate_set_id = ? AND action LIKE "
+                + "'FEE_%' ORDER BY changed_at, id", String.class, set);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-13 N2: plates never made, whose making a live order pays for, retired and made again as the "
+            + "customer's - the new set carries that order, the retired one nothing; nobody pays twice")
+    void aNeverMadeSetMadeAgainTakesOverItsCarrier() {
+        UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
+        UUID orderId = confirmedOrder();
+        carriedBy(kept, orderId);
+        plateSetService.retire(kept, plateVersion(kept), com.stockflow.order.internal.domain.PlateRetiredKind.OTHER,
+                "Phim hỏng, làm lại", coordinator);
+
+        var remade = plateSetService.remake(kept, plateVersion(kept),
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1500000"), false, null,
+                null, null, coordinator);
+
+        assertThat(remade.feeState()).isEqualTo(com.stockflow.order.internal.domain.PlateFeeState.CARRIED);
+        assertThat(feeOrder(remade.id())).as("born carried by the same order").isEqualTo(orderId);
+        assertThat(feeOrder(kept)).as("the retired set carries nothing").isNull();
+        assertThat(feeState(kept)).isEqualTo("OWED");
+        assertThat(feeChanges(remade.id())).containsExactly("FEE_RECORDED");
+        assertThat(feeChanges(kept)).containsExactly("FEE_RECORDED", "FEE_RELEASED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification.user_notification WHERE dedupe_key LIKE ?",
+                Long.class, "plate-making-unpaid:" + remade.id() + "%")).as("carried: nobody is told it is unpaid")
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-13 N2: a PARTIAL set never made, carried by a live order and retired for its own plates, "
+            + "replaced by a full set - the full set carries that order, the PARTIAL set nothing")
+    void aFullSetOfANeverMadePartialTakesOverItsCarrier() {
+        PartialWorld world = partialWorld();
+        UUID orderId = confirmedOrder();
+        carriedBy(world.partial(), orderId);
+        plateSetService.retire(world.partial(), plateVersion(world.partial()),
+                com.stockflow.order.internal.domain.PlateRetiredKind.OTHER, "File thiết kế lỗi", coordinator);
+
+        var full = plateSetService.fullSet(world.partial(), plateVersion(world.partial()),
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("2000000"), null,
+                coordinator);
+
+        assertThat(full.feeState()).isEqualTo(com.stockflow.order.internal.domain.PlateFeeState.CARRIED);
+        assertThat(feeOrder(full.id())).isEqualTo(orderId);
+        assertThat(feeOrder(world.partial())).isNull();
+        assertThat(feeChanges(full.id())).containsExactly("FEE_RECORDED");
+        assertThat(feeChanges(world.partial())).containsExactly("FEE_RECORDED", "FEE_RELEASED");
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-13 N2: a remake of plates never made whose carrier was cancelled takes nothing over - the "
+            + "new making is owed")
+    void aRemakeTakesNoCancelledCarrierOver() {
+        FeeRace race = feeRace();
+        plateSetService.retire(race.set(), plateVersion(race.set()),
+                com.stockflow.order.internal.domain.PlateRetiredKind.OTHER, "Phim hỏng", coordinator);
+        var remade = plateSetService.remake(race.set(), plateVersion(race.set()),
+                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN, new BigDecimal("1500000"), false, null,
+                null, null, coordinator);
+        assertThat(remade.feeState()).isEqualTo(com.stockflow.order.internal.domain.PlateFeeState.OWED);
+        assertThat(feeOrder(race.set())).as("left on the retired set, which is never made").isEqualTo(race.cancelled());
+    }
+
+    /** {@link #feeRace} with the carrier not cancelled yet: the cancellation is what the test races. */
+    private FeeRace carriedRace() {
+        UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, skuId()));
+        UUID first = confirmedOrder();
+        choose(first, a);
+        UUID second = confirmedOrder();
+        choose(second, a);
+        ProductionOrder other = accepted(sent(waived(drawUp(second, 1))));
+        carriedBy(kept, first);
+        return new FeeRace(kept, first, other);
+    }
+
+    @Test
+    @DisplayName("QUYET-DINH-16-12 C6: an order cancelled after its plates were made keeps their making - the set "
+            + "stays CARRIED by the cancelled order, and the release after the cancellation leaves it")
+    void anOrderCancelledAfterItsPlatesWereMadeKeepsTheirMaking() {
+        FeeRace race = carriedRace();
+        started(race.other());
+        assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
+
+        orders.cancel(race.cancelled(), "customer changed their mind");
+
+        assertThat(feeOrder(race.set())).as("the plates exist: the order owes them for good").isEqualTo(race.cancelled());
+        assertThat(feeState(race.set())).isEqualTo("CARRIED");
+        assertThat(plateSetService.releaseFees(race.cancelled())).isZero();
+        assertThat(feeOrder(race.set())).isEqualTo(race.cancelled());
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-13 U1 race: the other order's start first, the carrier's cancellation second - the "
+            + "cancellation waits on the plate lock, so the plates are made for the carrier, which keeps their making; "
+            + "no deadlock")
+    void theStartBeforeTheCarriersCancellation() throws Exception {
+        FeeRace race = carriedRace();
+
+        List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
+                "plate-set:" + sku.sku(), List.of(() -> started(race.other()),
+                        () -> orders.cancel(race.cancelled(), "customer changed their mind")));
+
+        assertThat(outcomes).containsOnlyNulls();
+        assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
+        assertThat(feeOrder(race.set())).as("made while it carried them: it owes them").isEqualTo(race.cancelled());
+        assertThat(feeState(race.set())).isEqualTo("CARRIED");
+        assertThat(plateChanges(race.set())).containsExactlyInAnyOrder("CREATED:-", "FEE_RECORDED:-",
+                "MADE:" + race.other().id());
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-13 U1 race: the carrier's cancellation first, the other order's start second - the start "
+            + "reads the cancellation under the plate lock and gives the making back before it makes the plates; no "
+            + "deadlock")
+    void theCarriersCancellationBeforeTheStart() throws Exception {
+        FeeRace race = carriedRace();
+
+        List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
+                "plate-set:" + sku.sku(), List.of(() -> orders.cancel(race.cancelled(), "customer changed their mind"),
+                        () -> started(race.other())));
+
+        assertThat(outcomes).containsOnlyNulls();
+        assertThat(plateSet(race.set())).containsEntry("status", "IN_USE");
+        assertThat(feeOrder(race.set())).as("cancelled before the plates were made: it carries nothing").isNull();
+        assertThat(feeState(race.set())).isEqualTo("OWED");
+        assertThat(plateChanges(race.set())).containsExactlyInAnyOrder("CREATED:-", "FEE_RECORDED:-",
+                "FEE_RELEASED:-", "MADE:" + race.other().id());
+    }
+
     // ---- D3: a PARTIAL set whose base was retired ----------------------------------------------------------------------
 
     /** The parent SKU A of the test's customer, the set it prints with (its base), and the test's SKU B's PARTIAL set. */

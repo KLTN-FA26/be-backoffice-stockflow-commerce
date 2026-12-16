@@ -396,6 +396,12 @@ public enum ErrorCode {
     QUOTE_PLATE_FEE_REORDER("A SKU on this quote has a plate fee it must not carry; edit the quote and take it off",
             409),
     /**
+     * QUYET-DINH-16-12 C6, SOAT-CODE-13 N1: a supplement takes off a SKU whose plate fee pays for plates already made
+     * for the order - the order owes that making for good, so the fee line stays.
+     */
+    QUOTE_SUPPLEMENT_PLATES_MADE("The plates this SKU's plate fee pays for are made: the order keeps its plate fee",
+            409),
+    /**
      * 14 BR-10 (2026-11-26): a quote waiting for the Sales Manager to approve its prices is neither edited nor sent;
      * Sales withdraws it first.
      */

@@ -231,4 +231,34 @@ class PlateSetTest {
                 .containsExactly(PlateSetCause.REMAKE_WORN, PlateSetCause.REMAKE_WORKSHOP);
         assertThat(PlateRetiredKind.REPLACED.fullSetCauses()).isEmpty();
     }
+
+    @Test
+    @DisplayName("SOAT-CODE-13 N2: a retired set never made hands its making to the set made in its place, carrying "
+            + "the same order; nothing else gives a retired or made set's fee away")
+    void aRetiredSetNeverMadeHandsItsFeeOver() {
+        UUID order = UUID.randomUUID();
+        PlateSet carried = kept().feeRecorded(order);
+        PlateSet retired = carried.retired(PlateRetiredKind.OTHER, "film damaged", BY, NOW);
+        PlateSet remade = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("1500000"),
+                PlateSetCause.REMAKE_WORN, false, null, retired.id(), BY, NOW).feeRecorded(order);
+
+        PlateSet handed = retired.feeHandedOver(remade);
+        assertThat(handed.feeOrderId()).isNull();
+        assertThat(handed.feeState()).isEqualTo(PlateFeeState.OWED);
+        assertThat(handed.status()).isEqualTo(PlateSetStatus.RETIRED);
+
+        PlateSet elsewhere = PlateSet.born(UUID.randomUUID(), "FLEXO", false, 4, new BigDecimal("1500000"),
+                PlateSetCause.REMAKE_WORN, false, null, retired.id(), BY, NOW).feeRecorded(UUID.randomUUID());
+        assertThatThrownBy(() -> retired.feeHandedOver(elsewhere)).as("another order")
+                .isInstanceOf(IllegalStateException.class);
+        PlateSet stranger = kept().feeRecorded(order);
+        assertThatThrownBy(() -> retired.feeHandedOver(stranger)).as("not made in its place")
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> carried.feeHandedOver(remade)).as("not retired")
+                .isInstanceOf(IllegalStateException.class);
+        PlateSet madeThenRetired = carried.made(PRODUCER_A, TODAY).retired(PlateRetiredKind.WORN, "worn", BY, NOW);
+        assertThatThrownBy(() -> madeThenRetired.feeHandedOver(remade)).as("made: the order owes it for good")
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(madeThenRetired::feeReleased).isInstanceOf(IllegalStateException.class);
+    }
 }

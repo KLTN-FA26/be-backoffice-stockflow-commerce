@@ -2972,18 +2972,38 @@ class QuoteService implements Quotes {
         List<com.stockflow.order.internal.domain.QuoteFee> carried = new ArrayList<>();
         Map<String, com.stockflow.product.api.TaxClass> classes = products.taxClassesOf(order.fees().stream()
                 .filter(fee -> fee.sku() != null).map(fee -> fee.sku().code()).toList());
+        // QUYET-DINH-16-12 C6 (SOAT-CODE-13 N1): the plate fee line of a SKU no longer on the order goes only when the
+        // order keeps no making it pays for: one a SKU the order keeps still prints with keeps the line whole (the
+        // fee stays); one made already for the order refuses the supplement - the order owes it for good; one not made
+        // is given back when the supplement is applied (SupplementApplication).
+        java.util.Set<String> onLines = new java.util.HashSet<>();
+        built.lines().forEach(l -> onLines.add(l.sku().code()));
+        java.util.Set<String> feeSkusOff = new java.util.TreeSet<>();
+        order.fees().stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE && fee.sku() != null
+                && !onLines.contains(fee.sku().code())).forEach(fee -> feeSkusOff.add(fee.sku().code()));
+        Map<String, PlateFees.Removal> removal = feeSkusOff.isEmpty() ? Map.of()
+                : plates.feesOnRemoval(order.id().value(), feeSkusOff, onLines);
+        for (String sku : feeSkusOff) {
+            if (removal.get(sku) == PlateFees.Removal.MADE) {
+                throw PlateSetService.platesMade(quoteNumber, sku, null);
+            }
+        }
         for (com.stockflow.order.internal.domain.OrderFee fee : order.fees()) {
             if (fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE && fee.sku() != null
-                    && amendedSkus.contains(fee.sku().code())
-                    && built.lines().stream().anyMatch(l -> l.sku().code().equals(fee.sku().code()))) {
+                    && (onLines.contains(fee.sku().code())
+                        || removal.get(fee.sku().code()) == PlateFees.Removal.KEEP)) {
                 com.stockflow.product.api.TaxClass taxClass = classes.get(fee.sku().code());
                 carried.add(new com.stockflow.order.internal.domain.QuoteFee(Identifiers.newId(), fee.kind(),
                         fee.sku(), fee.amount(), fee.taxRate() == null ? null : taxClass == null
                         ? com.stockflow.order.internal.domain.TaxRates.STANDARD : taxClass.name(), fee.taxRate()));
             }
         }
+        java.util.Set<String> feesKept = new java.util.HashSet<>();
+        carried.forEach(fee -> feesKept.add(fee.sku().code()));
+        // A SKU added back keeps the order's plate fee line, which still pays for its making (N1): no second one.
         built.fees().stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE
-                || fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE && added.contains(fee.sku().code()))
+                || fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE && added.contains(fee.sku().code())
+                        && !feesKept.contains(fee.sku().code()))
                 .forEach(carried::add);
         // Pricing plan section 4: the surcharges of the lines as they will be - a KEEP line at the order line's rate.
         carried.addAll(Quote.Offer.derivedCartonSurcharges(kept));

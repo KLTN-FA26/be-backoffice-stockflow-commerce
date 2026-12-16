@@ -693,7 +693,7 @@ public class PlateSetService implements PlateFees {
         }
         usage.repoint(set.id(), born.id(), active.stream().map(PlateUsageQuery.SkuRef::sku).toList());
         adoptPartials(set.id(), born, family, by, now);
-        announceOwedMaking(born);
+        announceOwedMaking(takeOverRetired(set, born, by, now));
         return get(born.id());
     }
 
@@ -831,8 +831,36 @@ public class PlateSetService implements PlateFees {
         insert(born, active, why != null ? why : "Full set of the revision: set " + set.id() + " retired "
                 + set.retiredKind(), now);
         usage.repoint(set.id(), born.id(), active.stream().map(PlateUsageQuery.SkuRef::sku).toList());
-        announceOwedMaking(born);
+        announceOwedMaking(takeOverRetired(set, born, by, now));
         return get(born.id());
+    }
+
+    /**
+     * QUYET-DINH-16-12 C6 (SOAT-CODE-13 N2): a set retired by a person before it was ever made, whose making a live
+     * order carries, is made again - a remake, or the full set of a retired PARTIAL set - as the customer's: the new set
+     * takes that order over as its carrier and the retired one carries nothing any more, each with its history row
+     * (FEE_RECORDED, FEE_RELEASED). The customer pays once for one making: the order paid for plates never made, and
+     * the new set is them. A carrier cancelled meanwhile (left on the retired set, which settlement skips) is not taken
+     * over: the new making is owed. The database says the same ({@code tg_plate_set_fee_taken_over},
+     * {@code tg_plate_set_fee_order}). A company-borne new set takes nothing over.
+     *
+     * @return the new set as it is now
+     */
+    private PlateSet takeOverRetired(PlateSet retired, PlateSet born, UUID by, Instant now) {
+        if (born.companyBorne() || born.perRun() || retired.feeState() != PlateFeeState.CARRIED
+                || retired.status() != PlateSetStatus.RETIRED || retired.madeOn() != null
+                || !usage.cancelledOrders(List.of(retired.feeOrderId())).isEmpty()) {
+            return born;
+        }
+        PlateSet carried = born.feeRecorded(retired.feeOrderId());
+        save(carried);
+        record(born, carried, PlateSetChangeAction.FEE_RECORDED, "Carried by the order of set " + retired.id()
+                + ", retired before it was made", null, by, now);
+        PlateSet released = retired.feeHandedOver(carried);
+        save(released);
+        record(retired, released, PlateSetChangeAction.FEE_RELEASED, "Handed over to set " + born.id()
+                + ", made in its place", null, by, now);
+        return carried;
     }
 
     /**
@@ -1179,6 +1207,115 @@ public class PlateSetService implements PlateFees {
             }
         }
         return released;
+    }
+
+    /**
+     * QUYET-DINH-16-12 C6 (SOAT-CODE-13 U1): order {@code orderId} is about to be cancelled - its row is locked; the
+     * plate locks of every set it carries the making of are taken now, after the order and before CANCELLED is written,
+     * so the plate lock decides the race with a production start making those plates ({@link #markMade} reads the
+     * carrier under the same locks): the start first, the plates are made for this order, which owes them for good
+     * (the set stays CARRIED by the cancelled order, and the release after the commit leaves it); the cancellation
+     * first, the start reads it CANCELLED and gives the making back before it makes the plates.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockCarriedBy(UUID orderId) {
+        Set<UUID> carrying = new TreeSet<>(usage.setsCarryingFeeOf(orderId));
+        Set<UUID> locked = new TreeSet<>();
+        while (!locked.containsAll(carrying)) {
+            locked.addAll(lockSets(carrying).keySet());
+            carrying.addAll(usage.setsCarryingFeeOf(orderId));
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>A making the order carries is one of the SKU's when the SKU prints with the set ({@link PlateUsageQuery#printedBy},
+     * down the chain of bases). KEEP comes first: a making the order still prints with stays carried whoever's line
+     * charged it, so the line charging it stays whole (QUYET-DINH-16-12 C6: the fee stays). A retired set never made is
+     * no making any more: it neither keeps nor refuses.</p>
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, Removal> feesOnRemoval(UUID orderId, Collection<String> removed, Collection<String> kept) {
+        Map<String, Removal> found = new LinkedHashMap<>();
+        if (orderId == null || removed.isEmpty()) {
+            return found;
+        }
+        List<PlateSet> carried = loaded(usage.setsCarryingFeeOf(orderId)).stream()
+                .filter(s -> s.status() != PlateSetStatus.RETIRED || s.madeOn() != null).toList();
+        Set<UUID> keptPrints = carried.isEmpty() ? Set.of() : usage.printedBy(kept);
+        for (String sku : new TreeSet<>(removed)) {
+            Set<UUID> prints = carried.isEmpty() ? Set.of() : usage.printedBy(List.of(sku));
+            List<PlateSet> mine = carried.stream().filter(s -> prints.contains(s.id())).toList();
+            Removal removal = Removal.DROP;
+            if (mine.stream().anyMatch(s -> keptPrints.contains(s.id()))) {
+                removal = Removal.KEEP;
+            } else if (mine.stream().anyMatch(s -> s.madeOn() != null)) {
+                removal = Removal.MADE;
+            }
+            found.put(sku, removal);
+        }
+        return found;
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Locks: the order (the caller's), then the plate locks of {@code removed} and of the sets the order carries that
+     * they print with, sorted, then those rows - the lock order of {@link #recordFees}. A making the order carries is
+     * read again under them: a start that made the plates meanwhile wins (they were made for this order). A cancelled
+     * carrier of another set of the family is settled first, as everywhere ({@link #settleCancelledCarriers}).</p>
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void giveBackRemoved(UUID orderId, Collection<String> removed, Collection<String> kept, String quoteNumber,
+                                UUID by) {
+        Objects.requireNonNull(orderId, "orderId");
+        if (removed.isEmpty()) {
+            return;
+        }
+        Set<UUID> removedPrints = usage.printedBy(removed);
+        List<UUID> carriedHere = usage.setsCarryingFeeOf(orderId).stream().filter(removedPrints::contains).toList();
+        if (carriedHere.isEmpty()) {
+            return;
+        }
+        SkuSets locked = lockSkuSets(removed, carriedHere);
+        Instant now = clock.instant();
+        Map<UUID, PlateSet> current = settleCancelledCarriers(locked.sets(), now);
+        Set<UUID> keptPrints = usage.printedBy(kept);
+        for (UUID setId : new TreeSet<>(carriedHere)) {
+            PlateSet set = current.get(setId);
+            if (set == null || set.feeState() != PlateFeeState.CARRIED || !orderId.equals(set.feeOrderId())
+                    || keptPrints.contains(setId)
+                    || (set.status() == PlateSetStatus.RETIRED && set.madeOn() == null)) {
+                continue;   // carried by the order still printing it, or no making any more (retired never made)
+            }
+            if (set.status() != PlateSetStatus.NOT_MADE) {
+                String sku = new TreeSet<>(removed).stream()
+                        .filter(s -> usage.printedBy(List.of(s)).contains(setId)).findFirst().orElse(null);
+                throw platesMade(quoteNumber, sku, setId);
+            }
+            PlateSet next = set.feeReleased();
+            save(next);
+            record(set, next, PlateSetChangeAction.FEE_RELEASED, "Taken off the order by supplement " + quoteNumber,
+                    null, by, now);
+            current.put(next.id(), next);
+            announce(next.id(), PlateMakingUnpaid.Cause.CARRIER_DROPPED, orderId, usage.ordersNeeding(next.id(),
+                    orderId));
+        }
+    }
+
+    /** 409 {@code QUOTE_SUPPLEMENT_PLATES_MADE}: the plates {@code sku}'s plate fee pays for are made (C6). */
+    static BusinessException platesMade(String quoteNumber, String sku, UUID setId) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("sku", sku);
+        if (setId != null) {
+            details.put("plateSetId", setId);
+        }
+        return new BusinessException(ErrorCode.QUOTE_SUPPLEMENT_PLATES_MADE, ("Supplement %s: the plates the plate fee "
+                + "of %s pays for are made already; the order keeps the fee").formatted(quoteNumber, sku), List.of(),
+                details, "refusal.quote.supplementPlatesMade", quoteNumber, sku);
     }
 
     /**

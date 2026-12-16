@@ -136,6 +136,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      */
     private org.springframework.beans.factory.ObjectProvider<ReturnRequestService> returnRequests;
     private com.stockflow.payment.api.RedeliveryFees redeliveryFees;
+    private org.springframework.beans.factory.ObjectProvider<PlateSetService> plateSets;
 
     OrderServiceImpl(OrderRepository repository, OrderSearchRepository search,
                      InventoryService inventory, OrderEventPublisher events, Clock clock,
@@ -441,6 +442,14 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      */
     Order cancelLoaded(Order order, CancelOrderCommand command) {
         boolean wasHoldingStock = order.status().holdsStock();
+        // QUYET-DINH-16-12 C6 (SOAT-CODE-13 U1): the plate locks of the makings the order pays for, after its row and
+        // before CANCELLED is written - the plate lock decides the race with a production start making those plates:
+        // made first, they are this order's for good (the set stays CARRIED by it); cancelled first, the start gives the
+        // making back before it makes them.
+        PlateSetService plateSets = this.plateSets == null ? null : this.plateSets.getIfAvailable();
+        if (plateSets != null) {
+            plateSets.lockCarriedBy(order.id().value());
+        }
         java.time.Instant now = clock.instant();
         order.cancel(command.reasonCode(), command.note(), command.retainedPercent(), command.agreedFee(),
                 command.feeBearer(), command.cancelledBy(), now);
@@ -2413,6 +2422,15 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     public Optional<String> releaseStagingArea(UUID orderId) {
         return releaseDestinations == null ? Optional.empty()
                 : Optional.ofNullable(releaseDestinations.stagingAreasOf(List.of(orderId)).get(orderId));
+    }
+
+    /**
+     * The plate sets, whose locks a cancellation takes (SOAT-CODE-13 U1). Looked up, and injected by setter: the
+     * constructor is the one the module's tests build.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    void plateSets(org.springframework.beans.factory.ObjectProvider<PlateSetService> plateSets) {
+        this.plateSets = plateSets;
     }
 
     /** Injected by setter: the constructor is the one the module's tests build. */

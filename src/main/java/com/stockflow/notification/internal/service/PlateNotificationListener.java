@@ -151,6 +151,8 @@ class PlateNotificationListener {
         String why = switch (event.cause()) {
             case CARRIER_CANCELLED -> texts().getString("inbox.plate.makingUnpaid.cause.carrierCancelled")
                     .formatted(LogSafe.text(event.cancelledOrderNumber()));
+            case CARRIER_DROPPED -> texts().getString("inbox.plate.makingUnpaid.cause.carrierDropped")
+                    .formatted(LogSafe.text(event.cancelledOrderNumber()));
             case ORDER_NEEDS_IT -> texts().getString("inbox.plate.makingUnpaid.cause.orderNeedsIt");
             case ORDER_MADE_IT -> texts().getString("inbox.plate.makingUnpaid.cause.orderMadeIt");
         };

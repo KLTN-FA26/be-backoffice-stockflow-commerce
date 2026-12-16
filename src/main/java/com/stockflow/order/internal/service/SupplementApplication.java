@@ -81,6 +81,7 @@ class SupplementApplication {
         SalesContract live = contracts.findLiveByOrderId(order.id().value()).orElse(null);
         SupplementRules.requireAmendable(order, live == null ? null : live.status());
         BigDecimal before = order.total().amount();
+        java.util.Set<String> printedBefore = printed(order);
         SalesContract contract = contractSteps.prepareAmendment(order, supplement.quoteNumber(), by, at);
         order.reopenContractForAmendment(by, at);
         order.amend(lines(order, supplement), fees(supplement));
@@ -89,6 +90,14 @@ class SupplementApplication {
                 contract == null ? null : contract.id(), contract == null ? null : contract.revision(), before, after,
                 at, by), summary(supplement));
         Order saved = orders.save(order);
+        // QUYET-DINH-16-12 C6 (SOAT-CODE-13 N1): a making the order paid for and no longer prints with - a SKU taken off
+        // with its plate fee - is given back while its plates are not made (OWED again, as at a cancellation before
+        // production); one made meanwhile is the order's for good, and the supplement is refused. Under the plate
+        // locks, after the order, against the order as it now is (its lines and plate fee lines).
+        java.util.Set<String> printedAfter = printed(saved);
+        java.util.Set<String> gone = new java.util.TreeSet<>(printedBefore);
+        gone.removeAll(printedAfter);
+        plates.giveBackRemoved(saved.id().value(), gone, printedAfter, supplement.quoteNumber(), by);
         // B2.5 (KE-HOACH 3.11.5): the order now carries the fee of every making an added SKU's plate fee charges, as
         // the supplement was sent with it (SOAT-CODE-12 F2: a revision may pay for its own plates and its base's remake)
         // - after the order's lock, as a conversion records it. A making an added SKU prints with and nobody pays for
@@ -158,6 +167,18 @@ class SupplementApplication {
             fees.add(OrderFee.of(id, fee.kind(), fee.sku(), fee.amount(), fee.taxRate()));
         }
         return fees;
+    }
+
+    /**
+     * The SKUs an order prints with as far as plates go: its lines' and its plate fee lines' - the SKUs
+     * {@code ordering.plate_set_printed_by_order} reads (a plate fee line may stay after its SKU went, SOAT-CODE-13 N1).
+     */
+    private static java.util.Set<String> printed(Order order) {
+        java.util.Set<String> skus = new java.util.TreeSet<>();
+        order.lines().forEach(line -> skus.add(line.sku().code()));
+        order.fees().stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
+                && fee.sku() != null).forEach(fee -> skus.add(fee.sku().code()));
+        return skus;
     }
 
     /** What changed, kept on the amendment row: the SKUs added, changed (cartons before → after) and removed. */

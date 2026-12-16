@@ -391,6 +391,25 @@ public class PlateUsageQuery {
                 orderId);
     }
 
+    /**
+     * The sets {@code skus} print with: the sets of each SKU and, down the chain of bases, the plates they print with
+     * ({@code ordering.plate_set_printing}) - the join of {@code ordering.plate_set_printed_by_order}, for a list of
+     * SKUs instead of an order's rows (SOAT-CODE-13 N1: a supplement asks it of the order it is about to write).
+     */
+    public Set<UUID> printedBy(Collection<String> skus) {
+        Set<UUID> found = new HashSet<>();
+        if (skus.isEmpty()) {
+            return found;
+        }
+        jdbc.query("""
+                SELECT DISTINCT c.id FROM ordering.plate_set_sku p
+                 CROSS JOIN LATERAL ordering.plate_set_printing(p.plate_set_id) c
+                 WHERE p.sku = ANY (?)""", rs -> {
+            found.add(rs.getObject(1, UUID.class));
+        }, (Object) skus.toArray(String[]::new));
+        return found;
+    }
+
     /** Every SKU some live (not RETIRED) set prints, in order: what the nightly retirement looks at. */
     public List<String> skusOfLiveSets() {
         return jdbc.queryForList("""
