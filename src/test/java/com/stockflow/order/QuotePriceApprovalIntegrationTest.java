@@ -371,11 +371,12 @@ class QuotePriceApprovalIntegrationTest {
     void judgedOnTheCostsOfTheApprovalDay(Moved moved) {
         long newCost;
         BigDecimal price;
+        UUID submittedSheet = sheetId;
         if (moved == Moved.FELL_PRICE_AT_FLOOR || moved == Moved.FELL_PRICE_FLOOR_MINUS_ONE) {
             newCost = COST - 100;
             costNow(newCost);
             BigDecimal newFloor = drafted(COST).priceCheck().lines().getFirst().tiers().getFirst().floorUnitPrice();
-            costNow(COST);
+            submittedSheet = costNow(COST);
             price = moved == Moved.FELL_PRICE_AT_FLOOR ? newFloor : newFloor.subtract(BigDecimal.ONE);
         } else {
             price = floor.subtract(BigDecimal.ONE);
@@ -422,7 +423,7 @@ class QuotePriceApprovalIntegrationTest {
                 SELECT count(*) FROM ordering.quote_price_review_line l JOIN ordering.quote_price_review r
                     ON r.id = l.review_id
                  WHERE r.quote_id = ? AND l.stage = 'SUBMITTED' AND l.unit_cost = ? AND l.cost_sheet_id = ?""",
-                Integer.class, waiting.id(), COST, sheetId)).as("the submission kept as it was").isEqualTo(1);
+                Integer.class, waiting.id(), COST, submittedSheet)).as("the submission kept as it was").isEqualTo(1);
 
         costNow(newCost + 500);
         assertThat(tierRow(waiting.id())).as("a cost changed afterwards never moves it").isEqualTo(frozen);
