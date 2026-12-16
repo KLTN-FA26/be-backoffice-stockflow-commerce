@@ -33,7 +33,10 @@ import com.stockflow.payment.api.PaymentService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.EnumSet;
 import java.util.List;
@@ -62,6 +65,13 @@ import java.util.UUID;
  * <p><b>BR-06, BR-10, BR-11.</b> The quote request, sample approval and transfer cards are posted here by the system,
  * never typed: there is no endpoint that posts them from a person's text. The transfer details come from configuration
  * (the company's account) and the installment (amount, content), with a VietQR code drawn from them.</p>
+ *
+ * <p><b>Several listeners, one card.</b> A project's quote request card is drawn again by several events delivered at
+ * the same moment, each on its own thread: a design approved publishes {@code DesignReviewed} and
+ * {@code DesignProjectQuoteRequestReady} together, a quote drawn from the request publishes
+ * {@code DesignProjectQuoteRequestClosed} beside {@code QuoteDrawnFromRequest} ({@link QuoteRequestAnswers}). That card
+ * is therefore read and written under its conversation's row lock, in a transaction of its own
+ * ({@link #refreshProjectCard}).</p>
  */
 @Service
 @Transactional
@@ -84,12 +94,19 @@ public class DocumentCards {
     private final ProductionProgressCards progress;
     private final CustomerSkus customerSkus;
     private final ObjectMapper json;
+    private final ConversationWriter writer;
+    /** A transaction of its own, so what {@link #refreshProjectCard} reads under the lock was not read before it. */
+    private final TransactionTemplate ownTransaction;
 
     public DocumentCards(ChatCards cards, ChatMessageRepository messages, ContextResolver contexts,
                          QuoteRequests quoteRequests, QuoteCards quotes, ContractCards contracts,
                          SampleRoundCards samples, CustomerInstallments installments, PaymentService payments,
                          IssuedEInvoices einvoices, AfterSalesCards afterSales, ProductionProgressCards progress,
-                         CustomerSkus customerSkus, ObjectMapper json) {
+                         CustomerSkus customerSkus, ObjectMapper json, ConversationWriter writer,
+                         PlatformTransactionManager transactions) {
+        this.writer = writer;
+        this.ownTransaction = new TransactionTemplate(transactions);
+        this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.afterSales = afterSales;
         this.progress = progress;
         this.customerSkus = customerSkus;
@@ -119,7 +136,7 @@ public class DocumentCards {
             Optional<ChatMessage> existing = card(project, CardKind.QUOTE_REQUEST, "requestId", requestId);
             if (existing.isPresent()) {
                 // The customer changed the open request (other designs, cartons, day): the same card shows it.
-                refreshProjectCard(existing.get(), request);
+                refreshProjectCard(requestId, existing.get().conversationId());
                 return;
             }
             if (!owned(project, request.customerId())) {
@@ -140,19 +157,67 @@ public class DocumentCards {
      * design on it approved, the request closed: its card shows it as it is now.
      */
     public void projectQuoteRequestChanged(UUID requestId) {
-        quoteRequests.projectRequest(requestId).ifPresent(request -> card(
+        quoteRequests.projectRequest(requestId).flatMap(request -> card(
                 new ContextRef(ContextKind.DESIGN_PROJECT, request.projectId()), CardKind.QUOTE_REQUEST, "requestId",
-                requestId).ifPresent(card -> refreshProjectCard(card, request)));
+                requestId)).ifPresent(card -> refreshProjectCard(requestId, card.conversationId()));
     }
 
-    private void refreshProjectCard(ChatMessage card, QuoteRequests.ProjectRequest request) {
+    /**
+     * The request's card, found in {@code conversationId}, drawn again from the request as it is now.
+     *
+     * <p>Several listeners do this to one card at the same moment (see the class). The card is a row with a version:
+     * read before the conversation's lock and written after it, it was written back as it stood before the other
+     * listener's commit and refused ({@code ObjectOptimisticLockingFailureException}), the event left incomplete until
+     * a restart. Reading it again after the lock in the same transaction does not help - the persistence context hands
+     * back the copy it already holds, of the card and of the request alike. So the caller only finds where the card
+     * is, and the refresh runs in a transaction of its own that starts by locking that conversation
+     * ({@link QuoteRequestAnswers#answerCard} does the same): the request and the card are read under the lock, the
+     * later listener draws what the earlier one left and the request as it then is, and neither's write is lost or
+     * refused. Nothing but that conversation is locked, and one conversation at a time.</p>
+     *
+     * <p>The caller's transaction must therefore hold no lock on that conversation and have written nothing the
+     * refresh reads: it runs outside it, would wait for the caller's own lock for ever and would not see its writes.
+     * The listeners only read before they come here.</p>
+     *
+     * <p>A merge may move the card to another conversation between the two steps (D7): it is then drawn there, once -
+     * what {@code InternalRequests} does for a question a merge moved.</p>
+     */
+    private void refreshProjectCard(UUID requestId, UUID conversationId) {
+        UUID movedTo = ownTransaction.execute(status -> refreshUnderLock(requestId, conversationId));
+        if (movedTo != null) {
+            ownTransaction.execute(status -> refreshUnderLock(requestId, movedTo));
+        }
+    }
+
+    /**
+     * {@link #refreshProjectCard} in its transaction.
+     *
+     * @return null once done; the conversation the card is in now when that is not {@code conversationId}
+     */
+    private UUID refreshUnderLock(UUID requestId, UUID conversationId) {
+        writer.lock(conversationId);
+        Optional<QuoteRequests.ProjectRequest> found = quoteRequests.projectRequest(requestId);
+        if (found.isEmpty()) {
+            return null;
+        }
+        QuoteRequests.ProjectRequest request = found.get();
+        Optional<ChatMessage> located = card(new ContextRef(ContextKind.DESIGN_PROJECT, request.projectId()),
+                CardKind.QUOTE_REQUEST, "requestId", requestId);
+        if (located.isEmpty()) {
+            return null;
+        }
+        ChatMessage card = located.get();
+        if (!card.conversationId().equals(conversationId)) {
+            return card.conversationId();
+        }
         if (card.card().state() == CardState.SUPERSEDED) {
-            return;
+            return null;
         }
         JsonNode payload = keepQuote(card, projectRequestPayload(request));
         CardState state = card.card().state() == CardState.OPEN && "CLOSED".equals(request.status())
                 ? CardState.CLOSED : null;
         cards.update(card.id(), state, payload, Actor.system(), null, null);
+        return null;
     }
 
     private ObjectNode projectRequestPayload(QuoteRequests.ProjectRequest request) {

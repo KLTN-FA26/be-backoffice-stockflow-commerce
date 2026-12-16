@@ -79,7 +79,9 @@ class DocumentCardsTest {
     void setUp() {
         documents = new DocumentCards(cards, messages, contexts, quoteRequests, quotes,
                 contracts, mock(SampleRoundCards.class), installments, payments, einvoices, afterSales, progress,
-                customerSkus, json);
+                customerSkus, json, mock(ConversationWriter.class),
+                // A project request's card is refreshed in a transaction of its own: here it simply runs.
+                mock(org.springframework.transaction.PlatformTransactionManager.class));
         when(contexts.find(any())).thenAnswer(call -> Optional.of(new ContextResolver.Resolved(call.getArgument(0),
                 customer, "X", "ANY")));
         when(cards.post(any())).thenReturn(new PostedCard(UUID.randomUUID(), UUID.randomUUID(), 1));
