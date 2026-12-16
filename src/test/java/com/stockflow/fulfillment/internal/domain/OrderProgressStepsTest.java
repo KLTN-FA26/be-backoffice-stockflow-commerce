@@ -173,8 +173,11 @@ class OrderProgressStepsTest {
 
     private static Arguments row(String name, O order, B batch, List<Pick> picks, List<Leg> legs,
                                  Object... expectations) {
+        if (expectations.length % 2 != 0) {
+            throw new IllegalArgumentException("expectations come in pairs of a step and what is expected of it");
+        }
         Map<Key, Expect> expected = new LinkedHashMap<>();
-        for (int i = 0; i < expectations.length; i += 2) {
+        for (int i = 0; i + 1 < expectations.length; i += 2) {
             expected.put((Key) expectations[i], (Expect) expectations[i + 1]);
         }
         return Arguments.of(Named.of(name, new Object[]{order, batch, picks, legs}), expected);

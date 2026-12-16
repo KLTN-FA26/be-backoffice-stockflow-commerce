@@ -485,21 +485,28 @@ class QuotePriceApprovalIntegrationTest {
         costNow(COST + 50);
         Map<String, Object> before = tierRow(waiting.id());
         // The quote's own row refuses to become SENT: by then the bands of now are flushed and the review approved.
-        String fn = "pg_temp_refuse_" + waiting.id().toString().replace("-", "");
         tx.executeWithoutResult(s -> {
-            jdbc.execute("CREATE FUNCTION ordering." + fn + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
-                    + "RAISE EXCEPTION 'refused by the test' USING ERRCODE = 'P0001'; END $$");
-            jdbc.execute("CREATE TRIGGER " + fn + " BEFORE UPDATE OF status ON ordering.quote FOR EACH ROW "
-                    + "WHEN (NEW.id = '" + waiting.id() + "' AND NEW.status = 'SENT') EXECUTE FUNCTION ordering."
-                    + fn + "()");
+            jdbc.execute("CREATE TABLE public.test_refused_quote (id UUID PRIMARY KEY)");
+            jdbc.update("INSERT INTO public.test_refused_quote (id) VALUES (?)", waiting.id());
+            jdbc.execute("""
+                    CREATE FUNCTION public.test_refuse_quote_sent() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        IF EXISTS (SELECT 1 FROM public.test_refused_quote r WHERE r.id = NEW.id) THEN
+                            RAISE EXCEPTION 'refused by the test' USING ERRCODE = 'P0001';
+                        END IF;
+                        RETURN NEW;
+                    END $$""");
+            jdbc.execute("CREATE TRIGGER test_refuse_quote_sent BEFORE UPDATE OF status ON ordering.quote "
+                    + "FOR EACH ROW WHEN (NEW.status = 'SENT') EXECUTE FUNCTION public.test_refuse_quote_sent()");
         });
         try {
             assertThatThrownBy(() -> quotes.approvePrice(manager, waiting.id(), waiting.version(), "Khach lon",
                     false)).isNotNull();
         } finally {
             tx.executeWithoutResult(s -> {
-                jdbc.execute("DROP TRIGGER " + fn + " ON ordering.quote");
-                jdbc.execute("DROP FUNCTION ordering." + fn + "()");
+                jdbc.execute("DROP TRIGGER IF EXISTS test_refuse_quote_sent ON ordering.quote");
+                jdbc.execute("DROP FUNCTION IF EXISTS public.test_refuse_quote_sent()");
+                jdbc.execute("DROP TABLE IF EXISTS public.test_refused_quote");
             });
         }
 

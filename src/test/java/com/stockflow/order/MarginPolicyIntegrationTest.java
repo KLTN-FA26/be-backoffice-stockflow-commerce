@@ -310,15 +310,7 @@ class MarginPolicyIntegrationTest {
                 .andExpect(status().isOk()));
         assertThat(impact.at("/draftQuotes").asInt()).isPositive();
         assertThat(impact.at("/tiersNewlyBelowFloor").asInt()).isPositive();
-        JsonNode ours = null;
-        for (JsonNode quote : impact.at("/quotes")) {
-            for (JsonNode tier : quote.at("/tiers")) {
-                if (tier.at("/sku").asText().equals(sku)) {
-                    ours = tier;
-                }
-            }
-        }
-        assertThat(ours).as("our tier moved").isNotNull();
+        JsonNode ours = movedTier(impact, sku);
         assertThat(ours.at("/zoneBefore").asText()).isEqualTo("DISCRETION");
         assertThat(ours.at("/zoneAfter").asText()).isEqualTo("BELOW_FLOOR");
         assertThat(ours.at("/floorAfter").decimalValue()).isEqualByComparingTo("1300");
@@ -413,5 +405,21 @@ class MarginPolicyIntegrationTest {
 
     private JsonNode data(ResultActions result) throws Exception {
         return mapper.readTree(result.andReturn().getResponse().getContentAsString()).at("/data");
+    }
+
+    /** The tier of {@code sku} among the quotes an impact preview says the change moves (the last one listed). */
+    private static JsonNode movedTier(JsonNode impact, String sku) {
+        JsonNode found = null;
+        for (JsonNode quote : impact.at("/quotes")) {
+            for (JsonNode tier : quote.at("/tiers")) {
+                if (tier.at("/sku").asText().equals(sku)) {
+                    found = tier;
+                }
+            }
+        }
+        if (found == null) {
+            throw new AssertionError("no tier of " + sku + " among the quotes the change moves");
+        }
+        return found;
     }
 }

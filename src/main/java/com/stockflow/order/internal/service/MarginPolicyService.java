@@ -329,12 +329,14 @@ public class MarginPolicyService {
         List<MarginPolicyChangeJpaEntity.Values> moved = new ArrayList<>(bandChanges(costSheetId, before, after,
                 after.reason()));
         if (moved.isEmpty()) {
-            if (Objects.equals(before.reason(), after.reason())
-                    && Objects.equals(before.keptFromBandId(), after.keptFromBandId())) {
+            // A first band always has a row (bandChanges: no pair before), so nothing moved only on a band that was.
+            SkuMarginBand was = Objects.requireNonNull(before, "a first band always has a change row");
+            if (Objects.equals(was.reason(), after.reason())
+                    && Objects.equals(was.keptFromBandId(), after.keptFromBandId())) {
                 return costSheets.get(costSheetId);
             }
             // Only the reason moved: the history still says why the band stands, with the pair as it is.
-            moved.add(bandRow(costSheetId, null, before.pair(), after.pair(), after.reason()));
+            moved.add(bandRow(costSheetId, null, was.pair(), after.pair(), after.reason()));
         }
         if (row == null) {
             row = new SkuMarginOverrideJpaEntity(id, costSheetId);

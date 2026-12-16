@@ -86,12 +86,18 @@ class PlateSetExpiryNoticeIntegrationTest {
         // the test's own plays the retirement, for this set only, and goes again at the end.
         // Committed DDL (the pool does not auto-commit), so the job's own transactions meet it.
         tx.executeWithoutResult(s -> {
+            jdbc.execute("CREATE TABLE public.test_refused_plate_set (id UUID PRIMARY KEY)");
+            jdbc.update("INSERT INTO public.test_refused_plate_set (id) VALUES (?)", refused.set());
             jdbc.execute("""
                     CREATE OR REPLACE FUNCTION public.test_refuse_expiry_notice() RETURNS trigger LANGUAGE plpgsql AS $$
-                    BEGIN RAISE EXCEPTION 'plate set retired meanwhile (test)'; END $$""");
+                    BEGIN
+                        IF EXISTS (SELECT 1 FROM public.test_refused_plate_set r WHERE r.id = NEW.plate_set_id) THEN
+                            RAISE EXCEPTION 'plate set retired meanwhile (test)';
+                        END IF;
+                        RETURN NEW;
+                    END $$""");
             jdbc.execute("CREATE TRIGGER test_refuse_expiry_notice BEFORE INSERT ON ordering.plate_set_expiry_notice "
-                    + "FOR EACH ROW WHEN (NEW.plate_set_id = '" + refused.set() + "'::uuid) EXECUTE FUNCTION "
-                    + "public.test_refuse_expiry_notice()");
+                    + "FOR EACH ROW EXECUTE FUNCTION public.test_refuse_expiry_notice()");
         });
         try {
             assertThat(announce(day, 10)).extracting(PlateSetExpiring::plateSetId).as("the other set is still told")
@@ -102,6 +108,7 @@ class PlateSetExpiryNoticeIntegrationTest {
             tx.executeWithoutResult(s -> {
                 jdbc.execute("DROP TRIGGER IF EXISTS test_refuse_expiry_notice ON ordering.plate_set_expiry_notice");
                 jdbc.execute("DROP FUNCTION IF EXISTS public.test_refuse_expiry_notice()");
+                jdbc.execute("DROP TABLE IF EXISTS public.test_refused_plate_set");
             });
         }
         assertThat(announce(day, 11)).extracting(PlateSetExpiring::plateSetId).as("a rerun: only the one not told")

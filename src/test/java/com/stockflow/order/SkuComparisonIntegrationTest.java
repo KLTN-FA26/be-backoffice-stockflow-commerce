@@ -26,7 +26,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -198,9 +197,7 @@ class SkuComparisonIntegrationTest {
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
         if (node.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> field = fields.next();
+            for (Map.Entry<String, JsonNode> field : node.properties()) {
                 names.add(field.getKey());
                 names.addAll(fieldNames(field.getValue()));
             }

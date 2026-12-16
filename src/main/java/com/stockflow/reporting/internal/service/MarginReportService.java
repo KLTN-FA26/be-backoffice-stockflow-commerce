@@ -162,7 +162,7 @@ public class MarginReportService {
                 lines.add(new ExportLine(row, line, sold, names, line.reversal() ? label("reversal", "Taken back")
                         : null));
                 for (Tier tier : line.tiers()) {
-                    tiers.add(new ExportTier(row, line, tier, names));
+                    tiers.add(new ExportTier(line, tier, names));
                 }
             }
             total = total.plus(row.totals());
@@ -349,7 +349,7 @@ public class MarginReportService {
                               BigDecimal marginOnCostPercent, String approvedBy, Instant approvedAt,
                               String approvalReason) {
 
-        ExportTier(Row row, Line line, Tier tier, Names names) {
+        ExportTier(Line line, Tier tier, Names names) {
             this(line.quoteNumber(), line.sku(), tier.minCartons(), tier.applied() ? "x" : null, tier.unitPrice(),
                     tier.unitCost(), tier.floorUnitPrice(), tier.suggestedUnitPrice(), tier.minMarkupPercent(),
                     tier.targetMarkupPercent(), tier.layer(), tier.zone().name(), tier.marginAmount(),

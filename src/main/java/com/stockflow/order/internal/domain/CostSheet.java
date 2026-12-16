@@ -154,11 +154,11 @@ public final class CostSheet extends AggregateRoot {
 
     /**
      * A revision reusing the older SKU's plates (KE-HOACH 3.2c T2; BR-Q37): this sheet, the parent SKU's sheet in
-     * force, copied for {@code revision} - its breaks and costs, its last day, from the day of the copy; origin
+     * force, copied for the revision - its breaks and costs, its last day, from the day of the copy; origin
      * COPIED_FROM_PARENT, nobody's entry, naming the plate set the two SKUs share. Only a sheet that prices quotes on
      * the copy's day is copied ({@code tg_sku_cost_sheet_origin} reads the same); the SKU band is never copied.
      *
-     * @param revision the new SKU: its id, code and owner
+     * @param revisionSkuId the new SKU ({@code revisionSku} its code, {@code revisionCustomerId} its owner)
      * @throws BusinessException {@code COST_SHEET_SUPERSEDED} for a sheet replaced; {@code COST_SHEET_VALIDITY_INVALID}
      *         for a sheet past its last day on the copy's day
      */
