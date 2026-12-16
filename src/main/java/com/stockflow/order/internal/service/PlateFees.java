@@ -68,9 +68,12 @@ interface PlateFees {
     /**
      * SOAT-CODE-14 M2: applying a supplement takes the plate locks it will need once, before anything is written - those
      * of {@code skus} and of the sets {@code sets} and those the order carries, sorted, then the rows - so that giving
-     * makings back and recording the new ones only take locks already held.
+     * makings back and recording the new ones only take locks already held. SOAT-CODE-15 P5: only when a plate making
+     * is involved - {@code plateFeeLines} (the supplement charges a plate fee), a plate fee line of the order, a set it
+     * carries or one of {@code sets}, or a SKU of {@code skus} printing with a set whose fee state is not NONE; a
+     * supplement with none of these takes no plate lock.
      */
-    void lockForSupplement(UUID orderId, Collection<String> skus, Collection<UUID> sets);
+    void lockForSupplement(UUID orderId, Collection<String> skus, Collection<UUID> sets, boolean plateFeeLines);
 
     /**
      * The supplement is applied (SOAT-CODE-13 N1): under the plate locks of {@code removed}, after the order, every set

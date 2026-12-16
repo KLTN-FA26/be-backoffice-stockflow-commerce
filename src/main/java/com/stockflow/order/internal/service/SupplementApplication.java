@@ -100,7 +100,9 @@ class SupplementApplication {
         supplement.offer().lines().forEach(line -> touched.add(line.sku().code()));
         supplement.offer().fees().stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
                 && fee.sku() != null).forEach(fee -> touched.add(fee.sku().code()));
-        plates.lockForSupplement(order.id().value(), touched, charged.keySet());
+        // SOAT-CODE-15 P5: none of it when no plate making is involved.
+        plates.lockForSupplement(order.id().value(), touched, charged.keySet(), supplement.offer().fees().stream()
+                .anyMatch(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE));
         SalesContract contract = contractSteps.prepareAmendment(order, supplement.quoteNumber(), by, at);
         order.reopenContractForAmendment(by, at);
         order.amend(lines(order, supplement), fees(supplement));

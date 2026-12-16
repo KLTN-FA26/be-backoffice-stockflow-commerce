@@ -462,6 +462,29 @@ public class PlateUsageQuery {
         return found;
     }
 
+    /** SOAT-CODE-15 P5: order {@code orderId} has a plate fee line. */
+    public boolean hasPlateFeeLine(UUID orderId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM ordering.order_fee_line f WHERE f.order_id = ? AND f.kind = 'PLATE_FEE')""",
+                Boolean.class, orderId));
+    }
+
+    /**
+     * SOAT-CODE-15 P5: some of {@code skus} prints with a set (down the chain of bases) whose making someone pays for -
+     * fee state not NONE: owed, carried or borne.
+     */
+    public boolean printsWithMaking(Collection<String> skus) {
+        if (skus.isEmpty()) {
+            return false;
+        }
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM ordering.plate_set_sku p
+                                CROSS JOIN LATERAL ordering.plate_set_printing(p.plate_set_id) c
+                                JOIN ordering.plate_set s ON s.id = c.id
+                               WHERE p.sku = ANY (?) AND s.fee_state <> 'NONE')""",
+                Boolean.class, (Object) skus.toArray(String[]::new)));
+    }
+
     /** Every SKU some live (not RETIRED) set prints, in order: what the nightly retirement looks at. */
     public List<String> skusOfLiveSets() {
         return jdbc.queryForList("""

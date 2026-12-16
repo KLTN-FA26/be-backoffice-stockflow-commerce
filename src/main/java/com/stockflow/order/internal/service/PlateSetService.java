@@ -1345,12 +1345,15 @@ public class PlateSetService implements PlateFees {
     /** {@inheritDoc} */
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public void lockForSupplement(UUID orderId, Collection<String> skus, Collection<UUID> sets) {
+    public void lockForSupplement(UUID orderId, Collection<String> skus, Collection<UUID> sets,
+                                  boolean plateFeeLines) {
         Set<UUID> more = new TreeSet<>(sets);
         if (orderId != null) {
             more.addAll(usage.setsCarryingFeeOf(orderId));
         }
-        if (!skus.isEmpty() || !more.isEmpty()) {
+        boolean involved = plateFeeLines || !more.isEmpty() || (orderId != null && usage.hasPlateFeeLine(orderId))
+                || usage.printsWithMaking(skus);
+        if (involved) {
             lockSkuSets(skus, more);
         }
     }
