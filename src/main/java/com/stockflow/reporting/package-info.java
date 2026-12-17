@@ -22,5 +22,5 @@
  */
 @org.springframework.modulith.ApplicationModule(allowedDependencies = {"order :: api", "product :: api",
         "payment :: api", "customer :: api", "inventory :: api", "warehouse :: api",
-        "fulfillment :: api", "procurement :: api", "invoicing :: api"})
+        "fulfillment :: api", "procurement :: api", "invoicing :: api", "identity :: api"})
 package com.stockflow.reporting;

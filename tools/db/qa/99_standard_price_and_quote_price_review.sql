@@ -1,6 +1,7 @@
 -- =============================================================================
 -- Standard prices of variants (V20261230000100, kltn-docs 13 BR-04) and quotes waiting for their prices to be approved
--- (V20261230000200, 14 BR-10), both as changed on 2026-11-26. Needs the demo seed. Rolled back at the end.
+-- (V20261230000200, 14 BR-10), both as changed on 2026-11-26; the review's columns as B2.3 left them
+-- (V20270420001100: due_at, below_cost, no threshold, no lines jsonb). Needs the demo seed. Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
 BEGIN;
@@ -85,15 +86,15 @@ SELECT pg_temp.expect_fail('PR2 a sent quote still waiting (only a DRAFT waits)'
 SELECT pg_temp.expect_fail('PR3 a price review state that does not exist', $q$
     UPDATE ordering.quote SET price_review = 'MAYBE' WHERE id = md5('qa:pr:quote')::uuid $q$);
 SELECT pg_temp.expect_ok('PR4 its submission, waiting', $q$
-    INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, threshold_percent, lines, submitted_at,
-        submitted_by, created_at)
-    VALUES (md5('qa:pr:review')::uuid, md5('qa:pr:quote')::uuid, 1, 'PENDING', 10, '[]', NOW(),
-        (SELECT id FROM identity.app_user ORDER BY id LIMIT 1), NOW()) $q$);
+    INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, submitted_at, submitted_by, due_at,
+        below_cost, created_at)
+    VALUES (md5('qa:pr:review')::uuid, md5('qa:pr:quote')::uuid, 1, 'PENDING', NOW(),
+        (SELECT id FROM identity.app_user ORDER BY id LIMIT 1), NOW() + interval '8 hours', FALSE, NOW()) $q$);
 SELECT pg_temp.expect_fail('PR5 a second submission waiting on the same quote', $q$
-    INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, threshold_percent, lines, submitted_at,
-        submitted_by, created_at)
-    VALUES (gen_random_uuid(), md5('qa:pr:quote')::uuid, 1, 'PENDING', 10, '[]', NOW(), (SELECT id FROM identity.app_user ORDER BY id LIMIT 1),
-        NOW()) $q$);
+    INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, submitted_at, submitted_by, due_at,
+        below_cost, created_at)
+    VALUES (gen_random_uuid(), md5('qa:pr:quote')::uuid, 1, 'PENDING', NOW(), (SELECT id FROM identity.app_user ORDER BY id LIMIT 1),
+        NOW() + interval '8 hours', FALSE, NOW()) $q$);
 SELECT pg_temp.expect_fail('PR6 approved by whoever submitted it (four eyes)', $q$
     UPDATE ordering.quote_price_review SET outcome = 'APPROVED', decided_at = NOW(), decided_by = submitted_by
      WHERE id = md5('qa:pr:review')::uuid $q$);
@@ -106,18 +107,18 @@ SELECT pg_temp.expect_fail('PR8 decided with no one deciding it', $q$
 SELECT pg_temp.expect_fail('PR9 still waiting but marked decided', $q$
     UPDATE ordering.quote_price_review SET decided_at = NOW(), decided_by = (SELECT id FROM identity.app_user ORDER BY id DESC LIMIT 1)
      WHERE id = md5('qa:pr:review')::uuid $q$);
-SELECT pg_temp.expect_fail('PR10 lines that are not a list', $q$
-    UPDATE ordering.quote_price_review SET lines = '{}' WHERE id = md5('qa:pr:review')::uuid $q$);
-SELECT pg_temp.expect_fail('PR11 a threshold of 100%', $q$
-    UPDATE ordering.quote_price_review SET threshold_percent = 100 WHERE id = md5('qa:pr:review')::uuid $q$);
+SELECT pg_temp.expect_fail('PR10 due no later than it was submitted', $q$
+    UPDATE ordering.quote_price_review SET due_at = submitted_at WHERE id = md5('qa:pr:review')::uuid $q$);
+SELECT pg_temp.expect_fail('PR11 flagged below cost with no line below cost (B2.3)', $q$
+    UPDATE ordering.quote_price_review SET below_cost = TRUE WHERE id = md5('qa:pr:review')::uuid $q$);
 SELECT pg_temp.expect_ok('PR12 approved by someone else', $q$
     UPDATE ordering.quote_price_review SET outcome = 'APPROVED', decided_at = NOW(),
            decided_by = (SELECT id FROM identity.app_user ORDER BY id DESC LIMIT 1) WHERE id = md5('qa:pr:review')::uuid $q$);
 SELECT pg_temp.expect_ok('PR13 withdrawn by whoever submitted it (no four eyes for taking it back)', $q$
-    INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, threshold_percent, lines, submitted_at,
-        submitted_by, decided_at, decided_by, created_at)
-    VALUES (gen_random_uuid(), md5('qa:pr:quote')::uuid, 1, 'WITHDRAWN', 10, '[]', NOW(), (SELECT id FROM identity.app_user ORDER BY id LIMIT 1),
-        NOW(), (SELECT id FROM identity.app_user ORDER BY id LIMIT 1), NOW()) $q$);
+    INSERT INTO ordering.quote_price_review (id, quote_id, revision, outcome, submitted_at, submitted_by, due_at,
+        below_cost, decided_at, decided_by, created_at)
+    VALUES (gen_random_uuid(), md5('qa:pr:quote')::uuid, 1, 'WITHDRAWN', NOW(), (SELECT id FROM identity.app_user ORDER BY id LIMIT 1),
+        NOW() + interval '8 hours', FALSE, NOW(), (SELECT id FROM identity.app_user ORDER BY id LIMIT 1), NOW()) $q$);
 
 \echo '--- who approves'
 DO $d$ BEGIN

@@ -136,6 +136,7 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      */
     private org.springframework.beans.factory.ObjectProvider<ReturnRequestService> returnRequests;
     private com.stockflow.payment.api.RedeliveryFees redeliveryFees;
+    private org.springframework.beans.factory.ObjectProvider<PlateSetService> plateSets;
 
     OrderServiceImpl(OrderRepository repository, OrderSearchRepository search,
                      InventoryService inventory, OrderEventPublisher events, Clock clock,
@@ -441,6 +442,14 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      */
     Order cancelLoaded(Order order, CancelOrderCommand command) {
         boolean wasHoldingStock = order.status().holdsStock();
+        // QUYET-DINH-16-12 C6 (SOAT-CODE-13 U1): the plate locks of the makings the order pays for, after its row and
+        // before CANCELLED is written - the plate lock decides the race with a production start making those plates:
+        // made first, they are this order's for good (the set stays CARRIED by it); cancelled first, the start gives the
+        // making back before it makes them.
+        PlateSetService plateSets = this.plateSets == null ? null : this.plateSets.getIfAvailable();
+        if (plateSets != null) {
+            plateSets.lockCarriedBy(order.id().value());
+        }
         java.time.Instant now = clock.instant();
         order.cancel(command.reasonCode(), command.note(), command.retainedPercent(), command.agreedFee(),
                 command.feeBearer(), command.cancelledBy(), now);
@@ -471,7 +480,15 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
         }
 
         Order saved = repository.save(order);
-        settleContractMoney(order, command, now);
+        java.util.Optional<com.stockflow.payment.api.OrderSettlementResult> settled =
+                settleContractMoney(order, command, now);
+        if (plateSets != null) {
+            // SOAT-CODE-14 M3, SOAT-CODE-15 P1: plates made for the order stay paid by it as far as the cancellation fee
+            // the customer is charged covers them; the company bears the rest, reported (no settlement: the fee is 0).
+            plateSets.settleMadeForCancelled(order.id().value(),
+                    settled.map(r -> r.fee() == null ? java.math.BigDecimal.ZERO : r.fee())
+                            .orElse(java.math.BigDecimal.ZERO), command.cancelledBy());
+        }
         closeUndecidableCancellationRequest(order);
         events.publishEventsOf(order);
         // The code, not the reason text: the text carries the customer's note, and a line break in it
@@ -523,15 +540,16 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
      * money collected paying the fee first, the rest to refund, a shortfall owed on a fee item. {@link Order#cancel} has
      * already refused a fee before mass printing (BR-11) or above the order's worth.
      */
-    private void settleContractMoney(Order order, CancelOrderCommand command, java.time.Instant at) {
+    private java.util.Optional<com.stockflow.payment.api.OrderSettlementResult> settleContractMoney(
+            Order order, CancelOrderCommand command, java.time.Instant at) {
         if (!order.paidByContract()) {
-            return;
+            return java.util.Optional.empty();
         }
         com.stockflow.order.api.CancellationFee fee = command.agreedFee();
         BigDecimal percent = command.retainedPercent() == null || command.retainedPercent().signum() == 0 ? null
                 : command.retainedPercent();
         // D50: whoever bears the fee, payment is told - the company bearing it settles as no fee for the customer.
-        paymentService.settleCancellation(new com.stockflow.payment.api.SettleCancellationCommand(order.id().value(),
+        return paymentService.settleCancellation(new com.stockflow.payment.api.SettleCancellationCommand(order.id().value(),
                 percent, fee == null ? null : fee.amount(), fee == null ? null : fee.reason(),
                 fee == null ? null : fee.detail(), command.cancelledBy(), at,
                 percent == null && fee == null ? null : paymentBearer(command.feeBearer())));
@@ -2413,6 +2431,15 @@ class OrderServiceImpl implements OrderService, QuotedOrders {
     public Optional<String> releaseStagingArea(UUID orderId) {
         return releaseDestinations == null ? Optional.empty()
                 : Optional.ofNullable(releaseDestinations.stagingAreasOf(List.of(orderId)).get(orderId));
+    }
+
+    /**
+     * The plate sets, whose locks a cancellation takes (SOAT-CODE-13 U1). Looked up, and injected by setter: the
+     * constructor is the one the module's tests build.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    void plateSets(org.springframework.beans.factory.ObjectProvider<PlateSetService> plateSets) {
+        this.plateSets = plateSets;
     }
 
     /** Injected by setter: the constructor is the one the module's tests build. */

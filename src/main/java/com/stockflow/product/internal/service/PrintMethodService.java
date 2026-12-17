@@ -7,6 +7,8 @@ import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.product.internal.domain.OverLimitPolicy;
+import com.stockflow.product.internal.domain.PlateLife;
+import com.stockflow.product.internal.domain.PlateReuse;
 import com.stockflow.product.internal.domain.PrintCellValues;
 import com.stockflow.product.internal.domain.PrintConfigStatus;
 import com.stockflow.product.internal.domain.PrintInkMode;
@@ -87,13 +89,16 @@ public class PrintMethodService {
      * A method's specification and matrix as the editor sends them. On an update every field left out (null) keeps
      * the stored value; {@code customerNote} sent empty removes the note; {@code cells} left out keeps the matrix,
      * sent (even empty) replaces it whole - a cell not listed is switched off. {@code minOrderQuantity} and
-     * {@code leadTimeDays} sent as 0 remove the figure (not declared), as an empty note removes the note.
+     * {@code leadTimeDays} sent as 0 remove the figure (not declared), as an empty note removes the note; so do
+     * {@code plateIdleMonths} and {@code plateLifeUnits} (no limit). A method moved to {@code PER_RUN} drops the limits
+     * it is not sent, since a set made for every run has none.
      */
     public record Edit(String name, PrintInkMode inkMode, Integer maxColours, Boolean whiteInk, Boolean whiteCounts,
                        Boolean whiteUnderbase, PrintToneMode toneMode, BigDecimal minLineMm, BigDecimal minTextPt,
                        BigDecimal minReverseLineMm, BigDecimal minReverseTextPt, Boolean specialInks,
                        OverLimitPolicy overLimitPolicy, TaperedCupArtwork taperedCupArtwork, String customerNote,
-                       Integer sortOrder, List<Cell> cells, Integer minOrderQuantity, Integer leadTimeDays) {
+                       Integer sortOrder, List<Cell> cells, Integer minOrderQuantity, Integer leadTimeDays,
+                       PlateReuse plateReuse, Integer plateIdleMonths, Long plateLifeUnits) {
     }
 
     /**
@@ -139,7 +144,8 @@ public class PrintMethodService {
                 Objects.requireNonNullElse(edit.overLimitPolicy(), OverLimitPolicy.BLOCK),
                 Objects.requireNonNullElse(edit.taperedCupArtwork(), TaperedCupArtwork.FLAT_DEVELOPED),
                 note(edit.customerNote(), null), Objects.requireNonNullElse(edit.sortOrder(), 0),
-                figure(edit.minOrderQuantity(), null), figure(edit.leadTimeDays(), null));
+                figure(edit.minOrderQuantity(), null), figure(edit.leadTimeDays(), null),
+                plateLife(edit, PlateLife.KEPT_UNTIL_WORN));
         PrintMethod method = PrintMethod.create(Identifiers.newId(), code, spec);
         if (methods.existsByCode(method.code())) {
             throw new BusinessException(ErrorCode.PRINT_METHOD_CODE_TAKEN,
@@ -223,7 +229,8 @@ public class PrintMethodService {
                 note(edit.customerNote(), old.customerNote()),
                 Objects.requireNonNullElse(edit.sortOrder(), old.sortOrder()),
                 figure(edit.minOrderQuantity(), old.minOrderQuantity()),
-                figure(edit.leadTimeDays(), old.leadTimeDays()));
+                figure(edit.leadTimeDays(), old.leadTimeDays()),
+                plateLife(edit, old.plateLife()));
         if (!spec.name().equalsIgnoreCase(old.name())) {
             requireNameFree(spec.name(), method.id());
         }
@@ -519,6 +526,20 @@ public class PrintMethodService {
             return kept;
         }
         return sent == 0 ? null : sent;
+    }
+
+    /**
+     * The plate life the edit leaves: each field left out kept, a limit sent as 0 none; a method that is (or becomes)
+     * {@code PER_RUN} keeps no limit it was not sent, so {@link PlateLife} refuses only a limit actually typed.
+     */
+    private static PlateLife plateLife(Edit edit, PlateLife kept) {
+        PlateReuse reuse = Objects.requireNonNullElse(edit.plateReuse(), kept.reuse());
+        boolean perRun = reuse == PlateReuse.PER_RUN;
+        Integer idle = edit.plateIdleMonths() == null ? (perRun ? null : kept.idleMonths())
+                : figure(edit.plateIdleMonths(), null);
+        Long life = edit.plateLifeUnits() == null ? (perRun ? null : kept.lifeUnits())
+                : edit.plateLifeUnits() == 0 ? null : edit.plateLifeUnits();
+        return new PlateLife(reuse, idle, life);
     }
 
     /** Left out: {@code kept}; sent empty: none. */

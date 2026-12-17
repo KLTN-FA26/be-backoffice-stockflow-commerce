@@ -7,6 +7,30 @@
 -- the migration). Rolled back at the end.
 -- =============================================================================
 \set ON_ERROR_STOP on
+-- A production order line names the plate set it prints with (V20270420000800): the SKU's live set - every demo SKU
+-- has one - or, for a SKU this script makes up, a set made for every run written for it here, as an approval would.
+CREATE FUNCTION pg_temp.qa_plate_set(sku_code TEXT) RETURNS UUID LANGUAGE plpgsql AS $qa_plate_set$
+DECLARE
+    found UUID;
+BEGIN
+    SELECT p.plate_set_id INTO found
+      FROM ordering.plate_set_sku p JOIN ordering.plate_set s ON s.id = p.plate_set_id
+     WHERE p.sku = sku_code AND s.status <> 'RETIRED'
+     ORDER BY s.entered_at, s.id LIMIT 1;
+    IF found IS NULL THEN
+        found := md5('qa:plate-set:' || sku_code)::uuid;
+        INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                        origin_snapshot_id, status, entered_by, entered_at)
+        SELECT found, 'SCREEN', 'PER_RUN', 2, 400000, 'PER_RUN', FALSE, c.design_snapshot_id, 'IN_USE',
+               (SELECT u.id FROM identity.app_user u ORDER BY u.created_at, u.id LIMIT 1), NOW()
+          FROM product.customer_skus c WHERE c.sku = sku_code;
+        INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+        SELECT found, c.id, c.sku FROM product.customer_skus c WHERE c.sku = sku_code;
+    END IF;
+    RETURN found;
+END
+$qa_plate_set$;
+
 BEGIN;
 -- These fixtures draw quotes up with no project and lines of any SKU: they stand for legacy quotes (V20270301000100),
 -- which is what the new column's default says inside this rolled-back transaction.
@@ -273,11 +297,11 @@ VALUES (md5('qa47:prod')::uuid, 'PRD-20261231-4701', md5('qa47:so')::uuid, md5('
         md5('qa47:cust')::uuid, md5('qa47:producer')::uuid, md5('demo:wh:HCM')::uuid, CURRENT_DATE + 30, 'SENT', FALSE,
         FALSE, md5('demo:user:editor')::uuid, md5('demo:user:editor')::uuid, NOW());
 INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                            design_snapshot_id, print_file_checksum)
+                                            design_snapshot_id, print_file_checksum, plate_set_id)
 VALUES (md5('qa47:pl:old')::uuid, md5('qa47:prod')::uuid, md5('qa47:ol:old')::uuid, 'LY-GIAY-DEMO-12OZ-XANH', 5, 10,
-        md5('qa47:snap')::uuid, repeat('d', 64)),
+        md5('qa47:snap')::uuid, repeat('d', 64), pg_temp.qa_plate_set('LY-GIAY-DEMO-12OZ-XANH')),
        (md5('qa47:pl:new')::uuid, md5('qa47:prod')::uuid, md5('qa47:ol:new')::uuid, 'LY-GIAY-DEMO-12OZ-XANH', 5, 10,
-        md5('qa47:snap')::uuid, repeat('d', 64));
+        md5('qa47:snap')::uuid, repeat('d', 64), pg_temp.qa_plate_set('LY-GIAY-DEMO-12OZ-XANH'));
 SET LOCAL session_replication_role = origin;
 INSERT INTO procurement.goods_receipts (id, receipt_number, receipt_type, production_order_id, warehouse_id, status,
                                         received_at, received_by)

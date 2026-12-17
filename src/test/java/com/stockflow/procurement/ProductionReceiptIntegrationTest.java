@@ -257,6 +257,8 @@ class ProductionReceiptIntegrationTest {
                         name, status, version, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, 'Printed cup', 'ACTIVE', 0, NOW())""",
                     id, product.productId(), product.variantId(), customerId, design.snapshotId(), code);
+            // Born with its plate set, as the approval writes it (SOAT-THIET-KE #3).
+            com.stockflow.support.PlateSetRows.forSku(jdbc, id);
             // The order the production order is for named the SKU, which made its item (owner decision Q5).
             UUID item = CartonRows.item(jdbc, code);
             UUID carton = Identifiers.newId();
@@ -803,6 +805,84 @@ class ProductionReceiptIntegrationTest {
         assertThatThrownBy(() -> start(received)).as("BR-01: received in full")
                 .extracting(ProductionReceiptIntegrationTest::code)
                 .isEqualTo(ErrorCode.PRODUCTION_ORDER_NOT_RECEIVABLE);
+    }
+
+    @Test
+    @DisplayName("B2.0: goods received before anyone recorded the start make the production order's plates at its "
+            + "producer, in the receipt's transaction")
+    void goodsBeforeTheStartMakeThePlates() {
+        UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, sku.sku()));
+        UUID orderId = confirmedOrderAtA();
+        ProductionOrder production = sentWithoutSample(orderId, 1);
+        assertThat(production.lines().getFirst().plateSetId()).isEqualTo(kept);
+        ReceiptView receipt = start(production);
+        count(receipt, lineId(production), cartons(5));
+
+        receipts.confirm(receipt.id(), clerk);
+
+        assertThat(reread(production.id()).status()).isEqualTo(ProductionOrderStatus.PARTIALLY_RECEIVED);
+        assertThat(jdbc.queryForMap("SELECT status, holder_producer_id FROM ordering.plate_set WHERE id = ?", kept))
+                .containsEntry("status", "IN_USE").containsEntry("holder_producer_id", producer.id());
+        assertThat(jdbc.queryForList("SELECT action || ':' || production_order_id || ':' || changed_by FROM "
+                + "ordering.plate_set_change WHERE plate_set_id = ? AND action = 'MADE'", String.class, kept))
+                .containsExactly("MADE:" + production.id() + ":" + clerk);
+    }
+
+    @Autowired com.stockflow.order.internal.service.PlateSetService plateSetService;
+    @Autowired javax.sql.DataSource dataSource;
+
+    @Test
+    @DisplayName("SOAT-CODE-2 #3: worn plates made again while goods of their production order are confirmed: one lock "
+            + "order on both paths, so both end - the goods are received and printed with the new plates")
+    void remakeRacingTheReceiptBothEnd() throws Exception {
+        UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, sku.sku()));
+        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, kept, producer.id(),
+                today.minusMonths(1)));
+        UUID orderId = confirmedOrderAtA();
+        ProductionOrder production = sentWithoutSample(orderId, 1);
+        ReceiptView receipt = start(production);
+        count(receipt, lineId(production), cartons(5));
+        long version = jdbc.queryForObject("SELECT version FROM ordering.plate_set WHERE id = ?", Long.class, kept);
+        plateSetService.retire(kept, version, com.stockflow.order.internal.domain.PlateRetiredKind.WORN, "Mòn",
+                coordinator);
+        long retired = jdbc.queryForObject("SELECT version FROM ordering.plate_set WHERE id = ?", Long.class, kept);
+
+        List<Throwable> outcomes = com.stockflow.support.AdvisoryLockRace.run(dataSource, jdbc,
+                "plate-set:" + sku.sku(), List.of(
+                        () -> plateSetService.remake(kept, retired,
+                                com.stockflow.order.internal.domain.PlateSetCause.REMAKE_WORN,
+                                new BigDecimal("1300000"), false, null, null, null, coordinator),
+                        () -> receipts.confirm(receipt.id(), clerk)));
+
+        assertThat(outcomes).as("no deadlock, no failure").containsOnlyNulls();
+        UUID remade = jdbc.queryForObject("SELECT plate_set_id FROM ordering.production_order_line WHERE id = ?",
+                UUID.class, lineId(production));
+        assertThat(remade).isNotEqualTo(kept);
+        assertThat(jdbc.queryForMap("SELECT status, holder_producer_id, based_on_set_id FROM ordering.plate_set "
+                + "WHERE id = ?", remade)).containsEntry("status", "IN_USE")
+                .containsEntry("holder_producer_id", producer.id()).containsEntry("based_on_set_id", kept);
+        assertThat(reread(production.id()).status()).isEqualTo(ProductionOrderStatus.PARTIALLY_RECEIVED);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-2 #1: goods are not received into production on plates marked worn; the receipt stays a "
+            + "draft until the plates are made again")
+    void wornPlatesStopGoodsBeforeTheStart() {
+        UUID kept = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, sku.sku()));
+        tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.made(jdbc, kept, producer.id(),
+                today.minusMonths(1)));
+        UUID orderId = confirmedOrderAtA();
+        ProductionOrder production = sentWithoutSample(orderId, 1);
+        ReceiptView receipt = start(production);
+        count(receipt, lineId(production), cartons(5));
+        long version = jdbc.queryForObject("SELECT version FROM ordering.plate_set WHERE id = ?", Long.class, kept);
+        plateSetService.retire(kept, version,
+                com.stockflow.order.internal.domain.PlateRetiredKind.DAMAGED_OR_LOST_BY_WORKSHOP, "Mất", coordinator);
+
+        assertThatThrownBy(() -> receipts.confirm(receipt.id(), clerk))
+                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.PLATE_SET_STATE_INVALID));
+        assertThat(status(receipt.id())).isEqualTo("DRAFT");
+        assertThat(reread(production.id()).status()).isEqualTo(ProductionOrderStatus.SENT);
     }
 
     @Test

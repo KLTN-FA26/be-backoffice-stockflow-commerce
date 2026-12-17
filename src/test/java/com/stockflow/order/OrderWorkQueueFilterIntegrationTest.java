@@ -587,16 +587,26 @@ class OrderWorkQueueFilterIntegrationTest {
                 List.of(new Quotes.Tier(1, new BigDecimal("9000"))))));
         // Made sendable (address, warehouse, batches, surcharges: VC-2, VC-7, VC-9, VC-10), because sent() moves it to
         // SENT in SQL and tg_quote_send_ready refuses a quote without them.
-        return WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes,
+        UUID id = WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes,
                 freightBudgets, freightCustomers).ready(sales, quotes.create(sales,
                 com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft)))).id();
+        drafters.put(id, sales);
+        return id;
     }
 
-    /** The quote as sent by its salesperson. */
+    /** Who drew each quote up, so {@link #sent} sends it as them. */
+    private final java.util.Map<UUID, CurrentUser> drafters = new java.util.HashMap<>();
+
+    /**
+     * The quote as sent by its salesperson, through {@link Quotes#send}: a sent quote carries the band of each price
+     * break (B2.3, tg_quote_send_ready), which only the send takes. The SKU gets a cost its price is above, if it has
+     * none.
+     */
     private UUID sent(UUID quoteId) {
-        sql("""
-                UPDATE ordering.quote SET status = 'SENT', sent_at = NOW(), sent_by = sales_owner_id
-                 WHERE id = ?""", quoteId);
+        CurrentUser sales = drafters.get(quoteId);
+        WithCurrentUser.call(sales, DataScope.ALL, () -> new com.stockflow.support.SendableQuotes(quotes,
+                freightBudgets, freightCustomers, jdbc, tx, entityManager).send(sales, quoteId,
+                quotes.get(sales, quoteId).version()));
         return quoteId;
     }
 

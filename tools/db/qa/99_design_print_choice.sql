@@ -478,10 +478,13 @@ SELECT pg_temp.expect_true('FP3 the demo template offers SCREEN one side, not SC
     product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'ONE_SIDE') IS NOT NULL
     AND product.effective_print_rule(md5('demo:wf02:template:LY-GIAY-DEMO-12OZ')::uuid, 'SCREEN', 'FULL_WRAP') IS NULL);
 \echo '--- the demo backfill'
-SELECT pg_temp.expect_true('BK1 every demo snapshot has SCREEN one side, 2 colours on 2 plates and a valid rule',
+-- (the four cups produced before print by FLEXO all round since V20270420002890, kept plates: QUYET-DINH-16-12 C4 B-1)
+SELECT pg_temp.expect_true('BK1 every demo snapshot has SCREEN one side (FLEXO all round for a cup produced before), '
+        || '2 colours on 2 plates and a valid rule',
     NOT EXISTS (SELECT 1 FROM design.design_snapshot s
                  WHERE s.draft_id <> md5('qa:print-choice:d0')::uuid
-                   AND NOT (s.print_method_code = 'SCREEN' AND s.print_layout = 'ONE_SIDE' AND s.colour_count = 2
+                   AND NOT ((s.print_method_code, s.print_layout) IN (('SCREEN', 'ONE_SIDE'), ('FLEXO', 'FULL_WRAP'))
+                            AND s.colour_count = 2
                             AND s.plate_count = 2 AND s.print_rule ->> 'productTypeCode' = 'CUP_PAPER_WHITE'))
     AND (SELECT count(*) >= 8 FROM design.design_snapshot WHERE draft_id <> md5('qa:print-choice:d0')::uuid));
 SELECT pg_temp.expect_true('BK2 every approved demo design on a template carries SCREEN and its count',

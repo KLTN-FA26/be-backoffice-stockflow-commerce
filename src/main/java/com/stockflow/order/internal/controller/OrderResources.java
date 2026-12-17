@@ -229,13 +229,51 @@ public final class OrderResources {
     public static final String FREIGHT_BUDGET_SETTINGS = "sales-freight-budget-settings";
 
     /**
-     * The pricing settings (pricing plan 2026-12-03 sections 1 and 3, owner decision Q6): the price-approval threshold
-     * and the default plate fees, each with its change log. READ for Sales, who price against them, the Sales Manager
-     * and the administrator; UPDATE for the Sales Manager and the administrator. Seeded by V20270303000400, declared by
-     * {@code PricingSettingController}. The shipping fee policy by distance band keeps {@link #FREIGHT_BUDGET_SETTINGS},
-     * as the plan says.
+     * The cost sheets of customers' SKUs and the price bands worked out from them (ADR-0021, quote rework 2026-12-15):
+     * VIEW_PAGE and READ for the Sales Manager, the Accountant, the Production Coordinator and the administrator;
+     * CREATE - entering, extending, entering several SKUs - for the Accountant and the administrator. Never Sales Staff:
+     * a floor and its percent give the cost away. Seeded by V20270420000400; declared by
+     * {@code CostSheetsResourceDeclaration} until its controller exists.
      */
-    public static final String PRICING_SETTINGS = "sales-pricing-settings";
+    public static final String COST_SHEETS = "sales-cost-sheets";
+
+    /**
+     * The margin policy (ADR-0021): the company default, the print product types' pairs, a SKU's own band, the policy
+     * settings and their history. VIEW_PAGE and READ as {@link #COST_SHEETS}; UPDATE for the Sales Manager and the
+     * administrator. Seeded by V20270420000400; declared by {@code MarginPoliciesResourceDeclaration}.
+     */
+    public static final String MARGIN_POLICIES = "sales-margin-policies";
+
+    /**
+     * Pricing requests, the Accountant's queue (ADR-0021, BR-Q20): READ for Sales (their own customers, checked by the
+     * service as for quotes), the Sales Manager, the Accountant and the administrator; CREATE ("ask for a cost") and
+     * UPDATE (cancel) for Sales, the Sales Manager and the administrator. Seeded by V20270420000400; declared by
+     * {@code CostRequestController}.
+     */
+    public static final String COST_REQUESTS = "sales-cost-requests";
+
+    /**
+     * A customer's sales history, the short card with no cost (owner's table LUONG-NGHIEP-VU §6, decision 16/12/2026):
+     * READ for Sales Staff (the customers they act for, checked by the service), the Sales Manager, the Accountant and
+     * the administrator; never the Production Coordinator nor the customer. Seeded by V20270420002410; declared by
+     * {@code CustomerHistoryController}.
+     */
+    public static final String CUSTOMER_HISTORY = "sales-customer-history";
+
+    /**
+     * The margins card of a customer's sales history (review SOAT-LUONG-A A1, decision 16/12/2026): READ for the Sales
+     * Manager, the Accountant and the administrator, who read every customer. Seeded by V20270420002410; declared by
+     * {@code CustomerHistoryMarginsController}.
+     */
+    public static final String CUSTOMER_HISTORY_MARGINS = "sales-customer-history-margins";
+
+    /**
+     * Plate sets (ADR-0021, KE-HOACH 3.11): VIEW_PAGE and READ for the Sales Manager, the Accountant, the Production
+     * Coordinator and the administrator; UPDATE - extend, enter a remake cost, retire, move, correct a cost - for the
+     * Production Coordinator and the administrator. Seeded by V20270420000400; declared by
+     * {@code PlateSetsResourceDeclaration}.
+     */
+    public static final String PLATE_SETS = "production-plate-sets";
 
     private OrderResources() {
     }

@@ -22,16 +22,15 @@ import java.util.Map;
 /**
  * Back-office management of variants' standard prices (kltn-docs 13 BR-04 as changed on 2026-11-26): the Sales Manager
  * keeps one per variant of the catalogue - price breaks by cartons, a price per piece, for a usual print - and Sales reads
- * them. A quote line starts from the customer's own price for its SKU, else from the standard price of the variant the
- * SKU was drawn on, and the quote waits for the Sales Manager when it is priced more than the threshold below that
- * reference, or has none (14 BR-10, {@code QuotePriceCheck}).
+ * them. Since B2.3 a quote line is priced from its cost and margin band, never from a standard price (ADR-0021); the
+ * standard prices stay as a reference only (P3; B2.4 removed the customer's own prices, not these).
  *
- * <p>A customer's own SKU has no standard price: it is priced by the customer's own price ({@link CustomerPriceService}).
+ * <p>A customer's own SKU has no standard price: it is priced on its quote from its cost and the margin bands.
  * Since V20270105000100 a customer's SKU is not a variant at all ({@code product.customer_skus}), so
  * {@code fk_standard_price_variant} holds the same rule in the database; the service names it first. Changing a standard price does not move a quote already sent or
  * approved: a quote copies its prices, and an approval keeps the reference it was decided on.</p>
  *
- * <p>Every change is audited with what changed, as a customer's own price (13 §4.2 step 3): the variant and its new
+ * <p>Every change is audited with what changed (13 §4.2 step 3): the variant and its new
  * breaks ("from 5: 10500" - from 5 cartons, 10 500 VND a piece).</p>
  */
 @Service
@@ -113,8 +112,7 @@ public class StandardPriceService {
     }
 
     /**
-     * The variant no longer has a standard price: a quote line of its SKUs without a customer price starts unpriced, and
-     * the quote waits for the Sales Manager when it is sent (14 BR-10); quotes already sent keep theirs.
+     * The variant no longer has a standard price: a reference less for the assistant; no quote reads it (B2.3).
      */
     @Auditable(action = AuditAction.DELETE, resourceType = "standard-price", resourceId = "#sku",
             details = "{" + AUDITED_SKU + ", version: #expectedVersion}")
@@ -137,7 +135,7 @@ public class StandardPriceService {
         String code = sku(sku);
         if (customerSkus.ownerOf(code).isPresent()) {
             throw new BusinessException(ErrorCode.STANDARD_PRICE_VARIANT_REQUIRED, ("%s is a customer's own SKU: it is "
-                    + "priced by that customer's own price, not a standard price").formatted(code));
+                    + "priced from its cost and the margin bands, not a standard price").formatted(code));
         }
         if (products.nameForSku(code).isEmpty()) {
             throw new BusinessException(ErrorCode.VARIANT_NOT_FOUND);

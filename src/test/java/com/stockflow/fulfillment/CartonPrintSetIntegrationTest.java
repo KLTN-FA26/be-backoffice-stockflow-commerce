@@ -508,10 +508,9 @@ class CartonPrintSetIntegrationTest {
             }
         });
 
-        // A scheduled job may extend its ShedLock lease on the same connection pool while the scans run: that write is
-        // the scheduler's, not the scan's.
+        // The statements of this thread, where the scans ran: what a scheduled job writes meanwhile, its ShedLock lease
+        // included, is on the scheduler's thread and is not among them (SqlLog).
         assertThat(statements).as("a test scan reads").isNotEmpty()
-                .filteredOn(sql -> !sql.contains("platform.shedlock"))
                 .allSatisfy(sql -> assertThat(sql).as("no write in a test scan").startsWith("select"));
         assertThat(snapshot()).isEqualTo(before);
     }

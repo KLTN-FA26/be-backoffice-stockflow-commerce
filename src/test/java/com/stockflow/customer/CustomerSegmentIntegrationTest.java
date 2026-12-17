@@ -2,12 +2,10 @@ package com.stockflow.customer;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.stockflow.catalog.api.CatalogService;
 import com.stockflow.common.error.BusinessException;
 import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.id.Identifiers;
 import com.stockflow.customer.internal.service.CustomerSegmentService;
-import com.stockflow.support.ConfirmedDesigns;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
 import com.stockflow.support.RedisContainer;
@@ -58,7 +56,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class CustomerSegmentIntegrationTest {
 
     private static final String SEGMENTS = "/api/v1/customer-segments";
-    private static final String SKU = ConfirmedDesigns.BLANK;
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -67,7 +64,6 @@ class CustomerSegmentIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired EntityManager entityManager;
     @Autowired CustomerSegmentService segments;
-    @Autowired CatalogService catalog;
 
     private String token(String role) {
         UUID userId = tx.execute(s -> ReferenceRows.user(entityManager));
@@ -164,8 +160,10 @@ class CustomerSegmentIntegrationTest {
                 .andExpect(jsonPath("$.data.items[0].customerId").value(customerId.toString()))
                 .andExpect(jsonPath("$.data.items.length()").value(1));
 
-        // A group prices nothing (kltn-docs 13 BR-04, 5-3): in it or out of it, the customer has no price but its own.
-        assertThat(catalog.customerPrice(customerId, SKU)).isEmpty();
+        // A group prices nothing (kltn-docs 13 BR-04, 5-3), and since B2.4 neither does the customer itself: there is
+        // no price kept per customer or per group to read.
+        assertThat(jdbc.queryForObject("SELECT to_regclass('catalog.customer_price') IS NULL", Boolean.class))
+                .isTrue();
         send(put(assign), token("SYSTEM_ADMIN"), assignment(null, version(customerId))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.segmentId").doesNotExist());
 

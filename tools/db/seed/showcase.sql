@@ -826,17 +826,21 @@ SELECT pg_temp.sid('variant:' || sku), pg_temp.sid('product:' || product), pg_te
        pg_temp.at(since - 2, '14:05'), 'system'
   FROM s_sku;
 
--- From 10 cartons the price plus 100, from 30 the price, from 60 the price less 100 (VND a unit).
-INSERT INTO catalog.customer_price (id, customer_id, sku, currency, note, version, created_at, created_by)
-SELECT pg_temp.sid('price:' || sku), customer_id, sku, 'VND', 'Bảng giá theo số thùng (giá một ' || unit_word || ')', 0,
-       pg_temp.at(since - 2, '15:00'), pg_temp.staff(sales)::text
+-- The same approval writes the SKU's plate set (B2.0, V20270420000800): SCREEN prints with plates made for every run,
+-- so a PER_RUN set, in use from the approval and kept by nobody, at the cost of every run's plates the coordinator
+-- typed, with its CREATED history row.
+INSERT INTO ordering.plate_set (id, method_code, plate_reuse, plate_count, cost, cause, company_borne,
+                                origin_snapshot_id, status, entered_by, entered_at, version, created_at, created_by)
+SELECT pg_temp.sid('plate-set:' || sku), 'SCREEN', 'PER_RUN', 2, 500000, 'PER_RUN', FALSE,
+       pg_temp.sid('snapshot:' || sku), 'IN_USE', pg_temp.staff('dieuphoi'), pg_temp.at(since - 2, '14:05'), 0,
+       pg_temp.at(since - 2, '14:05'), pg_temp.staff('dieuphoi')::text
   FROM s_sku;
-
-INSERT INTO catalog.customer_price_tier (id, customer_price_id, min_quantity, unit_price, version, created_at,
-                                         created_by)
-SELECT pg_temp.sid('price-tier:' || k.sku || ':' || t.min_quantity), pg_temp.sid('price:' || k.sku), t.min_quantity,
-       k.price + t.delta, 0, pg_temp.at(k.since - 2, '15:00'), pg_temp.staff(k.sales)::text
-  FROM s_sku k CROSS JOIN (VALUES (10, 100), (30, 0), (60, -100)) AS t (min_quantity, delta);
+INSERT INTO ordering.plate_set_sku (plate_set_id, customer_sku_id, sku)
+SELECT pg_temp.sid('plate-set:' || sku), pg_temp.sid('variant:' || sku), sku FROM s_sku;
+INSERT INTO ordering.plate_set_change (id, plate_set_id, action, cost_after, changed_by, changed_at)
+SELECT pg_temp.sid('plate-set-created:' || sku), pg_temp.sid('plate-set:' || sku), 'CREATED', 500000,
+       pg_temp.staff('dieuphoi'), pg_temp.at(since - 2, '14:05')
+  FROM s_sku;
 
 -- ---------------------------------------------------------------------------------------------
 -- 8. The orders in full: lines (1 to 3 of the customer's SKUs, 10 to 28 cartons each - one truck), prices, fees,
@@ -1347,8 +1351,9 @@ SELECT o.po_id, o.po_code, o.id, o.batch_id, o.customer_id, pg_temp.sid('produce
   FROM h_confirmed o;
 
 INSERT INTO ordering.production_order_line (id, production_order_id, order_line_id, sku, cartons, units_per_carton,
-                                            design_snapshot_id, print_file_checksum)
-SELECT l.po_line_id, o.po_id, l.line_id, l.sku, l.cartons, l.upc, l.snapshot_id, a.checksum
+                                            design_snapshot_id, print_file_checksum, plate_set_id)
+SELECT l.po_line_id, o.po_id, l.line_id, l.sku, l.cartons, l.upc, l.snapshot_id, a.checksum,
+       pg_temp.sid('plate-set:' || l.sku)
   FROM h_line l JOIN h_confirmed o ON o.key = l.key
   JOIN design.design_artifact a ON a.id = pg_temp.sid('artifact:' || l.sku);
 

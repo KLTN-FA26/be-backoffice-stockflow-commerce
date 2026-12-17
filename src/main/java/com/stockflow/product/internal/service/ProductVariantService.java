@@ -137,6 +137,7 @@ public class ProductVariantService {
     private final com.stockflow.product.internal.repository.CustomerSkuJpaRepository customerSkus;
     private final RichTextPolicy richText;
     private final com.stockflow.product.internal.repository.ProductCommerceRepository commerce;
+    private final org.springframework.context.ApplicationEventPublisher events;
     private final Clock clock;
 
     public ProductVariantService(ProductRepository products, VariantJpaRepository variants,
@@ -146,7 +147,8 @@ public class ProductVariantService {
                                  com.stockflow.product.internal.repository.CustomerSkuJpaRepository customerSkus,
                                  RichTextPolicy richText,
                                  com.stockflow.product.internal.repository.ProductCommerceRepository commerce,
-                                 Clock clock) {
+                                 org.springframework.context.ApplicationEventPublisher events, Clock clock) {
+        this.events = events;
         this.richText = richText;
         this.commerce = commerce;
         this.customerSkus = customerSkus;
@@ -271,6 +273,8 @@ public class ProductVariantService {
             sku.moveTo(com.stockflow.product.internal.domain.CustomerSkuStatus.OBSOLETE, now);
             history.record(productId, ProductChangeType.VARIANT_STATUS, sku.getId(), from.name(),
                     com.stockflow.product.internal.domain.CustomerSkuStatus.OBSOLETE.name(), reason, List.of());
+            events.publishEvent(new com.stockflow.contracts.CustomerSkuStatusChanged(sku.getId(), sku.getSku(),
+                    sku.getCustomerId(), com.stockflow.product.internal.domain.CustomerSkuStatus.OBSOLETE.name(), now));
         }
         customerSkus.flush();
     }

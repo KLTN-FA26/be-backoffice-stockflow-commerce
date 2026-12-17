@@ -212,7 +212,7 @@ class DesignStudioEndToEndTest {
     private ResultActions decide(boolean approved, String notes) throws Exception {
         return mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"version\":" + version() + ",\"approved\":" + approved
-                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" : "")
+                        + (approved ? ",\"customerSku\":\"" + customerSku(design) + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design) : "")
                         + (notes == null ? "" : ",\"notes\":\"" + notes + "\"") + "}"));
     }
 

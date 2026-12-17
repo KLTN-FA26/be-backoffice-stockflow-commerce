@@ -245,7 +245,7 @@ class DesignSourceFileIntegrationTest {
         // The approval freezes every source file in the snapshot.
         mvc.perform(post("/api/v1/designs/" + design + "/reviews").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"version\":" + version() + ",\"approved\":true,\"customerSku\":\""
-                                + customerSku() + "\"}"))
+                                + customerSku() + "\"" + com.stockflow.support.PlateChoices.member(jdbc, design) + "}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("APPROVED"));
         as(owner, false);
         JsonNode snapshot = data(mvc.perform(get("/api/v1/designs/" + design + "/snapshot"))

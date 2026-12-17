@@ -2,6 +2,7 @@ package com.stockflow.product.internal.entity;
 
 import com.stockflow.common.persistence.BaseEntity;
 import com.stockflow.product.internal.domain.OverLimitPolicy;
+import com.stockflow.product.internal.domain.PlateReuse;
 import com.stockflow.product.internal.domain.PrintConfigStatus;
 import com.stockflow.product.internal.domain.PrintInkMode;
 import com.stockflow.product.internal.domain.PrintToneMode;
@@ -94,6 +95,16 @@ public class PrintMethodJpaEntity extends BaseEntity {
     @Column(name = "lead_time_days")
     private Integer leadTimeDays;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "plate_reuse", nullable = false, length = 16)
+    private PlateReuse plateReuse = PlateReuse.REUSABLE;
+
+    @Column(name = "plate_idle_months")
+    private Short plateIdleMonths;
+
+    @Column(name = "plate_life_units")
+    private Long plateLifeUnits;
+
     @OneToMany(mappedBy = "printMethod", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private List<PrintMethodRuleJpaEntity> cells = new ArrayList<>();
 
@@ -136,6 +147,13 @@ public class PrintMethodJpaEntity extends BaseEntity {
         this.leadTimeDays = leadTimeDays;
     }
 
+    /** How the method's plates live (V20270420000700): read by the plate sets, not part of the print rule. */
+    public void applyPlateLife(PlateReuse plateReuse, Integer plateIdleMonths, Long plateLifeUnits) {
+        this.plateReuse = plateReuse;
+        this.plateIdleMonths = plateIdleMonths == null ? null : plateIdleMonths.shortValue();
+        this.plateLifeUnits = plateLifeUnits;
+    }
+
     /** Appends a cell and points it back here; it is inserted with the method on the next flush. */
     public void addCell(PrintMethodRuleJpaEntity cell) {
         cell.attachTo(this);
@@ -162,5 +180,8 @@ public class PrintMethodJpaEntity extends BaseEntity {
     public int getSortOrder() { return sortOrder; }
     public Integer getMinOrderQuantity() { return minOrderQuantity; }
     public Integer getLeadTimeDays() { return leadTimeDays; }
+    public PlateReuse getPlateReuse() { return plateReuse; }
+    public Integer getPlateIdleMonths() { return plateIdleMonths == null ? null : plateIdleMonths.intValue(); }
+    public Long getPlateLifeUnits() { return plateLifeUnits; }
     public List<PrintMethodRuleJpaEntity> getCells() { return cells; }
 }

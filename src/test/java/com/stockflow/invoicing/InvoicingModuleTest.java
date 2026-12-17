@@ -50,8 +50,15 @@ class InvoicingModuleTest {
     com.stockflow.design.api.DesignPrints designPrintsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.product.api.PrintMethods printMethodsMock;
+    // ADR-0021: order's margin policy reads the print product type of a SKU's variant; product is not booted here.
+    @MockitoBean com.stockflow.product.api.PrintProductTypes printProductTypesMock;
+    // B2.2: order marks a pricing request of a revised SKU through the snapshot it revises; design is not booted here.
+    @MockitoBean com.stockflow.design.api.DesignRevisions designRevisionsMock;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.stockflow.payment.api.CustomerInstallments customerInstallmentsMock;
+    /** Order's progress by batch reads the installments before delivery (quote rework B4.2). */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.stockflow.payment.api.InstallmentsBeforeDelivery installmentsBeforeDeliveryMock;
     @MockitoBean com.stockflow.warehouse.api.WarehouseService warehouseServiceMock;
     // order's WarehouseCapacityService (BE1: the capacity board behind the shipping-warehouse options and production
     // order approval) reads the map's room and the cartons standing in each warehouse.

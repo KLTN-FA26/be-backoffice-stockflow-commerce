@@ -62,18 +62,17 @@ class QuoteServiceTransitionsTest {
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final com.stockflow.product.api.CustomerSkus customerSkus =
             mock(com.stockflow.product.api.CustomerSkus.class);
-    private final com.stockflow.order.internal.domain.SkuProductionHistory production =
-            mock(com.stockflow.order.internal.domain.SkuProductionHistory.class);
-    private final com.stockflow.catalog.api.CatalogService catalog = mock(com.stockflow.catalog.api.CatalogService.class);
+    private final PlateFees production = mock(PlateFees.class);
+    private final MarginPolicyReader marginPolicies = mock(MarginPolicyReader.class);
     private final com.stockflow.order.internal.domain.QuotePriceReviews priceReviews =
             mock(com.stockflow.order.internal.domain.QuotePriceReviews.class);
     private final QuoteService service = new QuoteService(quotes, search, customers,
             mock(com.stockflow.inventory.api.UomConversionService.class), mock(QuotedOrders.class),
             mock(OrderService.class), new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC),
-            catalog, events, products, customerSkus,
+            events, products, customerSkus,
             mock(com.stockflow.order.internal.domain.TaxRates.class), production,
             mock(com.stockflow.design.api.SkuDesigns.class), mock(com.stockflow.identity.api.IdentityService.class),
-            new LineNames(products, customerSkus), priceReviews, () -> BigDecimal.TEN, mock(CustomerOwnership.class),
+            new LineNames(products, customerSkus), priceReviews, marginPolicies, mock(CustomerOwnership.class),
             mock(QuoteShippingSnapshots.class), QuoteFreightFixtures.activeWarehouses(),
             mock(com.stockflow.design.api.CustomerDesigns.class));
 
@@ -97,12 +96,11 @@ class QuoteServiceTransitionsTest {
                 VERSION)));
         when(search.history(any())).thenReturn(List.of());
         // Every SKU here was produced before: these transitions carry no plate fee (QuoteServiceTest covers fees).
-        when(production.producedBefore(org.mockito.ArgumentMatchers.anyCollection()))
-                .thenAnswer(call -> Set.copyOf(call.<java.util.Collection<String>>getArgument(0)));
+        QuoteServiceTest.plateSets(production, null);
         when(products.lockedPurchasability(any())).thenReturn(Map.of());
         when(customerSkus.ownersOf(org.mockito.ArgumentMatchers.anyCollection()))
                 .thenReturn(Map.of("LY12-ACME-01", customer));
-        QuoteServiceTest.standardPriceOfOne(customerSkus, catalog);
+        QuoteServiceTest.costOfOne(marginPolicies);
     }
 
     private Quote stored(QuoteStatus status, Instant validUntil) {
@@ -141,7 +139,8 @@ class QuoteServiceTransitionsTest {
         assertThat(quote.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(quote.sentBy()).isEqualTo(salesUser);
         assertThat(quote.sentAt()).isEqualTo(NOW);
-        verify(quotes).save(quote);
+        // Saved twice: once with its bands while still a draft (the band freeze trigger), once SENT.
+        verify(quotes, org.mockito.Mockito.times(2)).save(quote);
         ArgumentCaptor<String> snapshot = ArgumentCaptor.forClass(String.class);
         verify(quotes).recordTransition(eq(quote.id()), eq(1), eq(QuoteStatus.DRAFT), eq(QuoteStatus.SENT), eq(null),
                 snapshot.capture(), eq(NOW), eq(salesUser));

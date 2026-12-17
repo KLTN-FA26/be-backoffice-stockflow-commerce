@@ -701,19 +701,18 @@ class ProductHistoryAndRemovalIntegrationTest {
     // ------------------------------------------------------------------ SKU-keyed references
 
     @Test
-    @DisplayName("a DRAFT variant is renamed freely: no stock, adjustment or customer price can name it")
+    @DisplayName("a DRAFT variant is renamed freely: no stock, adjustment or inventory item can name it")
     void aDraftVariantIsRenamedFreely() {
         ProductSummary created = draft();
         UUID id = created.productId();
         UUID defaultId = defaultVariant(id);
-        // Stock, adjustments and customer prices name a customer's own SKU since V20270105000100 (its inventory item,
-        // its foreign keys), never a catalogue variant: nothing can hold a DRAFT variant's code.
+        // Stock and adjustments name a customer's own SKU since V20270105000100 (its inventory item, its foreign keys),
+        // never a catalogue variant: nothing can hold a DRAFT variant's code. (Customer prices went with B2.4.)
         assertThat(variants.update(id, defaultId, new NewVariant(created.code() + "-NEW", null, null, null)).sku())
                 .isEqualTo(created.code() + "-NEW");
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> jdbc.update("""
-                INSERT INTO catalog.customer_price (id, customer_id, sku, created_at)
-                VALUES (?, 'c0000000-0000-4000-8000-000000000001', ?, NOW())""", Identifiers.newId(),
-                created.code() + "-NEW")))
+                INSERT INTO inventory.inventory_items (id, sku, variant_id) VALUES (?, ?, ?)""", Identifiers.newId(),
+                created.code() + "-NEW", defaultId)))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
     }
 

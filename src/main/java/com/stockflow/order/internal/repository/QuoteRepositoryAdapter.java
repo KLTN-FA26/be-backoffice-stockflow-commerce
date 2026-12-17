@@ -101,6 +101,9 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 created.supplement(quote.supplement().baseQuoteId(), quote.supplement().amendsOrderId(),
                         quote.supplement().number());
             }
+            if (quote.requotedFrom() != null) {
+                created.requotedFrom(quote.requotedFrom().quoteId(), quote.requotedFrom().orderId());
+            }
             return created;
         });
         Quote.Offer offer = quote.offer();
@@ -133,8 +136,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 row = new QuoteLineJpaEntity(line.id());
                 entity.addLine(row);
             }
-            List<QuoteLineJpaEntity.Tier> tiers = line.tiers().stream()
-                    .map(t -> new QuoteLineJpaEntity.Tier(t.minQuantity(), t.unitPrice().amount())).toList();
+            List<QuoteLineJpaEntity.Tier> tiers = line.tiers().stream().map(QuoteRepositoryAdapter::tierRow).toList();
             java.math.BigDecimal price = line.acceptedUnitPrice() == null ? null : line.acceptedUnitPrice().amount();
             if (line.legacy()) {
                 row.applyLegacy(line.lineNo(), line.sku().code(), line.designSnapshotId(), line.printSpec(),
@@ -158,8 +160,12 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 .collect(Collectors.toMap(QuoteFeeLineJpaEntity::getId, Function.identity()));
         boolean feesDropped = entity.getFees()
                 .removeIf(row -> offer.fees().stream().noneMatch(fee -> fee.id().equals(row.getId())));
-        if (feesDropped && !entity.isNew()) {
+        boolean chargesCleared = offer.fees().stream().anyMatch(fee -> fee.plate() == null
+                && existingFees.containsKey(fee.id()) && existingFees.get(fee.id()).getPlateSetId() != null);
+        if ((feesDropped || chargesCleared) && !entity.isNew()) {
             // As for lines: a new plate fee of the same SKU would hit uk_quote_fee_line_plate before the old row goes.
+            // B2.5: and a quote going back to its draft clears its plate charges, which tg_quote_fee_line_plate_frozen
+            // lets only a DRAFT do - the quote row (its new status) is written first.
             entityManager.flush();
         }
         for (com.stockflow.order.internal.domain.QuoteFee fee : offer.fees()) {
@@ -170,6 +176,13 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
             }
             row.apply(fee.kind(), fee.sku() == null ? null : fee.sku().code(),
                     fee.amount() == null ? null : fee.amount().amount(), fee.taxClass(), fee.taxRate());
+            com.stockflow.order.internal.domain.QuoteFee.PlateCharge plate = fee.plate();
+            row.applyPlate(plate == null ? null : plate.setId(), plate == null ? null : plate.cause().name(),
+                    plate == null ? null : plate.cost(),
+                    plate == null ? null : plate.zone(fee.amount().amount()).name(),
+                    plate == null ? List.of() : plate.makings().stream().map(m -> new QuoteFeeLineJpaEntity.Making(
+                            m.setId(), m.cause().name(), m.cost())).toList());
+            row.applyPrefilled(fee.prefilled());
         }
         // §6: the order lines a supplement removes, written whole: a removal no longer on the draft goes.
         java.util.Set<UUID> kept = quote.removals().stream().map(QuoteLineRemoval::id).collect(Collectors.toSet());
@@ -599,7 +612,14 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                         .thenComparing(f -> f.getSku() == null ? "" : f.getSku()))
                 .map(f -> new com.stockflow.order.internal.domain.QuoteFee(f.getId(), f.getKind(),
                         f.getSku() == null ? null : new Sku(f.getSku()),
-                        f.getAmount() == null ? null : vnd(f.getAmount()), f.getTaxClass(), f.getTaxRate()))
+                        f.getAmount() == null ? null : vnd(f.getAmount()), f.getTaxClass(), f.getTaxRate(),
+                        f.getPlateSetId() == null ? null : new com.stockflow.order.internal.domain.QuoteFee.PlateCharge(
+                                f.getPlateSetId(), com.stockflow.order.internal.domain.PlateSetCause.valueOf(
+                                        f.getPlateCause()), f.getPlateCost(), f.getMakings().stream()
+                                .map(m -> new com.stockflow.order.internal.domain.QuoteFee.PlateCharge.Making(
+                                        m.getPlateSetId(), com.stockflow.order.internal.domain.PlateSetCause.valueOf(
+                                                m.getPlateCause()), m.getPlateCost())).toList()),
+                        f.isAmountPrefilled()))
                 .toList();
         Quote quote = Quote.restore(e.getId(), e.getQuoteNumber(), e.getRequestId(), e.getCustomerId(), e.getStatus(),
                 e.getRevision(), new Quote.Offer(e.getValidUntil(), e.getTerms(), e.getRequestedDeliveryDate(), lines, fees,
@@ -609,6 +629,9 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
                 e.getCancellationReason(), e.getConvertedOrderId(), e.getConvertedAt(), e.isPriceReviewPending(),
                 e.getSalesOwnerId(), e.getProjectId(), e.isLegacyNoProject(), e.getRevisionCause(),
                 e.getRevisionNote());
+        if (e.getRequotedFromQuoteId() != null || e.getRequotedFromOrderId() != null) {
+            quote.requotedFrom(new Quote.RequotedFrom(e.getRequotedFromQuoteId(), e.getRequotedFromOrderId()));
+        }
         if (!"SUPPLEMENT".equals(e.getKind())) {
             return quote;
         }
@@ -628,8 +651,7 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     }
 
     private static QuoteLine toDomain(QuoteLineJpaEntity l) {
-        List<PriceTier> tiers = l.getTiers().stream()
-                .map(t -> new PriceTier(t.getMinQuantity(), vnd(t.getUnitPrice()))).toList();
+        List<PriceTier> tiers = l.getTiers().stream().map(QuoteRepositoryAdapter::tier).toList();
         Money price = l.getAcceptedUnitPrice() == null ? null : vnd(l.getAcceptedUnitPrice());
         return l.getSku() == null
                 ? QuoteLine.legacy(l.getId(), l.getLineNo(), new Sku(l.getBlankSku()), l.getDesignSnapshotId(),
@@ -652,5 +674,32 @@ class QuoteRepositoryAdapter implements QuoteRepository, QuoteSearch {
     /** Whole dong, as stored with four decimal places: compare and display without trailing zeros. */
     private static Money vnd(java.math.BigDecimal amount) {
         return new Money(amount.stripTrailingZeros().setScale(0, java.math.RoundingMode.UNNECESSARY), Money.VND);
+    }
+
+    /** A break and its band (B2.3) as {@code quote_price_tier} keeps them. */
+    static QuoteLineJpaEntity.Tier tierRow(PriceTier tier) {
+        com.stockflow.order.internal.domain.BandSnapshot band = tier.band();
+        if (band == null) {
+            return new QuoteLineJpaEntity.Tier(tier.minQuantity(), tier.unitPrice().amount());
+        }
+        return new QuoteLineJpaEntity.Tier(tier.minQuantity(), tier.unitPrice().amount(), band.costSheetId(),
+                band.costBreakCartons(), band.unitCost(), band.pair().minPercent(), band.pair().targetPercent(),
+                band.floorUnitPrice(), band.suggestedUnitPrice(), band.priceStep(), band.layer().name(),
+                band.printProductTypeId(), band.zone().name(), band.takenAt());
+    }
+
+    static PriceTier tier(QuoteLineJpaEntity.Tier row) {
+        PriceTier tier = new PriceTier(row.getMinQuantity(), vnd(row.getUnitPrice()));
+        if (row.getBandSnapshotAt() == null) {
+            return tier;
+        }
+        return tier.withBand(new com.stockflow.order.internal.domain.BandSnapshot(row.getCostSheetId(),
+                row.getCostBreakCartons(), row.getUnitCost(),
+                new com.stockflow.order.internal.domain.MarginPair(row.getMinMarkupPercent(),
+                        row.getTargetMarkupPercent()), row.getFloorUnitPrice(), row.getSuggestedUnitPrice(),
+                row.getSuggestedPriceStep(),
+                com.stockflow.order.internal.domain.BandSnapshot.Layer.valueOf(row.getBandLayer()),
+                row.getPrintProductTypeId(), com.stockflow.order.internal.domain.PriceZone.valueOf(row.getPriceZone()),
+                row.getBandSnapshotAt()));
     }
 }

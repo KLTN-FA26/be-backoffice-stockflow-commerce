@@ -46,6 +46,15 @@ public record PrintMethodRequest(
         @Schema(description = "Working days printing takes, 1-365. Shown only. Left out keeps it; 0 removes it",
                 example = "5")
         Integer leadTimeDays,
+        @Schema(description = "REUSABLE (a plate set is kept to print again) or PER_RUN (made for every run). Left out "
+                + "keeps it; a new method keeps its plates", example = "REUSABLE")
+        String plateReuse,
+        @Schema(description = "REUSABLE only: months a plate set is kept after its last production, 1-120. Left out "
+                + "keeps it; 0 removes the limit", example = "18")
+        Integer plateIdleMonths,
+        @Schema(description = "REUSABLE only: pieces a plate set prints before it is worn out, at least 1. Left out "
+                + "keeps it; 0 removes the limit")
+        Long plateLifeUnits,
         @Schema(description = "Left out: the matrix is kept; sent: it is replaced whole")
         List<PrintCellRequest> cells,
         @Schema(description = "Why, kept in the history; at most 500 characters")

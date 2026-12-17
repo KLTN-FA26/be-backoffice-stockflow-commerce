@@ -135,7 +135,9 @@ public class PrintOptionService implements PrintMethods {
 
     private static PrintMethodSummary summary(PrintMethod m) {
         return new PrintMethodSummary(m.id(), m.code(), m.spec().name(), m.status().name(), m.spec().customerNote(),
-                m.spec().sortOrder(), m.spec().minOrderQuantity(), m.spec().leadTimeDays());
+                m.spec().sortOrder(), m.spec().minOrderQuantity(), m.spec().leadTimeDays(),
+                m.spec().plateLife().reuse().name(), m.spec().plateLife().idleMonths(),
+                m.spec().plateLife().lifeUnits());
     }
 
     /**

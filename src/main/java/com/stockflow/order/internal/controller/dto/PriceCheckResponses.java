@@ -3,42 +3,40 @@ package com.stockflow.order.internal.controller.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
 /**
- * The reference and floor price of each line Sales are typing (pricing plan 2026-12-03 section 1; 14 BR-10, D111), per
- * piece as the quote stores it and per carton as Sales type it.
+ * The floor and suggested price of each break Sales are typing (B2.3; KE-HOACH 3.6), per carton as Sales type it. No
+ * cost, margin or percent: Sales never read them (BR-Q10).
  */
 public final class PriceCheckResponses {
 
     private PriceCheckResponses() {
     }
 
-    @Schema(name = "PriceCheckLineResponse")
-    public record LineResponse(
+    @Schema(name = "PriceCheckTierResponse")
+    public record TierResponse(
+            @Schema(description = "The line's position in the request, from 1") int lineNo,
             String sku,
-            int cartons,
-            int unitsPerCarton,
-            @Schema(description = "CUSTOMER_PRICE or STANDARD_PRICE; null without a reference", nullable = true)
-            String referenceSource,
-            @Schema(nullable = true) BigDecimal referenceUnitPrice,
-            @Schema(nullable = true) BigDecimal referenceCartonPrice,
-            @Schema(description = "The lowest price per piece that does not need the Sales Manager", nullable = true)
-            BigDecimal floorUnitPrice,
-            @Schema(nullable = true) BigDecimal floorCartonPrice,
-            @Schema(nullable = true) BigDecimal enteredCartonPrice,
-            @Schema(nullable = true) BigDecimal enteredUnitPrice,
-            @Schema(description = "False when the carton price does not divide by its pieces (the save refuses it)")
-            boolean cartonPriceDivisible,
-            @Schema(description = "Percent below the reference, 2 decimals, negative above", nullable = true)
-            BigDecimal discountPercent,
-            @Schema(allowableValues = {"WITHIN", "BELOW_FLOOR", "NO_REFERENCE", "NOT_PRICED"}) String verdict,
-            boolean needsApproval) {
+            @Schema(description = "Where the break starts, in cartons") int cartons,
+            @Schema(description = "The lowest carton price sent without the Sales Manager; null without a cost",
+                    nullable = true)
+            BigDecimal floorCartonPrice,
+            @Schema(description = "The carton price the margin policy suggests; null without a cost", nullable = true)
+            BigDecimal suggestedCartonPrice,
+            @Schema(description = "The last day of the cost the prices are read from", nullable = true)
+            LocalDate costValidUntil,
+            @Schema(allowableValues = {"AT_OR_ABOVE_SUGGESTED", "DISCRETION", "BELOW_FLOOR", "NO_COST",
+                    "COST_EXPIRED", "BELOW_LOWEST_BREAK", "NOT_PRICED"}) String verdict) {
     }
 
-    @Schema(name = "PriceCheckResponse", description = "Per line: the reference, the floor and the verdict")
-    public record Response(UUID customerId, BigDecimal thresholdPercent, boolean needsApproval,
-                           List<LineResponse> lines) {
+    /**
+     * @param needsApproval a break is below its floor: sending waits for the Sales Manager
+     * @param ready         every break has a cost to price it from: sending is not refused for it
+     */
+    @Schema(name = "PriceCheckResponse", description = "Per break: the floor, the suggested price and the verdict")
+    public record Response(UUID customerId, boolean needsApproval, boolean ready, List<TierResponse> tiers) {
     }
 }

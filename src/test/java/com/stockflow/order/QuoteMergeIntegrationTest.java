@@ -16,6 +16,7 @@ import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.support.Await;
 import com.stockflow.support.CustomerSkuRows;
+import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SecuredIntegrationTest;
@@ -128,6 +129,38 @@ class QuoteMergeIntegrationTest {
         absorb(quote.id(), request, version).andExpect(status().isOk());
         assertThat(quotes.get(sales, quote.id()).version()).isEqualTo(merged.version());
         assertThat(decisions(request, "ABSORBED")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("SOAT-CODE-8 #4: a SKU reusing the plates the quote already charges is merged in - the absorption "
+            + "succeeds and the quote keeps one plate fee, on the line that carried it")
+    void aMergedSkuSharingTheChargedPlatesKeepsOneFee() throws Exception {
+        // The rule charges the smallest SKU code of a shared set: the quote carries the larger one's fee, so the merge
+        // brings in the SKU the rule would prefer - the case that answered 400 before.
+        boolean cupFirst = cupSku.compareTo(mugSku) > 0;
+        String charged = cupFirst ? cupSku : mugSku;
+        String merged = cupFirst ? mugSku : cupSku;
+        UUID mergedDesign = cupFirst ? mug : cup;
+        UUID set = tx.execute(s -> PlateSetRows.notMade(jdbc, charged));
+        UUID mergedSkuId = jdbc.queryForObject("SELECT id FROM product.customer_skus WHERE sku = ?", UUID.class,
+                merged);
+        Quotes.QuoteView quote = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project,
+                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
+                        List.of(new Quotes.Line(charged, 10, List.of(new Quotes.Tier(1, new BigDecimal("3000"))))))));
+        assertThat(quote.fees()).singleElement().satisfies(fee -> assertThat(fee.sku()).isEqualTo(charged));
+        tx.executeWithoutResult(s -> PlateSetRows.shareInstead(jdbc, set, mergedSkuId));
+
+        UUID request = UUID.fromString(data(askMerge(quote, quote.version(), mergedDesign, 4, null)
+                .andExpect(status().isCreated())).path("id").asText());
+        absorb(quote.id(), request, quotes.get(sales, quote.id()).version()).andExpect(status().isOk());
+
+        Quotes.QuoteView after = quotes.get(sales, quote.id());
+        assertThat(cartons(after)).containsExactlyInAnyOrderEntriesOf(Map.of(charged, 10, merged, 4));
+        assertThat(after.fees()).filteredOn(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE)
+                .as("one making, one fee").singleElement()
+                .satisfies(fee -> assertThat(fee.sku()).isEqualTo(charged));
+        assertThat(after.priceCheck().plateFees()).filteredOn(check -> check.sku().equals(merged)).singleElement()
+                .satisfies(check -> assertThat(check.reason()).isEqualTo("SHARED_ON_QUOTE"));
     }
 
     @Test
@@ -292,7 +325,7 @@ class QuoteMergeIntegrationTest {
         assertThat(quotes.get(sales, quote.id()).status()).isEqualTo(QuoteStatus.DRAFT);
 
         decline(quote.id(), request, "Bao gia rieng").andExpect(status().isOk());
-        assertThat(new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers)
+        assertThat(new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager)
                 .send(sales, quote.id(), quotes.get(sales, quote.id()).version()).status()).isEqualTo(QuoteStatus.SENT);
     }
 
@@ -361,13 +394,14 @@ class QuoteMergeIntegrationTest {
                 .isEqualTo(com.stockflow.common.error.ErrorCode.QUOTE_MERGE_ASK_PENDING);
     }
 
-    /** A draft of the cup, which has no reference price, sent: it waits for the Sales Manager (14 BR-10). */
+    /** A draft of the cup priced under its floor, sent: it waits for the Sales Manager (BR-Q11). */
     private Quotes.QuoteView underPriceReview() {
-        CustomerSkuRows.withoutStandardPrice(jdbc, tx, cupSku);
+        // Cost 2,900 a piece: the floor is 3,190, so 3,000 is under it.
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, cupSku, 2_900);
         Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                 List.of(new Quotes.Line(cupSku, 10, List.of(new Quotes.Tier(1, new BigDecimal("3000"))))));
         Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project, draft));
-        Quotes.QuoteView waiting = new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers)
+        Quotes.QuoteView waiting = new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager)
                 .send(sales, drafted.id(), drafted.version());
         assertThat(waiting.status()).isEqualTo(QuoteStatus.DRAFT);
         assertThat(waiting.priceReviewPending()).isTrue();
@@ -462,7 +496,7 @@ class QuoteMergeIntegrationTest {
     /** A quote of the cup, sent as the shipping plan wants it, accepted by the customer as offered and converted. */
     private Quotes.QuoteView converted() {
         Quotes.QuoteView drafted = draft();
-        Quotes.QuoteView sent = new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers)
+        Quotes.QuoteView sent = new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager)
                 .send(sales, drafted.id(), drafted.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         CurrentUser portal = new CurrentUser(account, "portal-" + account, Set.of(Role.CUSTOMER), Set.of(),
@@ -521,6 +555,7 @@ class QuoteMergeIntegrationTest {
         UUID design = CustomerSkuRows.designOf(jdbc, issued);
         tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET project_id = ?, owner_user_id = ? "
                 + "WHERE id = ?", project, account, design));
+        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, issued.sku());   // B2.3: priced from it
         return issued;
     }
 

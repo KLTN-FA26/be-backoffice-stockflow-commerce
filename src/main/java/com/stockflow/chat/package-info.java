@@ -36,6 +36,9 @@
  *                          the direct-cancellation card) -&gt; chat-open:&lt;customerId&gt; (posting: the project's
  *                          conversation found or opened) -&gt; conversation FOR UPDATE (an order row is never locked
  *                          by the chat: order :: api reads)
+ * a quote request's card : drawn again or answered by several listeners at once: where the card is (plain) -&gt; in a
+ *                          transaction of its own, that conversation FOR UPDATE -&gt; the request and the card read
+ *                          (plain) -&gt; the card written; one conversation at a time, nothing else held
  * snooze wake job        : one conversation at a time: FOR UPDATE, asked again whether it is due, woken
  * </pre>
  * <p>The order module's events the cards follow ({@code OrderCancellationRequestDecided},

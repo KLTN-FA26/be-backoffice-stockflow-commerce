@@ -29,9 +29,10 @@ import java.util.UUID;
  * {@link QuoteDrawnFromRequest}, after commit - both through {@link #answer}, so the card reads the same either way.
  *
  * <p>Redelivered events and the event of a quote drawn on the card itself find the card already carrying its quote
- * and change nothing. The request's own closing event ({@code DocumentCards}) is delivered alongside: read after the
- * answer, it keeps the quote on the card and leaves an ACTED card ACTED; read before it, its write is refused on the
- * card's version (see {@link #answerCard}).</p>
+ * and change nothing. The request's own closing event ({@code DocumentCards}) is delivered alongside, and both read the
+ * card under its conversation's lock, so whichever comes second sees what the first wrote: the refresh after the answer
+ * keeps the quote on the card and leaves an ACTED card ACTED; the answer after the refresh puts the quote on the card
+ * the refresh closed (see {@link #answerCard}).</p>
  */
 @Service
 @Transactional
@@ -91,7 +92,8 @@ public class QuoteRequestAnswers {
      * <p>In a transaction of its own, the conversation locked before the card is read: the request's closing event is
      * delivered at the same time and refreshes the same card, and a card read before that commit would be written back
      * stale (and refused on its version). Read under the lock, this answer always sees, and keeps, what the other
-     * wrote.</p>
+     * wrote - and the refresh reads the card the same way ({@code DocumentCards.refreshProjectCard}), so it keeps this
+     * answer.</p>
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void answerCard(QuoteDrawnFromRequest event, RequestCard located) {

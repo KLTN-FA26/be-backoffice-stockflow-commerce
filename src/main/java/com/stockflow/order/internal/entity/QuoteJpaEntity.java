@@ -144,6 +144,14 @@ public class QuoteJpaEntity extends BaseEntity {
     @Column(name = "kind", nullable = false, length = 16, updatable = false)
     private String kind = "STANDARD";
 
+    /** B3.1: the quote this one was drawn up again from; fixed at insert (tg_quote_requote_source_fixed). */
+    @Column(name = "requoted_from_quote_id", updatable = false)
+    private UUID requotedFromQuoteId;
+
+    /** B3.1: the order this one was drawn up again from; fixed at insert. */
+    @Column(name = "requoted_from_order_id", updatable = false)
+    private UUID requotedFromOrderId;
+
     @Column(name = "base_quote_id", updatable = false)
     private UUID baseQuoteId;
 
@@ -289,6 +297,15 @@ public class QuoteJpaEntity extends BaseEntity {
         this.amendsOrderId = amendsOrderId;
         this.supplementNo = number;
     }
+
+    /** B3.1 (THIET-KE c.11): the quote or order a new row is drawn up again from; set at insert only. */
+    public void requotedFrom(UUID quoteId, UUID orderId) {
+        this.requotedFromQuoteId = quoteId;
+        this.requotedFromOrderId = orderId;
+    }
+
+    public UUID getRequotedFromQuoteId() { return requotedFromQuoteId; }
+    public UUID getRequotedFromOrderId() { return requotedFromOrderId; }
 
     public String getKind() { return kind; }
     public UUID getBaseQuoteId() { return baseQuoteId; }

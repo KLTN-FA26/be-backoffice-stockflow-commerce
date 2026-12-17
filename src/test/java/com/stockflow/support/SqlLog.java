@@ -20,6 +20,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * string, or hand-written SQL. The levels are raised for the duration of the call only, in the test's own JVM; no property
  * and no extra Spring context is needed.
  *
+ * <p><b>The calling thread's statements only.</b> The loggers are the whole JVM's, so while they are raised every thread's
+ * SQL passes through them: the scheduled jobs and the after-commit listeners of the application under test run on their
+ * own threads at moments no test chooses. Kept, they made a call look as if it had run them - a read-only scan was
+ * reported as writing {@code notification.user_notification} and {@code warehouse.putaway_trip_item}, which a reminder
+ * job and the putaway hold sweeper had written meanwhile (CI on develop, 2026-12-15). Logback calls an appender on the
+ * thread that logs, so the appender keeps an event only when that thread is the one that called {@link #during}: a
+ * service call or a MockMvc request runs there. A call that hands its work to another thread is not measured by this
+ * class ({@link ThreadStatements} makes the same choice for the same reason).</p>
+ *
  * <p>This is the check that says <i>every</i> list endpoint with the owner's default order (SORT-COL-0303) does what it
  * says - without a fixture per list. The behaviour of the order itself (a never-modified row by its creation, a tie by id,
  * a sort asked for winning) is checked on lists with real rows, through {@link UpdatedOrderProbe}.</p>
@@ -43,11 +52,22 @@ public final class SqlLog {
     private SqlLog() {
     }
 
-    /** Every statement {@code call} ran through Hibernate or a {@code JdbcTemplate}, lower-cased, spaces collapsed. */
+    /**
+     * Every statement {@code call} ran on the calling thread through Hibernate or a {@code JdbcTemplate}, lower-cased,
+     * spaces collapsed; what other threads ran meanwhile is not the call's and is left out (see the class).
+     */
     public static List<String> during(Runnable call) {
         List<Logger> loggers = new ArrayList<>();
         List<Level> levels = new ArrayList<>();
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        Thread caller = Thread.currentThread();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (Thread.currentThread() == caller) {
+                    super.append(event);
+                }
+            }
+        };
         appender.start();
         for (String name : LOGGERS) {
             Logger logger = (Logger) LoggerFactory.getLogger(name);

@@ -12,6 +12,7 @@ import com.stockflow.design.internal.service.DesignReturns;
 import com.stockflow.design.internal.service.DesignReviewService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import com.stockflow.design.spi.PlateSets;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotNull;
@@ -61,7 +62,21 @@ class DesignReviewController {
                            @Size(max = 200) String customerSku, @Positive @Max(12) Integer colourCount,
                            @Positive @Max(14) Integer plateCount, @Size(max = 500) String overLimitReason,
                            @Size(max = 50) List<@Valid @NotNull IssueRequest> issues,
-                           @Size(max = 50) String suggestedPrintMethodCode, @Size(max = 20) String suggestedPrintLayout) {
+                           @Size(max = 50) String suggestedPrintMethodCode, @Size(max = 20) String suggestedPrintLayout,
+                           @Valid PlateChoiceRequest plateChoice) {
+    }
+
+    /**
+     * The plates of an approved design (KE-HOACH 3.11.3): NEW, REUSE_PARENT, PARTIAL or PER_RUN, the cost of what is
+     * made (whole dong above 0; none for REUSE_PARENT) and, for PARTIAL, how many plates are made again.
+     */
+    record PlateChoiceRequest(@NotNull PlateSets.Choice kind, java.math.BigDecimal cost,
+                              @Positive @Max(14) Integer plateCount) {
+
+        static DesignReviewService.Plates toPlates(PlateChoiceRequest request) {
+            return request == null ? null
+                    : new DesignReviewService.Plates(request.kind(), request.cost(), request.plateCount());
+        }
     }
 
     /**
@@ -82,6 +97,18 @@ class DesignReviewController {
                 : issues.stream().map(IssueRequest::toIssue).toList(), method, layout);
     }
 
+    /**
+     * What may be chosen for the plates of a design waiting for review: the method's plate reuse, the parent SKU's set
+     * of a revision, and each choice offered or refused with its reason. Read without a lock; the approval checks
+     * again. 404 for a design not waiting.
+     */
+    @GetMapping("/{id}/plate-options")
+    @Operation(summary = "Plate choices for a design waiting for review")
+    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.APPROVE)
+    public ApiResponse<PlateSets.Options> plateOptions(@PathVariable UUID id) {
+        return ApiResponse.ok(reviews.plateOptions(id));
+    }
+
     /** The customer's SKU as an approval would store it, still free when read. */
     record CustomerSkuCheckResponse(String sku) {
     }
@@ -100,7 +127,8 @@ class DesignReviewController {
         if (Boolean.TRUE.equals(request.approved())) {
             return ApiResponse.ok(mapper.toResponse(reviews.approve(id, actor, request.version(), request.notes(),
                     request.customerSku(), new DesignReviewService.Confirmation(request.colourCount(),
-                            request.plateCount(), request.overLimitReason()))));
+                            request.plateCount(), request.overLimitReason(),
+                            PlateChoiceRequest.toPlates(request.plateChoice())))));
         }
         return ApiResponse.ok(mapper.toResponse(reviews.returnDesign(id, actor, request.version(),
                 note(request.notes(), request.issues(), request.suggestedPrintMethodCode(),

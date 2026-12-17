@@ -37,7 +37,7 @@ class ProductionOrderTest {
         return ProductionOrder.drawUp("PRD-20261109-0001", UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1), firstTime,
                 List.of(new ProductionOrder.Line(UUID.randomUUID(), LINE, "CUP-12OZ-ACME", 8, 50, UUID.randomUUID(),
-                        "a".repeat(64), null, 0)), COORDINATOR, NOW);
+                        "a".repeat(64), null, 0, UUID.randomUUID())), COORDINATOR, NOW);
     }
 
     private static ErrorCode code(Throwable thrown) {
@@ -248,9 +248,9 @@ class ProductionOrderTest {
                 sent ? NOW : null, null, sent ? NOW : null, sent ? MANAGER : null, started ? NOW : null, null, null,
                 null, null, null, null,
                 List.of(new ProductionOrder.Line(LINE_A, LINE, "CUP-12OZ-ACME", 8, 50, UUID.randomUUID(),
-                                "a".repeat(64), null, 0),
+                                "a".repeat(64), null, 0, UUID.randomUUID()),
                         new ProductionOrder.Line(LINE_B, UUID.randomUUID(), "LID-12OZ-ACME", 2, 50, UUID.randomUUID(),
-                                "b".repeat(64), null, 0)), 4L);
+                                "b".repeat(64), null, 0, UUID.randomUUID())), 4L);
     }
 
     @Test
@@ -406,7 +406,7 @@ class ProductionOrderTest {
         return ProductionOrder.drawUpReplacement("PRD-20261109-0002", UUID.randomUUID(), UUID.randomUUID(),
                 UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), LocalDate.of(2026, 12, 1),
                 List.of(new ProductionOrder.Line(UUID.randomUUID(), LINE, "CUP-12OZ-ACME", cartons, 50,
-                        UUID.randomUUID(), "a".repeat(64), null, 0)), replacement, COORDINATOR, NOW);
+                        UUID.randomUUID(), "a".repeat(64), null, 0, UUID.randomUUID())), replacement, COORDINATOR, NOW);
     }
 
     @Test
