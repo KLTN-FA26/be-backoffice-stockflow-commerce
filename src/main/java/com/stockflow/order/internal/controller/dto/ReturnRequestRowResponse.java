@@ -45,5 +45,10 @@ public record ReturnRequestRowResponse(UUID id, String rmaNumber, UUID orderId, 
                                        String customerName,
                                        @Schema(description = "The code the customer is known by; set where "
                                                + "customerName is", example = "0312345678")
-                                       String customerCode) {
+                                       String customerCode,
+                                       @Schema(description = "The warehouse the goods come back to: its order's, "
+                                               + "where a return receipt for it is opened, from one lookup for the "
+                                               + "page. Null on the customer's own list and when the order never "
+                                               + "left a warehouse")
+                                       UUID warehouseId) {
 }

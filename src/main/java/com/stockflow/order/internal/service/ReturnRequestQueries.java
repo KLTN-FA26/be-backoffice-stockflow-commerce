@@ -135,6 +135,22 @@ public class ReturnRequestQueries {
                 .flatMap(warehouses::findWarehouse);
     }
 
+    /**
+     * The warehouse the goods of the returns of the orders {@code orderIds} come back to, by order: their orders'
+     * warehouses, read in one statement for a page (an order with none is not in the map).
+     */
+    public java.util.Map<UUID, UUID> returnWarehouseIds(java.util.Collection<UUID> orderIds) {
+        if (orders == null || orderIds.isEmpty()) {
+            return java.util.Map.of();
+        }
+        return orders.warehouseIdsOf(orderIds);
+    }
+
+    /** {@link #returnWarehouseIds} of one return; null when its order has no warehouse. */
+    public UUID returnWarehouseId(ReturnRequest request) {
+        return returnWarehouseIds(List.of(request.orderId())).get(request.orderId());
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     void returnWarehouses(com.stockflow.order.internal.domain.OrderRepository orders,
                           com.stockflow.warehouse.api.WarehouseService warehouses) {
