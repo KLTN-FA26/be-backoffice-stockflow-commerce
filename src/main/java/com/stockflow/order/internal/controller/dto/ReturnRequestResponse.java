@@ -88,7 +88,11 @@ public record ReturnRequestResponse(
         @Schema(description = "Who withdrew it; null when cancelledBy is null or unknown")
         String cancelledByName,
         @Schema(description = "Who recorded the customer's custody choice; null when custodyChoiceBy is null or unknown")
-        String custodyChoiceByName) implements ReturnView {
+        String custodyChoiceByName,
+        @Schema(description = "The warehouse the goods come back to: its order's, where a return receipt for it is "
+                + "opened (ReturnReceiptService) - the receipt screen fills it in and offers its quarantine areas. "
+                + "Null when the order never left a warehouse")
+        UUID warehouseId) implements ReturnView {
 
     /**
      * A carton of the return held for the customer (WF-05 Q-4): {@code ownership} CUSTOMER_HELD while it waits,

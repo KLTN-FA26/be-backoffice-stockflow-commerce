@@ -38,6 +38,13 @@ public interface OrderRepository {
      */
     java.util.List<Order> findAllForReading(java.util.Collection<UUID> ids);
 
+    /**
+     * The warehouse each of the orders {@code ids} ships from, in one statement per chunk of ids and nothing else of
+     * them read: a list naming the warehouse of every row (a return's goods come back to it). Orders with no warehouse,
+     * or that do not exist, are not in the map.
+     */
+    java.util.Map<UUID, UUID> warehouseIdsOf(java.util.Collection<UUID> ids);
+
     Optional<Order> findByIdForUpdate(OrderId id);
 
     /**
