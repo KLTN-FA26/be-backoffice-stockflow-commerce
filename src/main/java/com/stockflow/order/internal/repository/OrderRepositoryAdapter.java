@@ -114,6 +114,17 @@ class OrderRepositoryAdapter implements OrderRepository, OrderSearchRepository {
         return found;
     }
 
+    @Override
+    public java.util.Map<UUID, UUID> warehouseIdsOf(Collection<UUID> ids) {
+        java.util.Map<UUID, UUID> found = new HashMap<>();
+        for (List<UUID> chunk : IdLists.chunks(new java.util.LinkedHashSet<>(ids))) {
+            for (Object[] row : jpa.warehouseIdsOf(chunk)) {
+                found.put((UUID) row[0], (UUID) row[1]);
+            }
+        }
+        return found;
+    }
+
     private List<Order> readAll(List<UUID> asked) {
         entityManager.createQuery("""
                         select distinct l from OrderLineJpaEntity l left join fetch l.reservationIds

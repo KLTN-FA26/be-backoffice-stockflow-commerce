@@ -385,7 +385,7 @@ class ReturnRequestController {
                                         java.util.function.Function<String, String> thumbnails,
                                         List<com.stockflow.inventory.api.HeldCarton> cartons) {
         return ReturnWebMapper.toResponse(request, history, thumbnails, cartons,
-                ReturnWebMapper.namesOf(request, history, identities, customers));
+                ReturnWebMapper.namesOf(request, history, identities, customers), queries.returnWarehouseId(request));
     }
 
     @GetMapping("/returns/me")
@@ -440,8 +440,11 @@ class ReturnRequestController {
         // One lookup for the customers of the whole page - not one per row.
         var labels = customers.labels(found.items().stream().map(ReturnRequestQueries.Item::customerId)
                 .filter(java.util.Objects::nonNull).distinct().toList());
+        // And one for the warehouses the goods come back to: the receipt screen fills the warehouse in from it.
+        var warehouses = queries.returnWarehouseIds(found.items().stream().map(ReturnRequestQueries.Item::orderId)
+                .filter(java.util.Objects::nonNull).distinct().toList());
         return ApiResponse.ok(found.map(item -> ReturnWebMapper.toRow(item,
-                item.customerId() == null ? null : labels.get(item.customerId()))));
+                item.customerId() == null ? null : labels.get(item.customerId()), warehouses.get(item.orderId()))));
     }
 
     @GetMapping("/returns/{returnId}")

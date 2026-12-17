@@ -43,18 +43,21 @@ class ReturnResolutionController {
     private final ReturnRequestService returns;
     private final com.stockflow.identity.api.IdentityService identities;
     private final com.stockflow.customer.api.CustomerService customers;
+    private final com.stockflow.order.internal.service.ReturnRequestQueries queries;
 
     ReturnResolutionController(ReturnRequestService returns, com.stockflow.identity.api.IdentityService identities,
-                               com.stockflow.customer.api.CustomerService customers) {
+                               com.stockflow.customer.api.CustomerService customers,
+                               com.stockflow.order.internal.service.ReturnRequestQueries queries) {
         this.returns = returns;
         this.identities = identities;
         this.customers = customers;
+        this.queries = queries;
     }
 
     /** The staff view with the names of its people and its customer, as GET /returns/{id} answers it. */
     private ReturnRequestResponse staff(com.stockflow.order.internal.domain.ReturnRequest request) {
         return ReturnWebMapper.toResponse(request, List.of(), key -> null, null,
-                ReturnWebMapper.namesOf(request, List.of(), identities, customers));
+                ReturnWebMapper.namesOf(request, List.of(), identities, customers), queries.returnWarehouseId(request));
     }
 
     @PostMapping("/{returnId}/resolution")
