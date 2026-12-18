@@ -99,6 +99,8 @@ public interface ShippingAddressChanges {
                          BigDecimal surcharge, BigDecimal surchargeTaxRate, BigDecimal surchargeTaxAmount,
                          UUID feeInstallmentId, Instant surchargeEnteredAt, UUID surchargeEnteredBy) {
 
+        /** Whether the Accountant has still to enter it; in the answer as {@code pending} (HOP-DONG-API-L6 E). */
+        @com.fasterxml.jackson.annotation.JsonProperty("pending")
         public boolean pending() {
             return surchargeEnteredAt == null;
         }
