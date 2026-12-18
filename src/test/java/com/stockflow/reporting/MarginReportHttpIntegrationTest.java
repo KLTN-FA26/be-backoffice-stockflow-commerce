@@ -1,9 +1,5 @@
 package com.stockflow.reporting;
 
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.security.Role;
@@ -11,11 +7,11 @@ import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredIntegrationTest;
 import com.stockflow.support.SecuredMvc;
+import com.stockflow.support.SqlLog;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -23,7 +19,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -150,37 +145,27 @@ class MarginReportHttpIntegrationTest {
         long summary = statements(() -> mockMvc.perform(get(BASE + "/summary?salesUserId="
                 + customer.sales().userId()).header("Authorization", token)).andExpect(status().isOk()));
 
-        // Measured 16/12/2026: 7 for a page of one row and of three (the request's own included), 5 for the summary.
+        // Measured 18/12/2026 at the JDBC boundary: 5 for a page of one row and of three (the request's own included),
+        // 4 for the summary. (The log helper of 16/12 said 7 and 5: the same statements plus a JdbcTemplate header
+        // line per JdbcTemplate query.)
         assertThat(forThree).as("statements: one row %d, three rows %d", forOne, forThree).isEqualTo(forOne);
-        assertThat(forOne).as("a small fixed number").isLessThanOrEqualTo(10);
-        assertThat(summary).as("the summary").isLessThanOrEqualTo(10);
+        assertThat(forOne).as("a small fixed number").isLessThanOrEqualTo(8);
+        assertThat(summary).as("the summary").isLessThanOrEqualTo(9);
     }
 
-    /** The SQL statements Hibernate and JdbcTemplate run on this thread during {@code call}. */
-    private static long statements(ThrowingRunnable call) throws Exception {
-        String thread = Thread.currentThread().getName();
-        List<Logger> loggers = new ArrayList<>();
-        List<Level> levels = new ArrayList<>();
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
-        appender.start();
-        for (String name : List.of("org.hibernate.SQL", "org.springframework.jdbc.core.JdbcTemplate")) {
-            Logger logger = (Logger) LoggerFactory.getLogger(name);
-            loggers.add(logger);
-            levels.add(logger.getLevel());
-            logger.setLevel(Level.DEBUG);
-            logger.addAppender(appender);
-        }
-        try {
-            call.run();
-        } finally {
-            for (int i = 0; i < loggers.size(); i++) {
-                loggers.get(i).detachAppender(appender);
-                loggers.get(i).setLevel(levels.get(i));
+    /**
+     * The statements this thread gave the database during {@code call} ({@link SqlLog}: at the JDBC boundary, so a log
+     * level another context reset meanwhile cannot make it count nothing). Each statement once - the log helper this
+     * replaced also counted JdbcTemplate's "Executing prepared SQL query" line, so one JdbcTemplate query was two.
+     */
+    private static long statements(ThrowingRunnable call) {
+        return SqlLog.during(() -> {
+            try {
+                call.run();
+            } catch (Exception failed) {
+                throw new AssertionError(failed);
             }
-        }
-        return appender.list.stream().filter(e -> thread.equals(e.getThreadName()))
-                .filter(e -> e.getLoggerName().equals("org.hibernate.SQL")
-                        || e.getFormattedMessage().startsWith("Executing")).count();
+        }).size();
     }
 
     @FunctionalInterface

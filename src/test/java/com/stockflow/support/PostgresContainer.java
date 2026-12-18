@@ -1,5 +1,6 @@
 package com.stockflow.support;
 
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.autoconfigure.jdbc.JdbcConnectionDetails;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -25,6 +26,10 @@ import org.springframework.core.env.Environment;
  * run would still be missing on the next, and tests would start failing after a few builds for
  * reasons that look nothing like their cause. The shared server is still started fresh per build;
  * only contexts within one build share it.</p>
+ *
+ * <p><b>The statements a call runs are observable here</b> ({@link SqlCapture}, read through {@link SqlLog}): every
+ * integration test imports this class for its database, so wrapping the data source here reaches all of them without
+ * a property per class and without one more context configuration for the cache to keep.</p>
  */
 @TestConfiguration(proxyBeanMethods = false)
 public class PostgresContainer {
@@ -32,5 +37,11 @@ public class PostgresContainer {
     @Bean
     JdbcConnectionDetails postgresDatabase(Environment environment) {
         return SharedPostgres.freshDatabase(environment);
+    }
+
+    /** Static: a post-processor must exist before the beans it processes, this configuration's included. */
+    @Bean
+    static BeanPostProcessor sqlCapture() {
+        return new SqlCapture.DataSources();
     }
 }
