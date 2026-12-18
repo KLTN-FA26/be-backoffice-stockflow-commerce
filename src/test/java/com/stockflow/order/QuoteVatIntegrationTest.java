@@ -159,7 +159,7 @@ class QuoteVatIntegrationTest {
             assertThat(fee.taxRate()).isEqualByComparingTo(rate);
         });
 
-        Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(sku, List.of(
+        Quotes.QuoteView priced = drawnQuotes.edit(sales, drafted.id(), drafted.version(), draft(sku, List.of(
                 new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000")),
                 new Quotes.Fee(FeeKind.SHIPPING_FEE, null, new BigDecimal("300000")))));
         // 90,000 of goods + 800,000 of fees; VAT at the day's rate each: at 10%, 9,000 + 50,000 + 30,000.
@@ -239,7 +239,7 @@ class QuoteVatIntegrationTest {
         CustomerSkuRows.produced(jdbc, tx, customerId, sku);
         assertThatThrownBy(() -> sendable().send(sales, drafted.id(), drafted.version()))
                 .extracting(QuoteVatIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_PLATE_FEE_REORDER);
-        Quotes.QuoteView edited = quotes.edit(sales, drafted.id(), drafted.version(), draft(sku, List.of()));
+        Quotes.QuoteView edited = drawnQuotes.edit(sales, drafted.id(), drafted.version(), draft(sku, List.of()));
         assertThat(edited.fees()).as("the reorder has none").isEmpty();
         assertThat(sendable().send(sales, drafted.id(), edited.version()).status()).isEqualTo(QuoteStatus.SENT);
     }
@@ -251,7 +251,7 @@ class QuoteVatIntegrationTest {
         UUID manager = new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager).staff("SALES_MANAGER");
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10).sku();
         // Cost 2,800 a piece: floor 3,080, suggested 3,640 - 3,800 is at or above it, 3,000 under the floor.
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 2_800);
+        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku, 2_800);
         Quotes.QuoteView near = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 3,
                         List.of(new Quotes.Tier(1, new BigDecimal("3800"))))), null, List.of()));

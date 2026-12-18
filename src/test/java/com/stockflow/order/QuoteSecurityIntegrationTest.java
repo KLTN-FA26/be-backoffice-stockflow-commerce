@@ -140,7 +140,7 @@ class QuoteSecurityIntegrationTest {
         UUID customerA = customerOf(userA);
         customerOf(userB);
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerA, 10).sku();
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
+        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
         String sales = token(user(), "SALES_STAFF");
         String a = token(userA, "CUSTOMER");
         String b = token(userB, "CUSTOMER");
@@ -205,7 +205,7 @@ class QuoteSecurityIntegrationTest {
         UUID customerA = customerOf(userA);
         customerOf(userB);
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerA, 10).sku();
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
+        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
         String sales = token(user(), "SALES_STAFF");
         String a = token(userA, "CUSTOMER");
         String b = token(userB, "CUSTOMER");
@@ -247,7 +247,7 @@ class QuoteSecurityIntegrationTest {
         UUID userA = user();
         UUID customerA = customerOf(userA);
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerA, 10).sku();
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
+        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
         UUID project = com.stockflow.support.QuoteProjects.ofSku(jdbc, customerA, sku);
         UUID otherProject = UUID.randomUUID();
         tx.executeWithoutResult(s -> jdbc.update("""

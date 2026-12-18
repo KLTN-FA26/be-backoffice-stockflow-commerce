@@ -43,8 +43,15 @@ import java.util.UUID;
  */
 public final class PricingRequests {
 
-    /** A line to confirm: a SKU, its cartons and their split over the batches (one figure per batch). */
-    public record Line(String sku, int cartons, List<Integer> batchCartons) {
+    /**
+     * A line to confirm: a SKU, its cartons and their split over the batches (one figure per batch); on a SUPPLEMENT
+     * request, the base order's line it changes (null for a line it adds).
+     */
+    public record Line(String sku, int cartons, List<Integer> batchCartons, UUID amendsOrderLineId) {
+
+        public Line(String sku, int cartons, List<Integer> batchCartons) {
+            this(sku, cartons, batchCartons, null);
+        }
 
         /** All {@code cartons} in one batch. */
         public static Line of(String sku, int cartons) {
@@ -92,6 +99,20 @@ public final class PricingRequests {
     /** {@link #confirmed(UUID, List, int, PricingDeliveryAddress)} for the design project {@code projectId}. */
     public PricingRequest confirmed(UUID customerId, UUID projectId, List<Line> lines, int batches,
                                     PricingDeliveryAddress address) {
+        return confirmed(customerId, projectId, PricingRequestSource.REORDER, null, lines, batches, address);
+    }
+
+    /**
+     * A SUPPLEMENT request (D16) of the order {@code orderId} of {@code customerId}: {@code lines} add SKUs or change the
+     * order lines they name, in {@code batches} batches, delivered to {@code address}; confirmed now: AWAITING_ROUTE.
+     */
+    public PricingRequest supplementConfirmed(UUID customerId, UUID orderId, List<Line> lines, int batches,
+                                              PricingDeliveryAddress address) {
+        return confirmed(customerId, null, PricingRequestSource.SUPPLEMENT, orderId, lines, batches, address);
+    }
+
+    private PricingRequest confirmed(UUID customerId, UUID projectId, PricingRequestSource source, UUID amendsOrderId,
+                                     List<Line> lines, int batches, PricingDeliveryAddress address) {
         return tx.execute(s -> {
             UUID by = ReferenceRows.user(em);
             List<PricingRequest.LineDraft> drafts = new ArrayList<>();
@@ -105,10 +126,10 @@ public final class PricingRequests {
                          LIMIT 1""", line.sku());
                 drafts.add(new PricingRequest.LineDraft(Identifiers.newId(), (UUID) sku.get("sku_id"), line.sku(),
                         (UUID) sku.get("snapshot_id"), null, (UUID) sku.get("unit_id"),
-                        ((Number) sku.get("factor")).intValue(), line.cartons(), line.batchCartons(), null));
+                        ((Number) sku.get("factor")).intValue(), line.cartons(), line.batchCartons(), line.amendsOrderLineId()));
             }
-            PricingRequest.Draft draft = new PricingRequest.Draft(customerId, projectId, PricingRequestSource.REORDER, null,
-                    null, null, null, batches, null, List.of(), address, null, drafts, by);
+            PricingRequest.Draft draft = new PricingRequest.Draft(customerId, projectId, source, null,
+                    null, null, amendsOrderId, batches, null, List.of(), address, null, drafts, by);
             Instant now = Instant.now();
             String number = PricingRequest.number(BusinessCalendar.date(now), requests.nextNumberSequence());
             PricingRequest request = PricingRequest.create(Identifiers.newId(), number, draft, BusinessHours.standard(),

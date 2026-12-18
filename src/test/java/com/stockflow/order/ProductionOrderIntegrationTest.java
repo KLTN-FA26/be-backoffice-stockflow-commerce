@@ -1862,11 +1862,8 @@ class ProductionOrderIntegrationTest {
                 quotes.get(portal, sent.id()).version(), Map.of()));
         UUID orderId = quotes.convert(sales, accepted.id(), new com.stockflow.order.internal.service.Quotes
                 .Conversion(accepted.version(), null, null)).convertedOrder().orderId();
-        var opened = supplements.open(sales, accepted.id(), UUID.randomUUID(), null);
-        var edited = quotes.edit(sales, opened.id(), opened.version(), new com.stockflow.order.internal.service.Quotes
-                .Draft(opened.validUntil(), opened.terms(), List.of(new com.stockflow.order.internal.service.Quotes
-                .Line(sku.sku(), 3, tiers, false, null, BigDecimal.ZERO, null, null)), null, List.of(), null, null,
-                null, null, com.stockflow.support.DemoData.WAREHOUSE_HCM, List.of()));
+        var edited = drawnQuotes.supplement(sales, accepted.id(), List.of(new com.stockflow.order.internal.service
+                .Quotes.Line(sku.sku(), 3, tiers)), List.of(), List.of());
         var waiting = sendable.send(sales, edited.id(), quotes.get(sales, edited.id()).version());
         return new SentSupplement(orderId, waiting.id(), quotes.get(portal, waiting.id()).version(), portal);
     }

@@ -183,7 +183,7 @@ class CustomerPricingIntegrationTest {
     void aNegotiatedPriceFarBelowWaitsForTheSalesManagerAndOnlyTheCustomerAccepts() throws Exception {
         Buyer buyer = buyer("ACTIVE");
         String sku = ownSku(buyer);
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 750);   // floor 825 a piece
+        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku, 750);   // floor 825 a piece
         CurrentUser salesUser = salesUser();
 
         // Invalid prices are refused on the server, whoever negotiated them.
@@ -236,7 +236,7 @@ class CustomerPricingIntegrationTest {
                 .andExpect(jsonPath("$.data.lines[0].tiers[0].unitPrice").value(800));
 
         // The quote keeps its negotiated price when the SKU's cost changes (14 BR-06): a new sheet above the price.
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 2_000);
+        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku, 2_000);
         assertThat(quotes.get(salesUser, created.id()).lines().getFirst().tiers())
                 .extracting(t -> t.unitPrice().longValue()).containsExactly(800L);
     }

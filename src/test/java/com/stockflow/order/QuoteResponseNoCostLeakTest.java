@@ -6,7 +6,6 @@ import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
 import com.stockflow.order.internal.service.Quotes;
-import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
@@ -64,6 +63,7 @@ class QuoteResponseNoCostLeakTest {
     @Autowired ObjectMapper json;
     @Autowired ApplicationContext context;
     @Autowired Quotes quotes;
+    @Autowired com.stockflow.support.DrawnQuotes drawnQuotes;
     @Autowired com.stockflow.customer.api.CustomerService customers;
 
     private SecuredMvc http;
@@ -96,13 +96,12 @@ class QuoteResponseNoCostLeakTest {
         tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET project_id = ?, owner_user_id = ? "
                 + "WHERE id = ?", project, account, design));
         sku = issued.sku();
-        CostSheetRows.cover(jdbc, tx, entityManager, sku, COST);
     }
 
     private Quotes.QuoteView draft(long unitPrice) {
         Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                 List.of(new Quotes.Line(sku, 10, List.of(new Quotes.Tier(1, BigDecimal.valueOf(unitPrice))))));
-        return quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project, draft));
+        return drawnQuotes.create(sales, customer, draft, java.util.Map.of(sku, COST));
     }
 
     @Test
@@ -127,7 +126,9 @@ class QuoteResponseNoCostLeakTest {
                 .content(json.writeValueAsString(Map.of("version", version)))).andExpect(status().isOk())));
         bodies.add(body(http.asRole(Role.SALES_STAFF, salesId, post("/api/v1/quotes/price-check")
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of(
-                        "customerId", customer, "lines", List.of(Map.of("sku", sku, "cartons", 10,
+                        "pricingRequestId", toSend.pricingRequest().id(), "lines", List.of(Map.of(
+                                "lineId", jdbc.queryForObject("SELECT id FROM ordering.pricing_request_line "
+                                        + "WHERE pricing_request_id = ?", UUID.class, toSend.pricingRequest().id()),
                                 "cartonPrice", BigDecimal.valueOf((COST - 500) * 50)))))))
                 .andExpect(status().isOk())));
 

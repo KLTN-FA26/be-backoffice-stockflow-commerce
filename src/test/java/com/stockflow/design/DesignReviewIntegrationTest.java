@@ -987,7 +987,7 @@ class DesignReviewIntegrationTest {
                 tx, entityManager, customerId, 50);
         UUID parentSet = tx.execute(s -> com.stockflow.support.PlateSetRows.notMade(jdbc, parent.id()));
         UUID parentSheet = com.stockflow.support.CostSheetRows.sheet(jdbc, tx, parent.sku(), accountant, from, until,
-                new long[][] {{1, 1500}, {100, 1300}});
+                new long[][] {{1, 1500}});
         if (banded) {
             tx.executeWithoutResult(s -> jdbc.update("""
                     INSERT INTO ordering.sku_margin_override (id, cost_sheet_id, min_markup_percent,

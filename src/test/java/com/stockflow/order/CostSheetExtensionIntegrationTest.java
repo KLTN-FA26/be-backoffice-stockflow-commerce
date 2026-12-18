@@ -108,9 +108,10 @@ class CostSheetExtensionIntegrationTest {
             + "by whoever clicked; the old one superseded; its SKU band goes with it")
     void extensionKeepsTheFiguresAndTheBand() throws Exception {
         UUID old = CostSheetRows.sheet(jdbc, tx, sku, accountant, today.minusDays(20), today.plusDays(3),
-                new long[][] {{1, 1200}, {50, 1000}});
+                new long[][] {{1, 1200}});
+        // A request's sheet has one break, at 1 carton (D3): the band's break pair is on that one.
         marginPolicies.putOverride(old, new MarginPolicyService.PutOverrideCommand(null, new BigDecimal("20"),
-                new BigDecimal("45"), Map.of(50, MarginPair.of("15", "30")), "khách lớn", null), manager);
+                new BigDecimal("45"), Map.of(1, MarginPair.of("15", "30")), "khách lớn", null), manager);
         UUID oldBand = jdbc.queryForObject("SELECT id FROM ordering.sku_margin_override WHERE cost_sheet_id = ?",
                 UUID.class, old);
 
@@ -128,16 +129,16 @@ class CostSheetExtensionIntegrationTest {
         List<String> breaks = new ArrayList<>();
         extended.at("/breaks").forEach(b -> breaks.add(b.at("/minCartons").asInt() + "@"
                 + b.at("/unitCost").decimalValue().toBigInteger()));
-        assertThat(breaks).containsExactly("1@1200", "50@1000");
+        assertThat(breaks).containsExactly("1@1200");
         // The band followed: the same pairs and reason, kept from the old band, set by the manager who set it.
         assertThat(extended.at("/override/minMarkupPercent").decimalValue()).isEqualByComparingTo("20");
         assertThat(extended.at("/override/targetMarkupPercent").decimalValue()).isEqualByComparingTo("45");
-        assertThat(extended.at("/override/breaks/0/minCartons").asInt()).isEqualTo(50);
+        assertThat(extended.at("/override/breaks/0/minCartons").asInt()).isEqualTo(1);
         assertThat(extended.at("/override/breaks/0/minMarkupPercent").decimalValue()).isEqualByComparingTo("15");
         assertThat(extended.at("/override/reason").asText()).isEqualTo("khách lớn");
         assertThat(extended.at("/override/keptFromOverrideId").asText()).isEqualTo(oldBand.toString());
         assertThat(extended.at("/override/setBy").asText()).isEqualTo(manager.toString());
-        assertThat(extended.at("/breaks/1/band/layer").asText()).isEqualTo("SKU");
+        assertThat(extended.at("/breaks/0/band/layer").asText()).isEqualTo("SKU");
 
         assertThat(jdbc.queryForMap("SELECT status, superseded_by_id FROM ordering.sku_cost_sheet WHERE id = ?", old))
                 .containsEntry("status", "SUPERSEDED").containsEntry("superseded_by_id", id);

@@ -146,7 +146,7 @@ class QuoteListReadsIntegrationTest {
     private Quotes.QuoteView drafted(BigDecimal unitPrice) {
         Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId,
                 draft(unitPrice, null));
-        return quotes.edit(sales, drafted.id(), drafted.version(), draft(unitPrice, new BigDecimal("500000")));
+        return drawnQuotes.edit(sales, drafted.id(), drafted.version(), draft(unitPrice, new BigDecimal("500000")));
     }
 
     /** Priced like the reference and sent; the customer sees it. */

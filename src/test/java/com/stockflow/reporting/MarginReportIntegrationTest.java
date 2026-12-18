@@ -161,27 +161,23 @@ class MarginReportIntegrationTest {
         assertThat(lineA.zone()).isEqualTo(Zone.DISCRETION);
         assertThat(lineA.reversal()).isFalse();
         figures(lineA.figures(), 1, 1, 60_000, 48_000, 12_000, "25.00");
-        assertThat(lineA.tiers()).extracting(Tier::minCartons).containsExactly(1, 5);
-        Tier fromOne = lineA.tiers().get(0);
-        assertThat(fromOne.applied()).isFalse();
-        money(fromOne.unitPrice(), 2000);
-        money(fromOne.unitCost(), 1000);
-        money(fromOne.floorUnitPrice(), 1200);
-        money(fromOne.marginAmount(), 1000);
-        assertThat(fromOne.marginOnCostPercent()).isEqualByComparingTo("100.00");
-        assertThat(fromOne.zone()).isEqualTo(Zone.AT_OR_ABOVE_SUGGESTED);
-        assertThat(fromOne.minMarkupPercent()).isEqualByComparingTo("20");
-        assertThat(fromOne.targetMarkupPercent()).isEqualByComparingTo("50");
-        assertThat(fromOne.layer()).isEqualTo("SKU");
-        assertThat(fromOne.approval()).isNull();
-        Tier fromFive = lineA.tiers().get(1);
-        assertThat(fromFive.applied()).isTrue();
-        money(fromFive.unitCost(), 800);
-        money(fromFive.floorUnitPrice(), 960);
-        money(fromFive.marginAmount(), 200);
-        assertThat(fromFive.marginOnCostPercent()).as("960 = the floor would read 20.00, the minimum")
-                .isEqualByComparingTo("25.00");
-        assertThat(fromFive.zone()).isEqualTo(Zone.DISCRETION);
+        // A quote drawn from a pricing request has one price per line, at its cartons (ADR-0022, D8), banded on the
+        // request's sheet at the cost of those cartons: one break, the one charged.
+        assertThat(lineA.tiers()).singleElement().satisfies(only -> {
+            assertThat(only.minCartons()).isEqualTo(6);
+            assertThat(only.applied()).isTrue();
+            money(only.unitPrice(), 1000);
+            money(only.unitCost(), 800);
+            money(only.floorUnitPrice(), 960);
+            money(only.marginAmount(), 200);
+            assertThat(only.marginOnCostPercent()).as("960 = the floor would read 20.00, the minimum")
+                    .isEqualByComparingTo("25.00");
+            assertThat(only.zone()).isEqualTo(Zone.DISCRETION);
+            assertThat(only.minMarkupPercent()).isEqualByComparingTo("20");
+            assertThat(only.targetMarkupPercent()).isEqualByComparingTo("50");
+            assertThat(only.layer()).isEqualTo("SKU");
+            assertThat(only.approval()).isNull();
+        });
 
         Line lineB = first.lines().get(1);
         assertThat(lineB.printProductTypeId()).as("the type banded with").isEqualTo(kraft);
@@ -230,8 +226,8 @@ class MarginReportIntegrationTest {
         figures(summary.byZone().get(Zone.AT_OR_ABOVE_SUGGESTED), 1, 1, 24_000, 12_000, 12_000, "100.00");
         figures(summary.byZone().get(Zone.BELOW_FLOOR), 1, 1, 33_000, 30_000, 3_000, "10.00");
         figures(summary.byZone().get(Zone.BELOW_COST), 1, 1, 21_600, 24_000, -2_400, "-10.00");
-        // The breaks shown: Q1 A from 1 and B (AT_OR_ABOVE), Q1 A from 5 (DISCRETION), Q2, Q3.
-        assertThat(summary.tiersByZone().get(Zone.AT_OR_ABOVE_SUGGESTED).lines()).isEqualTo(2);
+        // The breaks shown, one per line: Q1 B (AT_OR_ABOVE), Q1 A (DISCRETION), Q2, Q3.
+        assertThat(summary.tiersByZone().get(Zone.AT_OR_ABOVE_SUGGESTED).lines()).isEqualTo(1);
         assertThat(summary.tiersByZone().get(Zone.AT_OR_ABOVE_SUGGESTED).rows()).isEqualTo(1);
         assertThat(summary.tiersByZone().get(Zone.DISCRETION).lines()).isEqualTo(1);
         assertThat(summary.tiersByZone().get(Zone.BELOW_FLOOR).lines()).isEqualTo(1);
@@ -264,7 +260,7 @@ class MarginReportIntegrationTest {
             assertThat(row.rowAt()).as("dated by its conversion").isEqualTo(row.convertedAt());
             figures(row.totals(), 1, 2, 84_000, 60_000, 24_000, "40.00");
             assertThat(row.lines()).allSatisfy(l -> assertThat(l.tiers()).as("the break sold only").hasSize(1));
-            assertThat(row.lines().getFirst().tiers().getFirst().minCartons()).isEqualTo(5);
+            assertThat(row.lines().getFirst().tiers().getFirst().minCartons()).isEqualTo(6);
             assertThat(row.plateSetId()).isNull();
             assertThat(row.plateCostBorneByCompany()).isNull();
         });
@@ -354,8 +350,9 @@ class MarginReportIntegrationTest {
         UUID dearer = world.cost(a.sku(), new long[][] {{1, 5000}});
         world.policy(dearer, new BigDecimal("200"), new BigDecimal("300"));
         world.cost(b.sku(), new long[][] {{1, 4000}});
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sku_cost_sheet WHERE sku IN (?, ?) "
-                + "AND status = 'ACTIVE' AND id <> ?", Long.class, a.sku(), b.sku(), dearer)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT status FROM ordering.sku_cost_sheet WHERE id = ?", String.class,
+                dearer)).as("the new cost is in force - in a request of its own, beside the quotes' (D3)")
+                .isEqualTo("ACTIVE");
 
         assertThat(margins.page(quotesOf(c1), 0, 20).items()).isEqualTo(quotesBefore);
         assertThat(margins.page(orders, 0, 20).items()).isEqualTo(ordersBefore);
@@ -374,11 +371,8 @@ class MarginReportIntegrationTest {
                 UUID.class, o1, a.sku());
         UUID orderLineB = jdbc.queryForObject("SELECT id FROM ordering.order_line WHERE order_id = ? AND sku = ?",
                 UUID.class, o1, b.sku());
-        Quotes.QuoteView opened = supplements.open(c1.sales(), q1.id(), UUID.randomUUID(), null);
-        Quotes.QuoteView edited = quotes.edit(c1.sales(), opened.id(), opened.version(), new Quotes.Draft(
-                opened.validUntil(), opened.terms(), List.of(new Quotes.Line(a.sku(), cartons,
-                tiers, false, null, BigDecimal.ZERO, null, orderLineA)),
-                null, List.of(), null, null, null, null, DemoData.WAREHOUSE_HCM, List.of(orderLineB)));
+        Quotes.QuoteView edited = world.supplement(c1, q1, List.of(new Quotes.Line(a.sku(), cartons, tiers, false,
+                null, null, null, orderLineA)), List.of(orderLineB));
         world.acceptedAsSent(c1, edited);
         assertThat(jdbc.queryForObject("SELECT status FROM ordering.quote WHERE id = ?", String.class, edited.id()))
                 .isEqualTo("CONVERTED");
@@ -408,7 +402,7 @@ class MarginReportIntegrationTest {
         assertThat(backA.sku()).isEqualTo(a.sku());
         assertThat(backA.cartons()).isEqualTo(6);
         assertThat(backA.tiers()).singleElement().satisfies(t -> {
-            assertThat(t.minCartons()).isEqualTo(5);
+            assertThat(t.minCartons()).isEqualTo(6);
             assertThat(t.approval()).isNull();
         });
         figures(backA.figures(), 1, 1, -60_000, -48_000, -12_000, "25.00");
@@ -483,13 +477,12 @@ class MarginReportIntegrationTest {
     }
 
     @Test
-    @DisplayName("Charged break: a supplement that takes the SKU over a break is read at the break it is charged at, "
-            + "with that break's cost read at the SKU's cartons - and a quote never holds a SKU on two lines")
+    @DisplayName("Charged break: a supplement that takes the SKU to 12 cartons has one price, at those cartons, read at "
+            + "the cost of those cartons - and a quote never holds a SKU on two lines")
     void aSupplementOverABreakIsReadAtTheChargedBreak() {
-        // A to 12 cartons at 2 000 from 1 / 1 000 from 10. The customer is charged the break 12 cartons fall in, from
-        // 10 (Quote.accept, QuoteLine.priceFor), and its band was read at those 12 cartons (V20270420002150): A's cost
-        // break from 5, 800 (floor 960, suggested 1 200: DISCRETION). The break from 1 is read at its own first carton:
-        // cost 1 000, floor 1 200, 2 000 >= 1 500: AT_OR_ABOVE_SUGGESTED, offered, not charged.
+        // A to 12 cartons at 1 000 (the break of before from 10). Drawn from a SUPPLEMENT request (ADR-0022, D16), the
+        // line has one price at its 12 cartons, banded at the cost of those cartons: A's cost from 5, 800 (floor 960,
+        // suggested 1 200: DISCRETION).
         Quotes.QuoteView supplement = supplemented(12, List.of(new Quotes.Tier(1, new BigDecimal("2000")),
                 new Quotes.Tier(10, new BigDecimal("1000"))));
 
@@ -498,12 +491,9 @@ class MarginReportIntegrationTest {
         Line offered = quoted.lines().getFirst();
         assertThat(offered.reversal()).isFalse();
         assertThat(offered.tiers()).extracting(Tier::minCartons, Tier::applied)
-                .containsExactly(org.assertj.core.groups.Tuple.tuple(1, false),
-                        org.assertj.core.groups.Tuple.tuple(10, true));
-        money(offered.tiers().get(0).unitCost(), 1000);
-        assertThat(offered.tiers().get(0).zone()).isEqualTo(Zone.AT_OR_ABOVE_SUGGESTED);
-        money(offered.tiers().get(1).unitCost(), 800);
-        money(offered.tiers().get(1).floorUnitPrice(), 960);
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(12, true));
+        money(offered.tiers().get(0).unitCost(), 800);
+        money(offered.tiers().get(0).floorUnitPrice(), 960);
         assertThat(offered.zone()).isEqualTo(Zone.DISCRETION);
         money(offered.unitPrice(), 1000);
         money(offered.unitCost(), 800);
@@ -515,7 +505,7 @@ class MarginReportIntegrationTest {
         Row sold = margins.page(orders, 0, 20).items().getFirst();
         Line charged = sold.lines().getFirst();
         assertThat(charged.tiers()).as("the break charged only").singleElement()
-                .satisfies(t -> assertThat(t.minCartons()).isEqualTo(10));
+                .satisfies(t -> assertThat(t.minCartons()).isEqualTo(12));
         money(charged.unitPrice(), 1000);
         figures(charged.figures(), 1, 1, 120_000, 96_000, 24_000, "25.00");
         // The row: +120 000 / +96 000, Q1's A taken back -60 000 / -48 000, Q1's B -24 000 / -12 000 = 36 000 / 36 000.
@@ -672,7 +662,7 @@ class MarginReportIntegrationTest {
             assertThat(lines.getRow(header).getCell(marginColumn).getStringCellValue()).isNotBlank();
             assertThat(lines.getRow(header + 5).getCell(marginColumn).getNumericCellValue()).isEqualTo(24_600d);
             Sheet tiers = book.getSheetAt(1);
-            assertThat(tiers.getLastRowNum()).as("5 breaks shown").isEqualTo(header + 5);
+            assertThat(tiers.getLastRowNum()).as("4 breaks shown, one per line").isEqualTo(header + 4);
         }
     }
 }

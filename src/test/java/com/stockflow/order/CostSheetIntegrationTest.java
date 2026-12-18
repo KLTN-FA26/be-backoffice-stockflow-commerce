@@ -92,7 +92,7 @@ class CostSheetIntegrationTest {
     @Test
     @DisplayName("Sales Staff read no cost; the Sales Manager reads; nobody enters a sheet here any more (D17)")
     void whoMay() throws Exception {
-        UUID sheet = CostSheetRows.cover(jdbc, tx, entityManager, sku);
+        UUID sheet = CostSheetRows.requestSheet(jdbc, tx, entityManager, sku);
         for (MockHttpServletRequestBuilder read : List.of(get(SHEETS), get(SHEETS + "/" + sheet),
                 get("/api/v1/customer-skus/" + sku + "/cost-sheets"))) {
             as(Role.SALES_STAFF, sales, read, null).andExpect(status().isForbidden());
@@ -138,7 +138,7 @@ class CostSheetIntegrationTest {
         for (int i = 0; i < 26; i++) {
             String each = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
             CostSheetRows.sheet(jdbc, tx, each, accountant, today, today.plusDays(30),
-                    new long[][] {{1, 1000 + i}, {10, 900 + i}});
+                    new long[][] {{1, 1000 + i}});
         }
         UUID someSheet = jdbc.queryForObject("SELECT id FROM ordering.sku_cost_sheet WHERE customer_id = ? LIMIT 1",
                 UUID.class, customer);
@@ -158,7 +158,7 @@ class CostSheetIntegrationTest {
     @Test
     @DisplayName("§4.4: a request's sheets are listed by its id and name it; the SKU-level sheet does not")
     void byPricingRequest() throws Exception {
-        CostSheetRows.cover(jdbc, tx, entityManager, sku);
+        CostSheetRows.requestSheet(jdbc, tx, entityManager, sku);
         String asked = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
         PricingRequest costed = new PricingRequests(requests, sheetRows, tx, jdbc, entityManager)
                 .costedForSkus(customer, asked);

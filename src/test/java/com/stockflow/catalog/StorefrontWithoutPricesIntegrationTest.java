@@ -134,7 +134,7 @@ class StorefrontWithoutPricesIntegrationTest {
         // V20270105000100: only a customer's SKU has an inventory item).
         String own = CustomerSkuRows.issueOn(jdbc, tx, owner.customerId(), product, CARTON).sku();
         String others = CustomerSkuRows.issueOn(jdbc, tx, other.customerId(), product, CARTON).sku();
-        CostSheetRows.cover(jdbc, tx, entityManager, own, INTERNAL);
+        CostSheetRows.requestSheet(jdbc, tx, entityManager, own, INTERNAL);
         withoutStandardPrice(product.sku());
         mvc.perform(post(standardPrice(product.sku())).header("Authorization", bearer(manager))
                         .contentType("application/json")

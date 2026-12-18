@@ -195,7 +195,7 @@ class InactiveSkuQuoteIntegrationTest {
         assertThat(((BusinessException) send).getMessage()).contains("line 1");
         assertThat(((BusinessException) send).fieldErrors()).extracting(f -> f.field())
                 .containsExactly("lines[0].sku");
-        assertRefusedFor(catchThrowable(() -> quotes.edit(sales, created.id(), created.version(), draft())),
+        assertRefusedFor(catchThrowable(() -> drawnQuotes.edit(sales, created.id(), created.version(), draft())),
                 "PRODUCT_NOT_PUBLISHED");
         assertRefusedFor(catchThrowable(this::drafted), "PRODUCT_NOT_PUBLISHED");
         assertThat(status(created.id())).isEqualTo(QuoteStatus.DRAFT);

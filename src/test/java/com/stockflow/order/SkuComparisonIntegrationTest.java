@@ -74,8 +74,8 @@ class SkuComparisonIntegrationTest {
     @DisplayName("A revision beside its previous SKU: plates and inks differ, with that SKU's newest cost sheet - from "
             + "the SKU and its cost sheet alike")
     void revisionComparedWithCost() throws Exception {
-        CostSheetRows.cover(jdbc, tx, entityManager, parent.sku(), 900);
-        UUID newest = CostSheetRows.cover(jdbc, tx, entityManager, parent.sku(), 1200);
+        CostSheetRows.requestSheet(jdbc, tx, entityManager, parent.sku(), 900);
+        UUID newest = CostSheetRows.requestSheet(jdbc, tx, entityManager, parent.sku(), 1200);
 
         JsonNode ofSku = data(http.asRole(Role.ACCOUNTANT, accountant,
                 get("/api/v1/customer-skus/" + revision.sku() + "/comparison")).andExpect(status().isOk()));
@@ -95,7 +95,7 @@ class SkuComparisonIntegrationTest {
         assertThat(kept.at("/plateCount").asInt()).isEqualTo(4);
         assertThat(kept.at("/cost").decimalValue()).isEqualByComparingTo("1500000");
 
-        UUID sheet = CostSheetRows.cover(jdbc, tx, entityManager, revision.sku());
+        UUID sheet = CostSheetRows.requestSheet(jdbc, tx, entityManager, revision.sku());
         JsonNode ofSheet = data(http.asRole(Role.ACCOUNTANT, accountant,
                 get("/api/v1/cost-sheets/" + sheet + "/comparison")).andExpect(status().isOk()));
         assertThat(ofSheet.at("/parent/sku").asText()).isEqualTo(parent.sku());
@@ -125,8 +125,8 @@ class SkuComparisonIntegrationTest {
     @Test
     @DisplayName("Sales see the same sides and differences from a quote line, and no field that could carry a cost")
     void salesSeeNoCost() throws Exception {
-        CostSheetRows.cover(jdbc, tx, entityManager, parent.sku(), 1200);
-        CostSheetRows.cover(jdbc, tx, entityManager, revision.sku(), 1300);
+        CostSheetRows.requestSheet(jdbc, tx, entityManager, parent.sku(), 1200);
+        CostSheetRows.requestSheet(jdbc, tx, entityManager, revision.sku(), 1300);
 
         String body = salesView(revision.sku()).andExpect(status().isOk()).andReturn().getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);

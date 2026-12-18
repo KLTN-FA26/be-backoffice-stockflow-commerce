@@ -209,14 +209,14 @@ class Wf02SalesFlowIntegrationTest {
         Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId,
                 draft(List.of()));
         assertThat(drafted.fees()).extracting(Quotes.FeeView::kind).containsExactly(FeeKind.PLATE_FEE);
-        Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(List.of(
+        Quotes.QuoteView priced = drawnQuotes.edit(sales, drafted.id(), drafted.version(), draft(List.of(
                 new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000")))));
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
 
         Quotes.QuoteView seen = quotes.get(portal, sent.id());
         UUID line = seen.lines().getFirst().id();
-        assertThat(seen.lines().getFirst().moq()).as("the lowest tier is the MOQ, in cartons").isEqualTo(2);
+        assertThat(seen.lines().getFirst().moq()).as("one price, at the cartons asked: the MOQ").isEqualTo(4);
         assertThatThrownBy(() -> quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen.version(),
                 Map.of(line, 1)))).extracting(Wf02SalesFlowIntegrationTest::code)
                 .isEqualTo(ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED);
@@ -530,20 +530,10 @@ class Wf02SalesFlowIntegrationTest {
                 new Quotes.Acceptance(seen.version(), Map.of(line, 1)))))).isEqualTo(
                 ErrorCode.QUOTE_ACCEPTANCE_CARTONS_FIXED);
 
-        Throwable below = org.assertj.core.api.Assertions.catchThrowable(() -> drawnQuotes.create(sales, customerId, new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
-                List.of(new Quotes.Line(sku, 1, List.of(new Quotes.Tier(2, new BigDecimal("3000"))))))));
-        assertThat(code(below)).isEqualTo(ErrorCode.QUOTE_BELOW_MOQ);
-        assertThat(((BusinessException) below).details()).containsEntry("moq", 2).containsEntry("cartons", 1)
-                .containsEntry("sku", sku).containsEntry("lineNo", 1);
-        org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.of("vi"));
-        try {
-            var answer = errors.handleBusiness((BusinessException) below);
-            assertThat(answer.getStatusCode().value()).isEqualTo(409);
-            assertThat(answer.getBody().message()).isEqualTo("Dòng 1 (" + sku + "): 1 thùng thấp hơn số lượng đặt tối "
-                    + "thiểu (MOQ) là 2 thùng.");
-        } finally {
-            org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext();
-        }
+        // A quote drawn from a pricing request has one price, at the cartons the request asked (D8, ADR-0022): its MOQ
+        // is those cartons, so the refusal of a line drawn below its lowest break can no longer be reached from here;
+        // QuoteTest keeps the MOQ refusal and its details, LocalizedRefusalsTest its Vietnamese text.
+        assertThat(seen.lines().getFirst().moq()).as("the MOQ is the cartons asked").isEqualTo(4);
         assertThat(quotes.get(portal, sent.id()).status()).as("nothing changed").isEqualTo(QuoteStatus.SENT);
         assertThat(quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen.version(), Map.of(line, 4))).status())
                 .as("at the cartons offered it is taken").isEqualTo(QuoteStatus.ACCEPTED);
@@ -571,7 +561,7 @@ class Wf02SalesFlowIntegrationTest {
                 .convertedOrder().orderId();
         // The SKU's cost is entered again afterwards, far cheaper: the order does not move (14 BR-06). There is no
         // customer price list to change any more (B2.4).
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 100);
+        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku, 100);
         Map<String, Object> line = jdbc.queryForMap("SELECT unit_price, cartons, units_per_carton, tax_rate FROM "
                 + "ordering.order_line WHERE order_id = ?", orderId);
         assertThat((BigDecimal) line.get("unit_price")).as("the accepted tier's price").isEqualByComparingTo("2800");
@@ -607,10 +597,12 @@ class Wf02SalesFlowIntegrationTest {
         assertThat(asSent.suggestedUnitPrice()).isEqualByComparingTo((BigDecimal) frozen.get("suggested_unit_price"));
         assertThat(asSent.costValidUntil()).isNotNull();
 
-        // The cost is entered again, far lower: today's band falls, the sent one stays.
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 100);
+        // The request's cost is entered again, far lower: today's band falls, the sent one stays.
+        UUID request = jdbc.queryForObject("SELECT pricing_request_id FROM ordering.quote WHERE id = ?", UUID.class,
+                sent.id());
+        com.stockflow.support.CostSheetRows.recost(jdbc, tx, request, sku, 100, sales.userId());
         com.stockflow.order.api.QuotePriceBands.Asked asked = new com.stockflow.order.api.QuotePriceBands.Asked(sku, 4);
-        assertThat(priceBands.bandsOf(List.of(asked)).get(asked).floorUnitPrice())
+        assertThat(priceBands.bandsOf(sent.id(), List.of(asked)).get(asked).floorUnitPrice())
                 .isLessThan(asSent.floorUnitPrice());
         assertThat(priceBands.sentBandsOf(sent.id()).get(line)).isEqualTo(asSent);
     }

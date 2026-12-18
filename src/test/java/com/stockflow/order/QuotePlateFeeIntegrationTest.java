@@ -210,7 +210,7 @@ class QuotePlateFeeIntegrationTest {
 
         assertThatThrownBy(() -> sendable().send(sales, second.id(), second.version()))
                 .extracting(QuotePlateFeeIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_PLATE_FEE_REORDER);
-        Quotes.QuoteView edited = quotes.edit(sales, second.id(), second.version(), draft(sku, List.of()));
+        Quotes.QuoteView edited = drawnQuotes.edit(sales, second.id(), second.version(), draft(sku, List.of()));
         assertThat(edited.fees()).isEmpty();
         Quotes.QuoteView sent = sendable().send(sales, second.id(), edited.version());
         assertThat(sent.status()).as("no price review: dropping a fee charged elsewhere is not a price below its "
@@ -417,7 +417,7 @@ class QuotePlateFeeIntegrationTest {
         });
         assertThatThrownBy(() -> sendable().send(sales, draft.id(), draft.version()))
                 .extracting(QuotePlateFeeIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_PLATE_FEE_MISSING);
-        Quotes.QuoteView edited = quotes.edit(sales, draft.id(), draft.version(), draft(sku, List.of()));
+        Quotes.QuoteView edited = drawnQuotes.edit(sales, draft.id(), draft.version(), draft(sku, List.of()));
         assertThat(edited.fees()).singleElement().satisfies(fee ->
                 assertThat(fee.amount()).as("the customer pays the remake").isEqualByComparingTo("900000"));
         assertThat(edited.priceCheck().plateFees().getFirst().reason()).isEqualTo("REMAKE");

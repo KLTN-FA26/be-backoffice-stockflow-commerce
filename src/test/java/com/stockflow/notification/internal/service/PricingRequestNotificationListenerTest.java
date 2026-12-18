@@ -78,7 +78,10 @@ class PricingRequestNotificationListenerTest {
     @DisplayName("Routed: the Accountants; routed with reused costs tells nobody here")
     void routedToTheAccountant() {
         listener.on(new PricingRequestRouted(id, NUMBER, CUSTOMER, 1, "INITIAL", DUE, false, Instant.now()));
-        assertThat(posted(List.of(accountant)).category()).isEqualTo("PRICING_REQUEST_ROUTED");
+        InboxMessage routed = posted(List.of(accountant));
+        assertThat(routed.category()).isEqualTo("PRICING_REQUEST_ROUTED");
+        assertThat(routed.link()).as("the costing screen, where the cost is typed")
+                .isEqualTo("/admin/cost-sheets/pricing-requests/" + id);
 
         Inbox untouched = mock(Inbox.class);
         new PricingRequestNotificationListener(staff, new SalesNotices(audiences, staff, salesStaff), untouched)
@@ -132,6 +135,8 @@ class PricingRequestNotificationListenerTest {
         assertThat(recipients.getValue()).containsExactly(coordinator, manager);
         assertThat(messages.getValue().title())
                 .isEqualTo("Quá hạn chốt kho và nhà in yêu cầu " + NUMBER + " (hạn 10:30 16/12)");
+        assertThat(messages.getValue().link()).as("routing: the request's page")
+                .isEqualTo("/admin/pricing-requests/" + id);
 
         Inbox soonInbox = mock(Inbox.class);
         new PricingRequestNotificationListener(staff, new SalesNotices(audiences, staff, salesStaff), soonInbox)

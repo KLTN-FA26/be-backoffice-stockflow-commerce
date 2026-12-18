@@ -37,7 +37,7 @@ class QuoteCardsAdapterTest {
 
     private void converted(OrderStatus status) {
         when(repository.findById(quote)).thenReturn(Optional.of(mock(Quote.class)));
-        when(quotes.get(any(), eq(quote))).thenReturn(new Quotes.QuoteView(quote, "QT-1", UUID.randomUUID(),
+        when(quotes.get(any(), eq(quote))).thenReturn(QuoteViews.of(quote, "QT-1", UUID.randomUUID(),
                 QuoteStatus.CONVERTED, 1, Instant.now(), null, null, false, List.of(), List.of(), true, null, null,
                 BigDecimal.TEN, BigDecimal.TEN, Instant.now(), UUID.randomUUID(), null, null, null, null,
                 new Quotes.ConvertedOrder(order, "SO-1", status, BigDecimal.TEN), Instant.now(), List.of(),

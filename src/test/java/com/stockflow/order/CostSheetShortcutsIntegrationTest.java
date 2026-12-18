@@ -79,7 +79,7 @@ class CostSheetShortcutsIntegrationTest {
 
     @Test
     @DisplayName("Copy candidates: the SKU's own sheet in force, then those of the SKUs drawn on the same variant, the "
-            + "same customer's first, and the revised SKU's even expired; superseded sheets not offered; nothing saved")
+            + "same customer's first, and the revised SKU's even expired; unrelated sheets not offered; nothing saved")
     void copyCandidatesSaveNothing() throws Exception {
         UUID other = tx.execute(s -> ReferenceRows.customer(entityManager));
         ReferenceRows.ProductRow product = tx.execute(s -> ReferenceRows.publishedProduct(entityManager));
@@ -87,9 +87,9 @@ class CostSheetShortcutsIntegrationTest {
         String sibling = CustomerSkuRows.issueOn(jdbc, tx, customer, product, 10).sku();
         String stranger = CustomerSkuRows.issueOn(jdbc, tx, other, product, 10).sku();
         String unrelated = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
-        CostSheetRows.sheet(jdbc, tx, sibling, accountant, today, today.plusDays(5), new long[][] {{1, 1300}});
+        // A request's sheet has one break, at 1 carton (D3); each sheet here is its own request's.
         UUID siblingSheet = CostSheetRows.sheet(jdbc, tx, sibling, accountant, today, today.plusDays(30),
-                new long[][] {{1, 1200}, {50, 1100}});
+                new long[][] {{1, 1200}});
         UUID strangerSheet = CostSheetRows.sheet(jdbc, tx, stranger, accountant, today, today.plusDays(40),
                 new long[][] {{1, 1400}});
         CostSheetRows.sheet(jdbc, tx, unrelated, accountant, today, today.plusDays(30), new long[][] {{1, 999}});
@@ -107,12 +107,12 @@ class CostSheetShortcutsIntegrationTest {
         List<String> ids = new ArrayList<>();
         list.forEach(n -> ids.add(n.at("/sheetId").asText()));
         assertThat(ids).as("the SKU's own sheet first (a pricing request may reuse it, §4.4), then the same customer's, "
-                + "though the other ends later; superseded and unrelated left out")
+                + "though the other ends later; unrelated left out")
                 .containsExactly(own.toString(), siblingSheet.toString(), strangerSheet.toString());
         assertThat(list.at("/1/sameCustomer").asBoolean()).isTrue();
         assertThat(list.at("/1/revisedBy").asBoolean()).isFalse();
-        assertThat(list.at("/1/breaks")).hasSize(2);
-        assertThat(list.at("/1/breaks/1/unitCost").decimalValue()).isEqualByComparingTo("1100");
+        assertThat(list.at("/1/breaks")).hasSize(1);
+        assertThat(list.at("/1/breaks/0/unitCost").decimalValue()).isEqualByComparingTo("1200");
         assertThat(list.at("/2/sameCustomer").asBoolean()).isFalse();
         assertThat(list.at("/2/customerName").asText()).isNotBlank();
 

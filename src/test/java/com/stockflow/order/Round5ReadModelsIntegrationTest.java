@@ -146,7 +146,7 @@ class Round5ReadModelsIntegrationTest {
     /** Drafted, priced and sent; accepted at 4 cartons. */
     private Quotes.QuoteView accepted() {
         Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId, draft(null));
-        Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(new BigDecimal("500000")));
+        Quotes.QuoteView priced = drawnQuotes.edit(sales, drafted.id(), drafted.version(), draft(new BigDecimal("500000")));
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
         Quotes.QuoteView seen = quotes.get(portal, sent.id());
         return quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen.version(),
@@ -158,7 +158,7 @@ class Round5ReadModelsIntegrationTest {
             + "its design and carton; a step who made it")
     void quoteRowsAndLines() throws Exception {
         Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId, draft(null));
-        Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(new BigDecimal("500000")));
+        Quotes.QuoteView priced = drawnQuotes.edit(sales, drafted.id(), drafted.version(), draft(new BigDecimal("500000")));
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
 
         JsonNode detail = data(http.asRole(Role.SALES_STAFF, salesUser, get("/api/v1/quotes/" + sent.id())));

@@ -85,11 +85,13 @@ class QuoteServiceTest {
     private final com.stockflow.design.api.SkuDesigns skuDesigns = mock(com.stockflow.design.api.SkuDesigns.class);
     private final com.stockflow.design.api.CustomerDesigns customerDesigns =
             mock(com.stockflow.design.api.CustomerDesigns.class);
+    private final com.stockflow.order.internal.domain.PricingRequestRepository requestRows =
+            mock(com.stockflow.order.internal.domain.PricingRequestRepository.class);
     private final QuoteService service = new QuoteService(quotes, search, customers, units, quotedOrders,
             orders, new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC), events, products, customerSkus,
             taxRates, production, skuDesigns, identities,
             new LineNames(products, customerSkus), priceReviews, marginPolicies, ownership,
-            mock(com.stockflow.order.internal.domain.PricingRequestRepository.class), mock(DeliveryAddressSnapshots.class),
+            requestRows, mock(DeliveryAddressSnapshots.class),
             mock(com.stockflow.order.internal.repository.PricingRequestQueries.class), customerDesigns);
 
     private final UUID customer = UUID.randomUUID();
@@ -160,22 +162,32 @@ class QuoteServiceTest {
                 com.stockflow.order.internal.domain.MarginPair.of("10", "30"), 1, 30, 7, java.time.LocalTime.of(8, 0),
                 16, 8);
         org.mockito.Mockito.lenient().when(marginPolicies.company()).thenReturn(company);
+        // The SKU-level bands of before and a request's bands (§4 L2: a quote prices from its request's sheets) alike.
         org.mockito.Mockito.lenient().when(marginPolicies.bandsOf(org.mockito.ArgumentMatchers.anyCollection(), any()))
-                .thenAnswer(call -> {
-                    java.time.LocalDate day = call.getArgument(1);
-                    Map<String, com.stockflow.order.internal.domain.CostSheet> sheets = new java.util.HashMap<>();
-                    for (Object code : (java.util.Collection<?>) call.getArgument(0)) {
-                        sheets.put((String) code, com.stockflow.order.internal.domain.CostSheet.enter(
-                                UUID.nameUUIDFromBytes(("sheet:" + code).getBytes()),
-                                new com.stockflow.order.internal.domain.CostSheet.Entry(UUID.randomUUID(), (String) code,
-                                        UUID.randomUUID(), day.minusDays(1), day.plusDays(90), List.of(
-                                        new com.stockflow.order.internal.domain.CostBreak(1, BigDecimal.ONE)), null,
-                                        null, UUID.randomUUID(), NOW.minusSeconds(86_400))));
-                    }
-                    return new com.stockflow.order.internal.domain.CostBands(
-                            new com.stockflow.order.internal.domain.MarginPolicy(company, Map.of(), Map.of()), sheets,
-                            Map.of(), day);
-                });
+                .thenAnswer(call -> costOfOne(company, call.getArgument(0), call.getArgument(1)));
+        org.mockito.Mockito.lenient().when(marginPolicies.bandsOfRequest(any(),
+                        org.mockito.ArgumentMatchers.anyCollection(), any()))
+                .thenAnswer(call -> costOfOne(company, call.getArgument(1), call.getArgument(2)));
+        org.mockito.Mockito.lenient().when(marginPolicies.bandsOfRequestUnderLock(any(),
+                        org.mockito.ArgumentMatchers.anyCollection(), any()))
+                .thenAnswer(call -> costOfOne(company, call.getArgument(1), call.getArgument(2)));
+    }
+
+    private static com.stockflow.order.internal.domain.CostBands costOfOne(
+            com.stockflow.order.internal.domain.PricingPolicy company, java.util.Collection<?> skus,
+            java.time.LocalDate day) {
+        Map<String, com.stockflow.order.internal.domain.CostSheet> sheets = new java.util.HashMap<>();
+        for (Object code : skus) {
+            sheets.put((String) code, com.stockflow.order.internal.domain.CostSheet.enter(
+                    UUID.nameUUIDFromBytes(("sheet:" + code).getBytes()),
+                    new com.stockflow.order.internal.domain.CostSheet.Entry(UUID.randomUUID(), (String) code,
+                            UUID.randomUUID(), day.minusDays(1), day.plusDays(90), List.of(
+                            new com.stockflow.order.internal.domain.CostBreak(1, BigDecimal.ONE)), null,
+                            null, UUID.randomUUID(), NOW.minusSeconds(86_400))));
+        }
+        return new com.stockflow.order.internal.domain.CostBands(
+                new com.stockflow.order.internal.domain.MarginPolicy(company, Map.of(), Map.of()), sheets,
+                Map.of(), day);
     }
 
     private void ownedByTheCustomer(String sku) {
@@ -562,6 +574,17 @@ class QuoteServiceTest {
                 batches, provinceCode, provinceName);
     }
 
+    /** {@code quote} as drawn from a pricing request still QUOTED (ADR-0022: a quote is sent only from one). */
+    private Quote fromRequest(Quote quote) {
+        UUID requestId = UUID.randomUUID();
+        com.stockflow.order.internal.domain.PricingRequest request =
+                mock(com.stockflow.order.internal.domain.PricingRequest.class);
+        when(request.id()).thenReturn(requestId);
+        when(request.status()).thenReturn(com.stockflow.order.internal.domain.PricingRequestStatus.QUOTED);
+        when(requestRows.findById(requestId)).thenReturn(Optional.of(request));
+        return quote.restorePricingRequest(requestId);
+    }
+
     @Test
     void theCustomerReadsThePlanOfTheOfferLastSentAndNoneFromAnOfferSentBeforeIt() throws Exception {
         // Revision 1 goes to an address in Ha Noi.
@@ -569,8 +592,8 @@ class QuoteServiceTest {
         com.stockflow.order.internal.domain.QuoteDeliveryAddress hanoi =
                 new com.stockflow.order.internal.domain.QuoteDeliveryAddress(UUID.randomUUID(), "Tran B", "0912000000",
                         "1 Trang Tien", null, "00070", "Phuong Hoan Kiem", "01", "Thành phố Hà Nội", "VN", null, null);
-        Quote first = storedAsGiven(QuoteStatus.DRAFT, new Quote.Offer(hcm.validUntil(), null, null, hcm.lines(),
-                List.of(), 2, "01", "Thành phố Hà Nội", hanoi, QuoteFreightFixtures.WAREHOUSE_ID));
+        Quote first = fromRequest(storedAsGiven(QuoteStatus.DRAFT, new Quote.Offer(hcm.validUntil(), null, null,
+                hcm.lines(), List.of(), 2, "01", "Thành phố Hà Nội", hanoi, QuoteFreightFixtures.WAREHOUSE_ID)));
         ArgumentCaptor<String> offer = ArgumentCaptor.forClass(String.class);
         service.send(sales, first.id(), 7);
         verify(quotes).recordTransition(any(), org.mockito.ArgumentMatchers.anyInt(), any(), any(), any(),
@@ -588,10 +611,6 @@ class QuoteServiceTest {
         // VC-8: the customer reads the address they were sent - and none of the staff's figures (HOP-DONG-API Q2).
         assertThat(mine.deliveryAddress().line1()).isEqualTo("1 Trang Tien");
         assertThat(mine.deliveryAddressId()).isNull();
-        assertThat(mine.originWarehouseId()).isNull();
-        assertThat(mine.originWarehouseName()).isNull();
-        assertThat(mine.shippingFeeDerived()).isFalse();
-        assertThat(mine.freight()).isNull();
         assertThat(mine.lines()).allSatisfy(line -> {
             assertThat(line.batchCartons()).isNull();
             assertThat(line.shippingSurchargePerCarton()).isNull();
@@ -599,11 +618,9 @@ class QuoteServiceTest {
         Quotes.QuoteView staff = service.get(sales, revising.id());
         assertThat(staff.plannedDeliveryBatches()).as("Sales reads the draft").isEqualTo(5);
         assertThat(staff.deliveryAddressId()).isEqualTo(QuoteFreightFixtures.ADDRESS_ID);
-        assertThat(staff.originWarehouseId()).isEqualTo(QuoteFreightFixtures.WAREHOUSE_ID);
-        assertThat(staff.originWarehouseName()).isEqualTo("Kho HCM");
-        assertThat(staff.shippingFeeDerived()).isTrue();
         assertThat(staff.lines().getFirst().batchCartons()).containsExactly(4, 4, 4, 4, 4);
-        assertThat(staff.lines().getFirst().shippingSurchargePerCarton()).isEqualByComparingTo("0");
+        assertThat(staff.lines().getFirst().shippingSurchargePerCarton())
+                .as("a quote drawn from a pricing request carries no surcharge (ADR-0022)").isNull();
 
         // An offer sent before the plan existed has none.
         com.fasterxml.jackson.databind.node.ObjectNode old =
@@ -646,4 +663,142 @@ class QuoteServiceTest {
         });
     }
 
+
+    // ---- drawing up from a costed pricing request (ADR-0022): what the create path of before asserted ---------------
+
+    /** A COSTED REORDER request of {@link #customer}: one line per SKU at {@code cartons}, one batch, HCM address. */
+    private com.stockflow.order.internal.domain.PricingRequest costedRequest(int cartons, String... skus) {
+        com.stockflow.order.internal.domain.PricingRequest request =
+                mock(com.stockflow.order.internal.domain.PricingRequest.class);
+        List<com.stockflow.order.internal.domain.PricingRequestLine> lines = new java.util.ArrayList<>();
+        for (int i = 0; i < skus.length; i++) {
+            lines.add(new com.stockflow.order.internal.domain.PricingRequestLine(UUID.randomUUID(), i + 1,
+                    UUID.randomUUID(), skus[i], UUID.randomUUID(), null, skus[i].equals(SKU) ? CARTON
+                    : UUID.nameUUIDFromBytes(skus[i].getBytes()), 50, cartons, List.of(cartons), null));
+        }
+        when(request.id()).thenReturn(UUID.randomUUID());
+        when(request.requestNumber()).thenReturn("YCG-9");
+        when(request.customerId()).thenReturn(customer);
+        when(request.projectId()).thenReturn(project);
+        when(request.source()).thenReturn(com.stockflow.order.internal.domain.PricingRequestSource.REORDER);
+        when(request.status()).thenReturn(com.stockflow.order.internal.domain.PricingRequestStatus.COSTED);
+        when(request.lines()).thenReturn(lines);
+        when(request.batchCount()).thenReturn(1);
+        when(request.deliveryDates()).thenReturn(List.of());
+        when(request.address()).thenReturn(new com.stockflow.order.internal.domain.PricingDeliveryAddress(
+                UUID.randomUUID(), "Nguyen Van Nhan", "0901234567", "12 Nguyen Hue", null, "26734", "Phuong Ben Nghe",
+                "79", "Thanh pho Ho Chi Minh", "VN", null, null));
+        when(quotes.nextNumber(any())).thenReturn("QT-9");
+        return request;
+    }
+
+    private Quotes.QuoteView drawUp(com.stockflow.order.internal.domain.PricingRequest request) {
+        return service.drawUp(sales, request, UUID.randomUUID(), null);
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("Drawn up: the request's cartons of the customer's own SKU in its carton unit, "
+            + "each line tied to the request's line")
+    void aDrawnLineIsCartonsOfTheCustomersOwnSkuInItsCartonUnit() {
+        com.stockflow.order.internal.domain.PricingRequest request = costedRequest(20, SKU);
+        ArgumentCaptor<Quote> saved = ArgumentCaptor.forClass(Quote.class);
+
+        Quotes.QuoteView view = drawUp(request);
+
+        verify(quotes).save(saved.capture());
+        QuoteLine line = saved.getValue().offer().lines().getFirst();
+        assertThat(line.uomConversionId()).isEqualTo(CARTON);
+        assertThat(line.unitsPerCarton()).as("the carton unit's factor, fixed on the line").isEqualTo(50);
+        assertThat(line.pricingRequestLineId()).isEqualTo(request.lines().getFirst().id());
+        assertThat(saved.getValue().pricingRequestId()).isEqualTo(request.id());
+        assertThat(view.lines()).singleElement().satisfies(l -> {
+            assertThat(l.measure()).isEqualTo("CARTON");
+            assertThat(l.cartons()).isEqualTo(20);
+            assertThat(l.units()).isEqualTo(1000);
+        });
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("Another customer's SKU, a stock variant or a SKU without a carton unit is not "
+            + "drawn up; nothing is saved")
+    void anotherCustomersSkuAStockVariantOrASkuWithoutACartonUnitIsNotDrawnUp() {
+        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.VARIANT_NOT_FOUND)).when(customerSkus)
+                .requireVisibleTo(List.of("LY12-OTHER-01"), customer);
+        assertThatThrownBy(() -> drawUp(costedRequest(20, "LY12-OTHER-01")))
+                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.VARIANT_NOT_FOUND);
+        when(customerSkus.ownerOf("CUP-PP-500")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> drawUp(costedRequest(20, "CUP-PP-500")))
+                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.CUSTOMER_SKU_REQUIRED);
+        ownedByTheCustomer("LY16-ACME-01");
+        when(units.conversionsOf(anyCollection())).thenReturn(Map.of());
+        assertThatThrownBy(() -> drawUp(costedRequest(20, "LY16-ACME-01")))
+                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.CARTON_SPEC_MISSING);
+        verify(quotes, never()).save(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("B2.3: a drawn line starts from the price its request's cost suggests, one tier "
+            + "at its cartons; with no cost it stays for Sales to price")
+    void aDrawnLineStartsFromItsSuggestedPrice() {
+        Quotes.QuoteView view = drawUp(costedRequest(30, SKU));
+        assertThat(view.lines().getFirst().tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(30);
+        assertThat(view.lines().getFirst().proposedUnitPrice()).isEqualByComparingTo("2");
+        assertThat(view.lines().getFirst().proposedLineTotal()).isEqualByComparingTo("3000");
+
+        com.stockflow.order.internal.domain.CostBands none = new com.stockflow.order.internal.domain.CostBands(
+                new com.stockflow.order.internal.domain.MarginPolicy(marginPolicies.company(), Map.of(), Map.of()),
+                Map.of(), Map.of(), java.time.LocalDate.of(2026, 10, 14));
+        org.mockito.Mockito.doReturn(none).when(marginPolicies).bandsOfRequest(any(), anyCollection(), any());
+        Quotes.QuoteView unpriced = drawUp(costedRequest(30, SKU));
+        assertThat(unpriced.lines().getFirst().tiers()).as("no cost: nothing to start from").isEmpty();
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BR-25 / case 17: a salesperson who does not look after the customer draws up no "
+            + "quote from its request; nothing is saved")
+    void strictModeRefusesTheDrawing() {
+        ownedByAnotherSalesperson();
+        assertThatThrownBy(() -> drawUp(costedRequest(20, SKU)))
+                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES);
+        verify(quotes, never()).save(any());
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("B2.5, 4B-3: a first production gets its plate fee prefilled by the system; every "
+            + "line and fee carries its VAT and the totals add up - and no shipping fee (D8)")
+    void aDrawnQuoteHasThePlateFeeAndTheVatAndNoShippingFee() {
+        plateSets(production, 400_000L);
+
+        Quotes.QuoteView view = drawUp(costedRequest(20, SKU));
+
+        assertThat(view.lines().getFirst().taxClass()).isEqualTo("STANDARD");
+        assertThat(view.lines().getFirst().taxRate()).isEqualByComparingTo("10");
+        assertThat(view.fees()).extracting(Quotes.FeeView::kind)
+                .containsExactly(com.stockflow.order.api.FeeKind.PLATE_FEE);
+        assertThat(view.fees().getFirst().sku()).isEqualTo(SKU);
+        assertThat(view.fees().getFirst().amount()).as("prefilled with the plates' cost").isEqualByComparingTo("400000");
+        // 2,000 of goods (1,000 pieces at the suggested 2) + 400,000 of plates; VAT 10% line by line: 200 + 40,000.
+        assertThat(view.proposed().subtotal()).isEqualByComparingTo("2000");
+        assertThat(view.proposed().fees()).isEqualByComparingTo("400000");
+        assertThat(view.proposed().tax()).isEqualByComparingTo("40200");
+        assertThat(view.proposedTotal()).isEqualByComparingTo("442200");
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("HĐ-7: a drawn quote takes the rates in force on the day it is drawn up, not the "
+            + "classes' own")
+    void aDrawnQuoteTakesTheRatesInForceOnItsDay() {
+        when(taxRates.onDay(java.time.LocalDate.of(2026, 10, 14))).thenReturn(Map.of("STANDARD",
+                new BigDecimal("8.00"), "REDUCED", new BigDecimal("5.00"), "EXEMPT", new BigDecimal("0.00")));
+        plateSets(production, 400_000L);
+
+        Quotes.QuoteView view = drawUp(costedRequest(20, SKU));
+
+        assertThat(view.lines().getFirst().taxRate()).isEqualByComparingTo("8");
+        assertThat(view.fees()).extracting(Quotes.FeeView::taxRate).allSatisfy(rate ->
+                assertThat(rate).isEqualByComparingTo("8"));
+        // 2,000 of goods + 400,000 of plates at 8%: 160 + 32,000.
+        assertThat(view.proposed().tax()).isEqualByComparingTo("32160");
+        verify(taxRates).onDay(java.time.LocalDate.of(2026, 10, 14));
+    }
 }

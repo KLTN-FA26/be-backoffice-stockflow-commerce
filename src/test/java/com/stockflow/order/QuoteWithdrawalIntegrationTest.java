@@ -134,7 +134,7 @@ class QuoteWithdrawalIntegrationTest {
         assertThat(code(catchThrowable(() -> quotes.withdraw(owner, sent.id(), withdrawn.version(), "Lan nua"))))
                 .as("a draft is not taken back").isEqualTo(ErrorCode.INVALID_QUOTE_TRANSITION);
 
-        Quotes.QuoteView revised = quotes.edit(owner, sent.id(), withdrawn.version(), new Quotes.Draft(
+        Quotes.QuoteView revised = drawnQuotes.edit(owner, sent.id(), withdrawn.version(), new Quotes.Draft(
                 Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 25,
                         List.of(new Quotes.Tier(1, new BigDecimal("2900")))))));
         Quotes.QuoteView again = sendable.send(owner, revised.id(), revised.version());

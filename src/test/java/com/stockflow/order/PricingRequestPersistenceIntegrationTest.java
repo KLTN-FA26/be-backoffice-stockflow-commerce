@@ -94,9 +94,10 @@ class PricingRequestPersistenceIntegrationTest {
     }
 
     @Test
-    @DisplayName("a request's cost and the SKU's own sheet in force live side by side")
-    void requestSheetsSitBesideTheSkuSheet() {
-        UUID skuSheet = CostSheetRows.cover(jdbc, tx, em, skuA);
+    @DisplayName("the costs of one SKU in two requests live side by side, one in force per request (D3, D4: the "
+            + "SKU-level sheet of before is gone)")
+    void requestSheetsSitSideBySide() {
+        UUID skuSheet = CostSheetRows.requestSheet(jdbc, tx, em, skuA);
         PricingRequest costed = fixture.costedForSkus(DemoData.CUSTOMER_ID, skuA);
 
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.sku_cost_sheet WHERE sku = ? AND status = 'ACTIVE'",

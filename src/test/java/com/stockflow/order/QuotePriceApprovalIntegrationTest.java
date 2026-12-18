@@ -100,7 +100,7 @@ class QuotePriceApprovalIntegrationTest {
         portal = new CurrentUser(portalUser, "portal-" + portalUser, Set.of(Role.CUSTOMER), Set.of(), DataScope.ALL,
                 Set.of(), Set.of());
         sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON).sku();
-        sheetId = CostSheetRows.cover(jdbc, tx, entityManager, sku, COST);
+        sheetId = CostSheetRows.requestSheet(jdbc, tx, entityManager, sku, COST);
         Quotes.PriceCheckTier band = drafted(COST).priceCheck().lines().getFirst().tiers().getFirst();
         floor = band.floorUnitPrice();
         suggested = band.suggestedUnitPrice();
@@ -198,7 +198,7 @@ class QuotePriceApprovalIntegrationTest {
         assertThat(quotes.list(manager, new Quotes.Criteria(customerId, null, null, 0, 20, null, true)).items())
                 .extracting(Quotes.Row::id).containsExactly(waiting.id());
         // Locked: not edited while it waits.
-        assertThatThrownBy(() -> quotes.edit(sales, waiting.id(), waiting.version(), new Quotes.Draft(
+        assertThatThrownBy(() -> drawnQuotes.edit(sales, waiting.id(), waiting.version(), new Quotes.Draft(
                 Instant.now().plus(7, ChronoUnit.DAYS), null,
                 List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, suggested)))))))
                 .extracting(QuotePriceApprovalIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_PRICE_REVIEW_PENDING);

@@ -298,7 +298,7 @@ class QuoteIntegrationTest {
     @DisplayName("below the list's first tier: Sales quotes the actual quantity at the agreed price, the customer accepts the latest revision, one order, no production before payment")
     void belowTheListTierSalesQuotesTheActualQuantity() throws Exception {
         // B2.3: the SKU costs 2,100 a piece, so its floor is 2,310 (10 % on cost) - the 2,300 agreed is under it.
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 2_100);
+        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku, 2_100);
 
         // Sales enters the actual cartons and the agreed price.
         Quotes.QuoteView draft = drawnQuotes.create(sales, customerId,
@@ -338,7 +338,7 @@ class QuoteIntegrationTest {
             assertThat(e.toString()).doesNotContain("Cong ty In Ly A", emailOf(sales));
         });
         Quotes.QuoteView reopened = quotes.reopen(sales, first.id(), changed.version());
-        Quotes.QuoteView edited = quotes.edit(sales, first.id(), reopened.version(),
+        Quotes.QuoteView edited = drawnQuotes.edit(sales, first.id(), reopened.version(),
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(sku, 4,
                                 List.of(new Quotes.Tier(4, new BigDecimal("2200")))))));
@@ -422,7 +422,7 @@ class QuoteIntegrationTest {
             + "acceptance is not recomputed")
     void eachSkuPicksItsBreakByItsOwnCartons() {
         String second = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 20).sku();
-        com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, second);
+        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, second);
         List<Quotes.Tier> tiers = List.of(new Quotes.Tier(2, new BigDecimal("3000")),
                 new Quotes.Tier(5, new BigDecimal("2500")));
         assertThatThrownBy(() -> drawnQuotes.create(sales, customerId,
@@ -571,7 +571,7 @@ class QuoteIntegrationTest {
         assertThat(beingRevised.status()).isEqualTo(QuoteStatus.CHANGES_REQUESTED);
         assertThat(beingRevised.revision()).isEqualTo(1);
         assertThat(beingRevised.customerFeedback()).isEqualTo("2,400 from 5 units?");
-        Quotes.QuoteView edited = quotes.edit(sales, sent.id(), reopened.version(), new Quotes.Draft(
+        Quotes.QuoteView edited = drawnQuotes.edit(sales, sent.id(), reopened.version(), new Quotes.Draft(
                 Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 5, List.of(new Quotes.Tier(5, new BigDecimal("2400")))))));
         Quotes.QuoteView resent = sendable().send(sales, sent.id(), edited.version());
 
@@ -608,26 +608,26 @@ class QuoteIntegrationTest {
         assertThat(created.requestedDeliveryDate()).isEqualTo(asked);
         assertThat(jdbc.queryForObject("SELECT requested_delivery_date FROM ordering.quote WHERE id = ?", LocalDate.class,
                 created.id())).isEqualTo(asked);
-        assertThatThrownBy(() -> quotes.edit(sales, created.id(), created.version(),
+        assertThatThrownBy(() -> drawnQuotes.edit(sales, created.id(), created.version(),
                 new Quotes.Draft(validUntil, null, lines, today.minusDays(1))))
                 .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(quotes.get(sales, created.id()).requestedDeliveryDate()).isEqualTo(asked);
 
         // Moved while a draft; an edit without a date clears it (the edit replaces the whole offer).
-        Quotes.QuoteView moved = quotes.edit(sales, created.id(), created.version(),
+        Quotes.QuoteView moved = drawnQuotes.edit(sales, created.id(), created.version(),
                 new Quotes.Draft(validUntil, null, lines, asked.plusDays(5)));
         assertThat(moved.requestedDeliveryDate()).isEqualTo(asked.plusDays(5));
-        Quotes.QuoteView cleared = quotes.edit(sales, created.id(), moved.version(),
+        Quotes.QuoteView cleared = drawnQuotes.edit(sales, created.id(), moved.version(),
                 new Quotes.Draft(validUntil, null, lines));
         assertThat(cleared.requestedDeliveryDate()).isNull();
-        Quotes.QuoteView again = quotes.edit(sales, created.id(), cleared.version(),
+        Quotes.QuoteView again = drawnQuotes.edit(sales, created.id(), cleared.version(),
                 new Quotes.Draft(validUntil, null, lines, asked));
         Quotes.QuoteView sent = sendable().send(sales, created.id(), again.version());
 
         // Sent: the offer on the history row keeps the date, and a sent quote can no longer be edited.
         assertThat(jdbc.queryForObject("SELECT offer ->> 'requestedDeliveryDate' FROM ordering.quote_status_history "
                 + "WHERE quote_id = ? AND to_status = 'SENT'", String.class, created.id())).isEqualTo(asked.toString());
-        assertThatThrownBy(() -> quotes.edit(sales, created.id(), sent.version(),
+        assertThatThrownBy(() -> drawnQuotes.edit(sales, created.id(), sent.version(),
                 new Quotes.Draft(validUntil, null, lines, asked.plusDays(1))))
                 .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.INVALID_QUOTE_TRANSITION);
         assertThat(quotes.get(portal, created.id()).requestedDeliveryDate()).isEqualTo(asked);
@@ -637,7 +637,7 @@ class QuoteIntegrationTest {
         Quotes.QuoteView changed = quotes.requestChanges(portal, created.id(), sent.version(), "earlier please");
         Quotes.QuoteView reopened = quotes.reopen(sales, created.id(), changed.version());
         assertThat(reopened.requestedDeliveryDate()).as("the next revision starts from the sent offer").isEqualTo(asked);
-        Quotes.QuoteView revised = quotes.edit(sales, created.id(), reopened.version(),
+        Quotes.QuoteView revised = drawnQuotes.edit(sales, created.id(), reopened.version(),
                 new Quotes.Draft(validUntil, null, lines, asked.minusDays(10)));
         quotes.cancel(sales, created.id(), revised.version(), "Khach chon noi khac");
         assertThat(quotes.get(portal, created.id()).requestedDeliveryDate()).isEqualTo(asked);
@@ -658,7 +658,7 @@ class QuoteIntegrationTest {
         Quotes.QuoteView asked = quotes.requestChanges(portal, third.id(), third.version(), "giảm giá được không?");
         Quotes.QuoteView reopened = quotes.reopen(sales, third.id(), asked.version());
         Instant draftValidity = Instant.now().plus(Duration.ofDays(20)).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
-        Quotes.QuoteView edited = quotes.edit(sales, third.id(), reopened.version(),
+        Quotes.QuoteView edited = drawnQuotes.edit(sales, third.id(), reopened.version(),
                 draft(draftValidity));
         quotes.cancel(sales, third.id(), edited.version(), "Không giảm được, khách chọn nơi khác");
         Quotes.QuoteView customerView = quotes.get(portal, third.id());
@@ -805,7 +805,7 @@ class QuoteIntegrationTest {
         List<Quotes.Line> lines = List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000")))));
         Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(validUntil, null, lines, null, List.of()));
-        Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), new Quotes.Draft(validUntil,
+        Quotes.QuoteView priced = drawnQuotes.edit(sales, drafted.id(), drafted.version(), new Quotes.Draft(validUntil,
                 null, lines, null, drafted.fees().stream()
                 .map(fee -> new Quotes.Fee(fee.kind(), fee.sku(), new BigDecimal("500000"))).toList()));
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
@@ -912,7 +912,7 @@ class QuoteIntegrationTest {
         assertThatThrownBy(() -> sendable().send(sales, draftId, kept.version())).extracting(QuoteIntegrationTest::code)
                 .isEqualTo(ErrorCode.QUOTE_LINES_LEGACY);
 
-        Quotes.QuoteView revised = quotes.edit(sales, draftId, kept.version(),
+        Quotes.QuoteView revised = drawnQuotes.edit(sales, draftId, kept.version(),
                 draft(Instant.now().plus(Duration.ofDays(7))));
         assertThat(revised.legacy()).isFalse();
         assertThat(jdbc.queryForList("SELECT COALESCE(sku, blank_sku) FROM ordering.quote_line WHERE quote_id = ?",

@@ -14,7 +14,6 @@ import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.product.internal.service.PrintProductTypeService;
 import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
-import com.stockflow.support.QuoteProjects;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SendableQuotes;
 import jakarta.persistence.EntityManager;
@@ -35,11 +34,13 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The quotes the margin report tests read, made through the real flow: customers owned by a salesperson, their SKUs
- * with a cost sheet and a SKU margin override of 20 % / 50 % (so the bands are known: floor = ceil(cost x 1.2),
- * suggested = cost x 1.5 rounded up to the policy's step), quotes drawn up, sent, approved below the floor by a Sales
- * Manager, accepted and converted. Nothing is written into another module's tables but what the support fixtures
- * write for any test (users, customers, SKUs, cost sheets).
+ * The quotes the margin report tests read, made through the real flow: customers owned by a salesperson, their SKUs,
+ * quotes drawn from a pricing request costed for them (quote rework 18/12, ADR-0022: one cost per line, freight
+ * included) with a SKU margin override of 20 % / 50 % on each of its sheets (so the bands are known: floor =
+ * ceil(cost x 1.2), suggested = cost x 1.5 rounded up to the policy's step), sent, approved below the floor by a Sales
+ * Manager, accepted and converted. A SKU's cost is given as the breaks of before ({@code {minCartons, unitCost}}): a
+ * request costs each line at the break its cartons fall in. Nothing is written into another module's tables but what
+ * the support fixtures write for any test (users, customers, SKUs, pricing requests and their sheets).
  */
 final class MarginQuotes {
 
@@ -51,6 +52,9 @@ final class MarginQuotes {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final EntityManager entityManager;
+    private final com.stockflow.support.DrawnQuotes drawn;
+    private final Map<String, long[][]> costs = new java.util.HashMap<>();
+    private final Map<String, BigDecimal[]> policies = new java.util.HashMap<>();
     final CurrentUser manager;
 
     MarginQuotes(ApplicationContext context) {
@@ -59,6 +63,7 @@ final class MarginQuotes {
         this.jdbc = context.getBean(JdbcTemplate.class);
         this.tx = context.getBean(TransactionTemplate.class);
         this.entityManager = context.getBean(EntityManager.class);
+        this.drawn = context.getBean(com.stockflow.support.DrawnQuotes.class);
         this.manager = staff(Role.SALES_MANAGER);
     }
 
@@ -104,20 +109,52 @@ final class MarginQuotes {
                 DataScope.ALL, Set.of(), Set.of()), sales);
     }
 
-    /** A SKU issued to the customer, its cost sheet ({@code {minCartons, unitCost}} each) and the 20/50 override. */
+    /** A SKU issued to the customer, the cost its requests will be given ({@code {minCartons, unitCost}} each). */
     CustomerSkuRows.Issued sku(Customer customer, int perCarton, long[][] costBreaks) {
         CustomerSkuRows.Issued issued = CustomerSkuRows.issue(jdbc, tx, entityManager, customer.id(), perCarton);
-        cost(issued.sku(), costBreaks);
+        costs.put(issued.sku(), costBreaks);
         return issued;
     }
 
-    /** A new cost sheet of {@code sku} in force from today, with the 20/50 override; its id. */
+    /**
+     * A new cost of {@code sku} for the requests drawn from now on, and a sheet of it in force today (a request of its
+     * own, its first break) with the 20/50 override; that sheet's id.
+     */
     UUID cost(String sku, long[][] costBreaks) {
+        costs.put(sku, costBreaks);
         UUID accountant = tx.execute(s -> ReferenceRows.user(entityManager));
         LocalDate today = LocalDate.now(com.stockflow.common.domain.BusinessCalendar.ZONE);
-        UUID sheet = CostSheetRows.sheet(jdbc, tx, sku, accountant, today, today.plusYears(1), costBreaks);
+        UUID sheet = CostSheetRows.sheet(jdbc, tx, sku, accountant, today, today.plusYears(1),
+                new long[][] {{1, costBreaks[0][1]}});
         policy(sheet, MIN, TARGET);
         return sheet;
+    }
+
+    /** The unit cost of {@code sku} at {@code cartons}: the break they fall in. */
+    private long costAt(String sku, int cartons) {
+        long cost = costs.get(sku)[0][1];
+        for (long[] b : costs.get(sku)) {
+            if (b[0] <= cartons) {
+                cost = b[1];
+            }
+        }
+        return cost;
+    }
+
+    /** The 20/50 override (or the one {@link #policyOf} set) on every sheet of the request quote {@code quoteId} has. */
+    void banded(UUID quoteId) {
+        jdbc.query("""
+                SELECT s.id, s.sku FROM ordering.sku_cost_sheet s
+                  JOIN ordering.quote q ON q.pricing_request_id = s.pricing_request_id
+                 WHERE q.id = ? AND s.status = 'ACTIVE'""", (java.sql.ResultSet rs) -> {
+            BigDecimal[] pair = policies.getOrDefault(rs.getString(2), new BigDecimal[] {MIN, TARGET});
+            policy(rs.getObject(1, UUID.class), pair[0], pair[1]);
+        }, quoteId);
+    }
+
+    /** The override the sheets of {@code sku} take in the requests drawn from now on. */
+    void policyOf(String sku, BigDecimal min, BigDecimal target) {
+        policies.put(sku, new BigDecimal[] {min, target});
     }
 
     /** The SKU override of {@code sheet} set to {@code min} / {@code target}, as the Sales Manager does. */
@@ -175,12 +212,7 @@ final class MarginQuotes {
     Quotes.QuoteView acceptedAsSent(Customer customer, Quotes.QuoteView quote) {
         Quotes.QuoteView sent = quote;
         if (quote.status() == QuoteStatus.DRAFT) {
-            Quotes.QuoteView ready = quotes.get(customer.sales(), quote.id());
-            if (ready.freight() == null || !ready.freight().matchesOffer()) {
-                sendable().estimate(customer.sales(), ready);
-                ready = quotes.get(customer.sales(), quote.id());
-            }
-            sent = quotes.send(customer.sales(), quote.id(), ready.version());
+            sent = quotes.send(customer.sales(), quote.id(), quotes.get(customer.sales(), quote.id()).version());
         }
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         Quotes.QuoteView seen = quotes.get(customer.portal(), sent.id());
@@ -189,9 +221,32 @@ final class MarginQuotes {
         return quotes.accept(customer.portal(), sent.id(), new Quotes.Acceptance(seen.version(), as));
     }
 
+    /** A quote of these lines drawn from a request costed at each line's break, its sheets banded 20/50. */
     Quotes.QuoteView drafted(Customer customer, Quotes.Line... lines) {
-        return quotes.create(customer.sales(), QuoteProjects.create(jdbc, UUID.randomUUID(), customer.id(),
-                new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null, List.of(lines))));
+        Map<String, Long> unitCosts = new LinkedHashMap<>();
+        for (Quotes.Line line : lines) {
+            unitCosts.put(line.sku(), costAt(line.sku(), line.cartons()));
+        }
+        Quotes.QuoteView quote = drawn.create(customer.sales(), customer.id(), new Quotes.Draft(
+                Instant.now().plus(7, ChronoUnit.DAYS), null, List.of(lines)), unitCosts);
+        banded(quote.id());
+        return quotes.get(customer.sales(), quote.id());
+    }
+
+    /**
+     * The supplement of the order {@code base} became (D16): {@code asked} lines added or changed, costed at their
+     * break, the sheets banded 20/50, {@code removed} order lines taken off; a DRAFT.
+     */
+    Quotes.QuoteView supplement(Customer customer, Quotes.QuoteView base, List<Quotes.Line> asked,
+                                List<UUID> removed) {
+        Map<String, Long> unitCosts = new LinkedHashMap<>();
+        for (Quotes.Line line : asked) {
+            unitCosts.put(line.sku(), costAt(line.sku(), line.cartons()));
+        }
+        Quotes.QuoteView supplement = drawn.supplement(customer.sales(), base.id(), asked, removed, List.of(),
+                unitCosts);
+        banded(supplement.id());
+        return quotes.get(customer.sales(), supplement.id());
     }
 
     SendableQuotes sendable() {
