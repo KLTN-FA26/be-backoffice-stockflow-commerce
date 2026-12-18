@@ -238,10 +238,22 @@ public class DesignProjectQuoteRequestService {
                                           Instant requestedAt, QuoteRequestStatus status, Instant closedAt,
                                           UUID closedBy, String closeReason, List<LineView> lines, long version,
                                           UUID deliveryAddressId, String deliveryAddressLabel, MergeView merge,
-                                          List<LocalDate> desiredDeliveryDates) {
+                                          List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount) {
 
         public ProjectQuoteRequestView {
             desiredDeliveryDates = desiredDeliveryDates == null ? List.of() : List.copyOf(desiredDeliveryDates);
+        }
+
+        /** With no batch count asked (HOP-DONG-API §10). */
+        public ProjectQuoteRequestView(UUID id, UUID projectId, String projectName, UUID customerId,
+                                       String customerName, LocalDate desiredDeliveryDate, UUID requestedBy,
+                                       Instant requestedAt, QuoteRequestStatus status, Instant closedAt,
+                                       UUID closedBy, String closeReason, List<LineView> lines, long version,
+                                       UUID deliveryAddressId, String deliveryAddressLabel, MergeView merge,
+                                       List<LocalDate> desiredDeliveryDates) {
+            this(id, projectId, projectName, customerId, customerName, desiredDeliveryDate, requestedBy, requestedAt,
+                    status, closedAt, closedBy, closeReason, lines, version, deliveryAddressId, deliveryAddressLabel,
+                    merge, desiredDeliveryDates, null);
         }
 
         /** With no delivery dates suggested (plan 2 of 2026-12-04, section C). */
@@ -372,6 +384,15 @@ public class DesignProjectQuoteRequestService {
     public Asked request(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
                          List<LocalDate> desiredDeliveryDates, UUID requestId, Long version,
                          UUID deliveryAddressId) {
+        return request(projectId, actor, asked, desiredDeliveryDate, desiredDeliveryDates, null, requestId, version,
+                deliveryAddressId);
+    }
+
+    /** {@link #request} with the number of deliveries the customer would like (HOP-DONG-API §10). */
+    @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
+    public Asked request(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
+                         List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount, UUID requestId,
+                         Long version, UUID deliveryAddressId) {
         List<LineInput> wanted = asked == null ? List.of() : asked;
         if (version != null && requestId == null) {
             String message = "version names the version of a request: send the requestId it was read from";
@@ -379,7 +400,7 @@ public class DesignProjectQuoteRequestService {
                     List.of(new FieldError("requestId", message, "NotNull")));
         }
         Set<UUID> named = requireValidAsk(wanted, desiredDeliveryDate);
-        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, "");
+        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, desiredBatchCount, "");
         // Open or closed: what a closed project's request may name is checked once its designs are read under lock.
         DesignProjectJpaEntity project = projectService.lock(projectId, actor);
         DeliveryAddress address;
@@ -487,13 +508,20 @@ public class DesignProjectQuoteRequestService {
     @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
     public Asked addLines(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
                           List<LocalDate> desiredDeliveryDates, UUID deliveryAddressId) {
+        return addLines(projectId, actor, asked, desiredDeliveryDate, desiredDeliveryDates, null, deliveryAddressId);
+    }
+
+    /** {@link #addLines} with the number of deliveries the customer would like (HOP-DONG-API §10). */
+    @Auditable(action = AuditAction.CREATE, resourceType = "design-project", resourceId = "#projectId")
+    public Asked addLines(UUID projectId, UUID actor, List<LineInput> asked, LocalDate desiredDeliveryDate,
+                          List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount, UUID deliveryAddressId) {
         List<LineInput> wanted = asked == null ? List.of() : asked;
         if (wanted.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Add at least one design to the quote request")
                     .localized("refusal.design.projectNoLine");
         }
         Set<UUID> named = requireValidAsk(wanted, desiredDeliveryDate);
-        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, "");
+        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, desiredBatchCount, "");
         DesignProjectJpaEntity project = projectService.lock(projectId, actor);
         requireActiveCustomer(actor, project);
         DeliveryAddress address = addressOf(project.getCustomerId(), deliveryAddressId, "deliveryAddressId");
@@ -518,6 +546,13 @@ public class DesignProjectQuoteRequestService {
      */
     public void requireValidBatchAsk(List<LineInput> asked, LocalDate desiredDeliveryDate,
                                      List<LocalDate> desiredDeliveryDates, Collection<UUID> batch) {
+        requireValidBatchAsk(asked, desiredDeliveryDate, desiredDeliveryDates, null, batch);
+    }
+
+    /** {@link #requireValidBatchAsk} with the number of deliveries asked, checked with the rest. */
+    public void requireValidBatchAsk(List<LineInput> asked, LocalDate desiredDeliveryDate,
+                                     List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount,
+                                     Collection<UUID> batch) {
         LocalDate today = BusinessCalendar.date(clock.instant());
         List<FieldError> faults = new ArrayList<>();
         if (asked == null || asked.isEmpty()) {
@@ -544,8 +579,8 @@ public class DesignProjectQuoteRequestService {
             }
         }
         collect(faults, () -> QuoteRequestRules.requireValid(1, desiredDeliveryDate, today, "quoteRequest."));
-        collect(faults, () -> QuoteRequestRules.desiredDates(desiredDeliveryDate, desiredDeliveryDates, today,
-                "quoteRequest."));
+        collect(faults, () -> DesiredDelivery.asked(desiredDeliveryDate, desiredDeliveryDates, desiredBatchCount,
+                today, "quoteRequest."));
         if (!faults.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, faults.size()
                     + " fault(s) in the quote request; nothing was submitted", faults);
@@ -572,10 +607,10 @@ public class DesignProjectQuoteRequestService {
      */
     UUID openFromBatch(DesignProjectJpaEntity project, UUID actor, List<LineInput> asked,
                        LocalDate desiredDeliveryDate, List<LocalDate> desiredDeliveryDates,
-                       Map<UUID, DesignDraftJpaEntity> designs, UUID deliveryAddressId) {
+                       Integer desiredBatchCount, Map<UUID, DesignDraftJpaEntity> designs, UUID deliveryAddressId) {
         DeliveryAddress address = addressOf(project.getCustomerId(), deliveryAddressId,
                 "quoteRequest.deliveryAddressId");
-        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, "quoteRequest.");
+        DesiredDelivery wish = wish(desiredDeliveryDate, desiredDeliveryDates, desiredBatchCount, "quoteRequest.");
         return mergeLines(project, actor, asked, wish, designs, false, address, "quoteRequest.lines[")
                 .request().getId();
     }
@@ -1002,6 +1037,13 @@ public class DesignProjectQuoteRequestService {
                 field);
     }
 
+    /** {@link #wish(LocalDate, List, String)} with the number of deliveries asked (HOP-DONG-API §10). */
+    DesiredDelivery wish(LocalDate desiredDeliveryDate, List<LocalDate> desiredDeliveryDates,
+                         Integer desiredBatchCount, String field) {
+        return DesiredDelivery.asked(desiredDeliveryDate, desiredDeliveryDates, desiredBatchCount,
+                BusinessCalendar.date(clock.instant()), field);
+    }
+
     /** The delivery asked, as the project's history records it. */
     static String deliveryHistory(DesiredDelivery wish) {
         if (!wish.dates().isEmpty()) {
@@ -1239,7 +1281,7 @@ public class DesignProjectQuoteRequestService {
                     request.getClosedBy(), request.getCloseReason(), inRequest, request.getVersion(), address,
                     address == null ? null : addresses.get(address),
                     mergeView(request, linesOf.getOrDefault(request.getId(), List.of()), mergeQuotes),
-                    request.getDesiredDeliveryDates());
+                    request.getDesiredDeliveryDates(), request.getDesiredBatchCount());
         }).toList();
     }
 

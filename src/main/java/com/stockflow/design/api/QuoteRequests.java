@@ -57,14 +57,25 @@ public interface QuoteRequests {
      *                    what Sales decided; null for an ordinary request
      * @param desiredDeliveryDates plan 2 of 2026-12-04, section C: every delivery date the customer suggested when they
      *                    want several deliveries, ascending, the first being {@code desiredDeliveryDate}; empty otherwise
+     * @param desiredBatchCount how many deliveries the customer would like (HOP-DONG-API §10); null when not asked
      */
     record ProjectRequest(UUID id, UUID projectId, String projectName, UUID customerId, LocalDate desiredDeliveryDate,
                           Instant requestedAt, String status, List<ProjectLine> lines, String closeReason,
                           UUID deliveryAddressId, String mergeState, String deliveryAddressLabel, Merge merge,
-                          List<LocalDate> desiredDeliveryDates) {
+                          List<LocalDate> desiredDeliveryDates, Integer desiredBatchCount) {
 
         public ProjectRequest {
             desiredDeliveryDates = desiredDeliveryDates == null ? List.of() : List.copyOf(desiredDeliveryDates);
+        }
+
+        /** With no batch count asked (quote rework 2026-12-18, HOP-DONG-API §10). */
+        public ProjectRequest(UUID id, UUID projectId, String projectName, UUID customerId,
+                              LocalDate desiredDeliveryDate, Instant requestedAt, String status,
+                              List<ProjectLine> lines, String closeReason, UUID deliveryAddressId,
+                              String mergeState, String deliveryAddressLabel, Merge merge,
+                              List<LocalDate> desiredDeliveryDates) {
+            this(id, projectId, projectName, customerId, desiredDeliveryDate, requestedAt, status, lines, closeReason,
+                    deliveryAddressId, mergeState, deliveryAddressLabel, merge, desiredDeliveryDates, null);
         }
 
         /** With no delivery dates suggested (plan 2 of 2026-12-04, section C). */

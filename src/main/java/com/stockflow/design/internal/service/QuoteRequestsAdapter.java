@@ -67,7 +67,7 @@ class QuoteRequestsAdapter implements QuoteRequests {
                 m == null ? "NONE" : m.state(), v.deliveryAddressLabel(),
                 m == null ? null : new Merge(m.quoteId(), m.quoteNumber(), m.quoteSent(), m.state(),
                         m.mergedIntoQuoteId(), m.mergedIntoQuoteNumber(), m.mergedIntoSent(), m.declineReason(),
-                        m.decidedAt()), v.desiredDeliveryDates());
+                        m.decidedAt()), v.desiredDeliveryDates(), v.desiredBatchCount());
     }
 
     @Override
