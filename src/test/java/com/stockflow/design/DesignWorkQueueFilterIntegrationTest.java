@@ -208,13 +208,15 @@ class DesignWorkQueueFilterIntegrationTest {
     }
 
     @Test
-    @DisplayName("Owner decision 2026-12-14: closing or drawing a quote from another salesperson's customer's request "
+    @DisplayName("Owner decision 2026-12-14: closing or answering another salesperson's customer's request "
             + "is 404, and the request stays open")
     void actionsOnARequestOutsideTheReachAre404() throws Exception {
         http.asRole(Role.SALES_STAFF, owner, post(PROJECT + "/" + theirProjectWaiting + "/closure")
                         .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"Khong phai khach cua toi\"}"))
                 .andExpect(status().isNotFound());
-        http.asRole(Role.SALES_STAFF, owner, post(PROJECT + "/" + theirProjectWaiting + "/quote"))
+        // Answering it is confirming a pricing request from it (ADR-0022): its form is not there for them either.
+        http.asRole(Role.SALES_STAFF, owner, get("/api/v1/pricing-requests/prefill")
+                        .param("quoteRequestId", theirProjectWaiting.toString()))
                 .andExpect(status().isNotFound());
         assertThat(jdbc.queryForObject("SELECT status FROM design.design_project_quote_request WHERE id = ?",
                 String.class, theirProjectWaiting)).isEqualTo("OPEN");
