@@ -193,6 +193,27 @@ class RouteChangeIntegrationTest {
                 .andExpect(jsonPath("$.details.reason").value("NOTHING_CHANGES"));
     }
 
+    @Test
+    @DisplayName("a change of a request an order follows names the order by its number, as every screen shows it")
+    void namesTheOrderByItsNumber() throws Exception {
+        Map<String, Object> order = jdbc.queryForMap("""
+                SELECT id, customer_id, order_number FROM ordering.customer_order
+                 WHERE pricing_request_id IS NULL ORDER BY id LIMIT 1""");
+        UUID of = (UUID) order.get("customer_id");
+        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, of, 10).sku();
+        PricingRequest followed = fixtures.costedForSkus(of, sku);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE ordering.customer_order SET pricing_request_id = ? "
+                + "WHERE id = ?", followed.id(), order.get("id")));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("version", followed.version());
+        body.put("lines", List.of(Map.of("lineId", followed.lines().getFirst().id(), "producerId", otherProducer)));
+        body.put("reason", "Xuong hien tai qua tai");
+        JsonNode asked = data(send(Role.PRODUCTION_COORDINATOR, coordinator, post("/api/v1/pricing-requests/"
+                + followed.id() + "/route-changes"), body).andExpect(status().isCreated()));
+        assertThat(asked.path("orderId").asText()).isEqualTo(order.get("id").toString());
+        assertThat(asked.path("orderNumber").asText()).isEqualTo(order.get("order_number"));
+    }
+
     private Map<String, Object> ask(long version) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("version", version);

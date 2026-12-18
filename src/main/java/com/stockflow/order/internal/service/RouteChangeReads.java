@@ -132,7 +132,7 @@ public class RouteChangeReads {
         }).toList();
         UUID orderId = queries.orderOf(request.id()).orElse(null);
         String orderNumber = orderId == null ? null : orders.findById(new OrderId(orderId))
-                .map(Order::orderNumber).map(Object::toString).orElse(null);
+                .map(Order::orderNumber).map(n -> n.value()).orElse(null);
         CustomerLabel customer = customers.labels(List.of(request.customerId())).get(request.customerId());
         Integer appliedRouteNo = change.appliedRouteId() == null ? null : request.routes().stream()
                 .filter(r -> r.id().equals(change.appliedRouteId())).map(PricingRoute::routeNo).findFirst()
