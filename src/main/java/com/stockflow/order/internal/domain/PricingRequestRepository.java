@@ -11,6 +11,12 @@ public interface PricingRequestRepository {
 
     Optional<PricingRequest> findById(UUID id);
 
+    /**
+     * The requests {@code ids} with their lines and routes, in three statements whatever their number, in the order of
+     * {@code ids}; an id of no request is skipped.
+     */
+    java.util.List<PricingRequest> findAllById(java.util.Collection<UUID> ids);
+
     /** The request under {@code FOR UPDATE}, refreshed. */
     Optional<PricingRequest> findForUpdate(UUID id);
 

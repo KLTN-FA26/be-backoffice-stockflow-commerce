@@ -150,6 +150,8 @@ public final class PricingRequest {
     private String cancelReason;
     private Instant supersededAt;
     private UUID supersededById;
+    /** Why Sales sent this revision (revision 2 on); null on the first. */
+    private final String revisionReason;
     private final long version;
 
     /** Rehydration of a stored request: every rule was checked when it was written, the database holds it to them. */
@@ -164,7 +166,7 @@ public final class PricingRequest {
                           Instant costOverdueNotifiedAt, Instant costedAt, UUID costedBy, UUID costsReusedFromId,
                           Instant quotedAt, Instant returnedAt, UUID returnedBy, Step returnedFrom,
                           String returnReason, Instant cancelledAt, UUID cancelledBy, String cancelReason,
-                          Instant supersededAt, UUID supersededById, long version) {
+                          Instant supersededAt, UUID supersededById, String revisionReason, long version) {
         this.id = Objects.requireNonNull(id, "id");
         this.requestNumber = Objects.requireNonNull(requestNumber, "requestNumber");
         this.revisionNo = revisionNo;
@@ -208,6 +210,7 @@ public final class PricingRequest {
         this.cancelReason = cancelReason;
         this.supersededAt = supersededAt;
         this.supersededById = supersededById;
+        this.revisionReason = revisionReason;
         this.version = version;
     }
 
@@ -223,7 +226,7 @@ public final class PricingRequest {
      */
     public static PricingRequest create(UUID id, String requestNumber, Draft draft, BusinessHours calendar,
                                         int routeDueHours, Instant at) {
-        return born(id, requestNumber, 1, id, null, draft, calendar, routeDueHours, at);
+        return born(id, requestNumber, 1, id, null, draft, null, calendar, routeDueHours, at);
     }
 
     /**
@@ -236,8 +239,8 @@ public final class PricingRequest {
      * @throws BusinessException {@code PRICING_REQUEST_STATE_INVALID} once cancelled or superseded;
      *         {@code PRICING_REQUEST_REVISION_NOT_ALLOWED} for a QUOTED request whose quote left draft; as {@link #create}
      */
-    public PricingRequest revise(UUID newId, Draft draft, boolean quoteStillDraft, BusinessHours calendar,
-                                 int routeDueHours, Instant at) {
+    public PricingRequest revise(UUID newId, Draft draft, String reason, boolean quoteStillDraft,
+                                 BusinessHours calendar, int routeDueHours, Instant at) {
         if (status.ended()) {
             throw stateInvalid("revised");
         }
@@ -256,7 +259,8 @@ public final class PricingRequest {
                 || !Objects.equals(draft.amendsOrderId(), amendsOrderId))) {
             throw new IllegalArgumentException("a revision keeps the source of the request it revises, or merges");
         }
-        PricingRequest revision = born(newId, requestNumber, revisionNo + 1, rootId, id, draft, calendar,
+        String why = reason(reason, "revisionReason");
+        PricingRequest revision = born(newId, requestNumber, revisionNo + 1, rootId, id, draft, why, calendar,
                 routeDueHours, at);
         this.status = PricingRequestStatus.SUPERSEDED;
         this.supersededAt = at;
@@ -265,7 +269,8 @@ public final class PricingRequest {
     }
 
     private static PricingRequest born(UUID id, String number, int revisionNo, UUID rootId, UUID revisionOfId,
-                                       Draft draft, BusinessHours calendar, int routeDueHours, Instant at) {
+                                       Draft draft, String revisionReason, BusinessHours calendar, int routeDueHours,
+                                       Instant at) {
         Objects.requireNonNull(draft, "draft");
         Objects.requireNonNull(draft.customerId(), "customerId");
         Objects.requireNonNull(draft.source(), "source");
@@ -284,7 +289,7 @@ public final class PricingRequest {
                 draft.amendsOrderId(), PricingRequestStatus.AWAITING_ROUTE, draft.batchCount(),
                 draft.requestedDeliveryDate(), draft.deliveryDates(), draft.address(), note, draft.confirmedBy(), at,
                 lines, List.of(), null, stepDue(calendar, at, routeDueHours), null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, null, null, null, 0);
+                null, null, null, null, null, null, null, null, null, null, null, revisionReason, 0);
     }
 
     private static void requireSourceShape(Draft d) {
@@ -473,7 +478,7 @@ public final class PricingRequest {
      * supplement), every producer is ACTIVE with an address and prints its lines' method.
      *
      * @throws BusinessException {@code PRICING_ROUTE_INCOMPLETE} (field errors {@code lines[i].producerId}),
-     *         {@code PRICING_ROUTE_WAREHOUSE_INVALID} ({@code details.reason} INACTIVE / NOT_BASE_ORDER_WAREHOUSE),
+     *         {@code PRICING_ROUTE_WAREHOUSE_INVALID} ({@code details.reason} INACTIVE / SUPPLEMENT_WAREHOUSE_FIXED),
      *         {@code PRICING_ROUTE_PRODUCER_INVALID} ({@code details.reason} INACTIVE / NO_ADDRESS,
      *         {@code details.producerId}), {@code PRICING_ROUTE_PRODUCER_CANNOT_PRINT} ({@code details.lines})
      */
@@ -500,7 +505,7 @@ public final class PricingRequest {
         if (facts.requiredWarehouseId() != null && !facts.requiredWarehouseId().equals(warehouseId)) {
             throw new BusinessException(ErrorCode.PRICING_ROUTE_WAREHOUSE_INVALID, "A supplement ships from the "
                     + "warehouse of the order it amends", List.of(), Map.<String, Object>of(
-                            "reason", "NOT_BASE_ORDER_WAREHOUSE", "warehouseId", facts.requiredWarehouseId().toString()));
+                            "reason", "SUPPLEMENT_WAREHOUSE_FIXED", "warehouseId", facts.requiredWarehouseId().toString()));
         }
         for (UUID producer : new java.util.TreeSet<>(producerByLine.values())) {
             ProducerFacts producerFacts = facts.producers().get(producer);
@@ -867,5 +872,6 @@ public final class PricingRequest {
     public String cancelReason() { return cancelReason; }
     public Instant supersededAt() { return supersededAt; }
     public UUID supersededById() { return supersededById; }
+    public String revisionReason() { return revisionReason; }
     public long version() { return version; }
 }

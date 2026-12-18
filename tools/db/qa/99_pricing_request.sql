@@ -302,4 +302,20 @@ SELECT pg_temp.expect_ok('P35 the change''s cost: a ROUTE_CHANGE sheet on the ne
 SELECT pg_temp.expect_fail('P37 a blank producer address', 'ck_producer_address', $q$
     UPDATE ordering.producer SET address = '  ' WHERE id = md5('qa-pr:producer')::uuid $q$);
 
+-- ---- the client's key (V20270421001000) ----------------------------------------------------------------------------
+
+SELECT pg_temp.expect_ok('P38 a key names a request', $q$
+    INSERT INTO ordering.pricing_request_key (request_key, pricing_request_id)
+    VALUES (md5('qa-pr:key-1')::uuid, md5('qa-pr:r1')::uuid) $q$);
+SELECT pg_temp.expect_fail('P39 a second key for the same request', 'uk_pricing_request_key_request', $q$
+    INSERT INTO ordering.pricing_request_key (request_key, pricing_request_id)
+    VALUES (md5('qa-pr:key-2')::uuid, md5('qa-pr:r1')::uuid) $q$);
+SELECT pg_temp.expect_fail('P40 a key moved to another request', 'append-only', $q$
+    UPDATE ordering.pricing_request_key SET pricing_request_id = md5('qa-pr:r2')::uuid
+     WHERE request_key = md5('qa-pr:key-1')::uuid $q$);
+
+SELECT pg_temp.expect_fail_any('P41 a revision reason written afterwards',
+    ARRAY['tg_pricing_request_revision_reason_frozen', 'ck_pricing_request_revision_reason'], $q$
+    UPDATE ordering.pricing_request SET revision_reason = 'khach doi so thung' WHERE id = md5('qa-pr:r1')::uuid $q$);
+
 ROLLBACK;

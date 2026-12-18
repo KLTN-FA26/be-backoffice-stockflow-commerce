@@ -139,7 +139,8 @@ class PricingRequestPersistenceIntegrationTest {
                     null, locked.source(), null, null, null, null, 1, null, List.of(), locked.address(), "12 thung",
                     locked.lines().stream().map(l -> new PricingRequest.LineDraft(Identifiers.newId(),
                             l.customerSkuId(), l.sku(), l.designSnapshotId(), null, l.uomConversionId(),
-                            l.unitsPerCarton(), 12, List.of(12), null)).toList(), locked.confirmedBy()), false,
+                            l.unitsPerCarton(), 12, List.of(12), null)).toList(), locked.confirmedBy()),
+                    "khach doi so thung", false,
                     com.stockflow.common.domain.BusinessHours.standard(), 8, Instant.now());
             requests.save(next);
             requests.save(locked);

@@ -40,7 +40,7 @@ public final class PricingRequestPersistenceMapper {
                 row.getQuotedAt(), row.getReturnedAt(), row.getReturnedBy(),
                 row.getReturnedFrom() == null ? null : PricingRequest.Step.valueOf(row.getReturnedFrom()),
                 row.getReturnReason(), row.getCancelledAt(), row.getCancelledBy(), row.getCancelReason(),
-                row.getSupersededAt(), row.getSupersededById(), row.getVersion());
+                row.getSupersededAt(), row.getSupersededById(), row.getRevisionReason(), row.getVersion());
     }
 
     static PricingRequestLine toDomain(PricingRequestLineJpaEntity row) {
@@ -65,7 +65,7 @@ public final class PricingRequestPersistenceMapper {
                 r.revisionOfId(), r.customerId(), r.projectId(), r.source().name(), r.sourceQuoteRequestId(),
                 r.requotedFromQuoteId(), r.requotedFromOrderId(), r.amendsOrderId(),
                 PricingRequestStatus.AWAITING_ROUTE.name(), r.batchCount(), r.requestedDeliveryDate(),
-                r.deliveryDates(), r.confirmedBy(), r.confirmedAt(), r.routeDueAt(), r.salesNote());
+                r.deliveryDates(), r.confirmedBy(), r.confirmedAt(), r.routeDueAt(), r.salesNote(), r.revisionReason());
         PricingDeliveryAddress a = r.address();
         row.deliverTo(a.addressId(), a.recipientName(), a.phone(), a.line1(), a.line2(), a.wardCode(), a.wardName(),
                 a.provinceCode(), a.provinceName(), a.countryCode(), a.postalCode(),

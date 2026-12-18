@@ -480,6 +480,8 @@ public enum ErrorCode {
     // --- Quote rework 18/12: pricing requests, their routes and route changes (THIET-KE-BE §6) ---
     /** No pricing request by that id, or not one the caller may see. */
     PRICING_REQUEST_NOT_FOUND("Pricing request not found", 404),
+    /** A SKU of a pricing request that is not the customer's active SKU any more. {@code details.skus}. */
+    SKU_NOT_ACTIVE("This SKU is not an active SKU of the customer", 409),
     /** A move the pricing request's state does not allow (THIET-KE-BE §1.1). {@code details.status}. */
     PRICING_REQUEST_STATE_INVALID("The pricing request does not allow this in its current state", 409),
     /**

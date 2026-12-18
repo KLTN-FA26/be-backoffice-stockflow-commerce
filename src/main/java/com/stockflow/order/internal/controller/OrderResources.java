@@ -283,7 +283,7 @@ public final class OrderResources {
      * VIEW_PAGE and READ for Sales Staff (their own customers, checked by the service), the Sales Manager, the Production
      * Coordinator, the Accountant and the administrator; CREATE (confirm, revise) and UPDATE (cancel) for Sales Staff,
      * the Sales Manager and the administrator. Seeded by V20270421000700; declared by
-     * {@code PricingRequestsResourceDeclaration} until its controller exists (L1).
+     * {@code PricingRequestController}.
      */
     public static final String PRICING_REQUESTS = "sales-pricing-requests";
 
@@ -292,7 +292,7 @@ public final class OrderResources {
      * Production Coordinator, the Accountant (costing reads the route), the Sales Manager and the administrator; UPDATE
      * (lock, correct, return to Sales) for the Production Coordinator and the administrator. Never Sales Staff, who do not
      * learn which producer prints a customer's goods ({@link #PRODUCTION_DISPATCH}). Seeded by V20270421000700; declared
-     * by {@code PricingRoutesResourceDeclaration} until its controller exists (L1).
+     * by {@code PricingRouteController}.
      */
     public static final String PRICING_ROUTES = "production-pricing-routes";
 

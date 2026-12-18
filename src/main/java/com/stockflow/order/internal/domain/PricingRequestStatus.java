@@ -24,4 +24,17 @@ public enum PricingRequestStatus {
     public boolean ended() {
         return this == CANCELLED || this == SUPERSEDED;
     }
+
+    /**
+     * Sales may revise it whatever its quote: waiting, costed or returned. A QUOTED request is revised only while its
+     * quote is still a draft ({@link PricingRequest#revise}).
+     */
+    public boolean revisable() {
+        return this == AWAITING_ROUTE || this == AWAITING_COST || this == COSTED || this == RETURNED;
+    }
+
+    /** Sales may cancel it: not yet quoted (a quoted request ends with its quote), not ended. */
+    public boolean cancellable() {
+        return revisable();
+    }
 }

@@ -77,4 +77,9 @@ public interface SkuCostSheetJpaRepository extends BaseJpaRepository<SkuCostShee
     @Query("select distinct s from SkuCostSheetJpaEntity s left join fetch s.breaks "
             + "where s.pricingRequestId = :requestId and s.status = 'ACTIVE'")
     List<SkuCostSheetJpaEntity> findActiveOfRequest(@Param("requestId") UUID requestId);
+
+    /** Every sheet of pricing request {@code requestId}, in force or not, with its breaks, newest first: its history. */
+    @Query("select distinct s from SkuCostSheetJpaEntity s left join fetch s.breaks "
+            + "where s.pricingRequestId = :requestId order by s.enteredAt desc, s.id desc")
+    List<SkuCostSheetJpaEntity> findAllOfRequest(@Param("requestId") UUID requestId);
 }

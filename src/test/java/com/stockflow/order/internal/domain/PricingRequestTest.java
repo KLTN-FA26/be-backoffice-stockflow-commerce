@@ -294,7 +294,8 @@ class PricingRequestTest {
         PricingRequest request = routed();
 
         PricingRequest revision = request.revise(Identifiers.newId(),
-                draft(1, line("SKU-A", 12, List.of(12))), false, BusinessHours.standard(), 8, NOW);
+                draft(1, line("SKU-A", 12, List.of(12))), "khach doi so thung", false, BusinessHours.standard(), 8,
+                NOW);
 
         assertThat(revision.requestNumber()).isEqualTo(request.requestNumber());
         assertThat(revision.revisionNo()).isEqualTo(2);

@@ -1,0 +1,346 @@
+package com.stockflow.order;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stockflow.common.domain.BusinessCalendar;
+import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.security.Role;
+import com.stockflow.order.internal.domain.PricingRequestRepository;
+import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
+import com.stockflow.order.internal.service.PricingRequestService;
+import com.stockflow.support.CustomerSkuRows;
+import com.stockflow.support.DemoData;
+import com.stockflow.support.IntegrationTest;
+import com.stockflow.support.PostgresContainer;
+import com.stockflow.support.PricingRequests;
+import com.stockflow.support.RedisContainer;
+import com.stockflow.support.ReferenceRows;
+import com.stockflow.support.SecuredMvc;
+import com.stockflow.support.StaffFixtures;
+import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * A pricing request over HTTP with security on (quote rework 18/12, HOP-DONG-API §2 - §4): Sales confirm it from a
+ * customer's design request, the coordinator locks the route, the Accountant reads the facts and costs it - COSTED;
+ * a return from each step, a revision, a cancellation; the costs of an identical earlier request reused at the lock;
+ * and what each role may not do or read - Sales read no cost and no producer.
+ */
+@IntegrationTest
+@Import({PostgresContainer.class, RedisContainer.class})
+@AutoConfigureMockMvc
+@TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.upload-inspection.enabled=false",
+        "stockflow.catalog.projection-retry-ms=3600000"})
+class PricingRequestIntegrationTest {
+
+    private static final String REQUESTS = "/api/v1/pricing-requests";
+
+    @Autowired MockMvc mvc;
+    @MockitoBean JwtDecoder decoder;
+    @Autowired ObjectMapper mapper;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired TransactionTemplate tx;
+    @Autowired EntityManager entityManager;
+    @Autowired PricingRequestRepository pricingRequests;
+    @Autowired SkuCostSheetJpaRepository sheets;
+    @Autowired PricingRequestService service;
+
+    private SecuredMvc http;
+    private UUID sales;
+    private UUID coordinator;
+    private UUID accountant;
+    private UUID account;
+    private UUID customer;
+    private UUID address;
+    private UUID producer;
+
+    @BeforeEach
+    void setUp() {
+        http = new SecuredMvc(mvc, decoder);
+        StaffFixtures staff = new StaffFixtures(jdbc, tx, entityManager);
+        sales = staff.staff("SALES_STAFF");
+        coordinator = staff.staff("PRODUCTION_COORDINATOR");
+        accountant = staff.staff("ACCOUNTANT");
+        account = staff.staff("CUSTOMER");
+        customer = tx.execute(s -> ReferenceRows.customer(entityManager));
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.customer SET user_id = ? WHERE id = ?", account,
+                customer));
+        address = shippingAddress(customer);
+        producer = new PricingRequests(pricingRequests, sheets, tx, jdbc, entityManager).producer();
+    }
+
+    @Test
+    @DisplayName("from a design request: confirmed (the same key twice, one request), routed, costed - COSTED; the "
+            + "design request is closed and answered; Sales read no cost and no producer")
+    void confirmRouteCost() throws Exception {
+        CustomerSkuRows.Issued issued = CustomerSkuRows.issueApproved(jdbc, tx, entityManager, customer, 50);
+        UUID project = ReferenceRows.designProject(jdbc, customer);
+        UUID design = CustomerSkuRows.designOf(jdbc, issued);
+        tx.executeWithoutResult(s -> jdbc.update("UPDATE design.design_draft SET project_id = ? WHERE id = ?",
+                project, design));
+        UUID designRequest = designRequest(project, design, 40);
+
+        JsonNode draft = data(http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/prefill")
+                .param("quoteRequestId", designRequest.toString())).andExpect(status().isOk()));
+        assertThat(draft.path("source").asText()).isEqualTo("QUOTE_REQUEST");
+        assertThat(draft.path("lines")).hasSize(1);
+        assertThat(draft.path("lines").get(0).path("sku").asText()).isEqualTo(issued.sku());
+
+        UUID key = Identifiers.newId();
+        Map<String, Object> body = create(key, "QUOTE_REQUEST", Map.of(issued.sku(), 40));
+        body.put("sourceQuoteRequestId", designRequest);
+        JsonNode created = data(send(Role.SALES_STAFF, sales, post(REQUESTS), body).andExpect(status().isCreated()));
+        UUID id = UUID.fromString(created.path("id").asText());
+        assertThat(created.path("status").asText()).isEqualTo("AWAITING_ROUTE");
+        assertThat(created.path("requestNumber").asText()).startsWith("YCG-");
+        assertThat(data(send(Role.SALES_STAFF, sales, post(REQUESTS), body).andExpect(status().isOk()))
+                .path("id").asText()).isEqualTo(id.toString());
+        assertThat(jdbc.queryForObject("SELECT status FROM design.design_project_quote_request WHERE id = ?",
+                String.class, designRequest)).isEqualTo("CLOSED");
+
+        JsonNode routing = data(http.asRole(Role.PRODUCTION_COORDINATOR, coordinator, get(REQUESTS + "/" + id
+                + "/routing")).andExpect(status().isOk()));
+        assertThat(routing.path("lines")).hasSize(1);
+        JsonNode routed = data(lock(id, created.path("version").asLong(),
+                created.path("lines").get(0).path("id").asText()).andExpect(status().isOk()));
+        assertThat(routed.path("status").asText()).isEqualTo("AWAITING_COST");
+        assertThat(routed.path("route").path("warehouse").path("id").asText())
+                .isEqualTo(DemoData.WAREHOUSE_HCM.toString());
+
+        JsonNode facts = data(http.asRole(Role.ACCOUNTANT, accountant, get(REQUESTS + "/" + id + "/costing-facts"))
+                .andExpect(status().isOk()));
+        assertThat(facts.path("copyText").asText()).contains(issued.sku());
+        assertThat(facts.path("lines").get(0).path("producer").path("id").asText()).isEqualTo(producer.toString());
+
+        JsonNode costed = cost(id, routed.path("version").asLong(), routed.path("lines").get(0).path("id").asText());
+        assertThat(costed.path("status").asText()).isEqualTo("COSTED");
+        assertThat(costed.path("lines").get(0).path("unitCost").decimalValue()).isEqualByComparingTo("1500");
+        assertThat(costed.path("lines").get(0).path("origin").asText()).isEqualTo("ENTERED");
+
+        JsonNode seenBySales = data(http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/" + id))
+                .andExpect(status().isOk()));
+        assertThat(seenBySales.path("status").asText()).isEqualTo("COSTED");
+        JsonNode hidden = seenBySales.path("route").path("lines").get(0).path("producer");
+        assertThat(hidden.isNull() || hidden.isMissingNode()).as("no producer for Sales").isTrue();
+        assertThat(seenBySales.path("route").path("lines").get(0).path("sku").asText()).isEqualTo(issued.sku());
+        assertThat(seenBySales.path("actions").toString()).contains("DRAW_QUOTE");
+        assertThat(seenBySales.toString()).doesNotContain("1500");
+        http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/" + id + "/costs")).andExpect(status().isForbidden());
+        http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/" + id + "/costing-facts"))
+                .andExpect(status().isForbidden());
+        http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/" + id + "/routing")).andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("returned from routing, revised (the old one SUPERSEDED), returned from costing, cancelled")
+    void returnReviseCancel() throws Exception {
+        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
+        JsonNode first = confirm(Map.of(sku, 10));
+        UUID id = UUID.fromString(first.path("id").asText());
+
+        JsonNode returned = data(send(Role.PRODUCTION_COORDINATOR, coordinator, post(REQUESTS + "/" + id
+                + "/route-return"), Map.of("version", first.path("version").asLong(), "reason", "Thieu ngay giao"))
+                .andExpect(status().isOk()));
+        assertThat(returned.path("status").asText()).isEqualTo("RETURNED");
+        assertThat(returned.path("returned").path("from").asText()).isEqualTo("ROUTING");
+
+        Map<String, Object> revision = create(null, null, Map.of(sku, 12));
+        revision.keySet().removeAll(List.of("requestId", "source", "customerId"));
+        revision.put("version", returned.path("version").asLong());
+        revision.put("revisionReason", "Khach tang so thung");
+        JsonNode second = data(send(Role.SALES_STAFF, sales, post(REQUESTS + "/" + id + "/revisions"), revision)
+                .andExpect(status().isCreated()));
+        UUID secondId = UUID.fromString(second.path("id").asText());
+        assertThat(second.path("revisionNo").asInt()).isEqualTo(2);
+        assertThat(second.path("requestNumber").asText()).isEqualTo(first.path("requestNumber").asText());
+        assertThat(second.path("status").asText()).isEqualTo("AWAITING_ROUTE");
+        assertThat(jdbc.queryForObject("SELECT status FROM ordering.pricing_request WHERE id = ?", String.class, id))
+                .isEqualTo("SUPERSEDED");
+        assertThat(jdbc.queryForObject("SELECT revision_reason FROM ordering.pricing_request WHERE id = ?",
+                String.class, secondId)).isEqualTo("Khach tang so thung");
+
+        JsonNode routed = data(lock(secondId, second.path("version").asLong(),
+                second.path("lines").get(0).path("id").asText()).andExpect(status().isOk()));
+        JsonNode costReturned = data(send(Role.ACCOUNTANT, accountant, post(REQUESTS + "/" + secondId
+                + "/cost-return"), Map.of("version", routed.path("version").asLong(), "reason", "Sai quy cach"))
+                .andExpect(status().isOk()));
+        assertThat(costReturned.path("returned").path("from").asText()).isEqualTo("COSTING");
+
+        JsonNode cancelled = data(send(Role.SALES_STAFF, sales, post(REQUESTS + "/" + secondId + "/cancellation"),
+                Map.of("version", costReturned.path("version").asLong(), "reason", "Khach thoi"))
+                .andExpect(status().isOk()));
+        assertThat(cancelled.path("status").asText()).isEqualTo("CANCELLED");
+        send(Role.SALES_STAFF, sales, post(REQUESTS + "/" + secondId + "/cancellation"),
+                Map.of("version", cancelled.path("version").asLong(), "reason", "Lan nua"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PRICING_REQUEST_STATE_INVALID"));
+    }
+
+    @Test
+    @DisplayName("an identical request routed the same way takes the earlier costs at the lock: COSTED, REUSED")
+    void identicalRequestReusesCosts() throws Exception {
+        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
+        JsonNode first = confirm(Map.of(sku, 10));
+        UUID firstId = UUID.fromString(first.path("id").asText());
+        JsonNode routed = data(lock(firstId, first.path("version").asLong(),
+                first.path("lines").get(0).path("id").asText()).andExpect(status().isOk()));
+        cost(firstId, routed.path("version").asLong(), routed.path("lines").get(0).path("id").asText());
+
+        JsonNode second = confirm(Map.of(sku, 10));
+        UUID secondId = UUID.fromString(second.path("id").asText());
+        JsonNode reused = data(lock(secondId, second.path("version").asLong(),
+                second.path("lines").get(0).path("id").asText()).andExpect(status().isOk()));
+        assertThat(reused.path("status").asText()).isEqualTo("COSTED");
+        assertThat(reused.path("costed").path("reusedFromId").asText()).isEqualTo(firstId.toString());
+        JsonNode costs = data(http.asRole(Role.ACCOUNTANT, accountant, get(REQUESTS + "/" + secondId + "/costs"))
+                .andExpect(status().isOk()));
+        assertThat(costs.path("lines").get(0).path("origin").asText()).isEqualTo("REUSED");
+        assertThat(costs.path("reusedFrom").path("id").asText()).isEqualTo(firstId.toString());
+    }
+
+    @Test
+    @DisplayName("each role kept to its step: Sales lock no route and enter no cost; the coordinator enters no cost; "
+            + "another salesperson's customer reads as missing")
+    void eachRoleItsOwnStep() throws Exception {
+        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
+        JsonNode request = confirm(Map.of(sku, 10));
+        UUID id = UUID.fromString(request.path("id").asText());
+        String lineId = request.path("lines").get(0).path("id").asText();
+        Map<String, Object> route = Map.of("version", request.path("version").asLong(), "warehouseId",
+                DemoData.WAREHOUSE_HCM, "lines", List.of(Map.of("lineId", lineId, "producerId", producer)));
+        send(Role.SALES_STAFF, sales, put(REQUESTS + "/" + id + "/route"), route).andExpect(status().isForbidden());
+        Map<String, Object> costs = Map.of("version", request.path("version").asLong(),
+                "lines", List.of(Map.of("lineId", lineId, "unitCost", 1500)));
+        send(Role.SALES_STAFF, sales, post(REQUESTS + "/" + id + "/costs"), costs).andExpect(status().isForbidden());
+        send(Role.PRODUCTION_COORDINATOR, coordinator, post(REQUESTS + "/" + id + "/costs"), costs)
+                .andExpect(status().isForbidden());
+
+        UUID other = new StaffFixtures(jdbc, tx, entityManager).staff("SALES_STAFF");
+        tx.executeWithoutResult(s -> jdbc.update("""
+                UPDATE customer.customer SET sales_owner_id = ?, sales_owner_since = NOW(),
+                       sales_owner_state = 'ASSIGNED' WHERE id = ?""", other, customer));
+        http.asRole(Role.SALES_STAFF, sales, get(REQUESTS + "/" + id)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("PRICING_REQUEST_NOT_FOUND"));
+        assertThat(data(http.asRole(Role.SALES_STAFF, other, get(REQUESTS + "/" + id))
+                .andExpect(status().isOk())).path("id").asText()).isEqualTo(id.toString());
+    }
+
+    @Test
+    @DisplayName("the step reminder is sent once: written with its event, not again on the next run")
+    void reminderOnce() throws Exception {
+        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
+        UUID id = UUID.fromString(confirm(Map.of(sku, 10)).path("id").asText());
+
+        service.sendNotices(Duration.ofDays(60), 500);
+        Timestamp reminded = jdbc.queryForObject("SELECT route_reminded_at FROM ordering.pricing_request WHERE id = ?",
+                Timestamp.class, id);
+        assertThat(reminded).isNotNull();
+        service.sendNotices(Duration.ofDays(60), 500);
+        assertThat(jdbc.queryForObject("SELECT route_reminded_at FROM ordering.pricing_request WHERE id = ?",
+                Timestamp.class, id)).isEqualTo(reminded);
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------------------------------
+
+    private JsonNode confirm(Map<String, Integer> cartons) throws Exception {
+        return data(send(Role.SALES_STAFF, sales, post(REQUESTS), create(Identifiers.newId(), "REORDER", cartons))
+                .andExpect(status().isCreated()));
+    }
+
+    private Map<String, Object> create(UUID key, String source, Map<String, Integer> cartons) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("requestId", key);
+        body.put("source", source);
+        body.put("customerId", customer);
+        body.put("batchCount", 1);
+        body.put("requestedDeliveryDate", LocalDate.now(BusinessCalendar.ZONE).plusDays(30).toString());
+        body.put("deliveryAddressId", address);
+        body.put("lines", cartons.entrySet().stream().map(e -> Map.of("sku", e.getKey(), "cartons", e.getValue(),
+                "batchCartons", List.of(e.getValue()))).toList());
+        return body;
+    }
+
+    private ResultActions lock(UUID id, long version, String lineId) throws Exception {
+        return send(Role.PRODUCTION_COORDINATOR, coordinator, put(REQUESTS + "/" + id + "/route"),
+                Map.of("version", version, "warehouseId", DemoData.WAREHOUSE_HCM,
+                        "lines", List.of(Map.of("lineId", lineId, "producerId", producer))));
+    }
+
+    private JsonNode cost(UUID id, long version, String lineId) throws Exception {
+        return data(send(Role.ACCOUNTANT, accountant, post(REQUESTS + "/" + id + "/costs"),
+                Map.of("version", version, "lines", List.of(Map.of("lineId", lineId, "unitCost", 1500))))
+                .andExpect(status().isOk()));
+    }
+
+    private ResultActions send(Role role, UUID user,
+                               org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request,
+                               Object body) throws Exception {
+        return http.asRole(role, user, request.contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(body)));
+    }
+
+    private UUID shippingAddress(UUID of) {
+        UUID id = Identifiers.newId();
+        tx.executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO customer.address (id, customer_id, type, recipient_name, phone, line1, ward, ward_code,
+                                              province, province_code, country, is_default, version, created_at)
+                VALUES (?, ?, 'SHIPPING', 'Nguyen Van An', '0901234567', '12 Le Loi', 'Phuong Ben Nghe', '26734',
+                        'TP HCM', '79', 'VN', TRUE, 0, NOW())""", id, of));
+        return id;
+    }
+
+    private UUID designRequest(UUID project, UUID design, int cartons) {
+        UUID id = Identifiers.newId();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("""
+                    INSERT INTO design.design_project_quote_request (id, project_id, requested_by,
+                        desired_delivery_date, status, delivery_address_id, address_key, created_at)
+                    VALUES (?, ?, ?, ?, 'OPEN', ?, ?, NOW())""", id, project, account,
+                    LocalDate.now(BusinessCalendar.ZONE).plusDays(30), address, address);
+            jdbc.update("INSERT INTO design.design_project_quote_request_line (request_id, draft_id, cartons) "
+                    + "VALUES (?, ?, ?)", id, design, cartons);
+        });
+        return id;
+    }
+
+    private JsonNode data(ResultActions result) throws Exception {
+        return dataOf(result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+    }
+
+    private JsonNode dataOf(String body) {
+        try {
+            return mapper.readTree(body).path("data");
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

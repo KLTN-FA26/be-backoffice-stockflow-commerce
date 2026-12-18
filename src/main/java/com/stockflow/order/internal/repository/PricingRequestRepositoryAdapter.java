@@ -45,6 +45,20 @@ class PricingRequestRepositoryAdapter implements PricingRequestRepository {
     }
 
     @Override
+    public List<PricingRequest> findAllById(java.util.Collection<UUID> ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        java.util.Map<UUID, PricingRequestJpaEntity> rows = new java.util.HashMap<>();
+        requests.findAllWithLines(ids).forEach(row -> rows.put(row.getId(), row));
+        java.util.Map<UUID, List<PricingRequestRouteJpaEntity>> routesOf = routes.findAllOfRequests(rows.keySet())
+                .stream().collect(Collectors.groupingBy(PricingRequestRouteJpaEntity::getPricingRequestId));
+        return ids.stream().distinct().map(rows::get).filter(java.util.Objects::nonNull)
+                .map(row -> PricingRequestPersistenceMapper.toDomain(row, routesOf.getOrDefault(row.getId(), List.of())))
+                .toList();
+    }
+
+    @Override
     public Optional<PricingRequest> findForUpdate(UUID id) {
         PricingRequestJpaEntity row = entityManager.find(PricingRequestJpaEntity.class, id);
         if (row == null) {

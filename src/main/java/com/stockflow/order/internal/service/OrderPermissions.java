@@ -25,6 +25,21 @@ public final class OrderPermissions {
      */
     public static final String CUSTOMER_HISTORY_MARGINS = "sales-customer-history-margins";
 
+    /** Pricing requests (quote rework 18/12): CREATE confirms and revises one, UPDATE cancels it. */
+    public static final String PRICING_REQUESTS = "sales-pricing-requests";
+
+    /**
+     * The routes of pricing requests: READ opens the routing view and the costing facts and shows a request's producers
+     * (D10); UPDATE locks, corrects and returns a route.
+     */
+    public static final String PRICING_ROUTES = "production-pricing-routes";
+
+    /** Route changes: CREATE asks one (lane L3). */
+    public static final String ROUTE_CHANGES = "production-route-changes";
+
+    /** Production dispatch: its READ holders see which producer prints a customer's goods (D10). */
+    public static final String PRODUCTION_DISPATCH = "production-dispatch";
+
     private OrderPermissions() {
     }
 }

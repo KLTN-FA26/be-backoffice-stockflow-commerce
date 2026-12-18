@@ -65,6 +65,7 @@ public class PricingRequestJpaEntity extends BaseEntity {
     @Column(name = "delivery_longitude", updatable = false, precision = 9, scale = 6) private BigDecimal longitude;
     @Column(name = "delivery_geo_source", updatable = false, length = 16) private String geoSource;
     @Column(name = "sales_note", updatable = false, length = 1000) private String salesNote;
+    @Column(name = "revision_reason", updatable = false, length = 500) private String revisionReason;
     @Column(name = "confirmed_by", nullable = false, updatable = false) private UUID confirmedBy;
     @Column(name = "confirmed_at", nullable = false, updatable = false) private Instant confirmedAt;
     @Column(name = "route_due_at", nullable = false, updatable = false) private Instant routeDueAt;
@@ -103,8 +104,9 @@ public class PricingRequestJpaEntity extends BaseEntity {
                                    UUID requotedFromQuoteId, UUID requotedFromOrderId, UUID amendsOrderId,
                                    String status, int batchCount, LocalDate requestedDeliveryDate,
                                    List<LocalDate> deliveryDates, UUID confirmedBy, Instant confirmedAt,
-                                   Instant routeDueAt, String salesNote) {
+                                   Instant routeDueAt, String salesNote, String revisionReason) {
         super(id);
+        this.revisionReason = revisionReason;
         this.requestNumber = requestNumber;
         this.revisionNo = (short) revisionNo;
         this.rootId = rootId;
@@ -215,6 +217,7 @@ public class PricingRequestJpaEntity extends BaseEntity {
     public BigDecimal getLongitude() { return longitude; }
     public String getGeoSource() { return geoSource; }
     public String getSalesNote() { return salesNote; }
+    public String getRevisionReason() { return revisionReason; }
     public UUID getConfirmedBy() { return confirmedBy; }
     public Instant getConfirmedAt() { return confirmedAt; }
     public Instant getRouteDueAt() { return routeDueAt; }
