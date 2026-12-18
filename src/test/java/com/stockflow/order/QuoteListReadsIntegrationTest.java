@@ -63,6 +63,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = {"stockflow.security.enabled=true", "stockflow.upload-inspection.enabled=false",
         "stockflow.catalog.projection-retry-ms=3600000"})
 class QuoteListReadsIntegrationTest {
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -72,7 +75,6 @@ class QuoteListReadsIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired OrderService orders;
     @Autowired CustomerService customers;
@@ -142,8 +144,8 @@ class QuoteListReadsIntegrationTest {
     }
 
     private Quotes.QuoteView drafted(BigDecimal unitPrice) {
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                draft(unitPrice, null)));
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId,
+                draft(unitPrice, null));
         return quotes.edit(sales, drafted.id(), drafted.version(), draft(unitPrice, new BigDecimal("500000")));
     }
 
@@ -291,6 +293,6 @@ class QuoteListReadsIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
+        return new com.stockflow.support.SendableQuotes(quotes);
     }
 }

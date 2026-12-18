@@ -7,11 +7,9 @@ import com.stockflow.common.security.Role;
 import com.stockflow.contracts.SalesOwnerChangeReason;
 import com.stockflow.customer.api.AssignSalesOwnerCommand;
 import com.stockflow.customer.api.CustomerSalesOwner;
-import com.stockflow.customer.api.CustomerService;
 import com.stockflow.customer.api.SalesOwnership;
 import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.service.MarginPolicyService;
-import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.product.internal.service.PrintProductTypeService;
 import com.stockflow.support.CostSheetRows;
@@ -197,7 +195,6 @@ final class MarginQuotes {
     }
 
     SendableQuotes sendable() {
-        return new SendableQuotes(quotes, context.getBean(QuoteShippingFeeEstimateService.class),
-                context.getBean(CustomerService.class), jdbc, tx, entityManager);
+        return new SendableQuotes(quotes);
     }
 }

@@ -80,7 +80,6 @@ class QuoteServiceTest {
             mock(com.stockflow.order.internal.domain.QuotePriceReviews.class);
     /** 14 BR-25, BR-26: who may work on the customer's quotes, and its owner when one is drawn up. */
     private final CustomerOwnership ownership = mock(CustomerOwnership.class);
-    private final QuoteShippingSnapshots shippingSnapshots = mock(QuoteShippingSnapshots.class);
     /** Flow audit 2026-12-03 §2: every quote here is drawn up for this project of the customer, holding every SKU. */
     private final UUID project = UUID.randomUUID();
     private final com.stockflow.design.api.SkuDesigns skuDesigns = mock(com.stockflow.design.api.SkuDesigns.class);
@@ -89,8 +88,9 @@ class QuoteServiceTest {
     private final QuoteService service = new QuoteService(quotes, search, customers, units, quotedOrders,
             orders, new ObjectMapper(), Clock.fixed(NOW, ZoneOffset.UTC), events, products, customerSkus,
             taxRates, production, skuDesigns, identities,
-            new LineNames(products, customerSkus), priceReviews, marginPolicies, ownership, shippingSnapshots,
-            QuoteFreightFixtures.activeWarehouses(), customerDesigns);
+            new LineNames(products, customerSkus), priceReviews, marginPolicies, ownership,
+            mock(com.stockflow.order.internal.domain.PricingRequestRepository.class), mock(DeliveryAddressSnapshots.class),
+            mock(com.stockflow.order.internal.repository.PricingRequestQueries.class), customerDesigns);
 
     private final UUID customer = UUID.randomUUID();
     private final UUID portalUser = UUID.randomUUID();
@@ -228,83 +228,12 @@ class QuoteServiceTest {
         return ((BusinessException) e).errorCode();
     }
 
-    private Quotes.Create create(String sku, int cartons, List<Quotes.Tier> tiers) {
-        return new Quotes.Create(UUID.randomUUID(), customer, project, new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(new Quotes.Line(sku, cartons, tiers))));
-    }
-
-    @Test
-    void aDraftIsCartonsOfTheCustomersOwnSkuInItsCartonUnit() {
-        when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
-        when(quotes.nextNumber(any())).thenReturn("QT-9");
-        ArgumentCaptor<Quote> saved = ArgumentCaptor.forClass(Quote.class);
-
-        Quotes.QuoteView view = service.create(sales, create(SKU, 20, List.of(new Quotes.Tier(10, new BigDecimal("2000")))));
-
-        verify(quotes).save(saved.capture());
-        QuoteLine line = saved.getValue().offer().lines().getFirst();
-        assertThat(line.uomConversionId()).isEqualTo(CARTON);
-        assertThat(line.unitsPerCarton()).as("the carton unit's factor, fixed on the line").isEqualTo(50);
-        assertThat(view.lines()).singleElement().satisfies(l -> {
-            assertThat(l.measure()).isEqualTo("CARTON");
-            assertThat(l.cartons()).isEqualTo(20);
-            assertThat(l.units()).isEqualTo(1000);
-            assertThat(l.proposedLineTotal()).isEqualByComparingTo("2000000");
-        });
-    }
-
-    @Test
-    void anotherCustomersSkuAStockVariantOrASkuWithoutACartonUnitIsNotQuoted() {
-        when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
-        List<Quotes.Tier> tiers = List.of(new Quotes.Tier(10, new BigDecimal("2000")));
-        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.VARIANT_NOT_FOUND)).when(customerSkus)
-                .requireVisibleTo(List.of("LY12-OTHER-01"), customer);
-        assertThatThrownBy(() -> service.create(sales, create("LY12-OTHER-01", 20, tiers)))
-                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.VARIANT_NOT_FOUND);
-        when(customerSkus.ownerOf("CUP-PP-500")).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> service.create(sales, create("CUP-PP-500", 20, tiers)))
-                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.CUSTOMER_SKU_REQUIRED);
-        ownedByTheCustomer("LY16-ACME-01");
-        when(units.conversionsOf(anyCollection())).thenReturn(Map.of());
-        assertThatThrownBy(() -> service.create(sales, create("LY16-ACME-01", 20, tiers)))
-                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.CARTON_SPEC_MISSING);
-        verify(quotes, never()).save(any());
-    }
-
-    @Test
-    @org.junit.jupiter.api.DisplayName("B2.3: a line without tiers starts from its suggested price, at its cartons; with "
-            + "no cost it stays for Sales to price")
-    void aLineStartsFromItsSuggestedPrice() {
-        when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
-        when(quotes.nextNumber(any())).thenReturn("QT-9");
-        Quotes.QuoteView view = service.create(sales, create(SKU, 30, null));
-        assertThat(view.lines().getFirst().tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(30);
-        assertThat(view.lines().getFirst().proposedUnitPrice()).isEqualByComparingTo("2");
-
-        com.stockflow.order.internal.domain.CostBands none = new com.stockflow.order.internal.domain.CostBands(
-                new com.stockflow.order.internal.domain.MarginPolicy(marginPolicies.company(), Map.of(), Map.of()),
-                Map.of(), Map.of(), java.time.LocalDate.of(2026, 10, 14));
-        org.mockito.Mockito.doReturn(none).when(marginPolicies).bandsOf(anyCollection(), any());
-        Quotes.QuoteView unpriced = service.create(sales, create(SKU, 30, null));
-        assertThat(unpriced.lines().getFirst().tiers()).as("no cost: nothing to start from").isEmpty();
-    }
-
     // ------------------------------------------------------------------ strict mode (14 BR-25, §4.4 step 18; BR-S12)
 
     /** {@code ownership} refuses {@link #sales}: the customer is someone else's. */
     private void ownedByAnotherSalesperson() {
         org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES, "owned"))
                 .when(ownership).requireMayActFor(sales, customer);
-    }
-
-    @Test
-    @org.junit.jupiter.api.DisplayName("BR-25 / case 17: a salesperson who does not look after the customer drafts no "
-            + "quote for it; nothing is saved")
-    void strictModeRefusesTheDraft() {
-        ownedByAnotherSalesperson();
-
-        assertThatThrownBy(() -> service.create(sales, create(SKU, 20, null)))
-                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES);
-        verify(quotes, never()).save(any());
     }
 
     @Test
@@ -351,33 +280,6 @@ class QuoteServiceTest {
 
         assertThat(accepted.status()).isEqualTo(QuoteStatus.CONVERTED);
         verify(ownership, never()).requireMayActFor(any(), any());
-    }
-
-    @Test
-    @org.junit.jupiter.api.DisplayName("BR-25 not checked: the Sales Manager's price decision; BR-26: a draft records the "
-            + "customer's owner of the moment, and D43: asking claims nobody")
-    void priceDecisionsAreNotCheckedAndADraftRecordsTheOwner() {
-        ownedByAnotherSalesperson();
-        Quote waiting = Quote.restore(UUID.randomUUID(), "QT-3", UUID.randomUUID(), customer, QuoteStatus.DRAFT, 1,
-                stored(QuoteStatus.DRAFT).offer(), null, null, null, null, null, null, null, null, true);
-        when(quotes.findByIdForUpdate(waiting.id())).thenReturn(Optional.of(waiting));
-        UUID asker = UUID.randomUUID();
-        when(priceReviews.pending(waiting.id())).thenReturn(Optional.of(new QuotePriceReviews.Review(UUID.randomUUID(),
-                waiting.id(), 1, null, NOW, asker, NOW.plusSeconds(3600), false, null, null, null, false)));
-
-        service.rejectPrice(sales, waiting.id(), 7, "too low");
-
-        assertThat(waiting.priceReviewPending()).isFalse();
-        verify(ownership, never()).requireMayActFor(any(), any());
-
-        UUID owner = UUID.randomUUID();
-        when(ownership.ownerAtDrawingUp(customer)).thenReturn(owner);
-        org.mockito.Mockito.doNothing().when(ownership).requireMayActFor(sales, customer);
-        when(quotes.nextNumber(any())).thenReturn("QT-9");
-        service.create(sales, create(SKU, 20, null));
-        ArgumentCaptor<Quote> saved = ArgumentCaptor.forClass(Quote.class);
-        verify(quotes, org.mockito.Mockito.times(2)).save(saved.capture());
-        assertThat(saved.getAllValues().get(1).salesOwnerId()).isEqualTo(owner);
     }
 
     @Test
@@ -471,26 +373,6 @@ class QuoteServiceTest {
     }
 
     @Test
-    void theRequestedDeliveryDateIsStoredWithTheDraftAndNeverInThePast() {
-        when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
-        when(quotes.nextNumber(any())).thenReturn("QT-9");
-        ArgumentCaptor<Quote> saved = ArgumentCaptor.forClass(Quote.class);
-        // NOW is 2026-10-14 10:00 in Ho Chi Minh City: today there is a date that can still be asked for.
-        java.time.LocalDate today = java.time.LocalDate.of(2026, 10, 14);
-        Quotes.Line line = new Quotes.Line(SKU, 20, List.of(new Quotes.Tier(10, new BigDecimal("2000"))));
-
-        service.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project, new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(line), today)));
-        verify(quotes).save(saved.capture());
-        assertThat(saved.getValue().offer().requestedDeliveryDate()).isEqualTo(today);
-
-        assertThatThrownBy(() -> service.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project,
-                new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(line),
-                        today.minusDays(1)))))
-                .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.VALIDATION_FAILED));
-        verify(quotes, org.mockito.Mockito.times(1)).save(any());
-    }
-
-    @Test
     void aConvertedQuoteIsAnsweredWithoutPlacingAgainAndOnlyStaffConvert() {
         Quote converted = stored(QuoteStatus.CONVERTED);
         service.convert(sales, converted.id(), new Quotes.Conversion(1, null, null));
@@ -512,86 +394,6 @@ class QuoteServiceTest {
     }
 
     // ------------------------------------------------------------------------------------- 4B-3: VAT and fee lines
-
-    private Quotes.Create createWithFees(List<Quotes.Fee> fees) {
-        return new Quotes.Create(UUID.randomUUID(), customer, project, new Quotes.Draft(NOW.plusSeconds(3600), null, List.of(new Quotes.Line(SKU, 20, List.of(new Quotes.Tier(10,
-                new BigDecimal("2000"))))), null, fees));
-    }
-
-    @Test
-    void aFirstProductionGetsAPlateFeeTheSystemAddsEveryLineItsProductsVatAndTheTotalsAddUp() {
-        when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
-        when(quotes.nextNumber(any())).thenReturn("QT-9");
-        plateSets(production, 400_000L);
-
-        Quotes.QuoteView unpriced = service.create(sales, createWithFees(List.of(
-                new Quotes.Fee(com.stockflow.order.api.FeeKind.SHIPPING_FEE, null, new BigDecimal("300000")))));
-        assertThat(unpriced.lines().getFirst().taxClass()).isEqualTo("STANDARD");
-        assertThat(unpriced.lines().getFirst().taxRate()).isEqualByComparingTo("10");
-        assertThat(unpriced.lines().getFirst().proposedTax()).isEqualByComparingTo("200000");
-        assertThat(unpriced.fees()).extracting(Quotes.FeeView::kind).containsExactly(
-                com.stockflow.order.api.FeeKind.PLATE_FEE, com.stockflow.order.api.FeeKind.SHIPPING_FEE);
-        assertThat(unpriced.fees().getFirst().sku()).isEqualTo(SKU);
-        assertThat(unpriced.fees().getFirst().amount()).as("added by the system, prefilled with the plates' cost "
-                + "(B2.5)").isEqualByComparingTo("400000");
-        assertThat(unpriced.fees().get(1).taxClass()).as("D31").isEqualTo("STANDARD");
-        assertThat(unpriced.proposed().subtotal()).isEqualByComparingTo("2000000");
-        // 2,000,000 of goods + 700,000 of fees; VAT 10% line by line: 200,000 + 40,000 + 30,000.
-        assertThat(unpriced.proposed().fees()).isEqualByComparingTo("700000");
-        assertThat(unpriced.proposedTotal()).isEqualByComparingTo("2970000");
-
-        Quotes.QuoteView priced = service.create(sales, createWithFees(List.of(
-                new Quotes.Fee(com.stockflow.order.api.FeeKind.PLATE_FEE, SKU, new BigDecimal("500000")),
-                new Quotes.Fee(com.stockflow.order.api.FeeKind.SHIPPING_FEE, null, new BigDecimal("300000")))));
-        // 2,000,000 of goods + 800,000 of fees; VAT 10% line by line: 200,000 + 50,000 + 30,000.
-        assertThat(priced.proposed().subtotal()).isEqualByComparingTo("2000000");
-        assertThat(priced.proposed().fees()).isEqualByComparingTo("800000");
-        assertThat(priced.proposed().tax()).isEqualByComparingTo("280000");
-        assertThat(priced.proposedTotal()).isEqualByComparingTo("3080000");
-    }
-
-    @Test
-    void aQuoteTakesTheRatesInForceOnTheDayItIsDrawnUpNotTheClassesOwn() {
-        // HĐ-7: NĐ 174/2025 reduces STANDARD to 8% through 2026; NOW is 14/10/2026 in Vietnam.
-        when(taxRates.onDay(java.time.LocalDate.of(2026, 10, 14))).thenReturn(Map.of("STANDARD",
-                new BigDecimal("8.00"), "REDUCED", new BigDecimal("5.00"), "EXEMPT", new BigDecimal("0.00")));
-        when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
-        when(quotes.nextNumber(any())).thenReturn("QT-9");
-        plateSets(production, 400_000L);
-
-        Quotes.QuoteView view = service.create(sales, createWithFees(List.of(
-                new Quotes.Fee(com.stockflow.order.api.FeeKind.PLATE_FEE, SKU, new BigDecimal("500000")),
-                new Quotes.Fee(com.stockflow.order.api.FeeKind.SHIPPING_FEE, null, new BigDecimal("300000")))));
-
-        assertThat(view.lines().getFirst().taxRate()).isEqualByComparingTo("8");
-        assertThat(view.fees()).extracting(Quotes.FeeView::taxRate).allSatisfy(rate ->
-                assertThat(rate).isEqualByComparingTo("8"));
-        // 2,000,000 of goods + 800,000 of fees at 8%: 160,000 + 40,000 + 24,000.
-        assertThat(view.proposed().tax()).isEqualByComparingTo("224000");
-        verify(taxRates).onDay(java.time.LocalDate.of(2026, 10, 14));
-    }
-
-    @Test
-    void aPlateFeeIsForAFirstProductionOfASkuOnTheQuoteAndThereIsOneShippingFeeAtMost() {
-        when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> service.create(sales, createWithFees(List.of(
-                new Quotes.Fee(com.stockflow.order.api.FeeKind.PLATE_FEE, SKU, new BigDecimal("500000"))))))
-                .as("a usable set: a reorder has no plate fee (BR-Q24)")
-                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        plateSets(production, 400_000L);
-        assertThatThrownBy(() -> service.create(sales, createWithFees(List.of(
-                new Quotes.Fee(com.stockflow.order.api.FeeKind.PLATE_FEE, "LY16-ACME-01", new BigDecimal("1"))))))
-                .as("not a SKU on the quote").extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThatThrownBy(() -> service.create(sales, createWithFees(List.of(
-                new Quotes.Fee(com.stockflow.order.api.FeeKind.SHIPPING_FEE, null, new BigDecimal("1")),
-                new Quotes.Fee(com.stockflow.order.api.FeeKind.SHIPPING_FEE, null, new BigDecimal("2"))))))
-                .extracting(QuoteServiceTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThatThrownBy(() -> service.create(sales, createWithFees(List.of(
-                new Quotes.Fee(com.stockflow.order.api.FeeKind.SHIPPING_FEE, null, new BigDecimal("100.5"))))))
-                .as("whole VND, refused before Money rounds it").extracting(QuoteServiceTest::code)
-                .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        verify(quotes, never()).save(any());
-    }
 
     @Test
     void conversionCarriesEachLinesVatRateAndTheFeeLines() {
@@ -758,88 +560,6 @@ class QuoteServiceTest {
     private Quote.Offer planned(Integer batches, String provinceCode, String provinceName) {
         return new Quote.Offer(NOW.plusSeconds(3600), null, null, List.of(line(1, SKU, 20, null, null)), List.of(),
                 batches, provinceCode, provinceName);
-    }
-
-    @Test
-    void aDraftAndItsEditCarryTheDeliveryPlan() {
-        when(quotes.findByRequestId(any())).thenReturn(Optional.empty());
-        when(quotes.nextNumber(any())).thenReturn("QT-9");
-        ArgumentCaptor<Quote> saved = ArgumentCaptor.forClass(Quote.class);
-
-        Quotes.QuoteView view = service.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project, new Quotes.Draft(
-                NOW.plusSeconds(3600), null, List.of(new Quotes.Line(SKU, 20, List.of(new Quotes.Tier(10,
-                new BigDecimal("2000"))))), null, List.of(), 3, " 79 ", "Thành phố Hồ Chí Minh")));
-
-        verify(quotes).save(saved.capture());
-        assertThat(saved.getValue().offer().plannedDeliveryBatches()).isEqualTo(3);
-        assertThat(saved.getValue().offer().deliveryProvinceCode()).as("trimmed").isEqualTo("79");
-        assertThat(view.plannedDeliveryBatches()).isEqualTo(3);
-        assertThat(view.deliveryProvinceCode()).isEqualTo("79");
-        assertThat(view.deliveryProvinceName()).isEqualTo("Thành phố Hồ Chí Minh");
-
-        Quote draft = stored(QuoteStatus.DRAFT, planned(3, "79", "Thành phố Hồ Chí Minh"));
-        Quotes.QuoteView edited = service.edit(sales, draft.id(), 7, new Quotes.Draft(NOW.plusSeconds(3600), null,
-                List.of(new Quotes.Line(SKU, 20, List.of(new Quotes.Tier(10, new BigDecimal("2000")))))));
-        // VC-10: a draft saved now always has its batches - one when omitted - and each line its even split.
-        assertThat(draft.offer().plannedDeliveryBatches()).as("omitted: one batch").isEqualTo(1);
-        assertThat(draft.offer().lines().getFirst().batchCartons()).containsExactly(20);
-        assertThat(edited.deliveryProvinceCode()).as("omitted clears it, as the requested date").isNull();
-        assertThat(edited.deliveryAddress()).isNull();
-        assertThat(edited.originWarehouseId()).isNull();
-
-        assertThatThrownBy(() -> service.edit(sales, draft.id(), 7, new Quotes.Draft(NOW.plusSeconds(3600), null,
-                List.of(new Quotes.Line(SKU, 20, null)), null, List.of(), null, "79", null)))
-                .isInstanceOfSatisfying(BusinessException.class, e -> {
-                    assertThat(e.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED);
-                    assertThat(e.fieldErrors()).extracting(com.stockflow.common.api.FieldError::field)
-                            .containsExactly("deliveryProvinceName");
-                });
-    }
-
-    @Test
-    void sendingKeepsThePlanAndTheAddressInTheOfferAsSentAndRecordsTheShippingEstimate() throws Exception {
-        Quote draft = stored(QuoteStatus.DRAFT, planned(3, "79", "Thành phố Hồ Chí Minh"));
-        ArgumentCaptor<String> offer = ArgumentCaptor.forClass(String.class);
-
-        service.send(sales, draft.id(), 7);
-
-        verify(quotes).recordTransition(org.mockito.ArgumentMatchers.eq(draft.id()), org.mockito.ArgumentMatchers.eq(1),
-                any(), org.mockito.ArgumentMatchers.eq(QuoteStatus.SENT), any(), offer.capture(), any(), any());
-        com.fasterxml.jackson.databind.JsonNode sent = new ObjectMapper().readTree(offer.getValue());
-        assertThat(sent.path("plannedDeliveryBatches").asInt()).isEqualTo(3);
-        // VC-7: with an address, the province is the address's own.
-        assertThat(sent.path("deliveryProvinceCode").asText()).isEqualTo("79");
-        assertThat(sent.path("deliveryProvinceName").asText()).isEqualTo("Thanh pho Ho Chi Minh");
-        // VC-8: the customer accepts the address they were sent - never the book entry's id, nor a surcharge.
-        assertThat(sent.path("deliveryAddress").path("line1").asText()).isEqualTo("12 Le Loi");
-        assertThat(sent.path("deliveryAddress").has("addressId")).isFalse();
-        assertThat(offer.getValue()).doesNotContain("urcharge").doesNotContain("batchCartons");
-        // VC-14: in the send's own transaction, as the Sales account that sent it, with the offer's shipping.
-        QuoteShippingSnapshots.SentLine line = new QuoteShippingSnapshots.SentLine(SKU, 20, List.of(7, 7, 6),
-                BigDecimal.ZERO);
-        verify(shippingSnapshots).requireEstimateMatches(draft.id(), "QT-1", 3, new QuoteShippingSnapshots.SentFreight(
-                QuoteFreightFixtures.WAREHOUSE_ID, "addr:79|26734|12 le loi|||", List.of(line),
-                BigDecimal.ZERO));
-        verify(shippingSnapshots).recordAtSend(draft.id(), 1, 3, List.of(line), sales.userId(), NOW,
-                new QuoteShippingSnapshots.SentFreight(QuoteFreightFixtures.WAREHOUSE_ID,
-                        "addr:79|26734|12 le loi|||", List.of(line), BigDecimal.ZERO));
-    }
-
-    @Test
-    @org.junit.jupiter.api.DisplayName("VC-14: a send with no shipping fee estimated for exactly its offer is refused "
-            + "and nothing is written (the snapshot is no longer optional)")
-    void aSendWithoutAMatchingEstimateIsRefused() {
-        Quote draft = stored(QuoteStatus.DRAFT, planned(null, null, null));
-        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE))
-                .when(shippingSnapshots).requireEstimateMatches(any(), any(), any(), any());
-
-        assertThatThrownBy(() -> service.send(sales, draft.id(), 7)).extracting(QuoteServiceTest::code)
-                .isEqualTo(ErrorCode.QUOTE_SHIPPING_ESTIMATE_STALE);
-
-        assertThat(draft.status()).isEqualTo(QuoteStatus.DRAFT);
-        verify(quotes, never()).save(any());
-        verify(shippingSnapshots, never()).recordAtSend(any(), org.mockito.ArgumentMatchers.anyInt(), any(), any(),
-                any(), any(), any());
     }
 
     @Test

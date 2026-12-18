@@ -77,9 +77,11 @@ class QuoteIntegrationTest {
     /** Pieces in one carton of the customer's SKU. */
     private static final int PER_CARTON = 10;
     private static final Duration ASYNC = Duration.ofSeconds(15);
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired OrderService orders;
     @Autowired CustomerService customers;
@@ -181,8 +183,8 @@ class QuoteIntegrationTest {
     }
 
     private Quotes.QuoteView sentQuote() {
-        Quotes.QuoteView created = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                draft(Instant.now().plus(Duration.ofDays(7)))));
+        Quotes.QuoteView created = drawnQuotes.create(sales, customerId,
+                draft(Instant.now().plus(Duration.ofDays(7))));
         return sendable().send(sales, created.id(), created.version());
     }
 
@@ -214,8 +216,8 @@ class QuoteIntegrationTest {
     @Test
     @DisplayName("quote -> accepted at a tier -> converted into one order at the quote's price")
     void quoteToOrder() throws Exception {
-        Quotes.QuoteView created = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                draft(Instant.now().plus(Duration.ofDays(7)))));
+        Quotes.QuoteView created = drawnQuotes.create(sales, customerId,
+                draft(Instant.now().plus(Duration.ofDays(7))));
         assertThat(created.status()).isEqualTo(QuoteStatus.DRAFT);
         assertThat(created.quoteNumber()).startsWith("QT-");
         assertThat(created.lines()).singleElement().satisfies(line -> assertThat(line.moq()).isEqualTo(2));
@@ -299,10 +301,10 @@ class QuoteIntegrationTest {
         com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, sku, 2_100);
 
         // Sales enters the actual cartons and the agreed price.
-        Quotes.QuoteView draft = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+        Quotes.QuoteView draft = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(sku, 4,
-                                List.of(new Quotes.Tier(4, new BigDecimal("2300"))))))));
+                                List.of(new Quotes.Tier(4, new BigDecimal("2300")))))));
         assertThat(draft.lines()).singleElement().satisfies(line -> {
             assertThat(line.moq()).isEqualTo(4);
             assertThat(line.proposedUnitPrice()).isEqualByComparingTo("2300");
@@ -423,14 +425,14 @@ class QuoteIntegrationTest {
         com.stockflow.support.CostSheetRows.cover(jdbc, tx, entityManager, second);
         List<Quotes.Tier> tiers = List.of(new Quotes.Tier(2, new BigDecimal("3000")),
                 new Quotes.Tier(5, new BigDecimal("2500")));
-        assertThatThrownBy(() -> quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+        assertThatThrownBy(() -> drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(
-                        new Quotes.Line(sku, 3, tiers), new Quotes.Line(sku, 2, tiers))))))
+                        new Quotes.Line(sku, 3, tiers), new Quotes.Line(sku, 2, tiers)))))
                 .as("one line per SKU").extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
         // 3 cartons of one SKU and 5 of another: 3,000 and 2,500 - the two are not added together.
-        Quotes.QuoteView draft = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+        Quotes.QuoteView draft = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(
-                        new Quotes.Line(sku, 3, tiers), new Quotes.Line(second, 5, tiers)))));
+                        new Quotes.Line(sku, 3, tiers), new Quotes.Line(second, 5, tiers))));
         assertThat(draft.lines()).extracting(Quotes.LineView::proposedUnitPrice)
                 .usingElementComparator(BigDecimal::compareTo)
                 .containsExactly(new BigDecimal("3000"), new BigDecimal("2500"));
@@ -502,9 +504,9 @@ class QuoteIntegrationTest {
     void conversionHoldsNoStock() throws Exception {
         // VC-16: Sales offer the 100 000 cartons (one batch above 3 000 cartons: its budget is not priced, O-20, and
         // the quote still goes); the customer accepts them as offered.
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 100_000,
-                        List.of(new Quotes.Tier(2, new BigDecimal("3000"))))))));
+                        List.of(new Quotes.Tier(2, new BigDecimal("3000")))))));
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         Quotes.QuoteView seen = quotes.get(portal, sent.id());
         Quotes.QuoteView accepted = quotes.accept(portal, sent.id(), new Quotes.Acceptance(seen.version(),
@@ -525,8 +527,8 @@ class QuoteIntegrationTest {
     @DisplayName("TC-F03-03: a sent quote expires at its validity: read as EXPIRED at once, refused, then written by "
             + "the sweep")
     void expiry() throws Exception {
-        Quotes.QuoteView created = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                draft(Instant.now().plusSeconds(3))));
+        Quotes.QuoteView created = drawnQuotes.create(sales, customerId,
+                draft(Instant.now().plusSeconds(3)));
         Quotes.QuoteView sent = sendable().send(sales, created.id(), created.version());
         Await.until("the validity passes", Duration.ofSeconds(10), () -> Instant.now().isAfter(sent.validUntil()));
 
@@ -593,16 +595,16 @@ class QuoteIntegrationTest {
         List<Quotes.Line> lines = draft(validUntil).lines();
 
         // Not in the past: refused on creation and on edit, and nothing is stored.
-        assertThatThrownBy(() -> quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                new Quotes.Draft(validUntil, null, lines, today.minusDays(1)))))
+        assertThatThrownBy(() -> drawnQuotes.create(sales, customerId,
+                new Quotes.Draft(validUntil, null, lines, today.minusDays(1))))
                 .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
         // Today is a date that can still be asked for.
-        Quotes.QuoteView todays = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                new Quotes.Draft(validUntil, null, lines, today)));
+        Quotes.QuoteView todays = drawnQuotes.create(sales, customerId,
+                new Quotes.Draft(validUntil, null, lines, today));
         assertThat(todays.requestedDeliveryDate()).isEqualTo(today);
 
-        Quotes.QuoteView created = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                new Quotes.Draft(validUntil, null, lines, asked)));
+        Quotes.QuoteView created = drawnQuotes.create(sales, customerId,
+                new Quotes.Draft(validUntil, null, lines, asked));
         assertThat(created.requestedDeliveryDate()).isEqualTo(asked);
         assertThat(jdbc.queryForObject("SELECT requested_delivery_date FROM ordering.quote WHERE id = ?", LocalDate.class,
                 created.id())).isEqualTo(asked);
@@ -684,29 +686,29 @@ class QuoteIntegrationTest {
     void creationRules() throws Exception {
         UUID request = UUID.randomUUID();
         Quotes.Draft draft = draft(Instant.now().plus(Duration.ofDays(7)));
-        Quotes.QuoteView first = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, request, customerId, draft));
-        assertThat(quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, request, customerId, draft)).id()).isEqualTo(first.id());
+        Quotes.QuoteView first = drawnQuotes.create(sales, customerId, draft);
+        assertThat(drawnQuotes.create(sales, customerId, draft).id()).isEqualTo(first.id());
         UUID other = tx.execute(s -> ReferenceRows.customer(entityManager));
         // The other customer's own project, committed: the refusal under test is the SKU's, not a missing project.
         tx.executeWithoutResult(s -> ReferenceRows.designProject(jdbc, other));
-        assertThatThrownBy(() -> quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, request, other, draft)))
+        assertThatThrownBy(() -> drawnQuotes.create(sales, other, draft))
                 .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.IDEMPOTENCY_KEY_REUSED);
 
-        assertThatThrownBy(() -> quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), other, draft)))
+        assertThatThrownBy(() -> drawnQuotes.create(sales, other, draft))
                 .as("another customer's SKU: not there for this one (13 BR-02)").extracting(QuoteIntegrationTest::code)
                 .isEqualTo(ErrorCode.VARIANT_NOT_FOUND);
-        assertThatThrownBy(() -> quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+        assertThatThrownBy(() -> drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(com.stockflow.support.ConfirmedDesigns.BLANK, 3,
-                                List.of(new Quotes.Tier(2, new BigDecimal("3000")))))))))
+                                List.of(new Quotes.Tier(2, new BigDecimal("3000"))))))))
                 .as("a stock variant, not the customer's own SKU (14 BR-04)").extracting(QuoteIntegrationTest::code)
                 .isEqualTo(ErrorCode.CUSTOMER_SKU_REQUIRED);
-        assertThatThrownBy(() -> quotes.create(portal, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft)))
+        assertThatThrownBy(() -> drawnQuotes.create(portal, customerId, draft))
                 .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.FORBIDDEN);
 
         tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.customer SET status = 'BLOCKED' WHERE id = ?",
                 customerId));
-        assertThatThrownBy(() -> quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft)))
+        assertThatThrownBy(() -> drawnQuotes.create(sales, customerId, draft))
                 .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.CUSTOMER_NOT_ACTIVE);
         // Refused before anything about its shipping is looked at.
         assertThatThrownBy(() -> quotes.send(sales, first.id(), first.version()))
@@ -752,8 +754,8 @@ class QuoteIntegrationTest {
         Instant validUntil = Instant.now().plus(Duration.ofDays(7));
         List<Quotes.Line> lines = List.of(new Quotes.Line(issued.sku(), 3,
                 List.of(new Quotes.Tier(2, new BigDecimal("3000")))));
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                new Quotes.Draft(validUntil, null, lines, null, List.of())));
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId,
+                new Quotes.Draft(validUntil, null, lines, null, List.of()));
 
         blank(issued, false);
         assertBlankRefused(() -> sendable().send(sales, drafted.id(), drafted.version()));
@@ -801,8 +803,8 @@ class QuoteIntegrationTest {
     private UUID convertedOrderOf(String sku) {
         Instant validUntil = Instant.now().plus(Duration.ofDays(7));
         List<Quotes.Line> lines = List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000")))));
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                new Quotes.Draft(validUntil, null, lines, null, List.of())));
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId,
+                new Quotes.Draft(validUntil, null, lines, null, List.of()));
         Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), new Quotes.Draft(validUntil,
                 null, lines, null, drafted.fees().stream()
                 .map(fee -> new Quotes.Fee(fee.kind(), fee.sku(), new BigDecimal("500000"))).toList()));
@@ -846,8 +848,8 @@ class QuoteIntegrationTest {
             assertThat(line.unitsPerCarton()).as("as accepted, not the new spec").isEqualTo(PER_CARTON);
             assertThat(line.quantity()).isEqualTo(3 * PER_CARTON);
         });
-        Quotes.QuoteView next = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
-                draft(Instant.now().plus(Duration.ofDays(7)))));
+        Quotes.QuoteView next = drawnQuotes.create(sales, customerId,
+                draft(Instant.now().plus(Duration.ofDays(7))));
         assertThat(next.lines().getFirst().unitsPerCarton()).as("a new line takes today's carton").isEqualTo(20);
     }
 
@@ -958,6 +960,6 @@ class QuoteIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
+        return new com.stockflow.support.SendableQuotes(quotes);
     }
 }

@@ -14,7 +14,6 @@ import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
-import com.stockflow.support.QuoteProjects;
 import com.stockflow.support.RedisContainer;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SecuredMvc;
@@ -71,6 +70,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class MarginPolicyIntegrationTest {
 
     private static final String MARGINS = "/api/v1/pricing-settings/margins";
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -295,9 +297,9 @@ class MarginPolicyIntegrationTest {
                 Set.of(), Set.of());
         // 1,250 per unit on a cost of 1,000: within the band of the company's 10 % / 30 % and of the demo's paper cup
         // pair 15 % / 40 %, whichever the SKU follows; below the floor of a SKU band of 30 % / 40 %.
-        quotes.create(salesUser, QuoteProjects.create(jdbc, UUID.randomUUID(), customer, new Quotes.Draft(
+        drawnQuotes.create(salesUser, customer, new Quotes.Draft(
                 Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 5,
-                        List.of(new Quotes.Tier(1, new BigDecimal("1250"))))))));
+                        List.of(new Quotes.Tier(1, new BigDecimal("1250")))))));
         long policyRows = count("SELECT count(*) FROM ordering.margin_policy_change");
         long version = policyVersion();
 

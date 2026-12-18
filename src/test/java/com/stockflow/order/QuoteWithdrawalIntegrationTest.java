@@ -7,12 +7,10 @@ import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
 import com.stockflow.customer.api.CustomerService;
 import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PostgresContainer;
-import com.stockflow.support.QuoteProjects;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SalesOwners;
 import com.stockflow.support.SendableQuotes;
@@ -45,9 +43,11 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 @IntegrationTest
 @Import(PostgresContainer.class)
 class QuoteWithdrawalIntegrationTest {
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
-    @Autowired QuoteShippingFeeEstimateService budgets;
     @Autowired CustomerService customers;
     @Autowired ApplicationContext context;
     @Autowired JdbcTemplate jdbc;
@@ -63,7 +63,7 @@ class QuoteWithdrawalIntegrationTest {
 
     @BeforeEach
     void anOwnedCustomerWithItsSku() {
-        sendable = new SendableQuotes(quotes, budgets, customers, jdbc, tx, entityManager);
+        sendable = new SendableQuotes(quotes);
         SalesOwners owners = new SalesOwners(context);
         owner = SalesOwners.caller(owners.salesperson(), Role.SALES_STAFF);
         other = SalesOwners.caller(owners.salesperson(), Role.SALES_STAFF);
@@ -81,9 +81,9 @@ class QuoteWithdrawalIntegrationTest {
     }
 
     private Quotes.QuoteView sent(int cartons) {
-        Quotes.QuoteView drafted = quotes.create(owner, QuoteProjects.create(jdbc, UUID.randomUUID(), customer,
+        Quotes.QuoteView drafted = drawnQuotes.create(owner, customer,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, cartons,
-                        List.of(new Quotes.Tier(1, new BigDecimal("3000"))))))));
+                        List.of(new Quotes.Tier(1, new BigDecimal("3000")))))));
         return sendable.send(owner, drafted.id(), drafted.version());
     }
 

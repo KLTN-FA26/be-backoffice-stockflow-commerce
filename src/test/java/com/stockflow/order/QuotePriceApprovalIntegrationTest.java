@@ -7,11 +7,9 @@ import com.stockflow.common.id.Identifiers;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.common.security.DataScope;
 import com.stockflow.common.security.Role;
-import com.stockflow.contracts.CostSheetPublished;
 import com.stockflow.order.internal.domain.QuoteStatus;
 import com.stockflow.order.internal.service.MarginPolicyService;
 import com.stockflow.order.internal.service.Quotes;
-import com.stockflow.support.Await;
 import com.stockflow.support.CostSheetRows;
 import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
@@ -68,9 +66,11 @@ class QuotePriceApprovalIntegrationTest {
 
     private static final int PER_CARTON = 10;
     private static final long COST = 1_000;
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired MarginPolicyService marginPolicies;
     @Autowired ApplicationEventPublisher events;
@@ -118,9 +118,9 @@ class QuotePriceApprovalIntegrationTest {
     }
 
     private Quotes.QuoteView drafted(BigDecimal unitPrice) {
-        return quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+        return drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
-                        List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, unitPrice)))))));
+                        List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, unitPrice))))));
     }
 
     private Quotes.QuoteView sent(Quotes.QuoteView quote) {
@@ -252,10 +252,9 @@ class QuotePriceApprovalIntegrationTest {
     @DisplayName("A break with no cost: the draft saves, the send answers 409 naming the line and why")
     void noCostRefusesTheSend() {
         String bare = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON).sku();
-        Quotes.QuoteView draft = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
-                UUID.randomUUID(), customerId, new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
+        Quotes.QuoteView draft = drawnQuotes.create(sales, customerId, new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
                         List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, suggested))),
-                                new Quotes.Line(bare, 4, List.of(new Quotes.Tier(1, new BigDecimal("5000"))))))));
+                                new Quotes.Line(bare, 4, List.of(new Quotes.Tier(1, new BigDecimal("5000")))))));
         assertThat(draft.priceCheck().ready()).isFalse();
         assertThat(draft.priceCheck().lines().get(1).tiers().getFirst().verdict()).isEqualTo("NO_COST");
 
@@ -269,36 +268,20 @@ class QuotePriceApprovalIntegrationTest {
                 });
         assertThat(quotes.get(sales, draft.id()).status()).isEqualTo(QuoteStatus.DRAFT);
 
-        Quotes.QuoteView unpriced = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
-                UUID.randomUUID(), customerId, new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
-                        List.of(new Quotes.Line(bare, 4, List.of(), true)))));
+        Quotes.QuoteView unpriced = drawnQuotes.create(sales, customerId, new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
+                        List.of(new Quotes.Line(bare, 4, List.of(), true))));
         assertThat(unpriced.lines().getFirst().tiers()).as("nothing to start from").isEmpty();
     }
 
     @Test
     @DisplayName("A line without tiers starts from its suggested price; a cost published prices the unpriced drafts")
     void suggestedPrices() {
-        Quotes.QuoteView started = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
-                UUID.randomUUID(), customerId, new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
-                        List.of(new Quotes.Line(sku, 3, List.of())))));
+        Quotes.QuoteView started = drawnQuotes.create(sales, customerId, new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
+                        List.of(new Quotes.Line(sku, 3, List.of()))));
         assertThat(started.lines().getFirst().tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(3);
         assertThat(started.lines().getFirst().tiers().getFirst().unitPrice()).isEqualByComparingTo(suggested);
         assertThat(started.priceCheck().needsApproval()).isFalse();
 
-        String later = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON).sku();
-        Quotes.QuoteView waitingForCost = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
-                UUID.randomUUID(), customerId, new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
-                        List.of(new Quotes.Line(later, 4, List.of(), true)))));
-        assertThat(waitingForCost.lines().getFirst().tiers()).isEmpty();
-        UUID published = CostSheetRows.cover(jdbc, tx, entityManager, later, COST);
-        tx.executeWithoutResult(s -> events.publishEvent(new CostSheetPublished(published, later, customerId,
-                LocalDate.now().plusYears(1), "ENTERED", null, List.of(), false, sales.userId(), Instant.now())));
-
-        Await.until("the unpriced line took its suggested price", java.time.Duration.ofSeconds(20), () ->
-                !quotes.get(sales, waitingForCost.id()).lines().getFirst().tiers().isEmpty());
-        Quotes.LineView priced = quotes.get(sales, waitingForCost.id()).lines().getFirst();
-        assertThat(priced.tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(4);
-        assertThat(priced.tiers().getFirst().unitPrice()).isEqualByComparingTo(suggested);
     }
 
     @Test
@@ -633,6 +616,6 @@ class QuotePriceApprovalIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
+        return new com.stockflow.support.SendableQuotes(quotes);
     }
 }

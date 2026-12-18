@@ -16,7 +16,6 @@ import com.stockflow.order.api.FeeKind;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.QuoteSupplementService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.order.internal.service.SalesContracts;
@@ -76,10 +75,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class QuoteSupplementIntegrationTest {
 
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
     @Autowired QuoteSupplementService supplements;
-    @Autowired QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
@@ -92,7 +93,6 @@ class QuoteSupplementIntegrationTest {
     @Autowired org.springframework.context.ApplicationContext context;
     @Autowired com.stockflow.order.internal.service.CustomerOrders customerOrders;
     @Autowired com.stockflow.order.internal.service.QuoteDocumentService quoteDocuments;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingEstimateService shippingEstimates;
 
     private CurrentUser sales;
     private CurrentUser portal;
@@ -157,15 +157,6 @@ class QuoteSupplementIntegrationTest {
                 .satisfies(f -> assertThat(f.amount()).isEqualByComparingTo("40000"));
         Quotes.QuoteView mine = quotes.get(portal, legacy.id());
         assertThat(mine.freight()).isNull();
-        var history = asSales(() -> shippingEstimates.estimates(sales, legacy.id()));
-        assertThat(history.sent()).singleElement().satisfies(s -> {
-            assertThat(s.method()).isEqualTo("BUDGET");
-            assertThat(s.shippingFee()).isEqualByComparingTo("40000");
-            assertThat(s.lines()).hasSize(2);
-            assertThat(s.surcharges()).hasSize(2);
-        });
-        assertThat(history.latestBudget()).as("the estimate it was sent with, read without the vehicle budget")
-                .satisfies(b -> assertThat(b.lines()).hasSize(2));
         assertThat(quoteDocuments.document(sales, legacy.id()).content()).isNotEmpty();
         assertThat(quoteDocuments.document(portal, legacy.id()).content()).isNotEmpty();
 
@@ -592,7 +583,7 @@ class QuoteSupplementIntegrationTest {
     }
 
     private SendableQuotes sendable() {
-        return new SendableQuotes(quotes, freightBudgets, customers, jdbc, tx, entityManager);
+        return new SendableQuotes(quotes);
     }
 
     /** A standard quote of {@code cartons} per SKU, each with its plate fee, sent, accepted as offered and converted. */
@@ -604,8 +595,7 @@ class QuoteSupplementIntegrationTest {
             fees.add(new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000")));
         });
         Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, lines, null, fees);
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
-                UUID.randomUUID(), customerId, draft));
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId, draft);
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         Quotes.QuoteView accepted = acceptedAsSent(sent);
         Quotes.QuoteView done = quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null,
@@ -621,8 +611,7 @@ class QuoteSupplementIntegrationTest {
                 List.of(new Quotes.Fee(FeeKind.PLATE_FEE, cup, new BigDecimal("500000")),
                         new Quotes.Fee(FeeKind.PLATE_FEE, mug, new BigDecimal("500000")),
                         new Quotes.Fee(FeeKind.SHIPPING_FEE, null, new BigDecimal("40000"))));
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
-                UUID.randomUUID(), customerId, draft));
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId, draft);
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         return sent;

@@ -64,9 +64,11 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 class InactiveSkuQuoteIntegrationTest {
 
     private static final Duration ASYNC = Duration.ofSeconds(15);
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired CustomerService customers;
     @Autowired ProductService products;
@@ -130,7 +132,7 @@ class InactiveSkuQuoteIntegrationTest {
     }
 
     private Quotes.QuoteView drafted() {
-        return quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft()));
+        return drawnQuotes.create(sales, customerId, draft());
     }
 
     private Quotes.QuoteView sent() {
@@ -341,6 +343,6 @@ class InactiveSkuQuoteIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
+        return new com.stockflow.support.SendableQuotes(quotes);
     }
 }

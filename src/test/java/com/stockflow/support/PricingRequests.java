@@ -86,6 +86,12 @@ public final class PricingRequests {
      * confirmed now by a staff user: AWAITING_ROUTE.
      */
     public PricingRequest confirmed(UUID customerId, List<Line> lines, int batches, PricingDeliveryAddress address) {
+        return confirmed(customerId, null, lines, batches, address);
+    }
+
+    /** {@link #confirmed(UUID, List, int, PricingDeliveryAddress)} for the design project {@code projectId}. */
+    public PricingRequest confirmed(UUID customerId, UUID projectId, List<Line> lines, int batches,
+                                    PricingDeliveryAddress address) {
         return tx.execute(s -> {
             UUID by = ReferenceRows.user(em);
             List<PricingRequest.LineDraft> drafts = new ArrayList<>();
@@ -101,7 +107,7 @@ public final class PricingRequests {
                         (UUID) sku.get("snapshot_id"), null, (UUID) sku.get("unit_id"),
                         ((Number) sku.get("factor")).intValue(), line.cartons(), line.batchCartons(), null));
             }
-            PricingRequest.Draft draft = new PricingRequest.Draft(customerId, null, PricingRequestSource.REORDER, null,
+            PricingRequest.Draft draft = new PricingRequest.Draft(customerId, projectId, PricingRequestSource.REORDER, null,
                     null, null, null, batches, null, List.of(), address, null, drafts, by);
             Instant now = Instant.now();
             String number = PricingRequest.number(BusinessCalendar.date(now), requests.nextNumberSequence());

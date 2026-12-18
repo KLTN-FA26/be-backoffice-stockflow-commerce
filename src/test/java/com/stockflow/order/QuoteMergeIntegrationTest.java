@@ -63,7 +63,6 @@ class QuoteMergeIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired ApplicationContext context;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
 
     private SecuredMvc http;
@@ -325,7 +324,7 @@ class QuoteMergeIntegrationTest {
         assertThat(quotes.get(sales, quote.id()).status()).isEqualTo(QuoteStatus.DRAFT);
 
         decline(quote.id(), request, "Bao gia rieng").andExpect(status().isOk());
-        assertThat(new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager)
+        assertThat(new com.stockflow.support.SendableQuotes(quotes)
                 .send(sales, quote.id(), quotes.get(sales, quote.id()).version()).status()).isEqualTo(QuoteStatus.SENT);
     }
 
@@ -401,7 +400,7 @@ class QuoteMergeIntegrationTest {
         Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                 List.of(new Quotes.Line(cupSku, 10, List.of(new Quotes.Tier(1, new BigDecimal("3000"))))));
         Quotes.QuoteView drafted = quotes.create(sales, new Quotes.Create(UUID.randomUUID(), customer, project, draft));
-        Quotes.QuoteView waiting = new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager)
+        Quotes.QuoteView waiting = new com.stockflow.support.SendableQuotes(quotes)
                 .send(sales, drafted.id(), drafted.version());
         assertThat(waiting.status()).isEqualTo(QuoteStatus.DRAFT);
         assertThat(waiting.priceReviewPending()).isTrue();
@@ -496,7 +495,7 @@ class QuoteMergeIntegrationTest {
     /** A quote of the cup, sent as the shipping plan wants it, accepted by the customer as offered and converted. */
     private Quotes.QuoteView converted() {
         Quotes.QuoteView drafted = draft();
-        Quotes.QuoteView sent = new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager)
+        Quotes.QuoteView sent = new com.stockflow.support.SendableQuotes(quotes)
                 .send(sales, drafted.id(), drafted.version());
         assertThat(sent.status()).isEqualTo(QuoteStatus.SENT);
         CurrentUser portal = new CurrentUser(account, "portal-" + account, Set.of(Role.CUSTOMER), Set.of(),

@@ -97,8 +97,7 @@ class CustomerPricingIntegrationTest {
     @Autowired TransactionTemplate tx;
     @Autowired CustomerService customers;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
-    @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
+    @Autowired com.stockflow.support.DrawnQuotes drawnQuotes;
     @Autowired EntityManager entityManager;
 
     private String admin;
@@ -189,14 +188,14 @@ class CustomerPricingIntegrationTest {
 
         // Invalid prices are refused on the server, whoever negotiated them.
         for (String invalid : List.of("0", "10.5", "-5")) {
-            org.assertj.core.api.Assertions.assertThatThrownBy(() -> quotes.create(salesUser, quote(buyer, sku, invalid)))
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> drawnQuotes.create(salesUser, buyer.customerId(), quote(buyer, sku, invalid)))
                     .isInstanceOfSatisfying(BusinessException.class,
                             e -> assertThat(e.errorCode()).isEqualTo(ErrorCode.VALIDATION_FAILED));
         }
 
         // Below the floor: Sales sends it, and it waits for the Sales Manager - still a draft.
         // What a send needs of its shipping (VC-2, VC-7, VC-9, VC-14): an address, a warehouse, surcharges, a budget.
-        Quotes.QuoteView created = sendable().prepare(salesUser, quotes.create(salesUser, quote(buyer, sku, "800")));
+        Quotes.QuoteView created = sendable().prepare(salesUser, drawnQuotes.create(salesUser, buyer.customerId(), quote(buyer, sku, "800")));
         assertThat(created.lines().getFirst().tiers()).extracting(t -> t.unitPrice().longValue()).containsExactly(800L);
         mvc.perform(post("/api/v1/quotes/" + created.id() + "/sending").header("Authorization", "Bearer " + warehouse)
                         .contentType("application/json").content("{\"version\":" + created.version() + "}"))
@@ -242,8 +241,8 @@ class CustomerPricingIntegrationTest {
                 .extracting(t -> t.unitPrice().longValue()).containsExactly(800L);
     }
 
-    private Quotes.Create quote(Buyer buyer, String sku, String unitPrice) {
-        return com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), buyer.customerId(),
+    private Quotes.Draft quote(Buyer buyer, String sku, String unitPrice) {
+        return (
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(sku, 1, List.of(new Quotes.Tier(1, new BigDecimal(unitPrice)))))));
     }
@@ -318,6 +317,6 @@ class CustomerPricingIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
+        return new com.stockflow.support.SendableQuotes(quotes);
     }
 }

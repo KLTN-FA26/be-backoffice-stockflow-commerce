@@ -17,7 +17,6 @@ import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.PostgresContainer;
-import com.stockflow.support.QuoteProjects;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SendableQuotes;
 import jakarta.persistence.EntityManager;
@@ -67,10 +66,12 @@ class QuotePlateFeeIntegrationTest {
     private static final Duration ASYNC = Duration.ofSeconds(20);
     /** The cost {@link PlateSetRows#notMade} gives a kept set. */
     private static final BigDecimal KEPT_COST = new BigDecimal("1500000");
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
     @Autowired com.stockflow.order.api.QuoteMargins quoteMargins;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired OrderService orders;
     @Autowired JdbcTemplate jdbc;
@@ -129,7 +130,7 @@ class QuotePlateFeeIntegrationTest {
     }
 
     private Quotes.QuoteView drafted(String sku, List<Quotes.Fee> fees) {
-        return quotes.create(sales, QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft(sku, fees)));
+        return drawnQuotes.create(sales, customerId, draft(sku, fees));
     }
 
     private Quotes.QuoteView accepted(Quotes.QuoteView draft) {
@@ -149,7 +150,7 @@ class QuotePlateFeeIntegrationTest {
     }
 
     private SendableQuotes sendable() {
-        return new SendableQuotes(quotes, freightBudgets, customers, jdbc, tx, entityManager);
+        return new SendableQuotes(quotes);
     }
 
     @Test
@@ -314,10 +315,10 @@ class QuotePlateFeeIntegrationTest {
     /** A draft of SKUs {@code waived} (its plate fee typed at 0, below the cost) and {@code prefilled} (left as offered). */
     private Quotes.QuoteView waitingWith(String waived, String prefilled) {
         List<Quotes.Tier> tiers = List.of(new Quotes.Tier(2, new BigDecimal("3000")));
-        Quotes.QuoteView draft = quotes.create(sales, QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+        Quotes.QuoteView draft = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(waived, 3, tiers), new Quotes.Line(prefilled, 3, tiers)), null,
-                        List.of(new Quotes.Fee(FeeKind.PLATE_FEE, waived, BigDecimal.ZERO)))));
+                        List.of(new Quotes.Fee(FeeKind.PLATE_FEE, waived, BigDecimal.ZERO))));
         assertThat(draft.fees()).extracting(Quotes.FeeView::sku).containsExactlyInAnyOrder(waived, prefilled);
         Quotes.QuoteView waiting = sendable().send(sales, draft.id(), draft.version());
         assertThat(waiting.priceReviewPending()).isTrue();

@@ -18,7 +18,6 @@ import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.PostgresContainer;
-import com.stockflow.support.QuoteProjects;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SendableQuotes;
 import jakarta.persistence.EntityManager;
@@ -58,9 +57,11 @@ class QuotePlateFeeFullSetIntegrationTest {
     /** What {@link PlateSetRows#partial} gives the revision's own plate. */
     private static final BigDecimal PARTIAL_COST = new BigDecimal("600000");
     private static final BigDecimal FULL_SET_COST = new BigDecimal("1800000");
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired PlateSetService plateSets;
     @Autowired com.stockflow.order.api.PlateCostsBorne borne;
@@ -131,11 +132,11 @@ class QuotePlateFeeFullSetIntegrationTest {
     }
 
     private Quotes.QuoteView drafted(String sku, List<Quotes.Fee> fees) {
-        return quotes.create(sales, QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft(sku, fees)));
+        return drawnQuotes.create(sales, customerId, draft(sku, fees));
     }
 
     private SendableQuotes sendable() {
-        return new SendableQuotes(quotes, freightBudgets, customers, jdbc, tx, entityManager);
+        return new SendableQuotes(quotes);
     }
 
     private Quotes.QuoteView accepted(Quotes.QuoteView draft) {

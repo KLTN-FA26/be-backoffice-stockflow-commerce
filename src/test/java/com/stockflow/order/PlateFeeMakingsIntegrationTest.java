@@ -21,7 +21,6 @@ import com.stockflow.support.CustomerSkuRows;
 import com.stockflow.support.IntegrationTest;
 import com.stockflow.support.PlateSetRows;
 import com.stockflow.support.PostgresContainer;
-import com.stockflow.support.QuoteProjects;
 import com.stockflow.support.ReferenceRows;
 import com.stockflow.support.SendableQuotes;
 import com.stockflow.support.WithCurrentUser;
@@ -64,9 +63,11 @@ class PlateFeeMakingsIntegrationTest {
     private static final Duration ASYNC = Duration.ofSeconds(20);
     private static final BigDecimal KEPT_COST = new BigDecimal("1500000");
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired OrderService orders;
     @Autowired PlateSetService plateSets;
@@ -139,11 +140,11 @@ class PlateFeeMakingsIntegrationTest {
     }
 
     private Quotes.QuoteView drafted(String sku, List<Quotes.Fee> fees) {
-        return quotes.create(sales, QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft(sku, fees)));
+        return drawnQuotes.create(sales, customerId, draft(sku, fees));
     }
 
     private SendableQuotes sendable() {
-        return new SendableQuotes(quotes, freightBudgets, customers, jdbc, tx, entityManager);
+        return new SendableQuotes(quotes);
     }
 
     private Quotes.QuoteView accepted(Quotes.QuoteView draft) {
@@ -425,10 +426,10 @@ class PlateFeeMakingsIntegrationTest {
 
     /** A quote of two SKUs, three cartons each, with {@code fees}. */
     private Quotes.QuoteView draftedTwo(String first, String second, List<Quotes.Fee> fees) {
-        return quotes.create(sales, QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, new Quotes.Draft(
+        return drawnQuotes.create(sales, customerId, new Quotes.Draft(
                 Instant.now().plus(Duration.ofDays(7)), null, List.of(
                 new Quotes.Line(first, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000")))),
-                new Quotes.Line(second, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000"))))), null, fees)));
+                new Quotes.Line(second, 3, List.of(new Quotes.Tier(2, new BigDecimal("3000"))))), null, fees));
     }
 
     /** A SKU of the customer whose plates are made, paid for and usable: it never carries a plate fee. */

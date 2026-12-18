@@ -64,7 +64,6 @@ class QuoteResponseNoCostLeakTest {
     @Autowired ObjectMapper json;
     @Autowired ApplicationContext context;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService customers;
 
     private SecuredMvc http;
@@ -109,7 +108,7 @@ class QuoteResponseNoCostLeakTest {
     @Test
     @DisplayName("BR-Q10: no Sales JSON of a quote priced under cost names a cost, a margin, a percent or BELOW_COST")
     void salesNeverReadTheCost() throws Exception {
-        SendableQuotes sendable = new SendableQuotes(quotes, freightBudgets, customers, jdbc, tx, entityManager);
+        SendableQuotes sendable = new SendableQuotes(quotes);
         Quotes.QuoteView first = draft(COST - 500);
         Quotes.QuoteView waiting = sendable.send(sales, first.id(), first.version());
         Quotes.QuoteView toSend = sendable.prepare(sales, draft(COST - 500));

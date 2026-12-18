@@ -70,6 +70,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class Round5ReadModelsIntegrationTest {
 
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
@@ -79,7 +82,6 @@ class Round5ReadModelsIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired ObjectMapper json;
     @Autowired Quotes quotes;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired OrderService orders;
     @Autowired CustomerService customers;
@@ -143,7 +145,7 @@ class Round5ReadModelsIntegrationTest {
 
     /** Drafted, priced and sent; accepted at 4 cartons. */
     private Quotes.QuoteView accepted() {
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft(null)));
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId, draft(null));
         Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(new BigDecimal("500000")));
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
         Quotes.QuoteView seen = quotes.get(portal, sent.id());
@@ -155,7 +157,7 @@ class Round5ReadModelsIntegrationTest {
     @DisplayName("R5-2/3/8: a quote row carries its total as the detail adds it up, its line count and first item; a line "
             + "its design and carton; a step who made it")
     void quoteRowsAndLines() throws Exception {
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId, draft(null)));
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId, draft(null));
         Quotes.QuoteView priced = quotes.edit(sales, drafted.id(), drafted.version(), draft(new BigDecimal("500000")));
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
 
@@ -389,6 +391,6 @@ class Round5ReadModelsIntegrationTest {
      * surcharges and a matching budget estimate (VC-2, VC-7, VC-9, VC-14) - made before each send here.
      */
     private com.stockflow.support.SendableQuotes sendable() {
-        return new com.stockflow.support.SendableQuotes(quotes, freightBudgets, freightCustomers, jdbc, tx, entityManager);
+        return new com.stockflow.support.SendableQuotes(quotes);
     }
 }

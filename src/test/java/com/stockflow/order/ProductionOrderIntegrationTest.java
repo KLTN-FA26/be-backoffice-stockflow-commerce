@@ -120,6 +120,9 @@ class ProductionOrderIntegrationTest {
     /** Created once per database, as in {@code ShippingWarehouseIntegrationTest}: more would only grow every list. */
     private static Warehouse a;
     private static Warehouse b;
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired ProductionOrderService productionOrders;
     @Autowired com.stockflow.order.internal.service.ProductionOrderLabels labels;
@@ -1833,7 +1836,6 @@ class ProductionOrderIntegrationTest {
 
     @Autowired com.stockflow.order.internal.service.Quotes quotes;
     @Autowired com.stockflow.order.internal.service.QuoteSupplementService supplements;
-    @Autowired com.stockflow.order.internal.service.QuoteShippingFeeEstimateService freightBudgets;
 
     /** A supplement of a quoted order of another SKU, adding the test SKU, sent and waiting for the customer. */
     private record SentSupplement(UUID orderId, UUID quoteId, long version, CurrentUser portal) {
@@ -1848,15 +1850,13 @@ class ProductionOrderIntegrationTest {
         tx.executeWithoutResult(s -> com.stockflow.support.PlateSetRows.usable(jdbc, other.id()));
         CurrentUser portal = new CurrentUser(customerUser, "portal-" + customerUser, Set.of(Role.CUSTOMER), Set.of(),
                 DataScope.ALL, Set.of(), Set.of());
-        com.stockflow.support.SendableQuotes sendable = new com.stockflow.support.SendableQuotes(quotes,
-                freightBudgets, customerService, jdbc, tx, entityManager);
+        com.stockflow.support.SendableQuotes sendable = new com.stockflow.support.SendableQuotes(quotes);
         List<com.stockflow.order.internal.service.Quotes.Tier> tiers =
                 List.of(new com.stockflow.order.internal.service.Quotes.Tier(2, new BigDecimal("3000")));
-        com.stockflow.order.internal.service.Quotes.QuoteView draft = quotes.create(sales,
-                com.stockflow.support.QuoteProjects.create(jdbc, UUID.randomUUID(), customerId,
+        com.stockflow.order.internal.service.Quotes.QuoteView draft = drawnQuotes.create(sales, customerId,
                         new com.stockflow.order.internal.service.Quotes.Draft(Instant.now().plus(
                                 java.time.Duration.ofDays(7)), null, List.of(new com.stockflow.order.internal.service
-                                .Quotes.Line(other.sku(), 3, tiers)), null, List.of())));
+                                .Quotes.Line(other.sku(), 3, tiers)), null, List.of()));
         var sent = sendable.send(sales, draft.id(), quotes.get(sales, draft.id()).version());
         var accepted = quotes.accept(portal, sent.id(), new com.stockflow.order.internal.service.Quotes.Acceptance(
                 quotes.get(portal, sent.id()).version(), Map.of()));

@@ -13,7 +13,6 @@ import com.stockflow.order.api.FeeKind;
 import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.internal.domain.QuoteStatus;
-import com.stockflow.order.internal.service.QuoteShippingFeeEstimateService;
 import com.stockflow.order.internal.service.QuoteSupplementService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.order.internal.service.SalesContracts;
@@ -71,10 +70,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class QuoteSupplementViewsIntegrationTest {
 
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
+    @Autowired
+    com.stockflow.support.DrawnQuotes drawnQuotes;
+
 
     @Autowired Quotes quotes;
     @Autowired QuoteSupplementService supplements;
-    @Autowired QuoteShippingFeeEstimateService freightBudgets;
     @Autowired CustomerService customers;
     @Autowired SalesContracts contracts;
     @Autowired OrderService orders;
@@ -317,7 +318,7 @@ class QuoteSupplementViewsIntegrationTest {
     }
 
     private SendableQuotes sendable() {
-        return new SendableQuotes(quotes, freightBudgets, customers, jdbc, tx, entityManager);
+        return new SendableQuotes(quotes);
     }
 
     /** A standard quote of {@code cartons} per SKU, each with its plate fee, sent, accepted as offered and converted. */
@@ -329,8 +330,7 @@ class QuoteSupplementViewsIntegrationTest {
             fees.add(new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000")));
         });
         Quotes.Draft draft = new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, lines, null, fees);
-        Quotes.QuoteView drafted = quotes.create(sales, com.stockflow.support.QuoteProjects.create(jdbc,
-                UUID.randomUUID(), customerId, draft));
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId, draft);
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), drafted.version());
         Quotes.QuoteView accepted = acceptedAsSent(sent);
         Quotes.QuoteView done = quotes.convert(sales, accepted.id(), new Quotes.Conversion(accepted.version(), null,
