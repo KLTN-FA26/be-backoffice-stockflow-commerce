@@ -6,8 +6,8 @@
 --     inside Vietnam from Goong (VC-7, O-22); the book entry may be deleted, the snapshot stays (ON DELETE SET NULL);
 --   - a carton line's cartons per batch add up to its cartons, none negative, 1 to 20 of them, one-dimensional, and
 --     a legacy line has none; its surcharge is whole VND 0..10 000 000 (VC-2, VC-10);
---   - a quote moves to SENT only with its address, its origin warehouse and every carton line's batches and surcharge
---     (tg_quote_send_ready), and then does;
+--   - a quote moves to SENT only with its address (tg_quote_send_ready); the origin warehouse and surcharge rules were
+--     retired by the quote rework of 18/12 (ADR-0022: no freight on a quote);
 --   - review fix 2026-12-01 (ordering_quote_budget_unknown_route_and_compositions): route kind UNKNOWN and the reason
 --     TOO_MANY_COMPOSITIONS are allowed, nothing else new;
 --   - a BUDGET estimate row has its warehouse and figures, PRICED has a budget and NOT_PRICED none, only a SENT budget
@@ -134,14 +134,11 @@ SELECT pg_temp.expect_ok('T2 the address chosen (snapshot of the book entry)',
     pg_temp.address(format($c$delivery_address_id = %L, delivery_line1 = '1 QA', delivery_recipient_name = 'A',
         delivery_phone = '0900', delivery_ward_code = '26734', delivery_ward_name = 'Ben Nghe',
         delivery_country_code = 'VN'$c$, md5('qa:qfb:address')::uuid)));
-SELECT pg_temp.expect_fail_by('T3 sent without an origin warehouse', 'no origin warehouse',
-    pg_temp.address($c$status = 'SENT', sent_at = NOW(), sent_by = (SELECT id FROM identity.app_user LIMIT 1)$c$));
-SELECT pg_temp.expect_ok('T4 the origin warehouse chosen',
-    pg_temp.address(format('origin_warehouse_id = %L', md5('demo:wh:HCM')::uuid)));
-SELECT pg_temp.expect_fail_by('T5 sent with a line without its surcharge', 'no cartons per batch or no shipping',
-    pg_temp.address($c$status = 'SENT', sent_at = NOW(), sent_by = (SELECT id FROM identity.app_user LIMIT 1)$c$));
-UPDATE ordering.quote_line SET shipping_surcharge_per_carton = 0 WHERE id = md5('qa:qfb:line')::uuid;
-SELECT pg_temp.expect_ok('T6 sent with all of it',
+-- T3 ... T6 (sent only with an origin warehouse and every line's surcharge) are retired with the rules: since the quote
+-- rework of 18/12 (ADR-0022, D8, D9) a quote is sent only from its QUOTED pricing request and carries no freight of its
+-- own - the origin warehouse and the surcharges are refused (tg_quote_no_freight), the unit cost includes the
+-- carriage. What a send needs now is attacked in 99_quote_from_pricing_request.sql.
+SELECT pg_temp.expect_fail_by('T3 sent, with its address, but from no pricing request (D9)', 'no pricing request',
     pg_temp.address($c$status = 'SENT', sent_at = NOW(), sent_by = (SELECT id FROM identity.app_user LIMIT 1)$c$));
 
 \echo '--- the book entry may go, the snapshot stays'

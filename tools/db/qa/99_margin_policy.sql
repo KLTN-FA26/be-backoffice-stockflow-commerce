@@ -114,25 +114,72 @@ SELECT pg_temp.expect_fail('M14 a pair for a type that does not exist', 'fk_marg
     VALUES (gen_random_uuid(), gen_random_uuid(), 8, 20) $q$);
 
 -- ---- layer (c) -------------------------------------------------------------------------------------------------------
--- Two sheets in force: DO's (breaks 1 and 10) and XANH's (breaks 1 and 5).
+-- Two sheets in force, each of a COSTED pricing request (a sheet in force names one since the quote rework of 18/12,
+-- ADR-0022 D4) and so with one break, at 1 carton (D3): DO's and XANH's. A request sheet has no break of 5 or 10
+-- cartons any more, so the pairs per break below are at 1 carton.
+-- A COSTED pricing request of `sku_code` (quote rework 18/12, ADR-0022: a quote is sent only from one), as the
+-- application writes it: confirmed, routed from the demo HCM warehouse to a producer of our own, costed at
+-- `unit_cost` a piece on one sheet with one break at 1 carton (no sheet when `unit_cost` is null). Ids: md5(k) the request, md5(k || ':line') its line,
+-- md5(k || ':sheet') its sheet. pg_temp.quoted(k) marks it QUOTED, as drawing a quote does.
+CREATE FUNCTION pg_temp.costed_request(k TEXT, sku_code TEXT, cartons INT, split INT[], unit_cost NUMERIC)
+    RETURNS UUID LANGUAGE plpgsql AS $$
+DECLARE
+    req UUID := md5(k)::uuid;
+    req_line UUID := md5(k || ':line')::uuid;
+    route UUID := md5(k || ':route')::uuid;
+    maker UUID := md5('qa:costed-request:producer')::uuid;
+    staff UUID := (SELECT id FROM identity.app_user ORDER BY id LIMIT 1);
+    own product.customer_skus%ROWTYPE;
+    unit_id UUID;
+    unit_factor INT;
+    today DATE := (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
+BEGIN
+    SELECT * INTO own FROM product.customer_skus WHERE sku = sku_code;
+    SELECT u.id, u.factor INTO unit_id, unit_factor FROM inventory.uom_conversions u
+     WHERE u.variant_id = own.variant_id AND u.active ORDER BY u.factor DESC LIMIT 1;
+    INSERT INTO ordering.producer (id, code, name, channel, status, address)
+    VALUES (maker, 'QA-COSTED', 'QA xuong in', 'PDF', 'ACTIVE', 'KCN Tan Binh') ON CONFLICT DO NOTHING;
+    INSERT INTO ordering.pricing_request (id, request_number, revision_no, root_id, customer_id, source, status,
+        batch_count, delivery_recipient_name, delivery_phone, delivery_line1, delivery_ward_code, delivery_ward_name,
+        delivery_province_code, delivery_province_name, delivery_country_code, confirmed_by, confirmed_at, route_due_at)
+    VALUES (req, 'YCG-20261221-' || lpad((abs(hashtext(k)) % 9000 + 1000)::text, 4, '0'), 1, req, own.customer_id,
+        'REORDER', 'AWAITING_ROUTE', cardinality(split), 'Nguyen Van QA', '0900000099', '1 QA', '26734',
+        'Phuong Ben Nghe', '79', 'TP. Ho Chi Minh', 'VN', staff, NOW(), NOW() + interval '8 hours');
+    INSERT INTO ordering.pricing_request_line (id, pricing_request_id, line_no, customer_sku_id, sku,
+        design_snapshot_id, uom_conversion_id, units_per_carton, cartons, batch_cartons)
+    VALUES (req_line, req, 1, own.id, own.sku, own.design_snapshot_id, unit_id, unit_factor, cartons, split);
+    INSERT INTO ordering.pricing_request_route (id, pricing_request_id, route_no, warehouse_id, cause, locked_by,
+        locked_at)
+    VALUES (route, req, 1, md5('demo:wh:HCM')::uuid, 'INITIAL', staff, NOW());
+    INSERT INTO ordering.pricing_request_route_line (route_id, pricing_request_line_id, producer_id)
+    VALUES (route, req_line, maker);
+    UPDATE ordering.pricing_request SET status = 'AWAITING_COST', current_route_id = route,
+           fingerprint = md5(k) || md5(k), cost_due_at = NOW() + interval '8 hours' WHERE id = req;
+    UPDATE ordering.pricing_request SET status = 'COSTED', costed_at = NOW(), costed_by = staff WHERE id = req;
+    IF unit_cost IS NOT NULL THEN
+        INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until,
+            origin, entered_by, entered_at, version, created_at, pricing_request_id, pricing_request_route_id)
+        VALUES (md5(k || ':sheet')::uuid, own.id, own.sku, own.customer_id, 'ACTIVE', today, today + 90, 'ENTERED',
+            staff, NOW(), 0, NOW(), req, route);
+        INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
+        VALUES (md5(k || ':sheet')::uuid, 1, unit_cost);
+    END IF;
+    RETURN req;
+END $$;
 
-SELECT pg_temp.expect_ok('M15 a sheet of DO and one of XANH', format($q$
-    INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until,
-                                        origin, entered_by, entered_at)
-    SELECT md5('qa-mp:sheet-' || s.sku)::uuid, s.id, s.sku, s.customer_id, 'ACTIVE', %L::date, %L::date + 30,
-           'ENTERED', %L::uuid, NOW()
-      FROM product.customer_skus s WHERE s.sku IN ('LY-GIAY-DEMO-12OZ-DO', 'LY-GIAY-DEMO-12OZ-XANH');
-    INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
-    VALUES (md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO')::uuid, 1, 1000),
-           (md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO')::uuid, 10, 900),
-           (md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH')::uuid, 1, 1000),
-           (md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH')::uuid, 5, 950) $q$, today, today, user_id)) FROM qa_ref;
+CREATE FUNCTION pg_temp.quoted(k TEXT) RETURNS void LANGUAGE sql AS $$
+    UPDATE ordering.pricing_request SET status = 'QUOTED', quoted_at = NOW() WHERE id = md5(k)::uuid;
+$$;
+
+SELECT pg_temp.expect_ok('M15 a sheet of DO and one of XANH', $q$
+    SELECT pg_temp.costed_request('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO', 'LY-GIAY-DEMO-12OZ-DO', 20, ARRAY[20], 1000);
+    SELECT pg_temp.costed_request('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH', 'LY-GIAY-DEMO-12OZ-XANH', 20, ARRAY[20], 1000) $q$);
 
 CREATE FUNCTION pg_temp.band(band_id TEXT, sheet_sku TEXT, reason TEXT, extra TEXT DEFAULT '') RETURNS TEXT
     LANGUAGE sql AS $$
     SELECT format($f$ INSERT INTO ordering.sku_margin_override (id, cost_sheet_id, min_markup_percent,
                          target_markup_percent, reason, set_by, set_at)
-                      VALUES (md5(%L)::uuid, md5('qa-mp:sheet-' || %L)::uuid, 20, 50, %s, %L, NOW()) $f$,
+                      VALUES (md5(%L)::uuid, md5('qa-mp:sheet-' || %L || ':sheet')::uuid, 20, 50, %s, %L, NOW()) $f$,
                   band_id, sheet_sku, coalesce(quote_literal(reason), 'NULL'), (SELECT manager_id FROM qa_ref))
         || extra
 $$;
@@ -144,38 +191,42 @@ SELECT pg_temp.expect_fail('M17 a SKU band with a blank reason', 'ck_sku_margin_
 SELECT pg_temp.expect_fail('M18 a SKU band with its minimum above its target', 'ck_sku_margin_override_markup',
     pg_temp.band('qa-mp:pair', 'LY-GIAY-DEMO-12OZ-DO', 'big customer')
     || $q$; UPDATE ordering.sku_margin_override SET min_markup_percent = 60 WHERE id = md5('qa-mp:pair')::uuid $q$);
-SELECT pg_temp.expect_ok('M19 a band of DO''s sheet, with a pair of its own for 10 cartons',
+SELECT pg_temp.expect_ok('M19 a band of DO''s sheet, with a pair of its own for its break',
     pg_temp.band('qa-mp:do', 'LY-GIAY-DEMO-12OZ-DO', 'big customer', $q$;
     INSERT INTO ordering.sku_margin_override_break (override_id, cost_sheet_id, min_cartons, min_markup_percent,
                                                    target_markup_percent)
-    VALUES (md5('qa-mp:do')::uuid, md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO')::uuid, 10, 5, 15) $q$));
+    VALUES (md5('qa-mp:do')::uuid, md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO:sheet')::uuid, 1, 5, 15) $q$));
 SELECT pg_temp.expect_fail('M20 a second band of the same sheet', 'uk_sku_margin_override_sheet',
     pg_temp.band('qa-mp:do-2', 'LY-GIAY-DEMO-12OZ-DO', 'again'));
 SELECT pg_temp.expect_fail('M21 a pair for a break the sheet does not have', 'fk_sku_margin_override_break_break', $q$
     INSERT INTO ordering.sku_margin_override_break (override_id, cost_sheet_id, min_cartons, min_markup_percent,
                                                    target_markup_percent)
-    VALUES (md5('qa-mp:do')::uuid, md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO')::uuid, 5, 5, 15) $q$);
+    VALUES (md5('qa-mp:do')::uuid, md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO:sheet')::uuid, 5, 5, 15) $q$);
 SELECT pg_temp.expect_fail('M22 a pair naming a break of another sheet', 'tg_sku_margin_override_break_sheet', $q$
     INSERT INTO ordering.sku_margin_override_break (override_id, cost_sheet_id, min_cartons, min_markup_percent,
                                                    target_markup_percent)
-    VALUES (md5('qa-mp:do')::uuid, md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH')::uuid, 5, 5, 15) $q$);
+    VALUES (md5('qa-mp:do')::uuid, md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH:sheet')::uuid, 1, 5, 15) $q$);
 SELECT pg_temp.expect_fail('M23 a pair per break out of range', 'ck_sku_margin_override_break_markup', $q$
     UPDATE ordering.sku_margin_override_break SET target_markup_percent = 4 WHERE override_id = md5('qa-mp:do')::uuid $q$);
 SELECT pg_temp.expect_fail('M24 a band moved to another sheet', 'tg_sku_margin_override_sheet_active', $q$
-    UPDATE ordering.sku_margin_override SET cost_sheet_id = md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH')::uuid
+    UPDATE ordering.sku_margin_override SET cost_sheet_id = md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH:sheet')::uuid
      WHERE id = md5('qa-mp:do')::uuid $q$);
 
--- XANH's sheet is superseded by a new one; its band (set first) stays as it was.
+-- XANH's sheet is superseded by its extension (within a request a sheet is replaced by its extension or a route change,
+-- tg_sku_cost_sheet_request_line); its band (set first) stays as it was.
 SELECT pg_temp.expect_ok('M25 a band of XANH''s sheet, then the sheet superseded by a new one',
     pg_temp.band('qa-mp:xanh', 'LY-GIAY-DEMO-12OZ-XANH', 'trial run') || format($q$;
     UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(),
-           superseded_by_id = md5('qa-mp:sheet-xanh-2')::uuid WHERE id = md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH')::uuid;
+           superseded_by_id = md5('qa-mp:sheet-xanh-2')::uuid WHERE id = md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH:sheet')::uuid;
     INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from, valid_until,
-                                        origin, entered_by, entered_at)
-    SELECT md5('qa-mp:sheet-xanh-2')::uuid, s.id, s.sku, s.customer_id, 'ACTIVE', %L::date, %L::date + 30,
-           'ENTERED', %L::uuid, NOW() FROM product.customer_skus s WHERE s.sku = 'LY-GIAY-DEMO-12OZ-XANH';
+                                        origin, source_sheet_id, entered_by, entered_at, pricing_request_id,
+                                        pricing_request_route_id)
+    SELECT md5('qa-mp:sheet-xanh-2')::uuid, s.id, s.sku, s.customer_id, 'ACTIVE', %L::date, %L::date + 120,
+           'EXTENDED', md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH:sheet')::uuid, %L::uuid, NOW(),
+           md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH')::uuid, md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH:route')::uuid
+      FROM product.customer_skus s WHERE s.sku = 'LY-GIAY-DEMO-12OZ-XANH';
     INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost)
-    VALUES (md5('qa-mp:sheet-xanh-2')::uuid, 1, 1100) $q$, today, today, user_id)) FROM qa_ref;
+    VALUES (md5('qa-mp:sheet-xanh-2')::uuid, 1, 1000) $q$, today, today, user_id)) FROM qa_ref;
 SELECT pg_temp.expect_fail('M26 the band of a superseded sheet changed', 'tg_sku_margin_override_sheet_active', $q$
     UPDATE ordering.sku_margin_override SET target_markup_percent = 60 WHERE id = md5('qa-mp:xanh')::uuid $q$);
 SELECT pg_temp.expect_fail('M27 the band of a superseded sheet removed', 'tg_sku_margin_override_sheet_active', $q$
@@ -184,7 +235,7 @@ SELECT pg_temp.expect_fail('M28 a pair per break added to the band of a supersed
     'tg_sku_margin_override_break_sheet', $q$
     INSERT INTO ordering.sku_margin_override_break (override_id, cost_sheet_id, min_cartons, min_markup_percent,
                                                    target_markup_percent)
-    VALUES (md5('qa-mp:xanh')::uuid, md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH')::uuid, 5, 5, 15) $q$);
+    VALUES (md5('qa-mp:xanh')::uuid, md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-XANH:sheet')::uuid, 1, 5, 15) $q$);
 SELECT pg_temp.expect_ok('M29 "keep as the previous sheet": the new sheet''s band copies the old one', $q$
     INSERT INTO ordering.sku_margin_override (id, cost_sheet_id, min_markup_percent, target_markup_percent, reason,
                                              set_by, set_at, kept_from_override_id)
@@ -216,10 +267,10 @@ SELECT pg_temp.expect_ok('M35 history: the default pair, the digest hour, a type
     || pg_temp.change('DEFAULT', 'NULL', 'NULL', 'COST_DIGEST_TIME', 'NULL, NULL, NULL, NULL', '480, 540', 'NULL')
     || ';' || pg_temp.change('PRODUCT_TYPE', quote_literal(type_id), 'NULL', 'MARKUP', 'NULL, NULL, 15, 40',
                              'NULL, NULL', 'NULL')
-    || ';' || pg_temp.change('SKU', 'NULL', quote_literal(md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO')), 'MARKUP',
+    || ';' || pg_temp.change('SKU', 'NULL', quote_literal(md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO:sheet')), 'MARKUP',
                              'NULL, NULL, 20, 50', 'NULL, NULL', quote_literal('big customer'))) FROM qa_ref;
 SELECT pg_temp.expect_fail('M36 a SKU band change with no note', 'ck_margin_policy_change_note',
-    pg_temp.change('SKU', 'NULL', quote_literal(md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO')), 'MARKUP',
+    pg_temp.change('SKU', 'NULL', quote_literal(md5('qa-mp:sheet-LY-GIAY-DEMO-12OZ-DO:sheet')), 'MARKUP',
                    '20, 50, 25, 50', 'NULL, NULL', 'NULL'));
 SELECT pg_temp.expect_fail('M37 a type change naming no type', 'ck_margin_policy_change_target',
     pg_temp.change('PRODUCT_TYPE', 'NULL', 'NULL', 'MARKUP', '15, 40, 16, 40', 'NULL, NULL', 'NULL'));
