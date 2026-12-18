@@ -64,9 +64,10 @@ public class CostSheetNoticeQueries {
     }
 
     /**
-     * Of {@code skus}, those in use (KE-HOACH 3.2c T1): a line of a pricing request not finished (waiting for its route
-     * or cost, costed, or quoted), a line of a quote still alive (DRAFT, SENT, CHANGES_REQUESTED, ACCEPTED), or a line of an order placed
-     * since {@code ordersSince} and not cancelled.
+     * Of {@code skus}, those in use (KE-HOACH 3.2c T1): a line of a pricing request waiting for its route or cost, a
+     * line of a quote still alive (DRAFT, SENT, CHANGES_REQUESTED, ACCEPTED), or a line of an order placed since
+     * {@code ordersSince} and not cancelled. A COSTED or QUOTED request is not counted by itself: every sheet in force
+     * is one's (D4), so counting it would put every SKU in use; it counts through the quote drawn from it.
      */
     public Set<String> inUse(Collection<String> skus, Instant ordersSince) {
         if (skus.isEmpty()) {
@@ -75,7 +76,7 @@ public class CostSheetNoticeQueries {
         return new HashSet<>(jdbc.queryForList("""
                 SELECT l.sku FROM ordering.pricing_request_line l
                   JOIN ordering.pricing_request r ON r.id = l.pricing_request_id
-                 WHERE l.sku IN (:skus) AND r.status IN ('AWAITING_ROUTE', 'AWAITING_COST', 'COSTED', 'QUOTED')
+                 WHERE l.sku IN (:skus) AND r.status IN ('AWAITING_ROUTE', 'AWAITING_COST')
                 UNION
                 SELECT l.sku FROM ordering.quote_line l JOIN ordering.quote q ON q.id = l.quote_id
                  WHERE l.sku IN (:skus) AND q.status::text IN ('DRAFT', 'SENT', 'CHANGES_REQUESTED', 'ACCEPTED')
