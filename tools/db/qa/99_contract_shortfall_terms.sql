@@ -37,10 +37,13 @@ BEGIN
     RAISE NOTICE 'ok    %', label;
 END $$;
 
--- 1. The migration: a contract out for signing or signed is of before the rule; a draft has the standard terms.
+-- 1. The migration: a contract out for signing or signed is of before the rule; a draft has the standard terms. A
+--    contract drawn up since (the demo's order from a pricing request, V20270421009000) was sent with them.
 SELECT pg_temp.expect_true('SR1 no contract sent or further carries the shortfall terms it was not signed with',
-    NOT EXISTS (SELECT 1 FROM ordering.sales_contract
-                 WHERE status <> 'DRAFT' AND shortfall_choice_days IS NOT NULL));
+    NOT EXISTS (SELECT 1 FROM ordering.sales_contract c
+                  JOIN ordering.customer_order o ON o.id = c.order_id
+                 WHERE c.status <> 'DRAFT' AND c.shortfall_choice_days IS NOT NULL
+                   AND o.pricing_request_id IS NULL));
 SELECT pg_temp.expect_true('SR2 the demo has a draft and a signed contract',
     EXISTS (SELECT 1 FROM ordering.sales_contract WHERE status = 'DRAFT')
     AND EXISTS (SELECT 1 FROM ordering.sales_contract WHERE status = 'SIGNED'));
