@@ -12,6 +12,7 @@ import com.stockflow.common.storage.StorageException;
 import com.stockflow.common.storage.UploadSlot;
 import com.stockflow.common.storage.UploadSlotRequest;
 import com.stockflow.design.internal.controller.dto.ArtifactDownloadResponse;
+import com.stockflow.design.internal.controller.dto.DesignAssetAnalysisResponse;
 import com.stockflow.design.internal.controller.dto.DesignAssetResponse;
 import com.stockflow.design.internal.service.DesignAssetService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -132,6 +133,20 @@ class DesignAssetController {
         var link = assets.link(designId, assetId, actor(user), readers.of(user));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(ApiResponse.ok(new ArtifactDownloadResponse(link.url(), link.expiresAt())));
+    }
+
+    /**
+     * The server's colour reading of the image (studio prefill of inks): read as soon as the image is placed. Kept per
+     * image once made, so the submission does not measure it again; a budget per user, as the uploads have.
+     */
+    @GetMapping("/{assetId}/analysis")
+    @Operation(summary = "The server's colour reading of one image of the design")
+    @RequiresPermission(resource = DesignResources.DESIGNS, action = Action.READ)
+    @RateLimit(limit = 120, perSeconds = 3600, key = RateLimit.Key.USER, bucket = "design-image-analysis")
+    public ApiResponse<DesignAssetAnalysisResponse> analysis(@PathVariable UUID designId, @PathVariable UUID assetId,
+                                                            @AuthenticatedUser CurrentUser user) {
+        return ApiResponse.ok(DesignAssetAnalysisResponse.of(
+                assets.analysis(designId, assetId, actor(user), readers.of(user))));
     }
 
     private static DesignAssetResponse toResponse(DesignAssetService.AssetView view) {

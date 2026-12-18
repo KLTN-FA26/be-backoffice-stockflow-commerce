@@ -18,6 +18,7 @@ import com.stockflow.common.storage.UploadSlot;
 import com.stockflow.common.storage.UploadSlotRequest;
 import com.stockflow.design.internal.domain.DesignReadRights;
 import com.stockflow.design.internal.domain.CustomerDesignRules;
+import com.stockflow.design.internal.domain.ImageAnalysis;
 import com.stockflow.design.internal.entity.DesignAssetJpaEntity;
 import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import com.stockflow.design.internal.repository.DesignAssetJpaRepository;
@@ -73,11 +74,12 @@ public class DesignAssetService {
     private final TransactionOperations tx;
     private final EntityManager entityManager;
     private final Clock clock;
+    private final DesignImageAnalysisService imageAnalysis;
 
     public DesignAssetService(DesignDraftJpaRepository drafts, DesignAssetJpaRepository assets,
                               DesignProjectAssetJpaRepository library, PrintConfigs printConfigs, FileTransfers files,
                               StagedUploads staged, TransactionOperations tx, EntityManager entityManager,
-                              Clock clock) {
+                              Clock clock, DesignImageAnalysisService imageAnalysis) {
         this.drafts = drafts;
         this.assets = assets;
         this.library = library;
@@ -87,6 +89,7 @@ public class DesignAssetService {
         this.tx = tx;
         this.entityManager = entityManager;
         this.clock = clock;
+        this.imageAnalysis = imageAnalysis;
     }
 
     /** An image of a design, as the studio reads it: its size in pixels is the server's measurement, upright. */
@@ -217,6 +220,17 @@ public class DesignAssetService {
         DesignAssetJpaEntity asset = assets.findByDraftIdAndId(designId, assetId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         return files.viewLink(asset.getStorageKey());
+    }
+
+    /**
+     * The server's colour reading of one image of the design, for whoever reads the design: the studio fills in the
+     * image's tone and inks from it as soon as the image is placed, instead of asking the customer to guess them. Not
+     * transactional on purpose, like {@link DesignImageAnalysisService}: the image is downloaded and measured with no
+     * database connection held. The submission reads the same cached answer, so it is measured once.
+     */
+    public ImageAnalysis analysis(UUID designId, UUID assetId, UUID userId, DesignReadRights rights) {
+        readable(designId, userId, rights);
+        return imageAnalysis.analyse(designId, assetId);
     }
 
     /** Without a lock: the image this key made already, or - when none - what a draft with room takes. */

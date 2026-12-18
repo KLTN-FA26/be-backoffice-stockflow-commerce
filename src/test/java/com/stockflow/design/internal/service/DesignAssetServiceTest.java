@@ -10,7 +10,10 @@ import com.stockflow.common.storage.StagedUploads;
 import com.stockflow.common.storage.StoredFile;
 import com.stockflow.common.storage.UploadSlot;
 import com.stockflow.common.storage.UploadSlotRequest;
+import com.stockflow.design.internal.domain.DesignReadRights;
 import com.stockflow.design.internal.domain.DesignStatus;
+import com.stockflow.design.internal.domain.ImageAnalysis;
+import com.stockflow.design.internal.domain.ImageTone;
 import com.stockflow.design.internal.entity.DesignAssetJpaEntity;
 import com.stockflow.design.internal.entity.DesignDraftJpaEntity;
 import com.stockflow.design.internal.repository.DesignAssetJpaRepository;
@@ -55,9 +58,10 @@ class DesignAssetServiceTest {
     private final FileTransfers files = mock(FileTransfers.class);
     private final StagedUploads staged = mock(StagedUploads.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-11-08T03:00:00Z"), ZoneOffset.UTC);
+    private final DesignImageAnalysisService imageAnalysis = mock(DesignImageAnalysisService.class);
     private final DesignAssetService service = new DesignAssetService(drafts, assets,
             mock(com.stockflow.design.internal.repository.DesignProjectAssetJpaRepository.class), printConfigs, files,
-            staged, TransactionOperations.withoutTransaction(), mock(EntityManager.class), clock);
+            staged, TransactionOperations.withoutTransaction(), mock(EntityManager.class), clock, imageAnalysis);
 
     private final UUID owner = UUID.randomUUID();
     private final UUID designId = UUID.randomUUID();
@@ -219,5 +223,28 @@ class DesignAssetServiceTest {
         verify(assets, org.mockito.Mockito.times(2)).findByDraftIdAndUploadKey(designId,
                 owner + ":asset:key:" + clientKey);
         verify(assets, never()).findByDraftIdAndUploadKey(designId, owner + ":asset:upload:" + uploadId);
+    }
+
+    /** The studio reads the server's colour reading of an image as soon as it is placed (studio prefill of inks). */
+    @Test
+    void analysis_readableDesign_returnsServerReading() {
+        UUID assetId = UUID.randomUUID();
+        var reading = new ImageAnalysis(ImageAnalysis.Format.PNG, ImageAnalysis.Outcome.ANALYSED,
+                ImageAnalysis.UnsureReason.NONE, 1536, 1024, 2, List.of("#C2ABBD", "#6B4272"), ImageTone.FLAT,
+                true, false);
+        when(imageAnalysis.analyse(designId, assetId)).thenReturn(reading);
+
+        assertThat(service.analysis(designId, assetId, owner, DesignReadRights.NONE)).isSameAs(reading);
+    }
+
+    @Test
+    void analysis_otherCustomersDesign_isNotFound() {
+        UUID assetId = UUID.randomUUID();
+
+        assertThatThrownBy(() -> service.analysis(designId, assetId, UUID.randomUUID(), DesignReadRights.NONE))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).errorCode())
+                .isEqualTo(ErrorCode.NOT_FOUND);
+        verifyNoInteractions(imageAnalysis);
     }
 }
