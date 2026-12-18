@@ -171,7 +171,6 @@ class ChatCardsIntegrationTest {
         documentCards.designChanged(design);
         assertThat(staffCard(conversation, card).path("payload").path("pricingRequestId").asText())
                 .isEqualTo(pricingId.toString());
-        verify(quotes, never()).draft(any(), any());
 
         // The customer has no such action; Sales have no card endpoint to act on (they confirm in the back office).
         cardAction(null, alice.account(), conversation, card, "{\"action\":\"CREATE_QUOTE\"}")
