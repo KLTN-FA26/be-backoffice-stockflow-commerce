@@ -266,13 +266,27 @@ class QuoteSupplementViewsIntegrationTest {
                     + "ordering.customer_order o ON o.customer_id = c.id WHERE o.order_number = ?", UUID.class, number);
             CurrentUser theirs = new CurrentUser(owner, "owner-" + owner, Set.of(Role.SALES_STAFF), Set.of(),
                     DataScope.ALL, Set.of(), Set.of());
-            String other = jdbc.queryForObject("""
+            // Another SKU of the customer to add (a request has at least one line); one is issued when the demo
+            // customer has none besides what the order holds.
+            UUID customerOfOrder = jdbc.queryForObject("SELECT customer_id FROM ordering.customer_order "
+                    + "WHERE order_number = ?", UUID.class, number);
+            String other = jdbc.queryForList("""
                     SELECT c.sku FROM product.customer_skus c
                       JOIN ordering.customer_order o ON o.customer_id = c.customer_id
-                     WHERE o.order_number = ? AND c.design_snapshot_id IS NOT NULL
+                     WHERE o.order_number = ? AND c.design_snapshot_id IS NOT NULL AND c.status = 'ACTIVE'
                        AND c.sku NOT IN (SELECT l.sku FROM ordering.order_line l WHERE l.order_id = o.id)
                        AND EXISTS (SELECT 1 FROM inventory.uom_conversions u WHERE u.variant_id = c.variant_id AND u.active)
-                     ORDER BY c.sku LIMIT 1""", String.class, number);
+                     ORDER BY c.sku LIMIT 1""", String.class, number).stream().findFirst()
+                    .orElseGet(() -> com.stockflow.support.CustomerSkuRows.issueApproved(jdbc, tx, entityManager,
+                            customerOfOrder, 10).sku());
+            // A supplement's SKUs are of designs in the quote's project (tg_quote_line_in_project): the added SKU's
+            // design is put there when the quote has one.
+            tx.executeWithoutResult(s -> jdbc.update("""
+                    UPDATE design.design_draft d SET project_id = q.project_id
+                      FROM ordering.quote q, product.customer_skus c, design.design_snapshot n
+                     WHERE q.id = ? AND q.project_id IS NOT NULL AND c.sku = ? AND n.id = c.design_snapshot_id
+                       AND d.id = n.draft_id AND d.project_id IS DISTINCT FROM q.project_id""",
+                    ordered.get("quote_id"), other));
             UUID request = drawnQuotes.costedSupplement(theirs, (UUID) ordered.get("quote_id"),
                     List.of(new com.stockflow.support.PricingRequests.Line(other, 2, null, null)), Map.of()).id();
             tx.executeWithoutResult(s -> {

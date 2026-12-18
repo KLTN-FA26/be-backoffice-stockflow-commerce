@@ -91,17 +91,11 @@ class QuoteWithdrawalIntegrationTest {
         return ((BusinessException) e).errorCode();
     }
 
-    private int sentSnapshots(UUID quote) {
-        return jdbc.queryForObject("SELECT count(*) FROM ordering.quote_shipping_estimate WHERE quote_id = ? "
-                + "AND kind = 'SENT'", Integer.class, quote);
-    }
-
     @Test
     @DisplayName("taken back, the quote is the next revision's draft; the customer reads the offer sent with Sales' "
-            + "reason and cannot answer it; revised and sent again, it carries a new shipping budget")
+            + "reason and cannot answer it; re-priced and sent again")
     void salesTakeASentQuoteBackAndSendItAgain() {
         Quotes.QuoteView sent = sent(20);
-        assertThat(sentSnapshots(sent.id())).isEqualTo(1);
 
         assertThat(code(catchThrowable(() -> quotes.withdraw(other, sent.id(), sent.version(), "Sai gia"))))
                 .as("14 BR-25: someone else's customer").isEqualTo(ErrorCode.CUSTOMER_OWNED_BY_OTHER_SALES);
@@ -135,14 +129,15 @@ class QuoteWithdrawalIntegrationTest {
                 .as("a draft is not taken back").isEqualTo(ErrorCode.INVALID_QUOTE_TRANSITION);
 
         Quotes.QuoteView revised = drawnQuotes.edit(owner, sent.id(), withdrawn.version(), new Quotes.Draft(
-                Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 25,
+                Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 20,
                         List.of(new Quotes.Tier(1, new BigDecimal("2900")))))));
         Quotes.QuoteView again = sendable.send(owner, revised.id(), revised.version());
         assertThat(again.status()).isEqualTo(QuoteStatus.SENT);
         assertThat(again.revision()).isEqualTo(2);
         assertThat(again.revising()).isFalse();
         assertThat(again.revisionCause()).isNull();
-        assertThat(sentSnapshots(sent.id())).as("a new budget kept for the new revision").isEqualTo(2);
+        assertThat(again.lines()).singleElement().as("re-priced; the cartons are the request's (ADR-0022)")
+                .satisfies(line -> assertThat(line.cartons()).isEqualTo(20));
         Quotes.QuoteView accepted = quotes.accept(portal, sent.id(), new Quotes.Acceptance(
                 quotes.get(portal, sent.id()).version(), Map.of()));
         assertThat(accepted.status()).isEqualTo(QuoteStatus.ACCEPTED);

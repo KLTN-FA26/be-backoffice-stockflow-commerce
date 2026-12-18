@@ -161,9 +161,10 @@ class ChatCardsIntegrationTest {
         assertThat(view.path("payload").path("pricingRequestNumber").asText()).isEqualTo("YCG-20261218-0001");
         assertThat(view.path("payload").path("status").asText()).isEqualTo("CLOSED");
         assertThat(view.path("staffActions")).isEmpty();
+        // The system answered it (no person acted), so it is logged as the card's state change, with the action.
         assertThat(jdbc.queryForObject("SELECT count(*) FROM chat.conversation_event WHERE conversation_id = ? AND "
-                + "type = 'CARD_ACTION'", Long.class, conversation)).as("answered once, a redelivery changes nothing")
-                .isEqualTo(1L);
+                + "note = ?", Long.class, conversation, CardActions.REQUEST_CONFIRMED))
+                .as("answered once, a redelivery changes nothing").isEqualTo(1L);
 
         // The design request closed by the confirmation: the refresh keeps the pricing request on the card.
         when(quoteRequests.projectRequest(requestId)).thenReturn(Optional.of(projectRequest(requestId, project, alice,
@@ -199,8 +200,9 @@ class ChatCardsIntegrationTest {
         String shown = body(http.asCustomer(alice.account(), get(MINE + "/" + conversation + "/messages")));
         assertThat(shown).contains("\"customerActions\":[\"ACCEPT\",\"REQUEST_CHANGES\"]");
 
+        // Sales have no card endpoint at all (HOP-DONG-API 6.9): they work in the back office, never on a card.
         cardAction(Role.SALES_STAFF, sales, conversation, card, "{\"action\":\"ACCEPT\"}")
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_CARD_ACTION_NOT_ALLOWED"));
+                .andExpect(status().isNotFound());
         UUID line = quoteCard(quote, alice, "SENT", 1).lines().get(0).id();
         when(quotes.accept(any(CurrentUser.class), eq(quote), eq(3L), any()))
                 .thenReturn(quoteCard(quote, alice, "ACCEPTED", 1));
@@ -295,8 +297,9 @@ class ChatCardsIntegrationTest {
         UUID round = Identifiers.newId();
         UUID card = systemCard(conversation, CardKind.SAMPLE_APPROVAL, "{\"roundId\":\"" + round
                 + "\",\"status\":\"WAITING\",\"roundNo\":1}");
+        // Sales have no card endpoint at all (HOP-DONG-API 6.9): they work in the back office, never on a card.
         cardAction(Role.SALES_STAFF, sales, conversation, card, "{\"action\":\"APPROVE\"}")
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("CHAT_CARD_ACTION_NOT_ALLOWED"));
+                .andExpect(status().isNotFound());
         cardAction(null, alice.account(), conversation, card, "{\"action\":\"REQUEST_REPRINT\"}")
                 .andExpect(status().isBadRequest());
         when(samples.answer(alice.customer(), alice.account(), round, null, false, "Lech mau logo"))

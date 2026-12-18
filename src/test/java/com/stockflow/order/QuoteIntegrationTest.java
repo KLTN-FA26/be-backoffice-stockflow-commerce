@@ -13,6 +13,7 @@ import com.stockflow.order.api.OrderService;
 import com.stockflow.order.api.OrderStatus;
 import com.stockflow.order.api.OrderSummary;
 import com.stockflow.order.internal.domain.QuoteStatus;
+import com.stockflow.order.internal.service.QuoteFromPricingRequestService;
 import com.stockflow.order.internal.service.Quotes;
 import com.stockflow.support.Await;
 import com.stockflow.support.CustomerSkuRows;
@@ -82,6 +83,7 @@ class QuoteIntegrationTest {
 
 
     @Autowired Quotes quotes;
+    @Autowired QuoteFromPricingRequestService drawing;
     @Autowired com.stockflow.customer.api.CustomerService freightCustomers;
     @Autowired OrderService orders;
     @Autowired CustomerService customers;
@@ -220,7 +222,8 @@ class QuoteIntegrationTest {
                 draft(Instant.now().plus(Duration.ofDays(7))));
         assertThat(created.status()).isEqualTo(QuoteStatus.DRAFT);
         assertThat(created.quoteNumber()).startsWith("QT-");
-        assertThat(created.lines()).singleElement().satisfies(line -> assertThat(line.moq()).isEqualTo(2));
+        // One price at the request's cartons (ADR-0022): the line's lowest tier is its cartons.
+        assertThat(created.lines()).singleElement().satisfies(line -> assertThat(line.moq()).isEqualTo(3));
         assertThatThrownBy(() -> quotes.get(portal, created.id())).as("a draft is Sales' working copy")
                 .isInstanceOf(NotFoundException.class);
 
@@ -298,13 +301,11 @@ class QuoteIntegrationTest {
     @DisplayName("below the list's first tier: Sales quotes the actual quantity at the agreed price, the customer accepts the latest revision, one order, no production before payment")
     void belowTheListTierSalesQuotesTheActualQuantity() throws Exception {
         // B2.3: the SKU costs 2,100 a piece, so its floor is 2,310 (10 % on cost) - the 2,300 agreed is under it.
-        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku, 2_100);
-
         // Sales enters the actual cartons and the agreed price.
         Quotes.QuoteView draft = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
                         List.of(new Quotes.Line(sku, 4,
-                                List.of(new Quotes.Tier(4, new BigDecimal("2300")))))));
+                                List.of(new Quotes.Tier(4, new BigDecimal("2300")))))), Map.of(sku, 2_100L));
         assertThat(draft.lines()).singleElement().satisfies(line -> {
             assertThat(line.moq()).isEqualTo(4);
             assertThat(line.proposedUnitPrice()).isEqualByComparingTo("2300");
@@ -422,13 +423,13 @@ class QuoteIntegrationTest {
             + "acceptance is not recomputed")
     void eachSkuPicksItsBreakByItsOwnCartons() {
         String second = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 20).sku();
-        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, second);
         List<Quotes.Tier> tiers = List.of(new Quotes.Tier(2, new BigDecimal("3000")),
                 new Quotes.Tier(5, new BigDecimal("2500")));
         assertThatThrownBy(() -> drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(
                         new Quotes.Line(sku, 3, tiers), new Quotes.Line(sku, 2, tiers)))))
-                .as("one line per SKU").extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
+                .as("one line per SKU, refused by its pricing request").extracting(QuoteIntegrationTest::code)
+                .isEqualTo(ErrorCode.PRICING_REQUEST_LINES_INVALID);
         // 3 cartons of one SKU and 5 of another: 3,000 and 2,500 - the two are not added together.
         Quotes.QuoteView draft = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(
@@ -586,65 +587,6 @@ class QuoteIntegrationTest {
     }
 
     @Test
-    @DisplayName("SCRUM-502: the requested delivery date is kept with the draft, moved only while a draft, "
-            + "recorded in each sent offer, and refused in the past")
-    void requestedDeliveryDate() throws Exception {
-        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
-        LocalDate asked = today.plusDays(30);
-        Instant validUntil = Instant.now().plus(Duration.ofDays(7));
-        List<Quotes.Line> lines = draft(validUntil).lines();
-
-        // Not in the past: refused on creation and on edit, and nothing is stored.
-        assertThatThrownBy(() -> drawnQuotes.create(sales, customerId,
-                new Quotes.Draft(validUntil, null, lines, today.minusDays(1))))
-                .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        // Today is a date that can still be asked for.
-        Quotes.QuoteView todays = drawnQuotes.create(sales, customerId,
-                new Quotes.Draft(validUntil, null, lines, today));
-        assertThat(todays.requestedDeliveryDate()).isEqualTo(today);
-
-        Quotes.QuoteView created = drawnQuotes.create(sales, customerId,
-                new Quotes.Draft(validUntil, null, lines, asked));
-        assertThat(created.requestedDeliveryDate()).isEqualTo(asked);
-        assertThat(jdbc.queryForObject("SELECT requested_delivery_date FROM ordering.quote WHERE id = ?", LocalDate.class,
-                created.id())).isEqualTo(asked);
-        assertThatThrownBy(() -> drawnQuotes.edit(sales, created.id(), created.version(),
-                new Quotes.Draft(validUntil, null, lines, today.minusDays(1))))
-                .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(quotes.get(sales, created.id()).requestedDeliveryDate()).isEqualTo(asked);
-
-        // Moved while a draft; an edit without a date clears it (the edit replaces the whole offer).
-        Quotes.QuoteView moved = drawnQuotes.edit(sales, created.id(), created.version(),
-                new Quotes.Draft(validUntil, null, lines, asked.plusDays(5)));
-        assertThat(moved.requestedDeliveryDate()).isEqualTo(asked.plusDays(5));
-        Quotes.QuoteView cleared = drawnQuotes.edit(sales, created.id(), moved.version(),
-                new Quotes.Draft(validUntil, null, lines));
-        assertThat(cleared.requestedDeliveryDate()).isNull();
-        Quotes.QuoteView again = drawnQuotes.edit(sales, created.id(), cleared.version(),
-                new Quotes.Draft(validUntil, null, lines, asked));
-        Quotes.QuoteView sent = sendable().send(sales, created.id(), again.version());
-
-        // Sent: the offer on the history row keeps the date, and a sent quote can no longer be edited.
-        assertThat(jdbc.queryForObject("SELECT offer ->> 'requestedDeliveryDate' FROM ordering.quote_status_history "
-                + "WHERE quote_id = ? AND to_status = 'SENT'", String.class, created.id())).isEqualTo(asked.toString());
-        assertThatThrownBy(() -> drawnQuotes.edit(sales, created.id(), sent.version(),
-                new Quotes.Draft(validUntil, null, lines, asked.plusDays(1))))
-                .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.INVALID_QUOTE_TRANSITION);
-        assertThat(quotes.get(portal, created.id()).requestedDeliveryDate()).isEqualTo(asked);
-
-        // The customer asks for changes; Sales moves the date in the next revision and drops it before sending: the
-        // customer still sees the quote end with the date they were sent.
-        Quotes.QuoteView changed = quotes.requestChanges(portal, created.id(), sent.version(), "earlier please");
-        Quotes.QuoteView reopened = quotes.reopen(sales, created.id(), changed.version());
-        assertThat(reopened.requestedDeliveryDate()).as("the next revision starts from the sent offer").isEqualTo(asked);
-        Quotes.QuoteView revised = drawnQuotes.edit(sales, created.id(), reopened.version(),
-                new Quotes.Draft(validUntil, null, lines, asked.minusDays(10)));
-        quotes.cancel(sales, created.id(), revised.version(), "Khach chon noi khac");
-        assertThat(quotes.get(portal, created.id()).requestedDeliveryDate()).isEqualTo(asked);
-        assertThat(quotes.get(sales, created.id()).requestedDeliveryDate()).isEqualTo(asked.minusDays(10));
-    }
-
-    @Test
     @DisplayName("A sent quote cannot be withdrawn; a revision reopened and dropped before it was sent ends the quote "
             + "for the customer with the offer they were last sent, and a stale answer is told why")
     void droppedRevision() throws Exception {
@@ -682,38 +624,37 @@ class QuoteIntegrationTest {
     }
 
     @Test
-    @DisplayName("idempotent creation; only ACTIVE customers and the customer's own SKUs")
+    @DisplayName("idempotent drawing; only ACTIVE customers, the customer's own SKUs and back-office users")
     void creationRules() throws Exception {
-        UUID request = UUID.randomUUID();
+        // ADR-0022: drawing is idempotent on the pricing request; a second draw answers the quote it already has.
         Quotes.Draft draft = draft(Instant.now().plus(Duration.ofDays(7)));
-        Quotes.QuoteView first = drawnQuotes.create(sales, customerId, draft);
-        assertThat(drawnQuotes.create(sales, customerId, draft).id()).isEqualTo(first.id());
+        com.stockflow.order.internal.domain.PricingRequest costed = drawnQuotes.costedRequest(customerId, draft);
+        QuoteFromPricingRequestService.Drawn first = drawing.draw(sales, costed.id(), null);
+        assertThat(first.created()).isTrue();
+        QuoteFromPricingRequestService.Drawn again = drawing.draw(sales, costed.id(), null);
+        assertThat(again.created()).isFalse();
+        assertThat(again.quote().id()).isEqualTo(first.quote().id());
+
         UUID other = tx.execute(s -> ReferenceRows.customer(entityManager));
         // The other customer's own project, committed: the refusal under test is the SKU's, not a missing project.
         tx.executeWithoutResult(s -> ReferenceRows.designProject(jdbc, other));
-        assertThatThrownBy(() -> drawnQuotes.create(sales, other, draft))
-                .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.IDEMPOTENCY_KEY_REUSED);
-
-        assertThatThrownBy(() -> drawnQuotes.create(sales, other, draft))
-                .as("another customer's SKU: not there for this one (13 BR-02)").extracting(QuoteIntegrationTest::code)
-                .isEqualTo(ErrorCode.VARIANT_NOT_FOUND);
-        assertThatThrownBy(() -> drawnQuotes.create(sales, customerId,
-                new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null,
-                        List.of(new Quotes.Line(com.stockflow.support.ConfirmedDesigns.BLANK, 3,
-                                List.of(new Quotes.Tier(2, new BigDecimal("3000"))))))))
-                .as("a stock variant, not the customer's own SKU (14 BR-04)").extracting(QuoteIntegrationTest::code)
-                .isEqualTo(ErrorCode.CUSTOMER_SKU_REQUIRED);
-        assertThatThrownBy(() -> drawnQuotes.create(portal, customerId, draft))
+        assertThatThrownBy(() -> drawnQuotes.costedRequest(other, draft))
+                .as("another customer's SKU: its pricing request is refused already (13 BR-02)")
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
+                .hasMessageContaining("is not the customer SKU");
+        com.stockflow.order.internal.domain.PricingRequest second = drawnQuotes.costedRequest(customerId, draft);
+        assertThatThrownBy(() -> drawing.draw(portal, second.id(), null))
                 .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.FORBIDDEN);
 
         tx.executeWithoutResult(s -> jdbc.update("UPDATE customer.customer SET status = 'BLOCKED' WHERE id = ?",
                 customerId));
-        assertThatThrownBy(() -> drawnQuotes.create(sales, customerId, draft))
+        assertThatThrownBy(() -> drawing.draw(sales, second.id(), null))
                 .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.CUSTOMER_NOT_ACTIVE);
+        Quotes.QuoteView drawn = first.quote();
         // Refused before anything about its shipping is looked at.
-        assertThatThrownBy(() -> quotes.send(sales, first.id(), first.version()))
+        assertThatThrownBy(() -> quotes.send(sales, drawn.id(), drawn.version()))
                 .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.CUSTOMER_NOT_ACTIVE);
-        assertThat(quotes.cancel(sales, first.id(), first.version(), "customer blocked").status())
+        assertThat(quotes.cancel(sales, drawn.id(), drawn.version(), "customer blocked").status())
                 .isEqualTo(QuoteStatus.CANCELLED);
     }
 
@@ -854,8 +795,8 @@ class QuoteIntegrationTest {
     }
 
     @Test
-    @DisplayName("QD-16 through the database: a quote drafted on a blank and a design reads as kept, is not sent, and is "
-            + "revised onto the customer's SKU; a cancelled one shows the customer the offer it was sent, from the "
+    @DisplayName("QD-16 through the database: a quote drafted on a blank and a design reads as kept, is not sent nor "
+            + "priced again (it has no pricing request); a cancelled one shows the customer the offer it was sent, from the "
             + "history written before 4B-2")
     void aQuoteDraftedOnBlanksIsKeptToReadAndRevisedOntoSkus() {
         UUID snapshot = jdbc.queryForObject("SELECT design_snapshot_id FROM product.customer_skus WHERE sku = ?", UUID.class,
@@ -912,12 +853,10 @@ class QuoteIntegrationTest {
         assertThatThrownBy(() -> sendable().send(sales, draftId, kept.version())).extracting(QuoteIntegrationTest::code)
                 .isEqualTo(ErrorCode.QUOTE_LINES_LEGACY);
 
-        Quotes.QuoteView revised = drawnQuotes.edit(sales, draftId, kept.version(),
-                draft(Instant.now().plus(Duration.ofDays(7))));
-        assertThat(revised.legacy()).isFalse();
-        assertThat(jdbc.queryForList("SELECT COALESCE(sku, blank_sku) FROM ordering.quote_line WHERE quote_id = ?",
-                String.class, draftId)).containsExactly(sku);
-        assertThat(sendable().send(sales, draftId, revised.version()).status()).isEqualTo(QuoteStatus.SENT);
+        // ADR-0022: a quote of before has no pricing request, so it is not priced again - it is drawn up anew from one.
+        assertThatThrownBy(() -> quotes.edit(sales, draftId, kept.version(), new Quotes.PricedEdit(
+                Instant.now().plus(Duration.ofDays(7)), null, List.of(), List.of(), List.of())))
+                .extracting(QuoteIntegrationTest::code).isEqualTo(ErrorCode.QUOTE_LINE_FROM_PRICING_REQUEST);
 
         Quotes.QuoteView seen = quotes.get(portal, cancelledId);
         assertThat(seen.status()).isEqualTo(QuoteStatus.CANCELLED);

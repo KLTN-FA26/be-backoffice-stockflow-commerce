@@ -309,8 +309,9 @@ class Wf02ChatToConfirmedIntegrationTest {
         assertThat(card(contractCard).path("state").asText()).isEqualTo("ACTED");
         assertThat(jdbc.queryForList("SELECT note FROM chat.conversation_event WHERE conversation_id = ? AND type = "
                 + "'CARD_ACTION' ORDER BY occurred_at", String.class, conversation))
-                .as("BR-01: who pressed what - the quote is drawn in the back office, not on the card")
-                .containsExactly("ACCEPT");
+                .as("BR-01: who pressed what - the quote drawn in the back office answers the request card with "
+                        + "its number (HOP-DONG-API 6.9), logged under the card's old button name; then the acceptance")
+                .containsExactly("CREATE_QUOTE", "ACCEPT");
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------------------

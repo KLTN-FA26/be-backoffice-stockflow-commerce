@@ -67,6 +67,7 @@ class QuoteSecurityIntegrationTest {
     @Autowired EntityManager entityManager;
     @Autowired OrderService orders;
     @Autowired com.stockflow.customer.api.CustomerService customers;
+    @Autowired com.stockflow.support.DrawnQuotes drawnQuotes;
     /** The SHIPPING address added for each customer here (VC-7). */
     private final Map<UUID, UUID> addresses = new java.util.HashMap<>();
 
@@ -102,16 +103,33 @@ class QuoteSecurityIntegrationTest {
     }
 
     /**
-     * 3 cartons of the customer's own SKU (4B-2), 3,000 VND a piece from 2 cartons, delivered to the customer's address
-     * from the demo HCM warehouse with no shipping surcharge (VC-2, VC-7, VC-9).
+     * ADR-0022: a COSTED pricing request of 3 cartons of the customer's own SKU (4B-2), to the customer's address, at a
+     * cost of 2,000 VND a piece; the quote is drawn from it (POST /pricing-requests/{id}/quote).
      */
-    private Map<String, Object> createBody(UUID customer, String sku) {
-        return Map.of("requestId", UUID.randomUUID(), "customerId", customer,
-                "projectId", com.stockflow.support.QuoteProjects.ofSku(jdbc, customer, sku),
+    private UUID costedRequest(UUID customer, String sku) {
+        addressOf(customer);
+        return drawnQuotes.costedRequest(customer, new com.stockflow.order.internal.service.Quotes.Draft(
+                Instant.now().plus(Duration.ofDays(7)), null, List.of(new com.stockflow.order.internal.service.Quotes
+                        .Line(sku, 3, List.of(new com.stockflow.order.internal.service.Quotes.Tier(3,
+                        java.math.BigDecimal.valueOf(3000)))))), Map.of(sku, 2_000L)).id();
+    }
+
+    private ResultActions draw(String authorization, UUID request) throws Exception {
+        return send(post("/api/v1/pricing-requests/" + request + "/quote"), authorization, Map.of());
+    }
+
+    /** The drawn quote priced by Sales at 3,000 VND a piece (30,000 a carton of 10): 6.2. */
+    private ResultActions price(String sales, JsonNode drawn) throws Exception {
+        return send(put(QUOTES + "/" + drawn.path("id").asText()), sales, Map.of(
+                "version", drawn.path("version").asLong(),
                 "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(),
-                "deliveryAddressId", addressOf(customer), "originWarehouseId", com.stockflow.support.DemoData.WAREHOUSE_HCM,
-                "lines", List.of(Map.of("sku", sku, "cartons", 3, "shippingSurchargePerCarton", 0,
-                        "tiers", List.of(Map.of("minQuantity", 2, "unitPrice", 3000)))));
+                "lines", List.of(Map.of("lineId", drawn.at("/lines/0/id").asText(), "cartonPrice", 30_000))));
+    }
+
+    /** A DRAFT quote of {@code sku} drawn from its costed request and priced. */
+    private JsonNode drafted(String sales, UUID customer, String sku) throws Exception {
+        JsonNode drawn = data(draw(sales, costedRequest(customer, sku)).andExpect(status().isCreated()));
+        return data(price(sales, drawn).andExpect(status().isOk()));
     }
 
     private UUID addressOf(UUID customer) {
@@ -119,14 +137,6 @@ class QuoteSecurityIntegrationTest {
                 new com.stockflow.customer.api.SaveAddressCommand("SHIPPING", "Nguyen Van A", "0901234567", "12 Le Loi",
                         null, "26734", "Phuong Ben Nghe", "79", "Thanh pho Ho Chi Minh", "VN", null, false, null))
                 .addressId());
-    }
-
-    /** VC-14: the budget of the draft as created - what its send is matched against. */
-    private void budget(String sales, UUID customer, String sku, JsonNode draft) throws Exception {
-        send(post("/api/v1/quote-shipping-estimates/budget"), sales, Map.of("quoteId", draft.path("id").asText(),
-                "originWarehouseId", com.stockflow.support.DemoData.WAREHOUSE_HCM, "deliveryAddressId",
-                addressOf(customer), "plannedDeliveryBatches", 1, "lines", List.of(Map.of("sku", sku, "cartons", 3))))
-                .andExpect(status().isOk());
     }
 
     @Test
@@ -140,14 +150,18 @@ class QuoteSecurityIntegrationTest {
         UUID customerA = customerOf(userA);
         customerOf(userB);
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerA, 10).sku();
-        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
         String sales = token(user(), "SALES_STAFF");
         String a = token(userA, "CUSTOMER");
         String b = token(userB, "CUSTOMER");
 
-        send(post(QUOTES), a, createBody(customerA, sku)).andExpect(status().isForbidden());
-        send(post(QUOTES), sales, Map.of("customerId", customerA)).andExpect(status().isBadRequest());
-        JsonNode draft = data(send(post(QUOTES), sales, createBody(customerA, sku)).andExpect(status().isCreated())
+        UUID request = costedRequest(customerA, sku);
+        draw(a, request).andExpect(status().isForbidden());
+        // A line without tiers starts from the SKU's suggested price over HTTP (B2.3; it was a 500 once).
+        JsonNode drawn = data(draw(sales, request).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.lines[0].tiers.length()").value(1)));
+        send(put(QUOTES + "/" + drawn.path("id").asText()), sales, Map.of("version", drawn.path("version").asLong()))
+                .andExpect(status().isBadRequest());
+        JsonNode draft = data(price(sales, drawn).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.lines[0].measure").value("CARTON"))
                 .andExpect(jsonPath("$.data.lines[0].cartons").value(3))
                 .andExpect(jsonPath("$.data.lines[0].units").value(30))
@@ -156,15 +170,7 @@ class QuoteSecurityIntegrationTest {
                 .andExpect(jsonPath("$.data.lines[0].purchasability").value("PURCHASABLE"))
                 .andExpect(jsonPath("$.data.proposedTotal").value(90000)));
         String id = draft.path("id").asText();
-        // A line without tiers starts from the SKU's suggested price over HTTP too (B2.3; it was a 500 once).
-        send(post(QUOTES), sales, Map.of("requestId", UUID.randomUUID(), "customerId", customerA,
-                "projectId", com.stockflow.support.QuoteProjects.ofSku(jdbc, customerA, sku),
-                "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(),
-                "lines", List.of(Map.of("sku", sku, "cartons", 3))))
-                .andExpect(status().isCreated()).andExpect(jsonPath("$.data.lines[0].tiers.length()").value(1));
-
         send(get(QUOTES + "/" + id), a, null).andExpect(status().isNotFound());   // a draft is not shown
-        budget(sales, customerA, sku, draft);
         JsonNode sent = data(send(post(QUOTES + "/" + id + "/sending"), sales,
                 Map.of("version", draft.path("version").asLong())).andExpect(status().isOk()));
         long version = sent.path("version").asLong();
@@ -205,11 +211,10 @@ class QuoteSecurityIntegrationTest {
         UUID customerA = customerOf(userA);
         customerOf(userB);
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerA, 10).sku();
-        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
         String sales = token(user(), "SALES_STAFF");
         String a = token(userA, "CUSTOMER");
         String b = token(userB, "CUSTOMER");
-        JsonNode draft = data(send(post(QUOTES), sales, createBody(customerA, sku)).andExpect(status().isCreated()));
+        JsonNode draft = drafted(sales, customerA, sku);
         String document = QUOTES + "/" + draft.path("id").asText() + "/document";
 
         mvc.perform(get(document)).andExpect(status().isUnauthorized());
@@ -224,7 +229,6 @@ class QuoteSecurityIntegrationTest {
         assertThat(pdfText(draftPdf).replace(" ", "")).contains("BẢNNHÁP");
         send(get(document), a, null).andExpect(status().isNotFound());   // Sales' draft is not shown
 
-        budget(sales, customerA, sku, draft);
         send(post(QUOTES + "/" + draft.path("id").asText() + "/sending"), sales,
                 Map.of("version", draft.path("version").asLong())).andExpect(status().isOk());
         byte[] sentPdf = send(get(document), a, null).andExpect(status().isOk())
@@ -240,14 +244,13 @@ class QuoteSecurityIntegrationTest {
     }
 
     @Test
-    @DisplayName("flow audit 2026-12-03 §2, §5 over HTTP: the quote names its project, PUT never moves it to another; "
+    @DisplayName("flow audit 2026-12-03 §2, §5 over HTTP: the quote names its request's project, PUT never moves it; "
             + "Sales take a sent quote back with a reason the customer reads, the customer cannot take it back nor "
             + "answer it meanwhile")
     void theProjectIsFixedAndSalesTakeASentQuoteBack() throws Exception {
         UUID userA = user();
         UUID customerA = customerOf(userA);
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerA, 10).sku();
-        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku);   // B2.3: a cost to price from
         UUID project = com.stockflow.support.QuoteProjects.ofSku(jdbc, customerA, sku);
         UUID otherProject = UUID.randomUUID();
         tx.executeWithoutResult(s -> jdbc.update("""
@@ -255,28 +258,21 @@ class QuoteSecurityIntegrationTest {
                 VALUES (?, ?, ?, 'Du an khac', 'ACTIVE', NOW())""", otherProject, customerA, userA));
         String sales = token(user(), "SALES_STAFF");
         String a = token(userA, "CUSTOMER");
-        JsonNode draft = data(send(post(QUOTES), sales, createBody(customerA, sku)).andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.projectId").value(project.toString()))
-                .andExpect(jsonPath("$.data.projectName").value("Test project"))
-                .andExpect(jsonPath("$.data.noProject").value(false)));
-        String id = draft.path("id").asText();
-        java.util.Map<String, Object> edit = new java.util.HashMap<>(createBody(customerA, sku));
-        edit.remove("requestId");
-        edit.remove("customerId");
-        edit.put("version", draft.path("version").asLong());
-        edit.put("projectId", otherProject);
-        send(put(QUOTES + "/" + id), a, edit).andExpect(status().isForbidden());
-        send(put(QUOTES + "/" + id), sales, edit).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("QUOTE_PROJECT_FIXED"));
-        edit.put("projectId", project);
-        JsonNode edited = data(send(put(QUOTES + "/" + id), sales, edit).andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.projectId").value(project.toString())));
+        // The project is the request's (ADR-0022): a priced edit carries none, so nothing can move it.
+        JsonNode edited = drafted(sales, customerA, sku);
+        assertThat(edited.path("projectId").asText()).isEqualTo(project.toString());
+        assertThat(edited.path("projectName").asText()).isEqualTo("Test project");
+        assertThat(edited.path("noProject").asBoolean()).isFalse();
+        String id = edited.path("id").asText();
+        send(put(QUOTES + "/" + id), a, Map.of("version", edited.path("version").asLong(),
+                "validUntil", Instant.now().plus(Duration.ofDays(7)).toString(),
+                "lines", List.of(Map.of("lineId", edited.at("/lines/0/id").asText(), "cartonPrice", 30_000))))
+                .andExpect(status().isForbidden());
         send(get(QUOTES).param("projectId", otherProject.toString()), sales, null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items.length()").value(0));
         send(get(QUOTES).param("projectId", project.toString()), sales, null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].projectName").value("Test project"));
 
-        budget(sales, customerA, sku, edited);
         JsonNode sent = data(send(post(QUOTES + "/" + id + "/sending"), sales,
                 Map.of("version", edited.path("version").asLong())).andExpect(status().isOk()));
         long version = sent.path("version").asLong();

@@ -294,14 +294,16 @@ class MarginPolicyIntegrationTest {
     @Test
     @DisplayName("The impact preview measures the drafts against the change and writes nothing")
     void impact() throws Exception {
-        UUID sheet = CostSheetRows.requestSheet(jdbc, tx, entityManager, sku, 1000);
         CurrentUser salesUser = new CurrentUser(sales, "sales", Set.of(Role.SALES_STAFF), Set.of(), DataScope.ALL,
                 Set.of(), Set.of());
         // 1,250 per unit on a cost of 1,000: within the band of the company's 10 % / 30 % and of the demo's paper cup
         // pair 15 % / 40 %, whichever the SKU follows; below the floor of a SKU band of 30 % / 40 %.
-        drawnQuotes.create(salesUser, customer, new Quotes.Draft(
+        // The SKU band is set on the draft's own request sheet (ADR-0022: a quote prices from its request's sheets).
+        Quotes.QuoteView draft = drawnQuotes.create(salesUser, customer, new Quotes.Draft(
                 Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 5,
-                        List.of(new Quotes.Tier(1, new BigDecimal("1250")))))));
+                        List.of(new Quotes.Tier(1, new BigDecimal("1250")))))), Map.of(sku, 1_000L));
+        UUID sheet = jdbc.queryForObject("SELECT id FROM ordering.sku_cost_sheet WHERE pricing_request_id = ? "
+                + "AND status = 'ACTIVE'", UUID.class, draft.pricingRequest().id());
         long policyRows = count("SELECT count(*) FROM ordering.margin_policy_change");
         long version = policyVersion();
 

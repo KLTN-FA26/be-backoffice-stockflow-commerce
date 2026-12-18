@@ -83,7 +83,8 @@ class QuotePriceApprovalIntegrationTest {
     private CurrentUser portal;
     private UUID customerId;
     private String sku;
-    private UUID sheetId;
+    /** The pricing request of the quote drafted last (ADR-0022: every quote is drawn from its own). */
+    private UUID request;
     private BigDecimal floor;
     private BigDecimal suggested;
 
@@ -100,7 +101,6 @@ class QuotePriceApprovalIntegrationTest {
         portal = new CurrentUser(portalUser, "portal-" + portalUser, Set.of(Role.CUSTOMER), Set.of(), DataScope.ALL,
                 Set.of(), Set.of());
         sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON).sku();
-        sheetId = CostSheetRows.requestSheet(jdbc, tx, entityManager, sku, COST);
         Quotes.PriceCheckTier band = drafted(COST).priceCheck().lines().getFirst().tiers().getFirst();
         floor = band.floorUnitPrice();
         suggested = band.suggestedUnitPrice();
@@ -118,9 +118,23 @@ class QuotePriceApprovalIntegrationTest {
     }
 
     private Quotes.QuoteView drafted(BigDecimal unitPrice) {
-        return drawnQuotes.create(sales, customerId,
+        return drafted(unitPrice, COST);
+    }
+
+    /** A DRAFT at {@code unitPrice} a piece, drawn from a request of its own costed at {@code unitCost}. */
+    private Quotes.QuoteView drafted(BigDecimal unitPrice, long unitCost) {
+        Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
-                        List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, unitPrice))))));
+                        List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, unitPrice))))),
+                Map.of(sku, unitCost));
+        request = drafted.pricingRequest().id();
+        return drafted;
+    }
+
+    /** The sheet in force of {@code requestId}'s SKU. */
+    private UUID sheetOf(UUID requestId) {
+        return jdbc.queryForObject("SELECT id FROM ordering.sku_cost_sheet WHERE pricing_request_id = ? "
+                + "AND status = 'ACTIVE'", UUID.class, requestId);
     }
 
     private Quotes.QuoteView sent(Quotes.QuoteView quote) {
@@ -154,7 +168,7 @@ class QuotePriceApprovalIntegrationTest {
         assertThat(atFloor.status()).isEqualTo(QuoteStatus.SENT);
         Map<String, Object> row = tierRow(atSuggested.id());
         assertThat(row.get("price_zone")).isEqualTo("AT_OR_ABOVE_SUGGESTED");
-        assertThat(row.get("cost_sheet_id")).isEqualTo(sheetId);
+        assertThat(row.get("cost_sheet_id")).isEqualTo(sheetOf(atSuggested.pricingRequest().id()));
         assertThat(row.get("cost_break_cartons")).isEqualTo(1);
         assertThat((BigDecimal) row.get("unit_cost")).isEqualByComparingTo(BigDecimal.valueOf(COST));
         assertThat(row.get("band_snapshot_at")).isNotNull();
@@ -191,7 +205,7 @@ class QuotePriceApprovalIntegrationTest {
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM ordering.quote_price_review_line l JOIN ordering.quote_price_review r
                     ON r.id = l.review_id WHERE r.quote_id = ? AND l.price_zone = 'BELOW_FLOOR' AND l.cost_sheet_id = ?""",
-                Integer.class, waiting.id(), sheetId)).isEqualTo(1);
+                Integer.class, waiting.id(), sheetOf(request))).isEqualTo(1);
         // The customer never sees a draft: not this one either.
         assertThatThrownBy(() -> quotes.get(portal, waiting.id())).isInstanceOf(NotFoundException.class);
         // The Sales Manager's queue lists it.
@@ -249,35 +263,10 @@ class QuotePriceApprovalIntegrationTest {
     }
 
     @Test
-    @DisplayName("A break with no cost: the draft saves, the send answers 409 naming the line and why")
-    void noCostRefusesTheSend() {
-        String bare = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, PER_CARTON).sku();
-        Quotes.QuoteView draft = drawnQuotes.create(sales, customerId, new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
-                        List.of(new Quotes.Line(sku, 3, List.of(new Quotes.Tier(1, suggested))),
-                                new Quotes.Line(bare, 4, List.of(new Quotes.Tier(1, new BigDecimal("5000")))))));
-        assertThat(draft.priceCheck().ready()).isFalse();
-        assertThat(draft.priceCheck().lines().get(1).tiers().getFirst().verdict()).isEqualTo("NO_COST");
-
-        assertThatThrownBy(() -> quotes.send(sales, draft.id(), draft.version()))
-                .isInstanceOf(BusinessException.class)
-                .satisfies(e -> {
-                    BusinessException refusal = (BusinessException) e;
-                    assertThat(refusal.errorCode()).isEqualTo(ErrorCode.QUOTE_PRICING_NOT_READY);
-                    assertThat(refusal.details().get("lines")).isEqualTo(List.of(Map.of("lineNo", 2, "sku", bare,
-                            "cartons", 1, "reason", "NO_COST")));
-                });
-        assertThat(quotes.get(sales, draft.id()).status()).isEqualTo(QuoteStatus.DRAFT);
-
-        Quotes.QuoteView unpriced = drawnQuotes.create(sales, customerId, new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
-                        List.of(new Quotes.Line(bare, 4, List.of(), true))));
-        assertThat(unpriced.lines().getFirst().tiers()).as("nothing to start from").isEmpty();
-    }
-
-    @Test
     @DisplayName("A line without tiers starts from its suggested price; a cost published prices the unpriced drafts")
     void suggestedPrices() {
         Quotes.QuoteView started = drawnQuotes.create(sales, customerId, new Quotes.Draft(Instant.now().plus(7, ChronoUnit.DAYS), null,
-                        List.of(new Quotes.Line(sku, 3, List.of()))));
+                        List.of(new Quotes.Line(sku, 3, List.of()))), Map.of(sku, COST));
         assertThat(started.lines().getFirst().tiers()).extracting(Quotes.Tier::minQuantity).containsExactly(3);
         assertThat(started.lines().getFirst().tiers().getFirst().unitPrice()).isEqualByComparingTo(suggested);
         assertThat(started.priceCheck().needsApproval()).isFalse();
@@ -314,7 +303,7 @@ class QuotePriceApprovalIntegrationTest {
         Quotes.QuoteView sentQuote = sent(drafted(suggested));
         Quotes.QuoteView draft = drafted(suggested);
 
-        marginPolicies.putOverride(sheetId, new MarginPolicyService.PutOverrideCommand(null, new BigDecimal("200"),
+        marginPolicies.putOverride(sheetOf(draft.pricingRequest().id()), new MarginPolicyService.PutOverrideCommand(null, new BigDecimal("200"),
                 new BigDecimal("300"), Map.of(), "Tang bien", null), manager.userId());
 
         Quotes.PriceCheckView kept = quotes.get(sales, sentQuote.id()).priceCheck();
@@ -354,18 +343,17 @@ class QuotePriceApprovalIntegrationTest {
     void judgedOnTheCostsOfTheApprovalDay(Moved moved) {
         long newCost;
         BigDecimal price;
-        UUID submittedSheet = sheetId;
         if (moved == Moved.FELL_PRICE_AT_FLOOR || moved == Moved.FELL_PRICE_FLOOR_MINUS_ONE) {
             newCost = COST - 100;
-            costNow(newCost);
-            BigDecimal newFloor = drafted(COST).priceCheck().lines().getFirst().tiers().getFirst().floorUnitPrice();
-            submittedSheet = costNow(COST);
+            BigDecimal newFloor = drafted(BigDecimal.valueOf(COST), newCost).priceCheck().lines().getFirst().tiers()
+                    .getFirst().floorUnitPrice();
             price = moved == Moved.FELL_PRICE_AT_FLOOR ? newFloor : newFloor.subtract(BigDecimal.ONE);
         } else {
             price = floor.subtract(BigDecimal.ONE);
             newCost = moved == Moved.ROSE_PRICE_AT_COST ? price.longValueExact() : price.longValueExact() + 1;
         }
         Quotes.QuoteView waiting = sent(drafted(price));
+        UUID submittedSheet = sheetOf(request);
         assertThat(waiting.priceReviewPending()).as("below the floor of the submission day").isTrue();
         UUID newSheet = costNow(newCost);
 
@@ -443,8 +431,7 @@ class QuotePriceApprovalIntegrationTest {
     void aLapsedCostRefusesTheApproval() {
         Quotes.QuoteView waiting = sent(drafted(floor.subtract(BigDecimal.ONE)));
         LocalDate today = LocalDate.now(com.stockflow.common.domain.BusinessCalendar.ZONE);
-        CostSheetRows.sheet(jdbc, tx, sku, accountant(), today.minusDays(30), today.minusDays(1),
-                new long[][] {{1, COST}});
+        CostSheetRows.recost(jdbc, tx, request, sku, COST, accountant(), today.minusDays(30), today.minusDays(1));
 
         Quotes.PriceReviewMargins margins = quotes.priceReviewMargins(manager, waiting.id());
         assertThat(margins.ready()).isFalse();
@@ -454,7 +441,7 @@ class QuotePriceApprovalIntegrationTest {
                 .satisfies(e -> {
                     assertThat(code(e)).isEqualTo(ErrorCode.QUOTE_PRICING_NOT_READY);
                     assertThat(((BusinessException) e).details().get("lines")).isEqualTo(List.of(Map.of("lineNo", 1,
-                            "sku", sku, "cartons", 1, "reason", "COST_EXPIRED")));
+                            "sku", sku, "cartons", 3, "reason", "COST_EXPIRED")));
                 });
         assertThat(reviewOutcome(waiting.id())).isEqualTo("PENDING");
         assertThat(approvedLines(waiting.id())).isZero();
@@ -528,11 +515,9 @@ class QuotePriceApprovalIntegrationTest {
     void anApprovalRacingANewCost() throws Exception {
         Quotes.QuoteView waiting = sent(drafted(floor.subtract(BigDecimal.ONE)));
         UUID enteredBy = accountant();
-        LocalDate today = LocalDate.now(com.stockflow.common.domain.BusinessCalendar.ZONE);
         List<Object> outcomes = race(
                 () -> quotes.approvePrice(manager, waiting.id(), waiting.version(), "Khach lon", false),
-                () -> CostSheetRows.sheet(jdbc, tx, sku, enteredBy, today, today.plusYears(1),
-                        new long[][] {{1, COST + 200}}));
+                () -> CostSheetRows.recost(jdbc, tx, request, sku, COST + 200, enteredBy));
 
         assertThat(outcomes).allMatch(o -> !(o instanceof Throwable));
         Map<String, Object> frozen = tierRow(waiting.id());
@@ -594,11 +579,12 @@ class QuotePriceApprovalIntegrationTest {
         }
     }
 
-    /** A sheet of {@code unitCost} from 1 carton in force from today, superseding the SKU's; its id. */
+    /**
+     * The last drafted quote's request costed again at {@code unitCost} from today, as a route change leaves it,
+     * superseding its sheet; its id.
+     */
     private UUID costNow(long unitCost) {
-        LocalDate today = LocalDate.now(com.stockflow.common.domain.BusinessCalendar.ZONE);
-        return CostSheetRows.sheet(jdbc, tx, sku, accountant(), today, today.plusYears(1),
-                new long[][] {{1, unitCost}});
+        return CostSheetRows.recost(jdbc, tx, request, sku, unitCost, accountant());
     }
 
     private UUID accountant() {

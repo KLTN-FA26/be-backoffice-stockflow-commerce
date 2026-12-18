@@ -117,7 +117,12 @@ class CostSheetIntegrationTest {
         assertThat(skus(Map.of("customerId", customer.toString(), "hasOwnBand", "true"))).isEmpty();
         assertThat(skus(Map.of("sku", other.substring(2), "customerId", customer.toString()))).containsExactly(other);
 
-        // The demo SKUs are paper cups (CUP_PAPER_WHITE), which the demo gives a pair of its own.
+        // The demo SKUs are paper cups (CUP_PAPER_WHITE), which the demo gives a pair of its own. Their SKU-level
+        // sheets are closed (V20270421002000, ADR-0022) and the list shows sheets in force: one is costed in a request.
+        UUID demoCustomer = jdbc.queryForObject("SELECT customer_id FROM product.customer_skus WHERE sku = "
+                + "'LY-GIAY-DEMO-12OZ-DO'", UUID.class);
+        new PricingRequests(requests, sheetRows, tx, jdbc, entityManager).costedForSkus(demoCustomer,
+                "LY-GIAY-DEMO-12OZ-DO");
         UUID paperCup = jdbc.queryForObject("SELECT id FROM product.print_product_types WHERE code = "
                 + "'CUP_PAPER_WHITE'", UUID.class);
         List<String> paper = skus(Map.of("printProductTypeId", paperCup.toString(), "size", "200"));
@@ -156,9 +161,8 @@ class CostSheetIntegrationTest {
     }
 
     @Test
-    @DisplayName("§4.4: a request's sheets are listed by its id and name it; the SKU-level sheet does not")
+    @DisplayName("§4.4: a request's sheets are listed by its id and name it; a closed SKU-level sheet does not")
     void byPricingRequest() throws Exception {
-        CostSheetRows.requestSheet(jdbc, tx, entityManager, sku);
         String asked = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 10).sku();
         PricingRequest costed = new PricingRequests(requests, sheetRows, tx, jdbc, entityManager)
                 .costedForSkus(customer, asked);
@@ -169,8 +173,11 @@ class CostSheetIntegrationTest {
         assertThat(items.get(0).at("/sku").asText()).isEqualTo(asked);
         assertThat(items.get(0).at("/pricingRequestId").asText()).isEqualTo(costed.id().toString());
         assertThat(items.get(0).at("/pricingRequestNumber").asText()).isEqualTo(costed.requestNumber());
-        JsonNode legacy = data(as(Role.ACCOUNTANT, accountant, get(SHEETS).param("sku", sku), null)
-                .andExpect(status().isOk())).at("/items/0");
+        // The SKU-level sheets of before are closed, kept for the quotes sent on them: the demo's are read by id.
+        UUID closed = jdbc.queryForObject("SELECT id FROM ordering.sku_cost_sheet WHERE pricing_request_id IS NULL "
+                + "LIMIT 1", UUID.class);
+        JsonNode legacy = data(as(Role.ACCOUNTANT, accountant, get(SHEETS + "/" + closed), null)
+                .andExpect(status().isOk()));
         assertThat(legacy.has("pricingRequestId")).as("a SKU-level sheet names no request").isFalse();
     }
 

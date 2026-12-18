@@ -145,9 +145,9 @@ class QuoteVatIntegrationTest {
         // HĐ-7: the quote takes the rate in force today - 8% through 2026 (NĐ 174/2025), 10% after.
         BigDecimal rate = com.stockflow.support.VatOfTheDay.standard(jdbc);
         BigDecimal goodsTax = com.stockflow.support.VatOfTheDay.tax(90_000, rate);
-        BigDecimal tax = goodsTax.add(com.stockflow.support.VatOfTheDay.tax(500_000, rate))
-                .add(com.stockflow.support.VatOfTheDay.tax(300_000, rate));
-        BigDecimal total = tax.add(new BigDecimal("890000"));
+        // ADR-0022 (D8): no shipping fee on a quote drawn from a pricing request - the unit cost carries the freight.
+        BigDecimal tax = goodsTax.add(com.stockflow.support.VatOfTheDay.tax(500_000, rate));
+        BigDecimal total = tax.add(new BigDecimal("590000"));
 
         Quotes.QuoteView drafted = drawnQuotes.create(sales, customerId,
                 draft(sku, List.of()));
@@ -160,19 +160,18 @@ class QuoteVatIntegrationTest {
         });
 
         Quotes.QuoteView priced = drawnQuotes.edit(sales, drafted.id(), drafted.version(), draft(sku, List.of(
-                new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000")),
-                new Quotes.Fee(FeeKind.SHIPPING_FEE, null, new BigDecimal("300000")))));
-        // 90,000 of goods + 800,000 of fees; VAT at the day's rate each: at 10%, 9,000 + 50,000 + 30,000.
+                new Quotes.Fee(FeeKind.PLATE_FEE, sku, new BigDecimal("500000")))));
+        // 90,000 of goods + 500,000 of plates; VAT at the day's rate each: at 10%, 9,000 + 50,000.
         assertThat(priced.proposed().subtotal()).isEqualByComparingTo("90000");
-        assertThat(priced.proposed().fees()).isEqualByComparingTo("800000");
+        assertThat(priced.proposed().fees()).isEqualByComparingTo("500000");
         assertThat(priced.proposed().tax()).isEqualByComparingTo(tax);
         assertThat(priced.proposedTotal()).isEqualByComparingTo(total);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ordering.quote_fee_line WHERE quote_id = ?", Long.class,
-                drafted.id())).isEqualTo(2);
+                drafted.id())).isEqualTo(1);
 
         Quotes.QuoteView sent = sendable().send(sales, drafted.id(), priced.version());
         assertThat(jdbc.queryForObject("SELECT jsonb_array_length(offer -> 'fees') FROM ordering.quote_status_history "
-                + "WHERE quote_id = ? AND to_status = 'SENT'", Integer.class, sent.id())).as("the offer as sent").isEqualTo(2);
+                + "WHERE quote_id = ? AND to_status = 'SENT'", Integer.class, sent.id())).as("the offer as sent").isEqualTo(1);
         Quotes.QuoteView accepted = quotes.accept(portal, sent.id(), new Quotes.Acceptance(
                 quotes.get(portal, sent.id()).version(), Map.of()));
         assertThat(accepted.status()).isEqualTo(QuoteStatus.ACCEPTED);
@@ -182,17 +181,17 @@ class QuoteVatIntegrationTest {
                 .convertedOrder().orderId();
         OrderSummary order = orders.findById(orderId).orElseThrow();
         assertThat(order.total().amount()).as("what the customer pays").isEqualByComparingTo(total);
-        assertThat(order.netTotal().amount()).isEqualByComparingTo("890000");
+        assertThat(order.netTotal().amount()).isEqualByComparingTo("590000");
         assertThat(order.charges().taxTotal().amount()).isEqualByComparingTo(tax);
         assertThat(order.charges().fees()).extracting(OrderSummary.FeeSummary::kind)
-                .containsExactlyInAnyOrder(FeeKind.PLATE_FEE, FeeKind.SHIPPING_FEE);
+                .containsExactly(FeeKind.PLATE_FEE);
         assertThat(order.lines()).singleElement().satisfies(line -> {
             assertThat(line.taxRate()).isEqualByComparingTo(rate);
             assertThat(line.taxAmount().amount()).isEqualByComparingTo(goodsTax);
         });
         assertThat(jdbc.queryForObject("SELECT net_amount || '/' || tax_amount || '/' || total_amount FROM "
                 + "ordering.customer_order WHERE id = ?", String.class, orderId))
-                .isEqualTo("890000.0000/" + tax.setScale(4) + "/" + total.setScale(4));
+                .isEqualTo("590000.0000/" + tax.setScale(4) + "/" + total.setScale(4));
         // 4B-5: a DRAFT order until its contract is signed - not the customer's to see, not a sale yet.
         assertThat(order.status()).isEqualTo(OrderStatus.DRAFT);
         assertThatThrownBy(() -> customerOrders.myOrder(customerId, orderId))
@@ -203,10 +202,10 @@ class QuoteVatIntegrationTest {
         // The portal shows the same three totals, each line's VAT and the fee lines: the lines and fees add up.
         var mine = customerOrders.myOrder(customerId, orderId);
         assertThat(mine.total()).isEqualByComparingTo(total);
-        assertThat(mine.charges().netTotal()).isEqualByComparingTo("890000");
+        assertThat(mine.charges().netTotal()).isEqualByComparingTo("590000");
         assertThat(mine.charges().taxTotal()).isEqualByComparingTo(tax);
         assertThat(mine.charges().fees()).extracting(com.stockflow.order.internal.service.CustomerOrders.Fee::kind)
-                .containsExactlyInAnyOrder("PLATE_FEE", "SHIPPING_FEE");
+                .containsExactly("PLATE_FEE");
         assertThat(mine.lines()).singleElement().satisfies(line ->
                 assertThat(line.taxAmount()).isEqualByComparingTo(goodsTax));
 
@@ -215,7 +214,7 @@ class QuoteVatIntegrationTest {
                 + "reporting.processed_order_events WHERE order_id = ? AND event_type = 'PLACED'", Long.class,
                 orderId) == 1);
         assertThat(jdbc.queryForObject("SELECT total FROM reporting.processed_order_events WHERE order_id = ? "
-                + "AND event_type = 'PLACED'", BigDecimal.class, orderId)).isEqualByComparingTo("890000");
+                + "AND event_type = 'PLACED'", BigDecimal.class, orderId)).isEqualByComparingTo("590000");
         assertThat(jdbc.queryForObject("SELECT SUM(cartons_sold) FROM reporting.product_sales_summary WHERE sku = ?",
                 Long.class, sku)).isEqualTo(3);
 
@@ -251,14 +250,13 @@ class QuoteVatIntegrationTest {
         UUID manager = new com.stockflow.support.StaffFixtures(jdbc, tx, entityManager).staff("SALES_MANAGER");
         String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customerId, 10).sku();
         // Cost 2,800 a piece: floor 3,080, suggested 3,640 - 3,800 is at or above it, 3,000 under the floor.
-        com.stockflow.support.CostSheetRows.requestSheet(jdbc, tx, entityManager, sku, 2_800);
         Quotes.QuoteView near = drawnQuotes.create(sales, customerId,
                 new Quotes.Draft(Instant.now().plus(Duration.ofDays(7)), null, List.of(new Quotes.Line(sku, 3,
-                        List.of(new Quotes.Tier(1, new BigDecimal("3800"))))), null, List.of()));
+                        List.of(new Quotes.Tier(1, new BigDecimal("3800"))))), null, List.of()), Map.of(sku, 2_800L));
         assertThat(sendable().send(sales, near.id(), near.version()).status()).as("above the floor is Sales' own")
                 .isEqualTo(QuoteStatus.SENT);
         Quotes.QuoteView deep = drawnQuotes.create(sales, customerId,
-                draft(sku, List.of()));
+                draft(sku, List.of()), Map.of(sku, 2_800L));
         Quotes.QuoteView waiting = sendable().send(sales, deep.id(), deep.version());
 
         assertThat(waiting.status()).isEqualTo(QuoteStatus.DRAFT);

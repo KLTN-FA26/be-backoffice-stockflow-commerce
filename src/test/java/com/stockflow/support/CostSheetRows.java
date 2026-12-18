@@ -177,6 +177,17 @@ public final class CostSheetRows {
      */
     public static UUID recost(JdbcTemplate jdbc, TransactionTemplate tx, UUID requestId, String sku, long unitCost,
                               UUID enteredBy) {
+        LocalDate today = LocalDate.now(BusinessCalendar.ZONE);
+        return recost(jdbc, tx, requestId, sku, unitCost, enteredBy, today, today.plusDays(365));
+    }
+
+    /**
+     * {@link #recost(JdbcTemplate, TransactionTemplate, UUID, String, long, UUID)} valid {@code validFrom} ..
+     * {@code validUntil}; a sheet whose last day is already past is entered at the start of its first day, as
+     * {@link #sheet} does - the way a test lets a request's cost lapse.
+     */
+    public static UUID recost(JdbcTemplate jdbc, TransactionTemplate tx, UUID requestId, String sku, long unitCost,
+                              UUID enteredBy, LocalDate validFrom, LocalDate validUntil) {
         UUID id = Identifiers.newId();
         tx.executeWithoutResult(s -> {
             UUID previous = jdbc.queryForObject("SELECT id FROM ordering.sku_cost_sheet WHERE pricing_request_id = ? "
@@ -185,13 +196,13 @@ public final class CostSheetRows {
                     INSERT INTO ordering.sku_cost_sheet (id, customer_sku_id, sku, customer_id, status, valid_from,
                         valid_until, origin, source_sheet_id, entered_by, entered_at, version, created_at,
                         pricing_request_id, pricing_request_route_id)
-                    SELECT ?, s.customer_sku_id, s.sku, s.customer_id, 'ACTIVE',
-                           (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
-                           (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 365, 'ROUTE_CHANGE', s.id, ?, NOW(), 0,
-                           NOW(), r.id, r.current_route_id
+                    SELECT ?, s.customer_sku_id, s.sku, s.customer_id, 'ACTIVE', ?, ?, 'ROUTE_CHANGE', s.id, ?,
+                           at.entered, 0, at.entered, r.id, r.current_route_id
                       FROM ordering.sku_cost_sheet s
                       JOIN ordering.pricing_request r ON r.id = s.pricing_request_id
-                     WHERE s.id = ?""", id, enteredBy, previous);
+                     CROSS JOIN (SELECT CASE WHEN ?::date >= (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN NOW()
+                                             ELSE ?::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' END AS entered) at
+                     WHERE s.id = ?""", id, validFrom, validUntil, enteredBy, validUntil, validFrom, previous);
             jdbc.update("INSERT INTO ordering.sku_cost_break (cost_sheet_id, min_cartons, unit_cost) VALUES (?, 1, ?)",
                     id, unitCost);
             jdbc.update("UPDATE ordering.sku_cost_sheet SET status = 'SUPERSEDED', superseded_at = NOW(), "
