@@ -15,6 +15,12 @@ BEGIN;
 -- The demo seed gives every demo SKU a sheet in force (V20270420000500); the cases below draw their own, so the demo's
 -- are taken away first, inside this transaction, which rolls back.
 DELETE FROM ordering.sku_cost_sheet WHERE id = md5('cost-sheet:' || sku)::uuid;
+-- Since V20270421002000 (ADR-0022, D4) a sheet in force names its pricing request, and the SKU-level sheets of before
+-- are CLOSED. The rules below are the table's own - immutability, breaks, whose sheet, extension, copy, supersession -
+-- and still guard every row; they are attacked here on SKU-level sheets, as written, with the one rule that keeps such
+-- a sheet out of force lifted inside this rolled-back transaction. That rule is attacked by
+-- 99_cost_sheet_closed_legacy.sql; a request's sheet by 99_pricing_request.sql.
+ALTER TABLE ordering.sku_cost_sheet DROP CONSTRAINT ck_sku_cost_sheet_in_force_of_request;
 CREATE FUNCTION pg_temp.expect_fail(label TEXT, rule TEXT, stmt TEXT) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     refused_by TEXT;

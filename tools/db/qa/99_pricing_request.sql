@@ -226,10 +226,11 @@ SELECT pg_temp.expect_ok('P21 the request costed with one sheet, one break at 1 
 SELECT pg_temp.expect_fail_any('P22 a second typed cost of DO in the request',
     ARRAY['uk_sku_cost_sheet_active_per_request', 'tg_sku_cost_sheet_request_line'],
     pg_temp.sheet('qa-pr:r1', 'qa-pr:sheet-2', '(1, 1300)'));
-SELECT pg_temp.expect_true('P23 the request''s sheet sits beside DO''s own sheet in force',
-    (SELECT count(*) = 2 FROM ordering.sku_cost_sheet s, qa_ref r WHERE s.sku = r.sku AND s.status = 'ACTIVE')
-    AND (SELECT count(*) = 1 FROM ordering.sku_cost_sheet s, qa_ref r
-          WHERE s.sku = r.sku AND s.status = 'ACTIVE' AND s.pricing_request_id IS NULL));
+-- Since V20270421002000 (ADR-0022, D4) DO's SKU-level sheet of before is CLOSED: the request's sheet is DO's only one
+-- in force, and no sheet in force names no request.
+SELECT pg_temp.expect_true('P23 the request''s sheet is DO''s only sheet in force',
+    (SELECT count(*) = 1 FROM ordering.sku_cost_sheet s, qa_ref r WHERE s.sku = r.sku AND s.status = 'ACTIVE')
+    AND NOT EXISTS (SELECT 1 FROM ordering.sku_cost_sheet s WHERE s.status = 'ACTIVE' AND s.pricing_request_id IS NULL));
 SELECT pg_temp.expect_fail('P24 a request''s sheet loses its route', 'immutable once set', $q$
     UPDATE ordering.sku_cost_sheet SET pricing_request_route_id = NULL WHERE id = md5('qa-pr:sheet-1')::uuid $q$);
 
