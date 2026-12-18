@@ -49,12 +49,13 @@ import java.util.UUID;
  * consent rules it copies: not transactional itself; (1) a short transaction checks the request against the order
  * under its row lock - the lock the first label takes ({@code OrderServiceImpl.recordFirstLabel}) - and settles a
  * request that changes nothing; (2) an evidence file is checked and kept with no transaction open, so no row lock is
- * held across the file transfer; (3) the write transaction locks the order again, checks again, changes the address,
- * charges a surcharge above 0 through payment and records the change. Lock order: {@code customer_order}, then
- * payment's installments ({@code InstallmentOrders}).
+ * held across the file transfer; (3) the write transaction locks the order again, checks again, changes the address
+ * and records the change - after signing with its surcharge pending, Accounting told (owner decision 18/12/2026).
+ * {@link #enterSurcharge} later charges a surcharge above 0 through payment. Lock order: {@code customer_order}, then
+ * the change row, then payment's installments ({@code InstallmentOrders}).
  *
  * <p>The surcharge is a charge for carriage, so it is taxed as the order's {@code SHIPPING_FEE} line (QUYET-DINH C3,
- * revised 29/11): the STANDARD class (D31), at its rate on the change's day ({@link TaxRates#onDay}, a reduction
+ * revised 29/11): the STANDARD class (D31), at its rate on the entry's day ({@link TaxRates#onDay}, a reduction
  * period included), rounded to the dong as {@code OrderFee.of} taxes the fee. The fee item collects the surcharge with
  * its VAT; the net amount, rate and VAT stay on the change, where the order's invoices read them.</p>
  */
@@ -85,13 +86,17 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
     private final Clock clock;
     /** Tells fulfillment the address changed, so it prints the labels of the order's cartons again (LC-DOIDC). */
     private final OrderEventPublisher events;
+    /** The order numbers of Accounting's worklist, in one read. */
+    private final com.stockflow.order.internal.repository.PricingRequestQueries numbers;
 
     ShippingAddressChangeService(OrderRepository repository, OrderAddressChangeJpaRepository changes,
                                  CustomerService customers, OrderService orders, SalesContractRepository contracts,
                                  ConsentMessages consentMessages, FileTransfers files, StagedUploads staged,
                                  TransactionTemplate tx, TaxRates taxRates, AddressChangeFees fees,
-                                 Clock clock, OrderEventPublisher events) {
+                                 Clock clock, OrderEventPublisher events,
+                                 com.stockflow.order.internal.repository.PricingRequestQueries numbers) {
         this.events = events;
+        this.numbers = numbers;
         this.repository = repository;
         this.changes = changes;
         this.customers = customers;
@@ -166,28 +171,82 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
         events.publishEventsOf(order);
         Instant now = clock.instant();
         UUID changeId = Identifiers.newId();
-        BigDecimal surcharge = checked.signed() ? change.surcharge() : null;
-        BigDecimal rate = null;
-        BigDecimal tax = null;
-        UUID feeInstallmentId = null;
-        if (surcharge != null && surcharge.signum() > 0) {
-            rate = surchargeTaxRate(now);
-            tax = surchargeTax(surcharge, rate);
-            feeInstallmentId = fees.charge(new AddressChangeFees.ChargeAddressChange(orderId, changeId,
-                    surcharge, tax, by, now));
-        }
         String note = change.note() == null || change.note().isBlank() ? null : change.note().strip();
+        // Owner decision 18/12/2026: no surcharge with the change - after signing it waits for the Accountant.
         changes.save(new OrderAddressChangeJpaEntity(changeId, orderId, order.status().name(), toEntity(previous),
                 toEntity(order.shippingAddress()), by, now, checked.signed(), note,
                 evidence == null ? null : evidence.key(), evidence == null ? null : evidence.originalName(),
-                checked.signed() ? change.evidenceMessageId() : null, surcharge, rate, tax, feeInstallmentId));
+                checked.signed() ? change.evidenceMessageId() : null, null, null, null, null));
+        if (checked.signed()) {
+            events.publish(new com.stockflow.contracts.CustomerFaultFeeAwaited(Identifiers.newId(),
+                    com.stockflow.contracts.CustomerFaultFeeAwaited.Kind.ADDRESS_CHANGE, orderId,
+                    order.orderNumber().value(), changeId, null, now));
+        }
         inTransaction.run();
         log.info("Order {}: delivery address changed by {}{}", order.orderNumber(), by, checked.signed()
-                ? " after signing, surcharge " + surcharge.toPlainString() + " before VAT" : "");
+                ? " after signing, its surcharge awaited from Accounting" : "");
         return new Recorded(orders.findById(orderId).orElseThrow(), true);
     }
 
-    /** STANDARD on the change's day: the class and the rate the order's shipping fee line would take that day. */
+    @Override
+    @Auditable(action = AuditAction.UPDATE, resourceType = "order-shipping-address", resourceId = "#orderId",
+            details = "{change: #changeId, surcharge: #amount}")
+    public SurchargeView enterSurcharge(UUID orderId, UUID changeId, BigDecimal amount, UUID by) {
+        if (amount == null || amount.signum() < 0 || amount.stripTrailingZeros().scale() > 0
+                || amount.compareTo(MAX_SURCHARGE) > 0) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The surcharge is whole VND, 0 to "
+                    + MAX_SURCHARGE.toPlainString());
+        }
+        Order order = locked(orderId);
+        OrderAddressChangeJpaEntity row = changes.findById(changeId).filter(c -> c.getOrderId().equals(orderId))
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, ("No address change %s of order %s")
+                        .formatted(changeId, orderId)));
+        if (!row.isContractSigned()) {
+            throw new BusinessException(ErrorCode.ORDER_ADDRESS_CHANGE_SURCHARGE_NOT_EXPECTED, ("Order %s: the change "
+                    + "was made before signing and has no surcharge").formatted(order.orderNumber()));
+        }
+        if (!row.surchargePending()) {
+            throw new BusinessException(ErrorCode.ORDER_ADDRESS_CHANGE_SURCHARGE_ALREADY_ENTERED, ("Order %s: the "
+                    + "surcharge of this change was entered already").formatted(order.orderNumber()));
+        }
+        Instant now = clock.instant();
+        BigDecimal net = amount.setScale(0, java.math.RoundingMode.UNNECESSARY);
+        BigDecimal rate = null;
+        BigDecimal tax = null;
+        UUID item = null;
+        if (net.signum() > 0) {
+            rate = surchargeTaxRate(now);
+            tax = surchargeTax(net, rate);
+            item = fees.charge(new AddressChangeFees.ChargeAddressChange(orderId, changeId, net, tax, by, now));
+        }
+        if (changes.enterSurcharge(changeId, net, rate, tax, item, by, now) != 1) {
+            throw new BusinessException(ErrorCode.ORDER_ADDRESS_CHANGE_SURCHARGE_ALREADY_ENTERED, ("Order %s: the "
+                    + "surcharge of this change was entered already").formatted(order.orderNumber()));
+        }
+        log.info("Order {}: address change {} surcharge entered by {}: {} before VAT", order.orderNumber(), changeId,
+                by, net.toPlainString());
+        OrderAddressChangeJpaEntity entered = changes.findById(changeId).orElseThrow();
+        return view(entered, order.orderNumber().value());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<SurchargeView> surchargesPending(int limit) {
+        List<OrderAddressChangeJpaEntity> rows = changes.findSurchargePending(
+                org.springframework.data.domain.PageRequest.of(0, Math.max(1, Math.min(limit, 200))));
+        java.util.Map<UUID, String> orderNumbers = numbers.orderNumbers(rows.stream()
+                .map(OrderAddressChangeJpaEntity::getOrderId).distinct().toList());
+        return rows.stream().map(row -> view(row, orderNumbers.get(row.getOrderId()))).toList();
+    }
+
+    private static SurchargeView view(OrderAddressChangeJpaEntity row, String orderNumber) {
+        return new SurchargeView(row.getId(), row.getOrderId(), orderNumber, row.getChangedAt(), row.getChangedBy(),
+                row.getNote(), toSummary(row.getPreviousAddress()), toSummary(row.getNewAddress()), row.getSurcharge(),
+                row.getSurchargeTaxRate(), row.getSurchargeTaxAmount(), row.getFeeInstallmentId(),
+                row.getSurchargeEnteredAt(), row.getSurchargeEnteredBy());
+    }
+
+    /** STANDARD on the entry's day: the class and the rate carriage takes that day. */
     private BigDecimal surchargeTaxRate(Instant at) {
         return CarriageTax.rateOn(taxRates, at);
     }
@@ -239,24 +298,18 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
     }
 
     /**
-     * AC3: signed - a note, exactly one evidence and the surcharge before VAT (0 allowed); not signed - as before, no
-     * evidence and no surcharge, an optional note.
+     * AC3: signed - a note and exactly one evidence; not signed - as before, no evidence, an optional note. No surcharge
+     * either way (owner decision 18/12/2026: the Accountant enters it).
      */
     static void requireWellFormed(AddressChange change, boolean signed) {
         if (change.note() != null && change.note().strip().length() > MAX_NOTE) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A note is at most " + MAX_NOTE + " characters");
         }
-        BigDecimal surcharge = change.surcharge();
-        if (surcharge != null && (surcharge.signum() < 0 || surcharge.stripTrailingZeros().scale() > 0
-                || surcharge.compareTo(MAX_SURCHARGE) > 0)) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The surcharge is whole VND, 0 to "
-                    + MAX_SURCHARGE.toPlainString());
-        }
         boolean evidence = change.evidenceUploadId() != null || change.evidenceMessageId() != null;
         if (!signed) {
-            if (evidence || surcharge != null) {
+            if (evidence) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "The contract is not signed: the address "
-                        + "changes without the customer's consent on record and without a surcharge");
+                        + "changes without the customer's consent on record");
             }
             return;
         }
@@ -264,10 +317,6 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
                 || (change.evidenceUploadId() == null) == (change.evidenceMessageId() == null)) {
             throw new BusinessException(ErrorCode.ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED, "The contract is signed: "
                     + "the change needs a note and the customer's consent, one file or one chat message");
-        }
-        if (surcharge == null) {
-            throw new BusinessException(ErrorCode.ORDER_ADDRESS_CHANGE_SURCHARGE_REQUIRED, "The contract is signed: "
-                    + "state the shipping surcharge agreed with the customer, before VAT, 0 for none");
         }
     }
 
@@ -310,7 +359,7 @@ class ShippingAddressChangeService implements ShippingAddressChanges {
                 .filter(OrderAddressChangeJpaEntity::isContractSigned)
                 .map(row -> new SignedChange(row.getId(), toSnapshot(row.getPreviousAddress()),
                         toSnapshot(row.getNewAddress()), row.getChangedAt(), row.getSurcharge(),
-                        row.getSurchargeTaxRate(), row.getSurchargeTaxAmount()))
+                        row.getSurchargeTaxRate(), row.getSurchargeTaxAmount(), row.getSurchargeEnteredAt()))
                 .toList();
     }
 

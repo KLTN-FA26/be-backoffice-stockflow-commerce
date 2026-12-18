@@ -46,16 +46,16 @@ SELECT md5('qa99acf:order')::uuid, 'SO-QA99-ACF', c.id, gen_random_uuid(), 'PICK
 INSERT INTO ordering.order_address_change (id, order_id, order_status, new_recipient_name, new_phone, new_line1,
     new_ward_code, new_ward_name, new_province_code, new_province_name, new_country_code, changed_by, changed_at,
     contract_signed, note, evidence_message_id, surcharge, surcharge_tax_rate, surcharge_tax_amount,
-    fee_installment_id)
+    fee_installment_id, surcharge_entered_at, surcharge_entered_by)
 VALUES (md5('qa99acf:c1')::uuid, md5('qa99acf:order')::uuid, 'PICKING', 'Kho B', '0901111222', '5 Pasteur', '26737',
         'Da Kao', '79', 'Ho Chi Minh', 'VN', md5('demo:user:editor')::uuid, NOW(), TRUE, 'Khach dong y',
-        gen_random_uuid(), 15005, 8, 1200, gen_random_uuid()),
+        gen_random_uuid(), 15005, 8, 1200, gen_random_uuid(), NOW(), md5('demo:user:editor')::uuid),
        (md5('qa99acf:c2')::uuid, md5('qa99acf:order')::uuid, 'PICKING', 'Kho C', '0901111222', '9 Hai Ba Trung',
         '26737', 'Da Kao', '79', 'Ho Chi Minh', 'VN', md5('demo:user:editor')::uuid, NOW(), TRUE, 'Khach dong y',
-        gen_random_uuid(), 1000005, 10, 100001, gen_random_uuid()),
+        gen_random_uuid(), 1000005, 10, 100001, gen_random_uuid(), NOW(), md5('demo:user:editor')::uuid),
        (md5('qa99acf:c3')::uuid, md5('qa99acf:order')::uuid, 'PICKING', 'Kho D', '0901111222', '1 Le Loi', '26737',
         'Da Kao', '79', 'Ho Chi Minh', 'VN', md5('demo:user:editor')::uuid, NOW(), TRUE, 'Khach dong y',
-        gen_random_uuid(), 15005, 8, 1200, gen_random_uuid());
+        gen_random_uuid(), 15005, 8, 1200, gen_random_uuid(), NOW(), md5('demo:user:editor')::uuid);
 -- The two shipments the drafts A and B are of (the order module's rows, as 91_einvoices.sql writes them).
 INSERT INTO ordering.order_shipment (id, order_id, status, amount, handed_over_at)
 VALUES (md5('qa99acf:s:a')::uuid, md5('qa99acf:order')::uuid, 'HANDED_OVER', 1000, NOW()),

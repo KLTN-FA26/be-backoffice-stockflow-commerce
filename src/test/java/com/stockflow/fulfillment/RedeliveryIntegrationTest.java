@@ -185,8 +185,8 @@ class RedeliveryIntegrationTest {
                 .andExpect(status().isNotFound());
 
         // GT-1: a seller's fault is put right free of charge; whose fault is required; Sales decide, not the warehouse.
-        decide(orderId, caseId, "SELLER", "REDELIVER_SEPARATE", null, "500000").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT"));
+        // (Owner decision 18/12/2026: Sales no longer type a fee; a seller's fault expects none, so the Accountant's
+        // entry refuses one - aFeeNeedsTheClause.)
         sales(body(post(decisions(orderId, caseId)), "{\"version\":" + caseVersion(caseId) + ",\"basisNote\":\"x\","
                 + "\"decision\":\"REDELIVER_SEPARATE\"}")).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
@@ -222,7 +222,8 @@ class RedeliveryIntegrationTest {
         assertThat(recorded).hasSize(1);
         assertThat(recorded.get(0).path("decision").asText()).isEqualTo("REDELIVER_SEPARATE");
         assertThat(recorded.get(0).path("redeliveryFee").decimalValue()).isEqualByComparingTo("500000");
-        // 15 BR-35: due when decided - an item of its own, named by the decision.
+        // 15 BR-35 (owner decision 18/12/2026): due when the Accountant entered it - an item of its own, named by the
+        // decision.
         List<Map<String, Object>> fees = feeItems(orderId);
         assertThat(fees).singleElement().satisfies(fee -> {
             assertThat(fee).containsEntry("status", "DUE");
@@ -234,6 +235,16 @@ class RedeliveryIntegrationTest {
                 .containsEntry("redelivery_fee_state", null);
         decide(orderId, caseId, "CUSTOMER", "REDELIVER_SEPARATE", null, "0").andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_INVALID_TRANSITION"));
+        // Owner decision 18/12/2026: the fee is the Accountant's, entered once; Sales cannot enter it.
+        assertThat(recorded.get(0).path("feeExpected").asBoolean()).isTrue();
+        assertThat(recorded.get(0).path("feePending").asBoolean()).isFalse();
+        assertThat(recorded.get(0).path("feeEnteredBy").asText()).isEqualTo(accountant.toString());
+        String decisionId = recorded.get(0).path("decisionId").asText();
+        enterFee(orderId, caseId, decisionId, "600000").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_FEE_ALREADY_ENTERED"));
+        sales(body(post(decisions(orderId, caseId) + "/" + decisionId + "/fee"), "{\"amount\":1,\"version\":"
+                + caseVersion(caseId) + "}")).andExpect(status().isForbidden());
+        assertThat(feeItems(orderId)).as("still the one item").hasSize(1);
 
         // Audit D1: the warehouse's work row lists the redelivery to release, as its kind.
         JsonNode row = data(oc(get("/api/v1/orders/releasable-batches?limit=100")).andExpect(status().isOk()));
@@ -674,8 +685,10 @@ class RedeliveryIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("ORDER_DELIVERY_FAILURE_USE_DECISION"));
 
-        JsonNode again = data(decide(orderId, caseId, "SELLER", "REDELIVER_SEPARATE", null, "0")
+        JsonNode again = data(decide(orderId, caseId, "SELLER", "REDELIVER_SEPARATE", null, null)
                 .andExpect(status().isOk()));
+        assertThat(again.path("decisions").get(1).path("feeExpected").asBoolean())
+                .as("the seller's fault: no fee for the Accountant to enter").isFalse();
         assertThat(again.path("faultGroup").asText()).isEqualTo("SELLER");
         assertThat(again.path("decisions")).hasSize(2);
         assertThat(caseRow(caseId)).containsEntry("status", "REDELIVERY").containsEntry("fault_group", "SELLER");
@@ -724,8 +737,8 @@ class RedeliveryIntegrationTest {
 
     @Test
     @DisplayName("A6 (owner-confirmed): a contract sent before the failed-delivery clause takes a redelivery fee of 0 - "
-            + "above 0 is 409 DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT; with the next batch on a single batch is "
-            + "DELIVERY_FAILURE_DECISION_NOT_ALLOWED naming what is allowed; 0 is accepted and opens no item; the "
+            + "nothing is expected, so the Accountant's entry is 409 DELIVERY_FAILURE_FEE_NOT_EXPECTED; with the next "
+            + "batch on a single batch is DELIVERY_FAILURE_DECISION_NOT_ALLOWED naming what is allowed; no item; the "
             + "database refuses a fee for a seller's fault")
     void aFeeNeedsTheClause() throws Exception {
         UUID customer = tx.execute(s -> ReferenceRows.customer(entityManager));
@@ -752,19 +765,25 @@ class RedeliveryIntegrationTest {
         assertThat(open.path("allowedDecisions").toString()).contains("REDELIVER_SEPARATE")
                 .doesNotContain("REDELIVER_WITH_NEXT_BATCH");
 
-        decide(orderId, caseId, "CUSTOMER", "REDELIVER_SEPARATE", null, "100000").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT"));
-        String refused = decide(orderId, caseId, "CUSTOMER", "REDELIVER_WITH_NEXT_BATCH", UUID.randomUUID(), "0")
+        String refused = decide(orderId, caseId, "CUSTOMER", "REDELIVER_WITH_NEXT_BATCH", UUID.randomUUID(), null)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_DECISION_NOT_ALLOWED"))
                 .andReturn().getResponse().getContentAsString();
         assertThat(json.readTree(refused).path("details").path("allowed").toString()).contains("REDELIVER_SEPARATE")
                 .doesNotContain("REDELIVER_WITH_NEXT_BATCH");
-        JsonNode decided = data(decide(orderId, caseId, "CUSTOMER", "REDELIVER_SEPARATE", null, "0")
+        JsonNode decided = data(decide(orderId, caseId, "CUSTOMER", "REDELIVER_SEPARATE", null, null)
                 .andExpect(status().isOk()));
         assertThat(decided.path("redeliveryFeeNet").decimalValue()).isEqualByComparingTo("0");
         assertThat(decided.path("redeliveryFeeTax").decimalValue()).isEqualByComparingTo("0");
-        assertThat(absent(decided.path("decisions").get(0).path("feeInstallmentId"))).isTrue();
+        JsonNode made = decided.path("decisions").get(0);
+        assertThat(absent(made.path("feeInstallmentId"))).isTrue();
+        assertThat(made.path("feeExpected").asBoolean()).as("no clause, no fee expected").isFalse();
+        assertThat(made.path("feePending").asBoolean()).isFalse();
+        // Owner decision 18/12/2026: the Accountant enters a fee only where one is expected - 0 or above.
+        enterFee(orderId, caseId, made.path("decisionId").asText(), "100000").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_FEE_NOT_EXPECTED"));
+        enterFee(orderId, caseId, made.path("decisionId").asText(), "0").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DELIVERY_FAILURE_FEE_NOT_EXPECTED"));
         assertThat(feeItems(orderId)).as("no fee, no item").isEmpty();
         // ck_delivery_failure_decision_fee: a fee for a seller's fault never stands, written by the application or not.
         UUID onSigning = jdbc.queryForObject("SELECT id FROM payment.installment WHERE order_id = ? "
@@ -780,8 +799,8 @@ class RedeliveryIntegrationTest {
     // ---- decided once, under the order's lock -----------------------------------------------------------------------
 
     @Test
-    @DisplayName("G9: two redeliveries at once at the same version - one wins, the other is 409, one fee item; a "
-            + "redelivery and a termination at once - one wins: either the case REDELIVERY with its fee item, or "
+    @DisplayName("G9: two redeliveries at once at the same version - one wins, the other is 409, one decision; a "
+            + "redelivery and a termination at once - one wins: either the case REDELIVERY (its fee still to enter), or "
             + "CANCELLED with the rest closed once and no fee")
     void aDecisionIsMadeOnce() throws Exception {
         OrderSummary twice = ftlOrder(2, tx.execute(s -> ReferenceRows.customer(entityManager)));
@@ -793,7 +812,7 @@ class RedeliveryIntegrationTest {
                 body(post(path), decision(version, "CUSTOMER", "REDELIVER_SEPARATE", null, "200000")));
         assertThat(statuses).containsExactlyInAnyOrder(200, 409);
         assertThat(caseRow(twiceCase)).containsEntry("status", "REDELIVERY");
-        assertThat(feeItems(twice.orderId())).as("the loser's item rolled back with it").hasSize(1);
+        assertThat(feeItems(twice.orderId())).as("no item until the Accountant enters the fee").isEmpty();
         assertThat(decisionRows(twiceCase)).hasSize(1);
 
         OrderSummary raced = ftlOrder(2, tx.execute(s -> ReferenceRows.customer(entityManager)));
@@ -809,7 +828,7 @@ class RedeliveryIntegrationTest {
                 + "AND kind = 'REMAINDER_CLOSED'", Long.class, raced.orderId());
         if (both.get(0) == 200) {
             assertThat(caseRow(racedCase)).containsEntry("status", "REDELIVERY");
-            assertThat(feeItems(raced.orderId())).hasSize(1);
+            assertThat(feeItems(raced.orderId())).as("the fee waits for the Accountant").isEmpty();
             assertThat(closures).isZero();
         } else {
             assertThat(caseRow(racedCase)).containsEntry("status", "CANCELLED").containsEntry("closed_reason",
@@ -1064,19 +1083,36 @@ class RedeliveryIntegrationTest {
         return failures(orderId) + "/" + caseId + "/decisions";
     }
 
-    /** A decision body (contract {@code DecisionRequest}); {@code fee} null leaves the fee out. */
+    /**
+     * A decision body (contract {@code DecisionRequest}). It carries no fee since the owner decision of 18/12/2026:
+     * {@code fee} is what the Accountant enters afterwards ({@link #decide}), unused here.
+     */
     private static String decision(long version, String faultGroup, String kind, UUID travelsWith, String fee) {
         return "{\"version\":" + version + ",\"faultGroup\":\"" + faultGroup + "\",\"basisNote\":\"Agreed with the "
                 + "customer by phone\",\"decision\":\"" + kind + "\"" + (travelsWith == null ? ""
-                : ",\"travelsWithBatchId\":\"" + travelsWith + "\"") + (fee == null ? "" : ",\"redeliveryFee\":" + fee)
-                + "}";
+                : ",\"travelsWithBatchId\":\"" + travelsWith + "\"") + "}";
     }
 
-    /** Sales decide the case at its current version. */
+    /**
+     * Sales decide the case at its current version; with {@code fee}, the Accountant then enters it on the decision
+     * (owner decision 18/12/2026) and the entry's answer is returned, else the decision's.
+     */
     private ResultActions decide(UUID orderId, UUID caseId, String faultGroup, String kind, UUID travelsWith,
                                  String fee) throws Exception {
-        return sales(body(post(decisions(orderId, caseId)), decision(caseVersion(caseId), faultGroup, kind,
-                travelsWith, fee)));
+        ResultActions decided = sales(body(post(decisions(orderId, caseId)), decision(caseVersion(caseId), faultGroup,
+                kind, travelsWith, fee)));
+        if (fee == null || decided.andReturn().getResponse().getStatus() != 200) {
+            return decided;
+        }
+        JsonNode recorded = data(decided).path("decisions");
+        String decisionId = recorded.get(recorded.size() - 1).path("decisionId").asText();
+        return enterFee(orderId, caseId, decisionId, fee);
+    }
+
+    /** The Accountant enters a decision's redelivery fee at the case's current version. */
+    private ResultActions enterFee(UUID orderId, UUID caseId, String decisionId, String fee) throws Exception {
+        return as(accountant, "ACCOUNTANT", body(post(decisions(orderId, caseId) + "/" + decisionId + "/fee"),
+                "{\"amount\":" + fee + ",\"version\":" + caseVersion(caseId) + "}"));
     }
 
     /** Sales withdraw {@code decisionId} at the case's current version. */

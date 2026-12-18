@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -64,20 +65,53 @@ class ShippingAddressController {
     @PutMapping("/{orderId}/shipping-address")
     @Operation(summary = "Change the delivery address of an order (Sales) to one of its customer's shipping addresses, "
             + "until the order's first carton is labelled. Recorded in the order's history; the same address again "
-            + "changes nothing. Once the contract is signed a note, exactly one evidence (evidenceUploadId or "
-            + "evidenceMessageId) and the surcharge before VAT (0 for none) are required - 400 "
-            + "ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED / ORDER_ADDRESS_CHANGE_SURCHARGE_REQUIRED - the address changes "
-            + "at once, goes on the contract's appendix, and a surcharge above 0 is charged with its VAT as a fee item. "
-            + "Before signing, evidence and surcharge are refused (400 VALIDATION_FAILED). 404 ADDRESS_NOT_FOUND for an "
-            + "address not the customer's; 409 ORDER_ADDRESS_LOCKED once a carton is labelled, or while the contract "
-            + "sent waits for its signature, or from PACKED on")
+            + "changes nothing. Once the contract is signed a note and exactly one evidence (evidenceUploadId or "
+            + "evidenceMessageId) are required - 400 ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED - the address changes at "
+            + "once and goes on the contract's appendix; its surcharge is entered later by the Accountant (owner "
+            + "decision 18/12/2026, POST .../address-changes/{changeId}/surcharge) and nothing waits for it. Before "
+            + "signing, evidence is refused (400 VALIDATION_FAILED). 404 ADDRESS_NOT_FOUND for an address not the "
+            + "customer's; 409 ORDER_ADDRESS_LOCKED once a carton is labelled, or while the contract sent waits for "
+            + "its signature, or from PACKED on")
     @RequiresPermission(resource = OrderResources.ADDRESSES, action = Action.UPDATE, scope = DataScope.ALL)
     public ApiResponse<OrderResponse> change(@PathVariable UUID orderId,
                                              @Valid @RequestBody ShippingAddressChangeRequest request,
                                              @AuthenticatedUser CurrentUser user) {
         return ApiResponse.ok(OrderWebMapper.toResponse(operations.changeShippingAddress(user, orderId,
                 new ShippingAddressChanges.AddressChange(request.shippingAddressId(), request.note(),
-                        request.evidenceUploadId(), request.evidenceMessageId(), request.surcharge()))));
+                        request.evidenceUploadId(), request.evidenceMessageId()))));
+    }
+
+    @PostMapping("/{orderId}/address-changes/{changeId}/surcharge")
+    @Operation(summary = "Owner decision 18/12/2026: the Accountant enters the surcharge of a delivery address changed "
+            + "after signing - before VAT, whole VND, 0 for none, once. Above 0 it is taxed as carriage at today's "
+            + "STANDARD rate and opens the contract's ADDRESS_CHANGE_FEE item, due from now; it then shows on the "
+            + "contract's appendix and the next invoice. 404 NOT_FOUND; 409 ORDER_ADDRESS_CHANGE_SURCHARGE_NOT_EXPECTED "
+            + "(a change before signing), ORDER_ADDRESS_CHANGE_SURCHARGE_ALREADY_ENTERED, CONTRACT_FEE_ITEMS_EXHAUSTED; "
+            + "400 VALIDATION_FAILED on amount")
+    @RequiresPermission(resource = OrderResources.ADDRESS_CHANGE_FEES, action = Action.CREATE, scope = DataScope.ALL)
+    public ApiResponse<ShippingAddressChanges.SurchargeView> enterSurcharge(@PathVariable UUID orderId,
+            @PathVariable UUID changeId, @Valid @RequestBody SurchargeEntry request,
+            @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(changes.enterSurcharge(orderId, changeId, request.amount(), user.userId()));
+    }
+
+    @GetMapping("/address-changes/surcharges-pending")
+    @Operation(summary = "Owner decision 18/12/2026: Accounting's worklist - the address changes after signing whose "
+            + "surcharge is still to enter, oldest first, at most 200")
+    @RequiresPermission(resource = OrderResources.ADDRESS_CHANGE_FEES, action = Action.READ, scope = DataScope.ALL)
+    public ApiResponse<List<ShippingAddressChanges.SurchargeView>> surchargesPending(
+            @RequestParam(defaultValue = "50") int limit, @AuthenticatedUser CurrentUser user) {
+        ScopeGuards.requireBackOffice(user);
+        return ApiResponse.ok(changes.surchargesPending(limit));
+    }
+
+    /** The Accountant's surcharge: before VAT, whole VND, 0 for none. */
+    record SurchargeEntry(
+            @jakarta.validation.constraints.NotNull(message = "amount is required")
+            @jakarta.validation.constraints.PositiveOrZero(message = "amount is not negative")
+            @jakarta.validation.constraints.Digits(integer = 12, fraction = 0, message = "amount is whole VND")
+            java.math.BigDecimal amount) {
     }
 
     @PostMapping("/{orderId}/shipping-address/evidence/uploads")

@@ -488,6 +488,8 @@ public enum ErrorCode {
     PRICING_REQUEST_LINES_INVALID("The pricing request's lines are not valid", 400),
     /** The delivery batches break DeliveryBatchSplit's rules (field errors {@code lines[i].batchCartons}). */
     PRICING_REQUEST_BATCHES_INVALID("The pricing request's delivery batches are not valid", 400),
+    /** A line below its SKU's MOQ and no note saying why (owner 18/12/2026; field {@code belowMoqNote}). */
+    PRICING_REQUEST_BELOW_MOQ_NOTE_REQUIRED("A line below its minimum order quantity needs a note saying why", 400),
     /** Not a shipping address of the customer, or one missing a recipient, a phone, a street, a ward or a province. */
     PRICING_REQUEST_ADDRESS_INVALID("The pricing request's delivery address is not valid", 400),
     /** A request whose quote was sent, accepted or converted is not revised: withdraw, supplement or requote. */
@@ -970,6 +972,13 @@ public enum ErrorCode {
     DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT("This order's contract has no failed-delivery clause; its redelivery fee "
             + "is 0", 409),
     /**
+     * Owner decision 18/12/2026: the Accountant enters a redelivery fee only on a redelivery for the customer's fault
+     * under the failed-delivery clause - a seller's fault, a hold or a termination expects none.
+     */
+    DELIVERY_FAILURE_FEE_NOT_EXPECTED("This decision expects no redelivery fee", 409),
+    /** Owner decision 18/12/2026: a redelivery fee is entered once (0 included); it never changes afterwards. */
+    DELIVERY_FAILURE_FEE_ALREADY_ENTERED("The redelivery fee of this decision was entered already", 409),
+    /**
      * WF-05 redelivery round 6 m6-2: a contract numbers its fee items 21 to 40 (after its plan's 20 rows), shared by
      * cancellation, address-change and redelivery fees; a redelivery fee charged again after it was dropped takes a
      * new number each time. Past the last one nothing more can be charged on the contract: the action that would charge
@@ -1139,8 +1148,13 @@ public enum ErrorCode {
      * AC: a signed contract priced its shipping; a new address states the surcharge agreed with the customer, before
      * VAT, 0 when there is none, so nobody forgets to ask or charges by accident.
      */
-    ORDER_ADDRESS_CHANGE_SURCHARGE_REQUIRED("After signing, state the shipping surcharge agreed with the customer, "
-            + "before VAT, 0 for none", 400),
+    /**
+     * Owner decision 18/12/2026: the Accountant enters an address-change surcharge only on a change made after signing;
+     * a change of a DRAFT order has none.
+     */
+    ORDER_ADDRESS_CHANGE_SURCHARGE_NOT_EXPECTED("This address change has no surcharge to enter", 409),
+    /** Owner decision 18/12/2026: an address-change surcharge is entered once (0 included). */
+    ORDER_ADDRESS_CHANGE_SURCHARGE_ALREADY_ENTERED("The surcharge of this address change was entered already", 409),
     /** SCRUM-466: a task is picked in one warehouse; the order's stock is held in more than one, or elsewhere. */
     FULFILLMENT_HOLDS_OUTSIDE_WAREHOUSE("Stock held for this order is in another warehouse", 409),
     /** SCRUM-267 (docs 07 step 6): the bin scanned is not the one this pick line takes its goods from. */

@@ -105,4 +105,57 @@ class DeliveryFailureDecisionTest {
                 null, null, null);
         assertThat(free.withdrawn("customer cancelled", UUID.randomUUID(), Instant.now()).feeCancelled()).isFalse();
     }
+    @Test
+    @DisplayName("Owner decision 18/12/2026: a redelivery for the customer's fault under the clause expects a fee the "
+            + "Accountant enters once (0 allowed); none is expected otherwise; a withdrawn decision takes none")
+    void theAccountantEntersTheFeeOnce() {
+        assertThat(DeliveryFailureDecision.expectsFee(REDELIVER_SEPARATE, CUSTOMER, true)).isTrue();
+        assertThat(DeliveryFailureDecision.expectsFee(REDELIVER_SEPARATE, CUSTOMER, false)).isFalse();
+        assertThat(DeliveryFailureDecision.expectsFee(REDELIVER_SEPARATE, DeliveryFailureDecision.FaultGroup.SELLER,
+                true)).isFalse();
+        assertThat(DeliveryFailureDecision.expectsFee(DeliveryFailureDecision.Kind.HOLD_FOR_CUSTOMER, CUSTOMER, true))
+                .isFalse();
+
+        var pending = expecting(true);
+        assertThat(pending.feePending()).isTrue();
+        UUID accountant = UUID.randomUUID();
+        Instant at = Instant.now();
+        var entered = pending.feeEntered(new java.math.BigDecimal("300000"), new java.math.BigDecimal("8"),
+                new java.math.BigDecimal("24000"), UUID.randomUUID(), accountant, at);
+        assertThat(entered.feePending()).isFalse();
+        assertThat(entered.feeEnteredBy()).isEqualTo(accountant);
+        assertThat(entered.feeNet()).isEqualByComparingTo("300000");
+        assertThat(code(() -> entered.feeEntered(java.math.BigDecimal.ONE, java.math.BigDecimal.TEN,
+                java.math.BigDecimal.ZERO, null, accountant, at))).isEqualTo(ErrorCode.DELIVERY_FAILURE_FEE_ALREADY_ENTERED);
+
+        var free = pending.feeEntered(java.math.BigDecimal.ZERO, null, null, null, accountant, at);
+        assertThat(free.feeTaxRate()).isNull();
+        assertThat(free.feeTax()).isEqualByComparingTo("0");
+        assertThat(free.feePending()).isFalse();
+
+        assertThat(code(() -> expecting(false).requireFeeOpen())).isEqualTo(ErrorCode.DELIVERY_FAILURE_FEE_NOT_EXPECTED);
+        var withdrawn = pending.withdrawn("customer cancelled", UUID.randomUUID(), at);
+        assertThat(withdrawn.feePending()).as("withdrawn before the entry: charges nothing").isFalse();
+        assertThat(withdrawn.feeCancelled()).as("nothing to cancel").isFalse();
+        assertThat(code(withdrawn::requireFeeOpen)).isEqualTo(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION);
+        assertThatThrownBy(() -> new DeliveryFailureDecision(UUID.randomUUID(), 1, REDELIVER_SEPARATE, CUSTOMER, "b",
+                null, null, null, null, null, new java.math.BigDecimal("5"), null, java.math.BigDecimal.ZERO, null,
+                null, UUID.randomUUID(), at, false, null, null, null, true, null, null))
+                .as("a fee above 0 is one the Accountant entered").isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static DeliveryFailureDecision expecting(boolean expected) {
+        return new DeliveryFailureDecision(UUID.randomUUID(), 1, REDELIVER_SEPARATE, CUSTOMER, "asked again", null,
+                null, null, null, null, java.math.BigDecimal.ZERO, null, java.math.BigDecimal.ZERO, null, null,
+                UUID.randomUUID(), Instant.now(), false, null, null, null, expected, null, null);
+    }
+
+    private static ErrorCode code(Runnable action) {
+        try {
+            action.run();
+        } catch (BusinessException e) {
+            return e.errorCode();
+        }
+        throw new AssertionError("not refused");
+    }
 }

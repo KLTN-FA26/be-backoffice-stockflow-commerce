@@ -241,6 +241,23 @@ class FailedTripFeeIntegrationTest {
                 SELECT count(*) FROM invoicing.einvoice_line l JOIN invoicing.einvoice e ON e.id = l.einvoice_id
                  WHERE e.order_id = ? AND l.fee_kind = 'REDELIVERY_FEE'""", Long.class, orderId))
                 .as("GT-44: a fee cancelled with its decision is never invoiced").isZero();
+
+        // Owner decision 18/12/2026: the third decision expects a fee nobody entered before its trip delivered - the
+        // trip never waited for it. Entered late, it opens its item now and that trip's invoice stays without it.
+        JsonNode third = onlyCase(orderId).path("decisions").get(2);
+        assertThat(third.path("feeExpected").asBoolean()).isTrue();
+        assertThat(third.path("feePending").asBoolean()).isTrue();
+        JsonNode worklist = data(as(accountant, "ACCOUNTANT", get(ORDERS + "/delivery-failures/fees-pending"))
+                .andExpect(status().isOk()));
+        assertThat(worklist.findValuesAsText("caseId")).as("on Accounting's worklist").contains(caseId.toString());
+        enterFee(orderId, caseId, third.path("decisionId").asText(), "150000").andExpect(status().isOk());
+        assertThat(feeOf(caseId, 3)).containsEntry("status", "DUE");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM invoicing.einvoice_line l JOIN invoicing.einvoice e ON e.id = l.einvoice_id
+                 WHERE e.shipment_id = ? AND l.fee_kind = 'REDELIVERY_FEE'""", Long.class, last.shipment()))
+                .as("its trip's invoice went without it").isZero();
+        assertThat(data(as(accountant, "ACCOUNTANT", get(ORDERS + "/delivery-failures/fees-pending"))
+                .andExpect(status().isOk())).findValuesAsText("caseId")).doesNotContain(caseId.toString());
     }
 
     @Test
@@ -311,11 +328,31 @@ class FailedTripFeeIntegrationTest {
                 + kind + "\"" + more;
     }
 
-    /** Sales decide {@code caseId} on the version they just read. */
+    private static final java.util.regex.Pattern FEE = java.util.regex.Pattern.compile(",\"redeliveryFee\":(\\d+)");
+
+    /**
+     * Sales decide {@code caseId} on the version they just read. A {@code "redeliveryFee"} among the fields is no part
+     * of the decision since the owner decision of 18/12/2026: the Accountant enters it on the decision right after,
+     * and the entry's answer is returned.
+     */
     private ResultActions decide(UUID orderId, UUID caseId, String fields) throws Exception {
+        java.util.regex.Matcher fee = FEE.matcher(fields);
+        String amount = fee.find() ? fee.group(1) : null;
         long version = onlyCase(orderId).path("version").asLong();
-        return sales(body(post(failures(orderId) + "/" + caseId + "/decisions"), "{\"version\":" + version + ","
-                + fields + "}"));
+        ResultActions decided = sales(body(post(failures(orderId) + "/" + caseId + "/decisions"), "{\"version\":"
+                + version + "," + FEE.matcher(fields).replaceAll("") + "}"));
+        if (amount == null || decided.andReturn().getResponse().getStatus() != 200) {
+            return decided;
+        }
+        JsonNode recorded = data(decided).path("decisions");
+        return enterFee(orderId, caseId, recorded.get(recorded.size() - 1).path("decisionId").asText(), amount);
+    }
+
+    /** The Accountant enters a decision's redelivery fee on the version just read. */
+    private ResultActions enterFee(UUID orderId, UUID caseId, String decisionId, String amount) throws Exception {
+        long version = onlyCase(orderId).path("version").asLong();
+        return as(accountant, "ACCOUNTANT", body(post(failures(orderId) + "/" + caseId + "/decisions/" + decisionId
+                + "/fee"), "{\"amount\":" + amount + ",\"version\":" + version + "}"));
     }
 
     private ResultActions withdraw(String path, UUID orderId, String reason) throws Exception {

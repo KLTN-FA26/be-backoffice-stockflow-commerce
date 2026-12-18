@@ -58,9 +58,10 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * HOP-DONG-API-2 AC3 (QUYET-DINH C3 as revised 29/11): after signing the address changes with a note, the customer's
- * consent and the surcharge before VAT; the surcharge is taxed as the order's SHIPPING_FEE line - STANDARD at the rate of
- * the change's day, {@code Vat.of} - and charged with its VAT; 0 charges nothing. Before signing, as before. The order
+ * HOP-DONG-API-2 AC3 (QUYET-DINH C3 as revised 29/11): after signing the address changes with a note and the customer's
+ * consent. Owner decision 18/12/2026: the surcharge is no part of the change - the Accountant enters it once, before VAT;
+ * it is taxed as carriage - STANDARD at the rate of the entry's day, {@code Vat.of} - and charged with its VAT; 0 charges
+ * nothing. Before signing, as before. The order
  * and its contract are stand-ins: the subject is what the service checks, computes and hands over.
  */
 class ShippingAddressChangeServiceTest {
@@ -87,7 +88,8 @@ class ShippingAddressChangeServiceTest {
             orderService, contracts, consentMessages, files, staged,
             new TransactionTemplate(mock(PlatformTransactionManager.class)), taxRates,
             fees,
-            Clock.fixed(NOW, ZoneOffset.UTC), mock(OrderEventPublisher.class));
+            Clock.fixed(NOW, ZoneOffset.UTC), mock(OrderEventPublisher.class),
+            mock(com.stockflow.order.internal.repository.PricingRequestQueries.class));
     private final CurrentUser sales = new CurrentUser(UUID.randomUUID(), "sales", Set.of(Role.SALES_STAFF), Set.of(),
             DataScope.ALL, Set.of(), Set.of());
     private final AtomicInteger recorded = new AtomicInteger();
@@ -120,9 +122,18 @@ class ShippingAddressChangeServiceTest {
         return stub;
     }
 
-    private ShippingAddressChanges.AddressChange byMessage(String surcharge) {
-        return new ShippingAddressChanges.AddressChange(NEW_ADDRESS, "Khách đồng ý qua chat", null, theirMessage(),
-                surcharge == null ? null : new BigDecimal(surcharge));
+    private ShippingAddressChanges.AddressChange byMessage() {
+        return new ShippingAddressChanges.AddressChange(NEW_ADDRESS, "Khách đồng ý qua chat", null, theirMessage());
+    }
+
+    /** A change recorded after signing, its surcharge pending; the native entry writes one row. */
+    private OrderAddressChangeJpaEntity pendingChange() {
+        OrderAddressChangeJpaEntity row = new OrderAddressChangeJpaEntity(UUID.randomUUID(), ORDER, "PICKING", null,
+                null, sales.userId(), NOW, true, "Khách đồng ý qua chat", null, null, UUID.randomUUID(), null, null,
+                null, null);
+        when(changes.findById(row.getId())).thenReturn(Optional.of(row));
+        when(changes.enterSurcharge(any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+        return row;
     }
 
     private UUID theirMessage() {
@@ -146,59 +157,79 @@ class ShippingAddressChangeServiceTest {
     }
 
     @Test
-    @DisplayName("VAT as the shipping fee: 1 000 005 at STANDARD 10% is 100 001 (half up), as OrderFee.of taxes the "
-            + "fee; the fee item is charged with both, the change row keeps rate, tax and fee item")
-    void theSurchargeIsTaxedAsTheShippingFeeLine() {
-        OrderAddressChangeJpaEntity row = change(byMessage("1000005"));
-
-        BigDecimal asShippingFee = OrderFee.of(UUID.randomUUID(), FeeKind.SHIPPING_FEE, null, Money.vnd(1_000_005),
-                BigDecimal.TEN).taxAmount().amount();
-        assertThat(asShippingFee).isEqualByComparingTo("100001");
-        ArgumentCaptor<AddressChangeFees.ChargeAddressChange> charge =
-                ArgumentCaptor.forClass(AddressChangeFees.ChargeAddressChange.class);
-        verify(fees).charge(charge.capture());
-        assertThat(charge.getValue().orderId()).isEqualTo(ORDER);
-        assertThat(charge.getValue().addressChangeId()).as("the change it is for").isEqualTo(row.getId());
-        assertThat(charge.getValue().surcharge()).isEqualByComparingTo("1000005");
-        assertThat(charge.getValue().taxAmount()).isEqualByComparingTo(asShippingFee);
-        assertThat(charge.getValue().chargedBy()).isEqualTo(sales.userId());
-        assertThat(charge.getValue().chargedAt()).isEqualTo(NOW);
+    @DisplayName("after signing the change is recorded with no surcharge and charges nothing: the Accountant enters it")
+    void aSignedChangeWaitsForTheAccountant() {
+        OrderAddressChangeJpaEntity row = change(byMessage());
 
         assertThat(row.isContractSigned()).isTrue();
         assertThat(row.getNote()).isEqualTo("Khách đồng ý qua chat");
         assertThat(row.getEvidenceMessageId()).isNotNull();
-        assertThat(row.getSurcharge()).isEqualByComparingTo("1000005");
-        assertThat(row.getSurchargeTaxRate()).isEqualByComparingTo("10");
-        assertThat(row.getSurchargeTaxAmount()).isEqualByComparingTo("100001");
-        assertThat(row.getFeeInstallmentId()).isEqualTo(feeItem);
+        assertThat(row.getSurcharge()).as("pending").isNull();
+        assertThat(row.surchargePending()).isTrue();
+        verifyNoInteractions(fees);
         assertThat(recorded).as("the on-behalf entry, in the change's transaction").hasValue(1);
     }
 
     @Test
-    @DisplayName("the rate of the change's day: inside a tax_rate_period lowering STANDARD to 8%, 1 000 000 is taxed "
+    @DisplayName("VAT as carriage: 1 000 005 at STANDARD 10% is 100 001 (half up), as OrderFee.of taxes a fee; the fee "
+            + "item is charged with both, by the Accountant, now; the row takes rate, tax and fee item once")
+    void theSurchargeIsTaxedAsCarriage() {
+        OrderAddressChangeJpaEntity row = pendingChange();
+        UUID accountant = UUID.randomUUID();
+
+        service.enterSurcharge(ORDER, row.getId(), new BigDecimal("1000005"), accountant);
+
+        BigDecimal asShippingFee = OrderFee.of(UUID.randomUUID(), FeeKind.SHIPPING_FEE, null, Money.vnd(1_000_005),
+                BigDecimal.TEN).taxAmount().amount();
+        assertThat(asShippingFee).isEqualByComparingTo("100001");
+        verify(fees).charge(new AddressChangeFees.ChargeAddressChange(ORDER, row.getId(), new BigDecimal("1000005"),
+                asShippingFee, accountant, NOW));
+        verify(changes).enterSurcharge(row.getId(), new BigDecimal("1000005"), new BigDecimal("10.00"), asShippingFee,
+                feeItem, accountant, NOW);
+    }
+
+    @Test
+    @DisplayName("the rate of the entry's day: inside a tax_rate_period lowering STANDARD to 8%, 1 000 000 is taxed "
             + "80 000")
-    void theRateOfTheChangesDay() {
+    void theRateOfTheEntrysDay() {
         when(taxRates.onDay(BusinessCalendar.date(NOW))).thenReturn(Map.of(TaxRates.STANDARD, new BigDecimal("8.00")));
+        OrderAddressChangeJpaEntity row = pendingChange();
 
-        OrderAddressChangeJpaEntity row = change(byMessage("1000000"));
+        service.enterSurcharge(ORDER, row.getId(), new BigDecimal("1000000"), sales.userId());
 
-        assertThat(row.getSurchargeTaxRate()).isEqualByComparingTo("8");
-        assertThat(row.getSurchargeTaxAmount()).isEqualByComparingTo("80000");
         verify(fees).charge(new AddressChangeFees.ChargeAddressChange(ORDER, row.getId(), new BigDecimal("1000000"),
                 new BigDecimal("80000"), sales.userId(), NOW));
     }
 
     @Test
-    @DisplayName("surcharge 0: AddressChangeFees is never called, no rate, no tax, no fee item")
+    @DisplayName("surcharge 0: AddressChangeFees is never called, no rate, no tax, no fee item; entered once")
     void noSurchargeChargesNothing() {
-        OrderAddressChangeJpaEntity row = change(byMessage("0"));
+        OrderAddressChangeJpaEntity row = pendingChange();
+
+        service.enterSurcharge(ORDER, row.getId(), BigDecimal.ZERO, sales.userId());
 
         verifyNoInteractions(fees);
-        assertThat(row.getSurcharge()).isEqualByComparingTo("0");
-        assertThat(row.getSurchargeTaxRate()).isNull();
-        assertThat(row.getSurchargeTaxAmount()).isNull();
-        assertThat(row.getFeeInstallmentId()).isNull();
+        verify(changes).enterSurcharge(row.getId(), BigDecimal.ZERO, null, null, null, sales.userId(), NOW);
         verify(taxRates, never()).onDay(any());
+        when(changes.enterSurcharge(any(), any(), any(), any(), any(), any(), any())).thenReturn(0);
+        assertThat(refusal(() -> service.enterSurcharge(ORDER, row.getId(), BigDecimal.ZERO, sales.userId())))
+                .as("entered meanwhile").isEqualTo(ErrorCode.ORDER_ADDRESS_CHANGE_SURCHARGE_ALREADY_ENTERED);
+    }
+
+    @Test
+    @DisplayName("the entry is refused on a change before signing, on an amount not whole dong, and on another order's "
+            + "change")
+    void anEntryIsRefusedWhereNoneIsDue() {
+        OrderAddressChangeJpaEntity unsigned = new OrderAddressChangeJpaEntity(UUID.randomUUID(), ORDER, "DRAFT", null,
+                null, sales.userId(), NOW);
+        when(changes.findById(unsigned.getId())).thenReturn(Optional.of(unsigned));
+        assertThat(refusal(() -> service.enterSurcharge(ORDER, unsigned.getId(), BigDecimal.ONE, sales.userId())))
+                .isEqualTo(ErrorCode.ORDER_ADDRESS_CHANGE_SURCHARGE_NOT_EXPECTED);
+        assertThat(refusal(() -> service.enterSurcharge(ORDER, unsigned.getId(), new BigDecimal("1000.5"),
+                sales.userId()))).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThat(refusal(() -> service.enterSurcharge(UUID.randomUUID(), unsigned.getId(), BigDecimal.ONE,
+                sales.userId()))).isEqualTo(ErrorCode.NOT_FOUND);
+        verifyNoInteractions(fees);
     }
 
     @Test
@@ -210,35 +241,29 @@ class ShippingAddressChangeServiceTest {
 
         // No note, no evidence, no surcharge: on a signed contract that is a malformed request, but the loading cut-off wins.
         assertThat(refusal(() -> service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS,
-                null, null, null, null), recorded::incrementAndGet))).isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
+                null, null, null), recorded::incrementAndGet))).isEqualTo(ErrorCode.ORDER_ALREADY_LOADING);
         verify(changes, never()).save(any());
         assertThat(recorded).hasValue(0);
     }
 
     @Test
-    @DisplayName("signed: a note, exactly one evidence, and the surcharge are required - refused before anything changes")
-    void aSignedContractNeedsConsentNoteAndSurcharge() {
+    @DisplayName("signed: a note and exactly one evidence are required - refused before anything changes")
+    void aSignedContractNeedsConsentAndNote() {
         UUID message = theirMessage();
         assertThat(refusal(() -> service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS,
-                null, null, message, BigDecimal.ZERO), recorded::incrementAndGet)))
+                null, null, message), recorded::incrementAndGet)))
                 .as("no note").isEqualTo(ErrorCode.ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED);
         assertThat(refusal(() -> service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS,
-                "ok", null, null, BigDecimal.ZERO), recorded::incrementAndGet)))
+                "ok", null, null), recorded::incrementAndGet)))
                 .as("no evidence").isEqualTo(ErrorCode.ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED);
         assertThat(refusal(() -> service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS,
-                "ok", UUID.randomUUID(), message, BigDecimal.ZERO), recorded::incrementAndGet)))
+                "ok", UUID.randomUUID(), message), recorded::incrementAndGet)))
                 .as("both a file and a message").isEqualTo(ErrorCode.ORDER_ADDRESS_CHANGE_EVIDENCE_REQUIRED);
-        assertThat(refusal(() -> service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS,
-                "ok", null, message, null), recorded::incrementAndGet)))
-                .as("no surcharge").isEqualTo(ErrorCode.ORDER_ADDRESS_CHANGE_SURCHARGE_REQUIRED);
-        assertThat(refusal(() -> service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS,
-                "ok", null, message, new BigDecimal("1000.5")), recorded::incrementAndGet)))
-                .as("not whole dong").isEqualTo(ErrorCode.VALIDATION_FAILED);
         UUID someoneElses = UUID.randomUUID();
         when(consentMessages.find(someoneElses)).thenReturn(Optional.of(new ConsentMessages.Message(someoneElses,
                 UUID.randomUUID(), true, false)));
         assertThat(refusal(() -> service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS,
-                "ok", null, someoneElses, BigDecimal.ZERO), recorded::incrementAndGet)))
+                "ok", null, someoneElses), recorded::incrementAndGet)))
                 .as("a message not the customer's own").isEqualTo(ErrorCode.VALIDATION_FAILED);
 
         verify(order, never()).changeShippingAddress(org.mockito.ArgumentMatchers.argThat(to -> to != SIGNED_ADDRESS));
@@ -248,13 +273,10 @@ class ShippingAddressChangeServiceTest {
     }
 
     @Test
-    @DisplayName("not signed: as before - an optional note, no evidence, no surcharge (400 VALIDATION_FAILED)")
+    @DisplayName("not signed: as before - an optional note, no evidence (400 VALIDATION_FAILED)")
     void aDraftOrderChangesAsBefore() {
         order(false);
-        assertThat(refusal(() -> service.change(sales, ORDER, byMessage("0"), recorded::incrementAndGet)))
-                .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(refusal(() -> service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS,
-                null, null, null, BigDecimal.ZERO), recorded::incrementAndGet)))
+        assertThat(refusal(() -> service.change(sales, ORDER, byMessage(), recorded::incrementAndGet)))
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
 
         OrderAddressChangeJpaEntity row = change(new ShippingAddressChanges.AddressChange(NEW_ADDRESS));
@@ -272,7 +294,7 @@ class ShippingAddressChangeServiceTest {
                 "79", "TP. Hồ Chí Minh", "VN", null, false, 0)));
 
         service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS, "again", UUID.randomUUID(),
-                null, new BigDecimal("500000")), recorded::incrementAndGet);
+                null), recorded::incrementAndGet);
 
         verify(changes, never()).save(any());
         verifyNoInteractions(fees, files, staged);
@@ -297,7 +319,7 @@ class ShippingAddressChangeServiceTest {
         com.stockflow.common.storage.PreparedFiles prepared = anUploadedFile(upload);
 
         OrderAddressChangeJpaEntity row = change(new ShippingAddressChanges.AddressChange(NEW_ADDRESS, "Khách ký giấy",
-                upload, null, BigDecimal.ZERO));
+                upload, null));
 
         assertThat(row.getEvidenceFileKey()).isEqualTo("documents/consent-" + upload + ".pdf");
         verify(prepared).adopt();
@@ -318,7 +340,7 @@ class ShippingAddressChangeServiceTest {
         when(orders.findByIdForUpdate(new OrderId(ORDER))).thenReturn(Optional.of(first), Optional.of(movedMeanwhile));
 
         service.change(sales, ORDER, new ShippingAddressChanges.AddressChange(NEW_ADDRESS, "Khách ký giấy", upload,
-                null, BigDecimal.ZERO), recorded::incrementAndGet);
+                null), recorded::incrementAndGet);
 
         verify(changes, never()).save(any());
         verify(prepared, never()).adopt();
@@ -331,15 +353,12 @@ class ShippingAddressChangeServiceTest {
     @DisplayName("the shape of a request is checked as the contract stands: AC3's rules, directly")
     void wellFormed() {
         ShippingAddressChangeService.requireWellFormed(new ShippingAddressChanges.AddressChange(NEW_ADDRESS, "x", null,
-                UUID.randomUUID(), new BigDecimal("999999999999")), true);
+                UUID.randomUUID()), true);
         assertThat(refusal(() -> ShippingAddressChangeService.requireWellFormed(new ShippingAddressChanges.AddressChange(
-                NEW_ADDRESS, "x", null, UUID.randomUUID(), new BigDecimal("1000000000000")), true)))
+                NEW_ADDRESS, "x".repeat(1001), null, UUID.randomUUID()), true)))
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
         assertThat(refusal(() -> ShippingAddressChangeService.requireWellFormed(new ShippingAddressChanges.AddressChange(
-                NEW_ADDRESS, "x".repeat(1001), null, UUID.randomUUID(), BigDecimal.ZERO), true)))
-                .isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(refusal(() -> ShippingAddressChangeService.requireWellFormed(new ShippingAddressChanges.AddressChange(
-                NEW_ADDRESS, "x", null, null, new BigDecimal("-1")), false)))
-                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+                NEW_ADDRESS, "x", null, UUID.randomUUID()), false)))
+                .as("evidence before signing").isEqualTo(ErrorCode.VALIDATION_FAILED);
     }
 }

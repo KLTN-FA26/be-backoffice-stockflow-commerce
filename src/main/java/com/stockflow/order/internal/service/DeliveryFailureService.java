@@ -589,15 +589,14 @@ public class DeliveryFailureService {
     /**
      * What Sales send to decide a GT case (contract {@code DecisionRequest}; 17 §4.15 step 64; GT-1 ... GT-7).
      *
-     * @param version          the case's version as Sales read it
-     * @param redeliveryFee    before VAT, whole dong; null = 0; above 0 only for the customer's fault, a redelivery, and a
-     *                         contract printing the clause - due at once (15 BR-35)
+     * @param version          the case's version as Sales read it. No redelivery fee (owner decision 18/12/2026):
+     *                         the Accountant enters it afterwards ({@link #enterRedeliveryFee})
      */
     public record Decide(long version, DeliveryFailureDecision.FaultGroup faultGroup, String basisNote,
                          DeliveryFailureDecision.Kind decision, UUID travelsWithBatchId, UUID addressAmendmentId,
                          DeliveryFailureCase.TerminationBasis terminationBasis,
                          java.math.BigDecimal cancellationFee, com.stockflow.order.api.CancellationFeeBearer
-                                 cancellationFeeBearer, java.math.BigDecimal redeliveryFee) {
+                                 cancellationFeeBearer) {
     }
 
     private com.stockflow.payment.api.RedeliveryFees redeliveryFees;
@@ -633,9 +632,10 @@ public class DeliveryFailureService {
      *
      * <ul>
      *   <li>deliver again (separately, with the next batch, or to the address of an amendment in force) - once the goods
-     *       are back (GT-3); the fee, above 0 only for the customer's fault under a contract that prints the clause, is
-     *       due now: its FAILED_TRIP_FEE item is opened in this transaction (15 BR-35). The warehouse then carries it
-     *       out as any redelivery: a new shipment of the same order and batch.</li>
+     *       are back (GT-3). For the customer's fault under a contract that prints the clause the decision expects a fee
+     *       the Accountant enters later ({@link #enterRedeliveryFee}, owner decision 18/12/2026; Accounting hear of it
+     *       after the commit); nothing waits for it. The warehouse then carries it out as any redelivery: a new
+     *       shipment of the same order and batch.</li>
      *   <li>hold for the customer (customer's fault only, GT-6): AWAITING_CUSTOMER, no deadline;
      *       {@code HoldForCustomerDecided} tells payment the batch's installments fall due from today (TT-6, P8).</li>
      *   <li>terminate (customer's fault only, GT-7): AGREED at any time, NOTICE once the answer period passed; the rest of
@@ -646,8 +646,8 @@ public class DeliveryFailureService {
      * @throws BusinessException {@code DELIVERY_FAILURE_CASE_NOT_FOUND}; {@code OPTIMISTIC_LOCK};
      *         {@code DELIVERY_FAILURE_INVALID_TRANSITION} (a legacy case, or one not waiting for a decision);
      *         {@code DELIVERY_FAILURE_GOODS_NOT_RECEIVED}; {@code DELIVERY_FAILURE_DECISION_NOT_ALLOWED};
-     *         {@code DELIVERY_FAILURE_NOTICE_TOO_EARLY}; {@code DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT};
-     *         {@code DELIVERY_BATCH_NOT_NEXT}; {@code VALIDATION_FAILED} on a field
+     *         {@code DELIVERY_FAILURE_NOTICE_TOO_EARLY}; {@code DELIVERY_BATCH_NOT_NEXT}; {@code VALIDATION_FAILED} on a
+     *         field
      */
     @Auditable(action = AuditAction.TRANSITION, resourceType = "delivery-failure-case", resourceId = "#caseId",
             details = "{decision: #command.decision(), fault: #command.faultGroup()}")
@@ -674,19 +674,6 @@ public class DeliveryFailureService {
                     failure.status(), failure.legacy() ? " (earlier design, read only)" : ""));
         }
         DeliveryFailureDecision.Kind kind = command.decision();
-        java.math.BigDecimal fee = command.redeliveryFee() == null ? java.math.BigDecimal.ZERO : command.redeliveryFee();
-        if (fee.signum() < 0 || fee.stripTrailingZeros().scale() > 0) {
-            throw fieldError("redeliveryFee", "The redelivery fee is whole dong before VAT, 0 or more");
-        }
-        if (fee.signum() > 0 && !kind.redelivers()) {
-            throw fieldError("redeliveryFee", "Only a redelivery carries a redelivery fee");
-        }
-        if (fee.signum() > 0 && (command.faultGroup() != DeliveryFailureDecision.FaultGroup.CUSTOMER
-                || !chargesFailedDelivery(orderId))) {
-            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT, ("Order %s: a redelivery fee is "
-                    + "charged only for the customer's fault, under a contract printing the failed-delivery clause")
-                    .formatted(order.orderNumber()));
-        }
         Instant now = now();
         UUID travelsWith = null;
         boolean nextBatch = false;
@@ -735,26 +722,22 @@ public class DeliveryFailureService {
                 && command.cancellationFeeBearer() == null) {
             throw fieldError("cancellationFeeBearer", "A cancellation fee says who bears it");
         }
-        java.math.BigDecimal rate = null;
-        java.math.BigDecimal net = fee.setScale(0, java.math.RoundingMode.UNNECESSARY);
+        java.math.BigDecimal rate = kind.redelivers() ? CarriageTax.rateOn(taxRates, now) : null;
+        java.math.BigDecimal net = java.math.BigDecimal.ZERO;
         java.math.BigDecimal tax = java.math.BigDecimal.ZERO;
-        UUID feeItem = null;
-        if (kind.redelivers()) {
-            rate = CarriageTax.rateOn(taxRates, now);
-            tax = net.signum() > 0 ? CarriageTax.taxOf(net, rate) : java.math.BigDecimal.ZERO;
-        }
-        if (net.signum() > 0) {
-            // 15 BR-35: due when decided - an item of its own, opened now; the decision names it.
-            feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(orderId,
-                    caseId, net, tax, by, now));
-        }
+        // Owner decision 18/12/2026: Sales decide, the Accountant enters the fee - expected only for a redelivery of the
+        // customer's fault under the clause (14 BR-50); the fee item opens at that entry, never here.
+        boolean feeExpected = DeliveryFailureDecision.expectsFee(kind, command.faultGroup(),
+                kind.redelivers() && command.faultGroup() == DeliveryFailureDecision.FaultGroup.CUSTOMER
+                        && chargesFailedDelivery(orderId));
         DeliveryFailureDecision decision = new DeliveryFailureDecision(Identifiers.newId(),
                 failure.nextDecisionSeq(), kind, command.faultGroup(), command.basisNote().strip(),
                 command.terminationBasis(), travelsWith, command.addressAmendmentId(), command.cancellationFee(),
-                command.cancellationFeeBearer() == null ? null : command.cancellationFeeBearer().name(), net,
-                net.signum() > 0 ? rate : null, tax, feeItem, null, by, now, onBehalf, null, null, null);
+                command.cancellationFeeBearer() == null ? null : command.cancellationFeeBearer().name(), net, null,
+                tax, null, null, by, now, onBehalf, null, null, null, feeExpected, null, null);
         switch (kind) {
             case REDELIVER_SEPARATE, REDELIVER_WITH_NEXT_BATCH, REDELIVER_NEW_ADDRESS -> {
+                // The case's own fee columns stay 0 for a GT case: its decisions carry the fee (V20270421006100).
                 failure.decideRedelivery(decision, new DeliveryFailureCase.Redelivery(kind.mode(), travelsWith, net,
                         rate, tax));
                 cases.save(failure);
@@ -800,10 +783,98 @@ public class DeliveryFailureService {
         publisher.publishEvent(new com.stockflow.contracts.DeliveryFailureDecided(Identifiers.newId(), caseId,
                 decision.id(), decision.seq(), orderId, order.orderNumber().value(), order.customerId(),
                 decided.failedShipmentId(), decided.deliveryBatchId(), kind.name(), command.faultGroup().name(), net,
-                tax, feeItem, decided.replyDueOn(), by, onBehalf, now));
-        log.info("Order {}: delivery failure case {} decided {} ({} fault), fee {} before VAT", order.orderNumber(),
-                caseId, kind, command.faultGroup(), net.toPlainString());
+                tax, null, decided.replyDueOn(), by, onBehalf, now));
+        if (feeExpected) {
+            publisher.publishEvent(new com.stockflow.contracts.CustomerFaultFeeAwaited(Identifiers.newId(),
+                    com.stockflow.contracts.CustomerFaultFeeAwaited.Kind.REDELIVERY, orderId,
+                    order.orderNumber().value(), caseId, decision.id(), now));
+        }
+        log.info("Order {}: delivery failure case {} decided {} ({} fault){}", order.orderNumber(), caseId, kind,
+                command.faultGroup(), feeExpected ? ", its fee awaited from Accounting" : "");
         return view(decided);
+    }
+
+    /** The largest redelivery fee the Accountant may enter, before VAT: the address surcharge's ceiling. */
+    private static final java.math.BigDecimal MAX_REDELIVERY_FEE = new java.math.BigDecimal("999999999999");
+
+    /**
+     * The Accountant enters the redelivery fee of a decision (owner decision 18/12/2026; 15 BR-35): before VAT, whole
+     * dong, 0 allowed - once, on a decision in force that expects one, under the order's lock with the case's version
+     * checked. VAT is the STANDARD rate of the entry day ({@code CarriageTax}); a fee above 0 opens its FAILED_TRIP_FEE
+     * item now, due from now ({@code RedeliveryFees.charge}), which the decision names. Nothing of the redelivery waited
+     * for it: it may be released, handed over or delivered already. Its invoice is the redelivery shipment's when that is
+     * drawn after the entry, else the order's next goods invoice or its rest's ({@code DeliveredShipmentsService}).
+     *
+     * @throws BusinessException {@code DELIVERY_FAILURE_CASE_NOT_FOUND}; {@code NOT_FOUND} (no such decision);
+     *         {@code OPTIMISTIC_LOCK}; {@code DELIVERY_FAILURE_FEE_NOT_EXPECTED}; {@code DELIVERY_FAILURE_FEE_ALREADY_ENTERED};
+     *         {@code DELIVERY_FAILURE_INVALID_TRANSITION} (withdrawn, or a legacy case);
+     *         {@code DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT}; {@code CONTRACT_FEE_ITEMS_EXHAUSTED};
+     *         {@code VALIDATION_FAILED} on amount
+     */
+    @Auditable(action = AuditAction.UPDATE, resourceType = "delivery-failure-case", resourceId = "#caseId",
+            details = "{decision: #decisionId, fee: #amount}")
+    public CaseView enterRedeliveryFee(UUID orderId, UUID caseId, UUID decisionId, java.math.BigDecimal amount,
+                                       long version, Set<UUID> warehouses, UUID by) {
+        if (amount == null || amount.signum() < 0 || amount.stripTrailingZeros().scale() > 0
+                || amount.compareTo(MAX_REDELIVERY_FEE) > 0) {
+            throw fieldError("amount", "The redelivery fee is whole dong before VAT, 0 to 999 999 999 999");
+        }
+        Order order = lock(orderId);
+        DeliveryFailureCase failure = load(orderId, caseId);
+        if (warehouses != null && (failure.warehouseId() == null || !warehouses.contains(failure.warehouseId()))) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_CASE_NOT_FOUND, "No delivery failure case " + caseId
+                    + " of order " + orderId);
+        }
+        if (failure.version() != version) {
+            throw new BusinessException(ErrorCode.OPTIMISTIC_LOCK, ("Delivery failure case %s changed since it was read "
+                    + "(version %d, now %d)").formatted(caseId, version, failure.version()));
+        }
+        if (failure.legacy()) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_INVALID_TRANSITION, ("Delivery failure case %s is of "
+                    + "the earlier design, read only").formatted(caseId));
+        }
+        DeliveryFailureDecision decision = failure.decisions().stream().filter(d -> d.id().equals(decisionId))
+                .findFirst().orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, ("No decision %s on delivery "
+                        + "failure case %s").formatted(decisionId, caseId)));
+        decision.requireFeeOpen();
+        java.math.BigDecimal net = amount.setScale(0, java.math.RoundingMode.UNNECESSARY);
+        if (net.signum() > 0 && !chargesFailedDelivery(orderId)) {
+            throw new BusinessException(ErrorCode.DELIVERY_FAILURE_FEE_NOT_IN_CONTRACT, ("Order %s: a redelivery fee is "
+                    + "charged only under a contract printing the failed-delivery clause").formatted(order.orderNumber()));
+        }
+        Instant now = now();
+        java.math.BigDecimal rate = null;
+        java.math.BigDecimal tax = java.math.BigDecimal.ZERO;
+        UUID feeItem = null;
+        if (net.signum() > 0) {
+            rate = CarriageTax.rateOn(taxRates, now);
+            tax = CarriageTax.taxOf(net, rate);
+            // 15 BR-35: due when entered - an item of its own, opened now; the decision names it.
+            feeItem = redeliveryFees.charge(new com.stockflow.payment.api.RedeliveryFees.ChargeRedelivery(orderId,
+                    caseId, net, tax, by, now));
+        }
+        failure.enterFee(decisionId, net, rate, tax, feeItem, by, now);
+        cases.save(failure);
+        caseChanged(failure, order);
+        log.info("Order {}: redelivery fee of decision {} of case {} entered: {} before VAT", order.orderNumber(),
+                decision.seq(), caseId, net.toPlainString());
+        return view(cases.find(caseId).orElseThrow());
+    }
+
+    /**
+     * Accounting's worklist (owner decision 18/12/2026): the GT cases with a redelivery fee still to enter, oldest
+     * decision first, at most 200.
+     *
+     * @param warehouses the caller's warehouse limit; null: none
+     */
+    @Transactional(readOnly = true)
+    public List<CaseView> withFeePending(Set<UUID> warehouses, int limit) {
+        if (warehouses != null && warehouses.isEmpty()) {
+            return List.of();
+        }
+        Reads reads = new Reads();
+        return cases.withFeePending(warehouses, Math.max(1, Math.min(limit, 200))).stream()
+                .map(failure -> view(failure, reads)).toList();
     }
 
     /**
@@ -829,7 +900,8 @@ public class DeliveryFailureService {
         DeliveryFailureDecision withdrawn = failure.withdrawDecision(decisionId, reason, by, now);
         cases.save(failure);
         if (withdrawn.charged() && withdrawn.feeInstallmentId() != null) {
-            // GT-44: after the decision's withdrawal is written - the payable of what was paid names it.
+            // GT-44: after the decision's withdrawal is written - the payable of what was paid names it. A fee not
+            // entered yet charges nothing, and is never entered afterwards (withdrawn).
             redeliveryFees.cancelWithdrawn(orderId, caseId, withdrawn.feeInstallmentId(), now);
         }
         caseChanged(failure, order);

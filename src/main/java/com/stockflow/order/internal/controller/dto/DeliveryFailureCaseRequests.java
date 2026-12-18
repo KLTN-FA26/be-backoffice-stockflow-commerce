@@ -26,10 +26,20 @@ public final class DeliveryFailureCaseRequests {
             @Schema(nullable = true)
             com.stockflow.order.internal.domain.DeliveryFailureCase.TerminationBasis terminationBasis,
             @Schema(nullable = true) @jakarta.validation.constraints.PositiveOrZero java.math.BigDecimal cancellationFee,
-            @Schema(nullable = true) com.stockflow.order.api.CancellationFeeBearer cancellationFeeBearer,
-            @Schema(description = "VND before VAT, whole; above 0 only for the customer's fault under the clause",
-                    nullable = true)
-            @jakarta.validation.constraints.PositiveOrZero java.math.BigDecimal redeliveryFee) {
+            @Schema(nullable = true) com.stockflow.order.api.CancellationFeeBearer cancellationFeeBearer) {
+    }
+
+    /** Owner decision 18/12/2026: the Accountant enters the redelivery fee of a decision, once. */
+    @Schema(name = "DeliveryFailureFeeEntryRequest", description = "The redelivery fee of a decision, entered by the "
+            + "Accountant once: before VAT, whole VND, 0 for none")
+    public record FeeEntry(
+            @Schema(description = "VND before VAT, whole, 0 to 999 999 999 999")
+            @jakarta.validation.constraints.NotNull(message = "amount is required")
+            @jakarta.validation.constraints.PositiveOrZero(message = "amount is not negative")
+            @jakarta.validation.constraints.Digits(integer = 12, fraction = 0, message = "amount is whole VND")
+            java.math.BigDecimal amount,
+            @Schema(description = "The case's version as read")
+            @jakarta.validation.constraints.NotNull(message = "version is required") Long version) {
     }
 
     /** P7a: Sales withdraw the decision in force. */

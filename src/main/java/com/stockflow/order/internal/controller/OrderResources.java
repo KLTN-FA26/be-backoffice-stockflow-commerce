@@ -212,6 +212,18 @@ public final class OrderResources {
     public static final String LOST_SHIPMENT_CLOSURES = "sales-lost-shipment-closures";
 
     /**
+     * Owner decision 18/12/2026: the Accountant enters the redelivery fee of a decision Sales made for the customer's
+     * fault (CREATE) and reads the decisions still waiting for one (READ).
+     */
+    public static final String REDELIVERY_FEES = "sales-redelivery-fees";
+
+    /**
+     * Owner decision 18/12/2026: the Accountant enters the surcharge of an address changed after signing (CREATE) and
+     * reads the changes still waiting for one (READ).
+     */
+    public static final String ADDRESS_CHANGE_FEES = "sales-address-change-fees";
+
+    /**
      * The freight settings (VC-14; pricing plan 2026-12-03 section 2): the shipping fee policy by distance band and the
      * warehouses' departure points. READ for Sales, who price with them, the Sales Manager and the administrator;
      * UPDATE, logged, for the Sales Manager and the administrator - who keeps a parameter is not who uses it. Seeded by

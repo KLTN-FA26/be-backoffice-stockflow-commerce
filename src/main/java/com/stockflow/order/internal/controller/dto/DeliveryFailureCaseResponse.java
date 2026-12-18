@@ -195,7 +195,16 @@ public record DeliveryFailureCaseResponse(
                            @Schema(nullable = true) String redeliveryShipmentCode, Instant decidedAt,
                            UUID decidedBy, @Schema(nullable = true) String decidedByName, boolean onBehalf,
                            @Schema(nullable = true) Instant withdrawnAt,
-                           @Schema(nullable = true) String withdrawnReason) {
+                           @Schema(nullable = true) String withdrawnReason,
+                           @Schema(description = "A fee is to be entered by the Accountant: a redelivery for the "
+                                   + "customer's fault under the failed-delivery clause (owner decision 18/12/2026)")
+                           boolean feeExpected,
+                           @Schema(description = "Expected, not entered yet, and the decision still stands")
+                           boolean feePending,
+                           @Schema(nullable = true, description = "When the Accountant entered the fee (0 included)")
+                           Instant feeEnteredAt,
+                           @Schema(nullable = true) UUID feeEnteredBy,
+                           @Schema(nullable = true) String feeEnteredByName) {
     }
 
     /** A later delivery batch of the order. */

@@ -533,6 +533,12 @@ class PermissionMatrixTest {
                     Role.CUSTOMER, Role.SYSTEM_ADMIN)),
             Map.entry("payment-refunds:CREATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             Map.entry("payment-refunds:UPDATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            // Owner decision 18/12/2026 (V20270421006100, V20270421006200): the two fees of the customer's fault are
+            // the Accountant's to enter - a redelivery's and an address change's after signing - and to list.
+            Map.entry("sales-redelivery-fees:READ", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-redelivery-fees:CREATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-address-change-fees:READ", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-address-change-fees:CREATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             // 2026-11-14 plan, BE2 (V20261126000100): the receipts' Excel file, for the accounting software (15 BR-06), is
             // the accountant's, as recording and voiding them are.
             Map.entry("payment-receipts:EXPORT", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
@@ -1313,6 +1319,14 @@ class PermissionMatrixTest {
                         "sales-order-holds:UPDATE"),
                 // Round 3/4: Accounting's worklist and record of redelivery fees paid and dropped, as every refund.
                 Map.entry("GET /api/v1/orders/delivery-failures/refunds-owed", "payment-refunds:READ"),
+                // Owner decision 18/12/2026: the redelivery fee and the address-change surcharge are entered by the
+                // Accountant, who lists what waits for them.
+                Map.entry("POST /api/v1/orders/{orderId}/delivery-failures/{caseId}/decisions/{decisionId}/fee",
+                        "sales-redelivery-fees:CREATE"),
+                Map.entry("GET /api/v1/orders/delivery-failures/fees-pending", "sales-redelivery-fees:READ"),
+                Map.entry("POST /api/v1/orders/{orderId}/address-changes/{changeId}/surcharge",
+                        "sales-address-change-fees:CREATE"),
+                Map.entry("GET /api/v1/orders/address-changes/surcharges-pending", "sales-address-change-fees:READ"),
                 // P7b, GT-43: shortfall cards - read with the order, chosen and carried out in one step under the
                 // permission deciding a delivery failure; the customer only reads their own (no choice, no reversal).
                 Map.entry("GET /api/v1/orders/{orderId}/shortfall-cards", "sales-orders:READ"),

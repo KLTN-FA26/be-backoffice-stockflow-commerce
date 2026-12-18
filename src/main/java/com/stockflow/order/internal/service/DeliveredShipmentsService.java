@@ -232,12 +232,25 @@ class DeliveredShipmentsService implements DeliveredShipments {
             if (failure.legacy()) {
                 continue;
             }
+            // A fee the Accountant entered after this trip's outcome (owner decision 18/12/2026) is not this invoice's:
+            // the next goods invoice, or the rest's, carries it (undeliveredRedeliveryFees).
             failure.decisions().stream()
-                    .filter(d -> d.charged() && !d.feeCancelled() && shipment.id().equals(d.redeliveryShipmentId()))
+                    .filter(d -> d.charged() && !d.feeCancelled() && shipment.id().equals(d.redeliveryShipmentId())
+                            && !enteredAfter(d, shipment))
                     .forEach(d -> fees.add(decisionFee(failure.id(), d, rates, codeOf(shipment))));
         }
         fees.addAll(undeliveredRedeliveryFees(order, rates));
         return fees;
+    }
+
+    /**
+     * Owner decision 18/12/2026: the Accountant entered {@code d}'s fee after {@code trip} was delivered - with or without
+     * exceptions - so the trip's own invoice went without it. As {@code tg_einvoice_redelivery_fee_once} reads it.
+     */
+    static boolean enteredAfter(com.stockflow.order.internal.domain.DeliveryFailureDecision d, OrderShipment trip) {
+        return d.feeEnteredAt() != null && trip.outcomeAt() != null && d.feeEnteredAt().isAfter(trip.outcomeAt())
+                && (trip.status() == OrderShipmentStatus.DELIVERED
+                || trip.status() == OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS);
     }
 
     /** P8: the fee of a GT decision, at the day's STANDARD rate beside the rate fixed at the decision. */
@@ -264,7 +277,8 @@ class DeliveredShipmentsService implements DeliveredShipments {
         return addressChanges.signedChanges(order.id().value()).stream()
                 .filter(ShippingAddressChanges.SignedChange::surcharged)
                 .map(change -> new DeliveredShipment.AddressChangeFee(change.id(),
-                        BusinessCalendar.date(change.changedAt()), change.surcharge(),
+                        BusinessCalendar.date(change.surchargeEnteredAt() == null ? change.changedAt()
+                                : change.surchargeEnteredAt()), change.surcharge(),
                         rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, change.surchargeTaxRate()),
                         change.surchargeTaxRate()))
                 .toList();
@@ -395,7 +409,9 @@ class DeliveredShipmentsService implements DeliveredShipments {
                         && trip.status() != OrderShipmentStatus.DELIVERED_WITH_EXCEPTIONS
                         && (trip.status() == OrderShipmentStatus.DELIVERY_FAILED || trip.isReturned()
                         || trip.unitsClosedAt() != null);
-                if (noTrip || tripEnded) {
+                // Owner decision 18/12/2026: the fee entered after the trip delivered - its invoice went without it.
+                boolean enteredLate = trip != null && enteredAfter(d, trip);
+                if (noTrip || tripEnded || enteredLate) {
                     gt.add(decisionFee(failure.id(), d, rates, codeOf(trip)));
                 }
             }

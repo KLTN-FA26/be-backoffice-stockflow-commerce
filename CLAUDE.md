@@ -191,7 +191,8 @@ from the code and these notes, not from the old docs. Where the flows live:
 There is no cart and no checkout (team plan 5-2, 4B-10). A quote is drawn only from a costed **pricing request**
 (ADR-0022, decided 2026-12-18), because what a cup costs depends on who prints it and where it ships from, and nobody
 had chosen either when costs were per SKU: Sales confirm the request (SKUs, cartons, address, batches - frozen from
-then on), the Production Coordinator locks its route (warehouse, a producer per line; the system proposes nothing),
+then on; a line below its SKU's MOQ - the first break of its variant's standard price - is let through only with
+`below_moq_note` saying why, owner 18/12/2026), the Production Coordinator locks its route (warehouse, a producer per line; the system proposes nothing),
 the Accountant types one unit cost per line on that route, freight included (`PricingRequestService`,
 `PricingRouteService`, `PricingCostService`). `QuoteFromPricingRequestService.draw` copies the request's lines and
 address into a DRAFT and marks the request QUOTED; Sales then change only prices, plate fees and a surcharge, and a
@@ -532,9 +533,14 @@ recorded `DELIVERY_FAILED` - by its driver, on their behalf, or by a correction 
 `POST /orders/{id}/delivery-failures/{caseId}/decisions` (`DeliveryFailureService.decide`): `faultGroup` CUSTOMER /
 SELLER, a basis note and one of REDELIVER_SEPARATE / REDELIVER_WITH_NEXT_BATCH / REDELIVER_NEW_ADDRESS (goods back
 first), HOLD_FOR_CUSTOMER (→ AWAITING_CUSTOMER, no deadline) or TERMINATE (customer's fault; NOTICE after
-`reply_due_on`; the D58 termination closes the rest). Each decision is a row of `delivery_failure_decision`; a
-redelivery's fee is due at the decision (its FAILED_TRIP_FEE item named by the decision, 15 BR-35), never by
-`TripFee`. A redelivery is carried out by the D58 machinery below (release alone or with the batch, pick, check,
+`reply_due_on`; the D58 termination closes the rest). Each decision is a row of `delivery_failure_decision`. **The
+redelivery fee is the Accountant's to enter** (owner 18/12/2026, V20270421006100): Sales decide with no amount; a
+redelivery of the customer's fault under a contract printing the clause expects one (`fee_expected`, fixed at the
+decision; the Accountant is told, `CustomerFaultFeeAwaited`), and the Accountant enters it once, 0 allowed
+(`POST .../decisions/{decisionId}/fee`, `sales-redelivery-fees:CREATE`; worklist `GET /orders/delivery-failures/fees-pending`;
+`fee_entered_by/at`, moved once, `check_delivery_failure_decision`). The FAILED_TRIP_FEE item (named by the decision, 15
+BR-35) opens at that entry, never by `TripFee`; nothing in the redelivery waits for it, and a fee entered after its trip
+delivered goes on the next goods invoice. A decision withdrawn before its fee was entered charges nothing. A redelivery is carried out by the D58 machinery below (release alone or with the batch, pick, check,
 handover) but the case stays REDELIVERY until the new shipment's result: delivered (with or without exceptions) →
 REDELIVERED; failed → the same case OPEN again about that shipment (`failed_shipment_id`, GT-30). A decision is
 withdrawn only before its release (`.../decisions/{id}/withdrawal`); since GT-44 (owner 14/12/2026) that cancels the fee
@@ -546,6 +552,15 @@ back (`OrderReleaseService.caseAwaitsSales`) and the ordinary closure of the res
 `DeliveryFailureDecided`, `HoldForCustomerDecided`, `FailedDeliveryTerminated`. The rows written before are `legacy`:
 read only, their fee refunds still work; the D58 `/redelivery`, `/redelivery-withdrawal` and `/cancellation`
 endpoints are gone. What follows describes the D58 path those rows took.
+
+**An address change after signing takes effect at once; its surcharge is the Accountant's** (owner 18/12/2026,
+V20270421006200). `PUT /orders/{id}/shipping-address` carries no amount (the consent message or appendix evidence stays
+as it was); the `order_address_change` row of a signed order is written with its surcharge pending and the Accountant is
+told (`CustomerFaultFeeAwaited`). The Accountant enters it once, 0 allowed
+(`POST /orders/{id}/address-changes/{changeId}/surcharge`, `sales-address-change-fees:CREATE`; worklist
+`GET /orders/address-changes/surcharges-pending`); the ADDRESS_CHANGE_FEE item opens at the entry. The row stays
+append-only but for that one update, pending to entered with who and when, every other column as it was
+(`tg_order_address_change_surcharge_entry`). The surcharge is invoiced on the next goods invoice drawn after its entry.
 
 **A delivery with exceptions gets a "Giao thiếu N thùng" card (P7b, V20270401000300-700; 17 §4.16, §5.8).**
 `ShortfallCardListener` (after commit, on `ShipmentDeliveredWithExceptions` and `DeliveryOutcomeCorrected`) calls
