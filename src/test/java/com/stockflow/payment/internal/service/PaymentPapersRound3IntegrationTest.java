@@ -10,7 +10,6 @@ import com.stockflow.order.internal.service.SalesContracts;
 import com.stockflow.payment.api.PaymentService;
 import com.stockflow.payment.api.SettleCancellationCommand;
 import com.stockflow.payment.api.SettleRemainderClosureCommand;
-import com.stockflow.payment.api.SettleShipmentReturnCommand;
 import com.stockflow.payment.internal.domain.PaymentReceipt;
 import com.stockflow.support.ConfirmedOrders;
 import com.stockflow.support.CustomerSkuRows;
@@ -128,7 +127,7 @@ class PaymentPapersRound3IntegrationTest {
     private void closeRemainder(BigDecimal worth) {
         tx.execute(s -> payments.settleRemainderClosure(new SettleRemainderClosureCommand(signed.orderId(),
                 Identifiers.newId(), worth, null, null, null, accountant, Instant.now(), null,
-                SettleShipmentReturnCommand.ShippingFee.NONE)));
+                null)));
     }
 
     // ---- RAD-8 ------------------------------------------------------------------------------------------------------

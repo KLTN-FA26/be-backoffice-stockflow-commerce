@@ -175,7 +175,7 @@ final class PaymentWebMapper {
                                     : terms.percent(),
                             forCustomer ? null : terms.reason(), forCustomer ? null : terms.detail(),
                             s.feeCovered(), s.refundable(), s.feeOwed(), s.feeItemId(), s.settledAt(), s.shipmentId(),
-                            s.shippingFeeWaived(), s.carriedToFee(),
+                            s.carriedToFee(),
                             forCustomer || s.feeBearer() == null ? null : s.feeBearer().name(),
                             forCustomer ? null : s.companyFee());
                 }).toList(), d.records().stream()

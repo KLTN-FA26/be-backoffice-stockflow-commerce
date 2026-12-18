@@ -154,17 +154,9 @@ public final class OrderSettlement {
     private final Instant settledAt;
     private final List<Reduction> reductions;
     private final UUID shipmentId;
-    private final BigDecimal shippingFeeWaived;
     private final BigDecimal carriedToFee;
-    /**
-     * Review money m1 (redelivery spec A1): the goods of shipments brought back that a {@link Kind#REMAINDER_CLOSED}
-     * closed with their Q-19 share waived - a termination of a return that waited for Sales. Counted beside the earlier
-     * shipment returns' goods ({@link #shippingFeeShare}), so a later shipment return never waives that share again or
-     * less than its own. Zero for every other settlement.
-     */
-    private BigDecimal returnedGoods = BigDecimal.ZERO;
 
-    /** Restores one that is not a shipment's: no shipment named, no shipping fee waived. */
+    /** Restores one that is not a shipment's: no shipment named. */
     public OrderSettlement(UUID id, UUID orderId, UUID contractId, UUID customerId, String orderNumber,
                            String contractNumber, Kind kind, UUID sourceId, String currency, BigDecimal collected,
                            BigDecimal closed, BigDecimal reduced, BigDecimal surplus, BigDecimal fee, Fee feeTerms,
@@ -176,28 +168,11 @@ public final class OrderSettlement {
     }
 
     /**
-     * Restores one as stored (and is how the factories below make one).
+     * Restores one as stored (and is how the factories below make one). No settlement waives a shipping fee any more
+     * (owner decision 18/12/2026 removed the WF-05 Q-19 waiver for every order).
      *
-     * @param shipmentId        the shipment a {@link Kind#SHIPMENT_RETURNED} settlement closed; null for every other kind
-     *                          ({@code ck_order_settlement_shipment} says it again)
-     * @param shippingFeeWaived the part of {@code closed} that is the order's shipping fee waived (WF-05 Q-19): a
-     *                          {@link Kind#SHIPMENT_RETURNED} settlement's share, or what a {@link Kind#REMAINDER_CLOSED}
-     *                          one waived when it left the order with nothing delivered; zero for the other kinds
-     */
-    public OrderSettlement(UUID id, UUID orderId, UUID contractId, UUID customerId, String orderNumber,
-                           String contractNumber, Kind kind, UUID sourceId, String currency, BigDecimal collected,
-                           BigDecimal closed, BigDecimal reduced, BigDecimal surplus, BigDecimal fee, Fee feeTerms,
-                           BigDecimal feeCovered, BigDecimal refundable, BigDecimal feeOwed, UUID feeItemId,
-                           UUID settledBy, Instant settledAt, List<Reduction> reductions, UUID shipmentId,
-                           BigDecimal shippingFeeWaived) {
-        this(id, orderId, contractId, customerId, orderNumber, contractNumber, kind, sourceId, currency, collected,
-                closed, reduced, surplus, fee, feeTerms, feeCovered, refundable, feeOwed, feeItemId, settledBy,
-                settledAt, reductions, shipmentId, shippingFeeWaived, BigDecimal.ZERO);
-    }
-
-    /**
-     * Restores one as stored, with what a closure of the rest carried onto its fee item.
-     *
+     * @param shipmentId   the shipment a {@link Kind#SHIPMENT_RETURNED} settlement closed; null for every other kind
+     *                     ({@code ck_order_settlement_shipment} says it again)
      * @param carriedToFee what a {@link Kind#REMAINDER_CLOSED} settlement moved off the installments before delivery of
      *                     the batches it closed - what they still owed above the goods closed, their share of the fee
      *                     lines (audit r3 LM-3) - onto its fee item; part of {@link #reduced}, never of what the goods
@@ -208,7 +183,7 @@ public final class OrderSettlement {
                            BigDecimal closed, BigDecimal reduced, BigDecimal surplus, BigDecimal fee, Fee feeTerms,
                            BigDecimal feeCovered, BigDecimal refundable, BigDecimal feeOwed, UUID feeItemId,
                            UUID settledBy, Instant settledAt, List<Reduction> reductions, UUID shipmentId,
-                           BigDecimal shippingFeeWaived, BigDecimal carriedToFee) {
+                           BigDecimal carriedToFee) {
         this.id = Objects.requireNonNull(id, "id");
         this.orderId = Objects.requireNonNull(orderId, "orderId");
         this.contractId = Objects.requireNonNull(contractId, "contractId");
@@ -237,19 +212,10 @@ public final class OrderSettlement {
         this.settledAt = Objects.requireNonNull(settledAt, "settledAt");
         this.reductions = List.copyOf(reductions);
         this.shipmentId = shipmentId;
-        this.shippingFeeWaived = shippingFeeWaived == null ? BigDecimal.ZERO : shippingFeeWaived;
         this.carriedToFee = carriedToFee == null ? BigDecimal.ZERO : carriedToFee;
-        // ck_order_settlement_shipment: a shipment's settlement names its shipment, no other kind does; only it, and a
-        // closure of the rest that left the order with nothing delivered (Q-19 edge), waive a shipping fee, never more
-        // than they closed.
+        // ck_order_settlement_shipment: a shipment's settlement names its shipment, no other kind does.
         if ((kind == Kind.SHIPMENT_RETURNED) != (shipmentId != null)) {
             throw new IllegalArgumentException("Only a shipment's settlement names a shipment");
-        }
-        if (this.shippingFeeWaived.signum() < 0 || this.shippingFeeWaived.compareTo(closed) > 0
-                || kind != Kind.SHIPMENT_RETURNED && kind != Kind.REMAINDER_CLOSED
-                && this.shippingFeeWaived.signum() != 0) {
-            throw new IllegalArgumentException("Only a shipment's settlement, or a closure of the rest, waives a "
-                    + "shipping fee, within what it closed");
         }
         // ck_order_settlement_carried: only a closure of the rest carries, a whole amount, within what it took off.
         if (this.carriedToFee.signum() < 0 || this.carriedToFee.stripTrailingZeros().scale() > 0
@@ -311,28 +277,11 @@ public final class OrderSettlement {
      */
     public static Outcome closeRemainder(List<Installment> ofOrder, UUID closureId, BigDecimal closed, Fee fee, UUID by,
                                          Instant at, LocalDate day, java.util.Set<UUID> handedOverBatches) {
-        return closeRemainder(ofOrder, closureId, closed, fee, by, at, day, handedOverBatches, BigDecimal.ZERO);
+        return closeRemainder(ofOrder, closureId, closed, fee, by, at, day, handedOverBatches, null);
     }
 
     /**
-     * As {@link #closeRemainder(List, UUID, BigDecimal, Fee, UUID, Instant, LocalDate, java.util.Set)}, waiving
-     * {@code shippingFeeWaived} of the order's shipping fee with the goods ({@link #shippingFeeShare}): WF-05 Q-19 edge,
-     * as the owner decided on 2026-11-23 - the closure that leaves an order whose shipments came back with nothing
-     * delivered waives what they left of the fee, the order being a whole return. It comes off the installments, and is
-     * refunded, as the goods closed do; it is part of {@link #closed} and stated apart beside it. The agreed fee is still
-     * bounded by the goods closed alone: the shipping fee waived is no goods made to the customer's design.
-     *
-     * @param closed            what the goods closed were worth with their VAT; a positive whole amount
-     * @param shippingFeeWaived zero or more, whole
-     */
-    public static Outcome closeRemainder(List<Installment> ofOrder, UUID closureId, BigDecimal closed, Fee fee, UUID by,
-                                         Instant at, LocalDate day, java.util.Set<UUID> handedOverBatches,
-                                         BigDecimal shippingFeeWaived) {
-        return closeRemainder(ofOrder, closureId, closed, fee, by, at, day, handedOverBatches, shippingFeeWaived, null);
-    }
-
-    /**
-     * As {@link #closeRemainder(List, UUID, BigDecimal, Fee, UUID, Instant, LocalDate, java.util.Set, BigDecimal)},
+     * As {@link #closeRemainder(List, UUID, BigDecimal, Fee, UUID, Instant, LocalDate, java.util.Set)},
      * knowing which of the batches with nothing handed over still have goods to hand over after the closure
      * ({@code deliveringBatches}: labelled cartons the closure keeps, WF4-CLOSE-REST) - so the others are closed whole.
      *
@@ -353,20 +302,17 @@ public final class OrderSettlement {
      * batch closed, it falls due with the whole order, {@code InstallmentService.follow}). Null {@code deliveringBatches}
      * or {@code handedOverBatches}: not known, nothing is carried, as before.</p>
      *
+     * @param closed            what the goods closed were worth with their VAT; a positive whole amount
      * @param deliveringBatches the batches with goods still to hand over after this closure; empty for none
      */
     public static Outcome closeRemainder(List<Installment> ofOrder, UUID closureId, BigDecimal closed, Fee fee, UUID by,
                                          Instant at, LocalDate day, java.util.Set<UUID> handedOverBatches,
-                                         BigDecimal shippingFeeWaived, java.util.Set<UUID> deliveringBatches) {
+                                         java.util.Set<UUID> deliveringBatches) {
         Installment first = contractRow(ofOrder);
         Objects.requireNonNull(closureId, "closureId");
         Objects.requireNonNull(closed, "closed");
         if (closed.signum() <= 0 || closed.stripTrailingZeros().scale() > 0) {
             throw new IllegalArgumentException("A closure closes goods worth a positive whole amount, not " + closed);
-        }
-        BigDecimal waived = shippingFeeWaived == null ? BigDecimal.ZERO : shippingFeeWaived;
-        if (waived.signum() < 0 || waived.stripTrailingZeros().scale() > 0) {
-            throw new IllegalArgumentException("A shipping fee waived is zero or more, whole, not " + waived);
         }
         Fee terms = fee == null ? Fee.none() : fee;
         if (terms.percent() != null) {
@@ -379,8 +325,7 @@ public final class OrderSettlement {
         BigDecimal collected = collected(ofOrder);
         List<Reduction> reductions = new ArrayList<>();
         List<Installment> changed = new ArrayList<>();
-        BigDecimal value = closed.add(waived);
-        BigDecimal left = takeOff(ofOrder.stream().filter(i -> stillToCome(i, handedOverBatches)).toList(), value, at,
+        BigDecimal left = takeOff(ofOrder.stream().filter(i -> stillToCome(i, handedOverBatches)).toList(), closed, at,
                 reductions, changed);
         left = takeOff(ofOrder, left, at, reductions, changed);
         BigDecimal carried = BigDecimal.ZERO;
@@ -403,8 +348,8 @@ public final class OrderSettlement {
         String name = carried.signum() == 0 ? "Fee for the rest closed"
                 : agreed.signum() == 0 ? "Fee lines of the batches closed"
                 : "Fee for the rest closed, with the fee lines of the batches closed";
-        return settle(first, ofOrder, Kind.REMAINDER_CLOSED, closureId, collected, value, merged(reductions), left,
-                agreed, terms, by, at, day, name, distinct(changed), null, waived, carried);
+        return settle(first, ofOrder, Kind.REMAINDER_CLOSED, closureId, collected, closed, merged(reductions), left,
+                agreed, terms, by, at, day, name, distinct(changed), null, carried);
     }
 
     /**
@@ -482,7 +427,7 @@ public final class OrderSettlement {
             throw new IllegalArgumentException("A return refunds goods worth a positive whole amount, not " + returned);
         }
         return givenBack(ofOrder, Kind.GOODS_RETURNED, returnRequestId, deliveryBatchId, returned, handedOverBatches,
-                refundableBefore, by, at, day, null, BigDecimal.ZERO);
+                refundableBefore, by, at, day, null);
     }
 
     /**
@@ -493,123 +438,36 @@ public final class OrderSettlement {
      * latest batch first: a carrier bringing back batch 1 lowered batches 2 and 3 - their installment before delivery,
      * the gate of their handover, included - and left batch 1 owing for goods that came back (audit M-2).
      *
-     * <p>{@code shippingFeeWaived} is the part of the order's shipping fee given up with it ({@link #shippingFeeShare};
-     * Q-19: the failed trip's shipping is not charged, the plate fee is kept): it comes off the installments, and is
-     * refunded, as the goods do; it is part of {@link #closed} and stated apart beside it.</p>
+     * <p>No shipping fee is given up with it: the WF-05 Q-19 waiver is gone for every order (owner decision
+     * 18/12/2026).</p>
      *
      * @param closureId         the closure's id: one settlement per closure ({@code uk_order_settlement})
      * @param shipmentId        the shipment whose units were closed: one settlement per shipment
      *                          ({@code uk_order_settlement_shipment})
      * @param deliveryBatchId   the batch the shipment carried: its installments take the value first; null without a
      *                          schedule
-     * @param goodsValue        what the closed units were worth with their VAT; zero or more
-     * @param shippingFeeWaived zero or more; with the goods, a positive whole amount
+     * @param goodsValue        what the closed units were worth with their VAT; a positive whole amount
      */
     public static Outcome shipmentReturned(List<Installment> ofOrder, UUID closureId, UUID shipmentId,
-                                           UUID deliveryBatchId, BigDecimal goodsValue, BigDecimal shippingFeeWaived,
+                                           UUID deliveryBatchId, BigDecimal goodsValue,
                                            java.util.Set<UUID> handedOverBatches, BigDecimal refundableBefore, UUID by,
                                            Instant at, LocalDate day) {
         Objects.requireNonNull(closureId, "closureId");
         Objects.requireNonNull(shipmentId, "shipmentId");
         Objects.requireNonNull(goodsValue, "goodsValue");
-        BigDecimal waived = shippingFeeWaived == null ? BigDecimal.ZERO : shippingFeeWaived;
-        if (goodsValue.signum() < 0 || waived.signum() < 0 || waived.stripTrailingZeros().scale() > 0) {
-            throw new IllegalArgumentException("A shipment's goods, and the fee waived with them in whole units, are "
-                    + "worth zero or more");
+        if (goodsValue.signum() <= 0 || goodsValue.stripTrailingZeros().scale() > 0) {
+            throw new IllegalArgumentException("A shipment's settlement closes a positive whole amount, not "
+                    + goodsValue);
         }
-        BigDecimal closed = goodsValue.add(waived);
-        if (closed.signum() <= 0 || closed.stripTrailingZeros().scale() > 0) {
-            throw new IllegalArgumentException("A shipment's settlement closes a positive whole amount, not " + closed);
-        }
-        return givenBack(ofOrder, Kind.SHIPMENT_RETURNED, closureId, deliveryBatchId, closed, handedOverBatches,
-                refundableBefore, by, at, day, shipmentId, waived);
-    }
-
-    /**
-     * WF-05 Q-19, as the owner decided on 2026-11-23: the part of the order's shipping fee waived by one settlement - a
-     * shipment the carrier brought back or lost ({@code returnedGoods} its goods), or a closure of the rest
-     * ({@code returnedGoods} null).
-     *
-     * <p><b>Something was delivered, or still may be: the share.</b> A shipment brought back waives the fee in
-     * proportion to the goods of the order that never reached the customer this way. One shipment of three equal ones
-     * brought back waives a third of the fee; all three, the whole fee; none, nothing. The share of the goods delivered
-     * is kept, which the trips that delivered them earned; a closure of the rest waives nothing - the closed part
-     * follows the closing rule and the fee lines stay owed (D30, D32).</p>
-     *
-     * <p><b>Nothing delivered: the whole fee</b> (the Q-19 edge, decided by the owner on 2026-11-23). When the
-     * settlement leaves an order with nothing delivered and nothing more to deliver ({@code endsWithNothingDelivered})
-     * after a carrier return - this one, or an earlier one of the order - it waives all that is left of the fee, even
-     * when part of the order was closed before it shipped and so was never "brought back". The order is a whole return,
-     * as Q-6 liquidates its contract. Whichever comes last, the last shipment back or the closure of the rest, takes
-     * what the earlier shipments left: a first shipment brought back while the rest was still to ship waived its share,
-     * the closure that then ends the order waives the remainder, and the waivers add up to the fee, exactly, once.
-     * Without a carrier return (shipments cancelled before they left, say) a closure still waives nothing: no trip
-     * failed. Why the order says whether it ends with nothing delivered rather than payment reading it:
-     * {@link com.stockflow.payment.api.SettleShipmentReturnCommand.ShippingFee}.</p>
-     *
-     * <p><b>Rounding, and where the remainder goes.</b> The fee waived by the order's shipments so far is worked out from
-     * their goods together, rounded to the whole unit half up - the rounding of every other share of money here (the
-     * cancellation fee's share of what was collected, {@code ContractTerms}' installments, {@code FeeAllocation}'s
-     * shipping share on the invoices) - and this shipment waives that less what the earlier settlements waived. So the
-     * rounding never accumulates: the shipments' waivers add up to the rounded share of all of them to the dong, and
-     * the shipment that brings the last of the order's goods back waives exactly what is left of the fee. Never below
-     * zero, never above what is left, so a settlement made after the whole fee was waived waives nothing.</p>
-     *
-     * <p>Measured against the order's goods as signed, not as later closures left them: a whole that shrank with every
-     * closure would make the earlier shipments' shares wrong after the fact. Goods closed in other ways (a rest closed
-     * before it left, a customer's return) count for no share: Q-19 is about the trip that failed.</p>
-     *
-     * @param fee                      the order's shipping fee line with its VAT, whole; zero for none
-     * @param orderGoods               what the order's goods lines are worth with their VAT, as signed; positive when
-     *                                 {@code fee} is and a share is to be worked out
-     * @param endsWithNothingDelivered once this settlement is made, no shipment of the order is delivered and none will be
-     * @param ofOrder                  the order's settlements so far: its earlier shipments' goods and every earlier
-     *                                 waiver are read from them
-     * @param returnedGoods            what this shipment's goods are worth with their VAT; for a closure of the rest,
-     *                                 what the goods brought back that it closes are worth when their failed trip waives
-     *                                 its share (redelivery spec A1: units owed again, never settled by a shipment
-     *                                 return), else null
-     * @return the fee waived with this settlement, whole, from zero to what the earlier settlements left of the fee
-     */
-    public static BigDecimal shippingFeeShare(BigDecimal fee, BigDecimal orderGoods, boolean endsWithNothingDelivered,
-                                              List<OrderSettlement> ofOrder, BigDecimal returnedGoods) {
-        if (fee == null || fee.signum() <= 0) {
-            return BigDecimal.ZERO;
-        }
-        BigDecimal goodsBefore = BigDecimal.ZERO;
-        BigDecimal waivedBefore = BigDecimal.ZERO;
-        boolean broughtBackBefore = false;
-        for (OrderSettlement earlier : ofOrder) {
-            waivedBefore = waivedBefore.add(earlier.shippingFeeWaived());
-            if (earlier.kind() == Kind.SHIPMENT_RETURNED) {
-                broughtBackBefore = true;
-                goodsBefore = goodsBefore.add(earlier.closed().subtract(earlier.shippingFeeWaived()));
-            }
-            // Money m1: goods a termination closed with their share waived count as brought back before.
-            goodsBefore = goodsBefore.add(earlier.returnedGoods());
-        }
-        BigDecimal whole = fee.setScale(0, RoundingMode.HALF_UP);
-        BigDecimal left = whole.subtract(waivedBefore).max(BigDecimal.ZERO);
-        if (endsWithNothingDelivered && (returnedGoods != null || broughtBackBefore)) {
-            return left;
-        }
-        if (returnedGoods == null) {
-            return BigDecimal.ZERO;
-        }
-        if (orderGoods == null || orderGoods.signum() <= 0) {
-            throw new IllegalArgumentException("A shipping fee is charged for goods worth more than zero");
-        }
-        BigDecimal through = goodsBefore.add(returnedGoods.max(BigDecimal.ZERO));
-        BigDecimal waivedThrough = through.compareTo(orderGoods) >= 0 ? whole
-                : whole.multiply(through).divide(orderGoods, 0, RoundingMode.HALF_UP);
-        return waivedThrough.subtract(waivedBefore).max(BigDecimal.ZERO).min(left);
+        return givenBack(ofOrder, Kind.SHIPMENT_RETURNED, closureId, deliveryBatchId, goodsValue, handedOverBatches,
+                refundableBefore, by, at, day, shipmentId);
     }
 
     /** The return's four steps, for a customer's return and a shipment the carrier brought back or lost alike. */
     private static Outcome givenBack(List<Installment> ofOrder, Kind kind, UUID sourceId, UUID deliveryBatchId,
                                      BigDecimal value, java.util.Set<UUID> handedOverBatches,
-                                     BigDecimal refundableBefore, UUID by, Instant at, LocalDate day, UUID shipmentId,
-                                     BigDecimal shippingFeeWaived) {
+                                     BigDecimal refundableBefore, UUID by, Instant at, LocalDate day,
+                                     UUID shipmentId) {
         Installment first = contractRow(ofOrder);
         BigDecimal collected = collected(ofOrder);
         List<Reduction> reductions = new ArrayList<>();
@@ -626,7 +484,7 @@ public final class OrderSettlement {
                 : left.min(collected.subtract(before).max(BigDecimal.ZERO));
         left = takeOff(ofOrder, left.subtract(refund), at, reductions, changed);
         return settle(first, ofOrder, kind, sourceId, collected, value, reductions, refund.add(left), BigDecimal.ZERO,
-                Fee.none(), by, at, day, "Fee", distinct(changed), shipmentId, shippingFeeWaived);
+                Fee.none(), by, at, day, "Fee", distinct(changed), shipmentId, BigDecimal.ZERO);
     }
 
     /**
@@ -701,26 +559,17 @@ public final class OrderSettlement {
                 feeItemName, changed, null, BigDecimal.ZERO);
     }
 
-    private static Outcome settle(Installment first, List<Installment> ofOrder, Kind kind, UUID sourceId,
-                                  BigDecimal collected, BigDecimal closed, List<Reduction> reductions,
-                                  BigDecimal surplus, BigDecimal fee, Fee terms, UUID by, Instant at, LocalDate day,
-                                  String feeItemName, List<Installment> changed, UUID shipmentId,
-                                  BigDecimal shippingFeeWaived) {
-        return settle(first, ofOrder, kind, sourceId, collected, closed, reductions, surplus, fee, terms, by, at, day,
-                feeItemName, changed, shipmentId, shippingFeeWaived, BigDecimal.ZERO);
-    }
-
     /**
      * The surplus pays the fee first, the rest is refundable, and the fee item owes what it did not cover plus
      * {@code carried} - what a closure moved onto it from installments that can no longer fall due
-     * ({@link #closeRemainder(List, UUID, BigDecimal, Fee, UUID, Instant, LocalDate, java.util.Set, BigDecimal,
+     * ({@link #closeRemainder(List, UUID, BigDecimal, Fee, UUID, Instant, LocalDate, java.util.Set,
      * java.util.Set)}).
      */
     private static Outcome settle(Installment first, List<Installment> ofOrder, Kind kind, UUID sourceId,
                                   BigDecimal collected, BigDecimal closed, List<Reduction> reductions,
                                   BigDecimal surplus, BigDecimal fee, Fee terms, UUID by, Instant at, LocalDate day,
                                   String feeItemName, List<Installment> changed, UUID shipmentId,
-                                  BigDecimal shippingFeeWaived, BigDecimal carried) {
+                                  BigDecimal carried) {
         BigDecimal covered = fee.min(surplus);
         BigDecimal refundable = surplus.subtract(covered);
         BigDecimal owed = fee.subtract(covered);
@@ -733,7 +582,7 @@ public final class OrderSettlement {
         OrderSettlement settlement = new OrderSettlement(Identifiers.newId(), first.orderId(), first.contractId(),
                 first.customerId(), first.orderNumber(), first.contractNumber(), kind, sourceId, first.currency(),
                 collected, closed, reduced, surplus, fee, terms.any() ? terms : Fee.none(), covered, refundable, owed,
-                feeItem == null ? null : feeItem.id(), by, at, reductions, shipmentId, shippingFeeWaived, carried);
+                feeItem == null ? null : feeItem.id(), by, at, reductions, shipmentId, carried);
         return new Outcome(settlement, changed, feeItem);
     }
 
@@ -798,30 +647,10 @@ public final class OrderSettlement {
     /** The shipment a {@link Kind#SHIPMENT_RETURNED} settlement closed; null for the other kinds. */
     public UUID shipmentId() { return shipmentId; }
     /**
-     * The part of {@link #closed} that is the order's shipping fee waived (Q-19): a shipment's share, or what a closure
-     * of the rest waived when it left the order with nothing delivered; zero for the other kinds.
-     */
-    public BigDecimal shippingFeeWaived() { return shippingFeeWaived; }
-    /**
      * What a {@link Kind#REMAINDER_CLOSED} settlement carried onto its fee item from the installments before delivery
      * of the batches it closed (audit r3 LM-3): part of {@link #reduced}, owed on the fee item beside
      * {@link #feeOwed}; zero for the other kinds.
      */
     public BigDecimal carriedToFee() { return carriedToFee; }
 
-    /** The goods brought back a closure of the rest waived the shipping fee share of (money m1); zero otherwise. */
-    public BigDecimal returnedGoods() { return returnedGoods; }
-
-    /**
-     * Records {@link #returnedGoods} on a closure of the rest that waived their share - when it is made, and when it is
-     * read back.
-     */
-    public OrderSettlement withReturnedGoods(BigDecimal goods) {
-        BigDecimal value = goods == null ? BigDecimal.ZERO : goods;
-        if (value.signum() < 0 || kind != Kind.REMAINDER_CLOSED && value.signum() != 0) {
-            throw new IllegalArgumentException("Only a closure of the rest records goods brought back, zero or more");
-        }
-        this.returnedGoods = value;
-        return this;
-    }
 }

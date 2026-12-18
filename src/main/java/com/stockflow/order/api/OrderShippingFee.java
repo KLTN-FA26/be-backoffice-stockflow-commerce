@@ -19,8 +19,6 @@ import java.util.UUID;
  * @param plateFees       the order's plate fees above zero, each with the VAT rate of the day asked about - only from
  *                        {@link DeliveredShipments#orderFees} (WF-05 BE-62), empty from {@code shippingFee}. Null
  *                        {@code fee} there means the order has plate fees and no shipping fee
- * @param shippingFeeWaiver the part of the shipping fee waived for shipments of the order that ended undelivered
- *                          (WF-05 Q-19, {@link ShippingFeeWaiver}); {@link ShippingFeeWaiver#NONE} when none did
  * @param addressChangeFees the shipping surcharges of address changes after signing (HOP-DONG-API-2 §C3.2), oldest
  *                          first, each with the VAT rate of the day asked about - only from
  *                          {@link DeliveredShipments#orderFees}, empty from {@code shippingFee}; empty for a CANCELLED
@@ -33,13 +31,12 @@ import java.util.UUID;
  */
 public record OrderShippingFee(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                                String currency, DeliveredShipment.Fee fee, long orderUnits, Instant lastDeliveredAt,
-                               List<DeliveredShipment.Fee> plateFees, ShippingFeeWaiver shippingFeeWaiver,
+                               List<DeliveredShipment.Fee> plateFees,
                                List<DeliveredShipment.AddressChangeFee> addressChangeFees,
                                List<DeliveredShipment.RedeliveryFee> redeliveryFees) {
 
     public OrderShippingFee {
         plateFees = plateFees == null ? List.of() : List.copyOf(plateFees);
-        shippingFeeWaiver = shippingFeeWaiver == null ? ShippingFeeWaiver.NONE : shippingFeeWaiver;
         addressChangeFees = addressChangeFees == null ? List.of() : List.copyOf(addressChangeFees);
         redeliveryFees = redeliveryFees == null ? List.of() : List.copyOf(redeliveryFees);
     }
@@ -47,26 +44,18 @@ public record OrderShippingFee(UUID orderId, String orderNumber, UUID customerId
     /** Without redelivery fees. */
     public OrderShippingFee(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                             String currency, DeliveredShipment.Fee fee, long orderUnits, Instant lastDeliveredAt,
-                            List<DeliveredShipment.Fee> plateFees, ShippingFeeWaiver shippingFeeWaiver,
+                            List<DeliveredShipment.Fee> plateFees,
                             List<DeliveredShipment.AddressChangeFee> addressChangeFees) {
         this(orderId, orderNumber, customerId, contractNumber, currency, fee, orderUnits, lastDeliveredAt, plateFees,
-                shippingFeeWaiver, addressChangeFees, List.of());
+                addressChangeFees, List.of());
     }
 
     /** Without address-change surcharges. */
     public OrderShippingFee(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                             String currency, DeliveredShipment.Fee fee, long orderUnits, Instant lastDeliveredAt,
-                            List<DeliveredShipment.Fee> plateFees, ShippingFeeWaiver shippingFeeWaiver) {
-        this(orderId, orderNumber, customerId, contractNumber, currency, fee, orderUnits, lastDeliveredAt, plateFees,
-                shippingFeeWaiver, List.of());
-    }
-
-    /** No part of the shipping fee waived. */
-    public OrderShippingFee(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
-                            String currency, DeliveredShipment.Fee fee, long orderUnits, Instant lastDeliveredAt,
                             List<DeliveredShipment.Fee> plateFees) {
         this(orderId, orderNumber, customerId, contractNumber, currency, fee, orderUnits, lastDeliveredAt, plateFees,
-                ShippingFeeWaiver.NONE);
+                List.of());
     }
 
     /** The shipping fee alone, as {@link DeliveredShipments#shippingFee} answers. */

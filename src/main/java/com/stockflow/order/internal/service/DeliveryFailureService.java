@@ -114,36 +114,6 @@ public class DeliveryFailureService {
     }
 
     /**
-     * <b>Open business decision A1 (redelivery spec §6.2), kept in this one place.</b> Whether Sales terminating a
-     * return that waited for them waive the shipping fee share of the shipment that came back, as a receipt of the
-     * carrier's own failure does (Q-19). Default, as the owner set it while A1 stays open: a cause that is the
-     * customer's ({@link DeliveryFailureReason#customerAttributable}) waives nothing - the plate and shipping fee lines
-     * stay owed on top of the agreed cancellation fee (D30, D32; the R4 clause has the customer bear the carriage); any
-     * other cause Sales found (OTHER, DAMAGED, LOST after the receipt) keeps today's Q-19 waiver, exactly the share a
-     * carrier-path receipt would have waived (all that is left of the fee when the order ends with nothing delivered).
-     * Flipping A1 is a change of this method alone: payment and invoicing work the share out from what the order hands
-     * them ({@code SettleRemainderClosureCommand.broughtBackGoods}), and the database accepts either answer.
-     *
-     * <p>It decides the waiver on every termination it applies to, whatever carrier returns the order had before (review
-     * money M2): a return it keeps owed is never waived through the Q-19 "whole return" edge either
-     * ({@code OrderServiceImpl.ReturnsClosed}). A contract drawn up before the failed-delivery clause existed follows the
-     * same switch (money m5; D58 (5) changes only the redelivery fee for such a contract, never the shipping fee).</p>
-     */
-    static boolean waivesShippingFeeOnTermination(DeliveryFailureReason decidedCause) {
-        return decidedCause != null && !decidedCause.customerAttributable();
-    }
-
-    /**
-     * Whether a termination now decides the money of {@code failure}'s shipment under A1: its units wait for this
-     * decision on the path the change introduced ({@code OrderShipment.awaitsDecision}). A row the backfill of
-     * V20261217000400 marked owed again keeps the money rules it had (D58 (9)): A1 is not applied to it.
-     */
-    static boolean owedAgainAtItsReceipt(Order order, DeliveryFailureCase failure) {
-        return order.shipments().stream().filter(s -> s.id().equals(failure.failedShipmentId())).findFirst()
-                .map(OrderShipment::awaitsDecision).orElse(false);
-    }
-
-    /**
      * A case as Sales and the warehouse read it.
      *
      * @param heldUnits        the units of each line held for it again at the warehouse - what a redelivery is released
@@ -956,8 +926,8 @@ public class DeliveryFailureService {
      * <p>Redelivery spec r2, review lifecycle m1: deciding records, on every OPEN case it closes, the cause Sales found
      * for that case ({@code Cancel.cause} for this one, {@code Cancel.otherCauses} for the others - never one cause for
      * all), and on what footing they terminated ({@code Cancel.basis}, review item 9). The shipment's own reason stays as
-     * the carrier gave it. The causes do not change what the fee may be; whether a returned shipment's shipping fee share
-     * is waived is A1 ({@link #waivesShippingFeeOnTermination}), per case.</p>
+     * the carrier gave it. The causes do not change what the fee may be; no shipping fee is waived (owner decision 18/12/2026
+     * removed the WF-05 Q-19 waiver and with it open decision A1).</p>
      *
      * @throws BusinessException {@code DELIVERY_FAILURE_CASE_NOT_FOUND}; {@code DELIVERY_FAILURE_INVALID_TRANSITION}
      *         (the case closed);
@@ -1105,25 +1075,6 @@ public class DeliveryFailureService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, ("Order %s has nothing left to close; no fee is "
                     + "kept on it").formatted(order.orderNumber()));
         }
-        // A1 (waivesShippingFeeOnTermination), per case: the returns this termination closes on the path the change
-        // introduced, split by the cause Sales found for each. Rows backfilled before RTM-RETURNED keep their old money
-        // rules (D58 (9)) and are in neither set.
-        java.util.Set<UUID> waived = new java.util.LinkedHashSet<>();
-        java.util.Set<UUID> kept = new java.util.LinkedHashSet<>();
-        for (DeliveryFailureCase each : undecided) {
-            // Review money M1 (owner decision 7): a case decided to deliver again and terminated before its handover is
-            // weighed too, per case, with the cause recorded at its decision - never spilling onto another case.
-            DeliveryFailureReason cause = each.status() == DeliveryFailureCase.Status.OPEN ? command.causeOf(each, named)
-                    : each.decidedCause();
-            if (restToClose && owedAgainAtItsReceipt(order, each)) {
-                // P7a: a GT case weighs whose fault Sales found - the seller's waives the share, the customer's keeps it.
-                boolean waives = each.legacy() ? waivesShippingFeeOnTermination(cause)
-                        : each.faultGroup() == DeliveryFailureDecision.FaultGroup.SELLER;
-                (waives ? waived : kept).add(each.failedShipmentId());
-            }
-        }
-        OrderServiceImpl.ReturnsClosed returns = waived.isEmpty() && kept.isEmpty() ? null
-                : new OrderServiceImpl.ReturnsClosed(waived, kept);
         for (DeliveryFailureCase each : undecided) {
             each.cancel(command.note(), command.causeOf(each, named), command.basis(), by, now);
             cases.save(each);
@@ -1133,11 +1084,11 @@ public class DeliveryFailureService {
         // refundable is worked out with them; what still waited is dropped once the closure leaves nothing to decide.
         orderService.reevaluateTripFees(order, by, now);
         if (held) {
-            orderService.closeUndelivered(orderId, command.note(), command.agreedFee(), returns, by, now);
+            orderService.closeUndelivered(orderId, command.note(), command.agreedFee(), by, now);
         } else if (restToClose) {
             // Not held - goods terminated before their receipt, or the hold lifted by an earlier decision to deliver
             // again: the order is PARTIALLY_FULFILLED, and its rest is closed as a termination closes it.
-            orderService.closeRemainderOfReturn(orderId, command.note(), command.agreedFee(), returns, by, now);
+            orderService.closeRemainderOfReturn(orderId, command.note(), command.agreedFee(), by, now);
         } else {
             // Nothing outstanding (checked above): its rest was closed before - cases left open by WF-05 review F1
             // before its fix - so only the cases close.

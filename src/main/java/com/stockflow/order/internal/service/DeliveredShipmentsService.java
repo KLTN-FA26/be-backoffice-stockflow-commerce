@@ -6,8 +6,6 @@ import com.stockflow.order.api.DeliveredShipments;
 import com.stockflow.order.api.FeeKind;
 import com.stockflow.order.api.OrderShipmentStatus;
 import com.stockflow.order.api.OrderShippingFee;
-import com.stockflow.order.api.ShippingFeeWaiver;
-import com.stockflow.order.api.ShippingFeeWaivers;
 import com.stockflow.order.internal.domain.Order;
 import com.stockflow.order.internal.domain.OrderFee;
 import com.stockflow.order.internal.domain.OrderId;
@@ -60,12 +58,11 @@ class DeliveredShipmentsService implements DeliveredShipments {
     private final SalesContractRepository contracts;
     private final TaxRates taxRates;
     private final ProductService products;
-    private final ShippingFeeWaivers waivers;
     private final ShippingAddressChanges addressChanges;
     private final com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures;
 
     DeliveredShipmentsService(OrderRepository orders, SalesContractRepository contracts, TaxRates taxRates,
-                              ProductService products, ShippingFeeWaivers waivers,
+                              ProductService products,
                               ShippingAddressChanges addressChanges,
                               com.stockflow.order.internal.domain.DeliveryFailureCases deliveryFailures) {
         this.deliveryFailures = deliveryFailures;
@@ -74,7 +71,6 @@ class DeliveredShipmentsService implements DeliveredShipments {
         this.contracts = contracts;
         this.taxRates = taxRates;
         this.products = products;
-        this.waivers = waivers;
     }
 
     @Override
@@ -142,7 +138,7 @@ class DeliveredShipmentsService implements DeliveredShipments {
         return Optional.of(new DeliveredShipment(orderId, order.orderNumber().value(), order.customerId(),
                 contractNumber, shipmentId, shipment.carriage() == null ? null : shipment.carriage().shipmentCode(),
                 shipment.deliveryBatchId(), deliveredAt, currency(order), lines, fees, orderUnits(order),
-                units(carried), orderGoodsValue(order), shippingFeeWaiver(order),
+                units(carried), orderGoodsValue(order),
                 addressChangeFees(order, rates), redeliveryFees(order, shipment, rates), shippingBasis(order)));
     }
 
@@ -275,33 +271,8 @@ class DeliveredShipmentsService implements DeliveredShipments {
     }
 
     /**
-     * The order's shipping fee waived because shipments of it ended undelivered, with VAT, and the fee line with VAT it
-     * is a share of (WF-05 decision Q-19, owner 2026-11-23: a shipment the carrier brought back, or Sales closed as
-     * lost, waives the fee in proportion to its goods' share of the order's goods value; an order that ends with
-     * nothing delivered waives all of it). Invoicing invoices the fee less this ({@code FeeAllocation.shippingFeeOwed}),
-     * so that it invoices what payment collects.
-     *
-     * <p><b>Payment's figure, not a second copy of its rule.</b> Payment works each waiver out as it settles a shipment
-     * or a closure of the rest ({@code OrderSettlement.shippingFeeShare}) and the order keeps its answer on the shipment
-     * and on the closure; {@link ShippingFeeWaivers#waivedOf} is their sum. Recomputing it here from the shipments'
-     * statuses missed the closures' waivers (Q-19 edge), a shipment closed as lost, and a RETURNED shipment whose money
-     * waits for its return receipt (Q-7) - and counted a lost-closed shipment as still pending. The sum is bounded by
-     * the fee line, as the database bounds it ({@code V20261216000300}); the bound here only keeps a fee line edited
-     * after the fact from producing a negative fee owed.</p>
-     */
-    ShippingFeeWaiver shippingFeeWaiver(Order order) {
-        BigDecimal fee = order.fees().stream().filter(f -> f.kind() == FeeKind.SHIPPING_FEE)
-                .map(f -> f.gross().amount()).reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(0, RoundingMode.HALF_UP);
-        if (fee.signum() <= 0) {
-            return ShippingFeeWaiver.NONE;
-        }
-        return new ShippingFeeWaiver(waivers.waivedOf(order.id().value()).min(fee), fee);
-    }
-
-    /**
      * What the goods the order means to deliver as it stands now are worth before tax - its lines less what was
-     * closed, at their prices: what invoicing shares the shipping fee by (Q-19), as {@code orderUnits} counts them.
+     * closed, at their prices: what invoicing shares a legacy shipping fee by, as {@code orderUnits} counts them.
      */
     private static BigDecimal orderGoodsValue(Order order) {
         return order.lines().stream().map(line -> line.unitPrice().amount()
@@ -323,6 +294,10 @@ class DeliveredShipmentsService implements DeliveredShipments {
             return Optional.empty();
         }
         Order order = found.get();
+        if (order.status() == com.stockflow.order.api.OrderStatus.CANCELLED) {
+            // A whole cancellation cancelled the fee's installments with the rest: nothing of it is owed or invoiced.
+            return Optional.empty();
+        }
         Optional<OrderFee> shipping = order.fees().stream()
                 .filter(fee -> fee.kind() == FeeKind.SHIPPING_FEE && fee.amount().amount().signum() > 0)
                 .findFirst();
@@ -340,8 +315,7 @@ class DeliveredShipmentsService implements DeliveredShipments {
                 rateOf(TaxClass.valueOf(TaxRates.STANDARD), rates, fee.taxRate()), fee.taxRate());
         String contractNumber = contracts.findLiveByOrderId(orderId).map(SalesContract::contractNumber).orElse(null);
         return Optional.of(new OrderShippingFee(orderId, order.orderNumber().value(), order.customerId(),
-                contractNumber, currency(order), whole, orderUnits(order), lastDeliveredAt, List.of(),
-                shippingFeeWaiver(order)));
+                contractNumber, currency(order), whole, orderUnits(order), lastDeliveredAt, List.of()));
     }
 
     /**
@@ -376,7 +350,7 @@ class DeliveredShipmentsService implements DeliveredShipments {
             OrderShippingFee fee = shipping.get();
             return Optional.of(new OrderShippingFee(fee.orderId(), fee.orderNumber(), fee.customerId(),
                     fee.contractNumber(), fee.currency(), fee.fee(), fee.orderUnits(), fee.lastDeliveredAt(), plates,
-                    fee.shippingFeeWaiver(), surcharges, redeliveries));
+                    surcharges, redeliveries));
         }
         Instant lastDeliveredAt = order.shipments().stream()
                 .filter(shipment -> shipment.status() == OrderShipmentStatus.DELIVERED && shipment.outcomeAt() != null)
@@ -386,7 +360,7 @@ class DeliveredShipmentsService implements DeliveredShipments {
         String contractNumber = contracts.findLiveByOrderId(orderId).map(SalesContract::contractNumber).orElse(null);
         return Optional.of(new OrderShippingFee(orderId, order.orderNumber().value(), order.customerId(),
                 contractNumber, currency(order), null, orderUnits(order), lastDeliveredAt, plates,
-                ShippingFeeWaiver.NONE, surcharges, redeliveries));
+                surcharges, redeliveries));
     }
 
     /**

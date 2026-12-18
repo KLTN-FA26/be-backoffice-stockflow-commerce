@@ -61,10 +61,8 @@ SELECT pg_temp.expect_true('G1 no freight_origin, no freight_origin_change', NOT
 SELECT pg_temp.expect_true('G2 no set-once function of the freight origin left behind', NOT EXISTS (
     SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
      WHERE n.nspname = 'ordering' AND p.proname = 'guard_freight_origin_set_once'));
-SELECT pg_temp.expect_true('G3 the kept distances and the estimates'' origin key stay', EXISTS (
-    SELECT 1 FROM pg_tables WHERE schemaname = 'ordering' AND tablename = 'freight_road_distance') AND EXISTS (
-    SELECT 1 FROM information_schema.columns WHERE table_schema = 'ordering'
-       AND table_name = 'quote_shipping_estimate' AND column_name = 'freight_origin_key'));
+SELECT pg_temp.expect_true('G3 the kept distances stay (the estimates went with V20270421006010)', EXISTS (
+    SELECT 1 FROM pg_tables WHERE schemaname = 'ordering' AND tablename = 'freight_road_distance'));
 SELECT pg_temp.expect_true('G4 the set-once trigger is on', EXISTS (
     SELECT 1 FROM pg_trigger WHERE tgname = 'tg_warehouse_address_set_once' AND tgenabled = 'O'));
 

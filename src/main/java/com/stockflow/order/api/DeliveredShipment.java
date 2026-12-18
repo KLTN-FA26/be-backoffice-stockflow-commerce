@@ -24,8 +24,8 @@ import java.util.UUID;
  * @param unitsInShipment       the pieces this shipment carried
  * @param orderGoodsValue       what the goods the order means to deliver as it stands now are worth before tax - its
  *                              lines less what was closed, at their prices: what the shipping fee is shared out by
- *                              (WF-05 Q-19: by value, as payment waives it). Null from a caller that does not say
- * @param shippingFeeWaiver     the part of the shipping fee waived for shipments that ended undelivered (Q-19)
+ *                              (a legacy fee line of an order signed before 18/12/2026). Null from a caller that
+ *                              does not say
  * @param addressChangeFees     the shipping surcharges agreed for changes of the delivery address after signing
  *                              (HOP-DONG-API-2 §C3.2), oldest first, whole: the invoice decides which original carries
  *                              them. Empty for an order with none, and for a CANCELLED order
@@ -36,14 +36,13 @@ import java.util.UUID;
 public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                                 UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
                                 String currency, List<Line> lines, List<Fee> fees, long orderUnits,
-                                long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver,
+                                long unitsInShipment, BigDecimal orderGoodsValue,
                                 List<AddressChangeFee> addressChangeFees, List<RedeliveryFee> redeliveryFees,
                                 ShippingBasis shippingBasis) {
 
     public DeliveredShipment {
         lines = List.copyOf(lines);
         fees = List.copyOf(fees);
-        shippingFeeWaiver = shippingFeeWaiver == null ? ShippingFeeWaiver.NONE : shippingFeeWaiver;
         addressChangeFees = addressChangeFees == null ? List.of() : List.copyOf(addressChangeFees);
         redeliveryFees = redeliveryFees == null ? List.of() : List.copyOf(redeliveryFees);
     }
@@ -52,11 +51,11 @@ public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerI
     public DeliveredShipment(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                              UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
                              String currency, List<Line> lines, List<Fee> fees, long orderUnits,
-                             long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver,
+                             long unitsInShipment, BigDecimal orderGoodsValue,
                              List<AddressChangeFee> addressChangeFees, List<RedeliveryFee> redeliveryFees) {
         this(orderId, orderNumber, customerId, contractNumber, shipmentId, shipmentCode, deliveryBatchId, deliveredAt,
-                currency, lines, fees, orderUnits, unitsInShipment, orderGoodsValue, shippingFeeWaiver,
-                addressChangeFees, redeliveryFees, null);
+                currency, lines, fees, orderUnits, unitsInShipment, orderGoodsValue, addressChangeFees, redeliveryFees,
+                null);
     }
 
     /**
@@ -90,11 +89,10 @@ public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerI
     public DeliveredShipment(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                              UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
                              String currency, List<Line> lines, List<Fee> fees, long orderUnits,
-                             long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver,
+                             long unitsInShipment, BigDecimal orderGoodsValue,
                              List<AddressChangeFee> addressChangeFees) {
         this(orderId, orderNumber, customerId, contractNumber, shipmentId, shipmentCode, deliveryBatchId, deliveredAt,
-                currency, lines, fees, orderUnits, unitsInShipment, orderGoodsValue, shippingFeeWaiver,
-                addressChangeFees, List.of());
+                currency, lines, fees, orderUnits, unitsInShipment, orderGoodsValue, addressChangeFees, List.of());
     }
 
     /**
@@ -141,18 +139,18 @@ public record DeliveredShipment(UUID orderId, String orderNumber, UUID customerI
     public DeliveredShipment(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                              UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
                              String currency, List<Line> lines, List<Fee> fees, long orderUnits,
-                             long unitsInShipment, BigDecimal orderGoodsValue, ShippingFeeWaiver shippingFeeWaiver) {
+                             long unitsInShipment, BigDecimal orderGoodsValue) {
         this(orderId, orderNumber, customerId, contractNumber, shipmentId, shipmentCode, deliveryBatchId, deliveredAt,
-                currency, lines, fees, orderUnits, unitsInShipment, orderGoodsValue, shippingFeeWaiver, List.of());
+                currency, lines, fees, orderUnits, unitsInShipment, orderGoodsValue, List.of());
     }
 
-    /** As before the fee was shared by value: no goods value said, nothing waived. */
+    /** As before the fee was shared by value: no goods value said. */
     public DeliveredShipment(UUID orderId, String orderNumber, UUID customerId, String contractNumber,
                              UUID shipmentId, String shipmentCode, UUID deliveryBatchId, Instant deliveredAt,
                              String currency, List<Line> lines, List<Fee> fees, long orderUnits,
                              long unitsInShipment) {
         this(orderId, orderNumber, customerId, contractNumber, shipmentId, shipmentCode, deliveryBatchId, deliveredAt,
-                currency, lines, fees, orderUnits, unitsInShipment, null, ShippingFeeWaiver.NONE);
+                currency, lines, fees, orderUnits, unitsInShipment, (BigDecimal) null);
     }
 
     /** What this shipment's goods are worth before tax: each line's pieces at the order's price of one. */

@@ -29,7 +29,10 @@ public final class SupplementRules {
     public static final String ORDER_CANCELLED = "ORDER_CANCELLED";
     public static final String CONTRACT_CUSTOMER_SIGNED = "CONTRACT_CUSTOMER_SIGNED";
     public static final String CONTRACT_SIGNED = "CONTRACT_SIGNED";
-    /** An order line without its cartons or its surcharge: the order's shipping fee could not be worked out again. */
+    /**
+     * An order line not in cartons: the supplement could not rebuild its delivery plan. A line's shipping surcharge is no
+     * longer asked for (owner decision 18/12/2026: there is no shipping fee, the unit price includes delivery).
+     */
     public static final String ORDER_WITHOUT_SHIPPING_PLAN = "ORDER_WITHOUT_SHIPPING_PLAN";
 
     /** {@code details.reason} of {@code QUOTE_SUPPLEMENT_LINE_INVALID}. */
@@ -77,8 +80,7 @@ public final class SupplementRules {
         if (order.lines().stream().anyMatch(OrderLine::isReserved)) {
             return ORDER_NOT_DRAFT;
         }
-        if (order.lines().stream().anyMatch(line -> line.cartons() == null
-                || line.shippingSurchargePerCarton() == null)) {
+        if (order.lines().stream().anyMatch(line -> line.cartons() == null)) {
             return ORDER_WITHOUT_SHIPPING_PLAN;
         }
         return null;

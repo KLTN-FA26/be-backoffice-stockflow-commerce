@@ -3984,8 +3984,6 @@ class FtlDispatchIntegrationTest {
         assertThat(((BigDecimal) settled.get("fee_amount")).longValue()).isZero();
         assertThat(((BigDecimal) settled.get("refundable_amount")).longValue()).as("the 7,200,000 paid")
                 .isEqualTo(7_200_000L);
-        assertThat(jdbc.queryForObject("SELECT shipping_fee_waived_amount::bigint FROM payment.order_settlement "
-                + "WHERE order_id = ?", Long.class, orderId)).isZero();
         assertThat(jdbc.queryForObject("SELECT SUM(cancelled_quantity) FROM ordering.order_line WHERE order_id = ?",
                 Integer.class, orderId)).as("the owed units closed with the rest").isEqualTo(4);
         assertThat(orders.findById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.RETURNED);
@@ -4337,10 +4335,9 @@ class FtlDispatchIntegrationTest {
     }
 
     @Test
-    @DisplayName("open decision A1 under P7a (GT-1, GT-7): a termination is the customer's fault, so it keeps the "
-            + "shipping fee owed - nothing waived, the goods paid refundable; the seller's fault cannot terminate "
-            + "(409 DELIVERY_FAILURE_DECISION_NOT_ALLOWED, only redeliveries allowed), so it never waives the fee "
-            + "through a termination")
+    @DisplayName("P7a (GT-1, GT-7): a termination is the customer's fault - nothing waived (no shipping fee is waived "
+            + "since 18/12/2026), the goods paid refundable; the seller's fault cannot terminate "
+            + "(409 DELIVERY_FAILURE_DECISION_NOT_ALLOWED, only redeliveries allowed)")
     void theShippingFeeOnTerminationFollowsTheCause() throws Exception {
         // Two customers, two SKUs: goods put away while a case of the same SKU waits are held for that case first.
         UUID[] customers = shippedWithAFee(tx.execute(s -> ReferenceRows.customer(entityManager)));
@@ -4353,9 +4350,8 @@ class FtlDispatchIntegrationTest {
                 .andExpect(jsonPath("$.details.allowed.length()").value(2))
                 .andExpect(jsonPath("$.details.allowed[1]").value("REDELIVER_SEPARATE"));
 
-        assertThat(jdbc.queryForMap("SELECT shipping_fee_waived_amount::bigint AS waived, refundable_amount::bigint "
-                + "AS refundable FROM payment.order_settlement WHERE order_id = ?", customers[0]))
-                .containsEntry("waived", 0L).containsEntry("refundable", 24_000_000L);
+        assertThat(jdbc.queryForObject("SELECT refundable_amount::bigint FROM payment.order_settlement "
+                + "WHERE order_id = ?", Long.class, customers[0])).isEqualTo(24_000_000L);
         assertThat(caseRow(sellers[1])).as("refused: still waiting for Sales").containsEntry("status", "OPEN");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM payment.order_settlement WHERE order_id = ?", Long.class,
                 sellers[0])).isZero();

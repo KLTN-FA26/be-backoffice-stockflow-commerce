@@ -1420,8 +1420,6 @@ public enum ErrorCode {
     /** HOP-DONG-API-2 LE: a delivery batch is estimated only while nothing of it was handed over and it is not closed. */
     LOAD_ESTIMATE_BATCH_NOT_ELIGIBLE("Only a delivery batch with nothing handed over and not closed can be estimated",
             409),
-    QUOTE_SHIPPING_ESTIMATE_NO_VEHICLE_TYPE("No active vehicle type to estimate with", 409),
-    QUOTE_SHIPPING_ESTIMATE_TOO_MANY_CARTONS("Too many cartons to estimate at once", 422),
     // ---- The shipping fee from the vehicle budget (shipping fee plan 2026-12-01, HOP-DONG-API §3.1; VC-1 .. VC-15)
     /** VC-7: a quote is sent only with the delivery address the customer will accept with it. */
     QUOTE_DELIVERY_ADDRESS_REQUIRED("Choose the delivery address before sending the quote", 422),

@@ -101,7 +101,7 @@ final class OrderPersistenceMapper {
                         row.getFailureReason(), row.getFailureNote(), row.getCarriage())
                         .restoreDeliveryBatch(row.getDeliveryBatchId())
                         .restoreUnitsClosed(row.getUnitsClosedAt())
-                        .restoreClosedMoney(row.getClosedGoodsValue(), row.getShippingFeeWaived())
+                        .restoreClosedMoney(row.getClosedGoodsValue())
                         .restoreDecisionFacts(row.getPathFixedAt(), row.getOwedAgainEndedAt())
                         .restoreRedelivered(row.getRedeliveredAt())
                         .restoreShortfallSettledAt(row.getShortfallSettledAt())

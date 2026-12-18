@@ -67,11 +67,8 @@ class ContractLiquidationFactsTest {
     private final ContractLiquidationDocument document = mock(ContractLiquidationDocument.class);
     private final ContractPaperService papers = new ContractPaperService(contracts, mock(DeliveryBatchService.class),
             orders, returns, ledger, shared, mock(ContractAppendixDocument.class), document,
-            mock(ShippingAddressChanges.class), Clock.fixed(Instant.parse("2026-12-28T03:00:00Z"), ZoneOffset.UTC),
-            orderId -> this.waived);
+            mock(ShippingAddressChanges.class), Clock.fixed(Instant.parse("2026-12-28T03:00:00Z"), ZoneOffset.UTC));
     private Order order;
-    /** What payment's settlements waived of the shipping fee, as {@code ShippingFeeWaivers} reads it (money m2). */
-    private BigDecimal waived = BigDecimal.ZERO;
 
     /** 10 cups and 5 lids, a plate fee and a shipping fee; S1 carries 6 cups, S2 the other 4 and the lids. */
     @BeforeEach
@@ -156,22 +153,21 @@ class ContractLiquidationFactsTest {
 
     @Test
     @DisplayName("a partial carrier return: the shipment brought back is not performed - 6 cups are - and its goods "
-            + "and the waived share of the fee were paid back; the contract's value stays as signed")
+            + "were paid back, the shipping fee kept whole (owner 18/12/2026); the contract's value stays as signed")
     void aPartialCarrierReturn() {
         order.recordShipmentDelivered(S1, DELIVERY, STAFF);
         comesBack(S2);
         contract("COMPLETED");
-        // Payment closed S2's goods (440,000 + 110,000) and waived its share of the fee (75,000): owed 1,300,000.
-        books("1300000", "1925000", "625000", "0", "0");
-        waived = new BigDecimal("75000");
+        // Payment closed S2's goods (440,000 + 110,000) and nothing of the fee: owed 1,375,000.
+        books("1375000", "1925000", "550000", "0", "0");
 
         ContractLiquidationDocument.Facts facts = drawn();
         assertThat(facts.contractValue()).isEqualByComparingTo(CONTRACT_VALUE);
         assertThat(facts.performedValue()).as("6 cups with VAT").isEqualByComparingTo("660000");
-        assertThat(facts.otherCharges()).as("plate fee 550,000 + shipping fee kept 90,000")
-                .isEqualByComparingTo("640000");
+        assertThat(facts.otherCharges()).as("plate fee 550,000 + shipping fee 165,000")
+                .isEqualByComparingTo("715000");
         assertThat(facts.charges()).containsExactly("Phí khuôn, bản in", "Phí vận chuyển");
-        assertThat(facts.refunded()).isEqualByComparingTo("625000");
+        assertThat(facts.refunded()).isEqualByComparingTo("550000");
         assertThat(facts.remaining()).isZero();
         assertThat(facts.goods()).extracting(ContractLiquidationDocument.GoodsLine::delivered)
                 .as("only the delivered shipment counts").containsExactly(6L, 0L);
@@ -179,39 +175,22 @@ class ContractLiquidationFactsTest {
 
     @Test
     @DisplayName("nothing delivered (Q-6): the contract LIQUIDATED is accepted, the value performed is 0, the reason "
-            + "says the goods could not be delivered, the plate fee kept and the rest paid back")
+            + "says the goods could not be delivered, the plate fee and the shipping fee kept (no waiver since "
+            + "18/12/2026) and the rest paid back")
     void nothingDelivered() {
         comesBack(S1);
         comesBack(S2);
         assertThat(order.deliveredSomething()).isFalse();
         contract("LIQUIDATED");
-        books("550000", "1925000", "1375000", "0", "0");
-        waived = new BigDecimal("165000");
+        books("715000", "1925000", "1210000", "0", "0");
 
         ContractLiquidationDocument.Facts facts = drawn();
         assertThat(facts.performedValue()).isZero();
-        assertThat(facts.otherCharges()).as("the plate fee").isEqualByComparingTo("550000");
-        assertThat(facts.charges()).as("the shipping fee is waived whole when nothing was delivered (Q-19)")
-                .containsExactly("Phí khuôn, bản in");
+        assertThat(facts.otherCharges()).as("the plate fee and the shipping fee").isEqualByComparingTo("715000");
+        assertThat(facts.charges()).containsExactly("Phí khuôn, bản in", "Phí vận chuyển");
         assertThat(facts.remaining()).isZero();
         assertThat(facts.reason()).contains(order.orderNumber().value()).contains("giao không thành công");
         assertThat(facts.goods()).allSatisfy(line -> assertThat(line.delivered()).isZero());
-    }
-
-    @Test
-    @DisplayName("review money m2: nothing delivered, but a termination for a cause of the customer's kept the shipping "
-            + "fee owed (A1) - the paper names it among the fees kept, read from what was waived, not from 'nothing "
-            + "delivered'")
-    void nothingDeliveredWithTheShippingFeeKept() {
-        comesBack(S1);
-        comesBack(S2);
-        contract("LIQUIDATED");
-        books("715000", "1925000", "1210000", "0", "0");
-        waived = BigDecimal.ZERO;
-
-        ContractLiquidationDocument.Facts facts = drawn();
-        assertThat(facts.otherCharges()).isEqualByComparingTo("715000");
-        assertThat(facts.charges()).containsExactly("Phí khuôn, bản in", "Phí vận chuyển");
     }
 
     @Test

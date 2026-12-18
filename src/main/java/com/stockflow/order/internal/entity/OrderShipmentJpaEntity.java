@@ -82,10 +82,6 @@ public class OrderShipmentJpaEntity extends BaseEntity {
     @Column(name = "closed_goods_value", precision = 19, scale = 4)
     private BigDecimal closedGoodsValue;
 
-    /** WF-05 Q-19: the part of the order's shipping fee payment waived when the units were closed; 0 otherwise. */
-    @Column(name = "shipping_fee_waived", nullable = false, precision = 19, scale = 4)
-    private BigDecimal shippingFeeWaived = BigDecimal.ZERO;
-
     /**
      * Redelivery spec G2: when the return receipt (or a lost closure, or a termination) fixed the shipment's path -
      * set with {@link #unitsClosedAt} by everything written since V20270202000100, null on older rows, which keep their
@@ -168,10 +164,9 @@ public class OrderShipmentJpaEntity extends BaseEntity {
         this.failureNote = failureNote;
     }
 
-    public void applyUnitsClosed(Instant at, BigDecimal goodsValue, BigDecimal feeWaived) {
+    public void applyUnitsClosed(Instant at, BigDecimal goodsValue) {
         this.unitsClosedAt = at;
         this.closedGoodsValue = goodsValue;
-        this.shippingFeeWaived = feeWaived == null ? BigDecimal.ZERO : feeWaived;
     }
 
     /** Redelivery spec G2 and R1: when the path was fixed, and when units owed again stopped being owed. */
@@ -206,7 +201,6 @@ public class OrderShipmentJpaEntity extends BaseEntity {
     public Instant getOwedAgainEndedAt() { return owedAgainEndedAt; }
     public Instant getUnitsClosedAt() { return unitsClosedAt; }
     public BigDecimal getClosedGoodsValue() { return closedGoodsValue; }
-    public BigDecimal getShippingFeeWaived() { return shippingFeeWaived; }
 
     public UUID getOrderId() { return orderId; }
     public Map<UUID, Integer> getQuantities() { return quantities; }

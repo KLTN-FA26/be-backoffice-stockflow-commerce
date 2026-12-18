@@ -9,7 +9,7 @@ import com.stockflow.common.security.PermissionResource;
  * label when the vehicle budget's contingency it was made for went (owner decision 2026-12-05), so the grants roles hold
  * stay as they are.
  *
- * <p>A marker, not a bean, as {@link QuoteShippingEstimateResourceDeclaration}: {@code PermissionCatalogValidator} scans
+ * <p>A marker, not a bean: {@code PermissionCatalogValidator} scans
  * the classpath for {@code @PermissionResource}.</p>
  */
 @PermissionResource(

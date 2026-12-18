@@ -462,12 +462,11 @@ class DeliveryFailureGoodsReceivedTest {
                     assertThat(e.fieldErrors()).extracting(com.stockflow.common.api.FieldError::field)
                             .containsExactly("cause");
                 });
-        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any(), any());
+        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any());
     }
 
     @Test
-    @DisplayName("A1 default: a customer's cause keeps the shipping fee owed - nothing waived; the cause is recorded, "
-            + "the carrier's reason untouched")
+    @DisplayName("a customer's cause: nothing waived; the cause is recorded, the carrier's reason untouched")
     void aCustomerCauseWaivesNothing() {
         Order order = partlyReturned(DeliveryFailureReason.OTHER);
         DeliveryFailureCase failure = receivedWhileWaiting(order);
@@ -478,17 +477,17 @@ class DeliveryFailureGoodsReceivedTest {
 
         // P7c: the order is not held - PARTIALLY_FULFILLED with the units owed again - so its rest closes as not held.
         verify(orderService).closeRemainderOfReturn(eq(order.id().value()), any(), any(),
-                eq(new OrderServiceImpl.ReturnsClosed(java.util.Set.of(), java.util.Set.of(S2))),
                 eq(STAFF), any());
-        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any(), any());
+        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any());
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.CANCELLED);
         assertThat(failure.decidedCause()).isEqualTo(DeliveryFailureReason.REFUSED);
         assertThat(failure.failureReason()).isEqualTo(DeliveryFailureReason.OTHER);
     }
 
     @Test
-    @DisplayName("A1: a cause Sales found not to be the customer's keeps today's Q-19 waiver for the returned shipment")
-    void aNonCustomerCauseKeepsTheQ19Waiver() {
+    @DisplayName("owner 18/12/2026 (Q-19 and A1 removed): a cause Sales found not to be the customer's waives nothing "
+            + "either - the rest closes the same way")
+    void aNonCustomerCauseWaivesNothingEither() {
         Order order = partlyReturned(DeliveryFailureReason.CUSTOMER_ABSENT);
         DeliveryFailureCase failure = receivedWhileWaiting(order);
 
@@ -497,9 +496,8 @@ class DeliveryFailureGoodsReceivedTest {
                 DeliveryFailureCase.TerminationBasis.AGREED), STAFF);
 
         verify(orderService).closeRemainderOfReturn(eq(order.id().value()), any(), any(),
-                eq(new OrderServiceImpl.ReturnsClosed(java.util.Set.of(S2), java.util.Set.of())),
                 eq(STAFF), any());
-        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any(), any());
+        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any());
         assertThat(failure.decidedCause()).isEqualTo(DeliveryFailureReason.OTHER);
     }
 
@@ -520,25 +518,13 @@ class DeliveryFailureGoodsReceivedTest {
                 order.deliveredAt(), order.deliveryFailureReason(), null, null, null);
         DeliveryFailureCase failure = receivedWhileWaiting(order);
         assertThat(failure.openedAt()).as("its own receipt, after the backfill's date").isEqualTo(day(4));
-        assertThat(DeliveryFailureService.owedAgainAtItsReceipt(order, failure)).isFalse();
 
         service.cancelUndelivered(order.id().value(), failure.id(), new DeliveryFailureService.Cancel(
                 "Hãng giao sai, không do khách", null, DeliveryFailureReason.OTHER,
                 DeliveryFailureCase.TerminationBasis.AGREED), STAFF);
 
-        verify(orderService).closeUndelivered(eq(order.id().value()), any(), any(),
-                org.mockito.ArgumentMatchers.isNull(), eq(STAFF), any());
-        verify(orderService, never()).closeRemainderOfReturn(any(), any(), any(), any(), any(), any());
-    }
-
-    @Test
-    @DisplayName("the A1 switch: the customer's three waive nothing, every other cause waives, no cause waives nothing")
-    void theA1Switch() {
-        for (DeliveryFailureReason cause : DeliveryFailureReason.values()) {
-            assertThat(DeliveryFailureService.waivesShippingFeeOnTermination(cause)).as(cause.name())
-                    .isEqualTo(!cause.customerAttributable());
-        }
-        assertThat(DeliveryFailureService.waivesShippingFeeOnTermination(null)).isFalse();
+        verify(orderService).closeUndelivered(eq(order.id().value()), any(), any(), eq(STAFF), any());
+        verify(orderService, never()).closeRemainderOfReturn(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -609,7 +595,7 @@ class DeliveryFailureGoodsReceivedTest {
 
         verify(orders).save(order);
         verify(orderService).closeRemainderOfReturn(eq(order.id().value()), any(), any(),
-                eq(new OrderServiceImpl.ReturnsClosed(java.util.Set.of(), java.util.Set.of(S2))), eq(STAFF), any());
+                eq(STAFF), any());
         assertThat(order.status()).isEqualTo(com.stockflow.order.api.OrderStatus.PARTIALLY_FULFILLED);
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.CANCELLED);
         assertThat(failure.terminationBasis()).isEqualTo(DeliveryFailureCase.TerminationBasis.AGREED);
@@ -643,7 +629,7 @@ class DeliveryFailureGoodsReceivedTest {
         assertThat(((com.stockflow.common.error.BusinessException) thrown).fieldErrors())
                 .anySatisfy(field -> assertThat(field.field()).isEqualTo("basis"));
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.OPEN);
-        verify(orderService, never()).closeRemainderOfReturn(any(), any(), any(), any(), any(), any());
+        verify(orderService, never()).closeRemainderOfReturn(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -703,8 +689,8 @@ class DeliveryFailureGoodsReceivedTest {
                 null, null, DeliveryFailureCase.TerminationBasis.AGREED), STAFF);
 
         verify(orderService).closeRemainderOfReturn(eq(order.id().value()), any(), any(),
-                eq(new OrderServiceImpl.ReturnsClosed(java.util.Set.of(S2), java.util.Set.of())), eq(STAFF), any());
-        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any(), any());
+                eq(STAFF), any());
+        verify(orderService, never()).closeUndelivered(any(), any(), any(), any(), any());
         assertThat(failure.status()).isEqualTo(DeliveryFailureCase.Status.CANCELLED);
         assertThat(failure.decidedCause()).as("the decision's cause stays").isEqualTo(DeliveryFailureReason.OTHER);
     }

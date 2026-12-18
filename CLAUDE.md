@@ -744,29 +744,21 @@ refunds recorded → REFUNDED / PARTIALLY_REFUNDED (DeliveryFailureService.follo
   `resumeAfterDeliveryFailure`) holds the order again for the newest of them, and resolving that one restores the next
   (`restoreSuspended`); a termination resolves them all with it, by the Sales user who decided (`resolveHoldRow`). The warehouse receiver never resolves a hold.
 - The cause Sales found (`delivery_failure_case.decided_cause`, written once, never on an OPEN case) is not the
-  shipment's `failure_reason`, which only chose the path. Open decision A1 lives in one method,
-  `DeliveryFailureService.waivesShippingFeeOnTermination`, per case: a customer's cause keeps the shipping fee owed on
-  a termination - also through the Q-19 "whole return" edge, which `OrderServiceImpl.ReturnsClosed` turns off when a
-  return's share is kept; any other cause waives the Q-19 share of the returned shipment
-  (`SettleRemainderClosureCommand.broughtBackGoods`, kept on `order_settlement.returned_goods_amount` for later
-  shares). A contract without the clause follows the same switch. The liquidation paper reads what was waived
-  (`ShippingFeeWaivers`), never "nothing delivered".
+  shipment's `failure_reason`, which only chose the path. It no longer decides any shipping fee: open decision A1
+  (`waivesShippingFeeOnTermination`) went with the Q-19 waiver (below).
 - Goods held for an OPEN case are only what came back into stock (`DeliveryFailureCase.unitsWanted`: restocked
   cartons, nothing on its way, nothing NOT_STOCKED), in whole cartons rounded down (`wholeCartonsToHold` never throws:
   one bad case must not stop every top-up).
 
-- Shipping fee (Q-19, owner 23/11): each closure waives the share of the order's shipping fee (with VAT) that the
-  shipment's goods are of the order's goods as signed - every shipment brought back waives the whole fee; the plate
-  fee is never waived. Payment works the share out (`OrderSettlement.shippingFeeShare`, a running total checked by
-  `tg_order_settlement_shipping_waiver`) from the fee and goods the order hands it
-  (`SettleShipmentReturnCommand.ShippingFee`, `OrderServiceImpl.shippingFeeOf`), takes it off the installments and
-  refunds it with the goods. Q-19 edge (owner 23/11): an order that ends a carrier return with nothing delivered is a
-  whole return and waives the whole fee, whichever came last - the return, or the rest closed before it shipped
-  (`ShippingFee.endsWithNothingDelivered` = `!Order.deliveredSomething() && Order.deliveriesOver()`, read after the
-  closure, on both `settleShipmentReturn` and `settleRemainderClosure`; the order is written before payment is asked,
-  whose trigger reads the shipments). `Order.deliveredSomething` is the one "nothing delivered": Q-6 liquidation,
-  PARTIALLY_RETURNED and Q-19 read it. The order keeps payment's answers (`order_shipment.shipping_fee_waived`,
-  `order_remainder_closure.shipping_fee_waived`); invoicing reads the total through `ShippingFeeWaivers.waivedOf`.
+- Shipping fee (owner decision 18/12/2026, "bỏ hẳn phí vận chuyển"; V20270421006000): **no shipping fee is ever
+  waived** - the WF-05 Q-19 waiver, its "whole return" edge and A1 are gone for every order. There is no shipping fee
+  line on a new order (the unit cost carries freight; a line has no per-carton surcharge, `SupplementRules` no longer
+  asks for one); an order signed before keeps its SHIPPING_FEE line as history, invoiced whole, shared by goods value
+  over its deliveries (`FeeAllocation.shippingShareByValue`) and its rest by the fee-rest invoice
+  (`drawUpShippingFeeRest`, `FeeAllocation.shippingRest`). A closure settles goods only (`order_shipment.closed_goods_value`,
+  `order_settlement` without `shipping_fee_waived_amount` / `returned_goods_amount`); a rest invoice takes no portal
+  reduction. `Order.deliveredSomething` is the one "nothing delivered": Q-6 liquidation and PARTIALLY_RETURNED read it.
+  The quote's shipping estimate went too (`ordering.quote_shipping_estimate` dropped, V20270421006010).
 - After delivery money: an order counts as delivered in full from its facts (`Order.deliveredInFullAt`, X-3): nothing
   still coming and something delivered; the date is the latest of the last delivery and the closures (Q-3). Never
   the date of whichever delivery happened to be recorded last (BE-04).

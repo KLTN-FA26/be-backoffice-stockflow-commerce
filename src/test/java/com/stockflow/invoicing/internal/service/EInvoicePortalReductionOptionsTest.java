@@ -102,11 +102,11 @@ class EInvoicePortalReductionOptionsTest {
         assertThat(reductions.applicability(replacement.snapshot()).any()).as("recorded once").isFalse();
     }
 
-    // ---- confirmation audit CF-4, CF-10: the waived shipping fee of a rest invoice --------------------------------
+    // ---- owner 18/12/2026: a rest invoice is never reduced for a waived shipping fee -------------------------------
 
     /**
-     * An issued invoice of the rest of an order's fees: 50,000 of shipping fee, the whole fee waived since (Q-19), and
-     * nothing of it taken off yet. {@code onPortal}: its reduction was voided as no provider could send it.
+     * An issued invoice of the rest of an order's fees: 50,000 of shipping fee. {@code onPortal}: a reduction of it was
+     * voided as no provider could send it.
      */
     private EInvoice restWaived(boolean onPortal) {
         UUID order = UUID.randomUUID();
@@ -128,8 +128,7 @@ class EInvoicePortalReductionOptionsTest {
         when(shipments.orderFees(eq(order), any())).thenReturn(Optional.of(new OrderShippingFee(order,
                 "SO-20261112-0009", rest.customerId(), "HD-20261112-0009", "VND", new DeliveredShipment.Fee(
                 FeeKind.SHIPPING_FEE, null, new BigDecimal("100000"), new BigDecimal("10"), new BigDecimal("10")), 0,
-                null, List.of(), new com.stockflow.order.api.ShippingFeeWaiver(new BigDecimal("110000"),
-                new BigDecimal("110000")))));
+                null, List.of())));
         return rest;
     }
 
@@ -140,31 +139,16 @@ class EInvoicePortalReductionOptionsTest {
     }
 
     @Test
-    @DisplayName("confirmation audit CF-4 / CF-10: a rest invoice whose waived shipping fee only the portal can take off "
-            + "offers DELIVERY_FAILED, and the record takes off its shipping fee line by the waived share - not its "
-            + "plate fees - without reversing it; one a reduction drawn up here takes care of offers nothing")
-    void aRestInvoicesWaivedFeeIsRecordedFromThePortal() {
-        EInvoice inApp = restWaived(false);
-        assertThat(reductions.applicability(inApp.snapshot()).any()).isFalse();
-        BusinessException refused = catchThrowableOfType(BusinessException.class,
-                () -> reductions.record(inApp.id(), waivedOnPortal(), null));
-        assertThat(refused.errorCode()).isEqualTo(ErrorCode.EINVOICE_EXTERNAL_REDUCTION_NOT_APPLICABLE);
-
-        EInvoice rest = restWaived(true);
-        assertThat(reductions.applicability(rest.snapshot()).deliveryFailed()).isTrue();
-        org.mockito.ArgumentCaptor<EInvoice> recorded = org.mockito.ArgumentCaptor.forClass(EInvoice.class);
-        when(steps.recordExternalReduction(recorded.capture(), any(), org.mockito.ArgumentMatchers.anyInt(), any(),
-                any(), any(), any(), any())).thenReturn(null);
-
-        reductions.record(rest.id(), waivedOnPortal(), null);
-
-        EInvoice reduction = recorded.getValue();
-        assertThat(reduction.correctionBasis()).isEqualTo(CorrectionBasis.DELIVERY_FAILED);
-        assertThat(reduction.originalEInvoiceId()).isEqualTo(rest.id());
-        assertThat(reduction.lines()).singleElement().satisfies(line -> {
-            assertThat(line.feeKind()).isEqualTo(EInvoiceLine.FeeKind.SHIPPING_FEE);
-            assertThat(line.amount()).isEqualByComparingTo("-50000");
-        });
+    @DisplayName("owner 18/12/2026 (Q-19 removed): no shipping fee is waived, so a rest invoice offers no reduction "
+            + "from the portal and a record of one is refused - in the app or on the portal")
+    void aRestInvoiceTakesNoPortalReduction() {
+        for (boolean onPortal : new boolean[] {false, true}) {
+            EInvoice rest = restWaived(onPortal);
+            assertThat(reductions.applicability(rest.snapshot()).any()).isFalse();
+            BusinessException refused = catchThrowableOfType(BusinessException.class,
+                    () -> reductions.record(rest.id(), waivedOnPortal(), null));
+            assertThat(refused.errorCode()).isEqualTo(ErrorCode.EINVOICE_EXTERNAL_REDUCTION_NOT_APPLICABLE);
+        }
     }
 
     /** The return adjustment of two cartons the system drew up on {@code original}, voided by the accountant. */
