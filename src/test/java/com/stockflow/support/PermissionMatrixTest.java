@@ -740,12 +740,8 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("einvoices:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.ACCOUNTANT,
                     Role.SYSTEM_ADMIN)),
-            // V20270131000100 (HOP-DONG-API-2 SE): the shipping estimate of a quote is staff's who quote - never the
-            // customer's, never the warehouse's (whose estimate is fulfillment-load-estimates).
-            Map.entry("sales-quote-shipping-estimates:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
-                    Role.SYSTEM_ADMIN)),
-            Map.entry("sales-quote-shipping-estimates:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
-                    Role.SYSTEM_ADMIN)),
+            // sales-quote-shipping-estimates:* went with the quote's shipping estimate (V20270421002000, quote rework
+            // 18/12 D8): the unit cost carries the freight.
             // V20270411000400 (design-3d-print plan §11): Sales see and decide the designs of their customers before
             // the coordinator; the Sales Manager also those of customers with no salesperson. Endpoints: task 2.14.
             Map.entry("design-sales-reviews:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
@@ -825,10 +821,10 @@ class PermissionMatrixTest {
                                 + "\"consent\":true}"),
                 Map.entry("PUT /api/v1/customers/{customerId}/addresses/{addressId}", address),
                 Map.entry("PUT /api/v1/customers/{customerId}", "{\"fullName\":\"Mallory\",\"version\":0}"),
-                // Pricing plan 2026-12-03 section 1: a well-formed price check about the victim, so the staff-only guard
-                // refuses it, not the body.
-                Map.entry("POST /api/v1/quotes/price-check", "{\"customerId\":\"" + victimCustomer
-                        + "\",\"lines\":[{\"sku\":\"LY-GIAY-DEMO-12OZ\",\"cartons\":1}]}"),
+                // Pricing plan 2026-12-03 section 1: a well-formed price check (of a pricing request since the quote
+                // rework 18/12), so the staff-only guard refuses it, not the body.
+                Map.entry("POST /api/v1/quotes/price-check", "{\"pricingRequestId\":\"" + UUID.randomUUID()
+                        + "\",\"lines\":[{\"lineId\":\"" + UUID.randomUUID() + "\",\"cartonPrice\":1000}]}"),
                 Map.entry("PUT /api/v1/customers/me", "{\"fullName\":\"Attacker renamed\",\"version\":0}"),
                 // Customer designs (2F-3): well-formed writes, so only the owner check can refuse the victim's design;
                 // a design is started in the victim's project (BR-23.2), which only the project's owner check refuses.
