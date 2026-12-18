@@ -172,6 +172,11 @@ class SupplementApplication {
             if (line.taxRate() != null) {
                 next.withTax(line.taxRate());
             }
+            // D6 (quote rework 18/12): the line is the SUPPLEMENT request's line it was drawn from, so its producer is
+            // that request's route (RouteProducerQueries); a changed line the request does not name keeps the one it
+            // had. Built anew, the line would otherwise lose the link and print with no route producer.
+            next.withPricingRequestLine(line.pricingRequestLineId() != null ? line.pricingRequestLineId()
+                    : was != null ? was.pricingRequestLineId() : null);
             next.withRequestedDeliveryDate(was != null ? was.requestedDeliveryDate()
                     : supplement.offer().requestedDeliveryDate());
             lines.add(next);

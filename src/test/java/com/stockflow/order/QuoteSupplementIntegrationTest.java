@@ -190,6 +190,13 @@ class QuoteSupplementIntegrationTest {
         Map<String, Integer> lines = cartonsOf(orderId);
         assertThat(lines).containsExactlyInAnyOrderEntriesOf(Map.of(cup, 6, bowl, 3));
         assertThat(lineOf(orderId, cup)).as("a changed line keeps its id").isEqualTo(cupLine);
+        assertThat(jdbc.queryForList("""
+                SELECT ol.sku FROM ordering.order_line ol
+                  JOIN ordering.pricing_request_line l ON l.id = ol.pricing_request_line_id
+                  JOIN ordering.pricing_request r ON r.id = l.pricing_request_id
+                 WHERE ol.order_id = ? AND r.source = 'SUPPLEMENT' AND r.amends_order_id = ol.order_id""",
+                String.class, orderId)).as("D6: the changed and added lines are the supplement request's, so they "
+                + "follow its route").containsExactlyInAnyOrder(cup, bowl);
         assertThat(jdbc.queryForList("SELECT sku FROM ordering.order_fee_line WHERE order_id = ? AND kind = 'PLATE_FEE'",
                 String.class, orderId)).as("the mug's plate fee goes with it").containsExactlyInAnyOrder(cup, bowl);
 
