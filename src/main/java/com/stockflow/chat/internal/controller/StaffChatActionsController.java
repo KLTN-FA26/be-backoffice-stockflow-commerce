@@ -57,19 +57,6 @@ class StaffChatActionsController {
         this.canned = canned;
     }
 
-    @PostMapping("/conversations/{conversationId}/cards/{messageId}/actions")
-    @Operation(summary = "Sales act on a card: CREATE_QUOTE on a quote request card draws up a DRAFT quote prefilled "
-            + "with the customer's SKUs, the cartons asked and the delivery date (16 BR-11, 14 BR-22) - only once its "
-            + "design is approved: 409 CHAT_DESIGN_NOT_APPROVED. The customer's actions (accept, approve a sample) are "
-            + "409 CHAT_CARD_ACTION_NOT_ALLOWED here (16 BR-10)")
-    @RequiresPermission(resource = ChatResources.CONVERSATIONS, action = Action.UPDATE)
-    public ApiResponse<ChatMessageView> act(@PathVariable UUID conversationId, @PathVariable UUID messageId,
-                                            @AuthenticatedUser CurrentUser user,
-                                            @RequestBody ChatRequests.CardAction request) {
-        return ApiResponse.ok(cards.staffAct(user, conversationId, messageId,
-                CustomerChatActionsController.action(request)));
-    }
-
     @PostMapping("/conversations/{conversationId}/cards/transfer-details")
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Send the transfer details of one of the customer's installments as the system's card: the "

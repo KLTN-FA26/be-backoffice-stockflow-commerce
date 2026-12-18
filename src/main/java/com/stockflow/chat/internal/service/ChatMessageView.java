@@ -58,7 +58,7 @@ public record ChatMessageView(UUID id, UUID conversationId, long seq, MessageKin
      *
      * @param customerActions what the customer may do on it now ({@code ACCEPT}, {@code REQUEST_CHANGES},
      *                        {@code APPROVE}, {@code REQUEST_REPRINT}, {@code RATE}); empty once it is not open
-     * @param staffActions    what Sales may do on it now ({@code CREATE_QUOTE})
+     * @param staffActions    what Sales may do on it now ({@code CONFIRM_REQUEST}, navigation only)
      */
     public record Card(CardKind kind, CardState state, JsonNode payload, Instant updatedAt,
                        List<String> customerActions, List<String> staffActions) {
