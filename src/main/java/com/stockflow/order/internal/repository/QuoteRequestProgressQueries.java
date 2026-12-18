@@ -7,16 +7,14 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.Collection;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
  * What the quote request progress reads of this module (B4.1), one statement per kind of fact whatever the size of the
- * request: the quote's head - never its lines, which the progress does not show - its latest price review, and the
- * open pricing requests of the request's SKUs.
+ * request: the pricing request that answers it, the quote's head - never its lines, which the progress does not show -
+ * and its latest price review.
  */
 @Repository
 public class QuoteRequestProgressQueries {
@@ -39,8 +37,14 @@ public class QuoteRequestProgressQueries {
     public record ReviewHead(int revision, String outcome, Instant submittedAt, Instant decidedAt, Instant dueAt) {
     }
 
-    /** An open pricing request of a SKU. */
-    public record OpenCostRequest(String sku, Instant openedAt, Instant dueAt) {
+    /**
+     * The pricing request that answers a design request, with the times the progress reads.
+     *
+     * @param routedAt when its current route was locked; null before
+     */
+    public record PricingHead(UUID id, String requestNumber, UUID rootId, String status, Instant confirmedAt,
+                              Instant routeDueAt, Instant routedAt, Instant costDueAt, Instant costedAt,
+                              Instant returnedAt) {
     }
 
     private static final String QUOTE = "SELECT id, quote_number, status, revision, valid_until, sent_at, "
@@ -85,14 +89,34 @@ public class QuoteRequestProgressQueries {
         return Optional.ofNullable(at);
     }
 
-    /** The open pricing requests of {@code skus} (one per SKU at most). */
-    public List<OpenCostRequest> openCostRequests(Collection<String> skus) {
-        if (skus.isEmpty()) {
-            return List.of();
-        }
-        return jdbc.query("SELECT sku, opened_at, due_at FROM ordering.cost_request WHERE status = 'OPEN' "
-                        + "AND sku IN (:skus)", Map.of("skus", List.copyOf(skus)),
-                (rs, n) -> new OpenCostRequest(rs.getString(1), instant(rs, 2), instant(rs, 3)));
+    /**
+     * The pricing request confirmed from design request {@code quoteRequestId} (D2): its newest revision still alive -
+     * not cancelled, not superseded - else its newest; empty when none was confirmed.
+     */
+    public Optional<PricingHead> pricingOf(UUID quoteRequestId) {
+        return jdbc.query("""
+                SELECT r.id, r.request_number, r.root_id, r.status, r.confirmed_at, r.route_due_at,
+                       (SELECT rt.locked_at FROM ordering.pricing_request_route rt WHERE rt.id = r.current_route_id),
+                       r.cost_due_at, r.costed_at, r.returned_at
+                  FROM ordering.pricing_request r
+                 WHERE r.source_quote_request_id = :id
+                 ORDER BY (r.status IN ('CANCELLED', 'SUPERSEDED')), r.confirmed_at DESC, r.id DESC
+                 LIMIT 1""", Map.of("id", quoteRequestId),
+                (rs, n) -> new PricingHead(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, UUID.class),
+                        rs.getString(4), instant(rs, 5), instant(rs, 6), instant(rs, 7), instant(rs, 8),
+                        instant(rs, 9), instant(rs, 10)))
+                .stream().findFirst();
+    }
+
+    /**
+     * The quote drawn from any revision of the pricing request {@code rootId} - one rebased onto a newer revision
+     * follows it (D12): the live one, else the newest; empty when none was drawn.
+     */
+    public Optional<QuoteHead> quoteOfPricingRoot(UUID rootId) {
+        return jdbc.query(QUOTE + """
+                WHERE pricing_request_id IN (SELECT r.id FROM ordering.pricing_request r WHERE r.root_id = :root)
+                ORDER BY (status = 'CANCELLED' AND sent_at IS NULL), created_at DESC, id DESC LIMIT 1""",
+                Map.of("root", rootId), (rs, n) -> head(rs)).stream().findFirst();
     }
 
     private static QuoteHead head(ResultSet rs) throws SQLException {
