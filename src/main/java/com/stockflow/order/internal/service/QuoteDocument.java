@@ -105,7 +105,7 @@ class QuoteDocument {
             blocks.add(Paragraph.bold(t.getString("quote.pdf.acceptedAt").formatted(
                     DocumentFormats.moment(q.respondedAt()))));
         }
-        freight(blocks, t, q.shippingFeeDetail());
+        batchAmounts(blocks, t, q);
 
         blocks.add(new Heading(t.getString("quote.pdf.terms")));
         int no = 0;
@@ -222,55 +222,33 @@ class QuoteDocument {
     }
 
     /**
-     * Pricing round 2 item 12 (owner decision Q3: the customer sees the detail): how the shipping fee was priced - the
-     * road distance and the band (or the band chosen by hand), then per delivery batch its m3, the band's drop fee, the
-     * m3 part, the extra-km part and the batch's fee, and what the offer charges for the batch when its lines' surcharges
-     * make the fee. Nothing when the fee was not priced by distance.
+     * HOP-DONG-API 6.7 ("Giá trị dự kiến theo đợt"): what each planned delivery batch is worth, with its VAT - for a
+     * quote drawn from a pricing request, whose batches are fixed. Indicative: the payment plan is the contract's.
+     * Nothing for a quote of before, or while a line is unpriced.
      */
-    static void freight(List<Block> blocks, ResourceBundle t, Quotes.ShippingFeeDetail detail) {
-        if (detail == null || detail.distanceFee() == null || detail.batches().isEmpty()) {
+    static void batchAmounts(List<Block> blocks, ResourceBundle t, Quotes.QuoteView q) {
+        if (!q.batchesFixed() || q.batchAmounts().isEmpty()) {
             return;
         }
-        blocks.add(new Heading(t.getString("quote.pdf.freight.title")));
-        blocks.add(Paragraph.of(detail.km() != null
-                ? t.getString("quote.pdf.freight.road").formatted(detail.km().stripTrailingZeros().toPlainString(),
-                        detail.bandCode())
-                : t.getString("quote.pdf.freight.bandByHand").formatted(detail.bandCode())));
-        boolean charged = detail.batches().stream().allMatch(b -> b.chargedFee() != null);
-        List<BusinessDocument.Column> columns = new ArrayList<>(List.of(
-                new BusinessDocument.Column(t.getString("quote.pdf.freight.batch"), 40, BusinessDocument.Align.CENTRE),
-                new BusinessDocument.Column(t.getString("quote.pdf.freight.volume"), 50, BusinessDocument.Align.RIGHT),
-                new BusinessDocument.Column(t.getString("quote.pdf.freight.drop"), 60, BusinessDocument.Align.RIGHT),
-                new BusinessDocument.Column(t.getString("quote.pdf.freight.byVolume"), 60,
+        blocks.add(new Heading(t.getString("quote.pdf.batches.title")));
+        List<BusinessDocument.Column> columns = List.of(
+                new BusinessDocument.Column(t.getString("quote.pdf.batches.batch"), 40, BusinessDocument.Align.CENTRE),
+                new BusinessDocument.Column(t.getString("quote.pdf.batches.date"), 70, BusinessDocument.Align.CENTRE),
+                new BusinessDocument.Column(t.getString("quote.pdf.batches.cartons"), 50,
                         BusinessDocument.Align.RIGHT),
-                new BusinessDocument.Column(t.getString("quote.pdf.freight.extraKm"), 60,
-                        BusinessDocument.Align.RIGHT),
-                new BusinessDocument.Column(t.getString("quote.pdf.freight.fee"), 64, BusinessDocument.Align.RIGHT)));
-        if (charged) {
-            columns.add(new BusinessDocument.Column(t.getString("quote.pdf.freight.charged"), 64,
-                    BusinessDocument.Align.RIGHT));
-        }
+                new BusinessDocument.Column(t.getString("quote.pdf.batches.goods"), 80, BusinessDocument.Align.RIGHT),
+                new BusinessDocument.Column(t.getString("quote.pdf.batches.tax"), 70, BusinessDocument.Align.RIGHT),
+                new BusinessDocument.Column(t.getString("quote.pdf.batches.total"), 84, BusinessDocument.Align.RIGHT));
         List<List<Cell>> rows = new ArrayList<>();
-        for (Quotes.ShippingFeeBatch b : detail.batches()) {
-            List<Cell> row = new ArrayList<>(List.of(Cell.of(String.valueOf(b.batchNo())),
-                    Cell.of(b.volumeM3().setScale(3, java.math.RoundingMode.HALF_UP).toPlainString()),
-                    Cell.of(DocumentFormats.money(b.dropFee())), Cell.of(DocumentFormats.money(b.volumeFee())),
-                    Cell.of(DocumentFormats.money(b.extraKmFee())),
-                    Cell.of(DocumentFormats.money(b.fee())).details(b.minimumApplied()
-                            ? List.of(t.getString("quote.pdf.freight.minimum")) : List.of())));
-            if (charged) {
-                row.add(Cell.of(DocumentFormats.money(b.chargedFee())));
-            }
-            rows.add(row);
+        for (Quotes.BatchAmount b : q.batchAmounts()) {
+            BigDecimal beforeTax = b.goods().add(b.surcharge()).add(b.plateFees());
+            rows.add(List.of(Cell.of(String.valueOf(b.batchNo())),
+                    Cell.of(b.deliveryDate() == null ? "" : DocumentFormats.date(b.deliveryDate())),
+                    Cell.of(String.valueOf(b.cartons())), Cell.of(DocumentFormats.money(beforeTax)),
+                    Cell.of(DocumentFormats.money(b.tax())), Cell.of(DocumentFormats.money(b.total()))));
         }
-        List<Summary> summaries = new ArrayList<>(List.of(new Summary(t.getString("quote.pdf.freight.total"),
-                DocumentFormats.money(detail.distanceFee()), true)));
-        blocks.add(new Table(columns, rows, summaries, 5));
-        if (detail.roundingDifference() != null && detail.roundingDifference().signum() != 0
-                && detail.shippingFee() != null && detail.shippingFee().signum() > 0) {
-            blocks.add(Paragraph.italic(t.getString("quote.pdf.freight.charges").formatted(
-                    DocumentFormats.money(detail.shippingFee()), DocumentFormats.money(detail.roundingDifference()))));
-        }
+        blocks.add(new Table(columns, rows, List.of(), 5));
+        blocks.add(Paragraph.italic(t.getString("quote.pdf.batches.note")));
     }
 
     /** The commercial terms, in the order a buyer reads them: price, validity, payment, delivery, the print itself. */
@@ -279,6 +257,9 @@ class QuoteDocument {
         Letterhead head = facts.head();
         List<String> list = new ArrayList<>();
         list.add(t.getString("quote.pdf.term.price"));
+        if (q.batchesFixed()) {
+            list.add(t.getString("quote.pdf.term.freightIncluded"));   // the unit price carries the freight (D8)
+        }
         list.add(t.getString("quote.pdf.term.validity").formatted(DocumentFormats.moment(q.validUntil())));
         boolean account = SalesDocumentLines.filled(head.bankAccountNumber())
                 && SalesDocumentLines.filled(head.bankName());

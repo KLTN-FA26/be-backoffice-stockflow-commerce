@@ -28,7 +28,11 @@ class QuotePriceBandsAdapter implements QuotePriceBands {
     private final QuoteBandSnapshotQuery snapshots;
     private final Clock clock;
 
-    QuotePriceBandsAdapter(MarginPolicyReader marginPolicies, QuoteBandSnapshotQuery snapshots, Clock clock) {
+    private final com.stockflow.order.internal.domain.QuoteRepository quotes;
+
+    QuotePriceBandsAdapter(MarginPolicyReader marginPolicies, QuoteBandSnapshotQuery snapshots, Clock clock,
+                           com.stockflow.order.internal.domain.QuoteRepository quotes) {
+        this.quotes = quotes;
         this.marginPolicies = marginPolicies;
         this.snapshots = snapshots;
         this.clock = clock;
@@ -45,12 +49,14 @@ class QuotePriceBandsAdapter implements QuotePriceBands {
 
     @Override
     @Transactional(readOnly = true)
-    public Map<Asked, Band> bandsOf(Collection<Asked> asked) {
+    public Map<Asked, Band> bandsOf(UUID quoteId, Collection<Asked> asked) {
         if (asked == null || asked.isEmpty()) {
             return Map.of();
         }
+        UUID pricingRequestId = quoteId == null ? null
+                : quotes.findById(quoteId).map(com.stockflow.order.internal.domain.Quote::pricingRequestId).orElse(null);
         LocalDate today = LocalDate.ofInstant(clock.instant(), BusinessCalendar.ZONE);
-        CostBands bands = marginPolicies.bandsOf(asked.stream().filter(Objects::nonNull).map(Asked::sku)
+        CostBands bands = marginPolicies.bandsOfRequest(pricingRequestId, asked.stream().filter(Objects::nonNull).map(Asked::sku)
                 .filter(Objects::nonNull).distinct().toList(), today);
         Map<Asked, Band> found = new LinkedHashMap<>();
         for (Asked one : asked) {

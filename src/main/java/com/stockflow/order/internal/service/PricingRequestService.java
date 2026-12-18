@@ -509,6 +509,34 @@ public class PricingRequestService {
         return get(user, revision.id());
     }
 
+    /**
+     * HOP-DONG-API 6.6: a customer's merge ask absorbed into a quote not converted - a revision of the quote's request
+     * of source MERGE (naming the ask), with the lines planned over the quote's, back to routing and costing. Its
+     * batches and address are the request's; the delivery dates too, unless one has passed since. Called by the merge,
+     * which holds the quote's lock (quote, then request).
+     */
+    @Transactional
+    public PricingRequest reviseForMerge(CurrentUser user, UUID id, UUID mergeAskId, List<LineInput> lines,
+                                         String reason) {
+        PricingRequest old = requests.findForUpdate(id).orElseThrow(PricingRequestService::notFound);
+        LocalDate today = BusinessCalendar.date(clock.instant());
+        boolean past = old.requestedDeliveryDate() != null && old.requestedDeliveryDate().isBefore(today)
+                || old.deliveryDates().stream().anyMatch(d -> d != null && d.isBefore(today));
+        PricingRequest.Draft draft = draftOf(user, old.customerId(), old.projectId(), PricingRequestSource.MERGE,
+                mergeAskId, null, null, null, old.batchCount(), past ? null : old.requestedDeliveryDate(),
+                past ? List.of() : old.deliveryDates(), old.address() == null ? null : old.address().addressId(),
+                old.salesNote(), lines);
+        Instant now = clock.instant();
+        PricingRequest revision = old.revise(Identifiers.newId(), draft, reason, true, BusinessHours.standard(),
+                policies.company().routeDueHours(), now);
+        requests.save(revision);
+        requests.save(old);
+        publishCreated(revision, now);
+        log.info("Pricing request {} revised for merge ask {}: revision {}", old.requestNumber(), mergeAskId,
+                revision.revisionNo());
+        return revision;
+    }
+
     // ---- cancelling and returning (§2.7, §2.8) ----------------------------------------------------------------------
 
     @Transactional

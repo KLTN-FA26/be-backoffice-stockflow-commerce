@@ -17,23 +17,26 @@ final class QuoteWebMapper {
     private QuoteWebMapper() {
     }
 
-    static List<Quotes.Line> lines(List<QuoteRequests.Line> lines) {
-        return lines.stream().map(line -> new Quotes.Line(line.sku(), line.cartons(), line.tiers() == null ? null
-                        : line.tiers().stream().map(t -> new Quotes.Tier(t.minQuantity(), t.unitPrice())).toList(),
-                        false, line.batchCartons(), line.shippingSurchargePerCarton(), line.cartonPrice(),
-                        line.amendsOrderLineId(), line.cartonSurchargePerCarton(), line.cartonSurchargeReason()))
-                .toList();
-    }
-
     /** F3: the price of one carton from the price of a piece; null when either is unknown. */
     static java.math.BigDecimal perCarton(java.math.BigDecimal unitPrice, Integer unitsPerCarton) {
         return unitPrice == null || unitsPerCarton == null ? null
                 : unitPrice.multiply(java.math.BigDecimal.valueOf(unitsPerCarton));
     }
 
-    static List<Quotes.Fee> fees(List<QuoteRequests.Fee> fees) {
-        return fees == null ? List.of() : fees.stream()
-                .map(fee -> new Quotes.Fee(fee.kind(), fee.sku(), fee.amount(), fee.taxRate())).toList();
+    /**
+     * The plate fees of an edit (HOP-DONG-API 6.2): PLATE_FEE only - a SHIPPING_FEE or a typed CARTON_SURCHARGE is
+     * refused, the unit cost carries the freight and a surcharge is its line's.
+     */
+    static List<Quotes.Fee> plateFees(List<QuoteRequests.Fee> fees) {
+        if (fees == null) {
+            return List.of();
+        }
+        if (fees.stream().anyMatch(fee -> fee.kind() != com.stockflow.order.api.FeeKind.PLATE_FEE)) {
+            throw new com.stockflow.common.error.BusinessException(com.stockflow.common.error.ErrorCode.VALIDATION_FAILED,
+                    "A quote's fee lines are its plate fees only", List.of(com.stockflow.common.api.FieldError.of(
+                    "fees[].kind", "PLATE_FEE only")));
+        }
+        return fees.stream().map(fee -> new Quotes.Fee(fee.kind(), fee.sku(), fee.amount(), fee.taxRate())).toList();
     }
 
     private static QuoteResponse.Totals totals(Quotes.Totals totals) {
@@ -52,7 +55,7 @@ final class QuoteWebMapper {
                         l.acceptedUnitPrice(), l.acceptedLineTotal(), l.taxClass(), l.taxRate(), l.proposedTax(),
                         l.acceptedTax(), l.purchasability() == null ? null : l.purchasability().name(),
                         l.designName(), l.previewUrl(), l.productName(), l.variantName(), l.batchCartons(),
-                        l.shippingSurchargePerCarton(), perCarton(l.proposedUnitPrice(), l.unitsPerCarton()),
+                        perCarton(l.proposedUnitPrice(), l.unitsPerCarton()),
                         perCarton(l.acceptedUnitPrice(), l.unitsPerCarton()), l.cartonSurchargePerCarton(),
                         l.cartonSurchargeReason(), LinePrintResponse.of(l.print(),
                                 LinePrintResponse.unitsOf(l.cartons(), l.unitsPerCarton(), l.units())))).toList(),
@@ -80,30 +83,16 @@ final class QuoteWebMapper {
                                 p.decision(), p.reason(), p.floorAmount(), p.prefillAmount(), p.amount(), p.verdict(),
                                 p.needsApproval(), p.cause(), p.plateStatus(), p.keepUntil())).toList()),
                 q.plannedDeliveryBatches(), q.deliveryProvinceCode(), q.deliveryProvinceName(), q.deliveryAddressId(),
-                address(q.deliveryAddress()), q.originWarehouseId(), q.originWarehouseName(), q.shippingFeeDerived(),
-                freight(q.freight()), q.projectId(), q.projectName(), q.noProject(), q.revising(), q.revisionCause(),
-                q.revisionNote(), q.pendingMergeAsks(), q.supplement(), shippingFeeDetail(q.shippingFeeDetail()),
-                q.pendingMergeAskCount(), q.baseQuotePendingMergeAsks(), q.requotedFrom());
-    }
-
-    private static QuoteResponse.ShippingFeeDetail shippingFeeDetail(Quotes.ShippingFeeDetail d) {
-        return d == null ? null : new QuoteResponse.ShippingFeeDetail(d.revision(), d.sent(),
-                d.policyId(), d.policyVersionNo(), d.status(), d.km(), d.bandCode(), d.bandChosenByHand(),
-                d.batches().stream().map(b -> new QuoteResponse.ShippingFeeBatch(b.batchNo(), b.volumeM3(),
-                        b.dropFee(), b.volumeFee(), b.extraKmFee(), b.subtotal(), b.minimumApplied(), b.fee(),
-                        b.chargedFee())).toList(), d.distanceFee(), d.shippingFee(), d.computedAt(),
-                d.unmeasuredSkus(), d.roundingDifference());
+                address(q.deliveryAddress()), q.projectId(), q.projectName(), q.noProject(), q.revising(),
+                q.revisionCause(), q.revisionNote(), q.pendingMergeAsks(), q.supplement(),
+                q.pendingMergeAskCount(), q.baseQuotePendingMergeAsks(), q.requotedFrom(), q.pricingRequest(),
+                q.batchAmounts(), q.batchesFixed());
     }
 
     private static QuoteResponse.DeliveryAddress address(Quotes.DeliveryAddressView a) {
         return a == null ? null : new QuoteResponse.DeliveryAddress(a.recipientName(), a.phone(), a.line1(), a.line2(),
                 a.wardCode(), a.wardName(), a.provinceCode(), a.provinceName(), a.countryCode(), a.postalCode(),
                 a.latitude(), a.longitude(), a.geoSource());
-    }
-
-    private static QuoteResponse.Freight freight(Quotes.FreightView f) {
-        return f == null ? null : new QuoteResponse.Freight(f.estimateId(), f.matchesOffer(), f.suggestedFee(), f.fee(),
-                f.computedAt(), f.computedByName());
     }
 
     private static List<QuoteResponse.PriceCheckLine> checkLines(List<Quotes.PriceCheckLine> lines) {

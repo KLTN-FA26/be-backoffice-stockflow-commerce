@@ -23,7 +23,6 @@ import com.stockflow.order.api.PlaceOrderCommand;
 import com.stockflow.order.internal.domain.PriceTier;
 import com.stockflow.order.internal.domain.Quote;
 import com.stockflow.order.internal.domain.MergeTargets;
-import com.stockflow.order.internal.domain.QuoteAbsorption;
 import com.stockflow.order.internal.domain.PlateFeeRule;
 import com.stockflow.order.internal.domain.QuoteLine;
 import com.stockflow.order.internal.domain.BandSnapshot;
@@ -99,16 +98,14 @@ import java.util.function.Consumer;
  * goods, fees, VAT, the total with it - are read line by line, each line's VAT rounded to the dong, and the order the
  * quote becomes keeps all of it.</p>
  *
- * <p><b>The shipping fee</b> (shipping fee plan 2026-12-01, VC-1 - VC-16; pricing plan 2026-12-03 section 2): a quote
- * names where its goods go - one of the customer's SHIPPING addresses, snapshotted (VC-7) - the warehouse they are
- * expected to leave from (VC-9), and each line's cartons per delivery batch (VC-10). Sales estimate the fee by distance
- * band x m3 of those batches ({@link QuoteShippingFeeEstimateService}) and set a surcharge per carton on each line
- * (VC-2); the one SHIPPING_FEE line (STANDARD rate, D31) is the sum of surcharge x cartons, computed here on every save
- * and never typed beside them (VC-1). A quote is sent only with its address, warehouse, surcharges and an estimate made
- * for exactly its offer; the send keeps that estimate (VC-14). There is no vehicle budget (owner decision
- * 2026-12-05).
- * The customer accepts the address with the offer (VC-8) and exactly the cartons offered (VC-16); the order is delivered
- * to that address, never to a default one.</p>
+ * <p><b>Drawn from a pricing request</b> (quote rework 18/12, ADR-0022; D8, D9, D12, D16): a standard quote is born
+ * only from a COSTED pricing request ({@link QuoteFromPricingRequestService}) and carries its lines, cartons, batches
+ * and delivery address, which Sales never edit: they price each line with one carton price (and an optional surcharge)
+ * and the plate fees. The unit cost the Accountant entered includes the freight, so there is no origin warehouse, no
+ * shipping estimate, no shipping surcharge and no SHIPPING_FEE line on a new quote (a quote of before keeps what it
+ * has). A newer revision of the request replaces the quote's on a DRAFT by a rebase; a quote whose request was
+ * superseded is not sent. The customer accepts the address with the offer (VC-8) and exactly the cartons offered
+ * (VC-16); the order is delivered to that address, never to a default one.</p>
  */
 @Service
 @Transactional
@@ -146,13 +143,12 @@ class QuoteService implements Quotes {
     private final MarginPolicyReader marginPolicies;
     /** 14 BR-25, BR-26: who may work on a customer's quotes, and whose customer it is when one is drawn up. */
     private final CustomerOwnership ownership;
-    /**
-     * VC-14, HOP-DONG-API §1.8: the shipping estimate kept for each revision sent. Required: a send that cannot record
-     * its snapshot fails rather than go out without the fee it was priced with.
-     */
-    private final QuoteShippingSnapshots shippingSnapshots;
-    /** VC-9: the origin warehouse must be one in use, and is named on the quote. */
-    private final com.stockflow.warehouse.api.WarehouseService warehouses;
+    /** Quote rework 18/12 (D9): the pricing request a quote is drawn from, rebased on and sent against. */
+    private final com.stockflow.order.internal.domain.PricingRequestRepository pricingRequests;
+    /** The customer's delivery addresses as a merge ask names them (§6.6). */
+    private final DeliveryAddressSnapshots addresses;
+    /** The revisions of a request's root, for the pending revision a quote waits to be rebased on (6.7). */
+    private final com.stockflow.order.internal.repository.PricingRequestQueries pricingQueries;
     /** Flow audit 2026-12-03 §2: the design project a quote is drawn up for - the customer's, and named on the quote. */
     private final com.stockflow.design.api.CustomerDesigns customerDesigns;
 
@@ -165,15 +161,18 @@ class QuoteService implements Quotes {
                  com.stockflow.design.api.SkuDesigns skuDesigns,
                  com.stockflow.identity.api.IdentityService identities, LineNames lineNames,
                  QuotePriceReviews priceReviews, MarginPolicyReader marginPolicies,
-                 CustomerOwnership ownership, QuoteShippingSnapshots shippingSnapshots,
-                 com.stockflow.warehouse.api.WarehouseService warehouses,
+                 CustomerOwnership ownership,
+                 com.stockflow.order.internal.domain.PricingRequestRepository pricingRequests,
+                 DeliveryAddressSnapshots addresses,
+                 com.stockflow.order.internal.repository.PricingRequestQueries pricingQueries,
                  com.stockflow.design.api.CustomerDesigns customerDesigns) {
         this.customerDesigns = customerDesigns;
         this.priceReviews = priceReviews;
         this.marginPolicies = marginPolicies;
         this.ownership = ownership;
-        this.shippingSnapshots = shippingSnapshots;
-        this.warehouses = warehouses;
+        this.pricingRequests = pricingRequests;
+        this.addresses = addresses;
+        this.pricingQueries = pricingQueries;
         this.lineNames = lineNames;
         this.skuDesigns = skuDesigns;
         this.identities = identities;
@@ -192,57 +191,140 @@ class QuoteService implements Quotes {
         this.clock = clock;
     }
 
-    @Override
+    /**
+     * Quote rework 18/12 (THIET-KE-BE §1.5, HOP-DONG-API 6.1): the DRAFT drawn from a COSTED pricing request - its
+     * lines, cartons, batch split, address and project as the request froze them, each line at its suggested price from
+     * the request's own sheets (rounded as today), which Sales may change. The caller ({@link
+     * QuoteFromPricingRequestService}) holds the request's row lock, has checked it has no live quote, and moves it to
+     * QUOTED in the same transaction.
+     *
+     * @param requestKey the quote's idempotency key, derived from the request
+     */
     @Auditable(action = AuditAction.CREATE, resourceType = "quote", resourceId = "#result?.id()")
-    public QuoteView create(CurrentUser user, Create command) {
-        return draftUp(user, command, null);
+    public QuoteView drawUp(CurrentUser user, com.stockflow.order.internal.domain.PricingRequest request,
+                            UUID requestKey, Instant validUntil) {
+        ScopeGuards.requireBackOffice(user);
+        requireNewWorkFor(request.customerId());
+        // 14 BR-25: the owner, their cover, a manager - or anyone while the customer has no active owner.
+        ownership.requireMayActFor(user, request.customerId());
+        Instant until = validUntil != null ? validUntil : clock.instant().plus(DEFAULT_VALIDITY);
+        Draft draft = new Draft(until, null, request.lines().stream()
+                .map(line -> new Line(line.sku(), line.cartons(), List.of(), true, line.batchCartons(), null, null,
+                        line.amendsOrderLineId()))
+                .toList(), request.requestedDeliveryDate(), List.of(), request.batchCount(), null, null, null, null);
+        Quote.Offer offer = offer(request.customerId(), request.projectId(), draft, PlateFeeScope.NEW, request);
+        requireActiveSkus(null, offer);
+        Quote quote = Quote.drawFrom(Identifiers.newId(), quotes.nextNumber(today()), requestKey, request, offer,
+                ownership.ownerAtDrawingUp(request.customerId()));
+        quotes.save(quote);
+        transition(quote, 1, null, QuoteStatus.DRAFT, null, null, clock.instant(), user.userId());
+        log.info("Quote {} drawn from pricing request {} ({} line(s))", quote.quoteNumber(), request.requestNumber(),
+                offer.lines().size());
+        return view(quote);
+    }
+
+    /** HOP-DONG-API 6.1: a quote drawn without a validity is valid for 14 days. */
+    static final java.time.Duration DEFAULT_VALIDITY = java.time.Duration.ofDays(14);
+
+    /**
+     * HOP-DONG-API 6.2: Sales price a quote drawn from a request - per line exactly one carton price and a surcharge,
+     * the plate fees, the validity and terms; everything else is the request's. A line is named by its quote line id or
+     * by the request line it prices ({@code QUOTE_LINE_FROM_PRICING_REQUEST} for anything else, and for a line left
+     * out).
+     */
+    @Override
+    @Auditable(action = AuditAction.UPDATE, resourceType = "quote", resourceId = "#quoteId")
+    public QuoteView edit(CurrentUser user, UUID quoteId, long version, PricedEdit edit) {
+        Objects.requireNonNull(edit, "edit");
+        Quote current = quotes.findById(quoteId).orElseThrow(() -> new NotFoundException("quote", quoteId));
+        if (current.pricingRequestId() == null) {
+            throw Quote.lineNotFromRequestOf(current.quoteNumber());
+        }
+        return editAs(user, quoteId, version, null, pricedDraft(current, edit));
     }
 
     /**
-     * B3.1 (BR-Q23): a new draft drawn up again from an earlier quote or order of the customer ({@link RequoteService}
-     * chooses what goes on it) - the same rules and checks as {@link #create}, the draft naming its source once. A
-     * request id already used answers its quote when it names the same source, else {@code IDEMPOTENCY_KEY_REUSED}.
+     * The draft a priced edit makes of {@code quote}: its own lines, in their order, each at the price Sales gave it.
      */
-    @Auditable(action = AuditAction.CREATE, resourceType = "quote", resourceId = "#result?.id()")
-    public QuoteView requote(CurrentUser user, Create command, Quote.RequotedFrom from) {
-        return draftUp(user, command, Objects.requireNonNull(from, "from"));
+    private static Draft pricedDraft(Quote quote, PricedEdit edit) {
+        Map<UUID, PricedLine> byId = new java.util.HashMap<>();
+        for (PricedLine priced : edit.lines() == null ? List.<PricedLine>of() : edit.lines()) {
+            boolean known = quote.offer().lines().stream().anyMatch(line -> line.id().equals(priced.lineId())
+                    || priced.lineId() != null && priced.lineId().equals(line.pricingRequestLineId()));
+            if (!known || byId.put(priced.lineId(), priced) != null) {
+                throw Quote.lineNotFromRequest(priced.lineId(), "Line " + priced.lineId() + " is not a line of quote "
+                        + quote.quoteNumber() + "'s pricing request, or is priced twice");
+            }
+        }
+        List<Line> lines = new ArrayList<>();
+        for (QuoteLine line : quote.offer().lines()) {
+            if (line.amendment() != null && line.amendment().role() == QuoteLine.LineRole.KEEP) {
+                lines.add(new Line(line.sku().code(), line.quantity(), List.of(), true, line.batchCartons(), null,
+                        null, line.amendment().orderLineId()));
+                continue;
+            }
+            PricedLine priced = byId.containsKey(line.id()) ? byId.get(line.id())
+                    : byId.get(line.pricingRequestLineId());
+            if (priced == null) {
+                throw Quote.lineNotFromRequest(line.pricingRequestLineId(), "Line " + line.lineNo() + " of quote "
+                        + quote.quoteNumber() + " has no price in the edit");
+            }
+            lines.add(new Line(line.sku().code(), line.quantity(), List.of(), false, line.batchCartons(), null,
+                    priced.cartonPrice(), line.amendment() == null ? null : line.amendment().orderLineId(),
+                    priced.cartonSurchargePerCarton(), priced.cartonSurchargeReason()));
+        }
+        Quote.Offer offer = quote.offer();
+        return new Draft(edit.validUntil(), edit.terms(), lines, offer.requestedDeliveryDate(),
+                edit.fees() == null ? List.of() : edit.fees(), offer.plannedDeliveryBatches(), null, null, null, null,
+                edit.removedOrderLineIds() == null ? List.of() : edit.removedOrderLineIds());
     }
 
-    private QuoteView draftUp(CurrentUser user, Create command, Quote.RequotedFrom from) {
-        ScopeGuards.requireBackOffice(user);
-        Objects.requireNonNull(command.requestId(), "requestId");
-        UUID customerId = Objects.requireNonNull(command.customerId(), "customerId");
-        if (command.projectId() == null) {
-            throw new BusinessException(ErrorCode.QUOTE_PROJECT_REQUIRED, "A quote is drawn up for one design project",
-                    List.of(FieldError.localized("projectId", "Choose the design project of the quote",
-                            "QUOTE_PROJECT_REQUIRED", "refusal.quote.projectRequired")), Map.of(),
-                    "refusal.quote.projectRequired");
-        }
-        quotes.lockRequest(command.requestId());
-        Optional<Quote> earlier = quotes.findByRequestId(command.requestId());
-        if (earlier.isPresent()) {
-            if (!earlier.get().customerId().equals(customerId)
-                    || !Objects.equals(earlier.get().requotedFrom(), from)) {
-                throw new BusinessException(ErrorCode.IDEMPOTENCY_KEY_REUSED);
-            }
-            return view(earlier.get());
-        }
-        requireNewWorkFor(customerId);
-        // 14 BR-25: the owner, their cover, a manager - or anyone while the customer has no active owner. Drawing the
-        // quote up claims nobody (D43).
-        ownership.requireMayActFor(user, customerId);
-        requireProjectOf(customerId, command.projectId());
-        Quote.Offer offer = offer(customerId, command.projectId(), command.draft());
-        requireActiveSkus(null, offer);
-        Quote quote = Quote.draft(Identifiers.newId(), quotes.nextNumber(today()), command.requestId(), customerId,
-                command.projectId(), offer, ownership.ownerAtDrawingUp(customerId));
-        if (from != null) {
-            quote.requotedFrom(from);
-        }
-        quotes.save(quote);
-        transition(quote,1, null, QuoteStatus.DRAFT, null, null, clock.instant(), user.userId());
-        log.info("Quote {} drafted for customer {} ({} line(s))", quote.quoteNumber(), customerId, offer.lines().size());
-        return view(quote);
+    /**
+     * HOP-DONG-API 6.3 (D12): a DRAFT taken onto a newer COSTED revision of its own request - after changes were asked
+     * or a merge ask was absorbed. Its lines become the revision's; a line keeps its carton price where its SKU stays,
+     * a new one starts at its suggested price; plate fees and surcharges carry over by SKU. Lock order: quote, then the
+     * target request, then the current one.
+     */
+    @Override
+    @Auditable(action = AuditAction.UPDATE, resourceType = "quote", resourceId = "#quoteId")
+    public QuoteView rebase(CurrentUser user, UUID quoteId, long version, UUID pricingRequestId) {
+        return backOffice(user, quoteId, version, quote -> {
+            com.stockflow.order.internal.domain.PricingRequest newer = pricingRequests.findById(pricingRequestId)
+                    .orElseThrow(() -> new NotFoundException("pricing-request", pricingRequestId));
+            com.stockflow.order.internal.domain.PricingRequest current = quote.pricingRequestId() == null ? null
+                    : pricingRequests.findById(quote.pricingRequestId()).orElse(null);
+            Map<String, QuoteLine> kept = new java.util.HashMap<>();
+            quote.offer().lines().forEach(line -> kept.put(line.sku().code(), line));
+            List<Line> lines = newer.lines().stream().map(asked -> {
+                QuoteLine before = kept.get(asked.sku());
+                BigDecimal cartonPrice = before == null || !before.priced() ? null : before.priceFor(before.quantity())
+                        .amount().multiply(BigDecimal.valueOf(before.unitsPerCarton()));
+                return new Line(asked.sku(), asked.cartons(), List.of(), true, asked.batchCartons(), null,
+                        cartonPrice, asked.amendsOrderLineId(),
+                        before == null ? null : com.stockflow.order.internal.domain.CartonSurcharge
+                                .perCartonOf(before.cartonSurcharge()),
+                        before == null ? null : com.stockflow.order.internal.domain.CartonSurcharge
+                                .reasonOf(before.cartonSurcharge()));
+            }).toList();
+            List<Fee> fees = quote.offer().fees().stream()
+                    .filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE && fee.sku() != null
+                            && kept.containsKey(fee.sku().code()) && !fee.prefilled())
+                    .map(fee -> new Fee(fee.kind(), fee.sku().code(), fee.amount() == null ? null
+                            : fee.amount().amount(), fee.taxRate()))
+                    .toList();
+            Draft draft = new Draft(quote.offer().validUntil().isAfter(clock.instant()) ? quote.offer().validUntil()
+                    : clock.instant().plus(DEFAULT_VALIDITY), quote.offer().terms(), lines,
+                    newer.requestedDeliveryDate(), fees, newer.batchCount(), null, null, null, null);
+            Quote.Offer offer = offer(quote.customerId(), quote.projectId(), draft,
+                    PlateFeeScope.editing(quote.offer(), null, true), newer);
+            requireActiveSkus(quote.quoteNumber(), offer);
+            quote.rebase(current, newer, offer);
+            // The revision is now the quote's (QUOTED); the one it leaves was superseded by it already.
+            com.stockflow.order.internal.domain.PricingRequest locked = pricingRequests.findForUpdate(newer.id())
+                    .orElseThrow();
+            locked.quoted(clock.instant());
+            pricingRequests.save(locked);
+        }, null);
     }
 
     @Override
@@ -464,10 +546,16 @@ class QuoteService implements Quotes {
                 return;
             }
             Quote.Offer offer = offer(quote.customerId(), quote.projectId(), draft,
-                    PlateFeeScope.editing(quote.offer(), null, false));
+                    PlateFeeScope.editing(quote.offer(), null, false), requestOf(quote));
             requireActiveSkus(quote.quoteNumber(), offer);
             quote.revise(offer);
         }, null);
+    }
+
+    /** The pricing request {@code quote} was drawn from; null for a quote of before. */
+    private com.stockflow.order.internal.domain.PricingRequest requestOf(Quote quote) {
+        return quote.pricingRequestId() == null ? null
+                : pricingRequests.findById(quote.pricingRequestId()).orElseThrow();
     }
 
     @Override
@@ -491,10 +579,10 @@ class QuoteService implements Quotes {
         quote.followPlateCosts(plateFloors(plateVerdicts));
         // B2.3 (BR-Q15): a break with no cost to price it from may be drafted, never sent - told before the "not priced"
         // of the freight check, which would hide why the line has no price.
-        QuoteFloorCheck.Result check = floorCheck(quote.offer());
+        QuoteFloorCheck.Result check = floorCheck(quote.pricingRequestId(), quote.offer());
         requirePricingReady(quote, check, plateVerdicts);
-        // VC-2, VC-7, VC-9, VC-14: a quote that could not be sent does not reach the Sales Manager either.
-        requireFreightReady(quote, clock.instant());
+        // D9: a quote that could not be sent does not reach the Sales Manager either.
+        requireRequestReady(quote, clock.instant());
         Instant now = clock.instant();
         // KE-HOACH 3.7: the bands it is sent with are written while it is still a draft - the freeze trigger refuses
         // them on a quote that is not - and flushed before the status moves, since Hibernate writes the quote's row
@@ -528,7 +616,6 @@ class QuoteService implements Quotes {
         }
         QuoteStatus from = quote.status();
         quote.send(user.userId(), now);
-        recordShippingSnapshot(quote);
         quotes.save(quote);
         transition(quote,quote.revision(), from, QuoteStatus.SENT, null, offerJson(quote),
                 quote.sentAt(), user.userId());
@@ -543,7 +630,7 @@ class QuoteService implements Quotes {
      *
      * <p>Owner decision D1 (QUYET-DINH-16-12): the prices are judged on the costs of the approval day. Under the quote's
      * row lock, every break is measured again against the cost sheets read under their own locks
-     * ({@link MarginPolicyReader#bandsUnderLock}: quote, then {@code cost-sheet:<sku>} sorted) and the policy in force,
+     * ({@link MarginPolicyReader#bandsOfRequestUnderLock}: quote, then its pricing request) and the policy in force,
      * every plate fee against its plate set now - one measurement, the one {@link #priceReviewMargins} shows. A break
      * with no cost any more refuses the approval ({@code QUOTE_PRICING_NOT_READY}) and the review keeps waiting; one now
      * below its cost needs the reason ({@code QUOTE_BELOW_COST_REASON_REQUIRED}) whatever was submitted; nothing below
@@ -575,7 +662,7 @@ class QuoteService implements Quotes {
         quote.followPlateFeesAtApproval(plateFloors(plateVerdicts(quote)));
         Map<String, PlateFeeRule.Verdict> plateVerdicts = requirePlateFees(quote, true);
         // D1: measured again, the sheets locked - a break whose cost lapsed or was replaced by none refuses it here.
-        QuoteFloorCheck.Result check = floorCheck(quote.offer(), true);
+        QuoteFloorCheck.Result check = floorCheck(quote.pricingRequestId(), quote.offer(), true);
         requirePricingReady(quote, check, plateVerdicts);
         Instant now = clock.instant();
         Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> charges =
@@ -594,7 +681,7 @@ class QuoteService implements Quotes {
                             "QUOTE_BELOW_COST_REASON_REQUIRED", "refusal.quote.belowCostReasonRequired")), Map.of(),
                     "refusal.quote.belowCostReasonRequired");
         }
-        requireFreightReady(quote, now);
+        requireRequestReady(quote, now);
         // The bands of now are written while the quote is still a draft - the freeze triggers refuse them on a quote
         // that is not - and flushed before the status moves (Hibernate writes the quote's row before its tiers).
         quote.retakeBands(check.snapshots(now), charges);
@@ -603,7 +690,6 @@ class QuoteService implements Quotes {
         // break below its floor, with the very figures frozen on the quote (ordering.quote_send_ready).
         priceReviews.approve(review.id(), approval.lines(), user.userId(), now, text, noteToSales && text != null);
         quote.approvePrice(review.submittedBy(), now);
-        recordShippingSnapshot(quote);
         quotes.save(quote);
         // The history row names the approver; the move is told as the Sales account's, who sent it for approval and
         // follows it with the customer - the chat card goes out in their name (sentBy), not the approver's.
@@ -646,7 +732,7 @@ class QuoteService implements Quotes {
         Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> chargesNow = null;
         if (review.outcome() == QuotePriceReviews.Outcome.PENDING) {
             Map<String, PlateFeeRule.Verdict> verdicts = plateVerdicts(quote);
-            QuoteFloorCheck.Result check = floorCheck(quote.offer(), false);
+            QuoteFloorCheck.Result check = floorCheck(quote.pricingRequestId(), quote.offer(), false);
             Map<UUID, com.stockflow.order.internal.domain.QuoteFee.PlateCharge> charges =
                     plateCharges(quote.offer(), verdicts);
             List<QuotePriceReviews.Line> now = check.notReady().isEmpty()
@@ -863,7 +949,25 @@ class QuoteService implements Quotes {
             // 14 BR-10: cancelled while it waited, its review is withdrawn with the cancellation's reason.
             waiting.ifPresent(review -> priceReviews.close(review.id(), QuotePriceReviews.Outcome.WITHDRAWN,
                     user.userId(), clock.instant(), quote.cancellationReason()));
+            giveRequestBack(quote);
         }, reason);
+    }
+
+    /**
+     * §1.5 (lock order: quote, then request): a quote cancelled before it was ever sent gives its pricing request back -
+     * QUOTED to COSTED - so Sales may draw another from it ({@code uk_quote_pricing_request_live} lets them). A quote
+     * once sent keeps it; so does a request since superseded or cancelled.
+     */
+    private void giveRequestBack(Quote quote) {
+        if (quote.sentAt() != null || quote.pricingRequestId() == null) {
+            return;
+        }
+        pricingRequests.findForUpdate(quote.pricingRequestId())
+                .filter(request -> request.status() == com.stockflow.order.internal.domain.PricingRequestStatus.QUOTED)
+                .ifPresent(request -> {
+                    request.quoteWithdrawnUnsent();
+                    pricingRequests.save(request);
+                });
     }
 
     /**
@@ -950,7 +1054,7 @@ class QuoteService implements Quotes {
                                 splitOfAccepted(line), line.shippingSurchargePerCarton(),
                                 com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
                                 com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge())),
-                        line.taxRate()))
+                        line.taxRate(), line.pricingRequestLineId()))
                 .toList();
         // 4B-3: the fee lines and every rate as the quote fixed them (14 BR-06, BR-21).
         List<PlaceOrderCommand.Fee> fees = quote.offer().fees().stream()
@@ -958,7 +1062,7 @@ class QuoteService implements Quotes {
                 .toList();
         OrderSummary order = quotedOrders.placeQuotedOrder(new PlaceOrderCommand(conversionRequestId(quote.id()),
                 quote.customerId(), shippingAddressId, conversion.billingAddressId(), true, lines, fees,
-                agreedAddress));
+                agreedAddress, quote.pricingRequestId()));
         Instant now = clock.instant();
         quote.convert(order.orderId(), now);
         quotes.save(quote);
@@ -1134,15 +1238,17 @@ class QuoteService implements Quotes {
      * Every measured break of {@code offer} against the costs and margin policy in force today (B2.3; ADR-0021) - one
      * picture of both, so two breaks of a quote are never measured against two policies.
      */
-    private QuoteFloorCheck.Result floorCheck(Quote.Offer offer) {
-        return floorCheck(offer, false);
+    private QuoteFloorCheck.Result floorCheck(UUID pricingRequestId, Quote.Offer offer) {
+        return floorCheck(pricingRequestId, offer, false);
     }
 
     /**
-     * {@link #floorCheck(Quote.Offer)}, {@code underLock}: the cost sheets read under their {@code cost-sheet:<sku>}
-     * locks, for a decision that must stand on them until it commits (D1, {@link #approvePrice}).
+     * {@link #floorCheck(UUID, Quote.Offer)}, {@code underLock}: the cost sheets read under their
+     * {@code cost-sheet:<sku>} locks, for a decision that must stand on them until it commits (D1,
+     * {@link #approvePrice}). The sheets are those of the quote's pricing request only (§4 L2): a quote of before reads
+     * none, and its bands are the snapshots it was sent with.
      */
-    private QuoteFloorCheck.Result floorCheck(Quote.Offer offer, boolean underLock) {
+    private QuoteFloorCheck.Result floorCheck(UUID pricingRequestId, Quote.Offer offer, boolean underLock) {
         List<com.stockflow.order.internal.domain.QuoteLine> measured = offer.lines().stream()
                 .filter(QuoteFloorCheck::measured).toList();
         if (measured.isEmpty()) {
@@ -1150,8 +1256,9 @@ class QuoteService implements Quotes {
         }
         List<String> skus = measured.stream().map(line -> line.sku().code()).distinct().toList();
         // Every line, not only the measured: a KEEP line's cartons count in its SKU's charged break (SOAT-CODE-6 #3).
-        return QuoteFloorCheck.of(offer.lines(), underLock ? marginPolicies.bandsUnderLock(skus, today())
-                : marginPolicies.bandsOf(skus, today()));
+        return QuoteFloorCheck.of(offer.lines(), underLock
+                ? marginPolicies.bandsOfRequestUnderLock(pricingRequestId, skus, today())
+                : marginPolicies.bandsOfRequest(pricingRequestId, skus, today()));
     }
 
     /**
@@ -1249,7 +1356,7 @@ class QuoteService implements Quotes {
             return new PriceCheckView(lines.stream().anyMatch(PriceCheckLine::needsApproval)
                     || sentPlates.stream().anyMatch(PlateFeeCheck::needsApproval), true, true, lines, sentPlates);
         }
-        QuoteFloorCheck.Result check = floorCheck(offer);
+        QuoteFloorCheck.Result check = floorCheck(quote.pricingRequestId(), offer);
         Map<Integer, List<QuoteFloorCheck.TierCheck>> byLine = new java.util.LinkedHashMap<>();
         check.tiers().forEach(t -> byLine.computeIfAbsent(t.lineNo(), n -> new ArrayList<>()).add(t));
         Map<Integer, Integer> cartonsOf = new java.util.HashMap<>();
@@ -1362,6 +1469,16 @@ class QuoteService implements Quotes {
     }
 
     private Quote.Offer offer(UUID customerId, UUID projectId, Draft draft, PlateFeeScope plateScope) {
+        return offer(customerId, projectId, draft, plateScope, null);
+    }
+
+    /**
+     * {@code request} (quote rework 18/12): the pricing request the offer is drawn from - its lines name the request's
+     * by SKU, an unpriced line starts from the request's own sheets, and the address is the request's snapshot. Null only
+     * for an offer of before, read again (a supplement's KEEP lines are the order's).
+     */
+    private Quote.Offer offer(UUID customerId, UUID projectId, Draft draft, PlateFeeScope plateScope,
+                              com.stockflow.order.internal.domain.PricingRequest request) {
         Objects.requireNonNull(draft, "draft");
         if (draft.lines() == null || draft.lines().isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "A quote needs at least one line")
@@ -1405,7 +1522,12 @@ class QuoteService implements Quotes {
             }
         }
         com.stockflow.order.internal.domain.CostBands suggestions = unpriced.isEmpty() ? null
-                : marginPolicies.bandsOf(unpriced.stream().distinct().toList(), today());
+                : marginPolicies.bandsOfRequest(request == null ? null : request.id(),
+                        unpriced.stream().distinct().toList(), today());
+        Map<String, UUID> requestLines = new java.util.HashMap<>();
+        if (request != null) {
+            request.lines().forEach(asked -> requestLines.put(asked.sku(), asked.id()));
+        }
         List<QuoteLine> lines = new ArrayList<>();
         int lineNo = 1;
         int index = 0;
@@ -1422,7 +1544,8 @@ class QuoteService implements Quotes {
                     : com.stockflow.order.internal.domain.DeliveryBatchSplit.even(line.cartons(), batches);
             lines.add(QuoteLine.carton(Identifiers.newId(), lineNo++, sku, carton.id(), carton.factor(), line.cartons(),
                     tiers, null, null, taxClass, taxClass == null ? null : rates.get(taxClass), split,
-                    line.shippingSurchargePerCarton()).withCartonSurcharge(cartonSurcharge(index - 1, line)));
+                    line.shippingSurchargePerCarton()).withCartonSurcharge(cartonSurcharge(index - 1, line))
+                    .fromPricingRequestLine(requestLines.get(sku.code())));
         }
         BigDecimal derived = surcharged ? com.stockflow.order.internal.domain.FreightBudgetMath.fee(lines.stream()
                 .map(l -> new com.stockflow.order.internal.domain.FreightBudgetMath.Surcharge(l.quantity(),
@@ -1430,8 +1553,8 @@ class QuoteService implements Quotes {
         List<com.stockflow.order.internal.domain.QuoteFee> fees = fees(draft.fees(), lines, classes, rates, derived,
                 plateScope);
         // VC-7: the address, snapshotted now from the customer's book; the province is the address's.
-        com.stockflow.order.internal.domain.QuoteDeliveryAddress address = draft.deliveryAddressId() == null ? null
-                : QuoteShippingFeeEstimateService.deliveryAddress(customers, customerId, draft.deliveryAddressId());
+        com.stockflow.order.internal.domain.QuoteDeliveryAddress address = request == null ? null
+                : quoteAddress(request.address());
         String provinceCode = draft.deliveryProvinceCode();
         String provinceName = draft.deliveryProvinceName();
         if (address != null) {
@@ -1445,67 +1568,41 @@ class QuoteService implements Quotes {
             provinceCode = address.provinceCode();
             provinceName = address.provinceName();
         }
-        // VC-9: a warehouse in use, for the route only.
-        if (draft.originWarehouseId() != null) {
-            requireActiveWarehouse(draft.originWarehouseId());
-        }
-        if (draft.requestedDeliveryDate() != null && draft.requestedDeliveryDate().isBefore(today())) {
+        // The requested date is the request's, frozen when Sales confirmed it; only a typed one must lie ahead.
+        if (request == null && draft.requestedDeliveryDate() != null && draft.requestedDeliveryDate().isBefore(today())) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                     "The requested delivery date cannot be in the past").localized("refusal.quote.requestedDatePast");
         }
         return new Quote.Offer(draft.validUntil().truncatedTo(java.time.temporal.ChronoUnit.MICROS), draft.terms(),
-                draft.requestedDeliveryDate(), lines, fees, batches, provinceCode, provinceName, address,
-                draft.originWarehouseId());
+                draft.requestedDeliveryDate(), lines, fees, batches, provinceCode, provinceName, address, null);
+    }
+
+    /** The request's address snapshot as the quote keeps it (the customer accepts it with the offer, VC-8). */
+    static com.stockflow.order.internal.domain.QuoteDeliveryAddress quoteAddress(
+            com.stockflow.order.internal.domain.PricingDeliveryAddress a) {
+        return a == null ? null : new com.stockflow.order.internal.domain.QuoteDeliveryAddress(a.addressId(),
+                a.recipientName(), a.phone(), a.line1(), a.line2(), a.wardCode(), a.wardName(), a.provinceCode(),
+                a.provinceName(), a.countryCode(), a.postalCode(), a.geo());
     }
 
     /**
-     * VC-9: the origin warehouse exists and is in use.
-     *
-     * @throws BusinessException 404 {@code WAREHOUSE_NOT_FOUND}; 409 {@code QUOTE_ORIGIN_WAREHOUSE_INACTIVE}
+     * What a quote must be to go to the customer (quote rework 18/12, §1.5; HOP-DONG-API 6.4), after the offer's own
+     * checks: drawn from a pricing request, delivered to its address, and that request still the one in force - a
+     * revision supersedes it, and the quote is rebased first ({@code QUOTE_PRICING_REQUEST_SUPERSEDED}). No origin
+     * warehouse, shipping surcharge or estimate any more: the unit cost carries the freight. Read-only.
      */
-    private com.stockflow.warehouse.api.WarehouseView requireActiveWarehouse(UUID warehouseId) {
-        com.stockflow.warehouse.api.WarehouseView warehouse = warehouses.findWarehouse(warehouseId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.WAREHOUSE_NOT_FOUND));
-        if (!warehouse.active()) {
-            throw new BusinessException(ErrorCode.QUOTE_ORIGIN_WAREHOUSE_INACTIVE,
-                    "Warehouse " + warehouse.name() + " is no longer active")
-                    .localized("refusal.quote.originWarehouseInactive", warehouse.name());
-        }
-        return warehouse;
-    }
-
-    /**
-     * What a quote's shipping must be to go to the customer (HOP-DONG-API §3.3 Q5), in this order after the offer's own
-     * checks: the delivery address (VC-7) and the origin warehouse (VC-9), the warehouse still in use, every line's
-     * surcharge (VC-2), and an estimate made for exactly this offer (VC-14, §1.8). Read-only: a refusal changes
-     * nothing. The aggregate and {@code tg_quote_send_ready} state the first part again at the transition.
-     */
-    private void requireFreightReady(Quote quote, Instant now) {
+    private void requireRequestReady(Quote quote, Instant now) {
         quote.requireOfferReady(now);
         quote.requireDeliveryPlan();
-        requireActiveWarehouse(quote.offer().originWarehouseId());
-        quote.requireSurcharges();
-        shippingSnapshots.requireEstimateMatches(quote.id(), quote.quoteNumber(),
-                quote.offer().plannedDeliveryBatches(), sentFreight(quote.offer()));
-    }
-
-    /** The offer's shipping as the v3 fingerprint and the SENT snapshot read it. */
-    private static QuoteShippingSnapshots.SentFreight sentFreight(Quote.Offer offer) {
-        com.stockflow.order.internal.domain.QuoteDeliveryAddress address = offer.deliveryAddress();
-        BigDecimal fee = offer.fees().stream().filter(f -> f.kind() == com.stockflow.order.api.FeeKind.SHIPPING_FEE
-                && f.amount() != null).map(f -> f.amount().amount()).findFirst().orElse(BigDecimal.ZERO);
-        return new QuoteShippingSnapshots.SentFreight(offer.originWarehouseId(), QuoteShippingEstimateService
-                .addressKey(address, offer.deliveryProvinceCode()),
-                offer.lines().stream().filter(line -> !line.legacy())
-                        .map(line -> new QuoteShippingSnapshots.SentLine(line.sku().code(), line.quantity(),
-                                line.batchCartons(), line.shippingSurchargePerCarton())).toList(), fee);
-    }
-
-    /** The v3 fingerprint of the offer: what an estimate must have been made for to be sent with it. */
-    private static String offerFingerprint(Quote.Offer offer) {
-        QuoteShippingSnapshots.SentFreight freight = sentFreight(offer);
-        return QuoteShippingEstimateService.budgetFingerprint(freight.originWarehouseId(), freight.deliveryAddressKey(),
-                offer.plannedDeliveryBatches() == null ? 0 : offer.plannedDeliveryBatches(), freight.lines());
+        com.stockflow.order.internal.domain.PricingRequest request = pricingRequests
+                .findById(quote.pricingRequestId()).orElseThrow();
+        if (request.status() == com.stockflow.order.internal.domain.PricingRequestStatus.SUPERSEDED
+                || request.status() == com.stockflow.order.internal.domain.PricingRequestStatus.CANCELLED) {
+            throw new BusinessException(ErrorCode.QUOTE_PRICING_REQUEST_SUPERSEDED, "Pricing request "
+                    + request.requestNumber() + " of quote " + quote.quoteNumber() + " is " + request.status()
+                    + ": rebase the quote on its newer revision first", List.of(),
+                    Map.<String, Object>of("status", request.status().name()));
+        }
     }
 
     /**
@@ -2035,26 +2132,20 @@ class QuoteService implements Quotes {
     }
 
     /**
-     * §4.4: Sales absorb a merge ask into {@code quote}, locked by the caller. A quote the customer asked to change is
-     * reopened (the next revision, CUSTOMER_CHANGES); a draft waiting for its price review has the review withdrawn,
-     * with a note, and goes for review again when it is sent. The lines are planned by {@link QuoteAbsorption} and
-     * priced as any edit is: a new line at the customer's starting price (reference price, 14 BR-22), a line the ask
-     * changes keeps its price, the plate fee of a SKU produced for the first time added unpriced (BR-17). The version
-     * moves, so the shipping estimate of the old lines no longer matches and the send asks for a new one.
+     * §4.4 as reworked on 18/12 (HOP-DONG-API 6.6): a merge ask is absorbed into a quote not converted by a revision of
+     * its pricing request (source MERGE), which goes through routing and costing again; the quote stays as it is -
+     * DRAFT, or CHANGES_REQUESTED - until Sales rebase it on the costed revision (6.3). A draft waiting for its price
+     * review has the review withdrawn, since its lines are about to change. Locked by the caller (quote, then request).
      *
-     * @param wanted    the delivery date the customer asked; the quote takes it only when it has none
-     * @param addressId the address the customer asked for; the quote takes it only when it has none
      * @throws BusinessException 409 {@code QUOTE_MERGE_CONVERT_FIRST} for an accepted quote; 409
      *         {@code QUOTE_MERGE_TARGET_INVALID} with {@code details.reason} for one that takes no merge now
      */
-    QuoteView absorb(CurrentUser staff, Quote quote, UUID requestId, List<QuoteAbsorption.Asked> asked,
-                     LocalDate wanted, UUID addressId) {
+    void readyForMerge(CurrentUser staff, Quote quote, UUID requestId) {
         requireNewWorkFor(quote.customerId());
         Instant now = clock.instant();
         QuoteStatus from = quote.status();
-        int revision = quote.revision();
         switch (from) {
-            case CHANGES_REQUESTED -> quote.reopen();
+            case CHANGES_REQUESTED -> { }
             case DRAFT -> {
                 if (quote.priceReviewPending()) {
                     Optional<QuotePriceReviews.Review> waiting = priceReviews.pending(quote.id());
@@ -2062,6 +2153,7 @@ class QuoteService implements Quotes {
                     // §10 row 6: the manager sees the review withdrawn and why; the next send asks again.
                     waiting.ifPresent(review -> priceReviews.close(review.id(), QuotePriceReviews.Outcome.WITHDRAWN,
                             staff.userId(), now, "Merged quote request " + requestId));
+                    quotes.save(quote);
                 }
             }
             case ACCEPTED -> throw new BusinessException(ErrorCode.QUOTE_MERGE_CONVERT_FIRST, ("Quote %s was accepted: "
@@ -2070,124 +2162,18 @@ class QuoteService implements Quotes {
             default -> throw mergeTargetInvalid(quote, from == QuoteStatus.SENT && quote.statusAt(now)
                     == QuoteStatus.EXPIRED ? MergeTargets.EXPIRED : from.name());
         }
-        Quote.Offer offer = quote.offer();
-        Map<String, QuoteLine> bySku = new LinkedHashMap<>();
-        offer.lines().forEach(line -> bySku.put(line.sku().code(), line));
-        List<QuoteAbsorption.Planned> planned = QuoteAbsorption.plan(offer.lines().stream()
-                .map(line -> new QuoteAbsorption.Current(line.sku().code(), line.quantity())).toList(), asked.stream()
-                .map(a -> new QuoteAbsorption.Asked(new Sku(a.sku()).code(), a.cartons(), a.onExisting())).toList());
-        List<Line> lines = planned.stream().map(plan -> {
-            QuoteLine line = bySku.get(plan.sku());
-            return line == null ? new Line(plan.sku(), plan.cartons(), null, false, null, null)
-                    : new Line(plan.sku(), plan.cartons(), keptTiers(line, plan.cartons()), false,
-                            plan.changed() ? null : line.batchCartons(), line.shippingSurchargePerCarton(), null,
-                            null, surchargePerCarton(line), surchargeReason(line));
-        }).toList();
-        boolean surcharged = lines.stream().anyMatch(line -> line.shippingSurchargePerCarton() != null);
-        List<Fee> fees = offer.fees().stream()
-                .filter(fee -> fee.kind() != com.stockflow.order.api.FeeKind.CARTON_SURCHARGE)
-                .filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE || !surcharged)
-                .map(fee -> new Fee(fee.kind(), fee.sku() == null ? null : fee.sku().code(),
-                        fee.amount() == null ? null : fee.amount().amount())).toList();
-        LocalDate date = offer.requestedDeliveryDate() != null ? offer.requestedDeliveryDate()
-                : wanted != null && !wanted.isBefore(today()) ? wanted : null;
-        UUID address = offer.deliveryAddress() != null ? offer.deliveryAddress().addressId() : addressId;
-        // A draft whose validity ran out while it waited is valid again from now, as a draft drawn from a request is.
-        Instant validUntil = offer.validUntil().isAfter(now) ? offer.validUntil() : now.plus(MERGED_DRAFT_VALIDITY);
-        Draft draft = new Draft(validUntil, offer.terms(), lines, date, fees, offer.plannedDeliveryBatches(),
-                address == null ? offer.deliveryProvinceCode() : null,
-                address == null ? offer.deliveryProvinceName() : null, address, offer.originWarehouseId());
-        Quote.Offer merged = offer(quote.customerId(), quote.projectId(), draft,
-                PlateFeeScope.editing(offer, null, true));
-        requireActiveSkus(quote.quoteNumber(), merged);
-        quote.revise(merged);
-        quotes.save(quote);
-        // §4.4 step 7: DRAFT -> DRAFT, so the history and the chat's card say the lines changed and why.
-        transition(quote, quote.revision(), from, QuoteStatus.DRAFT, "MERGED " + requestId, null, now,
-                staff.userId());
-        log.info("Quote {} absorbed merge ask {} (revision {} -> {})", quote.quoteNumber(), requestId, revision,
-                quote.revision());
-        return view(quote);
+        if (quote.pricingRequestId() == null) {
+            throw mergeTargetInvalid(quote, "NO_PRICING_REQUEST");
+        }
     }
 
-    /** How long a draft is valid again when its validity ran out before a merge: as a draft drawn from a request. */
-    private static final java.time.Duration MERGED_DRAFT_VALIDITY = java.time.Duration.ofDays(14);
-
     /**
-     * §4.4 step 3, §6.3: a merge ask on a converted quote whose contract nobody signed goes into its order's
-     * supplementary quote - the one open, or one opened for it. Locks: the base quote (the caller's), then the open
-     * supplement; the order only when a supplement has to be opened (L2) - never the supplement and the order the other
-     * way round, as accepting it does.
-     *
-     * @return the supplement as Sales read it
+     * The order {@code base} (a CONVERTED quote) became, read for a supplement request (D16): its lines, its batches and
+     * the address it is delivered to.
      */
-    Quote absorbIntoSupplement(CurrentUser staff, Quote base, UUID requestId, List<QuoteAbsorption.Asked> asked) {
-        Optional<UUID> open = quotes.liveSupplementOf(base.convertedOrderId());
-        if (open.isEmpty()) {
-            openSupplement(staff, base.id(), UUID.nameUUIDFromBytes(("quote-supplement-merge:" + requestId)
-                    .getBytes(StandardCharsets.UTF_8)), null);
-            open = quotes.liveSupplementOf(base.convertedOrderId());
-        }
-        Quote supplement = lockForMerge(open.orElseThrow());
-        requireNewWorkFor(supplement.customerId());
-        Instant now = clock.instant();
-        QuoteStatus from = supplement.status();
-        switch (from) {
-            case CHANGES_REQUESTED -> supplement.reopen();
-            case DRAFT -> {
-                if (supplement.priceReviewPending()) {
-                    Optional<QuotePriceReviews.Review> waiting = priceReviews.pending(supplement.id());
-                    supplement.withdrawPriceReview();
-                    waiting.ifPresent(review -> priceReviews.close(review.id(), QuotePriceReviews.Outcome.WITHDRAWN,
-                            staff.userId(), now, "Merged quote request " + requestId));
-                }
-            }
-            default -> throw mergeTargetInvalid(supplement, from.name());
-        }
-        com.stockflow.order.internal.domain.Order order = requireAmendable(supplement);
-        Quote.Offer offer = supplement.offer();
-        Map<String, QuoteLine> bySku = new LinkedHashMap<>();
-        offer.lines().forEach(line -> bySku.put(line.sku().code(), line));
-        Map<String, UUID> orderLines = new java.util.HashMap<>();
-        order.lines().forEach(line -> orderLines.put(line.sku().code(), line.id()));
-        List<QuoteAbsorption.Planned> planned = QuoteAbsorption.plan(offer.lines().stream()
-                .map(line -> new QuoteAbsorption.Current(line.sku().code(), line.quantity())).toList(), asked.stream()
-                .map(a -> new QuoteAbsorption.Asked(new Sku(a.sku()).code(), a.cartons(), a.onExisting())).toList());
-        java.util.Set<String> askedSkus = new java.util.HashSet<>();
-        asked.forEach(a -> askedSkus.add(new Sku(a.sku()).code()));
-        List<Line> lines = new ArrayList<>();
-        for (QuoteAbsorption.Planned plan : planned) {
-            QuoteLine line = bySku.get(plan.sku());
-            boolean kept = line != null && line.amendment() != null
-                    && line.amendment().role() == QuoteLine.LineRole.KEEP && !plan.changed();
-            if (kept) {
-                continue;   // an order line the merge leaves alone stays KEEP
-            }
-            UUID amends = orderLines.get(plan.sku());
-            lines.add(line == null ? new Line(plan.sku(), plan.cartons(), null, false, null, null, null, amends)
-                    : new Line(plan.sku(), plan.cartons(), keptTiers(line, plan.cartons()), false,
-                            plan.changed() ? null : line.batchCartons(), line.shippingSurchargePerCarton(), null,
-                            amends, surchargePerCarton(line), surchargeReason(line)));
-        }
-        // A SKU the supplement removed and the customer now asks for again is not removed any more.
-        List<UUID> removed = supplement.removals().stream().filter(r -> !askedSkus.contains(r.sku().code()))
-                .map(com.stockflow.order.internal.domain.QuoteLineRemoval::orderLineId).filter(Objects::nonNull)
-                .toList();
-        List<Fee> fees = offer.fees().stream().filter(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE)
-                .map(fee -> new Fee(fee.kind(), fee.sku().code(), fee.amount() == null ? null : fee.amount().amount()))
-                .toList();
-        Instant validUntil = offer.validUntil().isAfter(now) ? offer.validUntil() : now.plus(MERGED_DRAFT_VALIDITY);
-        Draft draft = new Draft(validUntil, offer.terms(), lines, offer.requestedDeliveryDate(), fees,
-                offer.plannedDeliveryBatches(), offer.deliveryProvinceCode(), offer.deliveryProvinceName(), null,
-                offer.originWarehouseId(), removed);
-        SupplementOffer drawn = supplementOffer(supplement.customerId(), supplement.projectId(), order, offer, draft,
-                supplement.quoteNumber(), true);
-        supplement.reviseSupplement(drawn.offer(), drawn.removals());
-        quotes.save(supplement);
-        transition(supplement, supplement.revision(), from, QuoteStatus.DRAFT, "MERGED " + requestId, null, now,
-                staff.userId());
-        log.info("Supplementary quote {} absorbed merge ask {}", supplement.quoteNumber(), requestId);
-        return supplement;
+    com.stockflow.order.internal.domain.Order convertedOrderOf(Quote base) {
+        return orderRows.findById(new com.stockflow.order.internal.domain.OrderId(base.convertedOrderId()))
+                .orElseThrow(() -> new NotFoundException("order", base.convertedOrderId()));
     }
 
     /**
@@ -2256,18 +2242,6 @@ class QuoteService implements Quotes {
     /** Derived from the quote, so every conversion attempt of one quote names the same order request. */
     static UUID conversionRequestId(UUID quoteId) {
         return UUID.nameUUIDFromBytes(("quote-conversion:" + quoteId).getBytes(StandardCharsets.UTF_8));
-    }
-
-    /**
-     * VC-14, HOP-DONG-API §1.8: the shipping estimate of the revision just sent, kept in the transaction that sent it -
-     * as {@code sentBy} sent it, who follows it with the customer. Refuses the send
-     * ({@code QUOTE_SHIPPING_ESTIMATE_STALE}) when nothing was estimated for exactly this offer: the lines, batches,
-     * address and warehouse.
-     */
-    private void recordShippingSnapshot(Quote quote) {
-        QuoteShippingSnapshots.SentFreight freight = sentFreight(quote.offer());
-        shippingSnapshots.recordAtSend(quote.id(), quote.revision(), quote.offer().plannedDeliveryBatches(),
-                freight.lines(), quote.sentBy(), quote.sentAt(), freight);
     }
 
     /** The offer as sent, kept on the SENT history row: what the customer saw at that revision. */
@@ -2387,15 +2361,11 @@ class QuoteService implements Quotes {
         // customer's copy names no account. One read for every name the view shows.
         // 14 BR-10: the latest submission of the prices to the Sales Manager - staff only.
         Optional<QuotePriceReviews.Review> review = forCustomer ? Optional.empty() : priceReviews.latest(quote.id());
-        // VC-2: the newest shipping estimate beside the fee - staff only.
-        Optional<QuoteShippingSnapshots.LatestEstimate> budget = forCustomer ? Optional.empty()
-                : shippingSnapshots.latestEstimate(quote.id());
         List<UUID> actors = forCustomer ? List.of() : java.util.stream.Stream.concat(
                         rows.stream().map(QuoteSearch.Transition::changedBy),
                         java.util.stream.Stream.of(quote.sentBy(), quote.respondedBy(),
                                 review.map(QuotePriceReviews.Review::submittedBy).orElse(null),
-                                review.map(QuotePriceReviews.Review::decidedBy).orElse(null),
-                                budget.map(QuoteShippingSnapshots.LatestEstimate::computedBy).orElse(null)))
+                                review.map(QuotePriceReviews.Review::decidedBy).orElse(null)))
                 .filter(Objects::nonNull).distinct().toList();
         Map<UUID, String> names = actors.isEmpty() ? Map.of() : identities.displayNames(actors);
         List<Transition> history = rows.stream()
@@ -2455,7 +2425,7 @@ class QuoteService implements Quotes {
                     design == null ? null : design.name(), design == null ? null : design.previewUrl(),
                     named.productName(), named.variantName(),
                     // VC-2, VC-10: how Sales ship the line is internal - the customer sees one fee line.
-                    forCustomer ? null : line.batchCartons(), forCustomer ? null : line.shippingSurchargePerCarton(),
+                    line.batchCartons(), null,
                     // Pricing plan section 4: the surcharge per carton and why - the customer reads both.
                     com.stockflow.order.internal.domain.CartonSurcharge.perCartonOf(line.cartonSurcharge()),
                     com.stockflow.order.internal.domain.CartonSurcharge.reasonOf(line.cartonSurcharge()),
@@ -2492,10 +2462,6 @@ class QuoteService implements Quotes {
                 reviewView(priceReviews.decided(r)))).orElse(null);
         // B2.3: the prices against their bands - worked out now on a draft, read from the bands it was sent with after.
         PriceCheckView priceCheck = forCustomer || offer.legacy() ? null : priceCheckView(quote, offer);
-        UUID originWarehouseId = forCustomer ? null : offer.originWarehouseId();
-        String originWarehouseName = originWarehouseId == null ? null : warehouses.findWarehouse(originWarehouseId)
-                .map(com.stockflow.warehouse.api.WarehouseView::name).orElse(null);
-        FreightView freight = budget.map(b -> freightView(b, offer, names)).orElse(null);
         List<PendingMergeAsk> waiting = forCustomer ? List.of() : pendingMergeAsks(quote);
         return new QuoteView(quote.id(), quote.quoteNumber(), quote.customerId(), shownStatus, revision,
                 offer.validUntil(), offer.terms(),
@@ -2510,18 +2476,109 @@ class QuoteService implements Quotes {
                 !forCustomer && quote.priceReviewPending(), priceReview, priceCheck, offer.plannedDeliveryBatches(),
                 offer.deliveryProvinceCode(), offer.deliveryProvinceName(),
                 forCustomer || offer.deliveryAddress() == null ? null : offer.deliveryAddress().addressId(),
-                addressView(offer.deliveryAddress()), originWarehouseId, originWarehouseName,
-                !forCustomer && offer.shippingFeeDerived(), freight, quote.projectId(),
+                addressView(offer.deliveryAddress()), quote.projectId(),
                 quote.projectId() == null ? null : customerDesigns.project(quote.projectId())
                         .map(com.stockflow.design.api.CustomerDesign::name).orElse(null),
                 quote.projectId() == null, quote.revisingSentQuote(),
                 quote.revisionCause() == null ? null : quote.revisionCause().name(), quote.revisionNote(),
                 waiting, supplementView(quote, forCustomer, shown),
-                shippingFeeDetail(quote, offer, revision, forCustomer),
                 forCustomer ? 0 : quote.isSupplement() ? mergeAsksWaitingOn(quote) : waiting.size(),
                 forCustomer || !quote.isSupplement() ? List.of() : baseQuotePendingMergeAsks(quote),
                 forCustomer || quote.requotedFrom() == null ? null : new Quotes.RequotedFromView(
-                        quote.requotedFrom().quoteId(), quote.requotedFrom().orderId()));
+                        quote.requotedFrom().quoteId(), quote.requotedFrom().orderId()),
+                forCustomer ? null : pricingRequestRef(quote), batchAmounts(quote, offer),
+                quote.pricingRequestId() != null);
+    }
+
+    /**
+     * HOP-DONG-API 6.7: the request the quote was drawn from and, while the quote has not taken it, the newest revision
+     * of the same root after it (D12: Sales rebase on it once it is COSTED). Null on a quote of before.
+     */
+    private PricingRequestRef pricingRequestRef(Quote quote) {
+        if (quote.pricingRequestId() == null) {
+            return null;
+        }
+        com.stockflow.order.internal.domain.PricingRequest request = pricingRequests.findById(quote.pricingRequestId())
+                .orElse(null);
+        if (request == null) {
+            return null;
+        }
+        PendingRevision pending = pricingQueries.revisions(request.rootId()).stream()
+                .filter(r -> r.revisionNo() > request.revisionNo() && !"CANCELLED".equals(r.status()))
+                .reduce((first, second) -> second)
+                .map(r -> new PendingRevision(r.id(), r.revisionNo(), r.status())).orElse(null);
+        return new PricingRequestRef(request.id(), request.requestNumber(), request.revisionNo(),
+                request.status().name(), pending);
+    }
+
+    /**
+     * "Giá trị dự kiến theo đợt" (HOP-DONG-API 6.7): per delivery batch, its lines' cartons there at their carton price
+     * and surcharge, the plate fees in batch 1, and the VAT of each at its rate - indicative, the payment plan is the
+     * contract's. Empty for a quote of before (no request), and while a line or a plate fee is unpriced.
+     */
+    private List<BatchAmount> batchAmounts(Quote quote, Quote.Offer offer) {
+        if (quote.pricingRequestId() == null || offer.legacy() || offer.plannedDeliveryBatches() == null
+                || offer.lines().stream().anyMatch(line -> !line.priced() || line.batchCartons() == null)
+                || offer.fees().stream().anyMatch(fee -> fee.kind() == com.stockflow.order.api.FeeKind.PLATE_FEE
+                && !fee.priced())) {
+            return List.of();
+        }
+        com.stockflow.order.internal.domain.PricingRequest request = pricingRequests.findById(quote.pricingRequestId())
+                .orElse(null);
+        int batches = offer.plannedDeliveryBatches();
+        List<BatchAmount> amounts = new ArrayList<>();
+        for (int k = 0; k < batches; k++) {
+            int cartons = 0;
+            int units = 0;
+            BigDecimal goods = BigDecimal.ZERO;
+            BigDecimal surcharge = BigDecimal.ZERO;
+            BigDecimal tax = BigDecimal.ZERO;
+            List<BatchLine> lines = new ArrayList<>();
+            for (QuoteLine line : offer.lines()) {
+                int here = k < line.batchCartons().size() ? line.batchCartons().get(k) : 0;
+                BigDecimal cartonPrice = line.priceFor(line.quantity()).amount()
+                        .multiply(BigDecimal.valueOf(line.unitsPerCarton()));
+                BigDecimal lineGoods = cartonPrice.multiply(BigDecimal.valueOf(here));
+                BigDecimal perCarton = com.stockflow.order.internal.domain.CartonSurcharge
+                        .perCartonOf(line.cartonSurcharge());
+                BigDecimal lineSurcharge = perCarton == null ? BigDecimal.ZERO
+                        : perCarton.multiply(BigDecimal.valueOf(here));
+                com.stockflow.common.domain.Money lineTax = line.taxOf(new com.stockflow.common.domain.Money(
+                        lineGoods.add(lineSurcharge), com.stockflow.common.domain.Money.VND));
+                tax = tax.add(lineTax == null ? BigDecimal.ZERO : lineTax.amount());
+                cartons += here;
+                units += here * line.unitsPerCarton();
+                goods = goods.add(lineGoods);
+                surcharge = surcharge.add(lineSurcharge);
+                lines.add(new BatchLine(line.lineNo(), line.sku().code(), here, cartonPrice, lineGoods));
+            }
+            BigDecimal plateFees = BigDecimal.ZERO;
+            if (k == 0) {
+                for (com.stockflow.order.internal.domain.QuoteFee fee : offer.fees()) {
+                    if (fee.kind() != com.stockflow.order.api.FeeKind.PLATE_FEE) {
+                        continue;
+                    }
+                    plateFees = plateFees.add(fee.amount().amount());
+                    if (fee.taxRate() != null) {
+                        tax = tax.add(com.stockflow.order.internal.domain.Vat.of(fee.amount(), fee.taxRate()).amount());
+                    }
+                }
+            }
+            amounts.add(new BatchAmount(k + 1, batchDate(request, k), cartons, units, goods, surcharge, plateFees, tax,
+                    goods.add(surcharge).add(plateFees).add(tax), lines));
+        }
+        return amounts;
+    }
+
+    /** The request's date for batch {@code k} (0-based), if it named one: its dates, or its one date for one batch. */
+    private static LocalDate batchDate(com.stockflow.order.internal.domain.PricingRequest request, int k) {
+        if (request == null) {
+            return null;
+        }
+        if (request.deliveryDates() != null && k < request.deliveryDates().size()) {
+            return request.deliveryDates().get(k);
+        }
+        return k == 0 && request.batchCount() == 1 ? request.requestedDeliveryDate() : null;
     }
 
     /**
@@ -2552,28 +2609,6 @@ class QuoteService implements Quotes {
                         line.cartons(), line.onExisting(), line.customerSku() == null ? null
                         : onQuote.get(new Sku(line.customerSku()).code()))).toList(), ask.desiredDeliveryDates()))
                 .toList();
-    }
-
-    /**
-     * Pricing plan 2026-12-03 section 2 (Q3): the shipping fee by distance the reader is shown - the customer the figure
-     * kept when the offer shown was sent; Sales, on a draft, their newest estimate, else the one kept at the send. Null
-     * when there is none, and on a legacy quote.
-     */
-    private ShippingFeeDetail shippingFeeDetail(Quote quote, Quote.Offer offer, int revision, boolean forCustomer) {
-        if (shippingFeeDetails == null || offer.legacy()) {
-            return null;
-        }
-        QuoteShippingSnapshots.SentFreight fee = sentFreight(offer);
-        if (forCustomer) {
-            return quote.sentAt() == null ? null : shippingFeeDetails.sent(quote.id(), revision, fee).orElse(null);
-        }
-        if (quote.status() != QuoteStatus.DRAFT && quote.status() != QuoteStatus.CHANGES_REQUESTED) {
-            Optional<ShippingFeeDetail> sent = shippingFeeDetails.sent(quote.id(), revision, fee);
-            if (sent.isPresent()) {
-                return sent.get();
-            }
-        }
-        return shippingFeeDetails.latest(quote.id(), fee).orElse(null);
     }
 
     /**
@@ -2677,16 +2712,6 @@ class QuoteService implements Quotes {
 
     // ---- supplementary quotes (flow audit 2026-12-03 §6) ------------------------------------------------------------
 
-    // ---- pricing details ----------------------------------------------------------------------------------------------
-
-    /** The shipping fee by distance of the quote's estimates, which the reader is shown. */
-    private QuoteShippingFeeDetails shippingFeeDetails;
-
-    @org.springframework.beans.factory.annotation.Autowired
-    void pricing(QuoteShippingFeeDetails shippingFeeDetails) {
-        this.shippingFeeDetails = shippingFeeDetails;
-    }
-
     /**
      * Pricing plan section 4: line {@code index}'s surcharge per carton with its reason, as Sales wrote it; null for none.
      *
@@ -2739,7 +2764,8 @@ class QuoteService implements Quotes {
      * {@code requestId} opened before. Locks the order (L2: base quote, then the order): the order's state is judged,
      * and the next {@code -BSn} drawn, under it.
      */
-    QuoteView openSupplement(CurrentUser user, UUID baseQuoteId, UUID requestId, Instant validUntil) {
+    QuoteView openSupplement(CurrentUser user, UUID baseQuoteId, UUID requestId, Instant validUntil,
+                             UUID pricingRequestId) {
         ScopeGuards.requireBackOffice(user);
         Objects.requireNonNull(requestId, "requestId");
         // Audit round 2 Q11: the base quote is locked first, as absorbing a merge ask does (base, then supplement) -
@@ -2780,18 +2806,28 @@ class QuoteService implements Quotes {
             return view(quotes.findById(open.get()).orElseThrow());   // one live supplement per order
         }
         requireNewWorkFor(base.customerId());
+        // D16 (quote rework 18/12): the added and changed lines are a COSTED SUPPLEMENT request's of this order, priced
+        // from its own sheets; the rest of the order is kept as it stands. Lock order: base, order, then the request.
+        com.stockflow.order.internal.domain.PricingRequest request = pricingRequests.findForUpdate(
+                Objects.requireNonNull(pricingRequestId, "pricingRequestId"))
+                .orElseThrow(() -> new NotFoundException("pricing-request", pricingRequestId));
         Quote.Offer current = base.offer();
-        Instant until = validUntil != null ? validUntil : clock.instant().plus(MERGED_DRAFT_VALIDITY);
+        Instant until = validUntil != null ? validUntil : clock.instant().plus(DEFAULT_VALIDITY);
         // Audit round 2 Q2: the batches the order is split into now (a supplement applied before may have changed
         // them), not the base quote's.
-        Draft keepAll = new Draft(until, current.terms(), List.of(), current.requestedDeliveryDate(), List.of(),
+        Draft fromRequest = new Draft(until, current.terms(), request.lines().stream()
+                .map(line -> new Line(line.sku(), line.cartons(), List.of(), true, line.batchCartons(), null, null,
+                        line.amendsOrderLineId()))
+                .toList(), current.requestedDeliveryDate(), List.of(),
                 batchesOf(order, current.plannedDeliveryBatches()), current.deliveryProvinceCode(),
-                current.deliveryProvinceName(), null, current.originWarehouseId(), List.of());
-        SupplementOffer drawn = supplementOffer(base.customerId(), base.projectId(), order, current, keepAll,
-                base.quoteNumber());
+                current.deliveryProvinceName(), null, null, List.of());
+        SupplementOffer drawn = supplementOffer(base.customerId(), base.projectId(), order, current, fromRequest,
+                base.quoteNumber(), false, request);
         Quote supplement = Quote.openSupplement(Identifiers.newId(), base, quotes.nextSupplementNumber(base.id()),
-                requestId, drawn.offer(), ownership.ownerAtDrawingUp(base.customerId()));
+                requestId, request, drawn.offer(), ownership.ownerAtDrawingUp(base.customerId()));
         quotes.save(supplement);
+        request.quoted(clock.instant());
+        pricingRequests.save(request);
         transition(supplement, 1, null, QuoteStatus.DRAFT, base.quoteNumber(), null, clock.instant(), user.userId());
         log.info("Supplementary quote {} opened for order {}", supplement.quoteNumber(), order.orderNumber());
         tellSalesSigningWaits(order, base, supplement);
@@ -2895,7 +2931,7 @@ class QuoteService implements Quotes {
         }
         try {
             com.stockflow.order.internal.domain.QuoteDeliveryAddress asked =
-                    QuoteShippingFeeEstimateService.deliveryAddress(customers, quote.customerId(), askedKey);
+                    quoteAddress(addresses.snapshot(quote.customerId(), askedKey));
             return sameAddress(standing, asked.recipientName(), asked.phone(), asked.line1(), asked.line2(),
                     asked.wardCode(), asked.provinceCode()) ? null
                     : com.stockflow.order.internal.domain.MergeTargets.OTHER_ADDRESS;
@@ -2931,7 +2967,7 @@ class QuoteService implements Quotes {
                 null, draft.originWarehouseId() != null ? draft.originWarehouseId() : current.originWarehouseId(),
                 draft.removedOrderLineIds());
         SupplementOffer drawn = supplementOffer(quote.customerId(), quote.projectId(), order, current, given,
-                quote.quoteNumber());
+                quote.quoteNumber(), requestOf(quote));
         quote.reviseSupplement(drawn.offer(), drawn.removals());
     }
 
@@ -2949,14 +2985,16 @@ class QuoteService implements Quotes {
      */
     private SupplementOffer supplementOffer(UUID customerId, UUID projectId,
                                             com.stockflow.order.internal.domain.Order order, Quote.Offer current,
-                                            Draft draft, String quoteNumber) {
-        return supplementOffer(customerId, projectId, order, current, draft, quoteNumber, false);
+                                            Draft draft, String quoteNumber,
+                                            com.stockflow.order.internal.domain.PricingRequest request) {
+        return supplementOffer(customerId, projectId, order, current, draft, quoteNumber, false, request);
     }
 
     /** {@code merging}: a merge ask drawn in, whose plate fees the rule may now refuse (SOAT-CODE-8 #4). */
     private SupplementOffer supplementOffer(UUID customerId, UUID projectId,
                                             com.stockflow.order.internal.domain.Order order, Quote.Offer current,
-                                            Draft draft, String quoteNumber, boolean merging) {
+                                            Draft draft, String quoteNumber, boolean merging,
+                                            com.stockflow.order.internal.domain.PricingRequest request) {
         List<Line> asked = draft.lines();
         com.stockflow.order.internal.domain.SupplementRules.Plan plan =
                 com.stockflow.order.internal.domain.SupplementRules.plan(quoteNumber, order.lines(), asked.stream()
@@ -2999,7 +3037,9 @@ class QuoteService implements Quotes {
             // of 0 written on a changed line removes the one agreed (audit round 2 item 8) - null keeps it.
             boolean newSurcharge = change.cartonSurchargePerCarton() != null;
             boolean dropSurcharge = newSurcharge && change.cartonSurchargePerCarton().signum() == 0;
-            combined.add(new Line(line.sku().code(), change.cartons(), priced ? change.tiers() : agreed, false,
+            // One price at the line's cartons (§1.5): the agreed price of one piece, unless Sales gave another.
+            combined.add(new Line(line.sku().code(), change.cartons(), priced ? change.tiers()
+                    : List.of(new Tier(change.cartons(), price)), false,
                     change.batchCartons(), change.shippingSurchargePerCarton() != null
                     ? change.shippingSurchargePerCarton() : line.shippingSurchargePerCarton(), change.cartonPrice(),
                     null, dropSurcharge ? null : newSurcharge ? change.cartonSurchargePerCarton()
@@ -3035,7 +3075,8 @@ class QuoteService implements Quotes {
         Quote.Offer built = offer(customerId, projectId, new Draft(
                 draft.validUntil() != null ? draft.validUntil() : current.validUntil(), draft.terms(), combined,
                 requested, fees, batches, provinceCode, provinceName, null, draft.originWarehouseId()),
-                PlateFeeScope.editing(current, added, merging, plates.givenBackOn(order.id().value(), amendedSkus)));
+                PlateFeeScope.editing(current, added, merging, plates.givenBackOn(order.id().value(), amendedSkus)),
+                request);
         List<QuoteLine> kept = new ArrayList<>(built.lines());
         for (int i = 0; i < kept.size(); i++) {
             QuoteLine line = kept.get(i);
@@ -3233,14 +3274,6 @@ class QuoteService implements Quotes {
         return new SupplementView(Quote.Kind.SUPPLEMENT.name(), what.baseQuoteId(), what.amendsOrderId(),
                 what.number(), lines, removals, order.map(o -> o.total().amount()).orElse(null), shippingBefore,
                 List.of(), orderNumber, baseNumber);
-    }
-
-    /** VC-2: the estimate beside the fee of the offer as it stands, and whether a send would match it. */
-    private static FreightView freightView(QuoteShippingSnapshots.LatestEstimate estimate, Quote.Offer offer,
-                                           Map<UUID, String> names) {
-        return new FreightView(estimate.estimateId(), estimate.fingerprint().equals(offerFingerprint(offer)),
-                estimate.suggestedFee(), sentFreight(offer).shippingFee(), estimate.computedAt(),
-                names.get(estimate.computedBy()));
     }
 
     /**

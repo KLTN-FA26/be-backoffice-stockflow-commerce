@@ -154,6 +154,13 @@ public class PricingRequestQueries {
         return found;
     }
 
+    /** How many quotes, live or cancelled, were drawn from {@code requestId}: what keys its next draw. */
+    public int quoteCount(UUID requestId) {
+        Integer count = jdbc.queryForObject("SELECT count(*) FROM ordering.quote WHERE pricing_request_id = :id",
+                new MapSqlParameterSource("id", requestId), Integer.class);
+        return count == null ? 0 : count;
+    }
+
     /** Every revision of {@code rootId}, oldest first. */
     public List<Revision> revisions(UUID rootId) {
         return jdbc.query("""
@@ -231,6 +238,71 @@ public class PricingRequestQueries {
                     row.put("revisionNo", rs.getInt(4));
                     row.put("status", rs.getString(5));
                     found.put(rs.getObject(1, UUID.class), row);
+                });
+        return found;
+    }
+
+    /** A line of a pricing request still in progress, with its request: a deal at stage PRICING. */
+    public record PricingDealLine(UUID projectId, UUID pricingRequestId, String requestNumber, long version,
+                                  String status, UUID deliveryAddressId, String deliveryLabel, String sku,
+                                  int cartons) {
+    }
+
+    /**
+     * The lines of every pricing request of {@code projectIds} still in progress and not quoted (THIET-KE L4: a deal
+     * at stage PRICING) - waiting for its route or cost, costed, or sent back. A supplement request belongs to its
+     * order's deal, and a revision of a request whose quote is in play (a MERGE among them) to that quote's.
+     */
+    public List<PricingDealLine> pricingDealLines(Collection<UUID> projectIds) {
+        if (projectIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query("""
+                SELECT r.project_id, r.id, r.request_number, r.version, r.status, r.delivery_address_id,
+                       nullif(concat_ws(', ', r.delivery_line1, r.delivery_line2, r.delivery_ward_name,
+                                        r.delivery_province_name), '') AS address_label,
+                       l.sku, l.cartons
+                  FROM ordering.pricing_request r
+                  JOIN ordering.pricing_request_line l ON l.pricing_request_id = r.id
+                 WHERE r.project_id IN (:ids)
+                   AND r.status IN ('AWAITING_ROUTE', 'AWAITING_COST', 'COSTED', 'RETURNED')
+                   AND r.source <> 'SUPPLEMENT'
+                   AND NOT EXISTS (SELECT 1 FROM ordering.quote q
+                                     JOIN ordering.pricing_request o ON o.id = q.pricing_request_id
+                                    WHERE o.root_id = r.root_id AND q.status <> 'CANCELLED')
+                 ORDER BY r.request_number, l.line_no""",
+                new MapSqlParameterSource("ids", projectIds), (rs, n) -> new PricingDealLine(
+                        rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3), rs.getLong(4),
+                        rs.getString(5), rs.getObject(6, UUID.class), rs.getString(7), rs.getString(8),
+                        rs.getInt(9)));
+    }
+
+    /** A quote drawn from a design request's pricing request: what the design module reads of it. */
+    public record RequestQuote(UUID quoteId, String quoteNumber, java.time.Instant sentAt, String status) {
+    }
+
+    /**
+     * The quote answering each design request (quote rework 18/12): drawn from a revision of the pricing request Sales
+     * confirmed from it, the live one first, else the newest.
+     */
+    public Map<UUID, RequestQuote> quotesOfQuoteRequests(Collection<UUID> quoteRequestIds) {
+        Map<UUID, RequestQuote> found = new HashMap<>();
+        if (quoteRequestIds.isEmpty()) {
+            return found;
+        }
+        jdbc.query("""
+                SELECT DISTINCT ON (root.source_quote_request_id) root.source_quote_request_id, q.id, q.quote_number,
+                       q.sent_at, q.status
+                  FROM ordering.pricing_request root
+                  JOIN ordering.pricing_request r ON r.root_id = root.id
+                  JOIN ordering.quote q ON q.pricing_request_id = r.id
+                 WHERE root.source_quote_request_id IN (:ids) AND root.id = root.root_id
+                 ORDER BY root.source_quote_request_id, (q.status = 'CANCELLED' AND q.sent_at IS NULL),
+                          q.created_at DESC, q.id DESC""",
+                new MapSqlParameterSource("ids", quoteRequestIds), rs -> {
+                    java.sql.Timestamp sent = rs.getTimestamp(4);
+                    found.put(rs.getObject(1, UUID.class), new RequestQuote(rs.getObject(2, UUID.class),
+                            rs.getString(3), sent == null ? null : sent.toInstant(), rs.getString(5)));
                 });
         return found;
     }

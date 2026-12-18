@@ -10,7 +10,6 @@ import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.CurrentUser;
 import com.stockflow.design.api.QuoteRequests;
 import com.stockflow.order.api.ProjectDossiers;
-import com.stockflow.order.api.QuotesFromRequests;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -132,12 +131,12 @@ public class ProjectDossierService {
         // A quote drawn from a request but not sent yet is not the customer's to see; the request still reads QUOTED,
         // as its card does, so the staff's list (one more read, only then) says whether one was drawn.
         boolean unseenDrawn = forCustomer && asked.stream().anyMatch(r -> "CLOSED".equals(r.status())
-                && !visible.containsKey(keyOf(r)));
+                && drawnFor(visible, r) == null);
         Map<UUID, ProjectDossiers.Quote> all = unseenDrawn
                 ? byRequestKey(dossiers.ofProject(project.ref().id(), false).quotes()) : visible;
         List<Request> requestRows = asked.stream().map(r -> {
-            ProjectDossiers.Quote drawn = visible.get(keyOf(r));
-            return new Request(r.id(), r.status(), outcome(r, all.containsKey(keyOf(r))), merge(r),
+            ProjectDossiers.Quote drawn = drawnFor(visible, r);
+            return new Request(r.id(), r.status(), outcome(r, drawnFor(all, r) != null), merge(r),
                     r.deliveryAddressLabel(), r.lines().size(), r.approvedCount(), requestCards.get(r.id()),
                     drawn == null ? null : drawn.id(), drawn == null ? null : drawn.number());
         }).toList();
@@ -157,8 +156,20 @@ public class ProjectDossierService {
         return found;
     }
 
-    private static UUID keyOf(QuoteRequests.ProjectRequest request) {
-        return QuotesFromRequests.requestKeyOf(QuotesFromRequests.Scope.PROJECT, request.id());
+    /**
+     * The quote answering {@code request}: one drawn from a pricing request names the design request it was confirmed
+     * from (quote rework 18/12); one drawn before carries the key the old direct path derived from the request.
+     */
+    private static ProjectDossiers.Quote drawnFor(Map<UUID, ProjectDossiers.Quote> byKey,
+                                                  QuoteRequests.ProjectRequest request) {
+        ProjectDossiers.Quote quote = byKey.get(request.id());
+        return quote != null ? quote : byKey.get(legacyKeyOf(request.id()));
+    }
+
+    /** The request key a quote drawn straight from a design request was given before 18/12. */
+    static UUID legacyKeyOf(UUID quoteRequestId) {
+        return UUID.nameUUIDFromBytes(("quote-from-request:PROJECT:" + quoteRequestId)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private static Merge merge(QuoteRequests.ProjectRequest request) {

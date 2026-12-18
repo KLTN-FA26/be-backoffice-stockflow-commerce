@@ -393,7 +393,9 @@ class SalesContractDocument {
         // (BE-2 review, business m1): the business analysis wins over the wave-2 API contract, which had made it
         // conditional. Template text: it does not make a contract non-standard (ContractAgreement.deviates is not
         // touched).
-        clauses.point("delivery.freight");
+        // Quote rework 18/12 (D8): an order drawn from a pricing request has no shipping fee line - its unit prices carry
+        // the freight, which the clause says; an order of before keeps the clause it was printed with.
+        clauses.point(facts.order().pricingRequestId() != null ? "delivery.freightIncluded" : "delivery.freight");
         clauses.point("delivery.changes");
         clauses.point("delivery.storage");
         // Redelivery spec R4: what a delivery the customer made fail costs and how long they have to answer. Printed

@@ -73,7 +73,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p><b>Asked before every design is approved</b> (BR-25, 2026-11-25): a line names a design waiting for review, one
  * returned for changes, or an approved one - asked with a batch submission ({@link #openFromBatch}) or on its own. The
- * sales staff draw the quote only once every line is approved ({@code QuoteFromRequestService}, under the request's
+ * sales staff draw the quote only once every line is approved (from its COSTED pricing request, {@code QuoteFromPricingRequestService}, under the request's
  * lock); the approval of the last one tells them so ({@link DesignProjectQuoteRequestReady}). A line that hangs - a
  * returned design never fixed - the customer drops (asking again without it; an empty ask closes the request), or a
  * salesperson closes the request with a reason ({@link #closeByStaff}). A deleted design leaves the request by itself
@@ -776,7 +776,7 @@ public class DesignProjectQuoteRequestService {
     }
 
     /**
-     * A salesperson closes a request with the quote drawn from it ({@code QuoteFromRequestService}): it no longer
+     * A salesperson closes a request with the quote drawn from it (since 18/12 through its pricing request): it no longer
      * reads as waiting, and the project asks again for its next order. Closing a closed request changes nothing.
      *
      * @throws BusinessException 404 for no such request
@@ -1349,7 +1349,8 @@ public class DesignProjectQuoteRequestService {
         // §4.2: the merge ask waiting on each quote, one statement for the lot.
         Map<UUID, UUID> pending = new HashMap<>();
         if (!live.isEmpty()) {
-            requests.findPendingMerges(live.stream().map(ProjectDeals.Deal::quoteId).toList())
+            requests.findPendingMerges(live.stream().filter(deal -> deal.stage() != ProjectDeals.Stage.PRICING)
+                            .map(ProjectDeals.Deal::quoteId).toList())
                     .forEach(ask -> pending.put(ask.getMergeQuoteId(), ask.getId()));
         }
         List<DealOption> inProgress = live.stream().map(deal -> {
@@ -1648,6 +1649,7 @@ public class DesignProjectQuoteRequestService {
     static String whereOf(ProjectDeals.Deal deal) {
         return switch (deal.stage()) {
             case OPEN_QUOTE -> "QUOTE";
+            case PRICING -> "PRICING";
             case UNSIGNED_ORDER -> "SUPPLEMENT";
             case SIGNED_CONTRACT -> "SIGNED_CONTRACT";
         };

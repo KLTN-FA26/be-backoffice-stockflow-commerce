@@ -31,12 +31,15 @@ class ProjectDossiersAdapter implements ProjectDossiers {
 
     private static final String QUOTES = """
             SELECT q.id, q.quote_number, q.kind, b.quote_number AS base_number, q.revision, q.valid_until, q.sent_at,
-                   q.status, q.request_id, q.revision_cause, q.revision_note,
+                   q.status, coalesce(pr.source_quote_request_id, q.request_id) AS request_key, q.revision_cause,
+                   q.revision_note,
                    (q.status = 'DRAFT' AND q.sent_at IS NOT NULL) AS revising,
                    nullif(concat_ws(', ', q.delivery_line1, q.delivery_line2, q.delivery_ward_name,
                                     q.delivery_province_name), '') AS address_label
               FROM ordering.quote q
               LEFT JOIN ordering.quote b ON b.id = q.base_quote_id
+              LEFT JOIN ordering.pricing_request qr ON qr.id = q.pricing_request_id
+              LEFT JOIN ordering.pricing_request pr ON pr.id = qr.root_id   -- a MERGE revision names the ask, the root the request
              WHERE q.project_id = :project
                AND (NOT :forCustomer OR (q.status <> 'PENDING_APPROVAL' AND (q.status <> 'DRAFT' OR q.sent_at IS NOT NULL)))
              ORDER BY q.created_at DESC, q.id DESC""";
@@ -82,7 +85,7 @@ class ProjectDossiersAdapter implements ProjectDossiers {
             return new Quote(rs.getObject("id", UUID.class), rs.getString("quote_number"), rs.getString("kind"),
                     rs.getString("base_number"), forCustomer && revising ? "CHANGES_REQUESTED" : status,
                     rs.getInt("revision"), revising, instant(rs, "valid_until"), instant(rs, "sent_at"),
-                    rs.getString("address_label"), rs.getObject("request_id", UUID.class),
+                    rs.getString("address_label"), rs.getObject("request_key", UUID.class),
                     revising ? rs.getString("revision_cause") : null, revising ? rs.getString("revision_note") : null);
         });
         List<OrderRow> rows = new ArrayList<>();

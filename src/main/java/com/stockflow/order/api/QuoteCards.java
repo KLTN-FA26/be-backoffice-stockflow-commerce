@@ -12,8 +12,9 @@ import java.util.UUID;
 
 /**
  * A quote as the chat's cards show it, and the quote's own operations a card takes (kltn-docs 16 §4.2 step 5, §4.3
- * step 7, BR-03, BR-11): the chat changes no quote itself - accepting, asking for changes and drawing up a draft from a
- * quote request are this module's operations, with this module's checks, called on behalf of whoever pressed the card.
+ * step 7, BR-03, BR-11): the chat changes no quote itself - accepting and asking for changes are this module's
+ * operations, with this module's checks, called on behalf of whoever pressed the card. A quote is drawn only from a
+ * costed pricing request, never from a card (quote rework 18/12).
  */
 public interface QuoteCards {
 
@@ -105,39 +106,6 @@ public interface QuoteCards {
         }
     }
 
-    /**
-     * A draft quote prefilled from a customer's quote request (14 BR-22): their own SKUs at the cartons they asked - a
-     * suggestion - and the delivery date they would like.
-     *
-     * @param requestId what makes the draft once only: drawing it up again with the same id answers the first draft
-     */
-    /**
-     * @param projectId         the design project the quote is drawn up for (flow audit 2026-12-03 §2): required
-     * @param deliveryAddressId the customer's SHIPPING address the request asked to deliver to, taken as the draft's
-     *                          first delivery address (decision Q15); null for none
-     * @param suggestedDeliveryDates plan 2 of 2026-12-04, section C: the delivery dates the request suggested, one per
-     *                          delivery, ascending: the draft plans as many deliveries, and the contract of its order
-     *                          offers them; empty when the request asked one date or none
-     */
-    record Draft(UUID requestId, UUID customerId, UUID projectId, List<DraftLine> lines,
-                 LocalDate requestedDeliveryDate, Instant validUntil, UUID deliveryAddressId,
-                 List<LocalDate> suggestedDeliveryDates) {
-
-        public Draft {
-            suggestedDeliveryDates = suggestedDeliveryDates == null ? List.of() : List.copyOf(suggestedDeliveryDates);
-        }
-
-        /** With no delivery dates suggested. */
-        public Draft(UUID requestId, UUID customerId, UUID projectId, List<DraftLine> lines,
-                     LocalDate requestedDeliveryDate, Instant validUntil, UUID deliveryAddressId) {
-            this(requestId, customerId, projectId, lines, requestedDeliveryDate, validUntil, deliveryAddressId,
-                    List.of());
-        }
-    }
-
-    record DraftLine(String sku, int cartons) {
-    }
-
     Optional<Card> quote(UUID quoteId);
 
     /**
@@ -158,10 +126,4 @@ public interface QuoteCards {
 
     /** The customer asks for changes on the card, as on the quote's page. */
     Card requestChanges(CurrentUser customer, UUID quoteId, long version, String feedback);
-
-    /**
-     * Sales draw up a DRAFT quote from a quote request: lines priced from the customer's own price where there is one,
-     * left for Sales to price otherwise.
-     */
-    Card draft(CurrentUser staff, Draft draft);
 }
