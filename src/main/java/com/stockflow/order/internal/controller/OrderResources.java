@@ -277,4 +277,31 @@ public final class OrderResources {
 
     private OrderResources() {
     }
+
+    /**
+     * Pricing requests (quote rework 18/12, THIET-KE-BE §2 L0): what Sales confirmed a customer asked to be priced.
+     * VIEW_PAGE and READ for Sales Staff (their own customers, checked by the service), the Sales Manager, the Production
+     * Coordinator, the Accountant and the administrator; CREATE (confirm, revise) and UPDATE (cancel) for Sales Staff,
+     * the Sales Manager and the administrator. Seeded by V20270421000700; declared by
+     * {@code PricingRequestsResourceDeclaration} until its controller exists (L1).
+     */
+    public static final String PRICING_REQUESTS = "sales-pricing-requests";
+
+    /**
+     * The routes of pricing requests: the shipping warehouse and the producer of each line. VIEW_PAGE and READ for the
+     * Production Coordinator, the Accountant (costing reads the route), the Sales Manager and the administrator; UPDATE
+     * (lock, correct, return to Sales) for the Production Coordinator and the administrator. Never Sales Staff, who do not
+     * learn which producer prints a customer's goods ({@link #PRODUCTION_DISPATCH}). Seeded by V20270421000700; declared
+     * by {@code PricingRoutesResourceDeclaration} until its controller exists (L1).
+     */
+    public static final String PRICING_ROUTES = "production-pricing-routes";
+
+    /**
+     * Route change requests of costed pricing requests: VIEW_PAGE and READ for the Production Coordinator, the Accountant,
+     * the Sales Manager and the administrator; CREATE (ask, withdraw) for the Production Coordinator, UPDATE (cost the
+     * change) for the Accountant, APPROVE (approve or reject a change whose cost rose) for the Sales Manager - and every
+     * action for the administrator. Seeded by V20270421000700; declared by {@code RouteChangesResourceDeclaration} until
+     * its controller exists (L3).
+     */
+    public static final String ROUTE_CHANGES = "production-route-changes";
 }

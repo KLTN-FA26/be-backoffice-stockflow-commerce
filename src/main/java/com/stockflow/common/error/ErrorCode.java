@@ -477,6 +477,63 @@ public enum ErrorCode {
      * message names no cost. {@code details.status}.
      */
     COST_REQUEST_NOT_OPEN("This pricing request is no longer open", 409),
+    // --- Quote rework 18/12: pricing requests, their routes and route changes (THIET-KE-BE §6) ---
+    /** No pricing request by that id, or not one the caller may see. */
+    PRICING_REQUEST_NOT_FOUND("Pricing request not found", 404),
+    /** A move the pricing request's state does not allow (THIET-KE-BE §1.1). {@code details.status}. */
+    PRICING_REQUEST_STATE_INVALID("The pricing request does not allow this in its current state", 409),
+    /**
+     * What a pricing request would be drawn from cannot give one: a design request not open, a merge pending, a design
+     * not approved. {@code details.reason}, {@code details.designIds}.
+     */
+    PRICING_REQUEST_SOURCE_INVALID("A pricing request cannot be drawn from this", 422),
+    /** A line twice, a SKU not the customer's or not active, cartons below the method's minimum (field errors). */
+    PRICING_REQUEST_LINES_INVALID("The pricing request's lines are not valid", 400),
+    /** The delivery batches break DeliveryBatchSplit's rules (field errors {@code lines[i].batchCartons}). */
+    PRICING_REQUEST_BATCHES_INVALID("The pricing request's delivery batches are not valid", 400),
+    /** Not a shipping address of the customer, or one missing a recipient, a phone, a street, a ward or a province. */
+    PRICING_REQUEST_ADDRESS_INVALID("The pricing request's delivery address is not valid", 400),
+    /** A request whose quote was sent, accepted or converted is not revised: withdraw, supplement or requote. */
+    PRICING_REQUEST_REVISION_NOT_ALLOWED("This pricing request can no longer be revised", 409),
+    /** A route's producer does not print the method of a line's design. {@code details.lines[{lineId, producerId, methodCode}]}. */
+    PRICING_ROUTE_PRODUCER_CANNOT_PRINT("A producer of the route does not print the method of a line", 409),
+    /** A route's producer is inactive or has no address. {@code details.reason} INACTIVE / NO_ADDRESS, {@code producerId}. */
+    PRICING_ROUTE_PRODUCER_INVALID("A producer of the route cannot take it", 409),
+    /** The warehouse is inactive, or not the warehouse of the order a supplement amends. {@code details.reason}. */
+    PRICING_ROUTE_WAREHOUSE_INVALID("The route's warehouse cannot take it", 409),
+    /** A line of the request has no producer in the route (field errors). */
+    PRICING_ROUTE_INCOMPLETE("Every line of the request needs a producer", 400),
+    /** A route is corrected only before any cost: a costed request's route changes by a route change request. */
+    PRICING_ROUTE_ALREADY_COSTED("The request is costed: ask for a route change instead", 409),
+    /** A line of the request has no unit cost (field errors). */
+    PRICING_COSTS_INCOMPLETE("Every line of the request needs a unit cost", 400),
+    /** A quote is drawn, rebased or supplemented only from a costed request. {@code details.status}. */
+    PRICING_REQUEST_NOT_COSTED("The pricing request is not costed yet", 409),
+    /** A quote edit changing what its pricing request fixed: a SKU, cartons, batches, the address. {@code details.lineId}. */
+    QUOTE_LINE_FROM_PRICING_REQUEST("This is fixed by the quote's pricing request", 422),
+    /** The quote's pricing request was revised: rebase the quote on the newer revision first. */
+    QUOTE_PRICING_REQUEST_SUPERSEDED("The quote's pricing request was revised: rebase the quote first", 409),
+    /** A quote is rebased only on a newer revision of its own pricing request. */
+    QUOTE_PRICING_REQUEST_NOT_A_REVISION("That pricing request is not a newer revision of the quote's", 409),
+    /**
+     * A route change asked of a request not costed or quoted, with one already open, or changing nothing.
+     * {@code details.reason} NOT_COSTED / ALREADY_OPEN / NOTHING_CHANGES.
+     */
+    ROUTE_CHANGE_NOT_ALLOWED("The route cannot be changed this way now", 409),
+    /** A production order the change touches was sent already (THIET-KE-BE §1.4). {@code details.productionOrderIds}. */
+    ROUTE_CHANGE_PRODUCTION_SENT("A production order this change touches was already sent", 409),
+    /** A line's current cost moved since the change was costed: cost it again. */
+    ROUTE_CHANGE_STALE("A cost changed since this route change was costed: cost it again", 409),
+    /** Four eyes: whoever asked for or costed a route change does not decide it. */
+    ROUTE_CHANGE_SAME_PERSON("Whoever asked for or costed this change cannot decide it", 403),
+    /** An order from a pricing request ships from its route's warehouse; it is not chosen by hand. */
+    ORDER_SHIPPING_WAREHOUSE_FROM_ROUTE("This order ships from its route's warehouse", 409),
+    /** The batch's lines have several producers in the route: name one. {@code details.producerIds}. */
+    PRODUCTION_ORDER_PRODUCER_REQUIRED("Name the producer: the route gives this batch several", 400),
+    /** The producer named is the route's producer of no line the batch lacks. */
+    PRODUCTION_ORDER_PRODUCER_NOT_ROUTED("The route gives this producer no line the batch lacks", 409),
+    /** A route order's production order takes its producer from the route, never another. */
+    PRODUCTION_ORDER_PRODUCER_FROM_ROUTE("This production order's producer comes from the route", 409),
     /**
      * ADR-0021 (KE-HOACH 4.3): a quote is drawn up again only from an accepted quote or an order of the same customer,
      * on SKUs still active. {@code details.reason} NOT_ACCEPTED, CANCELLED, OTHER_CUSTOMER or SKU_INACTIVE.

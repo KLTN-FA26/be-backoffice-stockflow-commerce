@@ -775,6 +775,27 @@ class PermissionMatrixTest {
                     Role.SYSTEM_ADMIN)),
             Map.entry("sales-cost-requests:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("sales-cost-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            // V20270421000700 (quote rework 18/12): Sales confirm pricing requests; the coordinator routes them and asks
+            // for route changes; the Accountant costs them; the Sales Manager approves a change whose cost rose. Sales
+            // Staff never read a route: it names the producer (B6).
+            Map.entry("sales-pricing-requests:VIEW_PAGE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-pricing-requests:READ", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER,
+                    Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-pricing-requests:CREATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("sales-pricing-requests:UPDATE", Set.of(Role.SALES_STAFF, Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("production-pricing-routes:VIEW_PAGE", Set.of(Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT,
+                    Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("production-pricing-routes:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT,
+                    Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("production-pricing-routes:UPDATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("production-route-changes:VIEW_PAGE", Set.of(Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT,
+                    Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("production-route-changes:READ", Set.of(Role.PRODUCTION_COORDINATOR, Role.ACCOUNTANT,
+                    Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
+            Map.entry("production-route-changes:CREATE", Set.of(Role.PRODUCTION_COORDINATOR, Role.SYSTEM_ADMIN)),
+            Map.entry("production-route-changes:UPDATE", Set.of(Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
+            Map.entry("production-route-changes:APPROVE", Set.of(Role.SALES_MANAGER, Role.SYSTEM_ADMIN)),
             Map.entry("reporting-margins:VIEW_PAGE", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             Map.entry("reporting-margins:READ", Set.of(Role.SALES_MANAGER, Role.ACCOUNTANT, Role.SYSTEM_ADMIN)),
             // V20270420002410 (review SOAT-LUONG-A A1, owner decision 16/12/2026): the customer history is Sales', the
