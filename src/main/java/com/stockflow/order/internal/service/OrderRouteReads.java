@@ -27,8 +27,8 @@ import java.util.UUID;
 /**
  * The route an order follows (quote rework 18/12, HOP-DONG-API §8.1): the warehouse and, per line, the producer of its
  * pricing request's locked route - read-only on the order, changed only by a route change. An order without a pricing
- * request answers {@code fromRoute = false} and nothing else: its warehouse is chosen by hand, its producers per
- * production order.
+ * request answers {@code fromRoute = false}, the warehouse chosen for it by hand (if any) and its lines with no producer:
+ * its producers are chosen per production order.
  *
  * <p>A line's producer is read from its own request's current route ({@link RouteProducerQueries}), so a line a
  * supplement added shows the supplement's route. Producers are shown only to a holder of
@@ -78,7 +78,12 @@ public class OrderRouteReads {
                 : requests.findById(order.pricingRequestId()).orElse(null);
         PricingRoute route = request == null ? null : request.currentRoute().orElse(null);
         if (route == null) {
-            return new OrderRoute(orderId, false, null, null, null, chosen, List.of(), null, null, null, null);
+            // HOP-DONG-API §8.1: without a route, the warehouse is the order's own choice (null until chosen) and no
+            // line has a route producer.
+            WarehouseRef own = !chosen ? null : warehouses.findWarehouse(order.shippingWarehouseId())
+                    .map(PricingRequestReads::warehouseRef).orElse(null);
+            return new OrderRoute(orderId, false, null, null, own, chosen, order.lines().stream()
+                    .map(l -> new Line(l.id(), l.sku().code(), null)).toList(), null, null, null, null);
         }
         boolean shown = PricingRequestReads.seesProducers(user);
         Map<UUID, UUID> producerOf = shown ? routes.producersOf(order.lines().stream()

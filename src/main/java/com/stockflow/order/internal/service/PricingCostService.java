@@ -36,7 +36,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -95,13 +98,23 @@ public class PricingCostService {
     private final CostSheetNoticeQueries sheetNotices;
     private final ApplicationEventPublisher events;
     private final Clock clock;
+    /**
+     * The facts' optional reads of other modules (a design's files, a product's templates), each in a transaction of its
+     * own: one that fails inside the facts' read-only transaction would mark it rollback-only - the catch around it
+     * notwithstanding - and the whole answer would end in a 500 at commit instead of a fact left out.
+     */
+    private final TransactionTemplate apart;
 
     PricingCostService(PricingRequestRepository requests, PricingRequestService requestService,
                        PricingRequestQueries queries, PricingRequestReads reads, SkuCostSheetJpaRepository sheets,
                        SkuCostSheetChangeJpaRepository sheetChanges, MarginPolicyReader policies,
                        CustomerService customers, WarehouseService warehouses, DesignPrints prints,
                        DesignService designs, PlateSetService plateSets, PrintConfigs printConfigs,
-                       CostSheetNoticeQueries sheetNotices, ApplicationEventPublisher events, Clock clock) {
+                       CostSheetNoticeQueries sheetNotices, ApplicationEventPublisher events, Clock clock,
+                       PlatformTransactionManager transactions) {
+        this.apart = new TransactionTemplate(transactions);
+        this.apart.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.apart.setReadOnly(true);
         this.requests = requests;
         this.requestService = requestService;
         this.queries = queries;
@@ -199,7 +212,7 @@ public class PricingCostService {
 
     private List<PrintConfig> activeTemplates(UUID productId) {
         try {
-            return printConfigs.activeOfProduct(productId);
+            return apart.execute(status -> printConfigs.activeOfProduct(productId));
         } catch (RuntimeException unavailable) {
             log.debug("Templates of product {} not available: {}", productId, unavailable.getMessage());
             return List.of();
@@ -237,8 +250,8 @@ public class PricingCostService {
             return new PricingRequestViews.Files(null, null);
         }
         try {
-            List<DesignArtifactRole> roles = designs.confirmedRoles(snapshotId);
-            String checksum = designs.verifySnapshot(snapshotId, customerId).checksum();
+            List<DesignArtifactRole> roles = apart.execute(status -> designs.confirmedRoles(snapshotId));
+            String checksum = apart.execute(status -> designs.verifySnapshot(snapshotId, customerId).checksum());
             return new PricingRequestViews.Files(
                     roles.contains(DesignArtifactRole.PRINT_READY) ? link(snapshotId, checksum,
                             DesignArtifactRole.PRINT_READY) : null,
@@ -252,7 +265,7 @@ public class PricingCostService {
 
     private String link(UUID snapshotId, String checksum, DesignArtifactRole role) {
         try {
-            return designs.fulfillmentDownload(snapshotId, checksum, role).url();
+            return apart.execute(status -> designs.fulfillmentDownload(snapshotId, checksum, role)).url();
         } catch (RuntimeException unavailable) {
             return null;
         }

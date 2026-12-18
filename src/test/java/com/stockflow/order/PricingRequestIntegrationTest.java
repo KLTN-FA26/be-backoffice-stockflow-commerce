@@ -4,7 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stockflow.common.domain.BusinessCalendar;
 import com.stockflow.common.id.Identifiers;
+import com.stockflow.common.error.BusinessException;
+import com.stockflow.common.error.ErrorCode;
 import com.stockflow.common.security.Role;
+import com.stockflow.design.api.DesignService;
 import com.stockflow.order.internal.domain.PricingRequestRepository;
 import com.stockflow.order.internal.repository.SkuCostSheetJpaRepository;
 import com.stockflow.order.internal.service.PricingRequestService;
@@ -29,6 +32,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -73,6 +77,7 @@ class PricingRequestIntegrationTest {
     @Autowired PricingRequestRepository pricingRequests;
     @Autowired SkuCostSheetJpaRepository sheets;
     @Autowired PricingRequestService service;
+    @MockitoSpyBean DesignService designs;
 
     private SecuredMvc http;
     private UUID sales;
@@ -296,6 +301,45 @@ class PricingRequestIntegrationTest {
         service.sendNotices(Duration.ofDays(60), 500);
         assertThat(jdbc.queryForObject("SELECT route_reminded_at FROM ordering.pricing_request WHERE id = ?",
                 Timestamp.class, id)).isEqualTo(reminded);
+    }
+
+    @Test
+    @DisplayName("the costing facts leave out a design's files the design module cannot hand out, and still answer: "
+            + "its refusal does not mark the facts' transaction rollback-only")
+    void factsWithoutTheDesignFiles() throws Exception {
+        String sku = CustomerSkuRows.issue(jdbc, tx, entityManager, customer, 50).sku();
+        JsonNode request = confirm(Map.of(sku, 10));
+        UUID id = UUID.fromString(request.path("id").asText());
+        lock(id, request.path("version").asLong(), request.path("lines").get(0).path("id").asText())
+                .andExpect(status().isOk());
+        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.CONFLICT, "Legacy snapshot"))
+                .when(designs).verifySnapshot(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+        JsonNode facts = data(http.asRole(Role.ACCOUNTANT, accountant, get(REQUESTS + "/" + id + "/costing-facts"))
+                .andExpect(status().isOk()));
+        assertThat(facts.path("lines").get(0).path("sku").asText()).isEqualTo(sku);
+        JsonNode link = facts.path("lines").get(0).path("files").path("printReadyUrl");
+        assertThat(link.isNull() || link.isMissingNode()).isTrue();
+    }
+
+    @Test
+    @DisplayName("HOP-DONG-API 8.1: an order without a pricing request reads fromRoute false with the warehouse chosen "
+            + "for it by hand and its lines, no producer")
+    void routeOfAnOrderWithoutARequest() throws Exception {
+        Map<String, Object> legacy = jdbc.queryForMap("""
+                SELECT o.id, o.shipping_warehouse_id, (SELECT count(*) FROM ordering.order_line l
+                                                        WHERE l.order_id = o.id) AS line_count
+                  FROM ordering.customer_order o
+                 WHERE o.pricing_request_id IS NULL AND o.shipping_warehouse_id IS NOT NULL
+                 ORDER BY o.id LIMIT 1""");
+        UUID manager = new StaffFixtures(jdbc, tx, entityManager).staff("SALES_MANAGER");
+        JsonNode route = data(http.asRole(Role.SALES_MANAGER, manager, get("/api/v1/orders/" + legacy.get("id")
+                + "/route")).andExpect(status().isOk()));
+        assertThat(route.path("fromRoute").asBoolean()).isFalse();
+        assertThat(route.path("shippingWarehouseChosen").asBoolean()).isTrue();
+        assertThat(route.path("warehouse").path("id").asText()).isEqualTo(legacy.get("shipping_warehouse_id")
+                .toString());
+        assertThat(route.path("lines")).hasSize(((Number) legacy.get("line_count")).intValue());
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------------------
